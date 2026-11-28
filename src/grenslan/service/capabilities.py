@@ -37,6 +37,10 @@ from grenslan.service.dispatch import Invocation, ToolOutcome
 
 _FORMAT_ORDER = {name: index for index, name in enumerate(get_args(Format))}
 _DEGRADED = "a provider for this function is degraded; results may be incomplete"
+ASYNC_SUPPORTED = (
+    'asynchronous execution is supported: with execution.mode "async" the call returns an operation, '
+    "followed with operation_status and operation_results"
+)
 # Public limit name -> global provider configuration limit.
 _LIMITS = {
     "max_output_bytes": "max_output_bytes",
@@ -63,10 +67,12 @@ class CapabilitiesHandler:
         profile: frozenset[str],
         limits: Mapping[str, int],
         notes: Mapping[str, Callable[[], str]] | None = None,
+        asynchronous: frozenset[str] = frozenset(),
     ) -> None:
         """``requirements`` maps every implemented tool to the provider capabilities it needs (empty for core tools).
 
         ``notes`` adds a service-level statement to an enabled tool's limitations, read at each call.
+        ``asynchronous`` names the tools that accept ``execution.mode: "async"`` in this deployment.
         """
         if "capabilities_get" not in requirements:
             raise ValueError("requirements must declare capabilities_get, as for every implemented tool")
@@ -80,6 +86,7 @@ class CapabilitiesHandler:
         self._profile = profile
         self._limits = dict(limits)
         self._notes = dict(notes or {})
+        self._asynchronous = asynchronous
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         return ()
@@ -150,6 +157,8 @@ class CapabilitiesHandler:
             note = self._notes.get(tool)
             if note is not None:
                 limitations.append(note())
+            if tool in self._asynchronous:
+                limitations.append(ASYNC_SUPPORTED)
             if limitations:
                 entry["limitations"] = limitations
         return entry

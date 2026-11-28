@@ -18,11 +18,11 @@ from __future__ import annotations
 import logging
 import secrets
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import anyio
 
@@ -34,12 +34,16 @@ from grenslan.service.admission import Admission, AdmissionRefused
 from grenslan.service.context import InvocationContext
 from grenslan.service.execution import InvocationCancellation, cancellation_outcome
 
+if TYPE_CHECKING:
+    from grenslan.service.operations import OperationStore
+
 _log = logging.getLogger(__name__)
 
 _UNSUPPORTED = Issue(IssueCode.UNSUPPORTED_CAPABILITY, "this tool is not available in this deployment")
 _FORBIDDEN = Issue(IssueCode.UNAUTHORIZED, "the authenticated context is not permitted to use this tool")
 _INTERNAL = Issue(IssueCode.INTERNAL_ERROR, "the service could not complete the request")
 _TOO_LARGE = Issue(IssueCode.RESOURCE_LIMIT, "request body exceeds the configured size limit")
+_NO_ASYNC = Issue(IssueCode.UNSUPPORTED_CAPABILITY, "asynchronous execution is not available in this deployment")
 
 
 class AuthorizationPolicy(Protocol):
@@ -55,6 +59,10 @@ class Invocation:
     arguments: Mapping[str, Any]
     context: InvocationContext
     cancellation: InvocationCancellation = field(default_factory=InvocationCancellation)
+    progress: Callable[[Mapping[str, Any]], None] | None = None
+    """Where a handler reports known progress while it runs; None when nobody is watching."""
+    deadline: float | None = None
+    """A ``time.monotonic()`` deadline fixed before the handler started (an operation's, set at acceptance)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +93,7 @@ class DispatchKind(Enum):
     TOO_LARGE = "too_large"
     RATE_LIMITED = "rate_limited"
     UNAVAILABLE = "unavailable"
+    NOT_FOUND = "not_found"
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +160,15 @@ def _schema_issues(errors: Sequence[SchemaError]) -> list[Issue]:
     return [Issue(IssueCode.INVALID_REQUEST, f"{error.location}: {error.message}") for error in errors]
 
 
+def _refusal(request_id: str, refused: AdmissionRefused) -> DispatchResult:
+    kind = (
+        DispatchKind.UNAVAILABLE if refused.issue.code is IssueCode.PROVIDER_UNAVAILABLE else DispatchKind.RATE_LIMITED
+    )
+    return DispatchResult(
+        kind, request_id, env.failed(request_id, issues=[refused.issue]), retry_after_ms=refused.retry_after_ms
+    )
+
+
 class ToolDispatcher:
     def __init__(
         self,
@@ -164,8 +182,12 @@ class ToolDispatcher:
         cancel_grace_seconds: float,
         admission: Admission | None,
         max_wait_seconds: float,
+        operations: OperationStore | None = None,
     ) -> None:
-        """``admission`` bounds work tools (those the registry marks async-capable); None admits all at once."""
+        """``admission`` bounds work tools (those the registry marks async-capable); None admits all at once.
+
+        ``operations`` runs explicitly asynchronous work requests; without it they are refused.
+        """
         unknown = set(handlers) - set(registry.tool_names)
         if unknown:
             raise ValueError(f"handlers registered for unknown tool names: {sorted(unknown)}")
@@ -178,6 +200,7 @@ class ToolDispatcher:
             raise ValueError("max_wait_seconds must be positive")
         self._admission = admission
         self._max_wait = max_wait_seconds
+        self._operations = operations
         self._work_tools = frozenset(tool for tool in handlers if registry.async_supported(tool))
         self._registry = registry
         self._handlers = dict(handlers)
@@ -209,6 +232,7 @@ class ToolDispatcher:
         context: InvocationContext,
         *,
         cancellation: InvocationCancellation | None = None,
+        principal: object | None = None,
     ) -> DispatchResult:
         """Decode a raw JSON argument body strictly, then dispatch it."""
         request_id = _new_request_id()
@@ -223,7 +247,7 @@ class ToolDispatcher:
             return self._failed(
                 DispatchKind.INVALID_REQUEST, request_id, [Issue(IssueCode.INVALID_REQUEST, exc.reason)]
             )
-        return await self._dispatch(tool, arguments, context, request_id, cancellation)
+        return await self._dispatch(tool, arguments, context, request_id, cancellation, principal)
 
     async def invoke(
         self,
@@ -232,13 +256,14 @@ class ToolDispatcher:
         context: InvocationContext,
         *,
         cancellation: InvocationCancellation | None = None,
+        principal: object | None = None,
     ) -> DispatchResult:
         """Dispatch already-decoded arguments (the MCP layer decodes the JSON-RPC message)."""
         request_id = _new_request_id()
         rejected = self._gate(tool, context, request_id)
         if rejected is not None:
             return rejected
-        return await self._dispatch(tool, arguments, context, request_id, cancellation)
+        return await self._dispatch(tool, arguments, context, request_id, cancellation, principal)
 
     async def _dispatch(
         self,
@@ -247,6 +272,7 @@ class ToolDispatcher:
         context: InvocationContext,
         request_id: str,
         cancellation: InvocationCancellation | None,
+        principal: object | None,
     ) -> DispatchResult:
         handler = self._handlers.get(tool)
         if handler is None or tool not in self._profile:
@@ -263,6 +289,8 @@ class ToolDispatcher:
             return self._failed(DispatchKind.INVALID_REQUEST, request_id, semantic)
 
         invocation = Invocation(request_id, tool, _freeze(arguments), context, cancellation or InvocationCancellation())
+        if tool in self._work_tools and arguments.get("execution", {}).get("mode", "sync") == "async":
+            return self._submit(tool, invocation, principal)
         if self._admission is None or tool not in self._work_tools:
             outcome = await self.run(invocation)
         else:
@@ -270,15 +298,26 @@ class ToolDispatcher:
                 async with self._admission.slot(context.application_id, wait_seconds=self._wait_seconds(arguments)):
                     outcome = await self.run(invocation)
             except AdmissionRefused as refused:
-                kind = DispatchKind.RATE_LIMITED
-                if refused.issue.code is IssueCode.PROVIDER_UNAVAILABLE:
-                    kind = DispatchKind.UNAVAILABLE
-                return DispatchResult(
-                    kind,
-                    request_id,
-                    env.failed(request_id, issues=[refused.issue]),
-                    retry_after_ms=refused.retry_after_ms,
-                )
+                return _refusal(request_id, refused)
+        kind = DispatchKind.OUTCOME
+        if (
+            outcome.status is Status.FAILED
+            and outcome.issues
+            and all(issue.code is IssueCode.NOT_FOUND for issue in outcome.issues)
+        ):
+            kind = DispatchKind.NOT_FOUND
+        return DispatchResult(kind, request_id, self._envelope(tool, request_id, outcome))
+
+    def _submit(self, tool: str, invocation: Invocation, principal: object | None) -> DispatchResult:
+        """Accept an explicitly asynchronous work request as an operation."""
+        request_id = invocation.request_id
+        if self._operations is None:
+            return self._failed(DispatchKind.OUTCOME, request_id, [_NO_ASYNC])
+        try:
+            snapshot = self._operations.submit(tool, invocation, principal, self.run)
+        except AdmissionRefused as refused:
+            return _refusal(request_id, refused)
+        outcome = ToolOutcome(Status.ACCEPTED, operation=snapshot)
         return DispatchResult(DispatchKind.OUTCOME, request_id, self._envelope(tool, request_id, outcome))
 
     def _wait_seconds(self, arguments: Mapping[str, Any]) -> float:

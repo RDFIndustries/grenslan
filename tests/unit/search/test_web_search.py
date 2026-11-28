@@ -423,7 +423,7 @@ async def test_retrieval_is_reported_unsupported_with_discovery_kept_as_partial(
         ({"execution": {"mode": "async"}}, "asynchronous execution"),
     ],
 )
-async def test_not_yet_available_requests_are_refused_without_searching(
+async def test_async_requests_without_an_operation_store_are_refused_without_searching(
     arguments: dict[str, Any], message: str
 ) -> None:
     search = await searcher({"alpha": FixtureBehaviour(results=ONE)})

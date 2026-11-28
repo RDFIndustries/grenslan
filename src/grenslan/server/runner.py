@@ -58,6 +58,8 @@ from grenslan.service.admission import Admission
 from grenslan.service.capabilities import CapabilitiesHandler, public_limits
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ToolDispatcher, ToolHandler
+from grenslan.service.operation_tools import OperationCancelHandler, OperationResultsHandler, OperationStatusHandler
+from grenslan.service.operations import OperationStore
 
 DEFAULT_SERVICE_CONFIG = Path("/etc/grenslan/service.yaml")
 DEFAULT_PROVIDER_CONFIG = Path("/etc/grenslan/providers.yaml")
@@ -66,7 +68,11 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "capabilities_get": (),
     "web_search": ("search.query",),
     "image_search": ("search.query#images",),
+    "operation_status": (),
+    "operation_results": (),
+    "operation_cancel": (),
 }
+ASYNC_TOOLS = frozenset({"web_search", "image_search"})
 
 
 class GrantedPermissions:
@@ -153,6 +159,7 @@ async def run_service(
             profile=profile,
             limits=public_limits(validated.providers),
             notes={"web_search": cleaner.statement, "image_search": cleaner.statement},
+            asynchronous=ASYNC_TOOLS,
         )
         search_settings = {
             "providers": providers,
@@ -162,27 +169,41 @@ async def run_service(
         }
         web_search = WebSearchHandler(**search_settings)
         image_search = ImageSearchHandler(**search_settings)
+        limits = validated.providers.data["limits"]
+        admission = Admission(
+            max_concurrent=int(limits["max_concurrency"]),
+            max_per_application=execution.max_concurrent_per_application,
+            max_waiting=execution.max_waiting,
+        )
+        policy = GrantedPermissions()
+        operations = OperationStore(
+            execution,
+            admission,
+            policy=policy,
+            work_timeout_seconds=int(limits["timeout_ms"]) / 1000,
+            max_output_bytes=int(limits["max_output_bytes"]),
+        )
         handlers: dict[str, ToolHandler] = {
             "capabilities_get": capabilities,
             "web_search": web_search,
             "image_search": image_search,
+            "operation_status": OperationStatusHandler(operations),
+            "operation_results": OperationResultsHandler(operations),
+            "operation_cancel": OperationCancelHandler(operations),
         }
         if set(handlers) != set(TOOL_REQUIREMENTS):
             raise RuntimeError("every implemented tool must declare its provider requirements")
         dispatcher = ToolDispatcher(
             tools,
             handlers=handlers,
-            policy=GrantedPermissions(),
+            policy=policy,
             profile=profile,
             max_request_bytes=service.data["ingress"]["max_request_bytes"],
             argument_limits=argument_limits(service),
             cancel_grace_seconds=execution.cancel_grace_ms / 1000,
-            admission=Admission(
-                max_concurrent=int(validated.providers.data["limits"]["max_concurrency"]),
-                max_per_application=execution.max_concurrent_per_application,
-                max_waiting=execution.max_waiting,
-            ),
+            admission=admission,
             max_wait_seconds=execution.max_wait_ms / 1000,
+            operations=operations,
         )
         app = create_app(
             registry=tools,
@@ -190,6 +211,7 @@ async def run_service(
             authenticator=validated.authenticator,
             settings=ingress_settings(service),
             security=security_log(service),
+            operations=operations,
         )
         server = uvicorn.Server(_uvicorn_config(app, service, validated.tls))
         reloader = AccessReloader(

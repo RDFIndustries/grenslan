@@ -11,6 +11,7 @@ from typing import Any
 
 import uvicorn
 
+from grenslan.config.service_config import ExecutionSettings
 from grenslan.contracts.envelope import Issue, Status
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.server.app import IngressSettings, create_app
@@ -21,8 +22,11 @@ from grenslan.server.security_events import SecurityLog
 from grenslan.server.tls import server_ssl_context
 from grenslan.service.admission import Admission
 from grenslan.service.dispatch import ArgumentLimits, Invocation, ToolDispatcher, ToolHandler, ToolOutcome
+from grenslan.service.operation_tools import OperationCancelHandler, OperationResultsHandler, OperationStatusHandler
+from grenslan.service.operations import OperationStore
 from grenslan.service.profiles import profile_tools
 
+from service_fixtures import EXECUTION
 from tls_fixtures import TlsMaterial
 
 SEARCH_RESULT = {"results": [], "constraints": [], "ranking": "provider_order", "freshness": "default"}
@@ -89,6 +93,7 @@ class RunningServer:
     store: CredentialStore
     material: TlsMaterial
     port: int
+    operations: OperationStore | None = None
 
 
 @functools.cache
@@ -110,12 +115,29 @@ async def running_server(
     tokens: AccessTokenValidator | None = None,
     admission: Admission | None = None,
     extra_handlers: Mapping[str, ToolHandler] | None = None,
+    operations: bool = False,
+    extra_credentials: Sequence[ApplicationCredential] = (),
 ) -> AsyncIterator[RunningServer]:
+    """``operations`` adds an operation store and the three operation tools."""
     registry = shared_registry()
     handler = RecordingSearch(gate=gate)
+    handlers: dict[str, ToolHandler] = {"web_search": handler, **(extra_handlers or {})}
+    store: OperationStore | None = None
+    if operations:
+        admission = admission or Admission(max_concurrent=4, max_per_application=4, max_waiting=4)
+        store = OperationStore(
+            ExecutionSettings(**EXECUTION),
+            admission,
+            policy=PermissionPolicy(),
+            work_timeout_seconds=10,
+            max_output_bytes=1_000_000,
+        )
+        handlers["operation_status"] = OperationStatusHandler(store)
+        handlers["operation_results"] = OperationResultsHandler(store)
+        handlers["operation_cancel"] = OperationCancelHandler(store)
     dispatcher = ToolDispatcher(
         registry,
-        handlers={"web_search": handler, **(extra_handlers or {})},
+        handlers=handlers,
         policy=PermissionPolicy(),
         profile=profile_tools("full"),
         max_request_bytes=max_request_bytes,
@@ -123,8 +145,9 @@ async def running_server(
         cancel_grace_seconds=0.5,
         admission=admission,
         max_wait_seconds=0.2,
+        operations=store,
     )
-    store = CredentialStore(credentials())
+    credential_store = CredentialStore([*credentials(), *extra_credentials])
     settings = IngressSettings(
         allowed_hosts=frozenset({"localhost", "127.0.0.1"}),
         allowed_origins=frozenset({ALLOWED_ORIGIN}),
@@ -133,9 +156,10 @@ async def running_server(
     app = create_app(
         registry=registry,
         dispatcher=dispatcher,
-        authenticator=Authenticator(store, tokens),
+        authenticator=Authenticator(credential_store, tokens),
         settings=settings,
         security=SecurityLog(max_events_per_window=SECURITY_LOG_LIMIT, window_seconds=60.0),
+        operations=store,
     )
     tls = server_ssl_context(material.cert_file, material.key_file)
     config = uvicorn.Config(
@@ -156,7 +180,7 @@ async def running_server(
                 task.result()
             await asyncio.sleep(0.01)
         port = server.servers[0].sockets[0].getsockname()[1]
-        yield RunningServer(f"https://localhost:{port}", handler, store, material, port)
+        yield RunningServer(f"https://localhost:{port}", handler, credential_store, material, port, store)
     finally:
         server.should_exit = True
         await task

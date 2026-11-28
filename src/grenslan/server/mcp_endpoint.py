@@ -109,7 +109,10 @@ def build_mcp_server(registry: ToolRegistry, dispatcher: ToolDispatcher, authent
         context, credential, audit = _trusted(ctx)
         arguments = params.arguments if params.arguments is not None else {}
         result = await run_while_authorized(
-            authenticator, credential, lambda: dispatcher.invoke(params.name, arguments, context), audit
+            authenticator,
+            credential,
+            lambda: dispatcher.invoke(params.name, arguments, context, principal=credential),
+            audit,
         )
         if result is None:
             raise MCPError(INVALID_REQUEST, "the credential is no longer authorized")

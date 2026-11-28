@@ -18,6 +18,7 @@ import math
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
+import anyio
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import Response
@@ -43,6 +44,7 @@ from grenslan.server.mcp_endpoint import build_mcp_app
 from grenslan.server.oauth import AccessTokenValidator
 from grenslan.server.security_events import SecurityEvent, SecurityLog
 from grenslan.service.dispatch import DispatchKind, DispatchResult, ToolDispatcher
+from grenslan.service.operations import OperationStore
 
 __all__ = ["IngressSettings", "create_app"]
 
@@ -54,6 +56,7 @@ _STATUS_BY_KIND = {
     DispatchKind.TOO_LARGE: 413,
     DispatchKind.RATE_LIMITED: 429,
     DispatchKind.UNAVAILABLE: 503,
+    DispatchKind.NOT_FOUND: 404,
 }
 
 
@@ -118,7 +121,7 @@ def _rest_endpoint(
             return error_response(413, "request_too_large")
         tool = request.path_params["tool_name"]
         result = await run_while_authorized(
-            authenticator, credential, lambda: dispatcher.invoke_body(tool, body, context), audit
+            authenticator, credential, lambda: dispatcher.invoke_body(tool, body, context, principal=credential), audit
         )
         if result is None:
             return unauthorized(authenticator.challenge(token_presented=True))
@@ -203,13 +206,18 @@ def create_app(
     authenticator: Authenticator,
     settings: IngressSettings,
     security: SecurityLog,
+    operations: OperationStore | None = None,
 ) -> ASGIApp:
+    """``operations``, when given, runs for the application's lifetime and hosts asynchronous work."""
     mcp_app, mcp_lifespan = build_mcp_app(registry, dispatcher, authenticator, settings, security)
 
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
-        async with mcp_lifespan():
+        async with mcp_lifespan(), anyio.create_task_group() as group:
+            if operations is not None:
+                await group.start(operations.run)
             yield
+            group.cancel_scope.cancel()
 
     routes = [
         Route(

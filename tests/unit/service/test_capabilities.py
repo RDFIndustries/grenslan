@@ -13,7 +13,7 @@ from grenslan.contracts.registry import ToolRegistry
 from grenslan.providers.contract import CapabilityDeclaration
 from grenslan.providers.registry import ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
-from grenslan.service.capabilities import CapabilitiesHandler, public_limits
+from grenslan.service.capabilities import ASYNC_SUPPORTED, CapabilitiesHandler, public_limits
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ArgumentLimits, DispatchKind, ToolDispatcher
 from grenslan.service.profiles import profile_tools
@@ -51,6 +51,7 @@ async def capabilities(
     profile: str = "full",
     implemented: tuple[str, ...] = SEARCH_TOOLS,
     notes: dict[str, Any] | None = None,
+    asynchronous: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     handler = CapabilitiesHandler(
         registry=REGISTRY,
@@ -60,6 +61,7 @@ async def capabilities(
         profile=profile_tools(profile),
         limits=public_limits(config),
         notes=notes,
+        asynchronous=asynchronous,
     )
     handlers: dict[str, Any] = {"capabilities_get": handler}
     for tool in implemented:
@@ -168,6 +170,16 @@ async def test_service_notes_are_added_to_enabled_tools_and_read_at_each_call() 
     assert by_name(await capabilities(providers, config, notes=notes))["web_search"]["limitations"] == statement
     disabled, config = await providers_for(FixtureSet(), "spare", disabled=("spare",))
     assert "limitations" not in by_name(await capabilities(disabled, config, notes=notes))["web_search"]
+
+
+async def test_asynchronous_support_is_stated_for_enabled_work_tools() -> None:
+    providers, config = await providers_for(FixtureSet(), "primary")
+    entries = by_name(await capabilities(providers, config, asynchronous=frozenset({"web_search"})))
+    assert ASYNC_SUPPORTED in entries["web_search"]["limitations"]
+    assert ASYNC_SUPPORTED not in entries.get("image_search", {}).get("limitations", [])
+    disabled, config = await providers_for(FixtureSet(), "spare", disabled=("spare",))
+    entry = by_name(await capabilities(disabled, config, asynchronous=frozenset({"web_search"})))["web_search"]
+    assert "limitations" not in entry
 
 
 async def test_provider_identities_and_health_details_are_never_reported() -> None:

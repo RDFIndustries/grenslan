@@ -237,9 +237,9 @@ async def test_web_search_cursors_are_not_image_search_cursors() -> None:
     assert (await image(cursor=cursor))["issues"][0]["code"] == "cursor_expired"
 
 
-async def test_asynchronous_image_search_is_refused() -> None:
+async def test_asynchronous_image_search_without_an_operation_store_is_refused() -> None:
     envelope = await (await images({"alpha": FixtureBehaviour(categories=IMAGES)}))(execution={"mode": "async"})
-    assert envelope["issues"][0]["message"] == "asynchronous execution of image_search is not yet available"
+    assert envelope["issues"][0]["message"] == "asynchronous execution is not available in this deployment"
 
 
 # Capability discovery

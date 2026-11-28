@@ -365,8 +365,6 @@ class WebSearchHandler:
     async def __call__(self, invocation: Invocation) -> ToolOutcome:
         arguments = invocation.arguments
         execution = arguments.get("execution", {})
-        if execution.get("mode", "sync") == "async":
-            return _refused(f"asynchronous execution of {self.tool} is not yet available")
         owner = owner_of(invocation.context)
         freshness = arguments.get("freshness", "default")
         issues: list[Issue] = []
@@ -416,6 +414,8 @@ class WebSearchHandler:
         timeout = (
             min(int(execution.get("timeout_ms", self._limits["timeout_ms"])), int(self._limits["timeout_ms"])) / 1000
         )
+        if invocation.deadline is not None:
+            timeout = min(timeout, max(0.0, invocation.deadline - time.monotonic()))
 
         continuations: dict[str, str | None] = dict(state.continuations) if state else dict.fromkeys(selected)
         pending: dict[str, list[Candidate]] = {p: list(state.pending.get(p, ())) if state else [] for p in selected}
@@ -433,9 +433,19 @@ class WebSearchHandler:
         )
         handle = LEDGER.open(shared)
 
+        report = invocation.progress
+
+        def progressed() -> None:
+            if report is not None:
+                processed = sum(1 for provider_id in fetch if provider_id in answers)
+                report({"unit": "providers", "processed": processed, "total": len(fetch)})
+
         async def run(provider_id: str) -> None:
             page = dataclasses.replace(request, continuation=continuations.get(provider_id))
             answers[provider_id] = await self._obtain(provider_id, page, invocation, owner, timeout, (handle, shared))
+            progressed()
+
+        progressed()
 
         stop = invocation.cancellation
         try:
@@ -675,7 +685,3 @@ class WebSearchHandler:
 
 def _issue(code: str, message: str, provider: str, retryable: bool = False) -> Issue:
     return Issue(IssueCode(code), message, retryable=retryable, provider=provider)
-
-
-def _refused(message: str) -> ToolOutcome:
-    return ToolOutcome(Status.FAILED, issues=[Issue(IssueCode.UNSUPPORTED_CAPABILITY, message)])
