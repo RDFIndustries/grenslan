@@ -81,6 +81,7 @@ The configuration is specified in `SERVICE-CONFIGURATION.md`. Provider registrat
 | Path | Contents |
 |---|---|
 | `src/grenslan/` | The `grenslan` package. Components are added as their work packages are implemented; there are no placeholder modules. |
+| `src/grenslan/search/` | Normalized discovery: URL comparison, normalization of provider results, merging and ordering, and the `web_search` tool. |
 | `tests/unit/` | Unit tests, grouped by package area. `contracts/test_adopted_contract_files.py` checks the integrity of the adopted contract files. |
 | `tests/integration/` | Tests against a running HTTPS server (`ingress/` covers REST and MCP; `service/` runs the configured service, including `SIGHUP` reload) or a real bundled SearXNG process (`searxng/`). |
 | `examples/` | Reviewed configuration samples; tests validate them. |

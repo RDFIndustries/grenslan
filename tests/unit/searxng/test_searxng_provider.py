@@ -231,7 +231,9 @@ async def test_results_keep_their_rank_and_upstream_attribution() -> None:
     assert outcome.value is not None
     first, second = outcome.value.items
     assert (first.original_rank, first.url, first.upstream_engine) == (1, "https://a.test/", "wikipedia")
-    assert dict(first.category_metadata) == {"upstream_engines": "duckduckgo,wikipedia", "published_date": "2026-01-02"}
+    assert dict(first.category_metadata) == {"upstream_engines": "duckduckgo,wikipedia"}
+    assert first.metadata is not None
+    assert first.metadata.published_at == "2026-01-02"
     assert (second.original_rank, second.upstream_engine) == (3, "duckduckgo")
 
 

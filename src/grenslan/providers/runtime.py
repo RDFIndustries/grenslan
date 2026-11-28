@@ -63,6 +63,7 @@ class _Instance:
     provider_id: str
     family: Family
     timeout_seconds: float
+    limits: dict[str, int] = field(default_factory=dict)
     provider: Provider | None = None
     description: ProviderDescription | None = None
     health: Health = field(default_factory=lambda: Health(state="uninitialized"))
@@ -106,7 +107,8 @@ class ProviderSet:
         instances: dict[str, _Instance] = {}
         for provider_id, settings in config.providers.items():
             timeout_ms = min(global_timeout, int(settings["limits"].get("timeout_ms", global_timeout)))
-            instance = _Instance(provider_id, settings["family"], timeout_ms / 1000)
+            limits = {**config.data["limits"], **settings["limits"]}
+            instance = _Instance(provider_id, settings["family"], timeout_ms / 1000, limits)
             if settings["enabled"]:
                 instance.provider, instance.description = registry.create(provider_id, config)
             else:
@@ -196,6 +198,13 @@ class ProviderSet:
 
     def health(self, provider_id: str) -> Health:
         return self._instances[provider_id].health
+
+    def limits(self, provider_id: str) -> dict[str, int]:
+        """The instance's effective limits: the global limits with its own reductions."""
+        return dict(self._instances[provider_id].limits)
+
+    def timeout_seconds(self, provider_id: str) -> float:
+        return self._instances[provider_id].timeout_seconds
 
     def description(self, provider_id: str) -> ProviderDescription | None:
         return self._instances[provider_id].description

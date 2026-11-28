@@ -749,3 +749,59 @@ All are present. F05 is complete for review, with these limitations carried forw
 - the Ubuntu 23.10 and later workaround;
 - credentials and private CAs for external instances, which need a secret store;
 - the F06 portions of F-G06 and F-G14 listed above.
+
+### 6.5 F06: specialized discovery and normalized search (in progress)
+
+Decisions made by the maintainer on 2026-11-28, for choices the adopted documents leave open:
+
+| Topic | Decision | Basis |
+|---|---|---|
+| Aggregating several providers | Reciprocal rank fusion over rank positions only: each provider that returned a URL contributes `1 / (60 + rank)`. No provider weighting and no use of provider scores, which are not comparable. Ties go to the earliest provider in route order, then its rank, then the URL. | AD-372, TC-012; PC-017 names RRF as the candidate to evaluate |
+| URLs changed by tracker rules | `url` carries the cleaned URL only; the original is not returned, and duplicates are compared on the cleaned URL. Capability discovery states that tracker removal is applied. | SEARXNG-EGRESS.md T5 |
+| Cursors over several providers | One opaque cursor per search. It is context-bound, expires after `cache.cursor_lifetime_ms`, is held in memory, and carries each provider's own continuation. A further page asks every provider that has more and merges them the same way. Providers that cannot page are reported. | TC-015 |
+| Order of work | The core pipeline first, then the five specialized adapters, then tracker rules T1–T4, including the ClearURLs licence check. | |
+
+Other choices, within the adopted documents:
+- **Attribution:** a result is attributed to the configured provider instance ID (PC-002), such as `searxng_bundled`, and that is also the name the `providers` argument takes. Capability discovery still does not list instances.
+- **Default provider list:** the `routing.search` order.
+- **Default result count:** 10, bounded by the operator's `max_items`. A larger request is reduced, with a `resource_limit` issue.
+
+#### Search core and `web_search`
+
+| Component | Behaviour | Basis |
+|---|---|---|
+| `search/urls.py` | The comparison key for exact duplicates removes only differences that cannot change the resource: scheme and host case, a default port, an empty path, the fragment, a trailing dot. Query, path case, trailing slashes, `www` and the scheme are kept. A URL with user information, a non-http scheme or an invalid host has no key and is dropped. `source_id` is `src_` and 32 hex characters of the SHA-256 of the key: stable and opaque, identifying the source, not a capture, and granting nothing. Tracker cleaning is a hook that changes nothing until rules are loaded. | AD-373, AD-391, PC-018 |
+| `search/normalize.py` | Maps each provider discovery to the public record, carrying only supplied facts: title (or the metadata title), snippet, publication date as a calendar date, authors, organization, media type, and category metadata limited to the schema's names and types (licence included). No thumbnail is reported, because none has been acquired. An image result without a page URL is dropped. Every upstream engine a provider names becomes its own attribution. | TC-010, PC-058 |
+| `search/ranking.py` | Merges exact duplicate URLs, keeping every provider's attribution and original rank, and orders by `provider_order` (each provider's order, providers in route order), `relevance` (RRF) or `recency` (newest first; undated results follow in relevance order). A URL repeated by one provider counts once, at its first rank. | AD-372, AD-373, TC-012 |
+| `search/web_search.py` | Selects the ready providers that declare the category, in route order; `providers` narrows that list without substituting for an unavailable name, which is reported. Searches them concurrently within the lowest of the requested, global and instance timeouts, enforcing the deadline and setting cancellation if a provider overruns. Contains provider exceptions without their text. Reports every provider's constraint dispositions with its name, and a requested constraint a provider did not report as `unsupported` for it. Applies domain filters locally (subdomains included; IP addresses match only themselves) and date filters locally (undated results kept, reported `partially_applied`). Defaults to `provider_order` for one provider and `relevance` for several. Bounds the output, marking `omitted`. | TC-010 to TC-013, TC-015, AD-371 |
+| `providers/runtime.py` | `ProviderSet` exposes each instance's effective limits and timeout for request contexts. | PC-056 |
+| `searxng/provider.py` | SearXNG's publication date now goes into the discovery metadata, where it becomes `published_at`, instead of an unpublished category field. | TC-010 |
+
+Outcomes:
+- `completed` when every selected provider completed, including with no results;
+- `partial` when some results are returned but a provider failed or was partial, retrieval was requested, or results were omitted for size;
+- otherwise `failed`, or `timed_out` / `cancelled` when every provider ended that way.
+
+Until their parts of F06 and F07 are built, these are refused with `unsupported_capability`, and no provider is contacted:
+- `cursor`;
+- `freshness: cache_only` (there is no cache yet, so no live search is made in its place);
+- `execution.mode: async`.
+
+Requested `retrieve` is reported unsupported, and the discovery results are returned as `partial`. `revalidate` and `fresh_independent` searches are live observations, because nothing is cached.
+
+Validation on 2026-11-28 (same environment):
+- `scripts/check.sh` passed with 1342 tests, 96 of them search unit tests. They cover URL comparison, normalization, ranking, and the handler through the dispatcher, so every response passed the canonical output schema.
+- An integration test runs a search over HTTPS through the configured service and a fixture provider.
+- **Mutation checks:** 24 weakenings across the four modules were each caught. They covered:
+  - **ranking:** the RRF term, the one-provider-counts-once rule, the tie-break, undated-last ordering and the field-filling rule;
+  - **URL comparison:** fragment removal, query retention and the user-information check;
+  - **normalization:** two category-metadata type checks;
+  - **the handler:**
+    - local filtering: the domain filter, subdomain matching, IP-exact matching and keeping undated results;
+    - reporting: the unreported-constraint rule, the partial outcome and the retrieval-partial rule;
+    - deadlines and cancellation: cancellation on overrun and the instance timeout;
+    - result bounds: the `max_results` bound and the output bound;
+    - provider selection: the default ranking, `providers` narrowing and the category check.
+
+  Writing the tests found one defect, now fixed: a URL was accepted as a domain constraint because the IP-literal check only looked for a colon.
+

@@ -35,6 +35,7 @@ from grenslan.contracts.registry import ToolRegistry
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.registry import ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
+from grenslan.search.web_search import WebSearchHandler
 from grenslan.server.app import create_app
 from grenslan.server.authenticator import Authenticator
 from grenslan.server.deployment import (
@@ -49,12 +50,12 @@ from grenslan.server.deployment import (
 from grenslan.server.tls import server_ssl_context
 from grenslan.service.capabilities import CapabilitiesHandler, public_limits
 from grenslan.service.context import InvocationContext
-from grenslan.service.dispatch import ToolDispatcher
+from grenslan.service.dispatch import ToolDispatcher, ToolHandler
 
 DEFAULT_SERVICE_CONFIG = Path("/etc/grenslan/service.yaml")
 DEFAULT_PROVIDER_CONFIG = Path("/etc/grenslan/providers.yaml")
 # Every implemented tool and the provider capabilities it needs; capabilities_get reports from this.
-TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {"capabilities_get": ()}
+TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {"capabilities_get": (), "web_search": ("search.query",)}
 
 
 class GrantedPermissions:
@@ -134,7 +135,8 @@ async def run_service(
             profile=profile,
             limits=public_limits(validated.providers),
         )
-        handlers = {"capabilities_get": capabilities}
+        web_search = WebSearchHandler(providers=providers, limits=validated.providers.data["limits"])
+        handlers: dict[str, ToolHandler] = {"capabilities_get": capabilities, "web_search": web_search}
         if set(handlers) != set(TOOL_REQUIREMENTS):
             raise RuntimeError("every implemented tool must declare its provider requirements")
         dispatcher = ToolDispatcher(

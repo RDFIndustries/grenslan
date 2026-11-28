@@ -18,7 +18,9 @@ import uvicorn
 import yaml
 
 from grenslan.config.loader import ConfigLoadError
+from grenslan.providers.contract import Discovery
 from grenslan.providers.registry import ImplementationRegistry, ProviderRegistrationError
+from grenslan.search.urls import source_id
 from grenslan.server.runner import run_service
 
 from fixture_providers import FixtureBehaviour, FixtureSet, fixture_config
@@ -151,9 +153,38 @@ async def test_capabilities_reflect_the_credential_and_configuration(tmp_path: P
     assert qor["profile"] == "full"
     assert {entry["name"]: entry["status"] for entry in qor["capabilities"]} == {
         "capabilities_get": "enabled",
-        "web_search": "unsupported",
+        "web_search": "enabled",
         "image_search": "unsupported",
     }
     assert zygos["profile"] == "search_only"
     assert {entry["name"] for entry in zygos["capabilities"]} == {"capabilities_get", "web_search", "image_search"}
     assert "primary" not in json.dumps(qor)
+
+
+async def test_a_search_runs_end_to_end_through_the_configured_provider(tmp_path: Path) -> None:
+    results = (Discovery(original_rank=1, url="https://example.org/a", title="Fixture result"),)
+    deployment = Deployment(
+        tmp_path, FixtureSet(behaviours={"primary": FixtureBehaviour(results=results)}), ("primary",)
+    )
+    async with deployment.running() as client:
+        response = await client.post(
+            "/api/v1/tools/web_search",
+            json={"query": "grenslan", "include_domains": ["example.org"]},
+            headers={"Authorization": f"Bearer {QOR_TOKEN}"},
+        )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "completed"
+    assert body["result"]["results"] == [
+        {
+            "source_id": source_id("https://example.org/a"),
+            "url": "https://example.org/a",
+            "title": "Fixture result",
+            "attribution": [{"provider": "primary", "provider_rank": 1}],
+        }
+    ]
+    assert {
+        "name": "include_domains",
+        "status": "locally_applied",
+        "detail": "applied to the results the providers returned",
+    } in body["result"]["constraints"]

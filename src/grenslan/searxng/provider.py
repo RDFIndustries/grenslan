@@ -54,6 +54,7 @@ from grenslan.providers.contract import (
     Issue,
     IssueCode,
     LifecycleContext,
+    Metadata,
     Outcome,
     ProviderDescription,
     ProviderExecutionContext,
@@ -275,8 +276,6 @@ def _discovery(rank: int, result: Mapping[str, Any], category: Category) -> Disc
     if len(engines) > 1:
         metadata.append(("upstream_engines", ",".join(sorted(engines))))
     published = _text(result.get("publishedDate"))
-    if published is not None:
-        metadata.append(("published_date", published))
     fields: dict[str, Any] = {
         "original_rank": rank,
         "url": url,
@@ -285,6 +284,8 @@ def _discovery(rank: int, result: Mapping[str, Any], category: Category) -> Disc
         "upstream_engine": _text(result.get("engine")),
         "category_metadata": tuple(metadata),
     }
+    if published is not None:
+        fields["metadata"] = Metadata(published_at=published)
     if category == "images":
         fields["image_url"] = _http_url(result.get("img_src"))
         fields["thumbnail_url"] = _http_url(result.get("thumbnail_src"))

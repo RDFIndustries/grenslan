@@ -15,10 +15,13 @@ from typing import Any, Literal
 
 from grenslan.providers.contract import (
     CapabilityDeclaration,
+    Category,
+    ConstraintDisposition,
     Discovery,
     Health,
     Issue,
     LifecycleContext,
+    Outcome,
     ProviderDescription,
     ProviderExecutionContext,
     ProviderResult,
@@ -45,6 +48,12 @@ class FixtureBehaviour:
     failure_message: str = "fixture initialization failed"
     describe_overrides: Mapping[str, Any] = field(default_factory=dict)
     results: tuple[Discovery, ...] = ()
+    categories: tuple[Category, ...] = ("general",)
+    search_outcome: Outcome = "completed"
+    search_issues: tuple[Issue, ...] = ()
+    constraints: tuple[ConstraintDisposition, ...] = ()
+    search_delay: float = 0.0
+    search_raises: bool = False
 
 
 @dataclass
@@ -53,6 +62,8 @@ class Calls:
     health: int = 0
     shut_down: int = 0
     searched: list[str] = field(default_factory=list)
+    requests: list[SearchRequest] = field(default_factory=list)
+    contexts: list[ProviderExecutionContext] = field(default_factory=list)
 
 
 FAILURE_DETAIL_TEXT = "fixture-secret-detail"
@@ -70,7 +81,7 @@ class FixtureSearchProvider:
             "family": "search",
             "contract_version": "1.0",
             "implementation_version": "0-test",
-            "capabilities": (CapabilityDeclaration(capability="search.query", categories=("general",)),),
+            "capabilities": (CapabilityDeclaration(capability="search.query", categories=self.behaviour.categories),),
             "supported_platforms": ("any",),
             "dependency_manifest_id": "fixture",
         }
@@ -103,8 +114,19 @@ class FixtureSearchProvider:
 
     async def search(self, request: SearchRequest, context: ProviderExecutionContext) -> ProviderResult[SearchResult]:
         self.calls.searched.append(request.query)
-        result = SearchResult(items=self.behaviour.results, constraints=(), observed_at="2026-11-27T00:00:00Z")
-        return ProviderResult(outcome="completed", value=result)
+        self.calls.requests.append(request)
+        self.calls.contexts.append(context)
+        behaviour = self.behaviour
+        if behaviour.search_delay:
+            await asyncio.sleep(behaviour.search_delay)
+        if behaviour.search_raises:
+            raise RuntimeError(FAILURE_DETAIL_TEXT)
+        if behaviour.search_outcome in ("failed", "cancelled", "timed_out", "interrupted"):
+            return ProviderResult(outcome=behaviour.search_outcome, value=None, issues=behaviour.search_issues)
+        result = SearchResult(
+            items=behaviour.results, constraints=behaviour.constraints, observed_at="2026-11-27T00:00:00Z"
+        )
+        return ProviderResult(outcome=behaviour.search_outcome, value=result, issues=behaviour.search_issues)
 
 
 class NoSearchMethod(FixtureSearchProvider):
