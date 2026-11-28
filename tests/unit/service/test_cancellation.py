@@ -43,6 +43,8 @@ def dispatcher(handler: Any, grace: float = 0.2) -> ToolDispatcher:
         max_request_bytes=65536,
         argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=64, max_depth=8),
         cancel_grace_seconds=grace,
+        admission=None,
+        max_wait_seconds=1.0,
     )
 
 

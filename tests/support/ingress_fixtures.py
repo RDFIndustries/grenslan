@@ -19,7 +19,8 @@ from grenslan.server.authenticator import Authenticator
 from grenslan.server.oauth import AccessTokenValidator
 from grenslan.server.security_events import SecurityLog
 from grenslan.server.tls import server_ssl_context
-from grenslan.service.dispatch import ArgumentLimits, Invocation, ToolDispatcher, ToolOutcome
+from grenslan.service.admission import Admission
+from grenslan.service.dispatch import ArgumentLimits, Invocation, ToolDispatcher, ToolHandler, ToolOutcome
 from grenslan.service.profiles import profile_tools
 
 from tls_fixtures import TlsMaterial
@@ -107,17 +108,21 @@ async def running_server(
     max_request_bytes: int = 64 * 1024,
     gate: asyncio.Event | None = None,
     tokens: AccessTokenValidator | None = None,
+    admission: Admission | None = None,
+    extra_handlers: Mapping[str, ToolHandler] | None = None,
 ) -> AsyncIterator[RunningServer]:
     registry = shared_registry()
     handler = RecordingSearch(gate=gate)
     dispatcher = ToolDispatcher(
         registry,
-        handlers={"web_search": handler},
+        handlers={"web_search": handler, **(extra_handlers or {})},
         policy=PermissionPolicy(),
         profile=profile_tools("full"),
         max_request_bytes=max_request_bytes,
         argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=100, max_depth=16),
         cancel_grace_seconds=0.5,
+        admission=admission,
+        max_wait_seconds=0.2,
     )
     store = CredentialStore(credentials())
     settings = IngressSettings(
@@ -155,3 +160,20 @@ async def running_server(
     finally:
         server.should_exit = True
         await task
+
+
+class StubCapabilities:
+    """Test-only capabilities_get handler: answers at once with a minimal valid result."""
+
+    def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
+        return ()
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        result = {
+            "service": "grenslan",
+            "service_version": "0-test",
+            "contract_version": "1.0",
+            "profile": "full",
+            "capabilities": [],
+        }
+        return ToolOutcome(status=Status.COMPLETED, result=result)

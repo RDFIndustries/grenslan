@@ -14,6 +14,7 @@ uploads) are not registered, so they return 404 instead of a placeholder.
 
 from __future__ import annotations
 
+import math
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
@@ -51,6 +52,8 @@ _STATUS_BY_KIND = {
     DispatchKind.FORBIDDEN: 403,
     DispatchKind.INVALID_REQUEST: 400,
     DispatchKind.TOO_LARGE: 413,
+    DispatchKind.RATE_LIMITED: 429,
+    DispatchKind.UNAVAILABLE: 503,
 }
 
 
@@ -90,7 +93,10 @@ def _rest_response(result: DispatchResult) -> Response:
         status = 202 if result.envelope["status"] == Status.ACCEPTED.value else 200
     else:
         status = _STATUS_BY_KIND[result.kind]
-    return json_response(status, result.envelope)
+    headers = None
+    if result.retry_after_ms is not None:
+        headers = {"Retry-After": str(max(1, math.ceil(result.retry_after_ms / 1000)))}
+    return json_response(status, result.envelope, headers)
 
 
 def _rest_endpoint(

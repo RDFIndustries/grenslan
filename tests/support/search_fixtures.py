@@ -77,6 +77,8 @@ class Search:
             max_request_bytes=65536,
             argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=64, max_depth=8),
             cancel_grace_seconds=0.5,
+            admission=None,
+            max_wait_seconds=1.0,
         )
 
     async def __call__(

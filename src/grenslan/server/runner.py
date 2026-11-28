@@ -54,6 +54,7 @@ from grenslan.server.deployment import (
     security_log,
 )
 from grenslan.server.tls import server_ssl_context
+from grenslan.service.admission import Admission
 from grenslan.service.capabilities import CapabilitiesHandler, public_limits
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ToolDispatcher, ToolHandler
@@ -176,6 +177,12 @@ async def run_service(
             max_request_bytes=service.data["ingress"]["max_request_bytes"],
             argument_limits=argument_limits(service),
             cancel_grace_seconds=execution.cancel_grace_ms / 1000,
+            admission=Admission(
+                max_concurrent=int(validated.providers.data["limits"]["max_concurrency"]),
+                max_per_application=execution.max_concurrent_per_application,
+                max_waiting=execution.max_waiting,
+            ),
+            max_wait_seconds=execution.max_wait_ms / 1000,
         )
         app = create_app(
             registry=tools,

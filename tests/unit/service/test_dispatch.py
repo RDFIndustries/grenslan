@@ -80,6 +80,8 @@ def make(
         max_request_bytes=64 * 1024,
         argument_limits=argument_limits or ArgumentLimits(max_string_chars=4096, max_array_items=100, max_depth=16),
         cancel_grace_seconds=0.5,
+        admission=None,
+        max_wait_seconds=1.0,
     )
 
 

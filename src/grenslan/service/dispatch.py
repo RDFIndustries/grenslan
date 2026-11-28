@@ -30,6 +30,7 @@ from grenslan.contracts import envelope as env
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.contracts.json_input import MalformedInput, decode_arguments
 from grenslan.contracts.registry import SchemaError, ToolRegistry
+from grenslan.service.admission import Admission, AdmissionRefused
 from grenslan.service.context import InvocationContext
 from grenslan.service.execution import InvocationCancellation, cancellation_outcome
 
@@ -82,6 +83,8 @@ class DispatchKind(Enum):
     FORBIDDEN = "forbidden"
     INVALID_REQUEST = "invalid_request"
     TOO_LARGE = "too_large"
+    RATE_LIMITED = "rate_limited"
+    UNAVAILABLE = "unavailable"
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +92,7 @@ class DispatchResult:
     kind: DispatchKind
     request_id: str
     envelope: dict[str, Any] | None = field(default=None)
+    retry_after_ms: int | None = None
 
 
 def _new_request_id() -> str:
@@ -158,7 +162,10 @@ class ToolDispatcher:
         max_request_bytes: int,
         argument_limits: ArgumentLimits,
         cancel_grace_seconds: float,
+        admission: Admission | None,
+        max_wait_seconds: float,
     ) -> None:
+        """``admission`` bounds work tools (those the registry marks async-capable); None admits all at once."""
         unknown = set(handlers) - set(registry.tool_names)
         if unknown:
             raise ValueError(f"handlers registered for unknown tool names: {sorted(unknown)}")
@@ -167,6 +174,11 @@ class ToolDispatcher:
         if cancel_grace_seconds <= 0:
             raise ValueError("cancel_grace_seconds must be positive")
         self._cancel_grace = cancel_grace_seconds
+        if max_wait_seconds <= 0:
+            raise ValueError("max_wait_seconds must be positive")
+        self._admission = admission
+        self._max_wait = max_wait_seconds
+        self._work_tools = frozenset(tool for tool in handlers if registry.async_supported(tool))
         self._registry = registry
         self._handlers = dict(handlers)
         self._policy = policy
@@ -251,8 +263,28 @@ class ToolDispatcher:
             return self._failed(DispatchKind.INVALID_REQUEST, request_id, semantic)
 
         invocation = Invocation(request_id, tool, _freeze(arguments), context, cancellation or InvocationCancellation())
-        outcome = await self.run(invocation)
+        if self._admission is None or tool not in self._work_tools:
+            outcome = await self.run(invocation)
+        else:
+            try:
+                async with self._admission.slot(context.application_id, wait_seconds=self._wait_seconds(arguments)):
+                    outcome = await self.run(invocation)
+            except AdmissionRefused as refused:
+                kind = DispatchKind.RATE_LIMITED
+                if refused.issue.code is IssueCode.PROVIDER_UNAVAILABLE:
+                    kind = DispatchKind.UNAVAILABLE
+                return DispatchResult(
+                    kind,
+                    request_id,
+                    env.failed(request_id, issues=[refused.issue]),
+                    retry_after_ms=refused.retry_after_ms,
+                )
         return DispatchResult(DispatchKind.OUTCOME, request_id, self._envelope(tool, request_id, outcome))
+
+    def _wait_seconds(self, arguments: Mapping[str, Any]) -> float:
+        """How long a synchronous call may wait for a slot: the configured wait, and never past its own timeout."""
+        timeout = arguments.get("execution", {}).get("timeout_ms")
+        return self._max_wait if timeout is None else min(self._max_wait, int(timeout) / 1000)
 
     async def run(self, invocation: Invocation) -> ToolOutcome:
         """Run a validated invocation's handler, containing its failures.
