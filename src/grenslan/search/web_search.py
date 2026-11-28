@@ -176,6 +176,11 @@ class _Answer:
 
 
 class WebSearchHandler:
+    tool = "web_search"
+    requested_constraints: tuple[str, ...] = REQUESTED_CONSTRAINTS
+    reports_ranking = True
+    domain_scope = _LOCAL_SCOPE
+
     def __init__(
         self,
         *,
@@ -348,7 +353,7 @@ class WebSearchHandler:
         arguments = invocation.arguments
         execution = arguments.get("execution", {})
         if execution.get("mode", "sync") == "async":
-            return _refused("asynchronous execution of web_search is not yet available")
+            return _refused(f"asynchronous execution of {self.tool} is not yet available")
         owner = owner_of(invocation.context)
         freshness = arguments.get("freshness", "default")
         issues: list[Issue] = []
@@ -366,7 +371,7 @@ class WebSearchHandler:
             selected = list(state.providers)
         else:
             parameters = _bound(arguments)
-            category = parameters.get("category", "general")
+            category = self._category(parameters)
             named = parameters.get("providers")
             selected, issues = self._select(category, named)
             if not selected:
@@ -381,7 +386,7 @@ class WebSearchHandler:
             max_results = cap
         request = pc.SearchRequest(
             query=parameters["query"],
-            category=parameters.get("category", "general"),
+            category=self._category(parameters),
             max_results=max_results,
             freshness=freshness,
             language=parameters.get("language"),
@@ -392,6 +397,8 @@ class WebSearchHandler:
             exclude_domains=tuple(parameters.get("exclude_domains", ())),
             file_types=tuple(parameters.get("file_types", ())),
             safe_search=parameters.get("safe_search"),
+            min_width=parameters.get("min_width"),
+            min_height=parameters.get("min_height"),
         )
         timeout = (
             min(int(execution.get("timeout_ms", self._limits["timeout_ms"])), int(self._limits["timeout_ms"])) / 1000
@@ -446,11 +453,12 @@ class WebSearchHandler:
                     known.add(item.key)
 
         default: Ranking = "provider_order" if len(selected) == 1 else "relevance"
-        ranking: Ranking = parameters.get("ranking", default)
+        ranking: Ranking = parameters.get("ranking", default) if self.reports_ranking else default
         entries = order(merge([(p, pending[p]) for p in selected]), ranking)[
             : min(max_results, MAX_RETURNED - len(seen))
         ]
-        aggregated = len(selected) > 1 or ranking != "provider_order"
+        # The image result schema has neither a ranking field nor aggregated ranks.
+        aggregated = self.reports_ranking and (len(selected) > 1 or ranking != "provider_order")
         results = []
         for position, entry in enumerate(entries, start=returned_before + 1):
             record = {"source_id": source_id(entry.key), **entry.record}
@@ -459,12 +467,9 @@ class WebSearchHandler:
                 record["aggregated_rank"] = position
             results.append(record)
 
-        result: dict[str, Any] = {
-            "results": results,
-            "constraints": constraints,
-            "ranking": ranking,
-            "freshness": freshness,
-        }
+        result: dict[str, Any] = {"results": results, "constraints": constraints, "freshness": freshness}
+        if self.reports_ranking:
+            result["ranking"] = ranking
         partial = any(answer.outcome != "completed" for answer in fetched)
         if "retrieve" in arguments:
             partial = True
@@ -502,12 +507,18 @@ class WebSearchHandler:
 
     def _candidates(self, answer: _Answer) -> list[Candidate]:
         assert answer.result is not None  # noqa: S101 - only answered providers reach here
-        found = [candidate(answer.provider, item, self._cleaner) for item in answer.result.items]
+        found = [self._normalize(answer.provider, item) for item in answer.result.items]
         return [item for item in found if item is not None]
 
-    @staticmethod
-    def _provider_constraints(arguments: Mapping[str, Any], answered: Sequence[_Answer]) -> list[dict[str, Any]]:
-        requested = [name for name in REQUESTED_CONSTRAINTS if arguments.get(name) not in (None, (), [])]
+    def _category(self, parameters: Mapping[str, Any]) -> pc.Category:
+        category: pc.Category = parameters.get("category", "general")
+        return category
+
+    def _normalize(self, provider: str, discovery: pc.Discovery) -> Candidate | None:
+        return candidate(provider, discovery, self._cleaner)
+
+    def _provider_constraints(self, arguments: Mapping[str, Any], answered: Sequence[_Answer]) -> list[dict[str, Any]]:
+        requested = [name for name in self.requested_constraints if arguments.get(name) not in (None, (), [])]
         constraints: list[dict[str, Any]] = []
         for answer in answered:
             assert answer.result is not None  # noqa: S101 - only answered providers reach here
@@ -529,23 +540,30 @@ class WebSearchHandler:
                     )
         return constraints
 
-    @staticmethod
     def _filter(
-        arguments: Mapping[str, Any], candidates: list[tuple[str, list[Candidate]]]
+        self, arguments: Mapping[str, Any], candidates: list[tuple[str, list[Candidate]]]
     ) -> tuple[list[tuple[str, list[Candidate]]], list[dict[str, Any]]]:
         include = [d for d in (domain(value) for value in arguments.get("include_domains", ())) if d is not None]
         exclude = [d for d in (domain(value) for value in arguments.get("exclude_domains", ())) if d is not None]
         start = datetime.date.fromisoformat(arguments["date_from"]) if "date_from" in arguments else None
         end = datetime.date.fromisoformat(arguments["date_to"]) if "date_to" in arguments else None
+        sizes = {name: arguments[name] for name in ("min_width", "min_height") if name in arguments}
         undated = 0
+        unsized = 0
 
         def keep(item: Candidate) -> bool:
-            nonlocal undated
-            host = host_of(item.key)
-            if include and not any(_matches(host, d) for d in include):
+            nonlocal undated, unsized
+            hosts = item.hosts or (host_of(item.key),)
+            if include and not any(_matches(host, d) for host in hosts for d in include):
                 return False
-            if any(_matches(host, d) for d in exclude):
+            if any(_matches(host, d) for host in hosts for d in exclude):
                 return False
+            if sizes:
+                known = {name: item.record.get(name.removeprefix("min_")) for name in sizes}
+                if any(value is not None and value < sizes[name] for name, value in known.items()):
+                    return False
+                if any(value is None for value in known.values()):
+                    unsized += 1
             if start is None and end is None:
                 return True
             if item.published is None:
@@ -557,7 +575,7 @@ class WebSearchHandler:
         local: list[dict[str, Any]] = []
         for name, domains in (("include_domains", include), ("exclude_domains", exclude)):
             if domains:
-                local.append({"name": name, "status": "locally_applied", "detail": _LOCAL_SCOPE})
+                local.append({"name": name, "status": "locally_applied", "detail": self.domain_scope})
         for name, bound in (("date_from", start), ("date_to", end)):
             if bound is None:
                 continue
@@ -569,6 +587,12 @@ class WebSearchHandler:
                         "detail": f"{_LOCAL_SCOPE}; {undated} result(s) without a publication date were kept",
                     }
                 )
+            else:
+                local.append({"name": name, "status": "locally_applied", "detail": _LOCAL_SCOPE})
+        for name in sizes:
+            if unsized:
+                detail = f"{_LOCAL_SCOPE}; {unsized} result(s) without known dimensions were kept"
+                local.append({"name": name, "status": "partially_applied", "detail": detail})
             else:
                 local.append({"name": name, "status": "locally_applied", "detail": _LOCAL_SCOPE})
         return filtered, local

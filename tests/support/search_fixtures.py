@@ -14,6 +14,7 @@ from grenslan.contracts.registry import ToolRegistry
 from grenslan.providers.contract import Discovery
 from grenslan.providers.registry import ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
+from grenslan.search.image_search import ImageSearchHandler
 from grenslan.search.web_search import WebSearchHandler
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ArgumentLimits, DispatchKind, ToolDispatcher
@@ -22,7 +23,11 @@ from fixture_providers import Calls, FixtureBehaviour, FixtureSet, fixture_confi
 
 REGISTRY = ToolRegistry.load()
 CALLER = InvocationContext(
-    application_id="app-a", user_id="u1", agent_id=None, instance_id=None, permissions=frozenset({"web_search"})
+    application_id="app-a",
+    user_id="u1",
+    agent_id=None,
+    instance_id=None,
+    permissions=frozenset({"web_search", "image_search"}),
 )
 
 
@@ -45,24 +50,33 @@ class Clock:
         return time.monotonic() + self.offset
 
 
+HANDLERS: dict[str, type[WebSearchHandler]] = {"web_search": WebSearchHandler, "image_search": ImageSearchHandler}
+
+
 class Search:
     def __init__(
-        self, providers: ProviderSet, fixtures: FixtureSet, limits: dict[str, int], cache: dict[str, Any]
+        self,
+        providers: ProviderSet,
+        fixtures: FixtureSet,
+        limits: dict[str, int],
+        cache: dict[str, Any],
+        tool: str = "web_search",
     ) -> None:
         self.clock = Clock()
-        handler = WebSearchHandler(providers=providers, limits=limits, cache=cache, clock=self.clock)
+        self.tool = tool
+        handler = HANDLERS[tool](providers=providers, limits=limits, cache=cache, clock=self.clock)
         self.calls: dict[str, Calls] = fixtures.calls
         self.dispatcher = ToolDispatcher(
             REGISTRY,
-            handlers={"web_search": handler},
+            handlers={tool: handler},
             policy=Granted(),
-            profile=frozenset({"web_search"}),
+            profile=frozenset({tool}),
             max_request_bytes=65536,
             argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=64, max_depth=8),
         )
 
     async def __call__(self, caller: InvocationContext = CALLER, **arguments: Any) -> dict[str, Any]:
-        result = await self.dispatcher.invoke("web_search", {"query": "fixture query", **arguments}, caller)
+        result = await self.dispatcher.invoke(self.tool, {"query": "fixture query", **arguments}, caller)
         assert result.envelope is not None
         if result.kind is DispatchKind.OUTCOME:
             assert result.envelope["status"] != "failed" or result.envelope["issues"]
@@ -75,6 +89,7 @@ async def searcher(
     disabled: tuple[str, ...] = (),
     timeout_ms: int = 2000,
     cache: dict[str, Any] | None = None,
+    tool: str = "web_search",
     **limits: int,
 ) -> Search:
     fixtures = FixtureSet(behaviours=dict(behaviours))
@@ -83,7 +98,8 @@ async def searcher(
         fixture_config(*behaviours, disabled=disabled, timeout_ms=timeout_ms), registry.specs()
     )
     providers = await ProviderSet.start(config, registry)
-    return Search(providers, fixtures, {**config.data["limits"], **limits}, {**config.data["cache"], **(cache or {})})
+    limits = {**config.data["limits"], **limits}
+    return Search(providers, fixtures, limits, {**config.data["cache"], **(cache or {})}, tool)
 
 
 def urls(envelope: dict[str, Any]) -> list[str]:

@@ -35,6 +35,7 @@ from grenslan.contracts.registry import ToolRegistry
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.registry import ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
+from grenslan.search.image_search import ImageSearchHandler
 from grenslan.search.web_search import WebSearchHandler
 from grenslan.server.app import create_app
 from grenslan.server.authenticator import Authenticator
@@ -55,7 +56,11 @@ from grenslan.service.dispatch import ToolDispatcher, ToolHandler
 DEFAULT_SERVICE_CONFIG = Path("/etc/grenslan/service.yaml")
 DEFAULT_PROVIDER_CONFIG = Path("/etc/grenslan/providers.yaml")
 # Every implemented tool and the provider capabilities it needs; capabilities_get reports from this.
-TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {"capabilities_get": (), "web_search": ("search.query",)}
+TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
+    "capabilities_get": (),
+    "web_search": ("search.query",),
+    "image_search": ("search.query#images",),
+}
 
 
 class GrantedPermissions:
@@ -138,7 +143,14 @@ async def run_service(
         web_search = WebSearchHandler(
             providers=providers, limits=validated.providers.data["limits"], cache=validated.providers.data["cache"]
         )
-        handlers: dict[str, ToolHandler] = {"capabilities_get": capabilities, "web_search": web_search}
+        image_search = ImageSearchHandler(
+            providers=providers, limits=validated.providers.data["limits"], cache=validated.providers.data["cache"]
+        )
+        handlers: dict[str, ToolHandler] = {
+            "capabilities_get": capabilities,
+            "web_search": web_search,
+            "image_search": image_search,
+        }
         if set(handlers) != set(TOOL_REQUIREMENTS):
             raise RuntimeError("every implemented tool must declare its provider requirements")
         dispatcher = ToolDispatcher(

@@ -19,7 +19,7 @@ from typing import Any
 
 from grenslan.providers.contract import Discovery
 from grenslan.search.ranking import Candidate
-from grenslan.search.urls import UrlCleaner, comparison_key
+from grenslan.search.urls import UrlCleaner, comparison_key, host_of
 
 UPSTREAM_ENGINES = "upstream_engines"
 
@@ -106,3 +106,59 @@ def candidate(provider: str, discovery: Discovery, cleaner: UrlCleaner) -> Candi
     primary = _text(discovery.upstream_engine)
     engines = tuple(dict.fromkeys([*([primary] if primary else []), *sorted(extra_engines)]))
     return Candidate(key, provider, discovery.original_rank, engines, record, published)
+
+
+def _web_url(url: str | None, cleaner: UrlCleaner) -> tuple[str, str] | None:
+    """The cleaned URL and its comparison key, or ``None`` when it is not a usable web URL."""
+    if url is None:
+        return None
+    cleaned = cleaner.clean(url)
+    key = comparison_key(cleaned)
+    return None if key is None else (cleaned, key)
+
+
+def image_candidate(provider: str, discovery: Discovery, cleaner: UrlCleaner) -> Candidate | None:
+    """The public image record of one discovery (TC-014), or ``None`` without a usable image or page URL.
+
+    Duplicates are compared on the image URL when there is one, otherwise on the source page. Domain
+    constraints are matched against both hosts. A thumbnail is reported as its URL only: it has not
+    been acquired, so it is not an artifact.
+    """
+    image = _web_url(discovery.image_url, cleaner)
+    page = _web_url(discovery.source_page_url or discovery.url, cleaner)
+    if image is None and page is None:
+        return None
+    record: dict[str, Any] = {}
+    if image is not None:
+        record["image_url"] = image[0]
+    if page is not None:
+        record["source_page_url"] = page[0]
+    metadata = discovery.metadata
+    title = _text(discovery.title) or (_text(metadata.title) if metadata is not None else None)
+    if title is not None:
+        record["title"] = title
+    if discovery.caption is not None:
+        record["caption"] = discovery.caption
+    description = metadata.description if metadata is not None else None
+    if description is None and discovery.snippet is not None:
+        description = discovery.snippet
+    if description is not None:
+        record["description"] = description
+    for name in ("width", "height"):
+        value = getattr(discovery, name)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+            record[name] = value
+    if _text(discovery.media_type):
+        record["media_type"] = discovery.media_type
+    if _text(discovery.license):
+        record["license"] = discovery.license
+    thumbnail = _web_url(discovery.thumbnail_url, cleaner)
+    if thumbnail is not None:
+        record["thumbnail_url"] = thumbnail[0]
+    _, extra_engines = _category_metadata(discovery)
+    primary = _text(discovery.upstream_engine)
+    engines = tuple(dict.fromkeys([*([primary] if primary else []), *sorted(extra_engines)]))
+    key = image[1] if image is not None else page[1]  # type: ignore[index]
+    hosts = tuple(dict.fromkeys(host_of(found[1]) for found in (image, page) if found is not None))
+    published = publication_date(metadata.published_at) if metadata is not None else None
+    return Candidate(key, provider, discovery.original_rank, engines, record, published, hosts)

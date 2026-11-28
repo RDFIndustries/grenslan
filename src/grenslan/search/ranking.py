@@ -60,6 +60,8 @@ class Candidate:
     upstream_engines: tuple[str, ...]
     record: dict[str, Any]
     published: datetime.date | None = None
+    hosts: tuple[str, ...] = ()
+    """The hosts domain constraints are matched against; the key's host when empty."""
 
 
 @dataclass(slots=True)

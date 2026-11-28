@@ -10,6 +10,10 @@ caller's permissions) is reported with one status:
   currently serving it;
 - ``disabled``: no enabled instance declares it.
 
+A requirement may name a category as ``capability#category`` (``search.query#images``
+for ``image_search``); only instances that declare that category for the
+capability then count.
+
 Tools the caller cannot see are omitted. Requested by name, they are reported
 as ``disabled`` with no further detail, so the response reveals no more than
 an invocation would; unknown names are ``unsupported``. Provider instance and
@@ -108,11 +112,22 @@ class CapabilitiesHandler:
         status = "enabled"
         formats: set[str] = set()
         limitations: list[str] = []
-        for capability in needed:
+        for requirement in needed:
+            capability, _, category = requirement.partition("#")
             family = capability_family(capability)
-            serving = self._providers.eligible(family, capability)  # type: ignore[arg-type]
+
+            def covers(provider_id: str, capability: str = capability, category: str = category) -> bool:
+                if not category:
+                    return True
+                description = self._providers.description(provider_id)
+                return description is not None and any(
+                    declaration.capability == capability and category in declaration.categories
+                    for declaration in description.capabilities
+                )
+
+            serving = [p for p in self._providers.eligible(family, capability) if covers(p)]  # type: ignore[arg-type]
             if not serving:
-                declared = self._providers.declaring(family, capability)  # type: ignore[arg-type]
+                declared = [p for p in self._providers.declaring(family, capability) if covers(p)]  # type: ignore[arg-type]
                 status = "unavailable" if declared and status != "disabled" else "disabled"
                 continue
             for provider_id in serving:

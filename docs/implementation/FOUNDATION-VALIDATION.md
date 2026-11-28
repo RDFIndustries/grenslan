@@ -823,3 +823,20 @@ Validation on 2026-11-28 (same environment):
 
   One weakening survived at first: fetching a provider's next page even when enough of its results were waiting. A test was added, and it is now caught.
 
+#### `image_search`
+
+| Component | Behaviour | Basis |
+|---|---|---|
+| `search/image_search.py` | Shares the `web_search` pipeline: selection, deadlines, dispositions, merging, cursors, retention and freshness. Its own rules: <br>- the category is always `images`, so only providers declaring it are searched;<br>- the result has no ranking field, and records have no aggregated rank, as the schema defines (one provider keeps its own order, several are merged by relevance, and attributions keep each provider's rank);<br>- domain constraints match the image's host or its source page's host, so an image on a content network is still found by its publishing site, and an exclusion applies if either host matches;<br>- `min_width` and `min_height` are applied locally to known dimensions; results without them are kept and reported `partially_applied`. | TC-011, TC-014, TC-015 |
+| `search/normalize.py` (`image_candidate`) | An image record carries only supplied facts: image URL, source page (the discovery URL stands in when there is no page), title, caption, description (the provider snippet when there is no description), positive dimensions, media type, licence and thumbnail URL. Duplicates are compared on the image URL, or on the page when there is no image URL. A thumbnail is reported by URL only, never as an artifact, and nothing is fetched. Metadata such as a licence does not establish that the original is available or reusable. Acquisition is `image_open`. | TC-014, AD-387, AD-390 |
+| `service/capabilities.py` | A requirement may name a category (`search.query#images`). `image_search` is therefore `enabled` only when a serving provider declares `images`, `unavailable` when only a non-serving one does, and `disabled` otherwise. | TC-042, PC-010 |
+
+Validation on 2026-11-28 (same environment):
+- `scripts/check.sh` passed with 1400 tests. 18 are `image_search` unit tests, and one integration test runs an image search over HTTPS.
+- The output-schema check found one defect while the tests were being written, now fixed: merged image records carried `aggregated_rank`, which the image result schema does not define.
+- **Mutation checks:** 14 weakenings were each caught:
+  - **normalization:** the duplicate key, both-host matching, dimension validation, the description fallback, the thumbnail URL, and keeping page-only results;
+  - **size filtering:** the filter, the unknown-size count and which dimension is compared;
+  - **handler:** omitting aggregated rank and the ranking field, the fixed category and the ranking setting;
+  - **capabilities:** the category requirement.
+

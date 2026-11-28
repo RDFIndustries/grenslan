@@ -154,7 +154,7 @@ async def test_capabilities_reflect_the_credential_and_configuration(tmp_path: P
     assert {entry["name"]: entry["status"] for entry in qor["capabilities"]} == {
         "capabilities_get": "enabled",
         "web_search": "enabled",
-        "image_search": "unsupported",
+        "image_search": "disabled",
     }
     assert zygos["profile"] == "search_only"
     assert {entry["name"] for entry in zygos["capabilities"]} == {"capabilities_get", "web_search", "image_search"}
@@ -188,3 +188,38 @@ async def test_a_search_runs_end_to_end_through_the_configured_provider(tmp_path
         "status": "locally_applied",
         "detail": "applied to the results the providers returned",
     } in body["result"]["constraints"]
+
+
+async def test_an_image_search_runs_end_to_end(tmp_path: Path) -> None:
+    results = (
+        Discovery(
+            original_rank=1,
+            image_url="https://cdn.example.org/a.jpg",
+            source_page_url="https://example.org/a",
+            width=800,
+            height=600,
+        ),
+    )
+    behaviour = FixtureBehaviour(results=results, categories=("general", "images"))
+    deployment = Deployment(tmp_path, FixtureSet(behaviours={"primary": behaviour}), ("primary",))
+    async with deployment.running() as client:
+        response = await client.post(
+            "/api/v1/tools/image_search",
+            json={"query": "grenslan", "min_width": 500},
+            headers={"Authorization": f"Bearer {QOR_TOKEN}"},
+        )
+        capabilities_now = await capabilities(client, QOR_TOKEN)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "completed"
+    assert body["result"]["results"] == [
+        {
+            "source_id": source_id("https://cdn.example.org/a.jpg"),
+            "image_url": "https://cdn.example.org/a.jpg",
+            "source_page_url": "https://example.org/a",
+            "width": 800,
+            "height": 600,
+            "attribution": [{"provider": "primary", "provider_rank": 1}],
+        }
+    ]
+    assert {entry["name"]: entry["status"] for entry in capabilities_now["capabilities"]}["image_search"] == "enabled"
