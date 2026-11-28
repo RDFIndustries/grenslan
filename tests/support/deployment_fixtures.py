@@ -1,0 +1,66 @@
+"""A configured service started in-process from files on disk, for end-to-end tests."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import socket
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import httpx2
+import uvicorn
+import yaml
+
+from grenslan.providers.registry import ImplementationRegistry
+from grenslan.server.runner import run_service
+
+from fixture_providers import FixtureSet, fixture_config
+from service_fixtures import service_data, write_service_file
+from tls_fixtures import TlsMaterial, make_tls_material
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+class Deployment:
+    def __init__(self, tmp_path: Path, fixtures: FixtureSet, provider_ids: tuple[str, ...] = ()) -> None:
+        self.material: TlsMaterial = make_tls_material(tmp_path)
+        self.fixtures = fixtures
+        self.registry = ImplementationRegistry([fixtures.implementation()])
+        self.port = free_port()
+        self.service_path = tmp_path / "service.yaml"
+        self.provider_path = tmp_path / "providers.yaml"
+        self.provider_path.write_text(yaml.safe_dump(fixture_config(*provider_ids)), encoding="utf-8")
+        self.write(service_data())
+        self.environ = {
+            "GRENSLAN_SERVICE_CONFIG": str(self.service_path),
+            "GRENSLAN_PROVIDER_CONFIG": str(self.provider_path),
+            "GRENSLAN_LISTEN_PORT": str(self.port),
+        }
+
+    def write(self, data: dict[str, Any]) -> None:
+        write_service_file(self.service_path, data, self.material)
+
+    @contextlib.asynccontextmanager
+    async def running(self) -> AsyncIterator[httpx2.AsyncClient]:
+        ready: asyncio.Future[uvicorn.Server] = asyncio.get_running_loop().create_future()
+        task = asyncio.create_task(run_service(self.environ, implementations=self.registry, started=ready.set_result))
+        self._task = task
+        server = await asyncio.wait_for(asyncio.shield(ready), 10)
+        try:
+            async with httpx2.AsyncClient(
+                base_url=f"https://localhost:{self.port}", verify=self.material.client_context(), trust_env=False
+            ) as client:
+                yield client
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(task, 10)
+
+    async def stopped(self) -> None:
+        """Wait for the running service to stop by itself."""
+        await asyncio.shield(self._task)

@@ -15,10 +15,11 @@ Every envelope the dispatcher returns has passed the tool's output schema.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import secrets
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
@@ -32,7 +33,7 @@ from grenslan.contracts.json_input import MalformedInput, decode_arguments
 from grenslan.contracts.registry import SchemaError, ToolRegistry
 from grenslan.service.admission import Admission, AdmissionRefused
 from grenslan.service.context import InvocationContext
-from grenslan.service.execution import InvocationCancellation, cancellation_outcome
+from grenslan.service.execution import CancelReason, InvocationCancellation, cancellation_outcome
 
 if TYPE_CHECKING:
     from grenslan.service.operations import OperationStore
@@ -44,6 +45,7 @@ _FORBIDDEN = Issue(IssueCode.UNAUTHORIZED, "the authenticated context is not per
 _INTERNAL = Issue(IssueCode.INTERNAL_ERROR, "the service could not complete the request")
 _TOO_LARGE = Issue(IssueCode.RESOURCE_LIMIT, "request body exceeds the configured size limit")
 _NO_ASYNC = Issue(IssueCode.UNSUPPORTED_CAPABILITY, "asynchronous execution is not available in this deployment")
+_DRAIN_POLL_SECONDS = 0.01
 
 
 class AuthorizationPolicy(Protocol):
@@ -208,6 +210,8 @@ class ToolDispatcher:
         self._profile = profile
         self._max_request_bytes = max_request_bytes
         self._argument_limits = argument_limits
+        self._inflight: set[InvocationCancellation] = set()
+        self._stopping = False
 
     def exposed_tools(self, context: InvocationContext) -> tuple[str, ...]:
         """Tools to advertise to this context: implemented, in the profile and permitted."""
@@ -291,13 +295,17 @@ class ToolDispatcher:
         invocation = Invocation(request_id, tool, _freeze(arguments), context, cancellation or InvocationCancellation())
         if tool in self._work_tools and arguments.get("execution", {}).get("mode", "sync") == "async":
             return self._submit(tool, invocation, principal)
-        if self._admission is None or tool not in self._work_tools:
+        if tool not in self._work_tools:
             outcome = await self.run(invocation)
         else:
-            try:
-                outcome = await self._admitted(invocation, self._admission, self._wait_seconds(arguments))
-            except AdmissionRefused as refused:
-                return _refusal(request_id, refused)
+            with self._tracked(invocation.cancellation):
+                if self._admission is None:
+                    outcome = await self.run(invocation)
+                else:
+                    try:
+                        outcome = await self._admitted(invocation, self._admission, self._wait_seconds(arguments))
+                    except AdmissionRefused as refused:
+                        return _refusal(request_id, refused)
         kind = DispatchKind.OUTCOME
         if (
             outcome.status is Status.FAILED
@@ -349,6 +357,49 @@ class ToolDispatcher:
             status, issue = cancellation_outcome(reason)
             return ToolOutcome(status, issues=[issue])
         return outcome
+
+    @contextlib.contextmanager
+    def _tracked(self, cancellation: InvocationCancellation) -> Iterator[None]:
+        """Count a synchronous work call, waiting or running, as in flight until it returns."""
+        self._inflight.add(cancellation)
+        if self._stopping:
+            cancellation.cancel(CancelReason.SHUTDOWN)
+        try:
+            yield
+        finally:
+            self._inflight.discard(cancellation)
+
+    # Shutdown
+
+    def interrupt_running(self) -> None:
+        """Signal every synchronous work call in flight, and any that arrives later, to stop for shutdown."""
+        self._stopping = True
+        for cancellation in list(self._inflight):
+            cancellation.cancel(CancelReason.SHUTDOWN)
+
+    async def drained(self, timeout: float) -> bool:
+        """Wait up to ``timeout`` seconds for in-flight work and running operations to end; False if some remain."""
+        with anyio.move_on_after(timeout):
+            while self._inflight or (self._operations is not None and self._operations.live()):
+                await anyio.sleep(_DRAIN_POLL_SECONDS)
+            return True
+        return False
+
+    async def drain(self, timeout: float) -> bool:
+        """Stop taking work and end what is running (EXECUTION-DESIGN.md E7).
+
+        Admission closes, so new work is refused while lightweight calls still
+        answer. Queued operations are interrupted at once and running work is
+        signalled with reason ``shutdown``; each ends ``interrupted`` with any
+        partial result, and work that ignores the signal is cut off after the
+        cancellation grace. Returns whether everything ended within ``timeout``.
+        """
+        if self._admission is not None:
+            self._admission.close()
+        if self._operations is not None:
+            self._operations.interrupt_all()
+        self.interrupt_running()
+        return await self.drained(timeout)
 
     def _wait_seconds(self, arguments: Mapping[str, Any]) -> float:
         """How long a synchronous call may wait for a slot: the configured wait, and never past its own timeout."""

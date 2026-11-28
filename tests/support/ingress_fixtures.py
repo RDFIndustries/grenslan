@@ -94,6 +94,7 @@ class RunningServer:
     material: TlsMaterial
     port: int
     operations: OperationStore | None = None
+    dispatcher: ToolDispatcher | None = None
 
 
 @functools.cache
@@ -183,7 +184,7 @@ async def running_server(
                 task.result()
             await asyncio.sleep(0.01)
         port = server.servers[0].sockets[0].getsockname()[1]
-        yield RunningServer(f"https://localhost:{port}", handler, credential_store, material, port, store)
+        yield RunningServer(f"https://localhost:{port}", handler, credential_store, material, port, store, dispatcher)
     finally:
         server.should_exit = True
         await task

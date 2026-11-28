@@ -7,18 +7,23 @@ to initialize does not stop startup; it is ``unavailable``.
 
 The service runs as one process with one event loop. ``SIGHUP`` reloads
 credentials and issuers on that loop, so revocation can cancel request work.
+``SIGTERM`` drains before the listener closes (EXECUTION-DESIGN.md E7): new
+work is refused, running work is interrupted and answered, and only then is
+the server told to exit.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import os
 import signal
 import ssl
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Coroutine, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import FrameType
 from typing import Any
 
 import uvicorn
@@ -214,11 +219,15 @@ async def run_service(
             security=security_log(service),
             operations=operations,
         )
-        server = uvicorn.Server(_uvicorn_config(app, service, validated.tls))
+        loop = asyncio.get_running_loop()
+        server = _DrainingServer(
+            _uvicorn_config(app, service, validated.tls, execution),
+            loop,
+            drain=lambda: dispatcher.drain(execution.shutdown_grace_ms / 1000),
+        )
         reloader = AccessReloader(
             paths.service, environ, frozenset(tools.tool_names), service, validated.authenticator, cleaner
         )
-        loop = asyncio.get_running_loop()
         loop.add_signal_handler(signal.SIGHUP, reloader.reload)
         try:
             serving = asyncio.create_task(server.serve())
@@ -233,7 +242,48 @@ async def run_service(
         await providers.shutdown()
 
 
-def _uvicorn_config(app: Any, service: ServiceConfig, tls: ssl.SSLContext) -> uvicorn.Config:
+class _DrainingServer(uvicorn.Server):
+    """A uvicorn server whose ``SIGTERM`` drains the service's work before uvicorn's own shutdown begins.
+
+    uvicorn installs its handlers with ``signal.signal`` while it serves, so a
+    loop signal handler would be replaced; the drain is hooked in here instead.
+    Other signals keep uvicorn's behaviour. A ``SIGTERM`` that arrives while a
+    drain is already under way changes nothing: the drain is bounded.
+    """
+
+    def __init__(
+        self,
+        config: uvicorn.Config,
+        loop: asyncio.AbstractEventLoop,
+        *,
+        drain: Callable[[], Coroutine[Any, Any, bool]],
+    ) -> None:
+        super().__init__(config)
+        self._loop = loop
+        self._drain = drain
+        self._draining: asyncio.Task[None] | None = None
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        if sig != signal.SIGTERM:
+            super().handle_exit(sig, frame)
+            return
+        if self._draining is None and not self.should_exit:
+            self._loop.call_soon_threadsafe(self._start_drain)
+
+    def _start_drain(self) -> None:
+        if self._draining is None:
+            self._draining = self._loop.create_task(self._drain_then_exit())
+
+    async def _drain_then_exit(self) -> None:
+        try:
+            await self._drain()
+        finally:
+            self.should_exit = True
+
+
+def _uvicorn_config(
+    app: Any, service: ServiceConfig, tls: ssl.SSLContext, execution: ExecutionSettings
+) -> uvicorn.Config:
     listen = service.data["listen"]
     return uvicorn.Config(
         app,
@@ -245,4 +295,6 @@ def _uvicorn_config(app: Any, service: ServiceConfig, tls: ssl.SSLContext) -> uv
         proxy_headers=False,
         server_header=False,
         log_config=None,
+        # Responses still being written when the drain ends get this long before their connections are cut.
+        timeout_graceful_shutdown=math.ceil(execution.cancel_grace_ms / 1000),
     )
