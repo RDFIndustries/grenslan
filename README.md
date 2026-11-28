@@ -10,9 +10,9 @@ Developed by RDF Industries, Inc., Grenslan takes its name from the Old Norse wo
 
 ## Project status
 
-Grenslan is in pre-implementation development. The foundational v0.1 architecture is adopted as **Revision 12, Documentation Checkpoint 011**. The capabilities described below are the intended v0.1 scope, not a claim of currently implemented or tested functionality.
+Grenslan is in development. The foundational v0.1 architecture is adopted as **Revision 12, Documentation Checkpoint 011**. The capabilities described below are the intended v0.1 scope; only those listed in the next paragraph are implemented.
 
-The next step is to finalize the public Tool Contract and Provider Contract schemas before implementation. Installation instructions, API examples and compatibility information will be added as the implementation becomes available and is validated.
+Implementation of the first milestone (PRP-001) is under way and not yet released. Implemented and tested so far, for review: the canonical contracts, HTTPS ingress over MCP and REST with authentication and trusted context, provider configuration and registration, outbound enforcement, bundled SearXNG, specialized discovery, `web_search` and `image_search`, and bounded execution. Bounded execution covers admission limits, shared invocation budgets, cancellation, and explicitly asynchronous searches tracked with `operation_status`, `operation_results` and `operation_cancel`. [`docs/implementation/FOUNDATION-VALIDATION.md`](docs/implementation/FOUNDATION-VALIDATION.md) records what has been validated and what has not. Installation instructions, API examples and compatibility information will be added as the implementation is validated.
 
 ## What Grenslan is designed to do
 

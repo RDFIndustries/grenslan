@@ -356,7 +356,7 @@ The 69 tests check the adopted contract files: Draft 2020-12 dialect, 32 tools, 
 
 ### 4.12 Knowledge-base coverage
 
-The local research knowledge base contains SearXNG, Crossref REST API and arXiv API documentation. It does not contain the MCP specification, the MCP Python SDK, PubMed E-utilities, OpenAlex or the GitHub REST search API. Adding those sources was attempted on 2026-11-26 and did not complete because the knowledge-base service could not reach its local embedding provider. Verification of those sources used the primary URLs directly.
+The local research knowledge base contains SearXNG, Crossref REST API and arXiv API documentation. Adding the MCP specification, the MCP Python SDK, PubMed E-utilities, OpenAlex and the GitHub REST search API was first attempted on 2026-11-26 and did not complete, because the knowledge-base service could not reach its local embedding provider; verification of those sources used the primary URLs directly. All five were crawled on 2026-11-28 and are now searchable there, with code examples extracted for the MCP specification, the MCP Python SDK, OpenAlex and the GitHub REST API (none for PubMed). Earlier verification against the primary URLs stands.
 
 ## 5. Remaining preflight in development workspace
 
@@ -370,7 +370,7 @@ The local research knowledge base contains SearXNG, Crossref REST API and arXiv 
 | Outbound enforcement | Complete. In-process mechanism validated (Section 4.8). SearXNG upstream egress: Option A (namespace-confined process, egress proxy on a Unix socket) approved by the maintainer on 2026-11-27 and validated (Section 6.4, SEARXNG-EGRESS.md). |
 | SearXNG | Complete for one host. Build pinned, Granian selected (Section 4.10) and process isolation and upstream egress control validated (Section 6.4). Open: the workaround for Ubuntu 23.10 and later (AppArmor user-namespace restriction), arm64 and rootless Docker (Section 6.4 limitations). |
 | Specialized providers | Complete for review: five adapters with fixtures and approved live smoke queries (Section 6.5). Keyed behaviour not checked live; unverified items listed in `PROVIDER-APIS.md`. |
-| Execution and resource defaults | Measure and document effective limits, concurrency, bounded operation/cancellation and no unapproved telemetry. |
+| Execution and resource defaults | Bounded admission, operations and cancellation implemented (Section 6.6). The `execution` values are configuration without built-in defaults; measured recommendations remain open. No telemetry is added. |
 | Container availability | Docker/WSL2 or appropriate Linux environment, nonprivileged protected endpoint proof; platform constraints remain explicit. |
 
 Complete applicable rows before the dependent code work. The approved PRP permits documentation, validation and independent work packages within scope; do not mark the preflight complete merely because initial checks pass. Full architecture acceptance status remains 0 of 120 until actual tests are executed and recorded.
@@ -933,3 +933,64 @@ Not yet verified:
 - `tracker-rules update` inside a rebuilt image. The rebuild failed because the host's `docker0` bridge was missing, and dockerd was not restarted.
 - The Kubernetes manifests have not been applied to a cluster.
 
+
+### 6.6 F07: bounded execution and operation management (complete for review)
+
+Design: EXECUTION-DESIGN.md E1–E9. Decided by the maintainer on 2026-11-28:
+- a shared execution layer at the dispatcher;
+- the credential rules in E6: an operation survives rotation and ends on revocation, and access-token expiry is treated as rotation;
+- admission fairness stays per application, documented as a known limitation (E1, "Fairness").
+
+| Component | Behaviour | Basis |
+|---|---|---|
+| `config/service_config.py` | The required `execution` section, with no built-in defaults. Cross-file check: `max_concurrent_per_application` ≤ `limits.max_concurrency`, and `max_operations_per_application` ≤ `max_operations`. | E8 |
+| `service/execution.py` | One `InvocationBudget` per work invocation: the deadline and download allowance shared by every provider call, resolved from an opaque handle through the process ledger. Cancellation keeps its first reason (`cancelled`, `disconnected`, `revoked`, `shutdown`, `timeout`), and each reason maps to one outcome and issue. | E2, E5; PC-057, TC-050 |
+| `service/admission.py` | Work tools are admitted under the global `limits.max_concurrency` and `max_concurrent_per_application`, through one arrival-ordered queue. A synchronous call waits at most `max_wait_ms` (never past its own timeout), with at most `max_waiting` waiting. Refusal is `rate_limited` with a `retry_after_ms` estimate (REST 429 with `Retry-After`). Once closed, refusal is `provider_unavailable` (REST 503). Slots are released in `finally`. Lightweight tools bypass admission. | E1; AD-410 |
+| `service/dispatch.py` | Cooperative cancellation, then a hard cut after `cancel_grace_ms`, keeping a handler's own partial result. Explicitly asynchronous work requests become operations. Synchronous work in flight is tracked so a drain can interrupt it. | E1, E5, E7 |
+| `service/operations.py`, `service/operation_tools.py` | A bounded, in-memory store: `max_operations`, the per-application count and `max_retained_bytes`, which counts a reservation for live operations. Bounds are never met by eviction; refusal is `resource_limit` with the time to the earliest expiry. IDs are `op_` plus 256 random bits. Operations are visible only to the exact owner context while it is still permitted the originating tool, and every other lookup reads as one `not_found` (REST 404). The first terminal state is final. Progress is counted in providers. Results larger than the caller's `max_output_bytes` are omitted, with `resource_limit`. | E3, E4; TC-007, TC-044–046, TC-053 |
+| `server/authenticator.py`, `server/auth.py`, `server/oauth.py` | `still_reaches` decides whether any current authority can still act as an operation's owner. Every credential or issuer replacement re-checks each live operation: a rotation keeps it, a revocation cancels and discards it. | E6 |
+| `server/app.py`, `server/app_support.py`, `server/mcp_endpoint.py` | A client disconnect cancels synchronous work, on REST and MCP. The pinned SDK does not do this itself. Asynchronous operations are never tied to a connection. | E5 |
+| `server/runner.py` | `SIGTERM` drains before the listener closes: admission closes, queued operations become `interrupted`, running work and waiting synchronous callers are signalled with `shutdown`, and the service waits up to `shutdown_grace_ms`. Then uvicorn closes connections within `cancel_grace_ms`, and the providers shut down. Nothing persists, so earlier operation IDs read as `not_found` after a restart. | E7; AD-414 |
+| `service/capabilities.py` | The operation tools are reported, and `web_search` and `image_search` state that they support asynchronous mode. | E9 |
+
+Validation on 2026-11-28 (same environment):
+- `scripts/check.sh` passed with 1714 tests. The F07 test files hold 98 of them:
+  - unit: configuration 14, budget 5 plus 3 shared-budget, cancellation 7 plus 3 search cancellation, admission 8, operations 20, revocation 7, reach 11;
+  - integration over real local HTTPS: admission 3, operations 4, disconnect 3, drain 5, execution gates 2;
+  - end to end through the configured service: `SIGTERM` 3.
+- Commands: `scripts/check.sh` (`uv sync --locked`, `ruff check`, `ruff format --check`, `mypy`, `pytest`); mutation runs with `uv run pytest tests -q -p no:randomly`.
+- **Mutation checks:** 6 weakenings were each caught by the full suite:
+  - the owner comparison ignoring `agent_id`: 1 failure (`test_foreign_unknown_and_expired_ids_are_identical`);
+  - an admission slot not released in `finally`: 1 (`test_slot_released_on_exception_and_cancellation`);
+  - a per-provider copy of the download budget: 4 (the shared-budget tests and `test_nested_budget_cannot_enlarge`);
+  - a terminal state overwritten by a later outcome: 1 (`test_cancel_racing_completion_keeps_first_terminal_state`);
+  - `still_reaches` ignoring the fixed-identity rule: 2 (the reach and revocation rotation tests);
+  - the disconnect signal removed on both ingress paths: 3 (`test_disconnect.py`: MCP, REST, and a caller still queued).
+
+Gate assessment:
+- **F-G11:**
+  - Shared provider limit and `Retry-After` under concurrency: one provider's pause applies to every application, and the second application is refused locally without a request being sent (`test_shared_provider_rate_limit_across_applications`).
+  - Bounded deadline: one deadline per invocation, fixed at acceptance for operations; no adapter retries.
+  - Explicit queue saturation: `rate_limited` and 429 with `Retry-After`.
+  - Cancelling queued and running searches: covered.
+  - A nested budget cannot enlarge the allocation: covered (`test_nested_budget_cannot_enlarge`, `test_shared_budget.py`).
+  - Met for the search portion.
+- **F-G18:**
+  - Synchronous and asynchronous `accepted`, `completed`, `partial`, `failed`, `cancelled` and `timed_out` states, with results authorized per call.
+  - Disconnect cancellation.
+  - `SIGTERM` interruption, with the envelope delivered before the connection closes.
+  - Restart expiry (`not_found`), store bounds and lifetime expiry, budget handles closed after each invocation.
+  - No durable replay.
+  - Met for the search portion.
+- **F-G05, operations portion:**
+  - Three applications with identical agent names stay isolated.
+  - Owners differing only in `agent_id`, unknown IDs and expired IDs get identical answers.
+  - Losing the originating tool's permission hides the operation.
+  - Revoking one credential ends only the operations it alone could reach.
+  - Met for the operations portion. The other F-G05 objects (cursors, cache) were assessed in §6.5.
+
+Limitations:
+- Admission is fair between applications, not within one (EXECUTION-DESIGN.md E1, "Fairness").
+- The `execution` values in `examples/service.yaml` are examples, not measured recommendations.
+- Work that shields itself from cancellation cannot be stopped by an in-process bound. No current handler does.
+- The `SIGTERM` drain was verified in-process. The container's `docker stop` path has not been exercised, because the image could not be rebuilt while the host's `docker0` bridge was missing.

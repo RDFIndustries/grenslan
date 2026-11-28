@@ -1,6 +1,6 @@
 # Bounded execution and operation management
 
-**Status:** Design for PRP-001 F07. The approach (a shared execution layer at the dispatcher) and the credential rules in E6, including access-token expiry, were chosen by the maintainer on 2026-11-28. The rest of this document is proposed for review.
+**Status:** Implemented for PRP-001 F07, for review (FOUNDATION-VALIDATION.md §6.6). The approach (a shared execution layer at the dispatcher) and the credential rules in E6, including access-token expiry, were chosen by the maintainer on 2026-11-28, as was leaving admission fairness per application (E1, "Fairness"). Items marked "Builder's call" remain proposed for review. Implementation finding: the pinned MCP Python SDK (2.3.0) does not cancel a tool call when its client disconnects, so Grenslan watches for the disconnect itself on both ingress paths (E5).
 **Scope:** How Grenslan admits, bounds, cancels and tracks tool work. That covers synchronous calls, explicitly asynchronous `web_search` and `image_search`, and `operation_status`, `operation_results` and `operation_cancel`.
 **Authority:** AD-405, AD-410–414; TC-004, TC-005, TC-007, TC-044–046, TC-049, TC-050, TC-053; PC-057. Gates F-G05 (operations portion), F-G11 and F-G18. Acceptance criteria T-398, T-420–422 (operations), T-436 (temporary-resource portion), T-441, T-443–445.
 
@@ -58,6 +58,15 @@ The remaining limits come from the new required `execution` section of the servi
 A call that cannot be admitted fails at once with `rate_limited`, `retryable: true` and a `retry_after_ms` estimate. REST answers 429 with a `Retry-After` header in whole seconds, rounded up. MCP returns the same envelope as an error tool result. Slots are released in a `finally` block, so a cancelled or failed invocation always frees its slot. An async operation takes a slot only while it runs. Queued operations live in the operation store (E3) and are bounded there; they do not count against `max_waiting`.
 
 Ordering. Waiting sync calls and queued async operations form one arrival-ordered queue. When a slot frees, it goes to the oldest entry whose application is under its own limit, so an application at its limit never blocks other applications. A sync waiter that reaches `max_wait_ms` or its deadline leaves the queue with `rate_limited` or `timed_out`. A queued operation whose deadline passes becomes `timed_out` without running. With one queue, neither kind can starve the other. (Builder's call, recorded for review.)
+
+Fairness (known limitation, maintainer decision 2026-11-28). Limits stop at the application namespace. Within one application, every user, agent and instance shares `max_concurrent_per_application` in arrival order: there is no per-user or per-agent cap, and one agent issuing searches in a loop can hold all of its application's slots while the others wait behind it. `max_waiting` is shared by all applications, so one application's backlog can fill it and cause other applications' synchronous calls to be refused at peak load, even while those applications are under their own cap. A search takes one slot however many providers it queries. Admission keeps the service from overloading itself and its providers: excess demand shows up as waiting, then `rate_limited` with `retry_after_ms`, not as slower searches for everyone. Possible later refinements are a per-identity cap within an application, a per-application share of `max_waiting`, and round-robin between identities within an application.
+
+Sizing for many agents in one application (for example 50 users with 2 to 4 agents each):
+
+- Set `limits.max_concurrency` and `max_concurrent_per_application` to what the configured providers can actually serve at once. More slots than the upstream engines tolerate produces provider rate limiting, not faster answers.
+- Size `max_waiting` for the expected burst, and `max_wait_ms` for how long a caller should wait before being refused. Together they decide whether a burst is absorbed as latency or returned as `rate_limited`.
+- Give separately operated consumers their own application credentials where isolation between them matters, because the per-application cap is the only boundary between them.
+- Clients should honour `retry_after_ms`, and use `execution.mode: async` for searches that need not hold a connection open.
 
 ### E2. Shared invocation budget
 
