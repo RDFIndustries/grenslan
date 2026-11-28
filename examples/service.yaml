@@ -71,3 +71,18 @@ oauth:
 security_events:
   max_events_per_window: 100
   window_seconds: 60
+
+# Admission, operation and shutdown limits (EXECUTION-DESIGN.md E8). The
+# running-work cap across all applications is limits.max_concurrency in the
+# provider file; max_concurrent_per_application may not exceed it. These are
+# starting values, not measured recommendations.
+execution:
+  max_concurrent_per_application: 8
+  max_waiting: 32
+  max_wait_ms: 5000
+  max_operations: 256
+  max_operations_per_application: 64
+  max_retained_bytes: 33554432
+  operation_lifetime_ms: 600000
+  cancel_grace_ms: 2000
+  shutdown_grace_ms: 10000

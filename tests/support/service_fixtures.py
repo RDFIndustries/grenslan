@@ -17,6 +17,18 @@ from tls_fixtures import TlsMaterial
 QOR_TOKEN = "qor-test-token-" + "q" * 40
 ZYGOS_TOKEN = "zygos-test-token-" + "z" * 40
 
+EXECUTION: dict[str, int] = {
+    "max_concurrent_per_application": 8,
+    "max_waiting": 32,
+    "max_wait_ms": 5000,
+    "max_operations": 256,
+    "max_operations_per_application": 64,
+    "max_retained_bytes": 33554432,
+    "operation_lifetime_ms": 600000,
+    "cancel_grace_ms": 2000,
+    "shutdown_grace_ms": 10000,
+}
+
 _BASE: dict[str, Any] = {
     "config_version": "1.0",
     "listen": {"host": "127.0.0.1", "port": 8443},
@@ -45,6 +57,7 @@ _BASE: dict[str, Any] = {
         },
     },
     "security_events": {"max_events_per_window": 100, "window_seconds": 60},
+    "execution": EXECUTION,
 }
 
 

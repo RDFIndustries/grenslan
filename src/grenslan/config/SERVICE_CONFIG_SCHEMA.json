@@ -2,10 +2,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:grenslan:service-config:1.0",
   "title": "Grenslan service configuration",
-  "description": "TLS, listening address, ingress policy, consumer credentials, OAuth issuers, tool profiles and security-event limits. Specified by docs/implementation/SERVICE-CONFIGURATION.md. Every field is required unless marked optional there, unknown keys are rejected, and there are no numeric defaults.",
+  "description": "TLS, listening address, ingress policy, consumer credentials, OAuth issuers, tool profiles, security-event limits and execution limits. Specified by docs/implementation/SERVICE-CONFIGURATION.md. Every field is required unless marked optional there, unknown keys are rejected, and there are no numeric defaults.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["config_version", "listen", "tls", "ingress", "tools", "credentials", "security_events"],
+  "required": ["config_version", "listen", "tls", "ingress", "tools", "credentials", "security_events", "execution"],
   "properties": {
     "config_version": { "const": "1.0" },
     "listen": {
@@ -104,9 +104,36 @@
         "max_events_per_window": { "type": "integer", "minimum": 1 },
         "window_seconds": { "type": "number", "exclusiveMinimum": 0 }
       }
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_concurrent_per_application",
+        "max_waiting",
+        "max_wait_ms",
+        "max_operations",
+        "max_operations_per_application",
+        "max_retained_bytes",
+        "operation_lifetime_ms",
+        "cancel_grace_ms",
+        "shutdown_grace_ms"
+      ],
+      "properties": {
+        "max_concurrent_per_application": { "$ref": "#/$defs/positive_integer" },
+        "max_waiting": { "$ref": "#/$defs/positive_integer" },
+        "max_wait_ms": { "$ref": "#/$defs/positive_integer" },
+        "max_operations": { "$ref": "#/$defs/positive_integer" },
+        "max_operations_per_application": { "$ref": "#/$defs/positive_integer" },
+        "max_retained_bytes": { "$ref": "#/$defs/positive_integer" },
+        "operation_lifetime_ms": { "$ref": "#/$defs/positive_integer" },
+        "cancel_grace_ms": { "$ref": "#/$defs/positive_integer" },
+        "shutdown_grace_ms": { "$ref": "#/$defs/positive_integer" }
+      }
     }
   },
   "$defs": {
+    "positive_integer": { "type": "integer", "minimum": 1 },
     "identifier": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]{0,127}$" },
     "identity": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}$" },
     "absolute_path": { "type": "string", "pattern": "^/", "minLength": 2, "maxLength": 4096 },

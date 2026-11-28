@@ -28,7 +28,9 @@ from grenslan.config.provider_config import ProviderConfig
 from grenslan.config.service_config import (
     PROVIDER_CONFIG_VARIABLE,
     SERVICE_CONFIG_VARIABLE,
+    ExecutionSettings,
     ServiceConfig,
+    execution_problems,
     load_service_config_file,
     secret_store,
 )
@@ -110,6 +112,9 @@ def validate_configuration(
     tls = server_ssl_context(Path(tls_files["certificate_file"]), Path(tls_files["private_key_file"]))
     with _located(paths.providers):
         providers = load_provider_config_file(paths.providers, implementations.specs())
+    crossed = execution_problems(ExecutionSettings.from_config(service), provider_limits=providers.data["limits"])
+    if crossed:
+        raise ConfigLoadError([LoadProblem(f"{paths.service}: {p.location}", p.message) for p in crossed])
     return ValidatedConfiguration(service, providers, authenticator, tls, tracker_rules)
 
 

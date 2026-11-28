@@ -79,6 +79,17 @@ oauth:                     # omit the section to disable access tokens
 security_events:
   max_events_per_window: 100
   window_seconds: 60
+
+execution:
+  max_concurrent_per_application: 8
+  max_waiting: 32
+  max_wait_ms: 5000
+  max_operations: 256
+  max_operations_per_application: 64
+  max_retained_bytes: 33554432
+  operation_lifetime_ms: 600000
+  cancel_grace_ms: 2000
+  shutdown_grace_ms: 10000
 ```
 
 ## 3. Fields
@@ -118,6 +129,13 @@ Every section and field is required unless marked optional. Unknown keys are rej
 | `secrets` | optional section | Absent: provider secrets are read from `/run/secrets`. |
 | `secrets.directory` | absolute path | The directory holding provider secret files (`credential_refs.*.secret_ref` in the provider file). See D6. |
 | `tracker_rules_file` | optional absolute path | A ClearURLs rules file that replaces the bundled rules for removing tracking parameters from result URLs. Absent: the bundled copy is used. See Section 7b. |
+| `execution.max_concurrent_per_application` | integer ≥ 1, at most the provider file's `limits.max_concurrency` | Work invocations (`web_search`, `image_search`) running at once for one application. The cap across all applications is `limits.max_concurrency`. Lightweight tools are not admitted through these limits. See EXECUTION-DESIGN.md E1. |
+| `execution.max_waiting`, `.max_wait_ms` | integers ≥ 1 | Synchronous calls that may wait for a slot, and how long each may wait (never past its deadline). Beyond either, the call fails with `rate_limited` (REST 429 with `Retry-After`). |
+| `execution.max_operations`, `.max_operations_per_application` | integers ≥ 1; the second at most the first | Asynchronous operations held at once (queued, running or retained), in total and per application. |
+| `execution.max_retained_bytes` | integer ≥ 1 | Total size of retained operation results. |
+| `execution.operation_lifetime_ms` | integer ≥ 1 | Time from acceptance until an operation and its results are discarded. |
+| `execution.cancel_grace_ms` | integer ≥ 1 | How long cancelled work may take to stop cooperatively before it is ended. |
+| `execution.shutdown_grace_ms` | integer ≥ 1 | How long shutdown waits for running work before ending it as `interrupted`. |
 
 There are no numeric defaults. Every limit is stated by the operator, and the shipped sample supplies reviewed starting values. This follows the rule against fabricated defaults that affect security.
 

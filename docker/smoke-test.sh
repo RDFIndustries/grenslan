@@ -71,6 +71,7 @@ credentials:
     permissions: [web_search, image_search, capabilities_get]
     delegation: false
 security_events: {max_events_per_window: 100, window_seconds: 60}
+execution: {max_concurrent_per_application: 8, max_waiting: 32, max_wait_ms: 5000, max_operations: 256, max_operations_per_application: 64, max_retained_bytes: 33554432, operation_lifetime_ms: 600000, cancel_grace_ms: 2000, shutdown_grace_ms: 10000}
 EOF
 cp "$here/../examples/providers.yaml" "$work/etc/providers.yaml"
 chmod 0755 "$work" "$work/etc" "$work/secrets"

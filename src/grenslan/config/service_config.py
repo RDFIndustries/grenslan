@@ -67,6 +67,43 @@ class ServiceConfig:
     data: Mapping[str, Any]
 
 
+@dataclass(frozen=True, slots=True)
+class ExecutionSettings:
+    """Admission, operation and shutdown limits from the ``execution`` section (EXECUTION-DESIGN.md E8).
+
+    The running-work cap across all applications is not here: it is the
+    provider configuration's ``limits.max_concurrency``, the value capability
+    discovery publishes.
+    """
+
+    max_concurrent_per_application: int
+    max_waiting: int
+    max_wait_ms: int
+    max_operations: int
+    max_operations_per_application: int
+    max_retained_bytes: int
+    operation_lifetime_ms: int
+    cancel_grace_ms: int
+    shutdown_grace_ms: int
+
+    @classmethod
+    def from_config(cls, service: ServiceConfig) -> ExecutionSettings:
+        return cls(**{name: int(value) for name, value in service.data["execution"].items()})
+
+
+def execution_problems(settings: ExecutionSettings, *, provider_limits: Mapping[str, Any]) -> list[ConfigProblem]:
+    """Checks that need the provider configuration as well as the service configuration."""
+    limit = int(provider_limits["max_concurrency"])
+    if settings.max_concurrent_per_application > limit:
+        return [
+            ConfigProblem(
+                "/execution/max_concurrent_per_application",
+                f"must not exceed the provider configuration's limits.max_concurrency ({limit})",
+            )
+        ]
+    return []
+
+
 @cache
 def _schema_validator() -> Draft202012Validator:
     schema = json.loads(PACKAGED_SCHEMA.read_text(encoding="utf-8"))
@@ -162,6 +199,9 @@ class _Checker:
                 self.problem(f"{base}/profile", "unknown profile")
         if "oauth" in self.data:
             self.oauth(self.data["oauth"], set(ingress["allowed_hosts"]))
+        execution = self.data["execution"]
+        if execution["max_operations_per_application"] > execution["max_operations"]:
+            self.problem("/execution/max_operations_per_application", "must not exceed max_operations")
         return self.problems
 
     def host(self, location: str, value: str) -> str:
