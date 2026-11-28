@@ -71,6 +71,7 @@ async def capabilities(
         profile=profile_tools(profile),
         max_request_bytes=65536,
         argument_limits=ArgumentLimits(max_string_chars=1024, max_array_items=64, max_depth=8),
+        cancel_grace_seconds=0.5,
     )
     body = json.dumps(arguments or {}).encode()
     result = await dispatcher.invoke_body("capabilities_get", body, caller or context())

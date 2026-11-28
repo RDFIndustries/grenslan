@@ -24,11 +24,14 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Protocol
 
+import anyio
+
 from grenslan.contracts import envelope as env
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.contracts.json_input import MalformedInput, decode_arguments
 from grenslan.contracts.registry import SchemaError, ToolRegistry
 from grenslan.service.context import InvocationContext
+from grenslan.service.execution import InvocationCancellation, cancellation_outcome
 
 _log = logging.getLogger(__name__)
 
@@ -50,6 +53,7 @@ class Invocation:
     tool: str
     arguments: Mapping[str, Any]
     context: InvocationContext
+    cancellation: InvocationCancellation = field(default_factory=InvocationCancellation)
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,12 +157,16 @@ class ToolDispatcher:
         profile: frozenset[str],
         max_request_bytes: int,
         argument_limits: ArgumentLimits,
+        cancel_grace_seconds: float,
     ) -> None:
         unknown = set(handlers) - set(registry.tool_names)
         if unknown:
             raise ValueError(f"handlers registered for unknown tool names: {sorted(unknown)}")
         if max_request_bytes < 1:
             raise ValueError("max_request_bytes must be positive")
+        if cancel_grace_seconds <= 0:
+            raise ValueError("cancel_grace_seconds must be positive")
+        self._cancel_grace = cancel_grace_seconds
         self._registry = registry
         self._handlers = dict(handlers)
         self._policy = policy
@@ -182,7 +190,14 @@ class ToolDispatcher:
             return self._failed(DispatchKind.FORBIDDEN, request_id, [_FORBIDDEN])
         return None
 
-    async def invoke_body(self, tool: str, body: bytes, context: InvocationContext) -> DispatchResult:
+    async def invoke_body(
+        self,
+        tool: str,
+        body: bytes,
+        context: InvocationContext,
+        *,
+        cancellation: InvocationCancellation | None = None,
+    ) -> DispatchResult:
         """Decode a raw JSON argument body strictly, then dispatch it."""
         request_id = _new_request_id()
         rejected = self._gate(tool, context, request_id)
@@ -196,17 +211,31 @@ class ToolDispatcher:
             return self._failed(
                 DispatchKind.INVALID_REQUEST, request_id, [Issue(IssueCode.INVALID_REQUEST, exc.reason)]
             )
-        return await self._dispatch(tool, arguments, context, request_id)
+        return await self._dispatch(tool, arguments, context, request_id, cancellation)
 
-    async def invoke(self, tool: str, arguments: Any, context: InvocationContext) -> DispatchResult:
+    async def invoke(
+        self,
+        tool: str,
+        arguments: Any,
+        context: InvocationContext,
+        *,
+        cancellation: InvocationCancellation | None = None,
+    ) -> DispatchResult:
         """Dispatch already-decoded arguments (the MCP layer decodes the JSON-RPC message)."""
         request_id = _new_request_id()
         rejected = self._gate(tool, context, request_id)
         if rejected is not None:
             return rejected
-        return await self._dispatch(tool, arguments, context, request_id)
+        return await self._dispatch(tool, arguments, context, request_id, cancellation)
 
-    async def _dispatch(self, tool: str, arguments: Any, context: InvocationContext, request_id: str) -> DispatchResult:
+    async def _dispatch(
+        self,
+        tool: str,
+        arguments: Any,
+        context: InvocationContext,
+        request_id: str,
+        cancellation: InvocationCancellation | None,
+    ) -> DispatchResult:
         handler = self._handlers.get(tool)
         if handler is None or tool not in self._profile:
             return self._failed(DispatchKind.OUTCOME, request_id, [_UNSUPPORTED])
@@ -221,15 +250,55 @@ class ToolDispatcher:
         if semantic:
             return self._failed(DispatchKind.INVALID_REQUEST, request_id, semantic)
 
-        invocation = Invocation(request_id, tool, _freeze(arguments), context)
-        try:
-            outcome = await handler(invocation)
-        except Exception as exc:  # noqa: BLE001 - provider and handler failures are contained, never surfaced raw
-            _log.error(
-                "tool handler failed", extra={"tool": tool, "request_id": request_id, "error": type(exc).__name__}
-            )
-            return self._failed(DispatchKind.OUTCOME, request_id, [_INTERNAL])
+        invocation = Invocation(request_id, tool, _freeze(arguments), context, cancellation or InvocationCancellation())
+        outcome = await self.run(invocation)
         return DispatchResult(DispatchKind.OUTCOME, request_id, self._envelope(tool, request_id, outcome))
+
+    async def run(self, invocation: Invocation) -> ToolOutcome:
+        """Run a validated invocation's handler, containing its failures.
+
+        Cancellation is cooperative: the handler sees ``invocation.cancellation``
+        and may return its own outcome, with any partial result. If it has not
+        returned ``cancel_grace_seconds`` after cancellation was requested, its
+        scope is cancelled and the outcome for the reason is reported without a
+        result. That interrupts any await; work shielded from cancellation is
+        outside what an in-process bound can stop.
+        """
+        handler = self._handlers[invocation.tool]
+        outcome: ToolOutcome | None = None
+        async with anyio.create_task_group() as group:
+
+            async def work() -> None:
+                nonlocal outcome
+                try:
+                    outcome = await handler(invocation)
+                except Exception as exc:  # noqa: BLE001 - provider and handler failures are contained, never surfaced raw
+                    _log.error(
+                        "tool handler failed",
+                        extra={
+                            "tool": invocation.tool,
+                            "request_id": invocation.request_id,
+                            "error": type(exc).__name__,
+                        },
+                    )
+                    outcome = ToolOutcome(Status.FAILED, issues=[_INTERNAL])
+                group.cancel_scope.cancel()
+
+            async def bound() -> None:
+                await invocation.cancellation.wait()
+                await anyio.sleep(self._cancel_grace)
+                group.cancel_scope.cancel()
+
+            group.start_soon(work)
+            group.start_soon(bound)
+        if outcome is None:
+            reason = invocation.cancellation.reason
+            if reason is None:
+                # The handler was cancelled by something other than this invocation's own signal.
+                raise anyio.get_cancelled_exc_class()()
+            status, issue = cancellation_outcome(reason)
+            return ToolOutcome(status, issues=[issue])
+        return outcome
 
     def _envelope(self, tool: str, request_id: str, outcome: ToolOutcome) -> dict[str, Any]:
         try:

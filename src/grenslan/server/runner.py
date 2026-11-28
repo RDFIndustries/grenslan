@@ -142,6 +142,7 @@ async def run_service(
     providers = await ProviderSet.start(validated.providers, implementations, secret_store(service))
     try:
         profile = exposure_profile(service)
+        execution = ExecutionSettings.from_config(service)
         cleaner = TrackerCleaner(validated.tracker_rules)
         capabilities = CapabilitiesHandler(
             registry=tools,
@@ -174,6 +175,7 @@ async def run_service(
             profile=profile,
             max_request_bytes=service.data["ingress"]["max_request_bytes"],
             argument_limits=argument_limits(service),
+            cancel_grace_seconds=execution.cancel_grace_ms / 1000,
         )
         app = create_app(
             registry=tools,

@@ -74,7 +74,7 @@ from grenslan.search.normalize import candidate
 from grenslan.search.ranking import Candidate, Ranking, merge, order
 from grenslan.search.urls import NoCleaning, UrlCleaner, host_of, source_id
 from grenslan.service.dispatch import Invocation, ToolOutcome
-from grenslan.service.execution import LEDGER, InvocationBudget
+from grenslan.service.execution import LEDGER, InvocationBudget, cancellation_outcome
 
 _LOGGER = logging.getLogger("grenslan.search")
 
@@ -292,6 +292,10 @@ class WebSearchHandler:
         with anyio.move_on_after(seconds):
             try:
                 answer = self._accept(provider_id, await provider.search(request, context))
+            except anyio.get_cancelled_exc_class():
+                # The invocation is being cancelled: tell the provider before unwinding.
+                cancellation.cancel()
+                raise
             except Exception as error:  # noqa: BLE001 - provider failures are contained, never surfaced raw
                 _LOGGER.warning("provider %s: search failed (%s)", provider_id, type(error).__name__)
                 answer = _Answer(
@@ -433,17 +437,47 @@ class WebSearchHandler:
             page = dataclasses.replace(request, continuation=continuations.get(provider_id))
             answers[provider_id] = await self._obtain(provider_id, page, invocation, owner, timeout, (handle, shared))
 
+        stop = invocation.cancellation
         try:
             async with anyio.create_task_group() as group:
-                for provider_id in fetch:
-                    group.start_soon(run, provider_id)
+
+                async def watch() -> None:
+                    await stop.wait()
+                    group.cancel_scope.cancel()
+
+                async def searches() -> None:
+                    async with anyio.create_task_group() as providers:
+                        for provider_id in fetch:
+                            providers.start_soon(run, provider_id)
+                    group.cancel_scope.cancel()
+
+                group.start_soon(watch)
+                group.start_soon(searches)
         finally:
             LEDGER.close(handle)
+        stopped = [provider_id for provider_id in fetch if provider_id not in answers]
+        for provider_id in stopped:
+            gone = _Answer(
+                provider_id, "cancelled", issues=[_issue("cancelled", "the search was stopped", provider_id)]
+            )
+            answers[provider_id] = (
+                gone,
+                {
+                    "name": "freshness",
+                    "status": "unsupported",
+                    "provider": provider_id,
+                    "detail": "the search was stopped before the provider answered",
+                },
+            )
         fetched = [answers[provider_id][0] for provider_id in fetch]
         for answer in fetched:
             issues.extend(answer.issues)
 
         answered = [answer for answer in fetched if answer.result is not None]
+        if stopped and not answered:
+            assert stop.reason is not None  # noqa: S101 - only cancellation leaves providers unanswered
+            status, issue = cancellation_outcome(stop.reason)
+            return ToolOutcome(status, issues=[*issues, issue])
         if fetch and not answered and not any(pending.values()):
             outcomes = {answer.outcome for answer in fetched}
             status = Status.FAILED
@@ -519,6 +553,10 @@ class WebSearchHandler:
                     returned=returned_before + len(result["results"]),
                 )
             )
+        if stopped:
+            assert stop.reason is not None  # noqa: S101 - only cancellation leaves providers unanswered
+            status, issue = cancellation_outcome(stop.reason)
+            return ToolOutcome(status, result=result, issues=[*issues, issue])
         return ToolOutcome(Status.PARTIAL if partial else Status.COMPLETED, result=result, issues=issues)
 
     def _requested(self, name: str, execution: Mapping[str, Any]) -> int:

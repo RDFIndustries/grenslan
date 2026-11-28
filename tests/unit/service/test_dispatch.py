@@ -79,6 +79,7 @@ def make(
         profile=profile if profile is not None else profile_tools("full"),
         max_request_bytes=64 * 1024,
         argument_limits=argument_limits or ArgumentLimits(max_string_chars=4096, max_array_items=100, max_depth=16),
+        cancel_grace_seconds=0.5,
     )
 
 

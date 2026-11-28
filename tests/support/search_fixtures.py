@@ -19,6 +19,7 @@ from grenslan.search.urls import UrlCleaner
 from grenslan.search.web_search import WebSearchHandler
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ArgumentLimits, DispatchKind, ToolDispatcher
+from grenslan.service.execution import InvocationCancellation
 
 from fixture_providers import Calls, FixtureBehaviour, FixtureSet, fixture_config
 
@@ -75,10 +76,18 @@ class Search:
             profile=frozenset({tool}),
             max_request_bytes=65536,
             argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=64, max_depth=8),
+            cancel_grace_seconds=0.5,
         )
 
-    async def __call__(self, caller: InvocationContext = CALLER, **arguments: Any) -> dict[str, Any]:
-        result = await self.dispatcher.invoke(self.tool, {"query": "fixture query", **arguments}, caller)
+    async def __call__(
+        self,
+        caller: InvocationContext = CALLER,
+        cancellation: InvocationCancellation | None = None,
+        **arguments: Any,
+    ) -> dict[str, Any]:
+        result = await self.dispatcher.invoke(
+            self.tool, {"query": "fixture query", **arguments}, caller, cancellation=cancellation
+        )
         assert result.envelope is not None
         if result.kind is DispatchKind.OUTCOME:
             assert result.envelope["status"] != "failed" or result.envelope["issues"]

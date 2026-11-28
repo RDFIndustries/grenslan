@@ -117,6 +117,7 @@ async def running_server(
         profile=profile_tools("full"),
         max_request_bytes=max_request_bytes,
         argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=100, max_depth=16),
+        cancel_grace_seconds=0.5,
     )
     store = CredentialStore(credentials())
     settings = IngressSettings(
