@@ -30,6 +30,7 @@ from grenslan.discovery.api import (
     MAX_PAGE,
     ApiFailure,
     ApiSearchProvider,
+    CallScope,
     OutboundFetcher,
     Pacer,
     Reply,
@@ -139,7 +140,7 @@ class PubmedProvider(ApiSearchProvider):
         return None
 
     async def query(
-        self, request: SearchRequest, deadline: float
+        self, request: SearchRequest, scope: CallScope
     ) -> tuple[list[Discovery], list[ConstraintDisposition], str | None, tuple[Issue, ...]]:
         offset = offset_of(request.continuation)
         asked = min(request.max_results, MAX_PAGE)
@@ -159,9 +160,7 @@ class PubmedProvider(ApiSearchProvider):
             for name, value in (("date_from", request.date_from), ("date_to", request.date_to)):
                 if value is not None:
                     dispositions.append(ConstraintDisposition(name, "provider_applied", "on the publication date"))
-        searched = json_object(
-            await self.call("POST", "/esearch.fcgi", deadline, headers=FORM, body=self._form(fields))
-        )
+        searched = json_object(await self.call("POST", "/esearch.fcgi", scope, headers=FORM, body=self._form(fields)))
         result = searched.get("esearchresult")
         if "error" in searched or not isinstance(result, dict):
             raise ApiFailure("provider_unavailable", "PubMed returned an unexpected search response")
@@ -177,7 +176,7 @@ class PubmedProvider(ApiSearchProvider):
             await self.call(
                 "POST",
                 "/esummary.fcgi",
-                deadline,
+                scope,
                 headers=FORM,
                 body=self._form([("db", "pubmed"), ("id", ",".join(ids)), ("retmode", "json")]),
             )

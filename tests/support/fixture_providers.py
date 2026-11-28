@@ -30,6 +30,7 @@ from grenslan.providers.contract import (
     SearchResult,
 )
 from grenslan.providers.registry import Implementation, InstanceSettings
+from grenslan.service.execution import LEDGER, BudgetExhausted
 
 from config_fixtures import connected_config
 
@@ -56,6 +57,8 @@ class FixtureBehaviour:
     constraints: tuple[ConstraintDisposition, ...] = ()
     search_delay: float = 0.0
     search_raises: bool = False
+    # Bytes the provider charges to the invocation's shared download budget before answering.
+    download_charge: int = 0
 
 
 @dataclass
@@ -66,6 +69,7 @@ class Calls:
     searched: list[str] = field(default_factory=list)
     requests: list[SearchRequest] = field(default_factory=list)
     contexts: list[ProviderExecutionContext] = field(default_factory=list)
+    charged: int = 0
 
 
 FAILURE_DETAIL_TEXT = "fixture-secret-detail"
@@ -123,6 +127,13 @@ class FixtureSearchProvider:
             await asyncio.sleep(behaviour.search_delay)
         if behaviour.search_raises:
             raise RuntimeError(FAILURE_DETAIL_TEXT)
+        if behaviour.download_charge:
+            try:
+                LEDGER.charge(context.budget_handle, behaviour.download_charge)
+            except BudgetExhausted:
+                issue = Issue(code="resource_limit", message="the download budget is exhausted")
+                return ProviderResult(outcome="failed", value=None, issues=(issue,))
+            self.calls.charged += behaviour.download_charge
         if behaviour.search_outcome in ("failed", "cancelled", "timed_out", "interrupted"):
             return ProviderResult(outcome=behaviour.search_outcome, value=None, issues=behaviour.search_issues)
         items, continuation = behaviour.results, None

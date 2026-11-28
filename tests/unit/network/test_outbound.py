@@ -23,6 +23,7 @@ from grenslan.network.addresses import address_permitted
 from grenslan.network.backend import PolicyBackend
 from grenslan.network.client import Credential, OutboundClient, OutboundError, outbound_ssl_context
 from grenslan.network.policy import DestinationDenied, NetworkPolicy
+from grenslan.service.execution import LEDGER, InvocationBudget
 
 from tls_fixtures import TlsMaterial, make_tls_material
 
@@ -402,6 +403,50 @@ async def test_responses_larger_than_the_limit_are_refused(server: FixtureServer
         with pytest.raises(OutboundError) as caught:
             await outbound.request("GET", f"http://fixture.test:{server.port}/big", timeout=5)
     assert caught.value.kind == "too_large"
+
+
+async def test_transfer_stops_when_the_shared_budget_is_exhausted(server: FixtureServer) -> None:
+    server.routes.responses["/big"] = (200, [], b"x" * 10_000)
+    resolver = StaticResolver({"fixture.test": LOOPBACK})
+    policy = scope(dest("fixture.test", server.port), allow_outbound_http=True)
+    shared = InvocationBudget(deadline=0.0, download_bytes=2500, output_bytes=1)
+    handle = LEDGER.open(shared)
+    try:
+        async with client(policy, resolver) as outbound:
+            with pytest.raises(OutboundError) as caught:
+                await outbound.request("GET", f"http://fixture.test:{server.port}/big", timeout=5, budget_handle=handle)
+    finally:
+        LEDGER.close(handle)
+    assert caught.value.kind == "budget"
+    assert shared.remaining_download >= 0
+
+
+async def test_requests_share_one_budget(server: FixtureServer) -> None:
+    server.routes.responses["/part"] = (200, [], b"x" * 600)
+    resolver = StaticResolver({"fixture.test": LOOPBACK})
+    policy = scope(dest("fixture.test", server.port), allow_outbound_http=True)
+    shared = InvocationBudget(deadline=0.0, download_bytes=1000, output_bytes=1)
+    handle = LEDGER.open(shared)
+    try:
+        async with client(policy, resolver) as outbound:
+            url = f"http://fixture.test:{server.port}/part"
+            first = await outbound.request("GET", url, timeout=5, budget_handle=handle)
+            assert len(first.body) == 600
+            with pytest.raises(OutboundError) as caught:
+                await outbound.request("GET", url, timeout=5, budget_handle=handle)
+    finally:
+        LEDGER.close(handle)
+    assert caught.value.kind == "budget"
+    assert shared.remaining_download == 400
+
+
+async def test_requests_without_a_budget_are_unaffected(server: FixtureServer) -> None:
+    server.routes.responses["/part"] = (200, [], b"x" * 600)
+    resolver = StaticResolver({"fixture.test": LOOPBACK})
+    policy = scope(dest("fixture.test", server.port), allow_outbound_http=True)
+    async with client(policy, resolver) as outbound:
+        reply = await outbound.request("GET", f"http://fixture.test:{server.port}/part", timeout=5)
+    assert len(reply.body) == 600
 
 
 @pytest.fixture

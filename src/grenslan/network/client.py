@@ -24,6 +24,7 @@ import httpcore2
 from grenslan.network.backend import PolicyBackend, Resolver, system_resolver
 from grenslan.network.errors import DestinationDenied, OutboundError
 from grenslan.network.policy import NetworkPolicy, parse_origin
+from grenslan.service.execution import LEDGER, BudgetExhausted
 
 __all__ = ["Credential", "OutboundClient", "OutboundError", "OutboundResponse", "outbound_ssl_context"]
 
@@ -143,13 +144,19 @@ class OutboundClient:
         headers: Sequence[tuple[str, str]] = (),
         body: bytes | None = None,
         credential: Credential | None = None,
+        budget_handle: str | None = None,
     ) -> OutboundResponse:
-        """Send a request, following permitted redirects, within ``timeout`` seconds in total."""
+        """Send a request, following permitted redirects, within ``timeout`` seconds in total.
+
+        With ``budget_handle``, every received byte, including redirect bodies,
+        is charged to that invocation budget, and the transfer stops as soon as
+        the budget would be exceeded.
+        """
         if any(name.lower() in CREDENTIAL_HEADERS for name, _ in headers):
             raise ValueError("credential headers must be supplied as a Credential")
         try:
             with anyio.fail_after(timeout):
-                return await self._follow(method.upper(), url, list(headers), body, credential)
+                return await self._follow(method.upper(), url, list(headers), body, credential, budget_handle)
         except TimeoutError as error:
             raise OutboundError("timeout", "the request did not complete in time") from error
 
@@ -160,6 +167,7 @@ class OutboundClient:
         headers: list[tuple[str, str]],
         body: bytes | None,
         credential: Credential | None,
+        budget_handle: str | None,
     ) -> OutboundResponse:
         visited: list[str] = []
         at_credential_origin = credential is not None
@@ -170,7 +178,7 @@ class OutboundClient:
             sent = list(headers)
             if at_credential_origin and credential is not None:
                 sent.extend(credential.headers)
-            status, response_headers, content = await self._send(method, url, sent, body)
+            status, response_headers, content = await self._send(method, url, sent, body, budget_handle)
             location = next((value for key, value in response_headers if key.lower() == "location"), None)
             if status not in REDIRECT_STATUSES or location is None:
                 return OutboundResponse(status, tuple(response_headers), content, url, tuple(visited))
@@ -184,7 +192,7 @@ class OutboundClient:
                 headers = [(name, value) for name, value in headers if name.lower() not in BODY_HEADERS]
 
     async def _send(
-        self, method: str, url: str, headers: list[tuple[str, str]], body: bytes | None
+        self, method: str, url: str, headers: list[tuple[str, str]], body: bytes | None, budget_handle: str | None
     ) -> tuple[int, list[tuple[str, str]], bytes]:
         encoded = [(name.encode("latin-1"), value.encode("latin-1")) for name, value in headers]
         try:
@@ -195,6 +203,11 @@ class OutboundClient:
                     size += len(chunk)
                     if size > self._max_response_bytes:
                         raise OutboundError("too_large", f"the response exceeds {self._max_response_bytes} bytes")
+                    if budget_handle is not None:
+                        try:
+                            LEDGER.charge(budget_handle, len(chunk))
+                        except BudgetExhausted:
+                            raise OutboundError("budget", "the request's download budget is exhausted") from None
                     chunks.append(chunk)
                 return (
                     response.status,

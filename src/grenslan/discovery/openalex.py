@@ -29,6 +29,7 @@ from grenslan.discovery.api import (
     MAX_EXCERPT_CHARS,
     ApiFailure,
     ApiSearchProvider,
+    CallScope,
     OutboundFetcher,
     Pacer,
     Reply,
@@ -157,7 +158,7 @@ class OpenalexProvider(ApiSearchProvider):
         return None
 
     async def query(
-        self, request: SearchRequest, deadline: float
+        self, request: SearchRequest, scope: CallScope
     ) -> tuple[list[Discovery], list[ConstraintDisposition], str | None, tuple[Issue, ...]]:
         position = page_of(request.continuation, request.max_results)
         filters: list[str] = []
@@ -185,7 +186,7 @@ class OpenalexProvider(ApiSearchProvider):
         if filters:
             parameters.append(("filter", ",".join(filters)))
         reply = await self.call(
-            "GET", "/works?" + urlencode(parameters), deadline, headers=(("Accept", "application/json"),)
+            "GET", "/works?" + urlencode(parameters), scope, headers=(("Accept", "application/json"),)
         )
         data = json_object(reply)
         works, meta = data.get("results"), data.get("meta")

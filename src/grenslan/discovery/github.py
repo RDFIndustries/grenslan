@@ -30,6 +30,7 @@ from urllib.parse import urlencode
 from grenslan.discovery.api import (
     ApiFailure,
     ApiSearchProvider,
+    CallScope,
     OutboundFetcher,
     Pacer,
     Reply,
@@ -138,7 +139,7 @@ class GithubProvider(ApiSearchProvider):
         )
 
     async def query(
-        self, request: SearchRequest, deadline: float
+        self, request: SearchRequest, scope: CallScope
     ) -> tuple[list[Discovery], list[ConstraintDisposition], str | None, tuple[Issue, ...]]:
         if len(request.query) > MAX_QUERY_CHARS:
             raise ApiFailure("invalid_request", f"GitHub accepts queries of at most {MAX_QUERY_CHARS} characters")
@@ -147,7 +148,7 @@ class GithubProvider(ApiSearchProvider):
             ("/search/code", _code) if request.category == "technical" else ("/search/repositories", _repository)
         )
         parameters = urlencode({"q": request.query, "per_page": position.size, "page": position.page})
-        data = json_object(await self.call("GET", f"{endpoint}?{parameters}", deadline, headers=HEADERS))
+        data = json_object(await self.call("GET", f"{endpoint}?{parameters}", scope, headers=HEADERS))
         found = data.get("items")
         if not isinstance(found, list):
             raise ApiFailure("provider_unavailable", "GitHub returned an unexpected response")

@@ -74,6 +74,7 @@ from grenslan.search.normalize import candidate
 from grenslan.search.ranking import Candidate, Ranking, merge, order
 from grenslan.search.urls import NoCleaning, UrlCleaner, host_of, source_id
 from grenslan.service.dispatch import Invocation, ToolOutcome
+from grenslan.service.execution import LEDGER, InvocationBudget
 
 _LOGGER = logging.getLogger("grenslan.search")
 
@@ -150,10 +151,13 @@ class _NoResources:
         raise PermissionError("search providers may not stage resources")
 
 
-def _limits(effective: Mapping[str, int], download_bytes: int | None) -> pc.Limits:
+def _limits(effective: Mapping[str, int], download_bytes: int) -> pc.Limits:
+    """Per-response limits: the instance's own, with no single response above the invocation's allowance.
+
+    The allowance itself is shared through the budget handle; these copies grant no capacity.
+    """
     values = {item.name: int(effective[item.name]) for item in fields(pc.Limits)}
-    if download_bytes is not None:
-        values["max_download_bytes"] = min(values["max_download_bytes"], download_bytes)
+    values["max_download_bytes"] = min(values["max_download_bytes"], download_bytes)
     return pc.Limits(**values)
 
 
@@ -254,7 +258,12 @@ class WebSearchHandler:
     # Execution
 
     async def _search_one(
-        self, provider_id: str, request: pc.SearchRequest, invocation: Invocation, timeout: float, download: int | None
+        self,
+        provider_id: str,
+        request: pc.SearchRequest,
+        invocation: Invocation,
+        timeout: float,
+        budget: tuple[str, InvocationBudget],
     ) -> _Answer:
         seconds = min(timeout, self._providers.timeout_seconds(provider_id))
         cancellation = _Cancellation()
@@ -263,8 +272,8 @@ class WebSearchHandler:
             operation_id=None,
             provider_id=provider_id,
             deadline_monotonic=self._clock() + seconds,
-            limits=_limits(self._providers.limits(provider_id), download),
-            budget_handle=f"{invocation.request_id}:{provider_id}",
+            limits=_limits(self._providers.limits(provider_id), budget[1].download_bytes),
+            budget_handle=budget[0],
             resource_scope=(),
             resources=_NoResources(),
             cancellation=cancellation,
@@ -319,7 +328,7 @@ class WebSearchHandler:
         invocation: Invocation,
         owner: Owner,
         timeout: float,
-        download: int | None,
+        budget: tuple[str, InvocationBudget],
     ) -> tuple[_Answer, dict[str, Any]]:
         """One provider's page, from the cache or live as freshness allows, with its provenance."""
         key = self._cache.key(owner, provider_id, request)
@@ -342,7 +351,7 @@ class WebSearchHandler:
             )
             detail = "no retained results; no live search was made"
             return answer, {"name": "freshness", "status": "unsupported", "provider": provider_id, "detail": detail}
-        answer = await self._search_one(provider_id, request, invocation, timeout, download)
+        answer = await self._search_one(provider_id, request, invocation, timeout, budget)
         if answer.result is not None and answer.outcome == "completed":
             self._cache.put(key, answer.result)
         observed = answer.result.observed_at if answer.result is not None else None
@@ -413,16 +422,23 @@ class WebSearchHandler:
         ]
 
         answers: dict[str, tuple[_Answer, dict[str, Any]]] = {}
+        shared = InvocationBudget(
+            deadline=self._clock() + timeout,
+            download_bytes=self._requested("max_download_bytes", execution),
+            output_bytes=self._requested("max_output_bytes", execution),
+        )
+        handle = LEDGER.open(shared)
 
         async def run(provider_id: str) -> None:
             page = dataclasses.replace(request, continuation=continuations.get(provider_id))
-            answers[provider_id] = await self._obtain(
-                provider_id, page, invocation, owner, timeout, execution.get("max_download_bytes")
-            )
+            answers[provider_id] = await self._obtain(provider_id, page, invocation, owner, timeout, (handle, shared))
 
-        async with anyio.create_task_group() as group:
-            for provider_id in fetch:
-                group.start_soon(run, provider_id)
+        try:
+            async with anyio.create_task_group() as group:
+                for provider_id in fetch:
+                    group.start_soon(run, provider_id)
+        finally:
+            LEDGER.close(handle)
         fetched = [answers[provider_id][0] for provider_id in fetch]
         for answer in fetched:
             issues.extend(answer.issues)
@@ -504,6 +520,11 @@ class WebSearchHandler:
                 )
             )
         return ToolOutcome(Status.PARTIAL if partial else Status.COMPLETED, result=result, issues=issues)
+
+    def _requested(self, name: str, execution: Mapping[str, Any]) -> int:
+        """The lower of the operator's limit and the request's own, for one shared allowance."""
+        limit = int(self._limits[name])
+        return min(limit, int(execution[name])) if name in execution else limit
 
     def _candidates(self, answer: _Answer) -> list[Candidate]:
         assert answer.result is not None  # noqa: S101 - only answered providers reach here

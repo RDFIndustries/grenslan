@@ -65,6 +65,7 @@ from grenslan.providers.contract import (
 from grenslan.providers.registry import ConfigurationProblem, Implementation, InstanceSettings
 from grenslan.searxng.bundled import BundledSearxng, BundledSettings, SearxngUnavailable
 from grenslan.searxng.settings import ENGINE_NAME
+from grenslan.service.execution import LEDGER, BudgetExhausted
 
 IMPLEMENTATION_ID = "searxng"
 MANIFEST = Path(__file__).with_name("manifest.json")
@@ -137,6 +138,9 @@ class Reply:
         return next((value for key, value in self.headers if key.lower() == name.lower()), None)
 
 
+_BUDGET_EXHAUSTED = "the request's download budget is exhausted"
+
+
 class TransportFailure(Exception):
     def __init__(self, code: IssueCode, message: str, *, retryable: bool) -> None:
         super().__init__(message)
@@ -147,7 +151,7 @@ class Transport(Protocol):
     async def start(self) -> None: ...
     async def stop(self) -> None: ...
     async def healthy(self) -> bool: ...
-    async def search(self, form: bytes, *, max_bytes: int) -> Reply: ...
+    async def search(self, form: bytes, *, max_bytes: int, budget_handle: str | None = None) -> Reply: ...
 
 
 FORM_HEADERS = (("Content-Type", "application/x-www-form-urlencoded"), ("Accept", "application/json"))
@@ -173,7 +177,7 @@ class BundledTransport:
     async def healthy(self) -> bool:
         return self._pool is not None and await self._bundled.healthy()
 
-    async def search(self, form: bytes, *, max_bytes: int) -> Reply:
+    async def search(self, form: bytes, *, max_bytes: int, budget_handle: str | None = None) -> Reply:
         if self._pool is None:
             raise TransportFailure("provider_unavailable", "bundled SearXNG is not running", retryable=True)
         headers = [(name.encode(), value.encode()) for name, value in FORM_HEADERS]
@@ -184,6 +188,11 @@ class BundledTransport:
                     body.extend(chunk)
                     if len(body) > max_bytes:
                         raise TransportFailure("resource_limit", "the SearXNG response is too large", retryable=False)
+                    if budget_handle is not None:
+                        try:
+                            LEDGER.charge(budget_handle, len(chunk))
+                        except BudgetExhausted:
+                            raise TransportFailure("resource_limit", _BUDGET_EXHAUSTED, retryable=False) from None
                 return Reply(
                     response.status,
                     tuple((key.decode("latin-1"), value.decode("latin-1")) for key, value in response.headers),
@@ -222,11 +231,16 @@ class ExternalTransport:
             return False
         return response.status == 200
 
-    async def search(self, form: bytes, *, max_bytes: int) -> Reply:
+    async def search(self, form: bytes, *, max_bytes: int, budget_handle: str | None = None) -> Reply:
         client = self._require()
         try:
             client_reply = await client.request(
-                "POST", f"{self._base}/search", headers=FORM_HEADERS, body=form, timeout=self._timeout
+                "POST",
+                f"{self._base}/search",
+                headers=FORM_HEADERS,
+                body=form,
+                timeout=self._timeout,
+                budget_handle=budget_handle,
             )
         except OutboundError as error:
             raise _outbound_failure(error) from error
@@ -244,6 +258,8 @@ def _outbound_failure(error: OutboundError) -> TransportFailure:
         return TransportFailure("timeout", "the SearXNG instance did not respond in time", retryable=True)
     if error.kind == "too_large":
         return TransportFailure("resource_limit", "the SearXNG response is too large", retryable=False)
+    if error.kind == "budget":
+        return TransportFailure("resource_limit", _BUDGET_EXHAUSTED, retryable=False)
     if error.kind == "tls":
         return TransportFailure("network_error", "TLS verification of the SearXNG instance failed", retryable=False)
     return TransportFailure(
@@ -417,7 +433,9 @@ class SearxngProvider:
                 nonlocal reply, failure
                 with anyio.move_on_after(remaining):
                     try:
-                        reply = await self._transport.search(form, max_bytes=self._max_bytes)
+                        reply = await self._transport.search(
+                            form, max_bytes=self._max_bytes, budget_handle=context.budget_handle
+                        )
                     except TransportFailure as error:
                         failure = error
                 tasks.cancel_scope.cancel()

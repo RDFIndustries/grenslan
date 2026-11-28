@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Literal
 
-FailureKind = Literal["denied", "unresolved", "connect", "tls", "timeout", "redirect_limit", "too_large", "protocol"]
+FailureKind = Literal[
+    "denied", "unresolved", "connect", "tls", "timeout", "redirect_limit", "too_large", "budget", "protocol"
+]
 
 
 class OutboundError(Exception):

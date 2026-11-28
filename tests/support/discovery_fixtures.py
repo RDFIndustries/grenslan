@@ -28,6 +28,7 @@ from grenslan.providers.contract import (
     SearchResult,
 )
 from grenslan.providers.registry import InstanceSettings
+from grenslan.service.execution import LEDGER, InvocationBudget
 
 LIMITS = {"timeout_ms": 10_000, "max_download_bytes": 1_000_000, "max_concurrency": 4}
 DISCLOSURE = {
@@ -79,6 +80,7 @@ class Sent:
     headers: tuple[tuple[str, str], ...]
     body: bytes | None
     credential: Credential | None
+    budget_handle: str | None = None
 
     @property
     def path(self) -> str:
@@ -118,8 +120,9 @@ class ScriptedFetcher:
         body: bytes | None,
         credential: Credential | None,
         timeout: float,
+        budget_handle: str | None = None,
     ) -> Reply:
-        self.sent.append(Sent(method, url, tuple(headers), body, credential))
+        self.sent.append(Sent(method, url, tuple(headers), body, credential, budget_handle))
         if self.delay:
             await anyio.sleep(self.delay)
         if not self.replies:
@@ -159,7 +162,7 @@ def context(deadline: float = 10.0, cancellation: _Cancellation | None = None) -
             max_redirects=0,
             max_retries=0,
         ),
-        budget_handle="budget",
+        budget_handle=LEDGER.open(InvocationBudget(deadline=0.0, download_bytes=1 << 40, output_bytes=1)),
         resource_scope=(),
         resources=None,  # type: ignore[arg-type]
         cancellation=cancellation or _Cancellation(),

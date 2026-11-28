@@ -32,6 +32,7 @@ from grenslan.discovery.api import (
     MAX_PAGE,
     ApiFailure,
     ApiSearchProvider,
+    CallScope,
     OutboundFetcher,
     Pacer,
     base_url,
@@ -135,7 +136,7 @@ class CrossrefProvider(ApiSearchProvider):
         self._mailto = mailto
 
     async def query(
-        self, request: SearchRequest, deadline: float
+        self, request: SearchRequest, scope: CallScope
     ) -> tuple[list[Discovery], list[ConstraintDisposition], str | None, tuple[Issue, ...]]:
         offset = offset_of(request.continuation)
         asked = min(request.max_results, MAX_PAGE)
@@ -159,7 +160,7 @@ class CrossrefProvider(ApiSearchProvider):
         if self._mailto is not None:
             parameters.append(("mailto", self._mailto))
         reply = await self.call(
-            "GET", "/works?" + urlencode(parameters), deadline, headers=(("Accept", "application/json"),)
+            "GET", "/works?" + urlencode(parameters), scope, headers=(("Accept", "application/json"),)
         )
         data = json_object(reply)
         message = data.get("message")

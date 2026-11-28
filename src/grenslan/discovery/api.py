@@ -97,6 +97,14 @@ class Reply:
         return next((value for key, value in self.headers if key.lower() == name), None)
 
 
+@dataclass(frozen=True, slots=True)
+class CallScope:
+    """What every request of one search shares: its monotonic deadline and its budget handle."""
+
+    deadline: float
+    budget_handle: str | None
+
+
 class ApiFailure(Exception):
     """A search that cannot produce results; carries the issue to report."""
 
@@ -126,6 +134,7 @@ class Fetcher(Protocol):
         body: bytes | None,
         credential: Credential | None,
         timeout: float,
+        budget_handle: str | None = None,
     ) -> Reply: ...
 
 
@@ -160,12 +169,19 @@ class OutboundFetcher:
         body: bytes | None,
         credential: Credential | None,
         timeout: float,
+        budget_handle: str | None = None,
     ) -> Reply:
         if self._client is None:
             raise ApiFailure("provider_unavailable", "the provider is not initialized", retryable=True)
         try:
             response = await self._client.request(
-                method, url, headers=headers, body=body, credential=credential, timeout=timeout
+                method,
+                url,
+                headers=headers,
+                body=body,
+                credential=credential,
+                timeout=timeout,
+                budget_handle=budget_handle,
             )
         except OutboundError as error:
             raise _outbound_failure(error) from None
@@ -179,6 +195,8 @@ def _outbound_failure(error: OutboundError) -> ApiFailure:
         return ApiFailure("timeout", "the provider did not respond in time", retryable=True, outcome="timed_out")
     if error.kind == "too_large":
         return ApiFailure("resource_limit", "the provider's response is too large")
+    if error.kind == "budget":
+        return ApiFailure("resource_limit", "the request's download budget is exhausted")
     if error.kind == "tls":
         return ApiFailure("network_error", "TLS verification of the provider failed")
     if error.kind == "redirect_limit":
@@ -491,7 +509,7 @@ class ApiSearchProvider:
         return None
 
     async def query(
-        self, request: SearchRequest, deadline: float
+        self, request: SearchRequest, scope: CallScope
     ) -> tuple[list[Discovery], list[ConstraintDisposition], str | None, tuple[Issue, ...]]:
         """Items, applied constraints, continuation and any partial-result issues; raises ``ApiFailure``."""
         raise NotImplementedError
@@ -504,14 +522,14 @@ class ApiSearchProvider:
         self,
         method: str,
         path: str,
-        deadline: float,
+        scope: CallScope,
         *,
         headers: Sequence[tuple[str, str]] = (),
         body: bytes | None = None,
     ) -> Reply:
         """Send one paced request and return a successful reply; raises ``ApiFailure`` otherwise."""
-        async with self._pacer.slot(deadline):
-            remaining = deadline - time.monotonic()
+        async with self._pacer.slot(scope.deadline):
+            remaining = scope.deadline - time.monotonic()
             if remaining <= 0:
                 raise ApiFailure("timeout", "the request deadline has passed", retryable=True, outcome="timed_out")
             reply = await self._fetcher.fetch(
@@ -521,6 +539,7 @@ class ApiSearchProvider:
                 body=body,
                 credential=self.credential(),
                 timeout=remaining,
+                budget_handle=scope.budget_handle,
             )
         if reply.status == 200:
             return reply
@@ -578,7 +597,7 @@ class ApiSearchProvider:
                 nonlocal found, failure
                 with anyio.move_on_after(max(0.0, context.deadline_monotonic - time.monotonic())):
                     try:
-                        found = await self.query(request, context.deadline_monotonic)
+                        found = await self.query(request, CallScope(context.deadline_monotonic, context.budget_handle))
                     except ApiFailure as error:
                         failure = error
                 tasks.cancel_scope.cancel()

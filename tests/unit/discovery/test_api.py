@@ -12,7 +12,7 @@ import pytest
 from outbound_fixtures import FixtureServer, fixture_server
 
 from grenslan.config.secrets import SecretUnavailable
-from grenslan.discovery import api, github
+from grenslan.discovery import api, arxiv, crossref, github, openalex, pubmed
 from grenslan.discovery.api import (
     MAX_OFFSET,
     ApiFailure,
@@ -29,7 +29,9 @@ from grenslan.discovery.api import (
     take_page,
     text,
 )
+from grenslan.network.errors import OutboundError
 from grenslan.network.policy import NetworkPolicy
+from grenslan.providers.contract import Category
 from grenslan.providers.registry import ConfigurationProblem
 
 from discovery_fixtures import (
@@ -432,3 +434,31 @@ async def test_oversized_answers_and_unapproved_destinations_are_refused(server:
         await fetcher.stop()
     assert big.value.issue.code == "resource_limit"
     assert denied.value.issue.code == "access_restricted"
+
+
+# Shared budget
+
+
+@pytest.mark.parametrize(
+    ("module", "host", "category"),
+    [
+        (arxiv, "export.arxiv.org", "academic"),
+        (crossref, "api.crossref.org", "academic"),
+        (pubmed, "eutils.ncbi.nlm.nih.gov", "academic"),
+        (openalex, "api.openalex.org", "academic"),
+        (github, "api.github.com", "software"),
+    ],
+)
+async def test_every_request_carries_the_invocation_budget_handle(module: Any, host: str, category: Category) -> None:
+    searcher = await started(module.create(instance(host)))
+    fetcher = scripted(searcher, status(500), status(500))
+    shared = context()
+    await searcher.search(request(category=category), shared)
+    assert fetcher.sent
+    assert {sent.budget_handle for sent in fetcher.sent} == {shared.budget_handle}
+
+
+def test_an_exhausted_budget_is_a_resource_limit() -> None:
+    failure = api._outbound_failure(OutboundError("budget", "the request's download budget is exhausted"))
+    assert failure.issue.code == "resource_limit"
+    assert failure.issue.retryable is False

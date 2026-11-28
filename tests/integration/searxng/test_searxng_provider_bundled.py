@@ -22,6 +22,7 @@ from grenslan.config.provider_config import validate_provider_config
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.contract import Limits, ProviderExecutionContext, SearchRequest
 from grenslan.providers.runtime import ProviderSet
+from grenslan.service.execution import LEDGER, InvocationBudget
 
 from config_fixtures import connected_config
 
@@ -80,7 +81,8 @@ async def test_the_configured_provider_starts_searches_and_reports_unreachable_e
         assert providers.eligible("search", "search.query") == ("searx",)
         context = ProviderExecutionContext(
             request_id="r1", operation_id=None, provider_id="searx", deadline_monotonic=time.monotonic() + 10,
-            limits=Limits(*(1_000_000,) * 10, max_redirects=0, max_retries=0), budget_handle="b1",
+            limits=Limits(*(1_000_000,) * 10, max_redirects=0, max_retries=0),
+            budget_handle=LEDGER.open(InvocationBudget(deadline=0.0, download_bytes=1 << 40, output_bytes=1)),
             resource_scope=(), resources=None,  # type: ignore[arg-type]
             cancellation=_NeverCancelled(), network_scope_id="searxng_engines", disclosure_scope_id="search_queries",
         )  # fmt: skip

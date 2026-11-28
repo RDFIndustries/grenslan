@@ -30,6 +30,7 @@ from grenslan.discovery.api import (
     MAX_PAGE,
     ApiFailure,
     ApiSearchProvider,
+    CallScope,
     OutboundFetcher,
     Pacer,
     base_url,
@@ -143,7 +144,7 @@ class ArxivProvider(ApiSearchProvider):
     )
 
     async def query(
-        self, request: SearchRequest, deadline: float
+        self, request: SearchRequest, scope: CallScope
     ) -> tuple[list[Discovery], list[ConstraintDisposition], str | None, tuple[Issue, ...]]:
         offset = offset_of(request.continuation)
         terms, dispositions = search_query(request)
@@ -160,7 +161,7 @@ class ArxivProvider(ApiSearchProvider):
         reply = await self.call(
             "POST",
             "/api/query",
-            deadline,
+            scope,
             headers=(("Content-Type", "application/x-www-form-urlencoded"), ("Accept", "application/atom+xml")),
             body=form,
         )

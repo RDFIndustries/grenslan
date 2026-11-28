@@ -12,6 +12,7 @@ import anyio
 import pytest
 from outbound_fixtures import FixtureServer, fixture_server
 
+from grenslan.network.errors import OutboundError
 from grenslan.providers.contract import (
     LifecycleContext,
     Limits,
@@ -21,6 +22,7 @@ from grenslan.providers.contract import (
 from grenslan.providers.registry import ConfigurationProblem, InstanceSettings
 from grenslan.searxng import provider as searxng
 from grenslan.searxng.provider import Reply, SearxngProvider, TransportFailure
+from grenslan.service.execution import LEDGER, InvocationBudget
 
 LIMITS = {"timeout_ms": 10_000, "max_download_bytes": 1_000_000, "max_concurrency": 4}
 DISCLOSURE = {
@@ -152,6 +154,7 @@ class ScriptedTransport:
         self.reply = reply
         self.delay = delay
         self.forms: list[dict[str, list[str]]] = []
+        self.budget_handles: list[str | None] = []
 
     async def start(self) -> None:
         pass
@@ -162,8 +165,9 @@ class ScriptedTransport:
     async def healthy(self) -> bool:
         return True
 
-    async def search(self, form: bytes, *, max_bytes: int) -> Reply:
+    async def search(self, form: bytes, *, max_bytes: int, budget_handle: str | None = None) -> Reply:
         self.forms.append(parse_qs(form.decode()))
+        self.budget_handles.append(budget_handle)
         await anyio.sleep(self.delay)
         if isinstance(self.reply, Exception):
             raise self.reply
@@ -191,11 +195,14 @@ class _Cancellation:
         await self.event.wait()
 
 
+OPEN_BUDGET = InvocationBudget(deadline=0.0, download_bytes=1 << 40, output_bytes=1)
+
+
 def context(timeout: float = 5.0, cancellation: _Cancellation | None = None) -> ProviderExecutionContext:
     limits = Limits(*(1_000_000,) * 10, max_redirects=0, max_retries=0)
     return ProviderExecutionContext(
         request_id="r1", operation_id=None, provider_id="searx", deadline_monotonic=time.monotonic() + timeout,
-        limits=limits, budget_handle="b1", resource_scope=(), resources=None,  # type: ignore[arg-type]
+        limits=limits, budget_handle=LEDGER.open(OPEN_BUDGET), resource_scope=(), resources=None,  # type: ignore[arg-type]
         cancellation=cancellation or _Cancellation(), network_scope_id="engines", disclosure_scope_id="search_queries",
     )  # fmt: skip
 
@@ -545,3 +552,19 @@ async def test_an_invalid_continuation_is_refused_without_sending(continuation: 
     outcome = await provider(transport).search(search(continuation=continuation), context())
     assert (outcome.outcome, outcome.issues[0].code) == ("failed", "invalid_request")
     assert transport.forms == []
+
+
+# Shared budget
+
+
+async def test_the_search_carries_the_invocation_budget_handle() -> None:
+    transport = ScriptedTransport(reply([result("https://example.org/a")]))
+    shared = context()
+    await provider(transport).search(search(), shared)
+    assert transport.budget_handles == [shared.budget_handle]
+
+
+def test_an_exhausted_budget_is_a_resource_limit() -> None:
+    failure = searxng._outbound_failure(OutboundError("budget", "the request's download budget is exhausted"))
+    assert failure.issue.code == "resource_limit"
+    assert failure.issue.retryable is False
