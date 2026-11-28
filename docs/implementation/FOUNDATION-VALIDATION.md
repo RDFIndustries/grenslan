@@ -921,3 +921,12 @@ Limitations:
 - Rules are matched with Python's regular expressions. Every bundled pattern compiles, but no corpus compares the results with ClearURLs' JavaScript behaviour beyond the cases tested.
 - The bundled copy ages. Operators who want current rules schedule the update command.
 
+Scheduling examples (`docker/README.md`, "Keeping tracker rules current"): host cron, restricted networks and a Kubernetes CronJob. The update is scheduled outside the container, which keeps T3 ("Grenslan never fetches the rules by itself"). Checked on 2026-11-28 with the existing `grenslan:dev` image, built before the tracker command, using `--network none`:
+- under `--read-only`, uid 10001 can create a file in a mounted rules directory and rename it into place;
+- the image has `sh`, whose `kill` builtin the CronJob uses;
+- `grenslan serve` runs as PID 1. `docker kill -s HUP` and `docker exec … sh -c 'kill -HUP 1'` each reload it (`reload: credentials and issuers replaced`), and it keeps running.
+
+Not yet verified:
+- `tracker-rules update` inside a rebuilt image. The rebuild failed because the host's `docker0` bridge was missing, and dockerd was not restarted.
+- The Kubernetes manifests have not been applied to a cluster.
+

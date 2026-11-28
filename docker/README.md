@@ -60,6 +60,152 @@ provider searxng_bundled: initializing -> unavailable (provider_unavailable: Sea
 
 Hosts with `user.max_user_namespaces=0` fail closed the same way.
 
+## Keeping tracker rules current
+
+The image's bundled ClearURLs rules are pinned, so they age. Grenslan never fetches newer rules by itself (SERVICE-CONFIGURATION.md §7b). To keep them current, schedule `grenslan tracker-rules update` from outside the container and send `SIGHUP` after each successful update. The update runs the same validation and outbound enforcement as the service. If it fails, the file stays unchanged and no reload is sent.
+
+### Setup
+
+1. Mount a writable directory for the rules. Mount the directory, not a single file, because the update replaces the file by renaming a temporary file next to it.
+
+   ```sh
+   install -d -o 10001 -g 10001 -m 0755 /srv/grenslan/tracker-rules
+   ```
+
+   Then add this to the `docker run` command above:
+
+   ```sh
+   -v /srv/grenslan/tracker-rules:/var/lib/grenslan/tracker-rules
+   ```
+
+2. Fetch the rules once, before setting `tracker_rules_file`. A missing or invalid rules file stops startup.
+
+   ```sh
+   docker exec grenslan grenslan tracker-rules update --output /var/lib/grenslan/tracker-rules/rules.json
+   ```
+
+3. In `service.yaml`, set:
+
+   ```yaml
+   tracker_rules_file: /var/lib/grenslan/tracker-rules/rules.json
+   ```
+
+4. Apply it:
+
+   ```sh
+   docker kill -s HUP grenslan
+   ```
+
+   The log shows `reload: tracker rules in use: operator rules file (SHA-256 …)`, and `capabilities_get` names the same file.
+
+### Scheduling with host cron
+
+ClearURLs changes every one to two weeks, so a weekly run is enough. Put this in `/etc/cron.d/grenslan-tracker-rules`:
+
+```
+# Weekly, Monday 04:17. The reload is sent only if the update succeeded.
+17 4 * * 1  root  docker exec grenslan grenslan tracker-rules update --output /var/lib/grenslan/tracker-rules/rules.json && docker kill -s HUP grenslan
+```
+
+- **The account that runs this:** it needs access to the Docker daemon. That is root, or a member of the `docker` group, which is equivalent to root. Do not give that access to the Grenslan container itself.
+- **Output and failures:** cron mails or logs the command's output, depending on the host. A failed update exits nonzero with the reason, for example a digest mismatch, a validation problem or a refused connection. Grenslan keeps the rules it already has.
+- **systemd timers:** the same command can run as a oneshot service with a weekly timer.
+
+### Restricted networks
+
+Run the update on a connected machine, with the same image and no configuration:
+
+```sh
+mkdir -p out && chown 10001:10001 out
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -v "$PWD/out:/out" grenslan:dev tracker-rules update --output /out/rules.json
+```
+
+Then copy `out/rules.json` into `/srv/grenslan/tracker-rules/` on the restricted host and send `SIGHUP`. Copy it under a temporary name in that directory and rename it into place, so the service never reads a partial file. The service validates the file again when it loads it.
+
+### Kubernetes CronJob
+
+In Kubernetes, the CronJob runs the update inside a running Grenslan pod with `kubectl exec`, then signals each pod. This assumes:
+- the Grenslan Deployment mounts a PersistentVolumeClaim at `/var/lib/grenslan/tracker-rules`, with `securityContext.fsGroup: 10001` so it is writable;
+- the pods are labelled `app.kubernetes.io/name: grenslan`, and the container is named `grenslan`;
+- the steps in "Setup" were done once (`kubectl exec` instead of `docker exec`).
+
+With more than one replica, the claim must be `ReadWriteMany`, so that every pod reads the same file.
+
+```yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: grenslan-tracker-rules
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: grenslan-tracker-rules
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: grenslan-tracker-rules
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: grenslan-tracker-rules
+subjects:
+  - kind: ServiceAccount
+    name: grenslan-tracker-rules
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: grenslan-tracker-rules
+spec:
+  schedule: "17 4 * * 1"          # weekly, Monday 04:17
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          serviceAccountName: grenslan-tracker-rules
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: update
+              # Any image that provides kubectl and sh. Pin it by digest.
+              image: registry.example.com/kubectl@sha256:<digest>
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: ["ALL"] }
+              command: ["/bin/sh", "-ec"]
+              args:
+                - |
+                  pods=$(kubectl get pods -l app.kubernetes.io/name=grenslan \
+                    --field-selector=status.phase=Running -o name)
+                  [ -n "$pods" ] || { echo "no running Grenslan pod" >&2; exit 1; }
+                  first=$(echo "$pods" | head -n 1)
+                  kubectl exec "$first" -c grenslan -- \
+                    grenslan tracker-rules update --output /var/lib/grenslan/tracker-rules/rules.json
+                  for pod in $pods; do
+                    kubectl exec "$pod" -c grenslan -- sh -c 'kill -HUP 1'
+                  done
+```
+
+`pods/exec` lets the job's service account run any command in any pod in the namespace, including Grenslan's, which can read its TLS key and provider secrets. Keep Grenslan in its own namespace so that grant stays narrow. If that grant is unacceptable, an alternative is a CronJob that runs the Grenslan image itself to write the shared claim, followed by `kubectl rollout restart deployment/grenslan`, which needs only `patch` on that Deployment. A restart applies the file too, but it interrupts requests in progress, which `SIGHUP` does not.
+
 ## Smoke test
 
 ```sh

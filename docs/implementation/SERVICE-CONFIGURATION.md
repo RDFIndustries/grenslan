@@ -183,7 +183,7 @@ Tracking parameters are removed from the URLs of every search result, from every
 
 - **Bundled rules:** an unmodified, pinned copy of the ClearURLs database (LGPL-3.0), recorded in the [dependency inventory](DEPENDENCIES.md#bundled-data-clearurls-rules). Startup refuses a copy that does not match its recorded SHA-256.
 - **Operator rules:** `tracker_rules_file` names a newer copy. It is validated like a key-set file: strict UTF-8 JSON of at most 4 MiB, exactly the ClearURLs structure, at most 2,000 providers and 50,000 patterns of at most 2,000 characters, and every pattern must compile. An invalid file stops startup, or is rejected by `SIGHUP` with nothing changed. Problems name a location such as `/providers/3/rules/2`, never file content.
-- **Updating:** Grenslan never fetches rules by itself. `grenslan tracker-rules update --output FILE` fetches them (Section 8); the operator then sends `SIGHUP`.
+- **Updating:** Grenslan never fetches rules by itself. `grenslan tracker-rules update --output FILE` fetches them (Section 8); the operator then sends `SIGHUP`. `docker/README.md` ("Keeping tracker rules current") gives scheduling examples for host cron, restricted networks and a Kubernetes CronJob.
 
 What is applied, per URL, for every rules provider whose `urlPattern` matches and whose `exceptions` do not:
 1. A `redirections` match whose target is an `http` or `https` URL unwraps it (for example a search engine's `/url?q=` link), percent-decoded, and the target is cleaned in turn, at most five times.
