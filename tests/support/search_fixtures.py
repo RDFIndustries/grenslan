@@ -15,6 +15,7 @@ from grenslan.providers.contract import Discovery
 from grenslan.providers.registry import ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
 from grenslan.search.image_search import ImageSearchHandler
+from grenslan.search.urls import UrlCleaner
 from grenslan.search.web_search import WebSearchHandler
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ArgumentLimits, DispatchKind, ToolDispatcher
@@ -61,10 +62,11 @@ class Search:
         limits: dict[str, int],
         cache: dict[str, Any],
         tool: str = "web_search",
+        cleaner: UrlCleaner | None = None,
     ) -> None:
         self.clock = Clock()
         self.tool = tool
-        handler = HANDLERS[tool](providers=providers, limits=limits, cache=cache, clock=self.clock)
+        handler = HANDLERS[tool](providers=providers, limits=limits, cache=cache, clock=self.clock, cleaner=cleaner)
         self.calls: dict[str, Calls] = fixtures.calls
         self.dispatcher = ToolDispatcher(
             REGISTRY,
@@ -90,6 +92,7 @@ async def searcher(
     timeout_ms: int = 2000,
     cache: dict[str, Any] | None = None,
     tool: str = "web_search",
+    cleaner: UrlCleaner | None = None,
     **limits: int,
 ) -> Search:
     fixtures = FixtureSet(behaviours=dict(behaviours))
@@ -99,7 +102,7 @@ async def searcher(
     )
     providers = await ProviderSet.start(config, registry)
     limits = {**config.data["limits"], **limits}
-    return Search(providers, fixtures, limits, {**config.data["cache"], **(cache or {})}, tool)
+    return Search(providers, fixtures, limits, {**config.data["cache"], **(cache or {})}, tool, cleaner)
 
 
 def urls(envelope: dict[str, Any]) -> list[str]:

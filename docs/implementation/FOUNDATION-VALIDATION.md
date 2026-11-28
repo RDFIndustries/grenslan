@@ -859,11 +859,11 @@ The arXiv, Crossref, PubMed, OpenAlex and GitHub adapters are `SearchProvider` i
 | `discovery/github.py` | API version `2026-03-10`. Repository search (`software`) anonymously or with a token; code search (`technical`) only with one. Best-match order; no popularity sort is requested. Primary and secondary rate limits are honoured until the reset or `Retry-After`; `incomplete_results` makes the result partial; queries over 256 characters are refused unsent. Records: URL, name, description, SPDX licence (not `NOASSERTION`). | PC-019 |
 | `service_config.py` | Optional `secrets.directory` (absolute path) and its override `GRENSLAN_SECRETS_DIRECTORY`. | PC-022 |
 
-Interpretations for review:
-- **`allow_credentials`.** An adapter with a credential requires a disclosure scope that sets `allow_credentials`, because its API key or token is disclosed to an external destination. The decision register does not say what the flag governs. This reading is the more restrictive one.
-- **Provider ordering.** OpenAlex's relevance includes a capped boost for citation counts, and GitHub's best match is its own. Grenslan passes both orders on unchanged and adds no weighting. Each is disclosed in the adapter's limitations. The preflight left OpenAlex's boost as an open review item.
-- **Queries in URLs.** Crossref, OpenAlex and GitHub accept searches only by GET, so the query is in the URL sent to them; each adapter's limitations say so. arXiv and PubMed use POST.
-- **Secret rotation.** Secrets are read when providers start, so a rotated secret takes effect at restart, like the rest of the provider configuration. They are not re-read on `SIGHUP`.
+Interpretations, confirmed by the maintainer on 2026-11-28 unless noted:
+- **`allow_credentials`.** An adapter with a credential requires a disclosure scope that sets `allow_credentials`, because its API key or token is disclosed to an external destination. The decision register does not say what the flag governs; the maintainer confirmed this more restrictive reading.
+- **Provider ordering.** OpenAlex's relevance includes a capped boost for citation counts, and GitHub's best match is its own. Grenslan passes both orders on unchanged and adds no weighting. Each is disclosed in the adapter's limitations. The maintainer accepted this, and may revisit OpenAlex's citation boost.
+- **Queries in URLs.** Crossref, OpenAlex and GitHub accept searches only by GET, so the query is in the URL sent to them; each adapter's limitations say so. arXiv and PubMed use POST. Accepted by the maintainer.
+- **Secret rotation.** Secrets are read when providers start, so a rotated secret takes effect at restart, like the rest of the provider configuration. They are not re-read on `SIGHUP`. (Not yet reviewed.)
 
 Validation on 2026-11-28 (same environment):
 - `scripts/check.sh` passed with 1537 tests. New: 109 adapter, shared-base and registration tests, 24 secret-store tests, and 4 service-configuration tests. One registration test confirms that `capabilities_get` lists the arXiv and NCBI notices among the `web_search` limitations.
@@ -887,5 +887,37 @@ Validation on 2026-11-28 (same environment):
 
   No response was stored or committed. Keyed behaviour (NCBI key, OpenAlex key, GitHub token and code search) has not been checked live, because no credentials were used.
 
-Still to do in F06: tracker rules T1–T4, starting with the ClearURLs licence check.
+#### Tracker removal
+
+Decisions T1–T5 (SEARXNG-EGRESS.md §4). The maintainer confirmed on 2026-11-28 that the rules are bundled under LGPL-3.0, and that redirect unwrapping is applied but `completeProvider` and `forceRedirection` are not.
+
+| Component | Behaviour | Basis |
+|---|---|---|
+| `search/clearurls/` | Unmodified ClearURLs `data.min.json`, commit `7c30a16c`, with `SOURCE.json` (URL, commit, SHA-256, licence), `NOTICE.txt`, LGPL-3.0 `LICENSE` and GPL-3.0 `COPYING`. Installed with the package. Startup refuses a copy that does not match its recorded digest. | T1 |
+| `search/tracker_rules.py` | Validates a rules file: strict UTF-8 JSON, at most 4 MiB, exactly the ClearURLs structure, at most 2,000 providers and 50,000 patterns of at most 2,000 characters each, and every pattern must compile. Problems give a location, never content. Cleaning applies matching providers, minus their exceptions: it unwraps redirects to `http` or `https` targets (at most 5 deep), removes `rawRules` matches, and removes parameters whose whole name matches, in the query and the fragment. The rest keep their order and encoding. URLs over 8,192 characters are left unchanged. | T2, T5 |
+| `service_config.py`, `deployment.py` | Optional `tracker_rules_file` and `GRENSLAN_TRACKER_RULES_FILE`. `check-config` and startup load the rules, and an invalid file is a configuration problem. `SIGHUP` validates them with the rest of the service file and replaces them atomically. An invalid file changes nothing, not even credentials. | T2, T4 |
+| `search/tracker_update.py`, `cli.py` | `grenslan tracker-rules update --output FILE` fetches over verified HTTPS through outbound enforcement limited to the source hosts, with no redirects. It checks the published SHA-256, validates the rules, and replaces the file atomically (fsync, rename, directory fsync). On failure the file is unchanged. | T3 |
+| `runner.py`, `capabilities.py` | `web_search` and `image_search` use one cleaner for every provider's result, image, page and thumbnail URLs. `url` holds the cleaned URL only. `capabilities_get` names the rules in use among both tools' limitations, read at each call. | T5, AD-372 |
+
+Validation on 2026-11-28 (same environment):
+- `scripts/check.sh` passed with 1604 tests. New tests:
+  - 49 rule tests, covering cleaning, the bundled copy and its digest, tampering, validation and the search handlers;
+  - 12 update-command tests, using a scripted fetch;
+  - 3 reload and configuration tests in `test_deployment.py`;
+  - 1 service-configuration test;
+  - 1 capabilities test;
+  - 1 end-to-end test: a running service cleans a tracked URL with the bundled rules and says so in `capabilities_get`.
+- **Mutation checks:** 16 weakenings were each caught. They covered exceptions, whole-name matching, the redirect-target check, raw rules, the bundle digest, the URL length bound, the pattern-count bound, unknown fields, the published digest, cleanup after a failed write, the reload replacing and validating the rules, and the runner passing the cleaner and the capabilities note. The runner mutation first survived; the end-to-end test was added for it.
+- **Live check**, 2026-11-28: `grenslan tracker-rules update` against the default source succeeded. It wrote 206 providers, and the published digest matched. With omitted defaults filled in, the fetched file is equivalent to the bundled commit. It is a different serialization (SHA-256 `3da8352e…`), and the release mirror omits empty fields. Nothing fetched was committed.
+- **The bundled rules on sample URLs:**
+  - `utm_*`, `fbclid` and `gclid` are removed;
+  - a Google `/url?q=` link becomes its cleaned target;
+  - the YouTube `feature` and `si` parameters are removed;
+  - Gmail URLs are left alone by their exception.
+
+  Cleaning takes about 0.1 ms per URL.
+
+Limitations:
+- Rules are matched with Python's regular expressions. Every bundled pattern compiles, but no corpus compares the results with ClearURLs' JavaScript behaviour beyond the cases tested.
+- The bundled copy ages. Operators who want current rules schedule the update command.
 

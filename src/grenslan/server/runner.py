@@ -37,6 +37,7 @@ from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.registry import ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
 from grenslan.search.image_search import ImageSearchHandler
+from grenslan.search.tracker_rules import RuleSet, TrackerCleaner
 from grenslan.search.web_search import WebSearchHandler
 from grenslan.server.app import create_app
 from grenslan.server.authenticator import Authenticator
@@ -47,6 +48,7 @@ from grenslan.server.deployment import (
     exposure_profile,
     ingress_settings,
     load_issuers,
+    load_tracker_rules,
     security_log,
 )
 from grenslan.server.tls import server_ssl_context
@@ -90,6 +92,7 @@ class ValidatedConfiguration:
     providers: ProviderConfig
     authenticator: Authenticator
     tls: ssl.SSLContext
+    tracker_rules: RuleSet
 
 
 def validate_configuration(
@@ -102,11 +105,12 @@ def validate_configuration(
     with _located(paths.service):
         service = load_service_config_file(paths.service, environ, tool_names=frozenset(tools.tool_names))
         authenticator = build_authenticator(service, load_issuers(service))
+        tracker_rules = load_tracker_rules(service)
     tls_files = service.data["tls"]
     tls = server_ssl_context(Path(tls_files["certificate_file"]), Path(tls_files["private_key_file"]))
     with _located(paths.providers):
         providers = load_provider_config_file(paths.providers, implementations.specs())
-    return ValidatedConfiguration(service, providers, authenticator, tls)
+    return ValidatedConfiguration(service, providers, authenticator, tls, tracker_rules)
 
 
 @contextlib.contextmanager
@@ -133,6 +137,7 @@ async def run_service(
     providers = await ProviderSet.start(validated.providers, implementations, secret_store(service))
     try:
         profile = exposure_profile(service)
+        cleaner = TrackerCleaner(validated.tracker_rules)
         capabilities = CapabilitiesHandler(
             registry=tools,
             providers=providers,
@@ -140,13 +145,16 @@ async def run_service(
             profile_name=service.data["tools"]["profile"],
             profile=profile,
             limits=public_limits(validated.providers),
+            notes={"web_search": cleaner.statement, "image_search": cleaner.statement},
         )
-        web_search = WebSearchHandler(
-            providers=providers, limits=validated.providers.data["limits"], cache=validated.providers.data["cache"]
-        )
-        image_search = ImageSearchHandler(
-            providers=providers, limits=validated.providers.data["limits"], cache=validated.providers.data["cache"]
-        )
+        search_settings = {
+            "providers": providers,
+            "limits": validated.providers.data["limits"],
+            "cache": validated.providers.data["cache"],
+            "cleaner": cleaner,
+        }
+        web_search = WebSearchHandler(**search_settings)
+        image_search = ImageSearchHandler(**search_settings)
         handlers: dict[str, ToolHandler] = {
             "capabilities_get": capabilities,
             "web_search": web_search,
@@ -170,7 +178,9 @@ async def run_service(
             security=security_log(service),
         )
         server = uvicorn.Server(_uvicorn_config(app, service, validated.tls))
-        reloader = AccessReloader(paths.service, environ, frozenset(tools.tool_names), service, validated.authenticator)
+        reloader = AccessReloader(
+            paths.service, environ, frozenset(tools.tool_names), service, validated.authenticator, cleaner
+        )
         loop = asyncio.get_running_loop()
         loop.add_signal_handler(signal.SIGHUP, reloader.reload)
         try:

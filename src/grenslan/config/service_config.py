@@ -52,6 +52,8 @@ _OVERRIDES: Mapping[str, tuple[tuple[str, str], str]] = {
     "GRENSLAN_MAX_REQUEST_BYTES": (("ingress", "max_request_bytes"), "integer"),
     "GRENSLAN_TOOLS_PROFILE": (("tools", "profile"), "string"),
     "GRENSLAN_SECRETS_DIRECTORY": (("secrets", "directory"), "string"),
+    # An empty key names a top-level setting.
+    "GRENSLAN_TRACKER_RULES_FILE": (("tracker_rules_file", ""), "string"),
 }
 _DECIMAL = re.compile(r"^[0-9]{1,10}$")
 _LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
@@ -105,6 +107,9 @@ def apply_environment(
             value = _parse_override(kind, environ[variable])
         except ValueError as exc:
             problems.append(ConfigProblem(variable, str(exc)))
+            continue
+        if not key:
+            result[section] = value
             continue
         target = result.setdefault(section, {})
         if isinstance(target, dict):

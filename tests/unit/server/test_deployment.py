@@ -12,6 +12,7 @@ import pytest
 from grenslan.config.loader import ConfigLoadError
 from grenslan.config.service_config import ServiceConfig, validate_service_config
 from grenslan.contracts.registry import ToolRegistry
+from grenslan.search.tracker_rules import TrackerCleaner
 from grenslan.server.auth import AuthenticationFailed, token_digest
 from grenslan.server.deployment import (
     AccessReloader,
@@ -20,6 +21,7 @@ from grenslan.server.deployment import (
     exposure_profile,
     ingress_settings,
     load_issuers,
+    load_tracker_rules,
 )
 from grenslan.service.profiles import ALWAYS_AVAILABLE, PROFILES
 
@@ -253,3 +255,47 @@ def test_reload_applies_environment_overrides_as_at_startup(tmp_path: Path) -> N
     del data["credentials"]["zygos"]
     assert not reload.rewrite(data)
     assert reload.accepts(ZYGOS_TOKEN)
+
+
+# Tracker rules (SEARXNG-EGRESS.md T2, T4)
+
+
+def _rules_file(path: Path, parameter: str) -> Path:
+    path.write_text(json.dumps({"providers": {"all": {"urlPattern": ".*", "rules": [parameter]}}}), encoding="utf-8")
+    return path
+
+
+def test_tracker_rules_default_to_the_bundled_copy() -> None:
+    assert load_tracker_rules(configured(service_data())).description.startswith("bundled ClearURLs rules")
+
+
+def test_an_invalid_tracker_rules_file_is_a_configuration_problem(tmp_path: Path) -> None:
+    bad = tmp_path / "rules.json"
+    bad.write_text('{"providers": {"a": {"urlPattern": "("}}}', encoding="utf-8")
+    with pytest.raises(ConfigLoadError) as excinfo:
+        load_tracker_rules(configured(service_data(tracker_rules_file=str(bad))))
+    assert [(p.location, p.message) for p in excinfo.value.problems] == [
+        ("/tracker_rules_file", "/providers/0/urlPattern: the pattern does not compile")
+    ]
+
+
+def test_reload_replaces_tracker_rules_and_an_invalid_file_changes_nothing(tmp_path: Path) -> None:
+    rules = _rules_file(tmp_path / "rules.json", "first")
+    data = service_data(tracker_rules_file=str(rules))
+    reload = Reload(tmp_path, data)
+    cleaner = TrackerCleaner(load_tracker_rules(reload.config))
+    reload.reloader = AccessReloader(reload.path, {}, TOOLS, reload.config, reload.authenticator, cleaner)
+    assert cleaner.clean("https://a.test/?first=1&second=2") == "https://a.test/?second=2"
+
+    _rules_file(rules, "second")
+    assert reload.rewrite(data)
+    assert cleaner.clean("https://a.test/?first=1&second=2") == "https://a.test/?first=1"
+
+    rules.write_text("{broken", encoding="utf-8")
+    assert not reload.rewrite(data)
+    assert cleaner.clean("https://a.test/?first=1&second=2") == "https://a.test/?first=1"
+    assert reload.accepts(QOR_TOKEN)
+
+    del data["tracker_rules_file"]
+    assert reload.rewrite(data)
+    assert cleaner.rules.description.startswith("bundled ClearURLs rules")

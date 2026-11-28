@@ -48,6 +48,11 @@ credentials:
 # secrets:
 #   directory: /run/secrets
 
+# Optional: a newer ClearURLs rules file, written by
+#   grenslan tracker-rules update --output /srv/grenslan/tracker-rules.json
+# Without it, the bundled rules remove tracking parameters. SIGHUP reloads it.
+# tracker_rules_file: /srv/grenslan/tracker-rules.json
+
 # Optional: accept OAuth access tokens from a trusted issuer. Remove the section
 # to accept only the credentials above.
 oauth:

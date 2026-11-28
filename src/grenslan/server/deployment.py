@@ -19,6 +19,13 @@ from typing import Any
 
 from grenslan.config.loader import DEFAULT_MAX_CONFIG_BYTES, ConfigLoadError, LoadProblem
 from grenslan.config.service_config import ServiceConfig, load_service_config_file
+from grenslan.search.tracker_rules import (
+    RuleSet,
+    TrackerCleaner,
+    TrackerRulesError,
+    bundled_rules,
+    load_rules_file,
+)
 from grenslan.server.app_support import IngressSettings
 from grenslan.server.auth import ApplicationCredential, CredentialStore
 from grenslan.server.authenticator import Authenticator
@@ -28,7 +35,7 @@ from grenslan.service.dispatch import ArgumentLimits
 from grenslan.service.profiles import profile_tools
 
 _LOGGER = logging.getLogger("grenslan.config")
-_RELOADABLE = ("credentials", "oauth")
+_RELOADABLE = ("credentials", "oauth", "tracker_rules_file")
 
 
 def _profile(config: ServiceConfig, name: str) -> frozenset[str]:
@@ -125,6 +132,15 @@ def load_issuers(config: ServiceConfig) -> list[TrustedIssuer]:
     return issuers
 
 
+def load_tracker_rules(config: ServiceConfig) -> RuleSet:
+    """The operator's ``tracker_rules_file`` if set, otherwise the bundled rules; raises ``ConfigLoadError``."""
+    path = config.data.get("tracker_rules_file")
+    try:
+        return bundled_rules() if path is None else load_rules_file(Path(path))
+    except TrackerRulesError as exc:
+        raise ConfigLoadError([LoadProblem("/tracker_rules_file", str(exc))]) from None
+
+
 def build_authenticator(config: ServiceConfig, issuers: list[TrustedIssuer]) -> Authenticator:
     tokens = None
     oauth = config.data.get("oauth")
@@ -186,7 +202,7 @@ def log_problems(problems: list[LoadProblem], what: str) -> None:
 
 
 class AccessReloader:
-    """Re-reads the service file and replaces credentials and issuers when all of it is valid.
+    """Re-reads the service file and replaces credentials, issuers and tracker rules when all of it is valid.
 
     Runs on the service event loop, because revocation callbacks cancel request work.
     """
@@ -198,7 +214,9 @@ class AccessReloader:
         tool_names: Collection[str],
         running: ServiceConfig,
         authenticator: Authenticator,
+        tracker: TrackerCleaner | None = None,
     ) -> None:
+        self._tracker = tracker
         self._path = path
         self._environ = dict(environ)
         self._tool_names = tool_names
@@ -210,6 +228,7 @@ class AccessReloader:
             candidate = load_service_config_file(self._path, self._environ, tool_names=self._tool_names)
             issuers = load_issuers(candidate)
             credentials = build_credentials(candidate)
+            rules = load_tracker_rules(candidate) if self._tracker is not None else None
         except ConfigLoadError as exc:
             log_problems(exc.problems, "reload rejected; nothing changed")
             return False
@@ -221,5 +240,8 @@ class AccessReloader:
             # Without an oauth section there are no issuers, so removing it revokes every token now;
             # the metadata document is withdrawn at restart.
             tokens.replace(issuers)
+        if self._tracker is not None and rules is not None:
+            self._tracker.replace(rules)
+            _LOGGER.info("reload: tracker rules in use: %s", rules.description)
         _LOGGER.info("reload: credentials and issuers replaced")
         return True

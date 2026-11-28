@@ -65,7 +65,7 @@ Runtime packages are those `uv export --no-dev` includes. Dev packages are neede
 
 ## Licence review notes
 
-- No GPL, LGPL or AGPL licensed package is present. `jsonschema` is installed with the `format-nongpl` extra because the `format` extra depends on `rfc3987`, which is GPL-3.0-or-later.
+- No GPL, LGPL or AGPL licensed package is present. The ClearURLs rules data (LGPL-3.0, below) is bundled as a data file, not a package. `jsonschema` is installed with the `format-nongpl` extra because the `format` extra depends on `rfc3987`, which is GPL-3.0-or-later.
 - `fqdn` (runtime, via `jsonschema[format-nongpl]`) and `pathspec` (dev only, via `mypy`) are MPL-2.0, a file-level copyleft licence. Distributing unmodified MPL-2.0 files alongside Apache-2.0 code is permitted; modified MPL-2.0 files must remain available under MPL-2.0. Neither file is modified.
 - `cryptography` is dual-licensed Apache-2.0 OR BSD-3-Clause, and `packaging` Apache-2.0 OR BSD-2-Clause.
 - `typing_extensions` is PSF-2.0.
@@ -89,6 +89,26 @@ Identified on 2026-11-27 from the runtime environment `uv export --no-dev` insta
 | cffi 2.1.1 | libffi 3.4.6 | MIT |
 
 No LGPL or GPL code is compiled into Grenslan's environment.
+
+## Bundled data: ClearURLs rules
+
+Decided by the maintainer on 2026-11-28 (SEARXNG-EGRESS.md T1): Grenslan ships a pinned, unmodified copy of the ClearURLs rules database and uses it to remove tracking parameters from search result URLs.
+
+| Item | Value |
+|---|---|
+| Source | https://github.com/ClearURLs/Rules (mirror of https://gitlab.com/anti-tracking/ClearURLs/rules) |
+| Commit | `7c30a16c37c13526bd43eead3135459e79975585` (2026-11-21) |
+| File | `data.min.json`, 106 385 bytes |
+| SHA-256 | `6778b151d3cc9f9e08a05b333f7268df835d0419d40ce7e6c3ad166ac507165d` |
+| Licence | LGPL-3.0, the licence of the whole repository; no separate data licence is stated |
+| Location | `src/grenslan/search/clearurls/`, installed with the package |
+
+The directory holds `data.min.json`, `SOURCE.json` (the record above, which the service checks the file against at startup), `NOTICE.txt`, `LICENSE` (the LGPL-3.0 text from that commit) and `COPYING` (the GPL-3.0 text from https://www.gnu.org/licenses/gpl-3.0.txt, which the LGPL-3.0 supplements).
+
+- The file is distributed exactly as published, so it is its own corresponding source; Grenslan reads it as data and does not link it.
+- The release source set includes it like the other LGPL components, and the same commit is available upstream.
+- An operator may replace it with `tracker_rules_file`. A copy fetched by `grenslan tracker-rules update` is the operator's own and not part of the image.
+- To move the pin: replace `data.min.json` and `LICENSE` from the new commit, update `SOURCE.json`, and run the tests, which check the digest, the licence files and the rule count.
 
 ### How notices are kept
 

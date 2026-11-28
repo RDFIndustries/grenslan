@@ -23,7 +23,7 @@ because they describe private topology.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, get_args
 
 from grenslan import __version__
@@ -62,8 +62,12 @@ class CapabilitiesHandler:
         profile_name: str,
         profile: frozenset[str],
         limits: Mapping[str, int],
+        notes: Mapping[str, Callable[[], str]] | None = None,
     ) -> None:
-        """``requirements`` maps every implemented tool to the provider capabilities it needs (empty for core tools)."""
+        """``requirements`` maps every implemented tool to the provider capabilities it needs (empty for core tools).
+
+        ``notes`` adds a service-level statement to an enabled tool's limitations, read at each call.
+        """
         if "capabilities_get" not in requirements:
             raise ValueError("requirements must declare capabilities_get, as for every implemented tool")
         unknown = set(requirements) - set(registry.tool_names)
@@ -75,6 +79,7 @@ class CapabilitiesHandler:
         self._profile_name = profile_name
         self._profile = profile
         self._limits = dict(limits)
+        self._notes = dict(notes or {})
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         return ()
@@ -142,6 +147,9 @@ class CapabilitiesHandler:
         if status == "enabled":
             if formats:
                 entry["formats"] = sorted(formats, key=_FORMAT_ORDER.__getitem__)
+            note = self._notes.get(tool)
+            if note is not None:
+                limitations.append(note())
             if limitations:
                 entry["limitations"] = limitations
         return entry

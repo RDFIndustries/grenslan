@@ -19,10 +19,14 @@ Some of these components are licensed under the GNU AGPL, GPL or LGPL. Their ful
 |---|---|
 | AGPL-3.0 | `searxng/LICENSE` |
 | GPL-3.0 | `native/libidn2-2.3.7.tar.gz/COPYING` |
-| LGPL-3.0 | `native/libidn2-2.3.7.tar.gz/COPYING.LESSERv3` |
+| LGPL-3.0 | `native/libidn2-2.3.7.tar.gz/COPYING.LESSERv3`, and with the ClearURLs rules below |
 | GPL-2.0 | `native/libidn2-2.3.7.tar.gz/COPYINGv2` |
 | LGPL-2.1 | `native/libiconv-1.18.tar.gz/COPYING.LIB` |
 | MPL-2.0 | `python/searxng/certifi-*/` |
+
+## ClearURLs rules
+
+The tracking-parameter rules in `/opt/grenslan/venv/lib/python3.12/site-packages/grenslan/search/clearurls/` are an unmodified copy of the ClearURLs rules database (https://github.com/ClearURLs/Rules), commit `7c30a16c37c13526bd43eead3135459e79975585`, SHA-256 `6778b151d3cc9f9e08a05b333f7268df835d0419d40ce7e6c3ad166ac507165d`. They are licensed under the LGPL-3.0; that directory holds `LICENSE` (LGPL-3.0), `COPYING` (GPL-3.0), `NOTICE.txt` and `SOURCE.json`. The file is distributed as published and is its own source.
 
 ## Data provider notices
 

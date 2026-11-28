@@ -50,6 +50,7 @@ async def capabilities(
     caller: InvocationContext | None = None,
     profile: str = "full",
     implemented: tuple[str, ...] = SEARCH_TOOLS,
+    notes: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     handler = CapabilitiesHandler(
         registry=REGISTRY,
@@ -58,6 +59,7 @@ async def capabilities(
         profile_name=profile,
         profile=profile_tools(profile),
         limits=public_limits(config),
+        notes=notes,
     )
     handlers: dict[str, Any] = {"capabilities_get": handler}
     for tool in implemented:
@@ -152,6 +154,17 @@ async def test_formats_and_limitations_come_from_serving_declarations() -> None:
     entry = by_name(await capabilities(providers, config))["web_search"]
     assert entry["formats"] == ["html", "json"]
     assert entry["limitations"] == ["results are snippets only"]
+
+
+async def test_service_notes_are_added_to_enabled_tools_and_read_at_each_call() -> None:
+    providers, config = await providers_for(FixtureSet(), "primary")
+    statement = ["Tracking parameters are removed."]
+    notes = {"web_search": lambda: statement[0]}
+    assert by_name(await capabilities(providers, config, notes=notes))["web_search"]["limitations"] == statement
+    statement[0] = "Now from another rules file."
+    assert by_name(await capabilities(providers, config, notes=notes))["web_search"]["limitations"] == statement
+    disabled, config = await providers_for(FixtureSet(), "spare", disabled=("spare",))
+    assert "limitations" not in by_name(await capabilities(disabled, config, notes=notes))["web_search"]
 
 
 async def test_provider_identities_and_health_details_are_never_reported() -> None:

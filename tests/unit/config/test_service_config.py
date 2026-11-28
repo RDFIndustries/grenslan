@@ -283,6 +283,17 @@ def test_the_secrets_directory_defaults_to_run_secrets_and_may_be_set() -> None:
     assert secret_store(valid(data)).directory == Path("/var/run/grenslan")
 
 
+def test_the_tracker_rules_file_is_an_optional_absolute_path() -> None:
+    assert (
+        valid({**service_data(), "tracker_rules_file": "/srv/rules.json"}).data["tracker_rules_file"]
+        == "/srv/rules.json"
+    )
+    assert "/tracker_rules_file" in problems({**service_data(), "tracker_rules_file": "rules.json"})
+    data, found = apply_environment(service_data(), {"GRENSLAN_TRACKER_RULES_FILE": "/srv/rules.json"})
+    assert found == []
+    assert valid(data).data["tracker_rules_file"] == "/srv/rules.json"
+
+
 @pytest.mark.parametrize("section", [{"directory": "relative/path"}, {}, {"directory": "/a", "extra": 1}])
 def test_the_secrets_section_is_validated(section: dict[str, Any]) -> None:
     assert "/secrets" in "".join(problems({**service_data(), "secrets": section}))

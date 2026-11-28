@@ -26,6 +26,13 @@ from grenslan.config.loader import ConfigLoadError
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.registry import Implementation, ImplementationRegistry, ProviderRegistrationError
+from grenslan.search.tracker_update import (
+    DEFAULT_HASH_SOURCE,
+    DEFAULT_SOURCE,
+    UpdateFailed,
+    outbound_fetch,
+    update_rules,
+)
 from grenslan.server.runner import ConfigPaths, run_service, validate_configuration
 from grenslan.server.tls import TlsConfigError
 from grenslan.server.tls_issue import MAX_CA_DAYS, MAX_SERVER_DAYS, TlsIssueError, issue_certificate
@@ -44,6 +51,14 @@ def _parser() -> argparse.ArgumentParser:
     tls = commands.add_parser("tls", help="issue TLS certificates when no other issuer is available")
     tls_commands = tls.add_subparsers(dest="tls_command", required=True)
     tls_commands.add_parser("new", help="create a private CA and server certificate", add_help=False)
+    tracker = commands.add_parser("tracker-rules", help="manage the tracker-removal rules")
+    tracker_commands = tracker.add_subparsers(dest="tracker_command", required=True)
+    update = tracker_commands.add_parser("update", help="fetch, verify and validate ClearURLs rules into a file")
+    update.add_argument("--output", type=Path, required=True, help="the rules file to replace atomically")
+    update.add_argument("--source", default=DEFAULT_SOURCE, help=f"rules URL (default {DEFAULT_SOURCE})")
+    update.add_argument(
+        "--hash-source", default=DEFAULT_HASH_SOURCE, help=f"SHA-256 digest URL (default {DEFAULT_HASH_SOURCE})"
+    )
     return parser
 
 
@@ -128,6 +143,19 @@ def tls_new(argv: Sequence[str], out: TextIO, err: TextIO) -> int:
     return 0
 
 
+def tracker_rules_update(output: Path, source: str, hash_source: str, out: TextIO, err: TextIO) -> int:
+    try:
+        rules = asyncio.run(
+            update_rules(output, outbound_fetch(source, hash_source), source=source, hash_source=hash_source)
+        )
+    except UpdateFailed as error:
+        _report(error, err)
+        return 1
+    print(f"tracker rules written: {output} ({len(rules.providers)} providers, SHA-256 {rules.sha256})", file=out)
+    print("Set tracker_rules_file to this path, then send SIGHUP or restart Grenslan to use it.", file=err)
+    return 0
+
+
 def serve(environ: Mapping[str, str], err: TextIO, implementations: ImplementationRegistry | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     try:
@@ -148,6 +176,10 @@ def main(argv: Sequence[str] | None = None, *, implementations: Iterable[Impleme
     registry = None if implementations is None else ImplementationRegistry(implementations)
     if arguments.command == "check-config":
         return check_config(environ, sys.stdout, sys.stderr, registry)
+    if arguments.command == "tracker-rules":
+        return tracker_rules_update(
+            arguments.output.absolute(), arguments.source, arguments.hash_source, sys.stdout, sys.stderr
+        )
     if arguments.command == "credential":
         return credential_new(sys.stdout, sys.stderr)
     return serve(environ, sys.stderr, registry)

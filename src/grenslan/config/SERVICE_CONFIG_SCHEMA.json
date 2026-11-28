@@ -89,6 +89,7 @@
         }
       }
     },
+    "tracker_rules_file": { "$ref": "#/$defs/absolute_path" },
     "secrets": {
       "type": "object",
       "additionalProperties": false,

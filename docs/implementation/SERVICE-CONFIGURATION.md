@@ -117,6 +117,7 @@ Every section and field is required unless marked optional. Unknown keys are rej
 | `security_events.max_events_per_window`, `.window_seconds` | integer ≥ 1, number > 0 | Rate limit per event kind. |
 | `secrets` | optional section | Absent: provider secrets are read from `/run/secrets`. |
 | `secrets.directory` | absolute path | The directory holding provider secret files (`credential_refs.*.secret_ref` in the provider file). See D6. |
+| `tracker_rules_file` | optional absolute path | A ClearURLs rules file that replaces the bundled rules for removing tracking parameters from result URLs. Absent: the bundled copy is used. See Section 7b. |
 
 There are no numeric defaults. Every limit is stated by the operator, and the shipped sample supplies reviewed starting values. This follows the rule against fabricated defaults that affect security.
 
@@ -130,9 +131,9 @@ The alternative is a `secret_ref` to a file holding the raw token, as the illust
 
 ## 5. Live credential and issuer reload
 
-**D3.** `SIGHUP` re-reads and fully validates the service file and the referenced key-set files.
+**D3.** `SIGHUP` re-reads and fully validates the service file, the referenced key-set files and the tracker rules file.
 
-- **If valid:** credentials and OAuth issuers (including re-read keys) are replaced atomically. In-flight work whose credential, issuer or key was removed or changed is cancelled; all other work continues. This is the revocation path F03 and F-G05 require without a restart.
+- **If valid:** credentials, OAuth issuers (including re-read keys) and tracker rules are replaced atomically. In-flight work whose credential, issuer or key was removed or changed is cancelled; all other work continues. This is the revocation path F03 and F-G05 require without a restart.
 - **If invalid:** nothing changes, and the problems are logged as on startup.
 - **Changes needing a restart:** `listen`, `tls`, `ingress`, `tools`, `security_events`, adding the `oauth` section, and `oauth.resource`, `oauth.leeway_seconds` and `oauth.max_token_lifetime_seconds`. These are reported in the log and not applied.
 - **Removing the `oauth` section** removes every issuer, so all access tokens are revoked at once. The metadata document is withdrawn at the next restart.
@@ -157,6 +158,7 @@ A controlled restart also applies everything. The provider file is not reloaded 
 | `GRENSLAN_MAX_REQUEST_BYTES` | `ingress.max_request_bytes` | decimal integer |
 | `GRENSLAN_TOOLS_PROFILE` | `tools.profile` | string |
 | `GRENSLAN_SECRETS_DIRECTORY` | `secrets.directory` | path |
+| `GRENSLAN_TRACKER_RULES_FILE` | `tracker_rules_file` | path |
 
 Rules:
 - Overrides are applied to the parsed file and then validated by the same schema and checks; problems name the variable, not its value.
@@ -175,6 +177,24 @@ The file is read when the provider initializes. It is refused if:
 
 Messages name the reference, never the content. A provider whose secret cannot be read is `unavailable`, and the reason appears in its health. Secrets are read again only when the providers restart. `SIGHUP` reloads consumer credentials, not provider secrets.
 
+## 7b. Tracker rules
+
+Tracking parameters are removed from the URLs of every search result, from every provider, using ClearURLs rules (SEARXNG-EGRESS.md T1–T5). A result carries only the cleaned URL, and results whose cleaned URLs are equal merge. `capabilities_get` says which rules are in use, in the `limitations` of `web_search` and `image_search`.
+
+- **Bundled rules:** an unmodified, pinned copy of the ClearURLs database (LGPL-3.0), recorded in the [dependency inventory](DEPENDENCIES.md#bundled-data-clearurls-rules). Startup refuses a copy that does not match its recorded SHA-256.
+- **Operator rules:** `tracker_rules_file` names a newer copy. It is validated like a key-set file: strict UTF-8 JSON of at most 4 MiB, exactly the ClearURLs structure, at most 2,000 providers and 50,000 patterns of at most 2,000 characters, and every pattern must compile. An invalid file stops startup, or is rejected by `SIGHUP` with nothing changed. Problems name a location such as `/providers/3/rules/2`, never file content.
+- **Updating:** Grenslan never fetches rules by itself. `grenslan tracker-rules update --output FILE` fetches them (Section 8); the operator then sends `SIGHUP`.
+
+What is applied, per URL, for every rules provider whose `urlPattern` matches and whose `exceptions` do not:
+1. A `redirections` match whose target is an `http` or `https` URL unwraps it (for example a search engine's `/url?q=` link), percent-decoded, and the target is cleaned in turn, at most five times.
+2. `rawRules` matches are removed.
+3. Query and fragment parameters named by `rules` or `referralMarketing` are removed; the rest keep their order and encoding.
+
+Limitations:
+- `completeProvider` (blocking whole sites) and `forceRedirection` are not applied, so removal never drops a result.
+- URLs longer than 8,192 characters are left unchanged.
+- Patterns are matched case-insensitively with Python's regular expressions, which accept the ClearURLs patterns; a rule relying on a JavaScript-only feature fails validation rather than behaving differently.
+
 ## 8. Commands
 
 **D6.**
@@ -182,6 +202,7 @@ Messages name the reference, never the content. A provider whose secret cannot b
 - `grenslan serve`: performs the same validation, then starts HTTPS. Any validation failure stops startup before the port is bound.
 - `grenslan credential new`: see D2.
 - `grenslan tls new`: for deployments without their own certificate issuer. It creates an ECDSA P-256 server certificate for the given `--name` host names and IP addresses, signed by a new private CA, or by an existing CA given with `--ca-certificate` and `--ca-key` so that a replacement needs no new trust. `--days` (at most 825) and, for a new CA, `--ca-days` (at most 3650) are required, and the certificate cannot outlive its CA. Existing files are never overwritten; private keys are created owner-only. It prints the `tls` lines for this file; consumers trust the CA certificate. A new certificate takes effect at restart.
+- `grenslan tracker-rules update --output FILE [--source URL] [--hash-source URL]`: fetches the ClearURLs rules and their published SHA-256 digest (by default from `https://rules2.clearurls.xyz/`, the project's GitHub Pages copy). It uses verified HTTPS only, through outbound enforcement limited to those hosts, and follows no redirects. It checks the digest, validates the rules exactly as the service does, and replaces `FILE` atomically (mode 0644); on any failure `FILE` is unchanged. It can run on a connected machine and its output be copied to a restricted one.
 
 **D7.** The server runs as one process with one event loop. Uvicorn is already pinned; the container's process supervision is settled with packaging and F05 (SearXNG).
 
@@ -198,6 +219,7 @@ Messages name the reference, never the content. A provider whose secret cannot b
 | D2 | Token digests in configuration, plus a `credential new` command. | Raw tokens in secret files referenced by name. |
 | D3 | `SIGHUP` reload of credentials and issuers only. | Restart for every change, which cancels unrelated work on revocation and does not meet F-G05. |
 | D4 | Local JWKS files only. | Runtime JWKS fetch, a new outbound dependency. |
+| T1–T4 | Bundled pinned ClearURLs rules; optional operator `tracker_rules_file`; operator-run `tracker-rules update`; `SIGHUP` reload. Approved 2026-11-27 (SEARXNG-EGRESS.md §4); bundling under LGPL-3.0 confirmed 2026-11-28. | No tracker removal, or Grenslan fetching rules at runtime. |
 | D5 | Small override allowlist; unknown `GRENSLAN_*` variables are errors. | Generic `GRENSLAN__SECTION__KEY` mapping for every field. |
 | D6 | `check-config`, `serve` and `credential new` commands. | Server start only. |
 | D7 | Single process on Uvicorn. | Not applicable until packaging. |

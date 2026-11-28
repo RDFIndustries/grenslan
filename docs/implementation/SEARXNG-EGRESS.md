@@ -59,3 +59,10 @@ The maintainer wants tracker removal kept, with bundled rules. SearXNG's plugin 
 | T3 | `grenslan tracker-rules update --output FILE`, run by the operator, fetches the current rules, validates them and replaces the file atomically. The operator schedules it (every one to two weeks). Restricted sites run it on a connected machine and copy the file. Grenslan never fetches the rules by itself. |
 | T4 | `SIGHUP` reloads the rules. An invalid file changes nothing. |
 | T5 | Grenslan applies the rules to search results from every provider; SearXNG's plugin list stays empty (S3). How a cleaned URL is represented in results, and whether the original is retained, is settled against the Tool Contract in F06. |
+
+Settled on 2026-11-28 with the maintainer:
+- **Licence (T1):** the ClearURLs rules are LGPL-3.0, the licence of their whole repository. They are bundled unmodified with the LGPL-3.0 and GPL-3.0 texts, a notice, the commit and the SHA-256 (DEPENDENCIES.md, "Bundled data: ClearURLs rules").
+- **What is applied:** tracking parameters (`rules`, `referralMarketing`), `rawRules`, `exceptions` and `redirections`, which unwrap redirect links. `completeProvider` and `forceRedirection` are not applied, so no result is dropped.
+- **Representation (T5):** `url` holds only the cleaned URL.
+
+The behaviour, limits and command are described in SERVICE-CONFIGURATION.md §7b.

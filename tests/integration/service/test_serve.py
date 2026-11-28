@@ -190,6 +190,24 @@ async def test_a_search_runs_end_to_end_through_the_configured_provider(tmp_path
     } in body["result"]["constraints"]
 
 
+async def test_the_running_service_removes_trackers_with_the_bundled_rules(tmp_path: Path) -> None:
+    tracked = "https://example.org/a?utm_source=feed&id=7&fbclid=IwAR0"
+    results = (Discovery(original_rank=1, url=tracked, title="Tracked"),)
+    deployment = Deployment(
+        tmp_path, FixtureSet(behaviours={"primary": FixtureBehaviour(results=results)}), ("primary",)
+    )
+    async with deployment.running() as client:
+        response = await client.post(
+            "/api/v1/tools/web_search", json={"query": "grenslan"}, headers={"Authorization": f"Bearer {QOR_TOKEN}"}
+        )
+        described = await capabilities(client, QOR_TOKEN)
+    (record,) = response.json()["result"]["results"]
+    assert record["url"] == "https://example.org/a?id=7"
+    assert record["source_id"] == source_id("https://example.org/a?id=7")
+    (entry,) = [entry for entry in described["capabilities"] if entry["name"] == "web_search"]
+    assert any("bundled ClearURLs rules" in limitation for limitation in entry["limitations"])
+
+
 async def test_an_image_search_runs_end_to_end(tmp_path: Path) -> None:
     results = (
         Discovery(
