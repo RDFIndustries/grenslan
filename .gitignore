@@ -34,3 +34,7 @@ Thumbs.db
 
 # Local machine notes
 /fix_docker.md
+
+# Local agent planning workspaces and plans; never published.
+.superpowers/
+docs/superpowers/
