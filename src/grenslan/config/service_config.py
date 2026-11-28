@@ -93,15 +93,34 @@ class ExecutionSettings:
 
 def execution_problems(settings: ExecutionSettings, *, provider_limits: Mapping[str, Any]) -> list[ConfigProblem]:
     """Checks that need the provider configuration as well as the service configuration."""
+    found: list[ConfigProblem] = []
     limit = int(provider_limits["max_concurrency"])
     if settings.max_concurrent_per_application > limit:
-        return [
+        found.append(
             ConfigProblem(
                 "/execution/max_concurrent_per_application",
                 f"must not exceed the provider configuration's limits.max_concurrency ({limit})",
             )
-        ]
-    return []
+        )
+    output = int(provider_limits["max_output_bytes"])
+    if settings.max_retained_bytes < output:
+        # Otherwise an operation asking for the operator's full output allowance could never be accepted.
+        found.append(
+            ConfigProblem(
+                "/execution/max_retained_bytes",
+                f"must be at least the provider configuration's limits.max_output_bytes ({output})",
+            )
+        )
+    longest = int(provider_limits["timeout_ms"]) + 2 * settings.cancel_grace_ms
+    if settings.operation_lifetime_ms < longest:
+        # An operation runs at most its timeout plus the signal and hard-stop graces; it must not expire first.
+        found.append(
+            ConfigProblem(
+                "/execution/operation_lifetime_ms",
+                f"must be at least limits.timeout_ms plus twice cancel_grace_ms ({longest})",
+            )
+        )
+    return found
 
 
 @cache
@@ -202,6 +221,9 @@ class _Checker:
         execution = self.data["execution"]
         if execution["max_operations_per_application"] > execution["max_operations"]:
             self.problem("/execution/max_operations_per_application", "must not exceed max_operations")
+        if execution["shutdown_grace_ms"] < execution["cancel_grace_ms"]:
+            # A shorter drain would close connections before stopped work could answer.
+            self.problem("/execution/shutdown_grace_ms", "must be at least cancel_grace_ms")
         return self.problems
 
     def host(self, location: str, value: str) -> str:

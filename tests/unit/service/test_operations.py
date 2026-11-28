@@ -272,3 +272,73 @@ async def test_submitting_does_not_measure_stored_results_again(monkeypatch: pyt
         monkeypatch.setattr(operations, "result_bytes", counting)
         await h.start()
     assert measured == []
+
+
+async def test_an_operation_granted_after_its_deadline_ends_timed_out_without_running() -> None:
+    slow = FixtureBehaviour(results=(d(1, "https://slow.example/a"),), search_delay=30)
+    async with harness({"slow": slow}, max_concurrent=1) as h:
+        holder = await h.start(query="holder")
+        queued = await h.start(query="queued")
+        records = {record.operation_id: record for record in h.store.live()}
+        assert records[queued].state == "queued"
+        h.clock.now += 60
+        h.store.cancel(records[holder])
+        with anyio.fail_after(5):
+            while records[queued].state == "queued":
+                await anyio.sleep(0.01)
+        assert records[queued].state == "timed_out"
+        assert h.calls["slow"].searched == ["holder"]
+
+
+async def test_an_async_result_that_breaks_the_output_schema_is_stored_as_internal_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from grenslan.search.web_search import WebSearchHandler
+
+    async def invalid(self: WebSearchHandler, invocation: Invocation) -> ToolOutcome:
+        return ToolOutcome(Status.COMPLETED, result={"not": "a search result"})
+
+    monkeypatch.setattr(WebSearchHandler, "__call__", invalid)
+    async with harness({"fast": FAST}) as h:
+        operation_id = await h.start()
+        status = await h.until_terminal(operation_id)
+        assert status["result"]["operation"]["state"] == "failed"
+        assert status["result"]["operation"]["results_available"] is False
+        results = await h.results(operation_id)
+        assert results["status"] == "completed"
+        assert [issue["code"] for issue in results["result"]["operation_issues"]] == ["internal_error"]
+
+
+async def test_cancel_while_the_work_is_completing_reports_the_work_outcome(monkeypatch: pytest.MonkeyPatch) -> None:
+    from grenslan.search.web_search import WebSearchHandler
+
+    result = {"results": [], "constraints": [], "ranking": "provider_order", "freshness": "default"}
+
+    async def finishes_on_signal(self: WebSearchHandler, invocation: Invocation) -> ToolOutcome:
+        await invocation.cancellation.wait()
+        return ToolOutcome(Status.COMPLETED, result=result)
+
+    monkeypatch.setattr(WebSearchHandler, "__call__", finishes_on_signal)
+    async with harness({"fast": FAST}) as h:
+        operation_id = await h.start()
+        with anyio.fail_after(5):
+            while (await h.status(operation_id))["result"]["operation"]["state"] != "running":
+                await anyio.sleep(0.01)
+        first = await h.cancel(operation_id)
+        assert first["result"]["disposition"] == "requested"
+        final = await h.until_terminal(operation_id)
+        assert final["result"]["operation"]["state"] == "completed"
+        again = await h.cancel(operation_id)
+        assert again["result"]["disposition"] == "already_terminal"
+        assert again["result"]["operation"]["state"] == "completed"
+
+
+async def test_a_submit_during_shutdown_is_unavailable_even_when_the_store_is_full() -> None:
+    slow = FixtureBehaviour(results=(d(1, "https://slow.example/a"),), search_delay=30)
+    async with harness({"slow": slow}, max_operations=1, max_operations_per_application=1) as h:
+        await h.start()
+        h.admission.close()
+        refused = await h.call("web_search", {"query": "q", "execution": {"mode": "async"}})
+        assert refused.kind is DispatchKind.UNAVAILABLE
+        assert refused.envelope is not None
+        assert [issue["code"] for issue in refused.envelope["issues"]] == ["provider_unavailable"]

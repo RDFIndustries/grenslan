@@ -334,11 +334,22 @@ class ToolDispatcher:
         if self._operations is None:
             return self._failed(DispatchKind.OUTCOME, request_id, [_NO_ASYNC])
         try:
-            snapshot = self._operations.submit(tool, invocation, principal, self.run)
+            snapshot = self._operations.submit(tool, invocation, principal, self._checked)
         except AdmissionRefused as refused:
             return _refusal(request_id, refused)
         outcome = ToolOutcome(Status.ACCEPTED, operation=snapshot)
         return DispatchResult(DispatchKind.OUTCOME, request_id, self._envelope(tool, request_id, outcome))
+
+    async def _checked(self, invocation: Invocation) -> ToolOutcome:
+        """Run an operation's work and keep its outcome only if it forms a valid envelope for its tool.
+
+        A synchronous outcome is checked as its envelope is built; an
+        operation's is stored, so it is checked here, before it is recorded.
+        """
+        outcome = await self.run(invocation)
+        if self._built(invocation.tool, invocation.request_id, outcome) is None:
+            return ToolOutcome(Status.FAILED, issues=[_INTERNAL])
+        return outcome
 
     async def _admitted(self, invocation: Invocation, admission: Admission, wait: float) -> ToolOutcome:
         """Run once admitted. Cancelled while still waiting (a disconnect), the caller leaves the queue unrun."""
@@ -481,6 +492,11 @@ class ToolDispatcher:
         return outcome
 
     def _envelope(self, tool: str, request_id: str, outcome: ToolOutcome) -> dict[str, Any]:
+        built = self._built(tool, request_id, outcome)
+        return env.failed(request_id, issues=[_INTERNAL]) if built is None else built
+
+    def _built(self, tool: str, request_id: str, outcome: ToolOutcome) -> dict[str, Any] | None:
+        """The outcome's envelope, or None (logged) when it is not a valid envelope for ``tool``."""
         try:
             if outcome.status is Status.ACCEPTED:
                 if outcome.operation is None:
@@ -501,7 +517,7 @@ class ToolDispatcher:
                 "tool handler returned an invalid outcome",
                 extra={"tool": tool, "request_id": request_id, "error": str(exc)},
             )
-            return env.failed(request_id, issues=[_INTERNAL])
+            return None
 
         errors = self._registry.output_errors(tool, built)
         if errors:
@@ -509,5 +525,5 @@ class ToolDispatcher:
                 "tool result failed output schema validation",
                 extra={"tool": tool, "request_id": request_id, "locations": [e.location for e in errors]},
             )
-            return env.failed(request_id, issues=[_INTERNAL])
+            return None
         return built

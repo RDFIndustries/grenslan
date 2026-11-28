@@ -11,6 +11,7 @@ from grenslan.config.provider_config import ConfigValidationError
 from grenslan.config.service_config import ExecutionSettings, execution_problems, validate_service_config
 from grenslan.contracts.registry import ToolRegistry
 
+from config_fixtures import LIMITS
 from service_fixtures import EXECUTION, service_data
 
 TOOLS = frozenset(ToolRegistry.load().tool_names)
@@ -57,7 +58,25 @@ def test_settings_from_config() -> None:
 
 def test_per_application_concurrency_checked_against_provider_limit() -> None:
     settings = ExecutionSettings(**{**EXECUTION, "max_concurrent_per_application": 9})
-    found = execution_problems(settings, provider_limits={"max_concurrency": 8})
+    found = execution_problems(settings, provider_limits=LIMITS)
     assert [problem.location for problem in found] == ["/execution/max_concurrent_per_application"]
     assert "limits.max_concurrency" in found[0].message
-    assert execution_problems(ExecutionSettings(**EXECUTION), provider_limits={"max_concurrency": 8}) == []
+    assert execution_problems(ExecutionSettings(**EXECUTION), provider_limits=LIMITS) == []
+
+
+@pytest.mark.parametrize(
+    ("values", "location", "names"),
+    [
+        ({"max_retained_bytes": 1_000_000}, "/execution/max_retained_bytes", "limits.max_output_bytes"),
+        ({"operation_lifetime_ms": 30_000}, "/execution/operation_lifetime_ms", "limits.timeout_ms"),
+    ],
+)
+def test_store_settings_are_checked_against_provider_limits(values: dict[str, int], location: str, names: str) -> None:
+    found = execution_problems(ExecutionSettings(**{**EXECUTION, **values}), provider_limits=LIMITS)
+    assert [problem.location for problem in found] == [location]
+    assert names in found[0].message
+
+
+def test_shutdown_grace_not_below_cancel_grace() -> None:
+    found = problems(with_execution(cancel_grace_ms=5000, shutdown_grace_ms=2000))
+    assert "/execution/shutdown_grace_ms" in found

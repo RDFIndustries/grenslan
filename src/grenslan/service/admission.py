@@ -90,7 +90,7 @@ class Admission:
     @asynccontextmanager
     async def slot(self, application_id: str, *, wait_seconds: float) -> AsyncIterator[None]:
         """Hold a slot for the duration of the block, waiting at most ``wait_seconds`` for one."""
-        self._refuse_if_closed()
+        self.refuse_if_closed()
         ticket = Ticket(application_id)
         self._queue.append(ticket)
         self._grant()
@@ -120,7 +120,7 @@ class Admission:
 
     def enqueue(self, application_id: str, start: Callable[[Release], None]) -> Ticket:
         """Queue an operation; ``start`` is called with its release function once it has a slot."""
-        self._refuse_if_closed()
+        self.refuse_if_closed()
         ticket = Ticket(application_id, start=start)
         self._queue.append(ticket)
         self._grant()
@@ -136,7 +136,8 @@ class Admission:
 
     # Internals
 
-    def _refuse_if_closed(self) -> None:
+    def refuse_if_closed(self) -> None:
+        """Raise ``provider_unavailable`` once admission is closed for shutdown."""
         if self._closed:
             issue = Issue(IssueCode.PROVIDER_UNAVAILABLE, "the service is shutting down", retryable=True)
             raise AdmissionRefused(issue, None)

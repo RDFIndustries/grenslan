@@ -66,7 +66,7 @@ class Authenticator:
         return any(
             credential.application_id == application
             and tool in credential.permissions
-            and (credential.delegation or [credential.user_id, credential.agent_id, credential.instance_id] == identity)
+            and _produces(credential, identity)
             for credential in self.credentials.current()
         )
 
@@ -84,3 +84,16 @@ class Authenticator:
         if token_presented:
             parameters.append('error="invalid_token"')
         return "Bearer " + ", ".join(parameters)
+
+
+def _produces(credential: ApplicationCredential, identity: list[str | None]) -> bool:
+    """Whether a request with ``credential`` can carry exactly this user, agent and instance.
+
+    Without delegation the context is the credential's fixed identity. With
+    delegation a header may set each identity but never clear a fixed one, so
+    an identity the owner lacks must be one the credential lacks too.
+    """
+    fixed = [credential.user_id, credential.agent_id, credential.instance_id]
+    if not credential.delegation:
+        return fixed == identity
+    return all(wanted is not None or default is None for wanted, default in zip(identity, fixed, strict=True))

@@ -106,7 +106,7 @@ States follow TC-007: `queued` → `running` → one of `completed`, `partial`, 
 
 Each work invocation has one `InvocationCancellation`, carrying a reason: `cancelled`, `disconnected`, `revoked`, `shutdown` or `timeout`. It is passed to the handler on the `Invocation`. The search handler watches it alongside its provider calls. Calls that already answered keep their answers, outstanding calls get their provider `Cancellation` set, and their scopes are cancelled. The handler then assembles a result from what it has.
 
-The outcome is `cancelled` for a cancellation request or a disconnect, and `interrupted` for a shutdown. A revocation, unlike these, discloses nothing to the revoked principal: sync work keeps F03's behaviour, which is REST 401 or an MCP protocol error with the result discarded, and an async operation is discarded (E6). In each case, a partial result is included when any provider had answered, together with a matching issue (TC-050). As a hard bound, if the handler has not returned `cancel_grace_ms` after the signal, the dispatcher cancels its task scope and records the same outcome without a result.
+The outcome is `cancelled` for a cancellation request or a disconnect, and `interrupted` for a shutdown. A revocation, unlike these, discloses nothing to the revoked principal: sync work keeps F03's behaviour, which is REST 401 or an MCP protocol error with the result discarded, and an async operation is discarded (E6). In each case, a partial result is included when any provider had answered, together with a matching issue (TC-050). As a hard bound, if the handler has not returned `cancel_grace_ms` after the signal, the dispatcher cancels its task scope and records the same outcome without a result. An operation stops itself at its deadline; if it overruns, the store signals `timeout` `cancel_grace_ms` after the deadline, so an operation holds its slot for at most its timeout plus twice `cancel_grace_ms`. Signalling exactly at the deadline would race the handler's own provider timeouts. (Builder's call, recorded for review.)
 
 - **Sync disconnect.** REST watches the ASGI `receive` channel for `http.disconnect` while the work runs, and signals `disconnected`. The result is discarded and the slot released. For MCP, whether the SDK's stateless JSON-response mode cancels the handler when the connection closes must be verified against `mcp==2.3.0`. If it does not, the MCP gate wraps `receive` in the same way. Either way it gets an integration test over real HTTPS.
 - **Async operations are not tied to the connection** that started them. A disconnect after `accepted` does not cancel them.
@@ -151,7 +151,18 @@ execution:
   shutdown_grace_ms: 10000
 ```
 
-These are example values for `examples/service.yaml`, not measured recommendations. Semantic checks: `max_concurrent_per_application` ≤ the provider configuration's `limits.max_concurrency`, which is checked once both files are loaded, and `max_operations_per_application` ≤ `max_operations`. Every value is a positive integer. The values are reported through capability discovery only where the contract has a place for them; they are not added to public schemas.
+These are example values for `examples/service.yaml`, not measured recommendations. Semantic checks:
+
+- `max_operations_per_application` ≤ `max_operations`;
+- `shutdown_grace_ms` ≥ `cancel_grace_ms`, so work that ignores the shutdown signal is ended, and answers, before connections close.
+
+Checked once both files are loaded:
+
+- `max_concurrent_per_application` ≤ the provider configuration's `limits.max_concurrency`;
+- `max_retained_bytes` ≥ `limits.max_output_bytes`, so an operation using the full output allowance can be accepted;
+- `operation_lifetime_ms` ≥ `limits.timeout_ms` + 2 × `cancel_grace_ms`, the longest an operation can run, so none expires while running.
+
+Every value is a positive integer. The values are reported through capability discovery only where the contract has a place for them; they are not added to public schemas.
 
 ### E9. Capability discovery
 

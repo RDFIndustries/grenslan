@@ -11,6 +11,7 @@ import pytest
 
 from grenslan.contracts.envelope import Issue, Status
 from grenslan.contracts.registry import ToolRegistry
+from grenslan.service.admission import Admission
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ArgumentLimits, Invocation, ToolDispatcher, ToolOutcome
 from grenslan.service.execution import CancelReason, InvocationCancellation, cancellation_outcome
@@ -34,7 +35,7 @@ class Stubborn:
         raise AssertionError("not reached")
 
 
-def dispatcher(handler: Any, grace: float = 0.2) -> ToolDispatcher:
+def dispatcher(handler: Any, grace: float = 0.2, admission: Admission | None = None) -> ToolDispatcher:
     return ToolDispatcher(
         ToolRegistry.load(),
         handlers={"web_search": handler},
@@ -43,7 +44,7 @@ def dispatcher(handler: Any, grace: float = 0.2) -> ToolDispatcher:
         max_request_bytes=65536,
         argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=64, max_depth=8),
         cancel_grace_seconds=grace,
-        admission=None,
+        admission=admission,
         max_wait_seconds=1.0,
     )
 
@@ -107,3 +108,24 @@ async def test_shutdown_hard_bound_is_interrupted() -> None:
         await handler.started.wait()
         cancellation.cancel(CancelReason.SHUTDOWN)
     assert result["status"] == "interrupted"
+
+
+async def test_hard_bound_frees_the_admission_slot() -> None:
+    handler = Stubborn()
+    admission = Admission(max_concurrent=1, max_per_application=1, max_waiting=1)
+    cancellation = InvocationCancellation()
+    result: dict[str, Any] = {}
+
+    async def call() -> None:
+        outcome = await dispatcher(handler, admission=admission).invoke(
+            "web_search", {"query": "q"}, CONTEXT, cancellation=cancellation
+        )
+        result.update(outcome.envelope or {})
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(call)
+        await handler.started.wait()
+        assert admission.running() == 1
+        cancellation.cancel(CancelReason.CANCELLED)
+    assert result["status"] == "cancelled"
+    assert admission.running() == 0

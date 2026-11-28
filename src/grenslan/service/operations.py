@@ -158,6 +158,7 @@ class OperationStore:
         """
         if self._group is None:
             raise RuntimeError("the operation store is not running")
+        self._admission.refuse_if_closed()
         self.expire()
         context = invocation.context
         execution = invocation.arguments.get("execution", {})
@@ -190,8 +191,13 @@ class OperationStore:
             if record.terminal or self._group is None:
                 release()
                 return
+            remaining = record.deadline - self._clock()
+            if remaining <= 0:
+                # Its deadline passed while it waited: it ends timed_out without running.
+                self._stop_queued(record, CancelReason.TIMEOUT)
+                release()
+                return
             record.state = RUNNING
-            remaining = max(0.0, record.deadline - self._clock())
             running = replace(
                 invocation,
                 cancellation=record.cancellation,

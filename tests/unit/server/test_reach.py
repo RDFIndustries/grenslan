@@ -126,3 +126,16 @@ def test_replacement_callbacks_run_on_every_replacement(key: SigningKey) -> None
     store.replace([])
     tokens.replace([])
     assert seen == ["replaced", "replaced", "replaced"]
+
+
+def test_a_delegating_credential_cannot_reach_an_owner_without_an_identity_it_always_fills() -> None:
+    """Delegation can set an identity but never clear the credential's fixed one, so it cannot produce None there."""
+    anonymous = ("app-a", None, None, None)
+    original = credential("a", user_id=None, agent_id=None)
+    store = CredentialStore([original])
+    authenticator = Authenticator(store)
+    assert authenticator.still_reaches(original, anonymous, "web_search")
+    store.replace([credential("b", delegation=True, user_id="fixed-user", agent_id=None)])
+    assert not authenticator.still_reaches(original, anonymous, "web_search")
+    store.replace([credential("c", delegation=True, user_id=None, agent_id=None)])
+    assert authenticator.still_reaches(original, anonymous, "web_search")
