@@ -334,7 +334,6 @@ async def test_transport_failures_are_reported() -> None:
     ("kwargs", "message"),
     [
         ({"category": "news"}, "not configured"),
-        ({"continuation": "c1"}, "continuation"),
         ({"freshness": "cache_only"}, "cache"),
     ],
 )
@@ -492,3 +491,57 @@ def test_invalid_default_languages_are_refused(value: str) -> None:
 
     adapter = {"categories": ["general"], "engine_timeout_ms": 3000, "default_language": value}
     assert list(Draft202012Validator(searxng.SETTINGS_SCHEMA).iter_errors(adapter))
+
+
+# Continuation through SearXNG's result pages
+
+PAGE = [result(f"https://p.test/{n}") for n in range(1, 5)]
+
+
+async def test_a_full_page_continues_with_the_next_page_and_counts_ranks_from_the_start() -> None:
+    transport = ScriptedTransport(reply(PAGE))
+    first = await provider(transport).search(search(), context())
+    assert first.value is not None
+    assert first.value.continuation == "p2o0b4"
+    second = await provider(transport).search(search(continuation="p2o0b4"), context())
+    assert second.value is not None
+    assert transport.forms[1]["pageno"] == ["2"]
+    assert [item.original_rank for item in second.value.items] == [5, 6, 7, 8]
+    assert second.value.continuation == "p3o0b8"
+
+
+async def test_results_beyond_max_results_are_resumed_on_the_same_page() -> None:
+    transport = ScriptedTransport(reply(PAGE))
+    first = await provider(transport).search(search(max_results=3), context())
+    assert first.value is not None
+    assert [item.url for item in first.value.items] == ["https://p.test/1", "https://p.test/2", "https://p.test/3"]
+    assert first.value.continuation == "p1o3b0"
+    rest = await provider(transport).search(search(max_results=3, continuation="p1o3b0"), context())
+    assert rest.value is not None
+    assert transport.forms[1]["pageno"] == ["1"]
+    assert [(item.original_rank, item.url) for item in rest.value.items] == [(4, "https://p.test/4")]
+    assert rest.value.continuation == "p2o0b4"
+
+
+async def test_results_of_other_categories_do_not_use_up_max_results() -> None:
+    mixed = [result("https://p.test/1"), result("https://news.test/", category="news"), result("https://p.test/3")]
+    outcome = await provider(ScriptedTransport(reply(mixed))).search(search(max_results=2), context())
+    assert outcome.value is not None
+    assert [item.original_rank for item in outcome.value.items] == [1, 3]
+    assert outcome.value.continuation == "p2o0b3"
+
+
+@pytest.mark.parametrize("results", [[], PAGE], ids=["empty-page", "last-page"])
+async def test_paging_ends_on_an_empty_page_or_the_last_page(results: list[Any]) -> None:
+    continuation = None if not results else "p10o0b90"
+    outcome = await provider(ScriptedTransport(reply(results))).search(search(continuation=continuation), context())
+    assert outcome.value is not None
+    assert outcome.value.continuation is None
+
+
+@pytest.mark.parametrize("continuation", ["c1", "p11o0b0", "p0o0b0", "p1o0", "p1o0b0x", "p1o-1b0"])
+async def test_an_invalid_continuation_is_refused_without_sending(continuation: str) -> None:
+    transport = ScriptedTransport(reply(PAGE))
+    outcome = await provider(transport).search(search(continuation=continuation), context())
+    assert (outcome.outcome, outcome.issues[0].code) == ("failed", "invalid_request")
+    assert transport.forms == []

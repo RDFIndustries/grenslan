@@ -86,6 +86,10 @@ SafeSearch = Literal["off", "moderate", "strict"]
 SAFE_SEARCH: Mapping[SafeSearch, str] = {"off": "0", "moderate": "1", "strict": "2"}
 RESOLUTION = re.compile("^\\s*(\\d{1,6})\\s*[x\u00d7]\\s*(\\d{1,6})\\s*$")
 MAX_URL_LENGTH = 8192
+MAX_PAGES = 10
+# Continuation: the SearXNG page, how many of its results were already passed on, and the
+# number of results on earlier pages (so ranks count from the start of the search).
+CONTINUATION = re.compile(r"^p([1-9][0-9]?)o([0-9]{1,4})b([0-9]{1,6})$")
 UNSUPPORTED_CONSTRAINTS = (
     "region",
     "date_from",
@@ -100,7 +104,7 @@ LIMITATIONS = (
     "Results come from the configured upstream engines; their availability, ranking and coverage vary.",
     "Category filtering keeps results SearXNG labels with the requested category; it is applied locally.",
     "Region, date, domain, file-type and image-size constraints are not supported.",
-    "Continuation is not supported; each search returns the first page.",
+    f"Continuation follows SearXNG's result pages, up to page {MAX_PAGES}.",
 )
 
 SETTINGS_SCHEMA: Mapping[str, Any] = {
@@ -350,8 +354,8 @@ class SearxngProvider:
         await self._transport.stop()
         return ProviderResult(outcome="completed", value=None)
 
-    def _form(self, request: SearchRequest) -> tuple[bytes, list[ConstraintDisposition]]:
-        fields = [("q", request.query), ("format", "json"), ("engines", ",".join(self._engines)), ("pageno", "1")]
+    def _form(self, request: SearchRequest, page: int) -> tuple[bytes, list[ConstraintDisposition]]:
+        fields = [("q", request.query), ("format", "json"), ("engines", ",".join(self._engines)), ("pageno", str(page))]
         dispositions = [ConstraintDisposition("category", "locally_applied", "results labelled with the category")]
         if request.language is not None:
             if LANGUAGE.fullmatch(request.language):
@@ -384,8 +388,12 @@ class SearxngProvider:
     async def search(self, request: SearchRequest, context: ProviderExecutionContext) -> ProviderResult[SearchResult]:
         if request.category not in self._categories:
             return self._failed("unsupported_capability", f"the category {request.category!r} is not configured")
+        position = (1, 0, 0)
         if request.continuation is not None:
-            return self._failed("unsupported_capability", "continuation is not supported")
+            match = CONTINUATION.fullmatch(request.continuation)
+            if match is None or int(match.group(1)) > MAX_PAGES:
+                return self._failed("invalid_request", "the continuation is not valid for this provider")
+            position = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
         if request.freshness == "cache_only":
             return self._failed("unsupported_capability", "the provider has no cache")
         remaining = context.deadline_monotonic - time.monotonic()
@@ -393,7 +401,7 @@ class SearxngProvider:
             return self._failed("timeout", "the request deadline has passed", outcome="timed_out", retryable=True)
         if context.cancellation.requested():
             return self._failed("cancelled", "the request was cancelled", outcome="cancelled")
-        form, dispositions = self._form(request)
+        form, dispositions = self._form(request, position[0])
         reply: Reply | None = None
         failure: TransportFailure | None = None
         cancelled = False
@@ -423,10 +431,14 @@ class SearxngProvider:
             return self._failed("cancelled", "the request was cancelled", outcome="cancelled")
         if reply is None:
             return self._failed("timeout", "SearXNG did not respond in time", outcome="timed_out", retryable=True)
-        return self._interpret(reply, request, dispositions)
+        return self._interpret(reply, request, dispositions, position)
 
     def _interpret(
-        self, reply: Reply, request: SearchRequest, dispositions: Sequence[ConstraintDisposition]
+        self,
+        reply: Reply,
+        request: SearchRequest,
+        dispositions: Sequence[ConstraintDisposition],
+        position: tuple[int, int, int] = (1, 0, 0),
     ) -> ProviderResult[SearchResult]:
         if reply.status == 429:
             retry_after = reply.header("Retry-After")
@@ -444,15 +456,22 @@ class SearxngProvider:
         if not isinstance(data, dict) or not isinstance(data.get("results"), list):
             return self._failed("provider_unavailable", "SearXNG returned an unexpected response")
         wanted = CATEGORIES[request.category]
+        page, offset, base = position
+        raw = data["results"]
         items: list[Discovery] = []
-        for rank, result in enumerate(data["results"], start=1):
+        continuation: str | None = None
+        for index, result in enumerate(raw[offset:], start=offset + 1):
+            if len(items) >= request.max_results:
+                continuation = f"p{page}o{index - 1}b{base}"
+                break
             if not isinstance(result, dict) or result.get("category") != wanted:
                 continue
-            discovery = _discovery(rank, result, request.category)
+            discovery = _discovery(base + index, result, request.category)
             if discovery is not None:
                 items.append(discovery)
-            if len(items) >= request.max_results:
-                break
+        else:
+            if raw and page < MAX_PAGES:
+                continuation = f"p{page + 1}o0b{base + len(raw)}"
         unresponsive = [
             (entry[0], entry[1])
             for entry in data.get("unresponsive_engines", ())
@@ -471,7 +490,11 @@ class SearxngProvider:
             all_failed = {name for name, _ in unresponsive} >= set(self._engines)
             outcome = "failed" if all_failed and not items else "partial"
         result = SearchResult(
-            items=tuple(items), constraints=tuple(dispositions), observed_at=_now(), upstream_cache_status="unknown"
+            items=tuple(items),
+            constraints=tuple(dispositions),
+            observed_at=_now(),
+            upstream_cache_status="unknown",
+            continuation=continuation,
         )
         return ProviderResult(outcome=outcome, value=result if outcome != "failed" else None, issues=issues)
 

@@ -135,7 +135,9 @@ async def run_service(
             profile=profile,
             limits=public_limits(validated.providers),
         )
-        web_search = WebSearchHandler(providers=providers, limits=validated.providers.data["limits"])
+        web_search = WebSearchHandler(
+            providers=providers, limits=validated.providers.data["limits"], cache=validated.providers.data["cache"]
+        )
         handlers: dict[str, ToolHandler] = {"capabilities_get": capabilities, "web_search": web_search}
         if set(handlers) != set(TOOL_REQUIREMENTS):
             raise RuntimeError("every implemented tool must declare its provider requirements")

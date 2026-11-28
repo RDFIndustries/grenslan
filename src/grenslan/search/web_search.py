@@ -26,15 +26,32 @@ search further for more matches.
 Ordering, merging and URL handling are in :mod:`grenslan.search.ranking`,
 :mod:`grenslan.search.normalize` and :mod:`grenslan.search.urls`.
 
+Paging. A result carries a ``continuation`` cursor while any provider has
+more (:mod:`grenslan.search.cursors`). A page first uses the results already
+fetched but not returned, and fetches a provider's next page only when fewer
+than ``max_results`` of its results are waiting. A URL already returned is
+never returned again in the same search. A cursor request continues the
+cursor's search: a search parameter it repeats must have the same value, and
+it may not add one; ``max_results``, ``freshness`` and ``execution`` may
+differ.
+
+Freshness and retention are in :mod:`grenslan.search.cache`. Each provider
+searched has a ``freshness`` constraint entry stating where its results came
+from: a live observation at the provider's observation time
+(``provider_applied``), retained results with their observation time and age
+(``locally_applied``), or, for ``cache_only``, that nothing was retained and
+no live search was made (``unsupported``).
+
 Outcome. ``completed`` when every selected provider completed, even with no
 results; ``partial`` when results are returned but a provider failed or was
-partial, or retrieval was requested; otherwise the failure itself
+partial, retrieval was requested, or results were omitted for size; otherwise the failure itself
 (``timed_out`` or ``cancelled`` when every provider ended that way). Every
 provider issue is reported with its provider name.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import ipaddress
 import json
@@ -51,6 +68,8 @@ from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.network.policy import DestinationDenied, normalize_host
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
+from grenslan.search.cache import SearchCache
+from grenslan.search.cursors import MAX_RETURNED, CursorState, CursorStore, Owner, owner_of
 from grenslan.search.normalize import candidate
 from grenslan.search.ranking import Candidate, Ranking, merge, order
 from grenslan.search.urls import NoCleaning, UrlCleaner, host_of, source_id
@@ -70,6 +89,16 @@ _HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _DOMAIN = re.compile(rf"(?=.{{1,253}}$){_HOST_LABEL}(?:\.{_HOST_LABEL})*")
 _UNSUCCESSFUL = frozenset({"failed", "cancelled", "timed_out", "interrupted"})
 _NOT_REPORTED = "the provider did not report applying it"
+_CURSOR_INVALID = "the cursor has expired or is not valid for this caller"
+_CURSOR_MISMATCH = "the request's search parameters differ from those of the cursor's search"
+_UNBOUND = frozenset({"cursor", "execution", "max_results", "freshness", "retrieve"})
+
+
+def _bound(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """The parameters a cursor continues: everything except paging, execution and freshness choices."""
+    return {name: value for name, value in arguments.items() if name not in _UNBOUND}
+
+
 _LOCAL_SCOPE = "applied to the results the providers returned"
 
 
@@ -152,14 +181,23 @@ class WebSearchHandler:
         *,
         providers: ProviderSet,
         limits: Mapping[str, int],
+        cache: Mapping[str, Any],
         cleaner: UrlCleaner | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        """``limits`` are the global provider limits, such as ``max_items``, ``timeout_ms`` and ``max_output_bytes``."""
+        """``limits`` are the global provider limits and ``cache`` the provider configuration's cache settings."""
         self._providers = providers
         self._limits = dict(limits)
         self._cleaner = cleaner if cleaner is not None else NoCleaning()
         self._clock = clock
+        self._cursors = CursorStore(lifetime_seconds=int(cache["cursor_lifetime_ms"]) / 1000, clock=clock)
+        self._cache = SearchCache(
+            max_bytes=int(cache["max_bytes"]),
+            retention_seconds=int(cache["artifact_lifetime_ms"]) / 1000,
+            reuse_seconds=int(cache["default_freshness_ms"]) / 1000,
+            shared_within_application=bool(cache["share_eligible_public_content"]),
+            clock=clock,
+        )
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         issues: list[Issue] = []
@@ -269,22 +307,70 @@ class WebSearchHandler:
             return _Answer(provider_id, outcome, issues=issues)
         return _Answer(provider_id, result.outcome, result.value, issues)
 
+    async def _obtain(
+        self,
+        provider_id: str,
+        request: pc.SearchRequest,
+        invocation: Invocation,
+        owner: Owner,
+        timeout: float,
+        download: int | None,
+    ) -> tuple[_Answer, dict[str, Any]]:
+        """One provider's page, from the cache or live as freshness allows, with its provenance."""
+        key = self._cache.key(owner, provider_id, request)
+        freshness = request.freshness
+        retained = None
+        if freshness == "cache_only":
+            retained = self._cache.get(key)
+        elif freshness == "default":
+            retained = self._cache.get(key, max_age=self._cache.reuse_seconds)
+        if retained is not None:
+            age = int(self._cache.age(retained))
+            detail = f"retained results observed at {retained.result.observed_at}, {age} s old"
+            provenance = {"name": "freshness", "status": "locally_applied", "provider": provider_id, "detail": detail}
+            return _Answer(provider_id, "completed", retained.result), provenance
+        if freshness == "cache_only":
+            answer = _Answer(
+                provider_id,
+                "failed",
+                issues=[_issue("not_found", "no retained results are available for this search", provider_id)],
+            )
+            detail = "no retained results; no live search was made"
+            return answer, {"name": "freshness", "status": "unsupported", "provider": provider_id, "detail": detail}
+        answer = await self._search_one(provider_id, request, invocation, timeout, download)
+        if answer.result is not None and answer.outcome == "completed":
+            self._cache.put(key, answer.result)
+        observed = answer.result.observed_at if answer.result is not None else None
+        detail = f"live observation at {observed}" if observed else "live search"
+        return answer, {"name": "freshness", "status": "provider_applied", "provider": provider_id, "detail": detail}
+
     async def __call__(self, invocation: Invocation) -> ToolOutcome:
         arguments = invocation.arguments
         execution = arguments.get("execution", {})
         if execution.get("mode", "sync") == "async":
             return _refused("asynchronous execution of web_search is not yet available")
-        if "cursor" in arguments:
-            return _refused("continuation cursors for web_search are not yet available")
+        owner = owner_of(invocation.context)
         freshness = arguments.get("freshness", "default")
-        if freshness == "cache_only":
-            return _refused("no retained search results are available; cache_only performs no live search")
+        issues: list[Issue] = []
 
-        category = arguments.get("category", "general")
-        named = arguments.get("providers")
-        selected, issues = self._select(category, named)
-        if not selected:
-            return ToolOutcome(Status.FAILED, issues=[*issues, self._no_provider(category, named is not None)])
+        state: CursorState | None = None
+        if "cursor" in arguments:
+            state = self._cursors.resolve(arguments["cursor"], owner)
+            if state is None:
+                return ToolOutcome(Status.FAILED, issues=[Issue(IssueCode.CURSOR_EXPIRED, _CURSOR_INVALID)])
+            if any(arguments.get(name, value) != value for name, value in state.parameters.items()) or any(
+                name not in state.parameters for name in _bound(arguments)
+            ):
+                return ToolOutcome(Status.FAILED, issues=[Issue(IssueCode.INVALID_REQUEST, _CURSOR_MISMATCH)])
+            parameters: Mapping[str, Any] = state.parameters
+            selected = list(state.providers)
+        else:
+            parameters = _bound(arguments)
+            category = parameters.get("category", "general")
+            named = parameters.get("providers")
+            selected, issues = self._select(category, named)
+            if not selected:
+                return ToolOutcome(Status.FAILED, issues=[*issues, self._no_provider(category, named is not None)])
 
         cap = int(self._limits["max_items"])
         max_results = int(arguments.get("max_results", DEFAULT_MAX_RESULTS))
@@ -294,39 +380,49 @@ class WebSearchHandler:
             )
             max_results = cap
         request = pc.SearchRequest(
-            query=arguments["query"],
-            category=category,
+            query=parameters["query"],
+            category=parameters.get("category", "general"),
             max_results=max_results,
             freshness=freshness,
-            language=arguments.get("language"),
-            region=arguments.get("region"),
-            date_from=arguments.get("date_from"),
-            date_to=arguments.get("date_to"),
-            include_domains=tuple(arguments.get("include_domains", ())),
-            exclude_domains=tuple(arguments.get("exclude_domains", ())),
-            file_types=tuple(arguments.get("file_types", ())),
-            safe_search=arguments.get("safe_search"),
+            language=parameters.get("language"),
+            region=parameters.get("region"),
+            date_from=parameters.get("date_from"),
+            date_to=parameters.get("date_to"),
+            include_domains=tuple(parameters.get("include_domains", ())),
+            exclude_domains=tuple(parameters.get("exclude_domains", ())),
+            file_types=tuple(parameters.get("file_types", ())),
+            safe_search=parameters.get("safe_search"),
         )
         timeout = (
             min(int(execution.get("timeout_ms", self._limits["timeout_ms"])), int(self._limits["timeout_ms"])) / 1000
         )
-        answers: dict[str, _Answer] = {}
+
+        continuations: dict[str, str | None] = dict(state.continuations) if state else dict.fromkeys(selected)
+        pending: dict[str, list[Candidate]] = {p: list(state.pending.get(p, ())) if state else [] for p in selected}
+        seen = state.seen if state else frozenset()
+        returned_before = state.returned if state else 0
+        fetch = [
+            p for p in selected if state is None or (continuations.get(p) is not None and len(pending[p]) < max_results)
+        ]
+
+        answers: dict[str, tuple[_Answer, dict[str, Any]]] = {}
 
         async def run(provider_id: str) -> None:
-            answers[provider_id] = await self._search_one(
-                provider_id, request, invocation, timeout, execution.get("max_download_bytes")
+            page = dataclasses.replace(request, continuation=continuations.get(provider_id))
+            answers[provider_id] = await self._obtain(
+                provider_id, page, invocation, owner, timeout, execution.get("max_download_bytes")
             )
 
         async with anyio.create_task_group() as group:
-            for provider_id in selected:
+            for provider_id in fetch:
                 group.start_soon(run, provider_id)
-        ordered = [answers[provider_id] for provider_id in selected]
-        for answer in ordered:
+        fetched = [answers[provider_id][0] for provider_id in fetch]
+        for answer in fetched:
             issues.extend(answer.issues)
 
-        answered = [answer for answer in ordered if answer.result is not None]
-        if not answered:
-            outcomes = {answer.outcome for answer in ordered}
+        answered = [answer for answer in fetched if answer.result is not None]
+        if fetch and not answered and not any(pending.values()):
+            outcomes = {answer.outcome for answer in fetched}
             status = Status.FAILED
             if len(outcomes) == 1:
                 status = {"timed_out": Status.TIMED_OUT, "cancelled": Status.CANCELLED}.get(
@@ -334,17 +430,29 @@ class WebSearchHandler:
                 )
             return ToolOutcome(status, issues=issues)
 
-        constraints = self._provider_constraints(arguments, answered)
-        candidates = [(answer.provider, self._candidates(answer)) for answer in answered]
-        candidates, local = self._filter(arguments, candidates)
+        constraints = self._provider_constraints(parameters, answered)
+        constraints.extend(answers[provider_id][1] for provider_id in fetch)
+        new = [(answer.provider, self._candidates(answer)) for answer in answered]
+        new, local = self._filter(parameters, new)
         constraints.extend(local)
+        for answer in answered:
+            assert answer.result is not None  # noqa: S101 - answered providers have a result
+            continuations[answer.provider] = answer.result.continuation
+        for provider_id, items in new:
+            known = {item.key for item in pending[provider_id]}
+            for item in items:
+                if item.key not in seen and item.key not in known:
+                    pending[provider_id].append(item)
+                    known.add(item.key)
 
         default: Ranking = "provider_order" if len(selected) == 1 else "relevance"
-        ranking: Ranking = arguments.get("ranking", default)
-        entries = order(merge(candidates), ranking)[:max_results]
+        ranking: Ranking = parameters.get("ranking", default)
+        entries = order(merge([(p, pending[p]) for p in selected]), ranking)[
+            : min(max_results, MAX_RETURNED - len(seen))
+        ]
         aggregated = len(selected) > 1 or ranking != "provider_order"
         results = []
-        for position, entry in enumerate(entries, start=1):
+        for position, entry in enumerate(entries, start=returned_before + 1):
             record = {"source_id": source_id(entry.key), **entry.record}
             record["attribution"] = [item.to_wire() for item in entry.attribution]
             if aggregated:
@@ -357,7 +465,7 @@ class WebSearchHandler:
             "ranking": ranking,
             "freshness": freshness,
         }
-        partial = any(answer.outcome != "completed" for answer in ordered)
+        partial = any(answer.outcome != "completed" for answer in fetched)
         if "retrieve" in arguments:
             partial = True
             issues.append(
@@ -369,6 +477,27 @@ class WebSearchHandler:
         self._bound_output(result, execution.get("max_output_bytes"), issues)
         if result.get("omitted"):
             partial = True
+
+        chosen = {entry.key for entry in entries[: len(result["results"])]}
+        seen = seen | chosen
+        remaining = {p: tuple(item for item in pending[p] if item.key not in chosen)[:cap] for p in selected}
+        more = any(remaining.values()) or any(continuations.get(p) is not None for p in selected)
+        if more and len(seen) >= MAX_RETURNED:
+            issues.append(
+                Issue(IssueCode.RESOURCE_LIMIT, f"pagination stops after {MAX_RETURNED} results for one search")
+            )
+        elif more:
+            result["continuation"] = self._cursors.issue(
+                CursorState(
+                    owner=owner,
+                    parameters=parameters,
+                    providers=tuple(selected),
+                    continuations=dict(continuations),
+                    pending=remaining,
+                    seen=seen,
+                    returned=returned_before + len(result["results"]),
+                )
+            )
         return ToolOutcome(Status.PARTIAL if partial else Status.COMPLETED, result=result, issues=issues)
 
     def _candidates(self, answer: _Answer) -> list[Candidate]:

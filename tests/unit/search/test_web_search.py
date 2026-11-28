@@ -8,72 +8,16 @@ dispatcher validates it. Gates: F-G06 (replaceable provider), F-G07
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
 
-from grenslan.config.provider_config import validate_provider_config
-from grenslan.contracts.registry import ToolRegistry
-from grenslan.providers.contract import ConstraintDisposition, Discovery, Issue, Metadata
-from grenslan.providers.registry import ImplementationRegistry
-from grenslan.providers.runtime import ProviderSet
+from grenslan.providers.contract import ConstraintDisposition, Issue, Metadata
 from grenslan.search.urls import source_id
-from grenslan.search.web_search import WebSearchHandler
-from grenslan.service.context import InvocationContext
-from grenslan.service.dispatch import ArgumentLimits, DispatchKind, ToolDispatcher
 
-from fixture_providers import FAILURE_DETAIL_TEXT, Calls, FixtureBehaviour, FixtureSet, fixture_config
-
-REGISTRY = ToolRegistry.load()
-CALLER = InvocationContext(
-    application_id="app-a", user_id="u1", agent_id=None, instance_id=None, permissions=frozenset({"web_search"})
-)
-
-
-class Granted:
-    def permits(self, context: InvocationContext, tool: str) -> bool:
-        return tool in context.permissions
-
-
-def d(rank: int, url: str, **fields: Any) -> Discovery:
-    return Discovery(original_rank=rank, url=url, **fields)
-
-
-class Search:
-    def __init__(self, providers: ProviderSet, fixtures: FixtureSet, limits: dict[str, int]) -> None:
-        handler = WebSearchHandler(providers=providers, limits=limits)
-        self.calls: dict[str, Calls] = fixtures.calls
-        self.dispatcher = ToolDispatcher(
-            REGISTRY,
-            handlers={"web_search": handler},
-            policy=Granted(),
-            profile=frozenset({"web_search"}),
-            max_request_bytes=65536,
-            argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=64, max_depth=8),
-        )
-
-    async def __call__(self, **arguments: Any) -> dict[str, Any]:
-        result = await self.dispatcher.invoke("web_search", {"query": "fixture query", **arguments}, CALLER)
-        assert result.envelope is not None
-        if result.kind is DispatchKind.OUTCOME:
-            assert result.envelope["status"] != "failed" or result.envelope["issues"]
-        return result.envelope
-
-
-async def searcher(
-    behaviours: dict[str, FixtureBehaviour], *, disabled: tuple[str, ...] = (), timeout_ms: int = 2000, **limits: int
-) -> Search:
-    fixtures = FixtureSet(behaviours=dict(behaviours))
-    registry = ImplementationRegistry([fixtures.implementation()])
-    config = validate_provider_config(
-        fixture_config(*behaviours, disabled=disabled, timeout_ms=timeout_ms), registry.specs()
-    )
-    providers = await ProviderSet.start(config, registry)
-    return Search(providers, fixtures, {**config.data["limits"], **limits})
-
-
-def urls(envelope: dict[str, Any]) -> list[str]:
-    return [item["url"] for item in envelope["result"]["results"]]
+from fixture_providers import FAILURE_DETAIL_TEXT, FixtureBehaviour
+from search_fixtures import d, searcher, urls
 
 
 def constraint(envelope: dict[str, Any], name: str, provider: str | None = None) -> dict[str, Any]:
@@ -453,8 +397,6 @@ async def test_the_provider_receives_the_normalized_request_and_bounded_context(
 
 
 async def test_the_provider_deadline_is_the_lowest_of_request_global_and_instance_limits() -> None:
-    import time
-
     search = await searcher({"alpha": FixtureBehaviour(results=ONE)}, timeout_ms=1500)
     before = time.monotonic()
     await search(execution={"timeout_ms": 60_000})
@@ -479,8 +421,6 @@ async def test_retrieval_is_reported_unsupported_with_discovery_kept_as_partial(
     ("arguments", "message"),
     [
         ({"execution": {"mode": "async"}}, "asynchronous execution"),
-        ({"cursor": "opaque"}, "continuation cursors"),
-        ({"freshness": "cache_only"}, "cache_only performs no live search"),
     ],
 )
 async def test_not_yet_available_requests_are_refused_without_searching(

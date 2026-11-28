@@ -48,6 +48,8 @@ class FixtureBehaviour:
     failure_message: str = "fixture initialization failed"
     describe_overrides: Mapping[str, Any] = field(default_factory=dict)
     results: tuple[Discovery, ...] = ()
+    # When set, the provider pages: continuation "N" asks for pages[N], and the last page has no continuation.
+    pages: tuple[tuple[Discovery, ...], ...] = ()
     categories: tuple[Category, ...] = ("general",)
     search_outcome: Outcome = "completed"
     search_issues: tuple[Issue, ...] = ()
@@ -123,8 +125,16 @@ class FixtureSearchProvider:
             raise RuntimeError(FAILURE_DETAIL_TEXT)
         if behaviour.search_outcome in ("failed", "cancelled", "timed_out", "interrupted"):
             return ProviderResult(outcome=behaviour.search_outcome, value=None, issues=behaviour.search_issues)
+        items, continuation = behaviour.results, None
+        if behaviour.pages:
+            index = int(request.continuation or "0")
+            items = behaviour.pages[index]
+            continuation = str(index + 1) if index + 1 < len(behaviour.pages) else None
         result = SearchResult(
-            items=behaviour.results, constraints=behaviour.constraints, observed_at="2026-11-27T00:00:00Z"
+            items=items,
+            constraints=behaviour.constraints,
+            observed_at="2026-11-27T00:00:00Z",
+            continuation=continuation,
         )
         return ProviderResult(outcome=behaviour.search_outcome, value=result, issues=behaviour.search_issues)
 

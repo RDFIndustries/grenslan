@@ -760,6 +760,8 @@ Decisions made by the maintainer on 2026-11-28, for choices the adopted document
 | URLs changed by tracker rules | `url` carries the cleaned URL only; the original is not returned, and duplicates are compared on the cleaned URL. Capability discovery states that tracker removal is applied. | SEARXNG-EGRESS.md T5 |
 | Cursors over several providers | One opaque cursor per search. It is context-bound, expires after `cache.cursor_lifetime_ms`, is held in memory, and carries each provider's own continuation. A further page asks every provider that has more and merges them the same way. Providers that cannot page are reported. | TC-015 |
 | Order of work | The core pipeline first, then the five specialized adapters, then tracker rules T1–T4, including the ClearURLs licence check. | |
+| Retention of search results | Retained for `cache.artifact_lifetime_ms`, within `cache.max_bytes`. Decided 2026-11-28; the configuration schema is unchanged. | AD-408, PROVIDER_CONFIG_SCHEMA `Cache` |
+| Reporting observation and cache provenance | Search results have no field for it, so each provider searched gets a `freshness` constraint entry: `provider_applied` with "live observation at T", `locally_applied` with "retained results observed at T, N s old", or `unsupported` when `cache_only` found nothing and made no live search. Decided 2026-11-28. | TC-015, AD-379 |
 
 Other choices, within the adopted documents:
 - **Attribution:** a result is attributed to the configured provider instance ID (PC-002), such as `searxng_bundled`, and that is also the name the `providers` argument takes. Capability discovery still does not list instances.
@@ -782,12 +784,7 @@ Outcomes:
 - `partial` when some results are returned but a provider failed or was partial, retrieval was requested, or results were omitted for size;
 - otherwise `failed`, or `timed_out` / `cancelled` when every provider ended that way.
 
-Until their parts of F06 and F07 are built, these are refused with `unsupported_capability`, and no provider is contacted:
-- `cursor`;
-- `freshness: cache_only` (there is no cache yet, so no live search is made in its place);
-- `execution.mode: async`.
-
-Requested `retrieve` is reported unsupported, and the discovery results are returned as `partial`. `revalidate` and `fresh_independent` searches are live observations, because nothing is cached.
+`execution.mode: async` is refused with `unsupported_capability` until F07, and no provider is contacted. Requested `retrieve` is reported unsupported, and the discovery results are returned as `partial`.
 
 Validation on 2026-11-28 (same environment):
 - `scripts/check.sh` passed with 1342 tests, 96 of them search unit tests. They cover URL comparison, normalization, ranking, and the handler through the dispatcher, so every response passed the canonical output schema.
@@ -804,4 +801,25 @@ Validation on 2026-11-28 (same environment):
     - provider selection: the default ranking, `providers` narrowing and the category check.
 
   Writing the tests found one defect, now fixed: a URL was accepted as a domain constraint because the IP-literal check only looked for a colon.
+
+#### Cursors, retention and freshness
+
+| Component | Behaviour | Basis |
+|---|---|---|
+| `search/cursors.py` | A cursor is `cur_` and 32 random URL-safe characters, a handle to state held in memory. The state holds the owner (application, user, agent and instance), the search parameters, each provider's continuation, results fetched but not yet returned, and the URLs already returned. Cursors expire after `cache.cursor_lifetime_ms`. At most 1024 are held, and the oldest is dropped. They do not survive a restart. An unknown, expired or other caller's cursor gets the same `cursor_expired` answer. A cursor may be presented again until it expires, and each page issues a new one. | TC-015, AD-391 |
+| `search/cache.py` | Retains completed provider results only, keyed by caller, provider and the request (freshness aside). Entries last `cache.artifact_lifetime_ms`, within `cache.max_bytes`, oldest dropped first. Entries are private to the caller, or shared within one application when `share_eligible_public_content` is set, never across applications. `default` reuses an entry no older than `cache.default_freshness_ms`. `cache_only` uses any retained entry and never searches live. `revalidate` searches live and replaces the entry, since search providers have no conditional request. `fresh_independent` searches live without reading the cache. | AD-379, AD-408, AD-409, TC-015 |
+| `search/web_search.py` | A page uses waiting results first. It fetches a provider's next page only when fewer than `max_results` of that provider's results are waiting, and never returns a URL twice in one search. Results omitted for size stay waiting for the next page. Aggregated ranks continue across pages. A cursor request may repeat the search's parameters with the same values, but may not change or add one; `max_results`, `freshness` and `execution` may differ. Pagination stops after 1000 results for one search, with a `resource_limit` issue. | TC-015 |
+| `searxng/provider.py` | Continuation follows SearXNG's result pages, up to page 10. The continuation records the page, how many of its results were already passed on, and the count on earlier pages. A page cut short by `max_results` therefore resumes where it stopped, and ranks count from the start of the search. An invalid continuation is refused before anything is sent. | PC-012, TC-015 |
+
+Validation on 2026-11-28 (same environment):
+- `scripts/check.sh` passed with 1381 tests. 31 cover cursors, retention and freshness, and 5 cover SearXNG paging (10 test cases).
+- **Mutation checks:** 27 weakenings were each caught:
+  - **cursors:** owner binding, expiry and capacity;
+  - **cache:** the private key, freshness-independent keys, the reuse window, retention, the byte bound and the oversize rule;
+  - **the handler:**
+    - freshness: cache use for `cache_only`, `default`, `revalidate` and `fresh_independent`; retaining completed results only; no live search for `cache_only`;
+    - paging: the returned-URL check, the parameter checks, rank continuation, keeping omitted results, the pagination bound, and recording provider continuations;
+  - **SearXNG continuation:** same-page resumption, rank base, the page bound in parsing and in issuing, and the offset skip.
+
+  One weakening survived at first: fetching a provider's next page even when enough of its results were waiting. A test was added, and it is now caught.
 
