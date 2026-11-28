@@ -86,6 +86,19 @@ Third-party components retain their respective licenses. The bundled SearXNG com
 
 Source for the bundled components is published with each release on the [GitHub Releases page](https://github.com/RDFIndustries/grenslan/releases), next to the container image it belongs to, and stays available for as long as that image is offered. It covers SearXNG, every Python package and Rust crate in its environment, and every native library compiled into them. SearXNG is AGPL-3.0, and some of those libraries are LGPL (libidn2, libunistring, GNU libiconv). Their licences require that anyone who receives the binaries can obtain the corresponding source, and it also lets you audit, modify or rebuild any part. The container itself carries the licence texts and notices, and says where this source is. To assemble the same source set yourself, run `packaging/searxng/fetch-sources.sh OUTDIR`.
 
+### Data provider notices
+
+When the specialized discovery providers are enabled, their data comes from these services:
+
+- **arXiv:** Thank you to arXiv for use of its open access interoperability. arXiv metadata is CC0; e-prints are not retrieved. Grenslan is not endorsed by arXiv.
+- **PubMed (NCBI E-utilities):** NCBI's disclaimer and copyright notice applies: https://www.ncbi.nlm.nih.gov/home/about/policies/. PubMed abstracts and third-party material may be copyrighted.
+- **Crossref, OpenAlex and GitHub:**
+  - Crossref metadata is essentially free of copyright, but deposited abstracts may not be.
+  - OpenAlex records are CC0.
+  - Code found through GitHub is licensed by its owners.
+
+While such a provider is serving, `capabilities_get` lists its notice among the `web_search` limitations.
+
 Before distributing a reference image or release, the project will publish applicable third-party license texts, copyright notices, component inventory and required corresponding-source information in both the repository and container. The README will link to those materials as they become available.
 
 ---

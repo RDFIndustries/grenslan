@@ -13,6 +13,7 @@ from grenslan.config.service_config import (
     ServiceConfig,
     apply_environment,
     load_service_config_file,
+    secret_store,
     validate_service_config,
 )
 from grenslan.contracts.registry import ToolRegistry
@@ -270,3 +271,18 @@ def test_shipped_sample_is_valid() -> None:
     sample = Path(__file__).parents[3] / "examples" / "service.yaml"
     config = load_service_config_file(sample, {}, tool_names=TOOLS)
     assert set(config.data["credentials"]) == {"qor", "zygos"}
+
+
+def test_the_secrets_directory_defaults_to_run_secrets_and_may_be_set() -> None:
+    assert secret_store(valid(service_data())).directory == Path("/run/secrets")
+    assert secret_store(valid({**service_data(), "secrets": {"directory": "/srv/secrets"}})).directory == Path(
+        "/srv/secrets"
+    )
+    data, found = apply_environment(service_data(), {"GRENSLAN_SECRETS_DIRECTORY": "/var/run/grenslan"})
+    assert found == []
+    assert secret_store(valid(data)).directory == Path("/var/run/grenslan")
+
+
+@pytest.mark.parametrize("section", [{"directory": "relative/path"}, {}, {"directory": "/a", "extra": 1}])
+def test_the_secrets_section_is_validated(section: dict[str, Any]) -> None:
+    assert "/secrets" in "".join(problems({**service_data(), "secrets": section}))

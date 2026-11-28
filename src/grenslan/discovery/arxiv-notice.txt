@@ -1,0 +1,9 @@
+arXiv
+
+Thank you to arXiv for use of its open access interoperability.
+
+Grenslan's arxiv provider uses the arXiv API (https://info.arxiv.org/help/api/).
+arXiv's descriptive metadata is available under CC0 1.0. E-prints are
+copyrighted by their authors or licensors and are not retrieved or stored by
+the provider. Grenslan is not endorsed by arXiv. API terms of use:
+https://info.arxiv.org/help/api/tou.html

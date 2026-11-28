@@ -750,7 +750,7 @@ All are present. F05 is complete for review, with these limitations carried forw
 - credentials and private CAs for external instances, which need a secret store;
 - the F06 portions of F-G06 and F-G14 listed above.
 
-### 6.5 F06: specialized discovery and normalized search (in progress)
+### 6.5 F06: specialized discovery and normalized search (in progress: tracker rules remain)
 
 Decisions made by the maintainer on 2026-11-28, for choices the adopted documents leave open:
 
@@ -761,6 +761,10 @@ Decisions made by the maintainer on 2026-11-28, for choices the adopted document
 | Cursors over several providers | One opaque cursor per search. It is context-bound, expires after `cache.cursor_lifetime_ms`, is held in memory, and carries each provider's own continuation. A further page asks every provider that has more and merges them the same way. Providers that cannot page are reported. | TC-015 |
 | Order of work | The core pipeline first, then the five specialized adapters, then tracker rules T1–T4, including the ClearURLs licence check. | |
 | Retention of search results | Retained for `cache.artifact_lifetime_ms`, within `cache.max_bytes`. Decided 2026-11-28; the configuration schema is unchanged. | AD-408, PROVIDER_CONFIG_SCHEMA `Cache` |
+| Provider secrets | A `credential_refs.*.secret_ref` names a file in the secrets directory: service configuration `secrets.directory`, by default `/run/secrets`, as Docker and Kubernetes mount secrets. Read when the provider initializes, never logged or quoted. Decided 2026-11-28. | PC-022, AGENTS.md §5 |
+| Live checks against the hosted APIs | One anonymous search per adapter, with a fixed non-sensitive query and no identity or credential sent. Everything else uses scripted replies. Decided 2026-11-28. | AGENTS.md §7 |
+| Provider notices | The arXiv acknowledgement and NCBI's disclaimer notice go in the README, `docker/NOTICE.md`, the provider manifests and each adapter's capability limitations, which `capabilities_get` lists for `web_search` while the provider serves. Decided 2026-11-28. | arXiv API terms; NCBI E-utilities usage guidelines |
+| GitHub scope | Repository search (category `software`) without a token; code search (category `technical`) only with a token. Issue search is not offered. Decided 2026-11-28. | PC-019 |
 | Reporting observation and cache provenance | Search results have no field for it, so each provider searched gets a `freshness` constraint entry: `provider_applied` with "live observation at T", `locally_applied` with "retained results observed at T, N s old", or `unsupported` when `cache_only` found nothing and made no live search. Decided 2026-11-28. | TC-015, AD-379 |
 
 Other choices, within the adopted documents:
@@ -839,4 +843,49 @@ Validation on 2026-11-28 (same environment):
   - **size filtering:** the filter, the unknown-size count and which dimension is compared;
   - **handler:** omitting aggregated rank and the ranking field, the fixed category and the ranking setting;
   - **capabilities:** the category requirement.
+
+#### Specialized discovery adapters
+
+The arXiv, Crossref, PubMed, OpenAlex and GitHub adapters are `SearchProvider` implementations, registered as built-ins. Each is independently configurable and disableable, and the shipped sample lists all five disabled, each with its own network scope (PC-019).
+
+| Component | Behaviour | Basis |
+|---|---|---|
+| `discovery/api.py` | Shared by all five:<br>- **requests** through `OutboundClient` with the instance's network scope, verified TLS, no redirects followed (credentials and request bodies stay at the configured origin) and the instance's `max_download_bytes`;<br>- **pacing:** one request at a time per instance, at least the provider's published interval apart. `adapter_settings.min_interval_ms` may lengthen it, never shorten it. After a rate-limit answer nothing is sent until the provider's retry time (60 s when it gives none), and searches fail at once with the remaining wait. A search that could not send before its deadline fails with `timeout` without sending;<br>- **answers** are reported by class (`rate_limited`, `unauthorized`, `access_restricted`, `invalid_request`, `provider_unavailable`), never with the provider's text;<br>- **continuations** are each adapter's own offsets or pages, validated on return, up to 1,000 results;<br>- **health** is `ready` once initialized. The APIs are not probed, because probes spend the same budgets as searches.<br>Only `User-Agent: grenslan/<version>` identifies a request; no user, agent or application context is sent. | PC-019, PC-022, PC-023, AD-372 |
+| `config/secrets.py` | Reads a secret file: a plain reference name, resolved inside the directory (Kubernetes-style links followed), a regular file, not writable by group or others (nor the directory), at most 4,096 bytes of UTF-8, one token after removing a trailing line break. Failures name the reference only. An adapter whose secret cannot be read is `unavailable`. | PC-022 |
+| `discovery/arxiv.py` | POST to `/api/query`, so the query is not in a URL. The query's terms are combined with `AND` over all fields; dates are applied to the submission date; 3 s pacing (the arXiv API terms). Atom is parsed after refusing any document type or entity declaration; an arXiv error feed is `invalid_request`. Records: title, authors, abstract excerpt, submission date, arXiv ID, author-supplied DOI and journal reference. No credential. Categories `academic`, `technical`. | PC-019 |
+| `discovery/crossref.py` | GET `/works` with `select`; dates as `from-pub-date`/`until-pub-date`. Optional operator `mailto` for the polite pool (334 ms pacing instead of 1 s). Records: title, authors, publication date (year, month or day as deposited), DOI, container title, type, publisher, licence URL, abstract excerpt with markup removed. No credential. Category `academic`. | PC-019 |
+| `discovery/pubmed.py` | ESearch, then ESummary, both POST, so the query and API key stay out of URLs. Dates on the publication date. Optional API key (100 ms pacing instead of 334 ms) and operator `tool`/`email`. Records: title, authors, publication date, journal, publication types, PMID, DOI, and the PubMed page URL. A missing summary makes the result partial. Category `academic`. | PC-019 |
+| `discovery/openalex.py` | GET `/works` with `select`; dates and two-letter `language` as filters; `rerank` is never requested. Optional API key as a bearer credential bound to the API origin. A spent daily budget pauses until OpenAlex's reset. Records: title, authors, publication date, DOI, OpenAlex ID, source, type, licence, and an abstract excerpt rebuilt from the word index. Category `academic`. | PC-019 |
+| `discovery/github.py` | API version `2026-03-10`. Repository search (`software`) anonymously or with a token; code search (`technical`) only with one. Best-match order; no popularity sort is requested. Primary and secondary rate limits are honoured until the reset or `Retry-After`; `incomplete_results` makes the result partial; queries over 256 characters are refused unsent. Records: URL, name, description, SPDX licence (not `NOASSERTION`). | PC-019 |
+| `service_config.py` | Optional `secrets.directory` (absolute path) and its override `GRENSLAN_SECRETS_DIRECTORY`. | PC-022 |
+
+Interpretations for review:
+- **`allow_credentials`.** An adapter with a credential requires a disclosure scope that sets `allow_credentials`, because its API key or token is disclosed to an external destination. The decision register does not say what the flag governs. This reading is the more restrictive one.
+- **Provider ordering.** OpenAlex's relevance includes a capped boost for citation counts, and GitHub's best match is its own. Grenslan passes both orders on unchanged and adds no weighting. Each is disclosed in the adapter's limitations. The preflight left OpenAlex's boost as an open review item.
+- **Queries in URLs.** Crossref, OpenAlex and GitHub accept searches only by GET, so the query is in the URL sent to them; each adapter's limitations say so. arXiv and PubMed use POST.
+- **Secret rotation.** Secrets are read when providers start, so a rotated secret takes effect at restart, like the rest of the provider configuration. They are not re-read on `SIGHUP`.
+
+Validation on 2026-11-28 (same environment):
+- `scripts/check.sh` passed with 1537 tests. New: 109 adapter, shared-base and registration tests, 24 secret-store tests, and 4 service-configuration tests. One registration test confirms that `capabilities_get` lists the arXiv and NCBI notices among the `web_search` limitations.
+- The registration tests enable each adapter in the shipped sample and pass `check-config`'s registration, including the manifests and notice files. They also start a `ProviderSet` whose GitHub token comes from a secrets directory, and confirm it reaches a loopback API as a bearer header.
+- **Defects found while testing, now fixed:**
+  - the URL check accepted URLs with user information;
+  - with redirects disabled, a redirect answer was reported as a network error. It is now `provider_unavailable`, "answered with a redirect, which is not followed".
+- **Mutation checks:** 34 weakenings were each caught, after two tests were added and one unreachable truncation was removed. They covered:
+  - **shared base:** redirects, pacing, pauses, credential disclosure, the interval floor, URL checks, continuation ends, and refusal classes;
+  - **adapter specifics:** XML refusal, the arXiv error feed and date clause, the Crossref `mailto` and dates, the PubMed key, partial results and ID checks, the OpenAlex credential, budget and abstract rebuilding, and the GitHub categories, partial results, licence, query length and secondary limits;
+  - **secret store:** containment, permissions and line-break handling, and that the registry reads the secret.
+- **Live smoke**, 2026-11-28: one anonymous search for "graphene thermal conductivity", three results each, through the production outbound path. arXiv and Crossref were run twice because the first output was cut off. All five completed:
+
+  | Provider | Outcome | Time | Records |
+  |---|---|---|---|
+  | arXiv | completed, continuation `o3` | 0.57 s | abs pages over https, titles, authors, submission dates, abstract excerpts; one with DOI and journal reference |
+  | Crossref | completed, `o3` | 0.59 s | DOIs and types (a dissertation and two `component` records); these three carried no publication date, which was not investigated further within the agreed request budget |
+  | PubMed | completed, `o3` | 0.71 s (two requests) | PMIDs, DOIs, journals, publication types, authors and dates |
+  | OpenAlex | completed, `n3p2s0` | 0.63 s | DOIs, OpenAlex IDs, sources, authors, dates; one abstract excerpt |
+  | GitHub | completed, `n3p2s0` | 0.58 s | repository URLs, names, one description and one MIT licence |
+
+  No response was stored or committed. Keyed behaviour (NCBI key, OpenAlex key, GitHub token and code search) has not been checked live, because no credentials were used.
+
+Still to do in F06: tracker rules T1–T4, starting with the ClearURLs licence check.
 

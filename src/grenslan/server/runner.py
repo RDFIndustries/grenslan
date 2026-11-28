@@ -30,6 +30,7 @@ from grenslan.config.service_config import (
     SERVICE_CONFIG_VARIABLE,
     ServiceConfig,
     load_service_config_file,
+    secret_store,
 )
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.providers.builtin import builtin_registry
@@ -129,7 +130,7 @@ async def run_service(
     tools = ToolRegistry.load()
     validated = validate_configuration(paths, environ, tools, implementations)
     service = validated.service
-    providers = await ProviderSet.start(validated.providers, implementations)
+    providers = await ProviderSet.start(validated.providers, implementations, secret_store(service))
     try:
         profile = exposure_profile(service)
         capabilities = CapabilitiesHandler(

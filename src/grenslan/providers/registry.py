@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from grenslan.config.provider_config import ImplementationSpec, ProviderConfig
+from grenslan.config.secrets import SecretStore, SecretUnavailable
 from grenslan.providers.contract import Family, Provider, ProviderDescription
 from grenslan.providers.manifest import ManifestError, load_manifest, running_platform, verify_manifest
 
@@ -84,6 +85,11 @@ class InstanceSettings:
     its resolved network and disclosure scopes (``None`` if not configured)
     and its effective limits: the global limits with the instance's
     reductions applied.
+
+    ``secret`` is set when the instance has a ``credential_ref``. Calling it
+    reads the referenced secret and raises ``SecretUnavailable`` if it cannot
+    be read; factories must not call it, because reading is I/O and belongs
+    in ``initialize``.
     """
 
     provider_id: str
@@ -91,6 +97,7 @@ class InstanceSettings:
     network_scope: Mapping[str, Any] | None = None
     disclosure_scope: Mapping[str, Any] | None = None
     limits: Mapping[str, Any] = field(default_factory=dict)
+    secret: Callable[[], str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,8 +125,14 @@ class ImplementationRegistry:
         """The implementations configuration may select, for provider configuration validation."""
         return {implementation_id: impl.spec() for implementation_id, impl in self._by_id.items()}
 
-    def create(self, provider_id: str, config: ProviderConfig) -> tuple[Provider, ProviderDescription]:
-        """Create a configured instance and check its declaration; raises ProviderRegistrationError."""
+    def create(
+        self, provider_id: str, config: ProviderConfig, secrets: SecretStore | None = None
+    ) -> tuple[Provider, ProviderDescription]:
+        """Create a configured instance and check its declaration; raises ProviderRegistrationError.
+
+        Without ``secrets``, an instance with a credential reference gets a
+        ``secret`` that reports no secrets directory is configured.
+        """
         settings = config.providers[provider_id]
         implementation = self._by_id.get(settings["implementation"])
         if implementation is None:
@@ -130,6 +143,7 @@ class ImplementationRegistry:
             network_scope=config.data["network_scopes"].get(settings.get("network_scope")),
             disclosure_scope=config.data["disclosure_scopes"].get(settings.get("disclosure_scope")),
             limits={**config.data["limits"], **settings["limits"]},
+            secret=_secret_reader(config, settings, secrets),
         )
         try:
             provider = implementation.factory(instance)
@@ -153,6 +167,22 @@ class ImplementationRegistry:
         for provider_id, settings in config.providers.items():
             if settings["enabled"]:
                 self.create(provider_id, config)
+
+
+def _secret_reader(
+    config: ProviderConfig, settings: Mapping[str, Any], secrets: SecretStore | None
+) -> Callable[[], str] | None:
+    reference = settings.get("credential_ref")
+    if reference is None:
+        return None
+    secret_ref = str(config.data["credential_refs"][reference]["secret_ref"])
+
+    def read() -> str:
+        if secrets is None:
+            raise SecretUnavailable("no secrets directory is configured")
+        return secrets.read(secret_ref)
+
+    return read
 
 
 def _declaration_problem(

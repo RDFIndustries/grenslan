@@ -1,6 +1,8 @@
-# Reviewed sample provider configuration: bundled SearXNG with three engines.
+# Reviewed sample provider configuration: bundled SearXNG with three engines, and
+# the specialized discovery providers, disabled until the operator enables them.
 # Specification: docs/contracts/PROVIDER_CONTRACT.md and PROVIDER_CONFIG_SCHEMA.json;
-# the searxng settings are described in src/grenslan/searxng/provider.py.
+# the searxng settings are described in src/grenslan/searxng/provider.py and the
+# specialized providers' in src/grenslan/discovery/.
 # Limits are illustrative, not recommendations.
 config_version: "1.0"
 deployment_mode: connected
@@ -53,8 +55,52 @@ providers:
   #   limits: {timeout_ms: 10000}
   #   search: {deployment: external, upstream_engines: [wikipedia, duckduckgo]}
   #   adapter_settings: {categories: [general], engine_timeout_ms: 3000}
+  # Specialized discovery over hosted APIs. Each sends the query to its API.
+  arxiv:
+    family: search
+    implementation: arxiv
+    enabled: false
+    network_scope: arxiv_api
+    disclosure_scope: search_queries
+    limits: {timeout_ms: 15000}
+  crossref:
+    family: search
+    implementation: crossref
+    enabled: false
+    network_scope: crossref_api
+    disclosure_scope: search_queries
+    limits: {timeout_ms: 15000}
+    # An operator contact address places requests in Crossref's polite pool:
+    # adapter_settings: {mailto: ops@example.org}
+  pubmed:
+    family: search
+    implementation: pubmed
+    enabled: false
+    network_scope: ncbi_api
+    disclosure_scope: search_queries
+    limits: {timeout_ms: 15000}
+    # NCBI asks that tool and email be registered with it:
+    # adapter_settings: {tool: grenslan, email: ops@example.org}
+  openalex:
+    family: search
+    implementation: openalex
+    enabled: false
+    network_scope: openalex_api
+    disclosure_scope: search_queries
+    limits: {timeout_ms: 15000}
+  github:
+    family: search
+    implementation: github
+    enabled: false
+    network_scope: github_api
+    disclosure_scope: search_queries
+    limits: {timeout_ms: 15000}
+    # With a token (also enables code search, category technical), read from
+    # the secrets directory; credentials need a scope that allows them:
+    # credential_ref: github_token
+    # disclosure_scope: search_queries_with_credentials
 routing:
-  search: [searxng_bundled]
+  search: [searxng_bundled, arxiv, crossref, pubmed, openalex, github]
   retrieval: []
   browser: []
   content: []
@@ -70,6 +116,26 @@ network_scopes:
       - {scheme: https, host: en.wikipedia.org, port: 443}
       - {scheme: https, host: html.duckduckgo.com, port: 443}
       - {scheme: https, host: search.brave.com, port: 443}
+  arxiv_api:
+    public_web: false
+    allow_outbound_http: false
+    destinations: [{scheme: https, host: export.arxiv.org, port: 443}]
+  crossref_api:
+    public_web: false
+    allow_outbound_http: false
+    destinations: [{scheme: https, host: api.crossref.org, port: 443}]
+  ncbi_api:
+    public_web: false
+    allow_outbound_http: false
+    destinations: [{scheme: https, host: eutils.ncbi.nlm.nih.gov, port: 443}]
+  openalex_api:
+    public_web: false
+    allow_outbound_http: false
+    destinations: [{scheme: https, host: api.openalex.org, port: 443}]
+  github_api:
+    public_web: false
+    allow_outbound_http: false
+    destinations: [{scheme: https, host: api.github.com, port: 443}]
 disclosure_scopes:
   search_queries:
     allow_query: true
@@ -77,7 +143,16 @@ disclosure_scopes:
     allow_images: false
     allow_credentials: false
     allow_external: true
+  search_queries_with_credentials:
+    allow_query: true
+    allow_document_content: false
+    allow_images: false
+    allow_credentials: true
+    allow_external: true
+# A secret_ref names a file in the secrets directory (service configuration
+# secrets.directory, by default /run/secrets).
 credential_refs: {}
+#  github_token: {secret_ref: github_token, network_scope: github_api, purpose: search}
 browser_profiles: {}
 optional_intelligence_enabled: false
 cache:

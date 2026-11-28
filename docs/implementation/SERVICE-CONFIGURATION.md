@@ -115,6 +115,8 @@ Every section and field is required unless marked optional. Unknown keys are rej
 | `oauth.issuers.*.scopes` | map of scope → nonempty list of registered tool names | |
 | `oauth.issuers.*.user_claim` | claim name, or `null` | |
 | `security_events.max_events_per_window`, `.window_seconds` | integer ≥ 1, number > 0 | Rate limit per event kind. |
+| `secrets` | optional section | Absent: provider secrets are read from `/run/secrets`. |
+| `secrets.directory` | absolute path | The directory holding provider secret files (`credential_refs.*.secret_ref` in the provider file). See D6. |
 
 There are no numeric defaults. Every limit is stated by the operator, and the shipped sample supplies reviewed starting values. This follows the rule against fabricated defaults that affect security.
 
@@ -154,11 +156,24 @@ A controlled restart also applies everything. The provider file is not reloaded 
 | `GRENSLAN_ALLOWED_HOSTS`, `GRENSLAN_ALLOWED_ORIGINS` | `ingress.allowed_hosts`, `ingress.allowed_origins` | comma-separated; empty string means an empty list |
 | `GRENSLAN_MAX_REQUEST_BYTES` | `ingress.max_request_bytes` | decimal integer |
 | `GRENSLAN_TOOLS_PROFILE` | `tools.profile` | string |
+| `GRENSLAN_SECRETS_DIRECTORY` | `secrets.directory` | path |
 
 Rules:
 - Overrides are applied to the parsed file and then validated by the same schema and checks; problems name the variable, not its value.
 - Any other variable starting with `GRENSLAN_` is an error, so a misspelt override can't be silently ignored.
 - The provider file has no environment overrides in the foundation. Any added later get the same treatment.
+
+## 7a. Provider secrets
+
+**D6.** A provider credential in the provider file (`credential_refs.<id>.secret_ref`) names a file in the secrets directory, the way Docker and Kubernetes mount secrets. The file holds one token: a trailing line break is removed, and whitespace or control characters are refused.
+
+The file is read when the provider initializes. It is refused if:
+- it resolves outside the directory (links inside it, as Kubernetes uses, are followed);
+- it is not a regular file;
+- it, or the directory, is writable by group or others;
+- it is larger than 4,096 bytes or is not UTF-8.
+
+Messages name the reference, never the content. A provider whose secret cannot be read is `unavailable`, and the reason appears in its health. Secrets are read again only when the providers restart. `SIGHUP` reloads consumer credentials, not provider secrets.
 
 ## 8. Commands
 

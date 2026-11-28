@@ -24,6 +24,14 @@ Some of these components are licensed under the GNU AGPL, GPL or LGPL. Their ful
 | LGPL-2.1 | `native/libiconv-1.18.tar.gz/COPYING.LIB` |
 | MPL-2.0 | `python/searxng/certifi-*/` |
 
+## Data provider notices
+
+The specialized discovery providers carry the notices their services ask for, in `/opt/grenslan/venv/lib/python3.12/site-packages/grenslan/discovery/`:
+- `arxiv-notice.txt`: "Thank you to arXiv for use of its open access interoperability."
+- `ncbi-notice.txt`: NCBI's disclaimer and copyright notice, https://www.ncbi.nlm.nih.gov/home/about/policies/
+
+These services supply data, not software included in the image.
+
 ## Source
 
 SearXNG's complete source, at the commit recorded in `searxng/SOURCE`, is installed in `/opt/grenslan/searxng/src`.

@@ -1,0 +1,13 @@
+NCBI / National Library of Medicine
+
+Grenslan's pubmed provider uses NCBI E-utilities
+(https://www.ncbi.nlm.nih.gov/books/NBK25497/) to search PubMed.
+
+NCBI's disclaimer and copyright notice applies to the data it supplies:
+https://www.ncbi.nlm.nih.gov/home/about/policies/
+
+Information created by the U.S. government is in the public domain, and NLM
+asks for appropriate acknowledgment. PubMed abstracts and other material
+contributed by third parties may be protected by copyright; reproduction
+beyond fair use may require the copyright owner's permission. Grenslan is not
+endorsed by NCBI or NLM.

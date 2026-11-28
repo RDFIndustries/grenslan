@@ -26,6 +26,7 @@ from typing import Any, TypeVar, get_args
 import anyio
 
 from grenslan.config.provider_config import ProviderConfig
+from grenslan.config.secrets import SecretStore
 from grenslan.providers.contract import (
     Family,
     Health,
@@ -102,7 +103,9 @@ class ProviderSet:
         self._routes = routes
 
     @classmethod
-    async def start(cls, config: ProviderConfig, registry: ImplementationRegistry) -> ProviderSet:
+    async def start(
+        cls, config: ProviderConfig, registry: ImplementationRegistry, secrets: SecretStore | None = None
+    ) -> ProviderSet:
         global_timeout = int(config.data["limits"]["timeout_ms"])
         instances: dict[str, _Instance] = {}
         for provider_id, settings in config.providers.items():
@@ -110,7 +113,7 @@ class ProviderSet:
             limits = {**config.data["limits"], **settings["limits"]}
             instance = _Instance(provider_id, settings["family"], timeout_ms / 1000, limits)
             if settings["enabled"]:
-                instance.provider, instance.description = registry.create(provider_id, config)
+                instance.provider, instance.description = registry.create(provider_id, config, secrets)
             else:
                 instance.health = Health(state="disabled")
             instances[provider_id] = instance

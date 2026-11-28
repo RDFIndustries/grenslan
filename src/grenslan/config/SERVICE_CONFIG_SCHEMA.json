@@ -89,6 +89,12 @@
         }
       }
     },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["directory"],
+      "properties": { "directory": { "$ref": "#/$defs/absolute_path" } }
+    },
     "security_events": {
       "type": "object",
       "additionalProperties": false,

@@ -34,6 +34,7 @@ from grenslan.config.provider_config import (
     freeze_config,
     schema_problems,
 )
+from grenslan.config.secrets import DEFAULT_SECRETS_DIRECTORY, SecretStore
 from grenslan.service.profiles import PROFILES
 
 PACKAGED_SCHEMA = Path(__file__).with_name("SERVICE_CONFIG_SCHEMA.json")
@@ -50,6 +51,7 @@ _OVERRIDES: Mapping[str, tuple[tuple[str, str], str]] = {
     "GRENSLAN_ALLOWED_ORIGINS": (("ingress", "allowed_origins"), "list"),
     "GRENSLAN_MAX_REQUEST_BYTES": (("ingress", "max_request_bytes"), "integer"),
     "GRENSLAN_TOOLS_PROFILE": (("tools", "profile"), "string"),
+    "GRENSLAN_SECRETS_DIRECTORY": (("secrets", "directory"), "string"),
 }
 _DECIMAL = re.compile(r"^[0-9]{1,10}$")
 _LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
@@ -259,3 +261,9 @@ def load_service_config_file(
     if problems:
         raise ConfigLoadError(problems)
     return config
+
+
+def secret_store(config: ServiceConfig) -> SecretStore:
+    """The provider secret store: ``secrets.directory``, or ``/run/secrets`` when the section is absent."""
+    section = config.data.get("secrets")
+    return SecretStore(Path(section["directory"]) if section is not None else DEFAULT_SECRETS_DIRECTORY)

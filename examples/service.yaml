@@ -43,6 +43,11 @@ credentials:
     identity:
       user_id: zygos-owner
 
+# Optional: where provider secrets (credential_refs in the provider file) are read
+# from. Without this section, /run/secrets.
+# secrets:
+#   directory: /run/secrets
+
 # Optional: accept OAuth access tokens from a trusted issuer. Remove the section
 # to accept only the credentials above.
 oauth:

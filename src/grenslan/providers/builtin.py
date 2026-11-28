@@ -9,12 +9,20 @@ this list, to ``grenslan.cli.main`` from a launcher in a derived image
 
 from __future__ import annotations
 
+from grenslan.discovery import arxiv, crossref, github, openalex, pubmed
 from grenslan.providers.registry import Implementation, ImplementationRegistry
 from grenslan.searxng.provider import implementation as searxng
 
 
 def builtin_implementations() -> list[Implementation]:
-    return [searxng()]
+    return [
+        searxng(),
+        arxiv.implementation(),
+        crossref.implementation(),
+        pubmed.implementation(),
+        openalex.implementation(),
+        github.implementation(),
+    ]
 
 
 def builtin_registry() -> ImplementationRegistry:
