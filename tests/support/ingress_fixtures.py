@@ -117,6 +117,7 @@ async def running_server(
     extra_handlers: Mapping[str, ToolHandler] | None = None,
     operations: bool = False,
     extra_credentials: Sequence[ApplicationCredential] = (),
+    max_wait_seconds: float = 0.2,
 ) -> AsyncIterator[RunningServer]:
     """``operations`` adds an operation store and the three operation tools."""
     registry = shared_registry()
@@ -147,7 +148,7 @@ async def running_server(
         argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=100, max_depth=16),
         cancel_grace_seconds=0.5,
         admission=admission,
-        max_wait_seconds=0.2,
+        max_wait_seconds=max_wait_seconds,
         operations=store,
     )
     settings = IngressSettings(

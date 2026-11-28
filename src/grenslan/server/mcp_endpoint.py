@@ -18,6 +18,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+import anyio
 from mcp.server import Server, ServerRequestContext
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.exceptions import MCPError
@@ -51,6 +52,7 @@ from grenslan.server.oauth import TokenPrincipal
 from grenslan.server.security_events import SecurityEvent, SecurityLog
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import DispatchKind, ToolDispatcher
+from grenslan.service.execution import CancelReason, InvocationCancellation
 
 SUPPORTED_PROTOCOL_VERSION = "2026-07-28"
 HEADER_MISMATCH = -32020
@@ -59,6 +61,7 @@ MAX_TEXT_CONTENT_BYTES = 8192
 _CONTEXT_KEY = "grenslan_context"
 _CREDENTIAL_KEY = "grenslan_credential"
 _AUDIT_KEY = "grenslan_audit"
+_CANCELLATION_KEY = "grenslan_cancellation"
 _LEGACY_HEADERS = (b"mcp-session-id", b"last-event-id")
 _FAILURE_VALUES = frozenset(status.value for status in FAILURE_STATUSES)
 
@@ -81,6 +84,14 @@ def _trusted(ctx: ServerRequestContext[Any, Any]) -> tuple[InvocationContext, Pr
     ):
         raise MCPError(INVALID_REQUEST, "request was not authenticated")
     return context, credential, audit
+
+
+def _cancellation(ctx: ServerRequestContext[Any, Any]) -> InvocationCancellation | None:
+    """The disconnect signal the gate attached to this HTTP request."""
+    request = ctx.request
+    state = request.scope.get("state", {}) if request is not None else {}
+    cancellation = state.get(_CANCELLATION_KEY)
+    return cancellation if isinstance(cancellation, InvocationCancellation) else None
 
 
 def _text_summary(envelope: dict[str, Any]) -> str:
@@ -108,10 +119,11 @@ def build_mcp_server(registry: ToolRegistry, dispatcher: ToolDispatcher, authent
     async def call_tool(ctx: ServerRequestContext[Any, Any], params: CallToolRequestParams) -> CallToolResult:
         context, credential, audit = _trusted(ctx)
         arguments = params.arguments if params.arguments is not None else {}
+        cancellation = _cancellation(ctx)
         result = await run_while_authorized(
             authenticator,
             credential,
-            lambda: dispatcher.invoke(params.name, arguments, context, principal=credential),
+            lambda: dispatcher.invoke(params.name, arguments, context, cancellation=cancellation, principal=credential),
             audit,
         )
         if result is None:
@@ -176,8 +188,10 @@ class McpGate:
         state[_CONTEXT_KEY] = context
         state[_CREDENTIAL_KEY] = credential
         state[_AUDIT_KEY] = audit
+        cancellation = InvocationCancellation()
+        state[_CANCELLATION_KEY] = cancellation
         forwarded["state"] = state
-        await self._sdk_app(forwarded, _replay(body, receive), send)
+        await _serve_watching_disconnect(self._sdk_app, forwarded, body, receive, send, cancellation)
 
 
 async def _read_bounded(receive: Receive, limit: int, headers: dict[str, list[bytes]]) -> bytes | None:
@@ -196,17 +210,37 @@ async def _read_bounded(receive: Receive, limit: int, headers: dict[str, list[by
             return bytes(received)
 
 
-def _replay(body: bytes, receive: Receive) -> Receive:
+async def _serve_watching_disconnect(
+    app: ASGIApp, scope: Scope, body: bytes, receive: Receive, send: Send, cancellation: InvocationCancellation
+) -> None:
+    """Run the SDK app on the already-read body, signalling ``disconnected`` if the client goes away.
+
+    The SDK does not watch the connection itself while a tool call runs, so the
+    gate becomes the only reader of ``receive`` once the body is consumed. The
+    SDK gets the body first, and any later ``receive`` it makes is answered
+    with the disconnect once the gate has seen it.
+    """
     delivered = False
+    disconnected = anyio.Event()
 
     async def replay() -> Message:
         nonlocal delivered
         if not delivered:
             delivered = True
             return {"type": "http.request", "body": body, "more_body": False}
-        return await receive()
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
 
-    return replay
+    async def watch() -> None:
+        while (await receive())["type"] != "http.disconnect":
+            pass
+        cancellation.cancel(CancelReason.DISCONNECTED)
+        disconnected.set()
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(watch)
+        await app(scope, replay, send)
+        group.cancel_scope.cancel()
 
 
 def build_mcp_app(

@@ -31,6 +31,7 @@ from grenslan.server.app_support import (
     IngressSettings,
     RequestAudit,
     authenticate,
+    cancel_on_disconnect,
     error_response,
     header_values,
     json_response,
@@ -44,6 +45,7 @@ from grenslan.server.mcp_endpoint import build_mcp_app
 from grenslan.server.oauth import AccessTokenValidator
 from grenslan.server.security_events import SecurityEvent, SecurityLog
 from grenslan.service.dispatch import DispatchKind, DispatchResult, ToolDispatcher
+from grenslan.service.execution import InvocationCancellation
 from grenslan.service.operations import OperationStore
 
 __all__ = ["IngressSettings", "create_app"]
@@ -120,9 +122,14 @@ def _rest_endpoint(
             audit.record(SecurityEvent.REQUEST_TOO_LARGE, principal=credential)
             return error_response(413, "request_too_large")
         tool = request.path_params["tool_name"]
-        result = await run_while_authorized(
-            authenticator, credential, lambda: dispatcher.invoke_body(tool, body, context, principal=credential), audit
-        )
+        cancellation = InvocationCancellation()
+        async with cancel_on_disconnect(request.receive, cancellation):
+            result = await run_while_authorized(
+                authenticator,
+                credential,
+                lambda: dispatcher.invoke_body(tool, body, context, cancellation=cancellation, principal=credential),
+                audit,
+            )
         if result is None:
             return unauthorized(authenticator.challenge(token_presented=True))
         record_refusal(audit, credential, tool, result)

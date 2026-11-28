@@ -295,8 +295,7 @@ class ToolDispatcher:
             outcome = await self.run(invocation)
         else:
             try:
-                async with self._admission.slot(context.application_id, wait_seconds=self._wait_seconds(arguments)):
-                    outcome = await self.run(invocation)
+                outcome = await self._admitted(invocation, self._admission, self._wait_seconds(arguments))
             except AdmissionRefused as refused:
                 return _refusal(request_id, refused)
         kind = DispatchKind.OUTCOME
@@ -319,6 +318,37 @@ class ToolDispatcher:
             return _refusal(request_id, refused)
         outcome = ToolOutcome(Status.ACCEPTED, operation=snapshot)
         return DispatchResult(DispatchKind.OUTCOME, request_id, self._envelope(tool, request_id, outcome))
+
+    async def _admitted(self, invocation: Invocation, admission: Admission, wait: float) -> ToolOutcome:
+        """Run once admitted. Cancelled while still waiting (a disconnect), the caller leaves the queue unrun."""
+        outcome: ToolOutcome | None = None
+        refused: AdmissionRefused | None = None
+        admitted = False
+        async with anyio.create_task_group() as group:
+
+            async def abandon() -> None:
+                await invocation.cancellation.wait()
+                if not admitted:
+                    group.cancel_scope.cancel()
+
+            group.start_soon(abandon)
+            try:
+                async with admission.slot(invocation.context.application_id, wait_seconds=wait):
+                    admitted = True
+                    outcome = await self.run(invocation)
+            except AdmissionRefused as exc:
+                # Raised outside the task group, so callers see it unwrapped.
+                refused = exc
+            group.cancel_scope.cancel()
+        if refused is not None:
+            raise refused
+        if outcome is None:
+            reason = invocation.cancellation.reason
+            if reason is None:
+                raise anyio.get_cancelled_exc_class()()
+            status, issue = cancellation_outcome(reason)
+            return ToolOutcome(status, issues=[issue])
+        return outcome
 
     def _wait_seconds(self, arguments: Mapping[str, Any]) -> float:
         """How long a synchronous call may wait for a slot: the configured wait, and never past its own timeout."""

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
 import anyio
 from starlette.responses import Response
-from starlette.types import Scope, Send
+from starlette.types import Receive, Scope, Send
 
 from grenslan.server.auth import AuthenticationFailed, ContextRejected, establish_context
 from grenslan.server.authenticator import Authenticator, Principal
@@ -18,6 +19,7 @@ from grenslan.server.oauth import TokenPrincipal
 from grenslan.server.security_events import SecurityEvent, SecurityLog
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import DispatchKind, DispatchResult
+from grenslan.service.execution import CancelReason, InvocationCancellation
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,3 +153,28 @@ async def run_while_authorized(
             unwatch()
     audit.record(SecurityEvent.WORK_REVOKED, principal=principal, reason="revoked" if revoked else "expired")
     return None
+
+
+@asynccontextmanager
+async def cancel_on_disconnect(receive: Receive, cancellation: InvocationCancellation) -> AsyncIterator[None]:
+    """While the block runs, signal ``disconnected`` if the client goes away (EXECUTION-DESIGN.md E5).
+
+    Call only after the request body has been read in full: the next ASGI
+    message is then ``http.disconnect``, which arrives when the client closes
+    the connection. Asynchronous operations are never tied to a connection,
+    because their work runs in the operation store, not in this block.
+    """
+    async with anyio.create_task_group() as group:
+
+        async def watch() -> None:
+            while True:
+                message = await receive()
+                if message["type"] == "http.disconnect":
+                    cancellation.cancel(CancelReason.DISCONNECTED)
+                    return
+
+        group.start_soon(watch)
+        try:
+            yield
+        finally:
+            group.cancel_scope.cancel()
