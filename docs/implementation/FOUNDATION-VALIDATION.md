@@ -8,7 +8,7 @@
 | Public contract | 1.0, TC-001–057 |
 | Provider contract | 1.0, PC-001–066 |
 | PRP-001 | Adopted by maintainer, 2026-11-26 |
-| Preflight status | In progress. Complete: repository, contracts, resolver and lock, MCP ingress gate, in-process egress mechanism, provider interfaces, package bootstrap. Open: SearXNG build, server and egress design; container; config parser; MCP authorization profile and cancellation; security advisories |
+| Preflight status | Complete except two items. Complete: repository, contracts, resolver and lock, MCP ingress gate, in-process egress mechanism, provider interfaces, package bootstrap, MCP authorization profile and cancellation (Section 6.2), configuration parser (Section 6.3), SearXNG build pin, application server and egress design, and the container (Section 6.4). Open: security advisory review of the pinned versions; ARM64 |
 | Runtime acceptance | 0 of 120 executed |
 
 ## 1. What has been verified
@@ -290,7 +290,7 @@ Findings:
 
 - `httpcore2` alone provides the needed control point through its public `network_backend` parameter. `httpx2.AsyncHTTPTransport` does not expose `network_backend`, so the discovery client should use `httpcore2` directly, or a Grenslan transport built on it, rather than `httpx2` or `httpx`. This resolves Section 4.7 in favour of not adding `httpx`.
 - `httpcore2` does not read proxy environment variables, so an environment `HTTP_PROXY` cannot silently route traffic around the policy.
-- **Open design gap:** this enforcement runs inside the Grenslan process. It cannot govern outbound traffic that SearXNG, a separately supervised process, makes to its upstream engines, which PRP-001 F05 and AD requirements on outbound destination enforcement require. Candidate designs, which need validation and maintainer review: (a) configure SearXNG's outgoing requests to use a Grenslan-operated local egress proxy that applies the same policy, combined with an operating-system or container-network rule that prevents the SearXNG process from connecting anywhere else; (b) a container network policy alone. SearXNG documents `outgoing.proxies` (https://docs.searxng.org/admin/settings/settings_outgoing.html, read 2026-11-26), with `all://` routing to HTTP, HTTPS, SOCKS4, SOCKS5 or `socks5h` proxies; with `socks5h` the proxy performs name resolution, so a Grenslan `socks5h` egress proxy could apply the same `PolicyBackend` checks. The same page shows SearXNG's outgoing client is based on `curl_cffi`. The maintainer directed on 2026-11-26 that SearXNG's actual outbound requests be examined first, to determine whether and how they are a problem, before an egress design is chosen. Proxy settings are cooperative, so option (a) would still need an enforced restriction on the SearXNG process's direct egress; a non-privileged way to apply one inside the primary container has not been verified. **Follow-up, 2026-11-27:** SearXNG's actual outbound requests were examined as directed; the results and a proposed design are in `docs/implementation/SEARXNG-EGRESS.md` (decisions S1–S6, awaiting maintainer approval).
+- **Open design gap:** this enforcement runs inside the Grenslan process. It cannot govern outbound traffic that SearXNG, a separately supervised process, makes to its upstream engines, which PRP-001 F05 and AD requirements on outbound destination enforcement require. Candidate designs, which need validation and maintainer review: (a) configure SearXNG's outgoing requests to use a Grenslan-operated local egress proxy that applies the same policy, combined with an operating-system or container-network rule that prevents the SearXNG process from connecting anywhere else; (b) a container network policy alone. SearXNG documents `outgoing.proxies` (https://docs.searxng.org/admin/settings/settings_outgoing.html, read 2026-11-26), with `all://` routing to HTTP, HTTPS, SOCKS4, SOCKS5 or `socks5h` proxies; with `socks5h` the proxy performs name resolution, so a Grenslan `socks5h` egress proxy could apply the same `PolicyBackend` checks. The same page shows SearXNG's outgoing client is based on `curl_cffi`. The maintainer directed on 2026-11-26 that SearXNG's actual outbound requests be examined first, to determine whether and how they are a problem, before an egress design is chosen. Proxy settings are cooperative, so option (a) would still need an enforced restriction on the SearXNG process's direct egress; a non-privileged way to apply one inside the primary container has not been verified. **Follow-up, 2026-11-27:** SearXNG's actual outbound requests were examined as directed; the results and a proposed design are in `docs/implementation/SEARXNG-EGRESS.md` (Option A and decisions S1–S6, approved by the maintainer on 2026-11-27 and implemented in Section 6.4).
 
 Scope: loopback fixtures and substitute resolvers only; no external network traffic, browser or worker traffic. Not F-G13 or F-G14 evidence.
 
@@ -309,7 +309,7 @@ Primary-source verification of SearXNG and the five specialized providers, perfo
 
 Items needing maintainer review before the dependent adapter work:
 
-1. SearXNG application server for a plain supervised process: Granian is described as the future replacement for uWSGI but is "only officially supported in the Installation container"; uWSGI remains the documented non-container path.
+1. SearXNG application server for a plain supervised process: Granian is described as the future replacement for uWSGI but is "only officially supported in the Installation container"; uWSGI remains the documented non-container path. Decided by the maintainer on 2026-11-27: Granian, as in the official image, on a Unix socket (SEARXNG-EGRESS.md S4).
 2. OpenAlex `relevance_score` includes a capped citation-count boost, and `rerank=true` applies a model. Approved by the maintainer on 2026-11-26, the handling under AGENTS.md Section 2 ranking rules is to preserve and label the provider's own order, never enable `rerank`, and apply no Grenslan-side popularity weighting. SearXNG engine `weight` values are likewise left at their default of 1.
 3. Operator-level provider identities and keys (Crossref `mailto`, NCBI `tool`/`email`/`api_key`, OpenAlex and GitHub keys) are optional configuration and never derived from consumer identity. OpenAlex without a key cannot follow cursors, and GitHub code search is unavailable without a token; both must be reported as limitations, not empty results.
 4. Whether arXiv e-prints may be cached or delivered to consumers affects later retrieval and artifact milestones; it is a licensing question outside PRP-001 discovery scope.
@@ -328,13 +328,16 @@ Unverified items are listed at the end of `PROVIDER-APIS.md` and remain open.
 | uvicorn 0.54.0, direct TLS, minimum TLS 1.2 | Selected | Section 4.5; already a required SDK dependency |
 | Starlette (required by the SDK) for the REST route instead of adding FastAPI | Selected; approved by maintainer 2026-11-26 | PRP-001 names FastAPI/ASGI as reference candidates. The foundation REST surface is one `POST /api/v1/tools/{tool_name}` route validated against the canonical registry with jsonschema; FastAPI's model-driven validation and OpenAPI generation would duplicate that and add a dependency. AGENTS.md Section 4 discourages frameworks added for anticipated features |
 | jsonschema 4.26.0 with the `format-nongpl` extra as the wire validator | Selected | Sections 3 and 4.11; SDK already depends on jsonschema |
-| Discovery HTTP client: `httpcore2` (already required by the SDK) with a Grenslan policy network backend; no `httpx` | Selected, pending the SearXNG egress design | Section 4.8 |
+| Discovery HTTP client: `httpcore2` (already required by the SDK) with a Grenslan policy network backend; no `httpx` | Selected | Section 4.8. The approved SearXNG egress design keeps it: SearXNG reaches upstream only through Grenslan's egress proxy, which opens every tunnel through `PolicyBackend` (Section 6.4) |
+| Configuration parser: PyYAML 6.0.4 safe loader, restricted to plain data | Selected | Section 6.3 (`config/yaml_loader.py`) |
+| SearXNG build: commit `df67eb6c2608c5b2f909ed7c42b0a4bd3823f78f`, version `2026.9.21+df67eb6c2`, hash-locked environment | Selected; packaging route settled with the maintainer 2026-11-27 (SEARXNG-EGRESS.md S6) | `packaging/searxng/SOURCE`, `requirements.lock`; DEPENDENCIES.md |
+| SearXNG application server: Granian 2.8.3 on a Unix socket, as in the official image; uWSGI not used | Selected; approved by maintainer 2026-11-27 (SEARXNG-EGRESS.md S4) | Section 6.4 |
 
 ### 4.11 Package bootstrap
 
 The repository now has `pyproject.toml` (src layout, `uv_build` backend, exact direct pins, `[tool.uv] required-version = ">=0.13.10,<0.14"`), `uv.lock`, the `grenslan` package containing only its version, `tests/unit/test_contract_registry.py` (since moved to `tests/unit/contracts/test_adopted_contract_files.py`), `scripts/check.sh`, `docs/implementation/DEVELOPMENT.md` and `docs/implementation/DEPENDENCIES.md`.
 
-Direct runtime pins: `mcp==2.3.0`, `mcp-types==2.3.0`, `starlette==1.10.0`, `uvicorn==0.54.0`, `httpcore2==2.16.2`, `anyio==4.16.0`, `jsonschema[format-nongpl]==4.26.0`. Dev pins: `pytest==9.2.0`, `pytest-asyncio==1.5.0`, `ruff==0.17.6`, `mypy==2.4.1`, `types-jsonschema==4.26.0.20261006`. PyYAML is deliberately not yet a dependency; the configuration parser choice is still open.
+Direct runtime pins: `mcp==2.3.0`, `mcp-types==2.3.0`, `starlette==1.10.0`, `uvicorn==0.54.0`, `httpcore2==2.16.2`, `anyio==4.16.0`, `jsonschema[format-nongpl]==4.26.0`. Dev pins: `pytest==9.2.0`, `pytest-asyncio==1.5.0`, `ruff==0.17.6`, `mypy==2.4.1`, `types-jsonschema==4.26.0.20261006`. These are the bootstrap pins. PyYAML 6.0.4, the configuration parser, was added in F04 (Section 6.3).
 
 Licence finding: `jsonschema[format]` depends on `rfc3987`, declared GPL-3.0-or-later. The `format-nongpl` extra replaces it with MIT and Apache-2.0 validators and is used instead. The preflight script in Section 3 was run with the `format` extra in a throwaway environment only. The installed set contains no GPL-family licence; `fqdn` (runtime) and `pathspec` (dev) are MPL-2.0. Details are in `DEPENDENCIES.md`.
 
@@ -363,10 +366,10 @@ The local research knowledge base contains SearXNG, Crossref REST API and arXiv 
 | Python and resolver | Selected and bootstrapped (Sections 4.6, 4.10, 4.11). ARM64 compatibility and security advisory review remain open. |
 | MCP SDK / ingress spike | Gate validated (Section 4.5); SDK and types selected (Section 4.8). Request cancellation and the MCP authorization profile are implemented in F03 (Section 6.2). Security advisories for the pinned versions remain to be reviewed before release. |
 | TLS and identity | Direct TLS with private test CA validated for MCP (Section 4.5). REST, delegation headers and certificate replacement by restart are implemented and tested in F03 (Section 6.2). |
-| Provider config | Safe parser and cross-field scope/registry checks with sanitized fixtures. |
-| Outbound enforcement | In-process mechanism validated (Section 4.8). SearXNG upstream egress control is an open design gap needing validation and maintainer review. |
-| SearXNG | Interface, distribution, licence and outgoing-proxy support verified (Sections 4.8–4.9). Select and pin a build, decide the application server, and validate process isolation and upstream egress control. |
-| Specialized providers | Official interfaces verified (Section 4.9); unverified items listed in `PROVIDER-APIS.md`. Fixtures and approved smoke queries remain for F06. |
+| Provider config | Complete: safe parser and cross-field scope and registry checks with sanitized fixtures (Section 6.3). |
+| Outbound enforcement | Complete. In-process mechanism validated (Section 4.8). SearXNG upstream egress: Option A (namespace-confined process, egress proxy on a Unix socket) approved by the maintainer on 2026-11-27 and validated (Section 6.4, SEARXNG-EGRESS.md). |
+| SearXNG | Complete for one host. Build pinned, Granian selected (Section 4.10) and process isolation and upstream egress control validated (Section 6.4). Open: the workaround for Ubuntu 23.10 and later (AppArmor user-namespace restriction), arm64 and rootless Docker (Section 6.4 limitations). |
+| Specialized providers | Complete for review: five adapters with fixtures and approved live smoke queries (Section 6.5). Keyed behaviour not checked live; unverified items listed in `PROVIDER-APIS.md`. |
 | Execution and resource defaults | Measure and document effective limits, concurrency, bounded operation/cancellation and no unapproved telemetry. |
 | Container availability | Docker/WSL2 or appropriate Linux environment, nonprivileged protected endpoint proof; platform constraints remain explicit. |
 
@@ -750,7 +753,7 @@ All are present. F05 is complete for review, with these limitations carried forw
 - credentials and private CAs for external instances, which need a secret store;
 - the F06 portions of F-G06 and F-G14 listed above.
 
-### 6.5 F06: specialized discovery and normalized search (in progress: tracker rules remain)
+### 6.5 F06: specialized discovery and normalized search (complete for review)
 
 Decisions made by the maintainer on 2026-11-28, for choices the adopted documents leave open:
 
