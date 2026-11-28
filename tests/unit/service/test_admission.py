@@ -164,3 +164,27 @@ async def test_closed_admission_refuses_unavailable() -> None:
     assert refused.value.issue.code == "provider_unavailable"
     with pytest.raises(AdmissionRefused):
         gate.enqueue("a", lambda done: None)
+
+
+async def test_a_start_that_releases_at_once_leaves_the_queue_consistent() -> None:
+    gate = admission(max_concurrent=1, per_application=1)
+    started: list[int] = []
+
+    def start(index: int) -> Callable[[Callable[[], None]], None]:
+        def begin(release: Callable[[], None]) -> None:
+            started.append(index)
+            release()
+
+        return begin
+
+    async with anyio.create_task_group() as group:
+        release_holder = anyio.Event()
+        entered: list[str] = []
+        group.start_soon(hold, gate, "app", release_holder, entered, "holder")
+        await settle()
+        for index in range(3):
+            gate.enqueue("app", start(index))
+        release_holder.set()
+    assert started == [0, 1, 2]
+    assert gate.running() == 0
+    assert gate.waiting() == 0

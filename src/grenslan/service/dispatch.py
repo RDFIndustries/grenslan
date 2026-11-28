@@ -18,9 +18,10 @@ from __future__ import annotations
 import contextlib
 import logging
 import secrets
+import time
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
@@ -46,6 +47,8 @@ _INTERNAL = Issue(IssueCode.INTERNAL_ERROR, "the service could not complete the 
 _TOO_LARGE = Issue(IssueCode.RESOURCE_LIMIT, "request body exceeds the configured size limit")
 _NO_ASYNC = Issue(IssueCode.UNSUPPORTED_CAPABILITY, "asynchronous execution is not available in this deployment")
 _DRAIN_POLL_SECONDS = 0.01
+# The tools whose not_found means an unknown or undisclosable object, answered as REST 404.
+_OBJECT_TOOLS = frozenset({"operation_status", "operation_results", "operation_cancel"})
 
 
 class AuthorizationPolicy(Protocol):
@@ -185,10 +188,14 @@ class ToolDispatcher:
         admission: Admission | None,
         max_wait_seconds: float,
         operations: OperationStore | None = None,
+        work_timeout_seconds: float | None = None,
     ) -> None:
         """``admission`` bounds work tools (those the registry marks async-capable); None admits all at once.
 
         ``operations`` runs explicitly asynchronous work requests; without it they are refused.
+        ``work_timeout_seconds`` is the operator's timeout for one invocation. A
+        synchronous work call's deadline is fixed on arrival from it and the
+        requested ``timeout_ms``, so time spent waiting for a slot counts.
         """
         unknown = set(handlers) - set(registry.tool_names)
         if unknown:
@@ -203,6 +210,7 @@ class ToolDispatcher:
         self._admission = admission
         self._max_wait = max_wait_seconds
         self._operations = operations
+        self._work_timeout = work_timeout_seconds
         self._work_tools = frozenset(tool for tool in handlers if registry.async_supported(tool))
         self._registry = registry
         self._handlers = dict(handlers)
@@ -298,17 +306,22 @@ class ToolDispatcher:
         if tool not in self._work_tools:
             outcome = await self.run(invocation)
         else:
+            invocation = self._with_deadline(invocation, arguments)
             with self._tracked(invocation.cancellation):
                 if self._admission is None:
                     outcome = await self.run(invocation)
                 else:
                     try:
-                        outcome = await self._admitted(invocation, self._admission, self._wait_seconds(arguments))
+                        outcome = await self._admitted(invocation, self._admission, self._wait_seconds(invocation))
                     except AdmissionRefused as refused:
-                        return _refusal(request_id, refused)
+                        if not self._past_deadline(invocation):
+                            return _refusal(request_id, refused)
+                        status, issue = cancellation_outcome(CancelReason.TIMEOUT)
+                        outcome = ToolOutcome(status, issues=[issue])
         kind = DispatchKind.OUTCOME
         if (
-            outcome.status is Status.FAILED
+            tool in _OBJECT_TOOLS
+            and outcome.status is Status.FAILED
             and outcome.issues
             and all(issue.code is IssueCode.NOT_FOUND for issue in outcome.issues)
         ):
@@ -401,10 +414,25 @@ class ToolDispatcher:
         self.interrupt_running()
         return await self.drained(timeout)
 
-    def _wait_seconds(self, arguments: Mapping[str, Any]) -> float:
-        """How long a synchronous call may wait for a slot: the configured wait, and never past its own timeout."""
-        timeout = arguments.get("execution", {}).get("timeout_ms")
-        return self._max_wait if timeout is None else min(self._max_wait, int(timeout) / 1000)
+    def _with_deadline(self, invocation: Invocation, arguments: Mapping[str, Any]) -> Invocation:
+        """Fix a synchronous work call's deadline on arrival: the lower of the requested and operator timeouts."""
+        requested = arguments.get("execution", {}).get("timeout_ms")
+        limits = [seconds for seconds in (self._work_timeout,) if seconds is not None]
+        if requested is not None:
+            limits.append(int(requested) / 1000)
+        if not limits:
+            return invocation
+        return replace(invocation, deadline=time.monotonic() + min(limits))
+
+    @staticmethod
+    def _past_deadline(invocation: Invocation) -> bool:
+        return invocation.deadline is not None and time.monotonic() >= invocation.deadline
+
+    def _wait_seconds(self, invocation: Invocation) -> float:
+        """How long a synchronous call may wait for a slot: the configured wait, and never past its own deadline."""
+        if invocation.deadline is None:
+            return self._max_wait
+        return max(0.0, min(self._max_wait, invocation.deadline - time.monotonic()))
 
     async def run(self, invocation: Invocation) -> ToolOutcome:
         """Run a validated invocation's handler, containing its failures.

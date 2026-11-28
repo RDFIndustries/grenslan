@@ -316,3 +316,13 @@ async def test_arguments_within_bounds_are_accepted(registry: ToolRegistry) -> N
 def test_argument_limits_must_be_positive() -> None:
     with pytest.raises(ValueError, match="positive"):
         ArgumentLimits(max_string_chars=0, max_array_items=1, max_depth=1)
+
+
+async def test_a_work_tool_failing_with_not_found_issues_is_an_ordinary_outcome(registry: ToolRegistry) -> None:
+    """Only the operation tools' unknown-object answer maps to 404; a search's cache miss is a normal failure."""
+    missing = Issue(IssueCode.NOT_FOUND, "no retained results are available for this search")
+    handler = RecordingHandler(outcome=ToolOutcome(status=Status.FAILED, issues=[missing]))
+    outcome = await make(registry, {"web_search": handler}).invoke("web_search", {"query": "q"}, CONTEXT)
+    assert outcome.kind is DispatchKind.OUTCOME
+    assert outcome.envelope is not None
+    assert outcome.envelope["status"] == "failed"

@@ -156,12 +156,15 @@ class Admission:
         self._grant()
 
     def _grant(self) -> None:
-        """Give free slots to the oldest eligible tickets."""
-        for ticket in list(self._queue):
-            if self._total >= self._max:
+        """Give free slots to the oldest eligible tickets.
+
+        The queue is scanned afresh for each grant, because a start callback
+        may release its slot at once, which grants again from inside this loop.
+        """
+        while self._total < self._max:
+            ticket = next((queued for queued in self._queue if self._has_room(queued.application_id)), None)
+            if ticket is None:
                 return
-            if not self._has_room(ticket.application_id):
-                continue
             self._queue.remove(ticket)
             self._take(ticket.application_id)
             if ticket.start is None:

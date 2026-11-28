@@ -81,6 +81,8 @@ class OperationRecord:
     state: str = QUEUED
     progress: dict[str, Any] | None = None
     outcome: ToolOutcome | None = None
+    stored_bytes: int = 0
+    """The stored result's size, measured once when the outcome is recorded."""
     ticket: Ticket | None = None
 
     @property
@@ -183,6 +185,8 @@ class OperationStore:
 
         def start(release: Release) -> None:
             record.ticket = None
+            if self._group is None:
+                self._stop_queued(record, CancelReason.SHUTDOWN)
             if record.terminal or self._group is None:
                 release()
                 return
@@ -225,9 +229,7 @@ class OperationStore:
             raise AdmissionRefused(issue, wait)
 
     def _retained(self, record: OperationRecord) -> int:
-        if record.outcome is None:
-            return record.reserved_bytes
-        return result_bytes(record.outcome.result)
+        return record.reserved_bytes if record.outcome is None else record.stored_bytes
 
     def _until_earliest_expiry(self) -> int | None:
         if not self._records:
@@ -267,6 +269,7 @@ class OperationStore:
         if record.terminal:
             return
         record.outcome = outcome
+        record.stored_bytes = result_bytes(outcome.result)
         record.state = _STATE_BY_STATUS.get(outcome.status, "failed")
 
     def _stop_queued(self, record: OperationRecord, reason: CancelReason) -> None:

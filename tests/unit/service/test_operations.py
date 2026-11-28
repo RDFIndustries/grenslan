@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 import anyio
 import pytest
@@ -253,3 +254,21 @@ async def test_work_overrunning_its_deadline_is_told_to_stop_and_timed_out() -> 
         snapshot = h.store.submit("web_search", invocation, None, overrun)
         status = await h.until_terminal(snapshot["operation_id"])
         assert status["result"]["operation"]["state"] == "timed_out"
+
+
+async def test_submitting_does_not_measure_stored_results_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    from grenslan.service import operations
+
+    async with harness({"fast": FAST}) as h:
+        for _ in range(3):
+            await h.until_terminal(await h.start())
+        measured: list[object] = []
+        original = operations.result_bytes
+
+        def counting(result: Any) -> int:
+            measured.append(result)
+            return original(result)
+
+        monkeypatch.setattr(operations, "result_bytes", counting)
+        await h.start()
+    assert measured == []

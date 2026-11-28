@@ -210,6 +210,7 @@ async def run_service(
             admission=admission,
             max_wait_seconds=execution.max_wait_ms / 1000,
             operations=operations,
+            work_timeout_seconds=int(limits["timeout_ms"]) / 1000,
         )
         app = create_app(
             registry=tools,
