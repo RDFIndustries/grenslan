@@ -954,8 +954,8 @@ Design: EXECUTION-DESIGN.md E1–E9. Decided by the maintainer on 2026-11-28:
 | `service/capabilities.py` | The operation tools are reported, and `web_search` and `image_search` state that they support asynchronous mode. | E9 |
 
 Validation on 2026-11-28 (same environment):
-- `scripts/check.sh` passed with 1720 tests. The F07 test files hold 103 of them:
-  - unit: configuration 14, budget 5 plus 3 shared-budget, cancellation 7 plus 3 search cancellation, admission 9, synchronous deadlines 3, operations 21, revocation 7, reach 11;
+- `scripts/check.sh` passed with 1729 tests. The F07 test files hold 112 of them:
+  - unit: configuration 17, budget 5 plus 3 shared-budget, cancellation 8 plus 3 search cancellation, admission 9, synchronous deadlines 3, operations 25, revocation 7, reach 12;
   - integration over real local HTTPS: admission 3, operations 4, disconnect 3, drain 5, execution gates 2;
   - end to end through the configured service: `SIGTERM` 3.
 - Commands: `scripts/check.sh` (`uv sync --locked`, `ruff check`, `ruff format --check`, `mypy`, `pytest`); mutation runs with `uv run pytest tests -q -p no:randomly`.
