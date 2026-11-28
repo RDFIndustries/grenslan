@@ -55,6 +55,14 @@ class Policy(Protocol):
     def permits(self, context: InvocationContext, tool: str) -> bool: ...
 
 
+class Reach(Protocol):
+    """The ingress authority: who can still act as an operation's owner (EXECUTION-DESIGN.md E6)."""
+
+    def still_reaches(self, principal: object, owner: Owner, tool: str) -> bool: ...
+
+    def on_replace(self, callback: Callable[[], None]) -> None: ...
+
+
 @dataclass(eq=False)
 class OperationRecord:
     operation_id: str
@@ -100,10 +108,17 @@ class OperationStore:
         policy: Policy,
         work_timeout_seconds: float,
         max_output_bytes: int,
+        reach: Reach | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
     ) -> None:
-        """``work_timeout_seconds`` and ``max_output_bytes`` are the operator's ceilings for one invocation."""
+        """``work_timeout_seconds`` and ``max_output_bytes`` are the operator's ceilings for one invocation.
+
+        With ``reach``, every credential or token configuration replacement
+        re-checks each operation, and one that no remaining authority can reach
+        is stopped and discarded, so it reads as unknown (revocation). One that
+        a replacement credential can still reach carries on (rotation).
+        """
         self._settings = settings
         self._admission = admission
         self._policy = policy
@@ -113,6 +128,9 @@ class OperationStore:
         self._wall = wall
         self._records: dict[str, OperationRecord] = {}
         self._group: TaskGroup | None = None
+        self._reach = reach
+        if reach is not None:
+            reach.on_replace(self.recheck)
 
     # Lifecycle
 
@@ -304,6 +322,14 @@ class OperationStore:
             self._stop_queued(record, CancelReason.CANCELLED)
         elif record.state == RUNNING:
             record.cancellation.cancel(CancelReason.CANCELLED)
+
+    def recheck(self) -> None:
+        """Discard every operation that no current authority can reach any more."""
+        if self._reach is None:
+            return
+        for operation_id, record in list(self._records.items()):
+            if not self._reach.still_reaches(record.principal, record.owner, record.tool):
+                self.discard(operation_id)
 
     def live(self) -> list[OperationRecord]:
         """Queued and running operations."""

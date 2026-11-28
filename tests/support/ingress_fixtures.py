@@ -122,6 +122,8 @@ async def running_server(
     registry = shared_registry()
     handler = RecordingSearch(gate=gate)
     handlers: dict[str, ToolHandler] = {"web_search": handler, **(extra_handlers or {})}
+    credential_store = CredentialStore([*credentials(), *extra_credentials])
+    authenticator = Authenticator(credential_store, tokens)
     store: OperationStore | None = None
     if operations:
         admission = admission or Admission(max_concurrent=4, max_per_application=4, max_waiting=4)
@@ -131,6 +133,7 @@ async def running_server(
             policy=PermissionPolicy(),
             work_timeout_seconds=10,
             max_output_bytes=1_000_000,
+            reach=authenticator,
         )
         handlers["operation_status"] = OperationStatusHandler(store)
         handlers["operation_results"] = OperationResultsHandler(store)
@@ -147,7 +150,6 @@ async def running_server(
         max_wait_seconds=0.2,
         operations=store,
     )
-    credential_store = CredentialStore([*credentials(), *extra_credentials])
     settings = IngressSettings(
         allowed_hosts=frozenset({"localhost", "127.0.0.1"}),
         allowed_origins=frozenset({ALLOWED_ORIGIN}),
@@ -156,7 +158,7 @@ async def running_server(
     app = create_app(
         registry=registry,
         dispatcher=dispatcher,
-        authenticator=Authenticator(credential_store, tokens),
+        authenticator=authenticator,
         settings=settings,
         security=SecurityLog(max_events_per_window=SECURITY_LOG_LIMIT, window_seconds=60.0),
         operations=store,

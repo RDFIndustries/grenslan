@@ -182,6 +182,7 @@ async def run_service(
             policy=policy,
             work_timeout_seconds=int(limits["timeout_ms"]) / 1000,
             max_output_bytes=int(limits["max_output_bytes"]),
+            reach=validated.authenticator,
         )
         handlers: dict[str, ToolHandler] = {
             "capabilities_get": capabilities,

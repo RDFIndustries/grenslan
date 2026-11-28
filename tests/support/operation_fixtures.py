@@ -18,7 +18,7 @@ from grenslan.service.admission import Admission
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ArgumentLimits, DispatchResult, ToolDispatcher
 from grenslan.service.operation_tools import OperationCancelHandler, OperationResultsHandler, OperationStatusHandler
-from grenslan.service.operations import OperationStore
+from grenslan.service.operations import OperationStore, Reach
 
 from fixture_providers import Calls, FixtureBehaviour, FixtureSet, fixture_config
 from search_fixtures import REGISTRY
@@ -60,9 +60,13 @@ class Harness:
     wall: Clock
 
     async def call(
-        self, tool: str, arguments: dict[str, Any], context: InvocationContext | None = None
+        self,
+        tool: str,
+        arguments: dict[str, Any],
+        context: InvocationContext | None = None,
+        principal: object | None = None,
     ) -> DispatchResult:
-        return await self.dispatcher.invoke(tool, arguments, context or caller())
+        return await self.dispatcher.invoke(tool, arguments, context or caller(), principal=principal)
 
     async def envelope(
         self, tool: str, arguments: dict[str, Any], context: InvocationContext | None = None
@@ -71,10 +75,13 @@ class Harness:
         assert result.envelope is not None
         return result.envelope
 
-    async def start(self, context: InvocationContext | None = None, **arguments: Any) -> str:
-        envelope = await self.envelope(
-            "web_search", {"query": "fixture query", "execution": {"mode": "async"}, **arguments}, context
-        )
+    async def start(
+        self, context: InvocationContext | None = None, principal: object | None = None, **arguments: Any
+    ) -> str:
+        arguments = {"query": "fixture query", "execution": {"mode": "async"}, **arguments}
+        result = await self.call("web_search", arguments, context, principal)
+        envelope = result.envelope
+        assert envelope is not None
         assert envelope["status"] == "accepted", envelope
         return str(envelope["operation"]["operation_id"])
 
@@ -105,6 +112,7 @@ async def harness(
     *,
     max_concurrent: int = 4,
     timeout_ms: int = 2000,
+    reach: Reach | None = None,
     **execution: int,
 ) -> AsyncIterator[Harness]:
     fixtures = FixtureSet(behaviours=dict(behaviours))
@@ -125,6 +133,7 @@ async def harness(
         policy=policy,
         work_timeout_seconds=timeout_ms / 1000,
         max_output_bytes=int(config.data["limits"]["max_output_bytes"]),
+        reach=reach,
         clock=clock,
         wall=wall,
     )

@@ -118,3 +118,19 @@ async def test_three_applications_identical_agent_names_isolated(material: TlsMa
         assert {answer.status_code for answer in answers} == {404}
         bodies = {json.dumps({k: v for k, v in a.json().items() if k != "request_id"}) for a in answers}
         assert len(bodies) == 1
+
+
+async def test_revoked_credential_operation_reads_as_not_found_for_its_replacement(material: TlsMaterial) -> None:
+    gate = asyncio.Event()
+    async with (
+        running_server(material, gate=gate, operations=True, extra_credentials=CALLERS) as server,
+        client(material, server.base_url) as http,
+    ):
+        accepted = await post(http, "ops-x", "web_search", {"query": "q", "execution": {"mode": "async"}})
+        operation_id = accepted.json()["operation"]["operation_id"]
+        await asyncio.wait_for(server.handler.started.wait(), 5)
+        rotated = credential("ops-x2", "app-x", agent="other-agent")
+        server.store.replace([*(c for c in server.store.current() if c.credential_id != "ops-x"), rotated])
+        answer = await post(http, "ops-x2", "operation_status", {"operation_id": operation_id})
+        assert answer.status_code == 404
+        gate.set()

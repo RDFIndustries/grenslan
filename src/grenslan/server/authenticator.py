@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 
+from grenslan.search.cursors import Owner
 from grenslan.server.auth import ApplicationCredential, AuthenticationFailed, CredentialStore, bearer_token
 from grenslan.server.oauth import AccessTokenValidator, InvalidAccessToken, TokenPrincipal
 
@@ -42,6 +43,38 @@ class Authenticator:
                 return lambda: None
             return self.tokens.watch(principal, callback)
         return self.credentials.watch(principal, callback)
+
+    def still_reaches(self, principal: object, owner: Owner, tool: str) -> bool:
+        """Whether some current authority can still act as ``owner`` with ``tool`` (EXECUTION-DESIGN.md E6).
+
+        For an application credential: a current credential of the same
+        application that permits ``tool`` and either delegates identity or has
+        exactly the owner's fixed user, agent and instance. For an access token:
+        the issuer settings and key that admitted it are unchanged and it
+        permits ``tool``; its expiry alone does not end reach.
+        """
+        application, *identity = owner
+        if isinstance(principal, TokenPrincipal):
+            return (
+                self.tokens is not None
+                and principal.application_id == application
+                and tool in principal.permissions
+                and self.tokens.trusts(principal)
+            )
+        if not isinstance(principal, ApplicationCredential):
+            return False
+        return any(
+            credential.application_id == application
+            and tool in credential.permissions
+            and (credential.delegation or [credential.user_id, credential.agent_id, credential.instance_id] == identity)
+            for credential in self.credentials.current()
+        )
+
+    def on_replace(self, callback: Callable[[], None]) -> None:
+        """Call ``callback`` after every credential or access-token configuration replacement."""
+        self.credentials.on_replace(callback)
+        if self.tokens is not None:
+            self.tokens.on_replace(callback)
 
     def challenge(self, *, token_presented: bool) -> str:
         """The ``WWW-Authenticate`` value for a 401 (RFC 6750, RFC 9728)."""

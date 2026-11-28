@@ -114,6 +114,7 @@ class CredentialStore:
         self._by_digest: dict[bytes, ApplicationCredential] = {}
         self._watchers: dict[int, tuple[ApplicationCredential, Callable[[], None]]] = {}
         self._next_watch = 0
+        self._replaced: list[Callable[[], None]] = []
         self.replace(credentials)
 
     def replace(self, credentials: Iterable[ApplicationCredential]) -> None:
@@ -133,8 +134,31 @@ class CredentialStore:
             ]
             for key, _ in revoked:
                 del self._watchers[key]
+            replaced = list(self._replaced)
         for _, callback in revoked:
             callback()
+        for callback in replaced:
+            callback()
+
+    def on_replace(self, callback: Callable[[], None]) -> Callable[[], None]:
+        """Call ``callback`` after every replacement, once the watchers have run; returns a removal function.
+
+        Like watcher callbacks, it runs in the thread that calls :meth:`replace`.
+        """
+        with self._lock:
+            self._replaced.append(callback)
+
+        def remove() -> None:
+            with self._lock:
+                if callback in self._replaced:
+                    self._replaced.remove(callback)
+
+        return remove
+
+    def current(self) -> tuple[ApplicationCredential, ...]:
+        """Every credential currently configured."""
+        with self._lock:
+            return tuple(self._by_digest.values())
 
     def watch(self, credential: ApplicationCredential, callback: Callable[[], None]) -> Callable[[], None]:
         """Call ``callback`` once if this credential record is revoked or changed; returns an unwatch function.

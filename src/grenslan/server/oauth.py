@@ -228,6 +228,7 @@ class AccessTokenValidator:
         self._trusted: frozenset[str] = frozenset()
         self._watchers: dict[int, tuple[TokenPrincipal, Callable[[], None]]] = {}
         self._next_watch = 0
+        self._replaced: list[Callable[[], None]] = []
         self.replace(issuers)
 
     @property
@@ -265,8 +266,30 @@ class AccessTokenValidator:
             self._trusted = trusted
             revoked = [key for key, (principal, _) in self._watchers.items() if principal.trust not in trusted]
             callbacks = [self._watchers.pop(key)[1] for key in revoked]
-        for callback in callbacks:
+            replaced = list(self._replaced)
+        for callback in [*callbacks, *replaced]:
             callback()
+
+    def on_replace(self, callback: Callable[[], None]) -> Callable[[], None]:
+        """Call ``callback`` after every replacement, once the watchers have run; returns a removal function."""
+        with self._lock:
+            self._replaced.append(callback)
+
+        def remove() -> None:
+            with self._lock:
+                if callback in self._replaced:
+                    self._replaced.remove(callback)
+
+        return remove
+
+    def trusts(self, principal: TokenPrincipal) -> bool:
+        """True while the issuer settings and signing key that admitted ``principal`` are unchanged.
+
+        Expiry is deliberately not considered: a token that lapses on its own is
+        replaced by a refreshed one, not revoked.
+        """
+        with self._lock:
+            return principal.trust in self._trusted
 
     def watch(self, principal: TokenPrincipal, callback: Callable[[], None]) -> Callable[[], None]:
         """Call ``callback`` once if the issuer settings or key that admitted ``principal`` change."""
