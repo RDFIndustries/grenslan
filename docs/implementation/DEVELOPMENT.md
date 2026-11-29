@@ -43,7 +43,7 @@ Ruff and mypy cover `src/` and `tests/`. `docs/` is excluded from linting becaus
 
 ```shell
 scripts/gate-evidence.sh                         # foundation gates F-G01 to F-G20 (PRP-001 §8)
-scripts/gate-evidence.sh --milestone retrieval   # retrieval gates R-G01 to R-G24 (PRP-002 §7)
+scripts/gate-evidence.sh --milestone retrieval   # retrieval gates R-G01 to R-G25 (PRP-002 §7)
 scripts/gate-evidence.sh --gate F-G05            # one gate; the report is marked -partial
 ```
 

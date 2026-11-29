@@ -115,7 +115,7 @@ PRP-002 §7 requires probing real network targets with instrumented sentinels: a
 
 | Change | Where | Tests |
 |---|---|---|
-| Gate IDs for both milestones: `F-G01`–`F-G20` (PRP-001 §8) and `R-G01`–`R-G24` (PRP-002 §7). Markers with any other ID fail collection | `tests/support/gate_ids.py`, `tests/conftest.py` | `tests/unit/test_gate_markers.py` |
+| Gate IDs for both milestones: `F-G01`–`F-G20` (PRP-001 §8) and `R-G01`–`R-G25` (PRP-002 §7; R-G25 added with AD-434). Markers with any other ID fail collection | `tests/support/gate_ids.py`, `tests/conftest.py` | `tests/unit/test_gate_markers.py` |
 | Retrieval manifest. Titles and T references are copied from the PRP-002 §7 table, and R-G01 runs the full foundation gate run | `tests/retrieval-gates.toml` | `tests/unit/test_gate_evidence.py` |
 | `--milestone foundation\|retrieval`, and `--require-demonstrated` (exit 1 unless every selected gate passed) | `scripts/gate_evidence.py`, `scripts/gate-evidence.sh` | `tests/unit/test_gate_evidence.py` |
 | No overwrite: a report name in use gets the next free `-2`, `-3`, ... suffix, and the report is created exclusively, so a concurrent run cannot replace it. A portion that runs a nested gate run records the nested report's path | `scripts/gate_evidence.py` (`report_path`, `write_report`) | `test_report_path_never_reuses_an_existing_name`, `test_cli_writes_a_new_report_beside_an_existing_one`, `test_report_is_never_overwritten_even_if_the_name_appears_late`, `test_portion_detail_names_the_report_a_nested_run_wrote` |
@@ -456,7 +456,7 @@ No security defect was found in the existing foundation behaviour: no forbidden 
 
 ### 3.8 Proposals approved
 
-The maintainer approved all four on 2026-11-29. AD-434 and T-504 to T-507 are in the decision register and architecture (Revision 13, Checkpoint 012); the other three are implementation rules for R02 and R03. Selecting dnspython and brotli remains a separate decision, with their license and integrity review.
+The maintainer approved all four on 2026-11-29. AD-434 and T-504 to T-507 are in the decision register and architecture (Revision 13, Checkpoint 012); the other three are implementation rules for R02 and R03. On the same day the maintainer selected dnspython (ISC, no dependencies; 2.9.2 evaluated in §3.5) for the AD-434 resolver. It enters `uv.lock` and `DEPENDENCIES.md` with the first code that uses it, after a security advisory review of the pinned version. brotli is not selected, so `br` is not requested or decoded.
 
 **AD-434, resolver selection and secure DNS.** Adopted into `docs/DECISION_REGISTER.md` with this text, as `Accepted (maintainer approval, 2026-11-29)`; T-504 to T-507 are in `docs/ARCHITECTURE.md` §14. The text as proposed:
 
@@ -486,7 +486,7 @@ Proposed acceptance criteria:
 
 **Retrieval plain-HTTP amendment.** The maintainer decided on 2026-11-29 that an operator may list a specific public `http://` destination for retrieval providers only. It is never admitted through `public_web`, and an HTTPS-to-HTTP redirect is followed only to a listed HTTP destination. A credential is refused only for public plain-HTTP destinations: listed local-network `http://` destinations may still receive one, and other providers are unchanged. This amends, for retrieval providers only, the 2026-11-27 local-network-only rule (FOUNDATION-VALIDATION §6.4), and applies PRP-002 §4.1 and AD-428's allowance for "authorized outbound retrieval of HTTP-only sources". The concrete change is in §3.6. Approved for R02, which applies it to `NetworkPolicy`, the client and the provider configuration schema.
 
-**Content-decoding rule.** Approved as recommended in §3.4; `br` support waits on the brotli selection.
+**Content-decoding rule.** Approved as recommended in §3.4, without `br`: brotli is not selected.
 
 **Streaming capture and pool isolation.** Approved as sketched in §3.2 and §3.3.
 
@@ -494,4 +494,4 @@ Proposed acceptance criteria:
 
 - **Ubuntu 23.10+ AppArmor.** The maintainer decided on 2026-11-29 to ship and require an explicit `grenslan` AppArmor profile (docker-default plus `abi <abi/4.0>,` and `userns,`; `mqueue,` only if tests show it is used). No host with AppArmor is available: the reference host and the maintainer's laptop both run stock WSL2 kernels without AppArmor. The profile's AppArmor-dependent behaviour therefore remains unverified, and the release documentation must say so. Seccomp and the Chromium sandbox can be tested on the reference host.
 - **Untested hosts:** arm64, rootless Docker, and Windows and macOS Docker (FOUNDATION-HANDOFF §6).
-- **Retrieval gates R-G02 to R-G24** have no evidence yet and are reported NOT RUN. The direct-acquisition tests in §3.1 are not yet gate-marked (§3.1).
+- **Retrieval gates R-G02 to R-G25** have no evidence yet and are reported NOT RUN. The direct-acquisition tests in §3.1 are not yet gate-marked (§3.1).

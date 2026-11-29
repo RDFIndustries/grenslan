@@ -154,8 +154,9 @@ Per AD-428, an explicitly authorized outbound HTTP-only research source may be r
 - Enforce approved DNS and target binding such that actual connection cannot escape checked scope, including retries and connection pool reuse. Provide independent egress evidence from the actual worker context. No blanket host networking or privilege escalation.
 - Restrict process identity, filesystem, mounted inputs, writable temporary location and capability handles to the assigned scope. No unrelated files, credentials, process state, internal service socket or administrative access. Preserve browser sandbox and process isolation. Apply separate stronger process/OS isolation for mutually untrusted contexts; fail closed if required isolation unavailable.
 - Scope diagnostics and metrics; no unapproved telemetry, provider fallback disclosure or credentials returned to model. Untrusted fetched instructions and model-like text remain inert data.
+- Implement AD-434 resolver selection and secure DNS: one service-wide resolver configuration in the service configuration file, used by the direct client, the bundled SearXNG egress proxy and browser workers; system resolver by default; DNS-over-HTTPS or DNS-over-TLS default and domain routes as configured; plain DNS only to non-public resolvers; fail closed with no fallback; resolver answers grant no access. Build on the retrieval preflight design (RETRIEVAL-VALIDATION §3.5) with the selected dnspython library.
 
-**Deliverables:** verified independent destination/worker boundary, fixture deny/allow proofs and security design record. Do not expose browser capability before this gate is demonstrated. Review the existing confined SearXNG egress pattern for reuse without sharing its internal destination permissions, credentials or network namespace; prove any browser-specific adaptations independently. Do not disable AppArmor, use --no-sandbox, mount a Docker socket, or grant privileged container execution to make a test pass.
+**Deliverables:** verified independent destination/worker boundary, the AD-434 resolver on every outbound path, fixture deny/allow proofs and security design record. Do not expose browser capability before this gate is demonstrated. Review the existing confined SearXNG egress pattern for reuse without sharing its internal destination permissions, credentials or network namespace; prove any browser-specific adaptations independently. Do not disable AppArmor, use --no-sandbox, mount a Docker socket, or grant privileged container execution to make a test pass.
 
 ### R04. Reference browser provider and engine/controller boundary
 
@@ -282,6 +283,7 @@ The following R-G labels are milestone evidence labels, not new architecture acc
 | R-G22 | Browser crash, worker failure, session expiry, service shutdown/restart, interrupted staging, storage quota and cleanup; no silently recreated session or automatic replay; no unverified bytes published; retained authorized artifacts independent of session closure | T-424, T-436, T-439–440, T-445 |
 | R-G23 | Actual configured reference Chromium/Playwright integration and approved alternative target evaluation via shared controller/engine contracts, observed platform/licensing/sandbox/egress results; unavailable alternatives disabled and blocked/unverified criteria recorded | T-393, T-454, T-460, T-462 |
 | R-G24 | Independent authorized MCP and REST consumers retrieve equivalent controlled fixture evidence (both HTTPS); only actually supported/configured tools advertised; no reliance on QOR, GPU/LLM or permanent archive; invalid TLS and legacy MCP still denied | T-385 (portion), T-386, T-450 (portion), T-481–484, T-494–500 |
+| R-G25 | One service-wide resolver configuration applies on the direct client, the bundled SearXNG egress proxy and a browser worker: a DNS-over-HTTPS or DNS-over-TLS default leaves a plain-DNS sentinel untouched; routed internal names reach only their route's resolver and fail closed when it is down, with no query to any other resolver; a plain-DNS route to a public address is refused at configuration load; a resolver identity failure fails the lookup; a private answer is denied unless the destination allows private addresses; without configuration the system resolver is used | T-504–507 |
 
 **Gate policy:** All mandatory reference execution/security/retrieval and foundation regression assertions must pass on the actual selected target environment for milestone completion. Alternative-specific gates require actual evaluation and evidence; if no approved compatible alternative is available, report specific blockers and mark T-454/T-462 unverified, not passed. Assess whether the remaining alternative work requires maintainer resolution before v0.1 release; do not enable unsafe/unlicensed components to make a test pass. Full parser/Office/OCR, durable evidence, complete SDK/CLI and all platform conformance remain subsequent milestone scope. Do not claim a full T criterion based on a partial gate or design test.
 
@@ -295,7 +297,7 @@ For each gate/test record:
 - Actual negative assertions and independent sentinel evidence, including observed outbound traffic and process/filesystem tests where applicable.
 - Scope of criterion measured, outstanding pieces, reproduction and fix/retest notes.
 
-Maintain the full 120-criterion conformance ledger. Report actual cumulative counts only from executed evidence; no bootstrap, schema or preflight check alone establishes runtime T compliance.
+Maintain the full conformance ledger (124 criteria since AD-434). Report actual cumulative counts only from executed evidence; no bootstrap, schema or preflight check alone establishes runtime T compliance.
 
 ## 8. Security stop conditions
 
@@ -341,6 +343,11 @@ Following that research, the maintainer decided on 2026-11-28:
 - **Clearcote Open** is the Clearcote open (free, reproducible) build. It is evaluated as an alternative browser and may be found unsuitable.
 - **Brave Origin** is installed by the operator, never bundled. The container may accept Brave Origin's Linux free tier only when the operator explicitly configures that acceptance; Grenslan never accepts third-party terms by default.
 - **Browser identity and access restrictions.** Realistic, consistent browser fingerprints from operator-defined profiles, including engine-level fingerprint consistency such as Clearcote's, are permitted so that ordinary public pages do not misclassify research traffic as automated. This is within AD-375's identity profiles and does not override authorization, network rules or external access restrictions. When a source presents an explicit restriction (a CAPTCHA or other challenge, a bot wall, a login wall or a paywall), Grenslan reports `access_restricted`. It does not solve the challenge, switch browser, provider or profile to get past it, or retry to evade it. This is how this PRP applies its Section 3.3 exclusion of stealth and challenge bypass, the decision register's rule that fallback does not circumvent restrictions, and AGENTS.md §5.
+
+The maintainer amended this PRP on 2026-11-29, after adopting AD-434 (resolver selection and secure DNS, Revision 13) from the retrieval preflight:
+
+- R03 also implements the AD-434 resolver on every outbound path.
+- Gate R-G25 measures it, mapped to T-504 to T-507, and the conformance ledger counts 124 criteria.
 
 The text below is the proposal as reviewed.
 

@@ -110,3 +110,7 @@ t_refs = ["T-393", "T-454", "T-460", "T-462"]
 [R-G24]
 title = "Independent authorized MCP and REST consumers retrieve equivalent controlled fixture evidence (both HTTPS); only actually supported/configured tools advertised; no reliance on QOR, GPU/LLM or permanent archive; invalid TLS and legacy MCP still denied"
 t_refs = ["T-385 (portion)", "T-386", "T-450 (portion)", "T-481–484", "T-494–500"]
+
+[R-G25]
+title = "One service-wide resolver configuration applies on the direct client, the bundled SearXNG egress proxy and a browser worker: a DNS-over-HTTPS or DNS-over-TLS default leaves a plain-DNS sentinel untouched; routed internal names reach only their route's resolver and fail closed when it is down, with no query to any other resolver; a plain-DNS route to a public address is refused at configuration load; a resolver identity failure fails the lookup; a private answer is denied unless the destination allows private addresses; without configuration the system resolver is used"
+t_refs = ["T-504–507"]

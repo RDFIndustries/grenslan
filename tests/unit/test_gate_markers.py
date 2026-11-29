@@ -120,7 +120,7 @@ def test_gate_ids_are_the_twenty_foundation_gates() -> None:
 
 def test_gate_ids_cover_both_milestones() -> None:
     assert len(FOUNDATION_GATE_IDS) == 20
-    assert tuple(f"R-G{n:02d}" for n in range(1, 25)) == RETRIEVAL_GATE_IDS
+    assert tuple(f"R-G{n:02d}" for n in range(1, 26)) == RETRIEVAL_GATE_IDS
     assert GATE_IDS == FOUNDATION_GATE_IDS + RETRIEVAL_GATE_IDS
     assert MILESTONE_GATE_IDS == {"foundation": FOUNDATION_GATE_IDS, "retrieval": RETRIEVAL_GATE_IDS}
 
@@ -146,11 +146,11 @@ def test_unknown_retrieval_gate_id_is_a_collection_error(project: pytest.Pyteste
         """
         import pytest
 
-        @pytest.mark.gate("R-G25")
+        @pytest.mark.gate("R-G26")
         def test_a():
             pass
         """
     )
     result = project.runpytest()
     assert result.ret != 0
-    assert "unknown gate id 'R-G25'" in result.stdout.str() + result.stderr.str()
+    assert "unknown gate id 'R-G26'" in result.stdout.str() + result.stderr.str()

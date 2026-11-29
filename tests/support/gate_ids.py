@@ -1,13 +1,13 @@
 """The milestone gates that test evidence is mapped to.
 
 Foundation gates (PRP-001 §8) are ``F-G01`` to ``F-G20``; retrieval gates
-(PRP-002 §7) are ``R-G01`` to ``R-G24``.
+(PRP-002 §7) are ``R-G01`` to ``R-G25``.
 """
 
 from __future__ import annotations
 
 FOUNDATION_GATE_IDS: tuple[str, ...] = tuple(f"F-G{number:02d}" for number in range(1, 21))
-RETRIEVAL_GATE_IDS: tuple[str, ...] = tuple(f"R-G{number:02d}" for number in range(1, 25))
+RETRIEVAL_GATE_IDS: tuple[str, ...] = tuple(f"R-G{number:02d}" for number in range(1, 26))
 MILESTONE_GATE_IDS: dict[str, tuple[str, ...]] = {
     "foundation": FOUNDATION_GATE_IDS,
     "retrieval": RETRIEVAL_GATE_IDS,
