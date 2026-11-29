@@ -12,6 +12,7 @@ from __future__ import annotations
 import socket
 import ssl
 import threading
+import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -30,10 +31,19 @@ class SeenRequest:
 
 @dataclass
 class Routes:
-    """Responses by path: (status, headers, body). Unknown paths return 200 "ok"."""
+    """Responses by path: (status, headers, body). Unknown paths return 200 "ok".
+
+    ``slow`` delays a path: (seconds before the headers, seconds between body
+    bytes). A path in ``unsized`` is sent without ``Content-Length``, its end
+    marked only by closing the connection. ``closed`` records each path whose
+    client went away before the body was fully written.
+    """
 
     responses: dict[str, tuple[int, list[tuple[str, str]], bytes]] = field(default_factory=dict)
     seen: list[SeenRequest] = field(default_factory=list)
+    slow: dict[str, tuple[float, float]] = field(default_factory=dict)
+    unsized: set[str] = field(default_factory=set)
+    closed: list[str] = field(default_factory=list)
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -46,12 +56,26 @@ class _Handler(BaseHTTPRequestHandler):
             SeenRequest(self.command, self.path, {k.lower(): v for k, v in self.headers.items()}, body)
         )
         status, headers, payload = self.routes.responses.get(self.path, (200, [], b"ok"))
+        before_headers, between_bytes = self.routes.slow.get(self.path, (0.0, 0.0))
+        time.sleep(before_headers)
         self.send_response(status)
         for name, value in headers:
             self.send_header(name, value)
-        self.send_header("Content-Length", str(len(payload)))
+        if self.path not in self.routes.unsized:
+            self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
-        self.wfile.write(payload)
+        try:
+            if between_bytes:
+                for index in range(len(payload)):
+                    self.wfile.write(payload[index : index + 1])
+                    self.wfile.flush()
+                    time.sleep(between_bytes)
+            else:
+                self.wfile.write(payload)
+            self.wfile.flush()
+        except OSError:
+            self.routes.closed.append(self.path)
+            self.close_connection = True
 
     do_GET = _serve
     do_POST = _serve
@@ -68,15 +92,22 @@ class FixtureServer:
 
 @contextmanager
 def fixture_server(
-    tls: TlsMaterial | None = None, *, host: str = "127.0.0.1", port: int = 0
+    tls: TlsMaterial | None = None,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 0,
+    tls_maximum: ssl.TLSVersion | None = None,
 ) -> Iterator[FixtureServer]:
+    """Serve ``Routes`` over HTTP, or HTTPS with ``tls``; ``tls_maximum`` caps the version the server offers."""
     routes = Routes()
     handler = type("Handler", (_Handler,), {"routes": routes})
     server_class = _IPv6Server if ":" in host else ThreadingHTTPServer
     server = server_class((host, port), handler)
     if tls is not None:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.minimum_version = ssl.TLSVersion.TLSv1_2 if tls_maximum is None else ssl.TLSVersion.MINIMUM_SUPPORTED
+        if tls_maximum is not None:
+            context.maximum_version = tls_maximum
         context.load_cert_chain(str(tls.cert_file), str(tls.key_file))
         server.socket = context.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)

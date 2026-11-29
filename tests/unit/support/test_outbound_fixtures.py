@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import socket
+import time
 
 import pytest
 from netns_fixtures import run_in_namespace
@@ -95,3 +96,48 @@ def test_fixture_server_listens_on_a_chosen_address_and_port() -> None:
     path, port, status = run_in_namespace(["9.9.9.9"], _serve_on_public_address)
     assert (path, port) == ("/x", 80)
     assert status.endswith(b"200 OK")
+
+
+def test_slow_route_delays_headers() -> None:
+    with plain_fixture_server() as server:
+        server.routes.slow["/s"] = (0.5, 0.0)
+        started = time.monotonic()
+        status, _, body = get(server.port, "/s")
+        assert (status, body) == (200, b"ok")
+        assert time.monotonic() - started >= 0.5
+
+
+def test_trickled_route_spaces_its_body_bytes() -> None:
+    with plain_fixture_server() as server:
+        server.routes.responses["/t"] = (200, [], b"abcde")
+        server.routes.slow["/t"] = (0.0, 0.1)
+        started = time.monotonic()
+        assert get(server.port, "/t")[2] == b"abcde"
+        assert time.monotonic() - started >= 0.4
+
+
+def test_unsized_route_has_no_content_length() -> None:
+    with plain_fixture_server() as server:
+        server.routes.responses["/u"] = (200, [], b"x" * 1000)
+        server.routes.unsized.add("/u")
+        with socket.create_connection(("127.0.0.1", server.port), timeout=5) as client:
+            client.sendall(b"GET /u HTTP/1.1\r\nHost: x\r\n\r\n")
+            received = b""
+            while chunk := client.recv(65536):
+                received += chunk
+        head, _, body = received.partition(b"\r\n\r\n")
+        assert b"content-length" not in head.lower()
+        assert body == b"x" * 1000
+
+
+def test_route_records_a_client_disconnect() -> None:
+    with plain_fixture_server() as server:
+        server.routes.responses["/t"] = (200, [], b"y" * 200)
+        server.routes.slow["/t"] = (0.0, 0.05)
+        with socket.create_connection(("127.0.0.1", server.port), timeout=5) as client:
+            client.sendall(b"GET /t HTTP/1.1\r\nHost: x\r\n\r\n")
+            client.recv(16)
+        deadline = time.monotonic() + 5
+        while not server.routes.closed and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert server.routes.closed == ["/t"]
