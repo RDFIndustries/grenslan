@@ -15,7 +15,7 @@ from pathlib import Path
 import anyio
 import pytest
 from boundary_fixtures import PUBLIC_ADDRESS, attempt, destination, policy
-from netns_fixtures import run_in_namespace
+from netns_fixtures import NamespaceError, run_in_namespace
 from network_fixtures import sentinel
 from outbound_fixtures import StaticResolver, fixture_server
 
@@ -149,3 +149,28 @@ async def test_invalid_ports_are_denied(port: str) -> None:
     async with OutboundClient(policy(public_web=True), resolver=resolver) as client:
         assert await attempt(client, f"https://public.test:{port}/") == "denied"
     assert resolver.lookups == []
+
+
+def test_private_allowing_scope_reaches_its_sentinel() -> None:
+    """Control for the denials above that use a private-allowing destination: such a scope does connect."""
+    resolver = StaticResolver({"target.test": ["10.0.0.5"]})
+    scope = policy(destination("target.test", HTTPS, private=True))
+
+    def body() -> int:
+        async def main() -> str:
+            async with OutboundClient(scope, resolver=resolver, ssl_context=outbound_ssl_context()) as client:
+                return await attempt(client, "https://target.test/", timeout=3)
+
+        with sentinel(("10.0.0.5",), port=HTTPS) as watch:
+            anyio.run(main)
+            return len(watch.assert_contacted("10.0.0.5"))
+
+    assert run_in_namespace(["10.0.0.5"], body) >= 1
+
+
+def test_denial_helper_fails_when_the_forbidden_address_is_contacted() -> None:
+    """The sentinel check is not vacuous: a scope that admits the address makes the helper fail."""
+    resolver = StaticResolver({"target.test": ["10.0.0.5"]})
+    scope = policy(destination("target.test", HTTPS, private=True))
+    with pytest.raises(NamespaceError, match="sentinel was contacted"):
+        _in_namespace_denied("https://target.test/", scope, resolver, ["10.0.0.5"])

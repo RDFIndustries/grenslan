@@ -51,6 +51,30 @@ def test_each_redirect_status_is_checked_per_hop(status: int) -> None:
     assert run_in_namespace(["10.0.0.5"], body) == ("denied", 1)
 
 
+@pytest.mark.parametrize("status", sorted(REDIRECT_STATUSES))
+def test_each_redirect_status_is_followed_to_an_allowed_hop(status: int) -> None:
+    """Control for the per-hop denial: the same redirect to a permitted private hop does connect to it."""
+
+    def body() -> int:
+        with plain_fixture_server() as origin, sentinel(("10.0.0.5",), port=443) as watch:
+            add_redirect(origin.routes, "/go", "https://allowed.test/", status)
+            resolver = StaticResolver({"origin.test": LOOPBACK, "allowed.test": ["10.0.0.5"]})
+            scope = policy(
+                destination("origin.test", origin.port, "http", private=True),
+                destination("allowed.test", 443, private=True),
+                allow_outbound_http=True,
+            )
+
+            async def main() -> str:
+                async with OutboundClient(scope, resolver=resolver, ssl_context=outbound_ssl_context()) as client:
+                    return await attempt(client, f"http://origin.test:{origin.port}/go", timeout=3)
+
+            anyio.run(main)
+            return len(watch.assert_contacted("10.0.0.5"))
+
+    assert run_in_namespace(["10.0.0.5"], body) >= 1
+
+
 async def test_redirect_to_an_unlisted_port_is_denied() -> None:
     with plain_fixture_server() as origin, plain_fixture_server() as other:
         add_redirect(origin.routes, "/go", f"http://origin.test:{other.port}/")
