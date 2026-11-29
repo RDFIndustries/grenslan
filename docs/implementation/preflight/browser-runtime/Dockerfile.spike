@@ -1,0 +1,40 @@
+# syntax=docker/dockerfile:1
+#
+# Disposable browser-runtime preflight image. Not a Grenslan release image.
+# Layers a candidate Playwright for Python, its headless Chromium shell and
+# Chromium's Debian runtime libraries onto the image built from
+# docker/Dockerfile. Everything is downloaded here, at build time; the
+# browsers directory is made read-only and runs never download.
+#
+# Built by run.sh:
+#   docker build -f docs/implementation/preflight/browser-runtime/Dockerfile.spike \
+#     --build-arg PLAYWRIGHT_VERSION=... -t grenslan:browser-spike .
+
+ARG BASE_IMAGE=grenslan:browser-spike-base
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f
+
+FROM ${UV_IMAGE} AS uv
+
+FROM ${BASE_IMAGE}
+ARG PLAYWRIGHT_VERSION
+USER root
+COPY --from=uv /uv /usr/local/bin/uv
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+# Playwright's bundled Node needs libatomic1, which the slim base lacks; it is
+# installed first and recorded with the packages Playwright's installer adds.
+RUN test -n "$PLAYWRIGHT_VERSION" \
+    && mkdir -p /opt/spike \
+    && uv pip install --python /opt/grenslan/venv/bin/python "playwright==${PLAYWRIGHT_VERSION}" 2>&1 | tee /opt/spike/pip.log \
+    && dpkg-query -W -f '${Package}\t${Version}\n' | sort > /opt/spike/dpkg-before.txt \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && /opt/grenslan/venv/bin/playwright install --with-deps --only-shell chromium 2>&1 | tee /opt/spike/install.log \
+    && dpkg-query -W -f '${Package}\t${Version}\n' | sort > /opt/spike/dpkg-after.txt \
+    && apt-get install -y --no-install-recommends libnss3-tools strace \
+    && dpkg-query -W -f '${Package}\t${Version}\n' | sort > /opt/spike/dpkg-tools.txt \
+    && rm -rf /var/lib/apt/lists/* /usr/local/bin/uv \
+    && chmod -R a-w /opt/ms-playwright
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+USER 10001:10001
+ENTRYPOINT []

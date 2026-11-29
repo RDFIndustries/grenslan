@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Disposable browser-runtime preflight spikes. Each runs inside the spike
+# container (Dockerfile.spike) with no network, a read-only root, no
+# capabilities and no-new-privileges, under a seccomp profile chosen per
+# spike, and prints a JSON result block. Not Grenslan service code or
+# conformance evidence.
+#
+# b0 control relay (harness check)   b1 pin and integrity   b2 sandbox
+# b3 seccomp rules   b4 confined egress   b5 limits
+#
+# Building the image downloads Playwright, its headless Chromium shell and
+# Debian packages once; nothing is downloaded when a spike runs.
+#
+# Usage: run.sh b0|b1|b2|b3|b4|b5|all   (from any directory)
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../../../.." && pwd)
+PLAYWRIGHT_VERSION=1.65.2
+IMAGE=grenslan:browser-spike
+
+build_image() {
+  docker build -q -f "$ROOT/docker/Dockerfile" -t grenslan:browser-spike-base "$ROOT" >/dev/null
+  docker build -q -f "$HERE/Dockerfile.spike" --build-arg "PLAYWRIGHT_VERSION=$PLAYWRIGHT_VERSION" \
+    -t "$IMAGE" "$ROOT" >/dev/null
+  echo "--- image $(docker image inspect -f '{{.Id}}' "$IMAGE")"
+}
+
+# Run a command in the spike container under the seccomp profile in file $1.
+in_container() {
+  profile=$1
+  shift
+  docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m --shm-size=256m \
+    --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 \
+    --security-opt "seccomp=$profile" ${EXTRA_DOCKER_ARGS:-} \
+    -v "$HERE:/spike:ro" -v "$ROOT/tests/support:/support:ro" -v "$ROOT/docker:/docker:ro" \
+    -e PYTHONPATH=/spike:/support -e SPIKE_PROFILE="$(basename "$profile" .json)" \
+    -w /spike "$IMAGE" "$@"
+}
+
+# Seccomp profiles for the spikes, written to $PROFILES by seccomp_variants.py.
+make_profiles() {
+  if [ -f "$HERE/seccomp_variants.py" ]; then
+    python3 "$HERE/seccomp_variants.py" "$PROFILES"
+  else
+    cp "$ROOT/docker/seccomp.json" "$PROFILES/shipped.json"
+  fi
+}
+
+run() {
+  case $1 in
+    b0) in_container "$PROFILES/shipped.json" python relay_check.py ;;
+    b1) in_container "$PROFILES/shipped.json" python pin_spike.py ;;
+    b2) for p in candidate shipped no-userns; do
+          in_container "$PROFILES/$p.json" python sandbox_spike.py
+        done ;;
+    b3) for p in "$PROFILES"/candidate.json "$PROFILES"/without-*.json; do
+          in_container "$p" python seccomp_spike.py
+        done ;;
+    b4) in_container "$PROFILES/candidate.json" python egress_spike.py ;;
+    b5) in_container "$PROFILES/candidate.json" python limits_spike.py ;;
+    all) for spike in b0 b1 b3 b2 b4 b5; do echo "=== $spike"; run $spike; done ;;
+    *) echo "usage: run.sh b0|b1|b2|b3|b4|b5|all" >&2; exit 2 ;;
+  esac
+}
+
+(
+  PROFILES=$(mktemp -d)
+  trap 'rm -rf "$PROFILES"' EXIT
+  build_image
+  make_profiles
+  run "${1:?usage: run.sh b0|b1|b2|b3|b4|b5|all}"
+)
