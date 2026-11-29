@@ -32,7 +32,7 @@ import datetime
 import json
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -42,7 +42,8 @@ import anyio
 import httpcore2
 
 from grenslan import __version__
-from grenslan.network.client import OutboundClient, outbound_ssl_context
+from grenslan.config.secrets import SecretUnavailable
+from grenslan.network.client import Credential, OutboundClient, outbound_ssl_context
 from grenslan.network.errors import OutboundError
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
@@ -203,21 +204,47 @@ class BundledTransport:
 
 
 class ExternalTransport:
-    """An approved external SearXNG instance, reached through outbound enforcement."""
+    """An approved external SearXNG instance, reached through outbound enforcement.
 
-    def __init__(self, endpoint: str, policy: NetworkPolicy, *, timeout: float) -> None:
+    ``credential`` and ``private_ca`` read the instance's bearer token and CA
+    bundle when the transport starts. The token is attached only to requests
+    for the instance's own origin and redirects are not followed, so it is
+    never sent anywhere else. With a CA bundle, that bundle alone verifies the
+    instance; verification is never turned off.
+    """
+
+    def __init__(
+        self,
+        endpoint: str,
+        policy: NetworkPolicy,
+        *,
+        timeout: float,
+        credential: Callable[[], str] | None = None,
+        private_ca: Callable[[], str] | None = None,
+    ) -> None:
         self._base = endpoint.rstrip("/")
         self._policy = policy
         self._timeout = timeout
+        self._read_credential = credential
+        self._read_ca = private_ca
+        self._credential: Credential | None = None
         self._client: OutboundClient | None = None
 
     async def start(self) -> None:
-        self._client = OutboundClient(self._policy, ssl_context=outbound_ssl_context(), max_redirects=0)
+        try:
+            token = self._read_credential() if self._read_credential is not None else None
+            ca = self._read_ca() if self._read_ca is not None else None
+        except SecretUnavailable as error:
+            raise SearxngUnavailable(f"the provider's credential: {error}") from None
+        if token is not None:
+            self._credential = Credential(_origin(self._base), (("Authorization", f"Bearer {token}"),))
+        self._client = OutboundClient(self._policy, ssl_context=outbound_ssl_context(ca_data=ca), max_redirects=0)
 
     async def stop(self) -> None:
         if self._client is not None:
             await self._client.aclose()
             self._client = None
+        self._credential = None
 
     def _require(self) -> OutboundClient:
         if self._client is None:
@@ -226,7 +253,9 @@ class ExternalTransport:
 
     async def healthy(self) -> bool:
         try:
-            response = await self._require().request("GET", f"{self._base}/healthz", timeout=self._timeout)
+            response = await self._require().request(
+                "GET", f"{self._base}/healthz", timeout=self._timeout, credential=self._credential
+            )
         except (OutboundError, TransportFailure):
             return False
         return response.status == 200
@@ -240,6 +269,7 @@ class ExternalTransport:
                 headers=FORM_HEADERS,
                 body=form,
                 timeout=self._timeout,
+                credential=self._credential,
                 budget_handle=budget_handle,
             )
         except OutboundError as error:
@@ -265,6 +295,11 @@ def _outbound_failure(error: OutboundError) -> TransportFailure:
     return TransportFailure(
         "network_error", f"the SearXNG instance could not be reached ({error.kind})", retryable=True
     )
+
+
+def _origin(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}"
 
 
 def _now() -> str:
@@ -599,13 +634,18 @@ def _external_transport(instance: InstanceSettings, adapter: Mapping[str, Any], 
         if name in adapter:
             raise _problem(f"/adapter_settings/{name}", "applies only to a bundled (internal) deployment")
     endpoint = instance.settings["endpoint"]
-    if "private_ca_ref" in endpoint:
-        raise _problem("/endpoint/private_ca_ref", "private CA references are not yet supported")
-    if "credential_ref" in instance.settings:
-        raise _problem("/credential_ref", "credentials for an external SearXNG instance are not yet supported")
+    https = urlsplit(endpoint["url"]).scheme == "https"
+    if "private_ca_ref" in endpoint and not https:
+        raise _problem("/endpoint/private_ca_ref", "a private CA applies only to an https endpoint")
+    if "credential_ref" in instance.settings and not https:
+        raise _problem("/credential_ref", "a credential is sent only to an https endpoint")
     assert instance.network_scope is not None  # noqa: S101 - required with an endpoint by the configuration schema
     return ExternalTransport(
-        endpoint["url"], NetworkPolicy.from_scope(instance.network_scope), timeout=timeout_ms / 1000
+        endpoint["url"],
+        NetworkPolicy.from_scope(instance.network_scope),
+        timeout=timeout_ms / 1000,
+        credential=instance.secret,
+        private_ca=instance.private_ca,
     )
 
 

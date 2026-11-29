@@ -185,7 +185,7 @@ Rules:
 
 ## 7a. Provider secrets
 
-**D6.** A provider credential in the provider file (`credential_refs.<id>.secret_ref`) names a file in the secrets directory, the way Docker and Kubernetes mount secrets. The file holds one token: a trailing line break is removed, and whitespace or control characters are refused.
+**D6.** A provider credential in the provider file (`credential_refs.<id>.secret_ref`) names a file in the secrets directory, the way Docker and Kubernetes mount secrets. The file holds one token: a trailing line break is removed, and whitespace or control characters are refused. An external SearXNG instance's `endpoint.private_ca_ref` also names a file there: a PEM bundle of at most 1 MiB holding at least one CA certificate, with the same location and permission checks. That bundle alone then verifies the instance. Both a credential and a private CA need an `https` endpoint.
 
 The file is read when the provider initializes. It is refused if:
 - it resolves outside the directory (links inside it, as Kubernetes uses, are followed);

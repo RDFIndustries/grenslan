@@ -127,18 +127,6 @@ def test_an_external_instance_rejects_bundled_only_settings() -> None:
         searxng.create(instance(deployment="external", adapter=adapter, extra=EXTERNAL))
 
 
-@pytest.mark.parametrize(
-    ("extra", "location"),
-    [
-        ({"endpoint": {"url": "https://s.test/", "private_ca_ref": "corp_ca"}}, "/endpoint/private_ca_ref"),
-        ({**EXTERNAL, "credential_ref": "searx_token"}, "/credential_ref"),
-    ],
-)
-def test_unsupported_external_options_are_refused_explicitly(extra: dict[str, Any], location: str) -> None:
-    with pytest.raises(ConfigurationProblem, match=f"^{location}: .*not yet supported"):
-        searxng.create(instance(deployment="external", extra=extra))
-
-
 def test_the_pinned_commit_matches_the_packaging_record() -> None:
     from pathlib import Path
 

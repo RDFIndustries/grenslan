@@ -35,13 +35,13 @@ BODY_HEADERS = frozenset({"content-type", "content-length", "content-encoding", 
 DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
-def outbound_ssl_context(ca_file: str | None = None) -> ssl.SSLContext:
+def outbound_ssl_context(ca_file: str | None = None, *, ca_data: str | None = None) -> ssl.SSLContext:
     """A verifying client context requiring TLS 1.2 or later.
 
-    With ``ca_file`` it trusts only that approved private CA bundle; otherwise
-    the system trust store.
+    With ``ca_file`` or ``ca_data`` (PEM text) it trusts only that approved
+    private CA bundle; otherwise the system trust store.
     """
-    context = ssl.create_default_context(cafile=ca_file)
+    context = ssl.create_default_context(cafile=ca_file, cadata=ca_data)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     return context
 

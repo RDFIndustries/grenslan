@@ -7,7 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from grenslan.config.secrets import MAX_SECRET_BYTES, SecretStore, SecretUnavailable
+from grenslan.config.secrets import MAX_CA_BYTES, MAX_SECRET_BYTES, SecretStore, SecretUnavailable
+
+from tls_fixtures import make_tls_material
 
 TOKEN = "ghp_EXAMPLEexample0123456789"  # noqa: S105 - a fixture, not a credential
 
@@ -107,3 +109,35 @@ def test_missing_and_non_regular_files_are_refused(directory: Path) -> None:
 def test_the_directory_must_be_absolute() -> None:
     with pytest.raises(ValueError, match="absolute"):
         SecretStore(Path("relative"))
+
+
+# Private CA bundles
+
+
+@pytest.fixture
+def ca_pem(tmp_path: Path) -> bytes:
+    return make_tls_material(tmp_path).ca_file.read_bytes()
+
+
+@pytest.mark.gate("F-G06", "F-G14")
+def test_a_ca_bundle_is_returned_as_checked_pem_text(directory: Path, ca_pem: bytes) -> None:
+    put(directory, "corp_ca", ca_pem)
+    assert SecretStore(directory).ca_bundle("corp_ca") == ca_pem.decode()
+
+
+@pytest.mark.gate("F-G14")
+def test_ca_file_outside_or_writable_is_refused(directory: Path, ca_pem: bytes, tmp_path: Path) -> None:
+    """A CA bundle gets the same location and permission checks as a secret; nothing is loaded otherwise."""
+    outside = tmp_path / "outside.pem"
+    outside.write_bytes(ca_pem)
+    (directory / "escapes").symlink_to(outside)
+    put(directory, "writable", ca_pem, mode=0o664)
+    put(directory, "huge", b"-" * (MAX_CA_BYTES + 1))
+    put(directory, "not_pem", b"not a certificate")
+    put(directory, "empty", b"")
+    put(directory, "binary", b"\xff\xfe" + ca_pem)
+    store = SecretStore(directory)
+    for name in ("escapes", "writable", "huge", "not_pem", "empty", "binary", "absent", "../x"):
+        with pytest.raises(SecretUnavailable) as raised:
+            store.ca_bundle(name)
+        assert "BEGIN" not in str(raised.value)

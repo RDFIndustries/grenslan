@@ -90,6 +90,9 @@ class InstanceSettings:
     reads the referenced secret and raises ``SecretUnavailable`` if it cannot
     be read; factories must not call it, because reading is I/O and belongs
     in ``initialize``.
+
+    ``private_ca`` is set likewise when the endpoint has a ``private_ca_ref``;
+    calling it returns the checked PEM bundle that alone verifies the endpoint.
     """
 
     provider_id: str
@@ -98,6 +101,7 @@ class InstanceSettings:
     disclosure_scope: Mapping[str, Any] | None = None
     limits: Mapping[str, Any] = field(default_factory=dict)
     secret: Callable[[], str] | None = None
+    private_ca: Callable[[], str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,8 +134,8 @@ class ImplementationRegistry:
     ) -> tuple[Provider, ProviderDescription]:
         """Create a configured instance and check its declaration; raises ProviderRegistrationError.
 
-        Without ``secrets``, an instance with a credential reference gets a
-        ``secret`` that reports no secrets directory is configured.
+        Without ``secrets``, an instance with a credential or private CA
+        reference gets a reader that reports no secrets directory is configured.
         """
         settings = config.providers[provider_id]
         implementation = self._by_id.get(settings["implementation"])
@@ -144,6 +148,7 @@ class ImplementationRegistry:
             disclosure_scope=config.data["disclosure_scopes"].get(settings.get("disclosure_scope")),
             limits={**config.data["limits"], **settings["limits"]},
             secret=_secret_reader(config, settings, secrets),
+            private_ca=_ca_reader(settings, secrets),
         )
         try:
             provider = implementation.factory(instance)
@@ -181,6 +186,19 @@ def _secret_reader(
         if secrets is None:
             raise SecretUnavailable("no secrets directory is configured")
         return secrets.read(secret_ref)
+
+    return read
+
+
+def _ca_reader(settings: Mapping[str, Any], secrets: SecretStore | None) -> Callable[[], str] | None:
+    reference = settings.get("endpoint", {}).get("private_ca_ref")
+    if reference is None:
+        return None
+
+    def read() -> str:
+        if secrets is None:
+            raise SecretUnavailable("no secrets directory is configured")
+        return secrets.ca_bundle(str(reference))
 
     return read
 

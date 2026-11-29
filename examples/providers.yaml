@@ -50,6 +50,9 @@ providers:
   #   implementation: searxng
   #   enabled: true
   #   endpoint: {url: "https://search.example.org"}
+  #   # Optional, both read from the secrets directory (SERVICE-CONFIGURATION.md D6):
+  #   # endpoint: {url: "https://search.example.org", private_ca_ref: searxng_ca}
+  #   # credential_ref: searxng_token
   #   network_scope: external_searxng
   #   disclosure_scope: search_queries
   #   limits: {timeout_ms: 10000}
