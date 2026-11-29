@@ -2,15 +2,15 @@
 
 This file records the status of every active acceptance criterion in `docs/ARCHITECTURE.md` (T-384 to T-503). The criterion text is copied from there unchanged; a test checks that it stays identical. `ARCHITECTURE.md` itself is not edited to record status.
 
-Verified: 22 · Partial (foundation portion): 48 · Unverified: 50 (of 120)
+Verified: 12 · Partial (foundation portion): 58 · Unverified: 50 (of 120)
 
 Statuses:
 
-- **verified**: the criterion's full adopted scope is demonstrated by executed tests whose gates passed in the gate run (`docs/implementation/evidence/FOUNDATION-GATES-2026-11-29.md`, all 20 gates passed on the foundation host).
+- **verified**: the criterion's full adopted scope is demonstrated, and nothing a later milestone adds falls within it, by executed tests whose gates passed in the gate run (`docs/implementation/evidence/FOUNDATION-GATES-2026-11-29.md`, all 20 gates passed on the foundation host).
 - **partial**: a foundation portion is demonstrated; *Remaining* names what is not.
 - **unverified**: no executed evidence yet, including design-only work.
 
-Evidence names the foundation gates (PRP-001 §8) and the main test files. The executed outcome of every gate, with each test, is in the dated gate report under `docs/implementation/evidence/`. A criterion is never marked verified from a partial or design-only test.
+Evidence names the foundation gates (PRP-001 §8) and the main test files. The executed outcome of every gate, with each test, is in the dated gate report under `docs/implementation/evidence/`. A criterion is never marked verified from a partial or design-only test. When a later milestone adds tools, providers or resources, recheck each verified row against them.
 
 | ID | Criterion | Status | Evidence | Remaining |
 |---|---|---|---|---|
@@ -28,7 +28,7 @@ Evidence names the foundation gates (PRP-001 §8) and the main test files. The e
 | T-395 | Read-only research authorization does not grant state-changing interactions. | unverified |  | Later milestone; no test yet. |
 | T-396 | Traversal obeys visited-resource, depth, count and destination limits; incomplete rendering is identified. | unverified |  | Later milestone; no test yet. |
 | T-397 | A provider outage, access challenge and genuine empty result produce distinct outcomes; retry/backoff and fallback remain bounded. | partial | F-G10: `tests/unit/search/test_web_search.py`, `tests/unit/discovery/test_api.py` | Search providers only; retrieval outcomes and fallback are later. |
-| T-398 | Concurrent provider requests obey applicable shared rate limits and Retry-After. | verified | F-G10, F-G11: `tests/integration/ingress/test_execution_gates.py`, `tests/unit/discovery/test_api.py` |  |
+| T-398 | Concurrent provider requests obey applicable shared rate limits and Retry-After. | partial | F-G10, F-G11: `tests/integration/ingress/test_execution_gates.py`, `tests/unit/discovery/test_api.py` | Search providers only; retrieval providers are later (PRP-002). |
 | T-399 | Cache hit, live capture, revalidation and offline access are distinguishable; independent retrieval bypasses incompatible cached/shared observations. | partial | F-G12: `tests/unit/search/test_paging_and_cache.py` | Discovery cache only; captures and offline access are later. |
 | T-400 | Format matrix covers HTML, XHTML, text, Markdown, JSON, XML, PDF, PNG, JPEG, WebP, TIFF, GIF, SVG, CSV, TSV, DOCX, XLSX and PPTX; unsupported sub-capabilities are reported. | unverified |  | Later milestone; no test yet. |
 | T-401 | HTML extraction preserves headings, links, code, lists and tables with source attribution. | unverified |  | Later milestone; no test yet. |
@@ -82,7 +82,7 @@ Evidence names the foundation gates (PRP-001 §8) and the main test files. The e
 | T-449 | Operator can configure provider endpoints, limits and cache lifetime; unavailable optional providers do not block core research. | partial | F-G06, F-G15: `tests/unit/config/test_provider_config.py`, `tests/integration/service/test_serve.py` | Cache lifetime and later provider families are not configurable yet. |
 | T-450 | A QOR-like, Mnemosyne-like and Zygos-like client independently search, open, find and download through MCP/API without direct database access or application-specific dependencies. | partial | F-G20: `tests/integration/gates/test_independent_client.py` | Search only; open, find and download are later. |
 | T-451 | An additional compatible search provider can be integrated without modifying public research contracts. | verified | F-G06, F-G09: `tests/unit/search/test_web_search.py`, `tests/integration/gates/test_operator_extension.py` |  |
-| T-452 | Provider capability declarations identify supported and unsupported requested operations. | verified | F-G07, F-G09: `tests/unit/search/test_web_search.py`, `tests/unit/service/test_capabilities.py` |  |
+| T-452 | Provider capability declarations identify supported and unsupported requested operations. | partial | F-G07, F-G09: `tests/unit/search/test_web_search.py`, `tests/unit/service/test_capabilities.py` | Search and discovery providers only; later provider families add their own declarations. |
 | T-453 | Direct HTTP and browser retrieval can be selected through consistent interfaces. | unverified |  | Later milestone; no test yet. |
 | T-454 | Standard Chromium and an approved alternative browser can use the common browser contract. | unverified |  | Later milestone; no test yet. |
 | T-455 | A selected PDF page or region can be processed without unnecessarily processing the entire document where supported. | unverified |  | Later milestone; no test yet. |
@@ -100,19 +100,19 @@ Evidence names the foundation gates (PRP-001 §8) and the main test files. The e
 | T-467 | Reference Linux x86-64 deployment passes core functional and isolation tests. | partial | F-G17: `docker/smoke-test.sh` | Foundation tests only, on the WSL2 host; the full core suite is later. |
 | T-468 | Reference Linux ARM64 deployment passes core functional and isolation tests. | unverified |  | Later milestone; no test yet. |
 | T-469 | Supported Windows and macOS Docker environments can execute core research operations; provider limitations are reported. | unverified |  | Later milestone; no test yet. |
-| T-470 | Invalid configuration produces explicit validation outcomes without exposing secrets. | verified | F-G15: `tests/unit/config/test_provider_config.py`, `tests/unit/config/test_service_config.py`, `tests/unit/test_cli.py` |  |
+| T-470 | Invalid configuration produces explicit validation outcomes without exposing secrets. | partial | F-G15: `tests/unit/config/test_provider_config.py`, `tests/unit/config/test_service_config.py`, `tests/unit/test_cli.py` | The configuration sections that exist today; later milestones add sections. |
 | T-471 | Customer-added API providers can be installed and configured without changing public research contracts. | verified | F-G09: `tests/integration/gates/test_operator_extension.py` |  |
 | T-472 | Untrusted browser workers cannot inherit authorized internal search or inference endpoint privileges. | partial | F-G17: `docker/smoke-test.sh`, `tests/unit/searxng/test_confine.py` | Foundation endpoint portion; browser workers are later (PRP-002). |
 | T-473 | Restricted-network configurations deny unauthorized destinations while allowing approved research destinations. | partial | F-G13: `tests/unit/network/test_outbound.py` | Search destinations only. |
 | T-474 | Offline installations process supplied documents without requiring external connectivity. | unverified |  | Later milestone; no test yet. |
-| T-475 | Optional provider failure does not unnecessarily prevent ordinary research execution. | verified | F-G15: `tests/unit/providers/test_provider_lifecycle.py`, `tests/integration/service/test_serve.py` |  |
+| T-475 | Optional provider failure does not unnecessarily prevent ordinary research execution. | partial | F-G15: `tests/unit/providers/test_provider_lifecycle.py`, `tests/integration/service/test_serve.py` | Search and discovery providers only; optional inference providers are later (PRP-005). |
 | T-476 | Reference release packages include applicable dependency, licensing and deployment information; the README links to detailed notices and applicable source information. | partial | F-G19: `tests/unit/packaging/test_notices.py` | Release packages are PRP-006. |
 | T-477 | Bundled SearXNG operates internally without requiring a separate container or hosted SearXNG instance. | partial | F-G17: `docker/smoke-test.sh`, `tests/integration/searxng/` | Foundation image only. |
 | T-478 | Internal SearXNG is inaccessible through unauthorized external connections and untrusted execution workers. | partial | F-G17: `docker/smoke-test.sh` | Untrusted execution workers are later (PRP-002). |
 | T-479 | Network inspection confirms outbound SearXNG traffic conforms to configured provider and disclosure policies. | partial | F-G13, F-G17: `tests/integration/searxng/test_bundled_searxng_process.py`, `tests/unit/network/test_egress_proxy.py` | Fixture traffic only; live network inspection is not recorded. |
 | T-480 | Distributed container and repository include applicable licenses, notices and required source-code availability information. | partial | F-G19: `tests/unit/packaging/test_notices.py` | Release packaging is PRP-006. |
-| T-481 | A supported MCP client can discover and invoke research tools using Streamable HTTP over HTTPS. | verified | F-G02: `tests/integration/ingress/test_mcp.py`, `tests/integration/gates/test_independent_client.py` |  |
-| T-482 | MCP and REST provide equivalent research capabilities under equivalent authorization and request conditions. | verified | F-G02: `tests/integration/gates/test_mcp_rest_equivalence.py` |  |
+| T-481 | A supported MCP client can discover and invoke research tools using Streamable HTTP over HTTPS. | partial | F-G02: `tests/integration/ingress/test_mcp.py`, `tests/integration/gates/test_independent_client.py` | The foundation tool set only; later research tools are added by PRP-002 onwards. |
+| T-482 | MCP and REST provide equivalent research capabilities under equivalent authorization and request conditions. | partial | F-G02: `tests/integration/gates/test_mcp_rest_equivalence.py` | The foundation tool set only; later research tools are added by PRP-002 onwards. |
 | T-483 | Python SDK and CLI operate through authorized public service interfaces. | unverified |  | Later milestone; no test yet. |
 | T-484 | Configured tool profiles expose appropriate research capabilities without bypassing authorization. | partial | F-G16: `tests/unit/service/test_profiles.py`, `tests/unit/service/test_capabilities.py` | Discovery tools only. |
 | T-485 | A bounded search-and-retrieve request returns discovery results and attributable retrieved content. | partial | F-G16: `tests/unit/search/test_web_search.py` | Retrieval is reported unsupported; search-and-retrieve is later. |
@@ -121,16 +121,16 @@ Evidence names the foundation gates (PRP-001 §8) and the main test files. The e
 | T-488 | Native image-capable and text-oriented clients receive appropriate representations. | unverified |  | Later milestone; no test yet. |
 | T-489 | Output limits and continuation preserve source attribution and identify omitted content. | partial | F-G07: `tests/unit/search/test_web_search.py`, `tests/unit/search/test_paging_and_cache.py` | Search results only; content continuation is later. |
 | T-490 | Expired or unauthorized artifact references cannot disclose protected content. | partial | F-G05: `tests/unit/service/test_operations.py` | Scope portion; artifact references are later. |
-| T-491 | Supported MCP authorization and trusted application credentials enforce the same applicable research boundaries. | verified | F-G04: `tests/integration/ingress/test_access_tokens.py`, `tests/unit/server/test_oauth.py` |  |
-| T-492 | Concurrent users with identically named agents receive only authorized results. | verified | F-G05: `tests/integration/ingress/test_operations_http.py` |  |
-| T-493 | Structured partial failures remain distinguishable from successful empty results. | verified | F-G10, F-G16: `tests/unit/search/test_web_search.py`, `tests/unit/service/test_dispatch.py` |  |
+| T-491 | Supported MCP authorization and trusted application credentials enforce the same applicable research boundaries. | partial | F-G04: `tests/integration/ingress/test_access_tokens.py`, `tests/unit/server/test_oauth.py` | Search and operation boundaries only; artifact access is later. |
+| T-492 | Concurrent users with identically named agents receive only authorized results. | partial | F-G05: `tests/integration/ingress/test_operations_http.py` | Search results and operations only; artifacts are later. |
+| T-493 | Structured partial failures remain distinguishable from successful empty results. | partial | F-G10, F-G16: `tests/unit/search/test_web_search.py`, `tests/unit/service/test_dispatch.py` | Search tools only; retrieval and processing outcomes are later. |
 | T-494 | Reference deployment performs ordinary research without cognitive memory, vector indexing, durable workflows or optional inference. | partial | F-G01: `tests/integration/gates/test_clean_environment.py` | Search only. |
 | T-495 | A third-party consuming application can integrate using documented public contracts without RDF Industries product dependencies. | partial | F-G20: `tests/integration/gates/test_independent_client.py` | Search tools only. |
 | T-496 | Grenslan implements its documented current MCP specification and explicitly reports unsupported protocol versions. | verified | F-G02: `tests/integration/ingress/test_mcp.py` |  |
 | T-497 | Large documents return resolvable resource URIs, available metadata and relevant content without mandatory inline binary delivery. | unverified |  | Later milestone; no test yet. |
 | T-498 | Consumers can independently inspect, import or disregard returned resources, with authorization and integrity preserved. | unverified |  | Later milestone; no test yet. |
 | T-499 | MCP, REST and artifact delivery endpoints operate exclusively over HTTPS, including same-host and private-network deployments. | partial | F-G02: `tests/integration/ingress/test_rest.py` | Artifact delivery endpoints are later. |
-| T-500 | Plaintext HTTP requests and deprecated MCP transport requests cannot invoke Grenslan capabilities or retrieve protected resources. | verified | F-G02: `tests/integration/ingress/test_rest.py`, `tests/integration/ingress/test_mcp.py` |  |
+| T-500 | Plaintext HTTP requests and deprecated MCP transport requests cannot invoke Grenslan capabilities or retrieve protected resources. | partial | F-G02: `tests/integration/ingress/test_rest.py`, `tests/integration/ingress/test_mcp.py` | Protected artifact resources do not exist yet (PRP-003). |
 | T-501 | Grenslan operates successfully using both publicly trusted and privately trusted TLS certificates. | partial | F-G03: `tests/integration/ingress/test_certificates.py` | Publicly trusted certificate smoke is PRP-006. |
 | T-502 | Grenslan-provided clients reject invalid or untrusted server certificates and never fall back to insecure communication. | partial | F-G03: `tests/unit/network/test_outbound.py` | Grenslan-provided clients (SDK, CLI) are PRP-006. |
 | T-503 | Deployment certificates can be replaced without rebuilding the Grenslan container. | partial | F-G03: `docker/certificate-restart-test.sh` | Foundation smoke only; release images are PRP-006. |

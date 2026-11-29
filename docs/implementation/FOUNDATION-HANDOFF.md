@@ -8,7 +8,7 @@ All 20 foundation gates (F-G01 to F-G20) passed in one run of `scripts/gate-evid
 
 The milestone gate is demonstrated on that host only. The maintainer selected it as the foundation environment on 2026-11-28, with these hosts recorded as open risks rather than F08 work: Ubuntu 23.10 and later, arm64, and rootless Docker (§5).
 
-Architecture acceptance: 22 criteria verified, 48 partial (foundation portion), 50 unverified, of 120. Most criteria span later milestones; none is counted as passed from a partial test.
+Architecture acceptance: 12 criteria verified, 58 partial (foundation portion), 50 unverified, of 120. Most criteria span later milestones. A criterion is verified only when nothing a later milestone adds falls within it, and none is counted as passed from a partial test.
 
 Nothing has been pushed or released.
 
@@ -72,7 +72,7 @@ Operator setup: [`SERVICE-CONFIGURATION.md`](SERVICE-CONFIGURATION.md) covers th
 
 ## 7. Deferred work
 
-Later milestones, per PRP-000: direct HTTP and browser retrieval and worker isolation (PRP-002); structured extraction, provenance and artifact delivery (PRP-003); PDF, image, OCR, table and Office processing (PRP-004); expiring references, cache, independent verification and optional intelligence (PRP-005); packaging, SDK, CLI and conformance across platforms (PRP-006). The 98 acceptance criteria that are partial or unverified name what remains in ACCEPTANCE-STATUS.md.
+Later milestones, per PRP-000: direct HTTP and browser retrieval and worker isolation (PRP-002); structured extraction, provenance and artifact delivery (PRP-003); PDF, image, OCR, table and Office processing (PRP-004); expiring references, cache, independent verification and optional intelligence (PRP-005); packaging, SDK, CLI and conformance across platforms (PRP-006). The 108 acceptance criteria that are partial or unverified name what remains in ACCEPTANCE-STATUS.md.
 
 ## 8. PRP-002 prerequisites
 

@@ -88,6 +88,7 @@ def provider(
     secret: Any = None,
     private_ca: Any = None,
     scheme: str = "https",
+    disclosure: dict[str, bool] = DISCLOSURE,
 ) -> SearxngProvider:
     endpoint: dict[str, Any] = {"url": f"{scheme}://localhost:{server.port}/searxng"}
     settings: dict[str, Any] = {
@@ -104,7 +105,7 @@ def provider(
     if private_ca is not None:
         endpoint["private_ca_ref"] = "searx_ca"
     instance = InstanceSettings(
-        "searx", settings, scope(server), DISCLOSURE, LIMITS, secret=secret, private_ca=private_ca
+        "searx", settings, scope(server), disclosure, LIMITS, secret=secret, private_ca=private_ca
     )
     return searxng.create(instance)
 
@@ -205,6 +206,18 @@ def test_credentials_need_an_https_endpoint(server: FixtureServer, which: str, l
         provider(server, scheme="http", secret=reader.get("secret"), private_ca=reader.get("private_ca"))
 
 
+def test_a_credential_needs_a_disclosure_scope_that_allows_credentials(server: FixtureServer) -> None:
+    """A configured credential is refused when the disclosure scope forbids disclosing credentials."""
+    forbidding = {**DISCLOSURE, "allow_credentials": False}
+    with pytest.raises(ConfigurationProblem, match=r"^/disclosure_scope: must allow credentials"):
+        provider(server, secret=lambda: "token", disclosure=forbidding)
+
+
+def test_a_private_ca_alone_needs_no_credential_disclosure(server: FixtureServer) -> None:
+    """Trusting a private CA discloses nothing, so it works under a scope without credentials."""
+    provider(server, private_ca=lambda: "x", disclosure={**DISCLOSURE, "allow_credentials": False})
+
+
 def configured(server: FixtureServer) -> dict[str, Any]:
     data = copy.deepcopy(read_config_data(SAMPLE))
     data["network_scopes"]["external_searxng"] = scope(server)
@@ -221,7 +234,7 @@ def configured(server: FixtureServer) -> dict[str, Any]:
             "endpoint": {"url": f"https://localhost:{server.port}/searxng", "private_ca_ref": "searx_ca"},
             "credential_ref": "searx_token",
             "network_scope": "external_searxng",
-            "disclosure_scope": "search_queries",
+            "disclosure_scope": "search_queries_with_credentials",
             "limits": {"timeout_ms": 10_000},
             "search": {"deployment": "external", "upstream_engines": ["wikipedia"]},
             "adapter_settings": {"categories": ["general"], "engine_timeout_ms": 3000},

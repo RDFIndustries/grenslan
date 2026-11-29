@@ -67,11 +67,23 @@ class ExternalPortion:
 
 
 @dataclass(frozen=True)
+class NegativeAssertion:
+    """A test that asserts something must not happen, and what that is."""
+
+    test: str
+    asserts: str
+
+    def matches(self, node_id: str) -> bool:
+        return node_id == self.test or node_id.startswith(f"{self.test}[")
+
+
+@dataclass(frozen=True)
 class GateSpec:
     gate_id: str
     title: str
     t_refs: tuple[str, ...]
     external: tuple[ExternalPortion, ...] = ()
+    negative: tuple[NegativeAssertion, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -101,7 +113,13 @@ class GateReport:
 
     @property
     def outcome(self) -> Outcome:
+        if self.missing_negative():
+            return Outcome.FAIL
         return gate_outcome(self.tests, self.portions)
+
+    def missing_negative(self) -> list[NegativeAssertion]:
+        """Listed negative-assertion tests with no result in this gate's run."""
+        return [item for item in self.spec.negative if not any(item.matches(t.node_id) for t in self.tests)]
 
 
 def load_manifest(path: Path) -> dict[str, GateSpec]:
@@ -118,8 +136,18 @@ def load_manifest(path: Path) -> dict[str, GateSpec]:
         if not isinstance(title, str) or not title or not isinstance(refs, list) or not refs:
             raise ValueError(f"{gate_id}: a title and at least one T reference are required")
         portions = tuple(_portion(gate_id, raw) for raw in entry.get("external", []))
-        specs[gate_id] = GateSpec(gate_id, title, tuple(str(ref) for ref in refs), portions)
+        negative = tuple(_negative(gate_id, raw) for raw in entry.get("negative", []))
+        if not negative:
+            raise ValueError(f"{gate_id}: at least one negative assertion is required")
+        specs[gate_id] = GateSpec(gate_id, title, tuple(str(ref) for ref in refs), portions, negative)
     return specs
+
+
+def _negative(gate_id: str, raw: Mapping[str, object]) -> NegativeAssertion:
+    test, asserts = raw.get("test"), raw.get("asserts")
+    if not isinstance(test, str) or "::" not in test or not isinstance(asserts, str) or not asserts:
+        raise ValueError(f"{gate_id}: a negative assertion needs a test node ID and what it asserts")
+    return NegativeAssertion(test, asserts)
 
 
 def _portion(gate_id: str, raw: Mapping[str, object]) -> ExternalPortion:
@@ -331,6 +359,11 @@ def _gate_section(gate: GateReport) -> list[str]:
         "|---|---|---|",
         *(f"| `{_cell(t.node_id)}` | {t.outcome} | {_cell(t.doc) or '—'} |" for t in gate.tests),
     ]
+    lines += ["", "Negative assertions (tests asserting that something must not happen):", ""]
+    for item in gate.spec.negative:
+        outcomes = sorted({t.outcome for t in gate.tests if item.matches(t.node_id)}, key=_SEVERITY.index)
+        observed = outcomes[0] if outcomes else "missing (FAIL)"
+        lines.append(f"- `{_cell(item.test)}`: {_cell(item.asserts)} ({observed})")
     if gate.portions:
         lines += ["", "Portions outside pytest:", "", "| Portion | Outcome | Command | Detail |", "|---|---|---|---|"]
         for part in gate.portions:
@@ -341,6 +374,7 @@ def _gate_section(gate: GateReport) -> list[str]:
     open_items += [f"{p.name} ({p.outcome}: {p.detail})" for p in gate.portions if p.outcome is not Outcome.PASS]
     if not gate.tests:
         open_items.append("no test is marked for this gate")
+    open_items += [f"listed negative assertion did not run: {item.test}" for item in gate.missing_negative()]
     if open_items:
         lines += ["", "Limitations and open items:", "", *(f"- {_cell(item)}" for item in open_items)]
     return lines

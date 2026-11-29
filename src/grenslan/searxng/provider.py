@@ -576,6 +576,8 @@ def create(instance: InstanceSettings) -> SearxngProvider:
     disclosure = instance.disclosure_scope
     if disclosure is None or not (disclosure["allow_query"] and disclosure["allow_external"]):
         raise _problem("/disclosure_scope", "must allow queries to external destinations")
+    if instance.secret is not None and not disclosure["allow_credentials"]:
+        raise _problem("/disclosure_scope", "must allow credentials when a credential is configured")
     max_bytes = int(instance.limits["max_download_bytes"])
     categories: tuple[Category, ...] = tuple(adapter["categories"])
     deployment = settings["search"]["deployment"]

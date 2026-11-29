@@ -191,10 +191,51 @@ def test_report_has_the_evidence_fields_for_each_gate() -> None:
     assert "Milestone gate demonstrated: no" in text
 
 
+def listed(gate_id: str) -> list[TestResult]:
+    """A passing result for each negative-assertion test the manifest lists for the gate."""
+    return [result(PASS, item.test) for item in load_manifest(MANIFEST)[gate_id].negative]
+
+
 def test_report_says_demonstrated_only_when_every_gate_passes() -> None:
     manifest = load_manifest(MANIFEST)
-    reports = [GateReport(manifest[g], [result(PASS)], [], "c") for g in GATE_IDS]
+    reports = [GateReport(manifest[g], listed(g), [], "c") for g in GATE_IDS]
     assert "Milestone gate demonstrated: yes" in render_report({}, reports)
+
+
+def test_every_gate_lists_a_negative_assertion(tmp_path: Path) -> None:
+    """The manifest names at least one test per gate that asserts something must not happen."""
+    manifest = load_manifest(MANIFEST)
+    for spec in manifest.values():
+        assert spec.negative, spec.gate_id
+        assert all(item.test.startswith("tests/") and "::" in item.test and item.asserts for item in spec.negative)
+    stripped = tmp_path / "gates.toml"
+    text = MANIFEST.read_text()
+    start = text.index("[[F-G20.negative]]")
+    stripped.write_text(text[:start])
+    with pytest.raises(ValueError, match=r"F-G20: .*negative"):
+        load_manifest(stripped)
+
+
+def test_a_listed_negative_assertion_that_did_not_run_fails_the_gate() -> None:
+    """Renaming or deleting a listed negative-assertion test fails its gate instead of passing silently."""
+    spec = load_manifest(MANIFEST)["F-G04"]
+    assert GateReport(spec, [result(PASS)], [], "c").outcome is FAIL
+    assert GateReport(spec, listed("F-G04"), [], "c").outcome is PASS
+
+
+def test_a_parametrized_negative_assertion_matches_its_cases() -> None:
+    spec = load_manifest(MANIFEST)["F-G04"]
+    cases = [result(PASS, f"{item.test}[case]") for item in spec.negative]
+    assert GateReport(spec, cases, [], "c").outcome is PASS
+
+
+def test_report_names_each_gates_negative_assertions() -> None:
+    manifest = load_manifest(MANIFEST)
+    text = render_report({}, [GateReport(manifest["F-G13"], listed("F-G13"), [], "c")])
+    assert "Negative assertions" in text
+    for item in manifest["F-G13"].negative:
+        assert item.test in text
+        assert item.asserts in text
 
 
 def test_a_test_that_never_ran_is_not_a_pass(pytester: pytest.Pytester) -> None:

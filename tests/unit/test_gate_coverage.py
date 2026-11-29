@@ -25,9 +25,23 @@ def test_every_gate_has_evidence(tmp_path: Path) -> None:
         check=False,
     )
     assert collected.returncode == 0, collected.stdout[-2000:]
+    entries = json.loads(results.read_text(encoding="utf-8"))
     marked: dict[str, int] = dict.fromkeys(GATE_IDS, 0)
-    for entry in json.loads(results.read_text(encoding="utf-8")):
+    for entry in entries:
         for gate_id in entry["gates"]:
             marked[gate_id] += 1
     assert [gate_id for gate_id, count in marked.items() if count == 0] == []
-    assert set(load_manifest(ROOT / "tests" / "gates.toml")) == set(GATE_IDS)
+    manifest = load_manifest(ROOT / "tests" / "gates.toml")
+    assert set(manifest) == set(GATE_IDS)
+    # Each listed negative-assertion test exists and is marked for its gate.
+    unmarked = [
+        (spec.gate_id, item.test)
+        for spec in manifest.values()
+        for item in spec.negative
+        if not any(
+            spec.gate_id in entry["gates"]
+            and (entry["node_id"] == item.test or entry["node_id"].startswith(f"{item.test}["))
+            for entry in entries
+        )
+    ]
+    assert unmarked == []

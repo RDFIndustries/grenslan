@@ -110,3 +110,175 @@ precondition = "docker-image"
 [F-G20]
 title = "Independent test client using only public authorized inputs and no consumer-framework dependency; verify result envelope and issue mapping, no future tools advertised as available"
 t_refs = ["T-450 (search portion)", "T-495"]
+
+# Negative assertions (PRP-001 §8.1): for each gate, tests that assert something must not
+# happen. A parametrized test is named without its parameters. If a listed test does not
+# appear in the gate's results, the gate fails.
+
+[[F-G01.negative]]
+test = "tests/integration/gates/test_clean_environment.py::test_the_lock_needs_no_gpu_llm_vector_or_database_package"
+asserts = "the locked runtime contains no GPU, LLM, vector-store or database package"
+
+[[F-G02.negative]]
+test = "tests/integration/ingress/test_mcp.py::test_handshake_era_versions_are_rejected"
+asserts = "earlier MCP protocol revisions are refused"
+
+[[F-G02.negative]]
+test = "tests/integration/ingress/test_mcp.py::test_invalid_origin_is_rejected_before_authentication"
+asserts = "a foreign Origin is refused before any credential is examined"
+
+[[F-G03.negative]]
+test = "tests/integration/ingress/test_certificates.py::test_expired_server_certificate_is_rejected"
+asserts = "an expired certificate is not accepted"
+
+[[F-G03.negative]]
+test = "tests/integration/ingress/test_certificates.py::test_wrong_hostname_is_rejected"
+asserts = "a certificate for another host name is not accepted"
+
+[[F-G03.negative]]
+test = "tests/unit/network/test_outbound.py::test_a_context_without_verification_is_refused"
+asserts = "an outbound TLS context without verification cannot be used"
+
+[[F-G04.negative]]
+test = "tests/integration/ingress/test_rest.py::test_wrong_credential_returns_401"
+asserts = "a wrong credential gets no access"
+
+[[F-G04.negative]]
+test = "tests/integration/ingress/test_access_tokens.py::test_identity_headers_are_refused_for_tokens"
+asserts = "caller-supplied identity headers are refused for access tokens"
+
+[[F-G04.negative]]
+test = "tests/integration/ingress/test_access_tokens.py::test_revoked_token_rejected_with_mcp_protocol_error"
+asserts = "a revoked token is refused"
+
+[[F-G05.negative]]
+test = "tests/unit/search/test_paging_and_cache.py::test_another_callers_cursor_is_indistinguishable_from_an_unknown_one"
+asserts = "another user's or application's cursor reveals nothing and returns nothing"
+
+[[F-G05.negative]]
+test = "tests/integration/ingress/test_operations_http.py::test_revoked_credential_operation_reads_as_not_found_for_its_replacement"
+asserts = "a revoked credential's operation is not readable through its replacement"
+
+[[F-G06.negative]]
+test = "tests/unit/searxng/test_bundled_searxng.py::test_without_confinement_searxng_is_not_started"
+asserts = "bundled SearXNG never starts unconfined"
+
+[[F-G06.negative]]
+test = "tests/unit/searxng/test_external_credentials.py::test_without_the_private_ca_the_instance_is_not_trusted"
+asserts = "an instance signed by a private CA is not trusted without that CA"
+
+[[F-G06.negative]]
+test = "tests/unit/searxng/test_external_credentials.py::test_a_credential_needs_a_disclosure_scope_that_allows_credentials"
+asserts = "a credential is refused under a disclosure scope that forbids credentials"
+
+[[F-G07.negative]]
+test = "tests/unit/search/test_image_search.py::test_no_thumbnail_artifact_is_claimed_and_nothing_is_fetched"
+asserts = "image search fetches nothing and claims no artifact"
+
+[[F-G07.negative]]
+test = "tests/unit/search/test_image_search.py::test_web_search_cursors_are_not_image_search_cursors"
+asserts = "a web_search cursor is refused by image_search"
+
+[[F-G08.negative]]
+test = "tests/unit/search/test_ranking.py::test_providers_are_never_weighted"
+asserts = "no provider is weighted above another"
+
+[[F-G09.negative]]
+test = "tests/unit/discovery/test_api.py::test_requests_outside_the_provider_are_refused_without_sending"
+asserts = "a request outside the provider's API is refused without being sent"
+
+[[F-G09.negative]]
+test = "tests/integration/gates/test_operator_extension.py::test_a_modified_extension_manifest_is_refused"
+asserts = "an extension whose files do not match its manifest is not registered"
+
+[[F-G10.negative]]
+test = "tests/unit/search/test_web_search.py::test_a_failed_provider_makes_the_result_partial_and_keeps_the_others_results"
+asserts = "one provider's failure is reported as partial, not as success or as an empty result"
+
+[[F-G10.negative]]
+test = "tests/unit/search/test_web_search.py::test_every_provider_failing_is_a_failure_with_each_issue"
+asserts = "all providers failing is a failure, not an empty success"
+
+[[F-G11.negative]]
+test = "tests/integration/ingress/test_execution_gates.py::test_nested_budget_cannot_enlarge"
+asserts = "a nested budget cannot exceed its parent"
+
+[[F-G11.negative]]
+test = "tests/unit/discovery/test_api.py::test_pacing_that_would_pass_the_deadline_sends_nothing"
+asserts = "a request that would pass the deadline is not sent"
+
+[[F-G11.negative]]
+test = "tests/unit/service/test_admission.py::test_global_limit_queues_then_refuses"
+asserts = "work beyond the queue is refused, not admitted"
+
+[[F-G12.negative]]
+test = "tests/unit/search/test_paging_and_cache.py::test_a_url_returned_on_an_earlier_page_is_not_returned_again"
+asserts = "a later page does not repeat an earlier page's URL"
+
+[[F-G12.negative]]
+test = "tests/unit/search/test_paging_and_cache.py::test_cursors_do_not_survive_a_restart"
+asserts = "a cursor from before a restart returns nothing"
+
+[[F-G13.negative]]
+test = "tests/unit/network/test_egress_proxy.py::test_tunnels_outside_the_scope_are_refused_without_connecting"
+asserts = "a tunnel outside the scope is refused without any connection"
+
+[[F-G13.negative]]
+test = "tests/unit/discovery/test_api.py::test_oversized_answers_and_unapproved_destinations_are_refused"
+asserts = "an unapproved destination or an oversized answer is refused"
+
+[[F-G14.negative]]
+test = "tests/integration/gates/test_untrusted_content.py::test_instruction_like_provider_text_is_returned_as_data_and_changes_nothing"
+asserts = "provider text written as instructions changes no configuration or authority"
+
+[[F-G14.negative]]
+test = "tests/integration/ingress/test_ingress_security_events.py::test_unknown_credential_is_recorded_without_the_token"
+asserts = "a rejected token is never written to the log"
+
+[[F-G15.negative]]
+test = "tests/integration/gates/test_operator_extension.py::test_a_modified_extension_manifest_is_refused"
+asserts = "an extension that fails its manifest checks is not registered"
+
+[[F-G15.negative]]
+test = "tests/unit/config/test_provider_config.py::test_unknown_top_level_key_is_rejected"
+asserts = "an unknown configuration key is refused"
+
+[[F-G16.negative]]
+test = "tests/unit/service/test_capabilities.py::test_unauthorized_tools_are_omitted"
+asserts = "tools the credential may not use are not advertised"
+
+[[F-G16.negative]]
+test = "tests/unit/service/test_capabilities.py::test_provider_identities_and_health_details_are_never_reported"
+asserts = "provider identities and health details are never reported"
+
+[[F-G17.negative]]
+test = "tests/unit/network/test_egress_proxy.py::test_tunnels_outside_the_scope_are_refused_without_connecting"
+asserts = "the SearXNG egress proxy opens no tunnel outside the scope"
+
+[[F-G17.negative]]
+test = "tests/integration/searxng/test_bundled_searxng_process.py::test_searxng_reaches_only_approved_destinations_through_the_proxy"
+asserts = "confined SearXNG reaches no destination except through the proxy"
+
+[[F-G18.negative]]
+test = "tests/integration/ingress/test_drain.py::test_new_work_is_refused_with_503_during_drain"
+asserts = "new work is refused during a drain"
+
+[[F-G18.negative]]
+test = "tests/integration/service/test_shutdown.py::test_restart_makes_earlier_operation_ids_not_found"
+asserts = "operations are not replayed after a restart"
+
+[[F-G19.negative]]
+test = "tests/unit/packaging/test_notices.py::test_compiled_code_not_listed_anywhere_is_reported"
+asserts = "compiled code without a notice is reported, not accepted"
+
+[[F-G19.negative]]
+test = "tests/unit/packaging/test_notices.py::test_packages_without_licence_files_are_reported"
+asserts = "a package without licence files is reported"
+
+[[F-G20.negative]]
+test = "tests/integration/gates/test_independent_client.py::test_the_independent_client_imports_nothing_from_grenslan"
+asserts = "the independent client uses no Grenslan code"
+
+[[F-G20.negative]]
+test = "tests/integration/gates/test_independent_client.py::test_only_enabled_tools_are_advertised"
+asserts = "tools that are not enabled are not advertised"
