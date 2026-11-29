@@ -60,8 +60,12 @@ required-version = ">=0.13.10,<0.14"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests/support"]
-addopts = ["--strict-markers", "--strict-config", "-ra"]
-markers = ["integration: starts a real local HTTPS server"]
+addopts = ["--strict-markers", "--strict-config", "-ra", "-p", "pytester"]
+markers = [
+    "integration: starts a real local HTTPS server",
+    "gate(*ids): evidence for foundation gates (PRP-001 §8); select with --gate",
+    "slow: long-running; skipped unless --run-slow is given",
+]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 xfail_strict = true
@@ -77,7 +81,7 @@ extend-exclude = ["docs"]
 select = ["E", "F", "W", "I", "B", "UP", "S", "BLE", "RUF", "PT", "SIM"]
 
 [tool.ruff.lint.isort]
-known-local-folder = ["minimal_requests", "config_fixtures", "tls_fixtures", "ingress_fixtures", "jwt_fixtures", "fixture_providers", "service_fixtures", "example_launcher", "search_fixtures", "discovery_fixtures"]
+known-local-folder = ["minimal_requests", "config_fixtures", "tls_fixtures", "ingress_fixtures", "jwt_fixtures", "fixture_providers", "service_fixtures", "example_launcher", "search_fixtures", "discovery_fixtures", "gate_ids"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
