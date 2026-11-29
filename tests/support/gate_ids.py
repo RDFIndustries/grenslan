@@ -1,5 +1,15 @@
-"""The foundation milestone gates (PRP-001 §8) that test evidence is mapped to."""
+"""The milestone gates that test evidence is mapped to.
+
+Foundation gates (PRP-001 §8) are ``F-G01`` to ``F-G20``; retrieval gates
+(PRP-002 §7) are ``R-G01`` to ``R-G24``.
+"""
 
 from __future__ import annotations
 
-GATE_IDS: tuple[str, ...] = tuple(f"F-G{number:02d}" for number in range(1, 21))
+FOUNDATION_GATE_IDS: tuple[str, ...] = tuple(f"F-G{number:02d}" for number in range(1, 21))
+RETRIEVAL_GATE_IDS: tuple[str, ...] = tuple(f"R-G{number:02d}" for number in range(1, 25))
+MILESTONE_GATE_IDS: dict[str, tuple[str, ...]] = {
+    "foundation": FOUNDATION_GATE_IDS,
+    "retrieval": RETRIEVAL_GATE_IDS,
+}
+GATE_IDS: tuple[str, ...] = FOUNDATION_GATE_IDS + RETRIEVAL_GATE_IDS

@@ -1,18 +1,24 @@
-"""Run the foundation milestone gate evidence and write a dated report.
+"""Run a milestone's gate evidence and write a dated report.
 
-Each gate in ``tests/gates.toml`` is run as its own pytest selection
-(``--gate F-Gnn``), and its non-pytest portions are run when their
-precondition holds. The report in ``docs/implementation/evidence/`` follows
-the PRP-001 §8.1 evidence format and is regenerated, never edited by hand.
+The foundation milestone's gates (PRP-001 §8) are listed in
+``tests/gates.toml`` and the retrieval milestone's (PRP-002 §7) in
+``tests/retrieval-gates.toml``. Each gate is run as its own pytest selection
+(``--gate ID``), and its non-pytest portions are run when their precondition
+holds. The report in ``docs/implementation/evidence/`` follows the
+milestone's evidence format (PRP-001 §8.1 or PRP-002 §7.1) and is
+regenerated, never edited by hand. An existing report is never overwritten:
+a later run on the same date gets a ``-2``, ``-3``, ... suffix.
 
 Outcomes:
 
 - PASS: every selected test and every portion passed (a cited portion counts
   as passed and is labelled with its source).
-- FAIL: a test or portion failed or errored, or the gate has no tests at all.
+- FAIL: a test or portion failed or errored, or a foundation gate has no
+  tests at all, or a retrieval gate has tests but lists no negative assertion.
 - BLOCKED: the environment prevented a portion, such as an image that does
   not build.
-- NOT RUN: a test or portion was deliberately not executed, such as a skip.
+- NOT RUN: a test or portion was deliberately not executed, such as a skip,
+  or a retrieval gate has no evidence yet.
 
 A gate's outcome is the worst of its parts, in the order FAIL, BLOCKED,
 NOT RUN, PASS. The script exits 1 if any gate failed and 0 otherwise; the
@@ -22,8 +28,10 @@ report says whether the milestone gate is demonstrated.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import importlib.metadata
+import itertools
 import json
 import platform
 import shlex
@@ -31,20 +39,24 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "tests" / "support") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tests" / "support"))
+
+from gate_ids import FOUNDATION_GATE_IDS, RETRIEVAL_GATE_IDS  # noqa: E402 - needs the path above
+
 MANIFEST = ROOT / "tests" / "gates.toml"
+RETRIEVAL_MANIFEST = ROOT / "tests" / "retrieval-gates.toml"
 EVIDENCE = ROOT / "docs" / "implementation" / "evidence"
 IMAGE = "grenslan:gate"
 BUILD = ("docker", "build", "-f", "docker/Dockerfile", "-t", IMAGE, ".")
 EXTERNAL_TIMEOUT_SECONDS = 1800
-GATE_IDS = tuple(f"F-G{number:02d}" for number in range(1, 21))
-CITABLE = frozenset({"F-G09"})
-PRECONDITIONS = frozenset({"docker-image", "cited"})
+PRECONDITIONS = frozenset({"docker-image", "cited", "none"})
 VERSIONED = ("mcp", "starlette", "uvicorn", "anyio", "httpx2")
 
 
@@ -59,11 +71,55 @@ _SEVERITY = (Outcome.FAIL, Outcome.BLOCKED, Outcome.NOT_RUN, Outcome.PASS)
 
 
 @dataclass(frozen=True)
+class Milestone:
+    """One milestone's gates, manifest and report naming.
+
+    ``require_tests``: a gate with no tests fails. Without it, a gate with no
+    tests and no portions is NOT RUN, and one with tests must list a negative
+    assertion.
+    """
+
+    name: str
+    gate_ids: tuple[str, ...]
+    manifest: Path
+    report_prefix: str
+    heading: str
+    source: str
+    citable: frozenset[str]
+    require_tests: bool
+
+
+MILESTONES: dict[str, Milestone] = {
+    "foundation": Milestone(
+        "foundation",
+        FOUNDATION_GATE_IDS,
+        MANIFEST,
+        "FOUNDATION-GATES",
+        "Foundation milestone gate evidence",
+        "PRP-001 §8",
+        frozenset({"F-G09"}),
+        require_tests=True,
+    ),
+    "retrieval": Milestone(
+        "retrieval",
+        RETRIEVAL_GATE_IDS,
+        RETRIEVAL_MANIFEST,
+        "RETRIEVAL-GATES",
+        "Retrieval milestone gate evidence",
+        "PRP-002 §7",
+        frozenset(),
+        require_tests=False,
+    ),
+}
+
+
+@dataclass(frozen=True)
 class ExternalPortion:
     name: str
     command: tuple[str, ...]
     precondition: str
     cited: str | None = None
+    timeout_seconds: float = EXTERNAL_TIMEOUT_SECONDS
 
 
 @dataclass(frozen=True)
@@ -110,34 +166,42 @@ class GateReport:
     tests: Sequence[TestResult]
     portions: Sequence[Portion]
     command: str
+    require_tests: bool = True
 
     @property
     def outcome(self) -> Outcome:
-        if self.missing_negative():
+        if self.missing_negative() or self.unlisted_negative():
             return Outcome.FAIL
-        return gate_outcome(self.tests, self.portions)
+        return gate_outcome(self.tests, self.portions, require_tests=self.require_tests)
+
+    def unlisted_negative(self) -> bool:
+        """A gate that need not have tests, has some, and names no negative assertion."""
+        return not self.require_tests and bool(self.tests) and not self.spec.negative
 
     def missing_negative(self) -> list[NegativeAssertion]:
         """Listed negative-assertion tests with no result in this gate's run."""
         return [item for item in self.spec.negative if not any(item.matches(t.node_id) for t in self.tests)]
 
 
-def load_manifest(path: Path) -> dict[str, GateSpec]:
-    """Read and check the gate manifest; raises ValueError naming the problem."""
+def load_manifest(path: Path, milestone: Milestone = MILESTONES["foundation"]) -> dict[str, GateSpec]:
+    """Read and check a milestone's gate manifest; raises ValueError naming the problem."""
     data = tomllib.loads(path.read_text(encoding="utf-8"))
-    if set(data) != set(GATE_IDS):
-        missing = sorted(set(GATE_IDS) - set(data))
-        extra = sorted(set(data) - set(GATE_IDS))
-        raise ValueError(f"the manifest must list exactly F-G01 to F-G20 (missing {missing}, unexpected {extra})")
+    gate_ids = milestone.gate_ids
+    if set(data) != set(gate_ids):
+        missing = sorted(set(gate_ids) - set(data))
+        extra = sorted(set(data) - set(gate_ids))
+        raise ValueError(
+            f"the manifest must list exactly {gate_ids[0]} to {gate_ids[-1]} (missing {missing}, unexpected {extra})"
+        )
     specs: dict[str, GateSpec] = {}
-    for gate_id in GATE_IDS:
+    for gate_id in gate_ids:
         entry = data[gate_id]
         title, refs = entry.get("title"), entry.get("t_refs")
         if not isinstance(title, str) or not title or not isinstance(refs, list) or not refs:
             raise ValueError(f"{gate_id}: a title and at least one T reference are required")
-        portions = tuple(_portion(gate_id, raw) for raw in entry.get("external", []))
+        portions = tuple(_portion(gate_id, raw, milestone.citable) for raw in entry.get("external", []))
         negative = tuple(_negative(gate_id, raw) for raw in entry.get("negative", []))
-        if not negative:
+        if milestone.require_tests and not negative:
             raise ValueError(f"{gate_id}: at least one negative assertion is required")
         specs[gate_id] = GateSpec(gate_id, title, tuple(str(ref) for ref in refs), portions, negative)
     return specs
@@ -150,28 +214,38 @@ def _negative(gate_id: str, raw: Mapping[str, object]) -> NegativeAssertion:
     return NegativeAssertion(test, asserts)
 
 
-def _portion(gate_id: str, raw: Mapping[str, object]) -> ExternalPortion:
+def _portion(gate_id: str, raw: Mapping[str, object], citable: frozenset[str]) -> ExternalPortion:
     name, precondition = raw.get("name"), raw.get("precondition")
     if not isinstance(name, str) or not name or precondition not in PRECONDITIONS:
         raise ValueError(f"{gate_id}: an external portion needs a name and a precondition in {sorted(PRECONDITIONS)}")
     assert isinstance(precondition, str)  # noqa: S101 - narrowed by the membership check above
     if precondition == "cited":
         cited = raw.get("cited")
-        if gate_id not in CITABLE:
-            raise ValueError(f"{gate_id}: only {sorted(CITABLE)} may use cited evidence")
+        if gate_id not in citable:
+            raise ValueError(f"{gate_id}: only {sorted(citable)} may use cited evidence")
         if not isinstance(cited, str) or not cited:
             raise ValueError(f"{gate_id}: a cited portion must name its source and date")
         return ExternalPortion(name, (), precondition, cited)
     command = raw.get("command")
     if not isinstance(command, list) or not command or not all(isinstance(part, str) for part in command):
         raise ValueError(f"{gate_id}: portion {name!r} needs a command")
-    return ExternalPortion(name, tuple(command), precondition)
+    timeout = raw.get("timeout_seconds", EXTERNAL_TIMEOUT_SECONDS)
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0:
+        raise ValueError(f"{gate_id}: portion {name!r} timeout_seconds must be a positive number")
+    return ExternalPortion(name, tuple(command), precondition, timeout_seconds=float(timeout))
 
 
-def gate_outcome(tests: Sequence[TestResult], portions: Sequence[Portion]) -> Outcome:
-    """The worst outcome among the tests and portions; a gate without tests fails."""
+def gate_outcome(tests: Sequence[TestResult], portions: Sequence[Portion], *, require_tests: bool = True) -> Outcome:
+    """The worst outcome among the tests and portions.
+
+    With ``require_tests`` a gate without tests fails; without it, a gate with
+    neither tests nor portions has not been run.
+    """
     if not tests:
-        return Outcome.FAIL
+        if require_tests:
+            return Outcome.FAIL
+        if not portions:
+            return Outcome.NOT_RUN
     seen = {result.outcome for result in tests} | {part.outcome for part in portions}
     return next(outcome for outcome in _SEVERITY if outcome in seen)
 
@@ -284,9 +358,10 @@ def _run_portion(portion: ExternalPortion, docker: _Docker, directory: Path) -> 
     if portion.precondition == "cited":
         return Portion(portion.name, Outcome.PASS, "recorded evidence, not re-run", "", cited=portion.cited)
     command = shlex.join(portion.command)
-    ready, detail = docker.ready()
-    if not ready:
-        return Portion(portion.name, Outcome.BLOCKED, detail, command)
+    if portion.precondition == "docker-image":
+        ready, detail = docker.ready()
+        if not ready:
+            return Portion(portion.name, Outcome.BLOCKED, detail, command)
     log = directory / f"{portion.name.replace(' ', '-')}.log"
     try:
         with log.open("w", encoding="utf-8") as output:
@@ -295,25 +370,69 @@ def _run_portion(portion: ExternalPortion, docker: _Docker, directory: Path) -> 
                 cwd=ROOT,
                 stdout=output,
                 stderr=subprocess.STDOUT,
-                timeout=EXTERNAL_TIMEOUT_SECONDS,
+                timeout=portion.timeout_seconds,
                 check=False,
             )
     except (OSError, subprocess.TimeoutExpired) as error:
         return Portion(portion.name, Outcome.FAIL, f"could not complete: {type(error).__name__}", command)
     outcome = Outcome.PASS if completed.returncode == 0 else Outcome.FAIL
-    return Portion(portion.name, outcome, _last_line(log), command)
+    detail = _last_line(log)
+    nested = _nested_report(log)
+    return Portion(portion.name, outcome, f"{nested}; {detail}" if nested else detail, command)
+
+
+def _nested_report(log: Path) -> str | None:
+    """The ``report:`` line a nested gate run printed, with the path relative to the repository when possible."""
+    found = None
+    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("report: "):
+            found = line.removeprefix("report: ").strip()
+    if found is None:
+        return None
+    with contextlib.suppress(ValueError):
+        found = str(Path(found).relative_to(ROOT))
+    return f"report: {found}"
 
 
 def _cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
 
-def render_report(environment: Mapping[str, str], gates: Sequence[GateReport]) -> str:
-    demonstrated = len(gates) == len(GATE_IDS) and all(gate.outcome is Outcome.PASS for gate in gates)
+def _report_names(directory: Path, prefix: str, date: str, *, partial: bool) -> Iterator[Path]:
+    stem = f"{prefix}-{date}{'-partial' if partial else ''}"
+    yield directory / f"{stem}.md"
+    for number in itertools.count(2):
+        yield directory / f"{stem}-{number}.md"
+
+
+def report_path(directory: Path, prefix: str, date: str, *, partial: bool) -> Path:
+    """The report's path: ``PREFIX-DATE[-partial].md``, or the first free ``-2``, ``-3``, ... variant."""
+    return next(path for path in _report_names(directory, prefix, date, partial=partial) if not path.exists())
+
+
+def write_report(directory: Path, prefix: str, date: str, *, partial: bool, text: str) -> Path:
+    """Write the report under the first free name, creating it exclusively so that no report is ever replaced."""
+    for path in _report_names(directory, prefix, date, partial=partial):
+        if path.exists():
+            continue
+        try:
+            with path.open("x", encoding="utf-8") as output:
+                output.write(text)
+        except FileExistsError:
+            continue
+        return path
+    raise AssertionError("unreachable: the report names are unbounded")  # pragma: no cover
+
+
+def render_report(
+    environment: Mapping[str, str], gates: Sequence[GateReport], milestone: Milestone = MILESTONES["foundation"]
+) -> str:
+    demonstrated = len(gates) == len(milestone.gate_ids) and all(gate.outcome is Outcome.PASS for gate in gates)
     lines = [
-        "# Foundation milestone gate evidence",
+        f"# {milestone.heading}",
         "",
-        "Generated by `scripts/gate-evidence.sh` in the PRP-001 §8.1 format. Regenerate it; do not edit it by hand.",
+        f"Generated by `scripts/gate-evidence.sh` in the {milestone.source}.1 format. "
+        "Regenerate it; do not edit it by hand.",
         "",
         f"Milestone gate demonstrated: {'yes' if demonstrated else 'no'}",
         "",
@@ -335,22 +454,22 @@ def render_report(environment: Mapping[str, str], gates: Sequence[GateReport]) -
         parts = ", ".join(f"{p.name}: {p.outcome}{' (cited)' if p.cited else ''}" for p in gate.portions) or "none"
         lines.append(f"| {gate.spec.gate_id} | {gate.outcome} | {' / '.join(map(str, counts))} | {_cell(parts)} |")
     for gate in gates:
-        lines += _gate_section(gate)
+        lines += _gate_section(gate, milestone)
     return "\n".join(lines) + "\n"
 
 
-def _gate_section(gate: GateReport) -> list[str]:
+def _gate_section(gate: GateReport, milestone: Milestone) -> list[str]:
     spec = gate.spec
     lines = [
         "",
         f"## {spec.gate_id}: {gate.outcome}",
         "",
-        f"- **Required assertion (PRP-001 §8):** {spec.title}",
+        f"- **Required assertion ({milestone.source}):** {spec.title}",
         f"- **T references:** {', '.join(spec.t_refs)}",
         f"- **Command:** `{gate.command}`",
         "- **Expected:** every marked test passes and every listed portion passes.",
         f"- **Observed:** {gate.outcome}.",
-        "- **Coverage:** the foundation portion of the referenced criteria; "
+        f"- **Coverage:** the {milestone.name} portion of the referenced criteria; "
         "`docs/implementation/ACCEPTANCE-STATUS.md` records each criterion's status.",
         "",
         "Tests (the description states what each asserts, including what must not happen):",
@@ -374,6 +493,8 @@ def _gate_section(gate: GateReport) -> list[str]:
     open_items += [f"{p.name} ({p.outcome}: {p.detail})" for p in gate.portions if p.outcome is not Outcome.PASS]
     if not gate.tests:
         open_items.append("no test is marked for this gate")
+    if gate.unlisted_negative():
+        open_items.append("no negative assertion is listed for this gate")
     open_items += [f"listed negative assertion did not run: {item.test}" for item in gate.missing_negative()]
     if open_items:
         lines += ["", "Limitations and open items:", "", *(f"- {_cell(item)}" for item in open_items)]
@@ -382,11 +503,21 @@ def _gate_section(gate: GateReport) -> list[str]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
-    parser.add_argument("--gate", action="append", choices=GATE_IDS, help="run only this gate (repeatable)")
+    parser.add_argument("--milestone", choices=sorted(MILESTONES), default="foundation", help="the milestone to run")
+    parser.add_argument("--gate", action="append", metavar="ID", help="run only this milestone gate (repeatable)")
     parser.add_argument("--output", type=Path, default=EVIDENCE, help="directory for the report")
+    parser.add_argument(
+        "--require-demonstrated",
+        action="store_true",
+        help="exit 1 unless every selected gate passed (and, with no --gate, the milestone gate is demonstrated)",
+    )
     args = parser.parse_args(argv)
-    manifest = load_manifest(MANIFEST)
-    selected = args.gate or list(GATE_IDS)
+    milestone = MILESTONES[args.milestone]
+    for gate_id in args.gate or ():
+        if gate_id not in milestone.gate_ids:
+            parser.error(f"{gate_id} is not a {milestone.name} gate")
+    manifest = load_manifest(milestone.manifest, milestone)
+    selected = args.gate or list(milestone.gate_ids)
     environment = environment_record()
     reports: list[GateReport] = []
     with tempfile.TemporaryDirectory(prefix="grenslan-gates-") as scratch:
@@ -397,17 +528,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"{gate_id}: running", file=sys.stderr, flush=True)
             tests, command = _run_gate_tests(gate_id, directory)
             portions = [_run_portion(portion, docker, directory) for portion in spec.external]
-            report = GateReport(spec, tests, portions, command)
+            report = GateReport(spec, tests, portions, command, require_tests=milestone.require_tests)
             reports.append(report)
             print(f"{gate_id}: {report.outcome}", file=sys.stderr, flush=True)
     args.output.mkdir(parents=True, exist_ok=True)
     date = environment["timestamp_utc"][:10]
-    suffix = "" if args.gate is None else "-partial"
-    path = args.output / f"FOUNDATION-GATES-{date}{suffix}.md"
-    path.write_text(render_report(environment, reports), encoding="utf-8")
+    text = render_report(environment, reports, milestone)
+    path = write_report(args.output, milestone.report_prefix, date, partial=args.gate is not None, text=text)
     print(f"report: {path}", file=sys.stderr)
     for report in reports:
         print(f"{report.spec.gate_id}  {report.outcome}")
+    if args.require_demonstrated:
+        complete = args.gate is not None or len(reports) == len(milestone.gate_ids)
+        return 0 if complete and all(report.outcome is Outcome.PASS for report in reports) else 1
     return 1 if any(report.outcome is Outcome.FAIL for report in reports) else 0
 
 

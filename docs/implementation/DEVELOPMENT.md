@@ -37,6 +37,20 @@ Tests marked `integration` start a real Uvicorn server over HTTPS on a loopback 
 
 Ruff and mypy cover `src/` and `tests/`. `docs/` is excluded from linting because it holds the adopted declaration file `docs/contracts/PROVIDER_INTERFACES.py` and disposable preflight scripts, which are not package code.
 
+### Gate evidence
+
+`scripts/gate-evidence.sh` runs a milestone's gates and writes a dated report to `docs/implementation/evidence/`:
+
+```shell
+scripts/gate-evidence.sh                         # foundation gates F-G01 to F-G20 (PRP-001 §8)
+scripts/gate-evidence.sh --milestone retrieval   # retrieval gates R-G01 to R-G24 (PRP-002 §7)
+scripts/gate-evidence.sh --gate F-G05            # one gate; the report is marked -partial
+```
+
+Tests are tied to gates with `@pytest.mark.gate("F-G05")` or `@pytest.mark.gate("R-G02")`. The manifests are `tests/gates.toml` and `tests/retrieval-gates.toml`.
+
+An existing report is never overwritten. A second run on the same date writes `...-2.md`, then `-3`, and so on. A retrieval gate with no evidence yet is reported NOT RUN. Once it has tests, it must list a negative assertion, or it fails. By default the script exits 1 only if a gate failed. `--require-demonstrated` makes it exit 1 unless every selected gate passed, so a BLOCKED or NOT RUN gate is not mistaken for success.
+
 ## Bundled SearXNG for development
 
 Integration tests of the bundled SearXNG process need SearXNG installed in a separate environment, and unprivileged user and network namespaces:

@@ -1,0 +1,81 @@
+"""Sequenced DNS answers, redirect chains and the plain-HTTP fixture server."""
+
+from __future__ import annotations
+
+import http.client
+
+import pytest
+from outbound_fixtures import (
+    Routes,
+    SequencedResolver,
+    add_redirect,
+    add_redirect_chain,
+    plain_fixture_server,
+)
+
+
+def get(port: int, path: str) -> tuple[int, str | None, bytes]:
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        connection.request("GET", path)
+        response = connection.getresponse()
+        return response.status, response.getheader("Location"), response.read()
+    finally:
+        connection.close()
+
+
+async def test_sequenced_resolver_answers_in_order_then_repeats() -> None:
+    resolver = SequencedResolver({"a.test": [["203.0.113.5"], ["127.0.0.1"]]})
+    answers = [await resolver("a.test", 443) for _ in range(3)]
+    assert answers == [["203.0.113.5"], ["127.0.0.1"], ["127.0.0.1"]]
+    assert resolver.lookups == ["a.test"] * 3
+
+
+async def test_sequenced_resolver_has_no_address_for_unscripted_names() -> None:
+    resolver = SequencedResolver({"a.test": [["203.0.113.5"]]})
+    assert await resolver("b.test", 443) == []
+    assert resolver.lookups == ["b.test"]
+
+
+def test_sequenced_resolver_rejects_an_empty_script() -> None:
+    with pytest.raises(ValueError, match=r"a\.test"):
+        SequencedResolver({"a.test": []})
+
+
+def test_redirect_chain_reaches_its_final_body() -> None:
+    with plain_fixture_server() as server:
+        start = add_redirect_chain(server.routes, "/r", 3)
+        assert start == "/r/0"
+        hops = [get(server.port, path) for path in ("/r/0", "/r/1", "/r/2", "/r/final")]
+        assert [status for status, _, _ in hops] == [302, 302, 302, 200]
+        assert [location for _, location, _ in hops[:3]] == ["/r/1", "/r/2", "/r/final"]
+        assert hops[3][2] == b"done"
+        assert [seen.path for seen in server.routes.seen] == ["/r/0", "/r/1", "/r/2", "/r/final"]
+
+
+def test_redirect_loop_points_back_to_the_start() -> None:
+    routes = Routes()
+    add_redirect_chain(routes, "/r", 2, status=307, loop=True)
+    assert routes.responses["/r/1"] == (307, [("Location", "/r/0")], b"")
+    assert "/r/final" not in routes.responses
+
+
+def test_redirect_chain_needs_at_least_one_hop() -> None:
+    with pytest.raises(ValueError, match="length"):
+        add_redirect_chain(Routes(), "/r", 0)
+
+
+def test_add_redirect_keeps_a_malformed_location() -> None:
+    with plain_fixture_server() as server:
+        add_redirect(server.routes, "/m", "http://[::1", 301)
+        assert get(server.port, "/m")[:2] == (301, "http://[::1")
+
+
+def test_add_redirect_rejects_a_non_redirect_status() -> None:
+    with pytest.raises(ValueError, match="200"):
+        add_redirect(Routes(), "/m", "/x", 200)
+
+
+def test_plain_fixture_server_speaks_plain_http() -> None:
+    with plain_fixture_server() as server:
+        assert get(server.port, "/")[0::2] == (200, b"ok")

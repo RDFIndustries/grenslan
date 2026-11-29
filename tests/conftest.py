@@ -1,8 +1,9 @@
 """Gate markers and slow-test selection for the whole test suite.
 
-``@pytest.mark.gate("F-G05", ...)`` marks a test as evidence for foundation
-gates (PRP-001 §8). Every ID is checked at collection so a mistyped ID fails
-the run instead of silently dropping evidence. ``--gate F-Gnn`` (repeatable)
+``@pytest.mark.gate("F-G05", ...)`` marks a test as evidence for milestone
+gates: foundation ``F-Gnn`` (PRP-001 §8) or retrieval ``R-Gnn`` (PRP-002 §7).
+Every ID is checked at collection so a mistyped ID fails the run instead of
+silently dropping evidence. ``--gate ID`` (repeatable)
 keeps only the tests marked for those gates; ``scripts/gate-evidence.sh`` uses
 it to run each gate's evidence.
 
@@ -37,8 +38,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--gate",
         action="append",
         default=[],
-        metavar="F-Gnn",
-        help="run only tests marked as evidence for this foundation gate (repeatable)",
+        metavar="GATE",
+        help="run only tests marked as evidence for this milestone gate, F-Gnn or R-Gnn (repeatable)",
     )
     group.addoption("--run-slow", action="store_true", default=False, help="run tests marked slow")
     group.addoption("--gate-results", default=None, metavar="PATH", help="write per-test outcomes as JSON")

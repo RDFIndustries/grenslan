@@ -1,13 +1,18 @@
-"""The foundation gate evidence runner (scripts/gate_evidence.py)."""
+"""The milestone gate evidence runner (scripts/gate_evidence.py)."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+import gate_evidence
 from gate_evidence import (
+    MILESTONES,
+    ExternalPortion,
     GateReport,
+    GateSpec,
     Outcome,
     Portion,
     TestResult,
@@ -16,8 +21,9 @@ from gate_evidence import (
     load_manifest,
     read_results,
     render_report,
+    report_path,
 )
-from gate_ids import GATE_IDS
+from gate_ids import FOUNDATION_GATE_IDS, RETRIEVAL_GATE_IDS
 
 MANIFEST = Path(__file__).resolve().parents[1] / "gates.toml"
 CONFTEST = Path(__file__).resolve().parents[1] / "conftest.py"
@@ -122,7 +128,7 @@ def test_a_missing_results_file_is_a_failure(tmp_path: Path) -> None:
 
 def test_manifest_lists_exactly_the_twenty_gates(tmp_path: Path) -> None:
     manifest = load_manifest(MANIFEST)
-    assert set(manifest) == set(GATE_IDS)
+    assert set(manifest) == set(FOUNDATION_GATE_IDS)
     for gate_id, spec in manifest.items():
         assert spec.gate_id == gate_id
         assert spec.title
@@ -198,7 +204,7 @@ def listed(gate_id: str) -> list[TestResult]:
 
 def test_report_says_demonstrated_only_when_every_gate_passes() -> None:
     manifest = load_manifest(MANIFEST)
-    reports = [GateReport(manifest[g], listed(g), [], "c") for g in GATE_IDS]
+    reports = [GateReport(manifest[g], listed(g), [], "c") for g in FOUNDATION_GATE_IDS]
     assert "Milestone gate demonstrated: yes" in render_report({}, reports)
 
 
@@ -266,3 +272,207 @@ def test_a_skip_whose_reason_starts_with_blocked_is_blocked(pytester: pytest.Pyt
         (BLOCKED, "BLOCKED: no wheel source is reachable"),
         (NOT_RUN, "deliberately not run"),
     ]
+
+
+def test_report_path_never_reuses_an_existing_name(tmp_path: Path) -> None:
+    def name(partial: bool = False) -> str:
+        return report_path(tmp_path, "FOUNDATION-GATES", "2026-11-29", partial=partial).name
+
+    assert name() == "FOUNDATION-GATES-2026-11-29.md"
+    existing = tmp_path / "FOUNDATION-GATES-2026-11-29.md"
+    existing.write_bytes(b"original evidence")
+    assert name() == "FOUNDATION-GATES-2026-11-29-2.md"
+    (tmp_path / "FOUNDATION-GATES-2026-11-29-2.md").write_bytes(b"second")
+    assert name() == "FOUNDATION-GATES-2026-11-29-3.md"
+    assert name(partial=True) == "FOUNDATION-GATES-2026-11-29-partial.md"
+    (tmp_path / "FOUNDATION-GATES-2026-11-29-partial.md").write_bytes(b"partial")
+    assert name(partial=True) == "FOUNDATION-GATES-2026-11-29-partial-2.md"
+    assert existing.read_bytes() == b"original evidence"
+
+
+def test_empty_retrieval_gate_is_not_run() -> None:
+    assert gate_outcome([], [], require_tests=False) is NOT_RUN
+    assert gate_outcome([], [], require_tests=True) is FAIL
+
+
+def test_retrieval_gate_with_only_portions_takes_their_outcome() -> None:
+    assert gate_outcome([], [portion(PASS)], require_tests=False) is PASS
+    assert gate_outcome([], [portion(FAIL)], require_tests=False) is FAIL
+    assert gate_outcome([], [portion(BLOCKED)], require_tests=False) is BLOCKED
+
+
+def test_retrieval_gate_with_tests_but_no_negative_fails() -> None:
+    """A retrieval gate that has evidence must also name what it asserts must not happen."""
+    spec = GateSpec("R-G02", "Controlled static source", ("T-392",))
+    report = GateReport(spec, [result(PASS, "tests/x.py::test_a")], [], "c", require_tests=False)
+    assert report.outcome is FAIL
+    text = render_report({}, [report], MILESTONES["retrieval"])
+    assert "no negative assertion is listed" in text
+
+
+def retrieval_manifest_text(extra: str = "") -> str:
+    entries = "".join(f'[{gate_id}]\ntitle = "t {gate_id}"\nt_refs = ["T-384"]\n\n' for gate_id in RETRIEVAL_GATE_IDS)
+    return entries + extra
+
+
+def test_retrieval_manifest_may_omit_negatives(tmp_path: Path) -> None:
+    path = tmp_path / "retrieval-gates.toml"
+    path.write_text(retrieval_manifest_text())
+    manifest = load_manifest(path, MILESTONES["retrieval"])
+    assert list(manifest) == list(RETRIEVAL_GATE_IDS)
+    assert all(spec.negative == () for spec in manifest.values())
+    with pytest.raises(ValueError, match="F-G01 to F-G20"):
+        load_manifest(path)
+
+
+def test_retrieval_milestone_allows_no_cited_portion(tmp_path: Path) -> None:
+    path = tmp_path / "retrieval-gates.toml"
+    cited = '[[R-G01.external]]\nname = "old"\nprecondition = "cited"\ncited = "somewhere, 2026-11-28"\n'
+    path.write_text(retrieval_manifest_text().replace("[R-G02]", cited + "\n[R-G02]"))
+    with pytest.raises(ValueError, match="cited"):
+        load_manifest(path, MILESTONES["retrieval"])
+
+
+def test_portion_timeout_and_none_precondition_are_read(tmp_path: Path) -> None:
+    path = tmp_path / "retrieval-gates.toml"
+    portion_text = '[[R-G01.external]]\nname = "run"\ncommand = ["true"]\nprecondition = "none"\ntimeout_seconds = {}\n'
+    path.write_text(retrieval_manifest_text().replace("[R-G02]", portion_text.format(5400) + "\n[R-G02]"))
+    loaded = load_manifest(path, MILESTONES["retrieval"])["R-G01"].external
+    assert loaded == (ExternalPortion("run", ("true",), "none", timeout_seconds=5400.0),)
+    path.write_text(retrieval_manifest_text().replace("[R-G02]", portion_text.format(0) + "\n[R-G02]"))
+    with pytest.raises(ValueError, match="timeout_seconds"):
+        load_manifest(path, MILESTONES["retrieval"])
+
+
+class _NoDocker(gate_evidence._Docker):
+    def _build(self) -> tuple[bool, str]:
+        raise AssertionError("a portion without the docker-image precondition must not build the image")
+
+
+def test_none_portion_runs_without_docker(tmp_path: Path) -> None:
+    docker = _NoDocker(tmp_path)
+    passed = gate_evidence._run_portion(ExternalPortion("ok", ("true",), "none"), docker, tmp_path)
+    failed = gate_evidence._run_portion(ExternalPortion("bad", ("false",), "none"), docker, tmp_path)
+    assert passed.outcome is PASS
+    assert failed.outcome is FAIL
+
+
+def test_retrieval_report_names_its_milestone() -> None:
+    spec = GateSpec("R-G03", "JS-dependent fixture", ("T-396",))
+    text = render_report({}, [GateReport(spec, [], [], "c", require_tests=False)], MILESTONES["retrieval"])
+    assert text.startswith("# Retrieval milestone gate evidence")
+    assert "PRP-002 §7" in text
+    assert "PRP-001" not in text
+    assert "Milestone gate demonstrated: no" in text
+
+
+def test_foundation_report_keeps_its_wording() -> None:
+    manifest = load_manifest(MANIFEST)
+    text = render_report({}, [GateReport(manifest["F-G04"], listed("F-G04"), [], "c")])
+    assert text.startswith("# Foundation milestone gate evidence")
+    assert "Generated by `scripts/gate-evidence.sh` in the PRP-001 §8.1 format." in text
+    assert "- **Required assertion (PRP-001 §8):**" in text
+    assert "- **Coverage:** the foundation portion of the referenced criteria;" in text
+
+
+RETRIEVAL_MANIFEST = Path(__file__).resolve().parents[1] / "retrieval-gates.toml"
+ENVIRONMENT = {"timestamp_utc": "2026-11-29T00:00:00Z"}
+
+
+def test_retrieval_manifest_lists_exactly_the_twenty_four_gates() -> None:
+    manifest = load_manifest(RETRIEVAL_MANIFEST, MILESTONES["retrieval"])
+    assert list(manifest) == list(RETRIEVAL_GATE_IDS)
+    assert all(spec.title and spec.t_refs for spec in manifest.values())
+
+
+def test_r_g01_runs_the_whole_foundation_gate_run() -> None:
+    spec = load_manifest(RETRIEVAL_MANIFEST, MILESTONES["retrieval"])["R-G01"]
+    assert spec.external == (
+        ExternalPortion(
+            "foundation gate run",
+            ("scripts/gate-evidence.sh", "--milestone", "foundation", "--require-demonstrated"),
+            "none",
+            timeout_seconds=7200.0,
+        ),
+    )
+
+
+def fake_run(monkeypatch: pytest.MonkeyPatch, portion_outcome: Callable[[str], Outcome]) -> None:
+    """Stub the test and portion runs: each gate's listed negative tests pass (none for a gate that lists none)."""
+    manifests = {
+        **load_manifest(MANIFEST),
+        **load_manifest(RETRIEVAL_MANIFEST, MILESTONES["retrieval"]),
+    }
+
+    def run_tests(gate_id: str, directory: Path) -> tuple[list[TestResult], str]:
+        tests = [result(PASS, item.test) for item in manifests[gate_id].negative]
+        return tests, f"pytest --gate {gate_id}"
+
+    def run_portion(part: ExternalPortion, docker: object, directory: Path) -> Portion:
+        return Portion(part.name, portion_outcome(part.name), "detail", "cmd")
+
+    monkeypatch.setattr(gate_evidence, "_run_gate_tests", run_tests)
+    monkeypatch.setattr(gate_evidence, "_run_portion", run_portion)
+    monkeypatch.setattr(gate_evidence, "environment_record", lambda: dict(ENVIRONMENT))
+
+
+def test_require_demonstrated_fails_on_blocked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A blocked portion leaves the exit status at 0 by default, but not when the milestone must be demonstrated."""
+    fake_run(monkeypatch, lambda name: BLOCKED if name == "container start" else PASS)
+    assert gate_evidence.main(["--output", str(tmp_path)]) == 0
+    assert gate_evidence.main(["--output", str(tmp_path), "--require-demonstrated"]) == 1
+    fake_run(monkeypatch, lambda name: PASS)
+    assert gate_evidence.main(["--output", str(tmp_path), "--require-demonstrated"]) == 0
+
+
+def test_require_demonstrated_fails_a_partial_retrieval_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gates with no evidence yet are NOT RUN, so the retrieval milestone is not demonstrated."""
+    fake_run(monkeypatch, lambda name: PASS)
+    assert gate_evidence.main(["--milestone", "retrieval", "--output", str(tmp_path), "--require-demonstrated"]) == 1
+
+
+@pytest.mark.parametrize(("milestone", "gate_id"), [("foundation", "R-G05"), ("retrieval", "F-G05")])
+def test_gate_from_another_milestone_is_rejected(
+    milestone: str, gate_id: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as raised:
+        gate_evidence.main(["--milestone", milestone, "--gate", gate_id, "--output", str(tmp_path)])
+    assert raised.value.code != 0
+    assert f"{gate_id} is not a {milestone} gate" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_cli_writes_a_new_report_beside_an_existing_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_run(monkeypatch, lambda name: PASS)
+    existing = tmp_path / "RETRIEVAL-GATES-2026-11-29-partial.md"
+    existing.write_bytes(b"keep")
+    assert gate_evidence.main(["--milestone", "retrieval", "--gate", "R-G01", "--output", str(tmp_path)]) == 0
+    written = tmp_path / "RETRIEVAL-GATES-2026-11-29-partial-2.md"
+    assert written.read_text(encoding="utf-8").startswith("# Retrieval milestone gate evidence")
+    assert existing.read_bytes() == b"keep"
+
+
+def test_portion_detail_names_the_report_a_nested_run_wrote(tmp_path: Path) -> None:
+    """A portion that runs another gate run records which report backs it, not only its last line."""
+    command = (
+        "sh",
+        "-c",
+        "echo 'report: /x/docs/implementation/evidence/FOUNDATION-GATES-2026-11-29-2.md' >&2; echo F-G20 PASS",
+    )
+    part = gate_evidence._run_portion(ExternalPortion("nested", command, "none"), _NoDocker(tmp_path), tmp_path)
+    assert part.outcome is PASS
+    assert "FOUNDATION-GATES-2026-11-29-2.md" in part.detail
+    assert "F-G20 PASS" in part.detail
+
+
+def test_report_is_never_overwritten_even_if_the_name_appears_late(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A report created by a concurrent run after the name was chosen is not overwritten."""
+    existing = tmp_path / "RETRIEVAL-GATES-2026-11-29-partial.md"
+    existing.write_bytes(b"concurrent run")
+    monkeypatch.setattr(Path, "exists", lambda self: False)
+    written = gate_evidence.write_report(tmp_path, "RETRIEVAL-GATES", "2026-11-29", partial=True, text="new")
+    assert written.name == "RETRIEVAL-GATES-2026-11-29-partial-2.md"
+    assert written.read_text(encoding="utf-8") == "new"
+    assert existing.read_bytes() == b"concurrent run"

@@ -63,7 +63,7 @@ pythonpath = ["tests/support", "scripts"]
 addopts = ["--strict-markers", "--strict-config", "-ra", "-p", "pytester"]
 markers = [
     "integration: starts a real local HTTPS server",
-    "gate(*ids): evidence for foundation gates (PRP-001 §8); select with --gate",
+    "gate(*ids): evidence for milestone gates (PRP-001 §8, PRP-002 §7); select with --gate",
     "slow: long-running; skipped unless --run-slow is given",
 ]
 asyncio_mode = "auto"

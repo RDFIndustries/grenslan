@@ -31,24 +31,14 @@ def _name(common_name: str) -> x509.Name:
     return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
 
 
-def make_tls_material(
-    directory: Path, *, hostnames: tuple[str, ...] = ("localhost",), expired: bool = False
-) -> TlsMaterial:
-    """Write a CA, a server certificate for ``hostnames`` and 127.0.0.1, and its key.
-
-    ``expired`` makes the server certificate's validity end an hour ago.
-    """
-    now = datetime.datetime.now(datetime.UTC)
-    server_validity = (
-        (now - datetime.timedelta(hours=2), now - datetime.timedelta(hours=1))
-        if expired
-        else (now - datetime.timedelta(minutes=5), now + datetime.timedelta(hours=1))
-    )
+def _make_ca(
+    now: datetime.datetime, common_name: str = "Grenslan test CA"
+) -> tuple[ec.EllipticCurvePrivateKey, x509.Certificate]:
     ca_key = ec.generate_private_key(ec.SECP256R1())
     ca_cert = (
         x509.CertificateBuilder()
-        .subject_name(_name("Grenslan test CA"))
-        .issuer_name(_name("Grenslan test CA"))
+        .subject_name(_name(common_name))
+        .issuer_name(_name(common_name))
         .public_key(ca_key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - datetime.timedelta(minutes=5))
@@ -63,13 +53,50 @@ def make_tls_material(
         )
         .sign(ca_key, hashes.SHA256())
     )  # fmt: skip
+    return ca_key, ca_cert
+
+
+def make_unrelated_ca(directory: Path) -> Path:
+    """Write ``unrelated-ca.pem``: a CA that issued nothing, so trusting only it must fail verification."""
+    _, ca_cert = _make_ca(datetime.datetime.now(datetime.UTC), "Grenslan unrelated test CA")
+    path = directory / "unrelated-ca.pem"
+    path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+    return path
+
+
+def make_tls_material(
+    directory: Path,
+    *,
+    hostnames: tuple[str, ...] = ("localhost",),
+    ip_addresses: tuple[str, ...] = ("127.0.0.1",),
+    expired: bool = False,
+    not_yet_valid: bool = False,
+    self_signed: bool = False,
+) -> TlsMaterial:
+    """Write a CA, a server certificate for ``hostnames`` and ``ip_addresses``, and its key.
+
+    ``expired`` makes the server certificate's validity end an hour ago;
+    ``not_yet_valid`` makes it start in an hour. ``self_signed`` signs the
+    server certificate with its own key, so the CA in ``ca_file`` did not
+    issue it and verification against that CA fails.
+    """
+    if expired and not_yet_valid:
+        raise ValueError("a certificate cannot be both expired and not yet valid")
+    now = datetime.datetime.now(datetime.UTC)
+    if expired:
+        server_validity = (now - datetime.timedelta(hours=2), now - datetime.timedelta(hours=1))
+    elif not_yet_valid:
+        server_validity = (now + datetime.timedelta(hours=1), now + datetime.timedelta(hours=2))
+    else:
+        server_validity = (now - datetime.timedelta(minutes=5), now + datetime.timedelta(hours=1))
+    ca_key, ca_cert = _make_ca(now)
     server_key = ec.generate_private_key(ec.SECP256R1())
     alt_names: list[x509.GeneralName] = [x509.DNSName(name) for name in hostnames]
-    alt_names.append(x509.IPAddress(ipaddress.ip_address("127.0.0.1")))
+    alt_names += [x509.IPAddress(ipaddress.ip_address(address)) for address in ip_addresses]
     server_cert = (
         x509.CertificateBuilder()
         .subject_name(_name(hostnames[0]))
-        .issuer_name(ca_cert.subject)
+        .issuer_name(_name(hostnames[0]) if self_signed else ca_cert.subject)
         .public_key(server_key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(server_validity[0])
@@ -77,7 +104,7 @@ def make_tls_material(
         .add_extension(x509.SubjectAlternativeName(alt_names), critical=False)
         .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-        .sign(ca_key, hashes.SHA256())
+        .sign(server_key if self_signed else ca_key, hashes.SHA256())
     )
     material = TlsMaterial(directory / "ca.pem", directory / "server.pem", directory / "server.key")
     material.ca_file.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))

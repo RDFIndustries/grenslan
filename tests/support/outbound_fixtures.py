@@ -1,4 +1,4 @@
-"""Loopback HTTP(S) servers and a substitutable resolver for outbound-enforcement tests.
+"""Loopback HTTP(S) servers, substitutable resolvers and redirect routes for outbound-enforcement tests.
 
 Every server listens on 127.0.0.1 only. Tests reach them through destinations
 that explicitly allow a private address, so nothing here touches a real
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import ssl
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -92,3 +92,63 @@ class StaticResolver:
     async def __call__(self, host: str, port: int) -> list[str]:
         self.lookups.append(host)
         return list(self.table.get(host, []))
+
+
+class SequencedResolver:
+    """Answers each name from a script, one answer per lookup; the last answer repeats.
+
+    Changing answers between lookups simulate DNS changes and rebinding.
+    Unscripted names have no address. Every lookup is recorded.
+    """
+
+    def __init__(self, script: Mapping[str, Sequence[Sequence[str]]]) -> None:
+        for name, answers in script.items():
+            if not answers:
+                raise ValueError(f"the script for {name} needs at least one answer")
+        self._script = {name: [list(answer) for answer in answers] for name, answers in script.items()}
+        self._next: dict[str, int] = {}
+        self.lookups: list[str] = []
+
+    async def __call__(self, host: str, port: int) -> list[str]:
+        self.lookups.append(host)
+        answers = self._script.get(host)
+        if answers is None:
+            return []
+        index = self._next.get(host, 0)
+        self._next[host] = min(index + 1, len(answers) - 1)
+        return list(answers[index])
+
+
+REDIRECT_STATUSES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
+
+
+def add_redirect(routes: Routes, path: str, location: str, status: int = 302) -> None:
+    """Serve a redirect at ``path``; ``location`` is sent exactly as given, malformed or not."""
+    if status not in REDIRECT_STATUSES:
+        raise ValueError(f"{status} is not a redirect status; use one of {sorted(REDIRECT_STATUSES)}")
+    routes.responses[path] = (status, [("Location", location)], b"")
+
+
+def add_redirect_chain(
+    routes: Routes, prefix: str, length: int, *, status: int = 302, final_body: bytes = b"done", loop: bool = False
+) -> str:
+    """Serve ``prefix/0 -> prefix/1 -> ... -> prefix/final`` with relative locations; returns the first path.
+
+    With ``loop`` the last hop points back to the first and there is no final page.
+    """
+    if length < 1:
+        raise ValueError("a redirect chain needs a length of at least 1")
+    paths = [f"{prefix}/{index}" for index in range(length)]
+    targets = [*paths[1:], paths[0] if loop else f"{prefix}/final"]
+    for path, target in zip(paths, targets, strict=True):
+        add_redirect(routes, path, target, status)
+    if not loop:
+        routes.responses[f"{prefix}/final"] = (200, [("Content-Type", "text/plain")], final_body)
+    return paths[0]
+
+
+@contextmanager
+def plain_fixture_server() -> Iterator[FixtureServer]:
+    """A plaintext HTTP fixture server, named so that tests say when they use plaintext."""
+    with fixture_server(tls=None) as server:
+        yield server

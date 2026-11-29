@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Run the foundation milestone gate evidence (PRP-001 §8) and write a dated
-# report to docs/implementation/evidence/. Usage: scripts/gate-evidence.sh
-# [--gate F-Gnn ...]. Exits 1 if any gate failed.
+# Run a milestone's gate evidence and write a dated report to
+# docs/implementation/evidence/, never overwriting an existing one.
+# Usage: scripts/gate-evidence.sh [--milestone foundation|retrieval]
+# [--gate ID ...] [--require-demonstrated]. The default milestone is the
+# foundation (PRP-001 §8); retrieval is PRP-002 §7. Exits 1 if any gate
+# failed, or with --require-demonstrated unless every selected gate passed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 exec uv run --locked python scripts/gate_evidence.py "$@"
