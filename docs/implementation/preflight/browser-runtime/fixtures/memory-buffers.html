@@ -1,0 +1,5 @@
+<!doctype html><!-- B5 fixture: allocates array buffers (outside the JavaScript heap) without limit. -->
+<html><body><script>
+const kept = [];
+setInterval(() => { const b = new Uint8Array(32 * 1024 * 1024); b.fill(7); kept.push(b); }, 0);
+</script></body></html>

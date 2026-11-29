@@ -58,7 +58,9 @@ run() {
           in_container "$p" python seccomp_spike.py
         done ;;
     b4) in_container "$PROFILES/candidate.json" python egress_spike.py ;;
-    b5) in_container "$PROFILES/candidate.json" python limits_spike.py ;;
+    b5) EXTRA_DOCKER_ARGS="--memory=4g --memory-swap=4g" in_container "$PROFILES/candidate.json" python limits_spike.py ;;
+    b5-control) EXTRA_DOCKER_ARGS="--memory=4g --memory-swap=4g" in_container "$PROFILES/candidate.json" \
+          python limits_spike.py --memory-control ;;
     all) for spike in b0 b1 b3 b2 b4 b5; do echo "=== $spike"; run $spike; done ;;
     *) echo "usage: run.sh b0|b1|b2|b3|b4|b5|all" >&2; exit 2 ;;
   esac

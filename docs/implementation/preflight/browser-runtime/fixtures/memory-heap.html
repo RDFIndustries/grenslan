@@ -1,0 +1,5 @@
+<!doctype html><!-- B5 fixture: allocates JavaScript heap objects without limit. -->
+<html><body><script>
+const kept = [];
+setInterval(() => { for (let i = 0; i < 200000; i++) kept.push({ i, s: 'x'.repeat(64) + i }); }, 0);
+</script></body></html>

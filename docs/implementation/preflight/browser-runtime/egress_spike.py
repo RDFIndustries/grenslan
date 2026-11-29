@@ -70,9 +70,10 @@ async def page_results(browser: Browser, url: str) -> dict[str, Any]:
     return outcome
 
 
-async def with_worker(proxy_socket: Path | None, anchors: list[Path], args: list[str], body: Any) -> dict[str, Any]:
+async def with_worker(proxy_socket: Path | None, anchors: list[Path], args: list[str], body: Any,
+                      rlimit_data: int | None = None) -> dict[str, Any]:
     worker: Worker = await anyio.to_thread.run_sync(
-        lambda: start_worker(proxy_socket, chromium_args=args, anchors=anchors))
+        lambda: start_worker(proxy_socket, chromium_args=args, anchors=anchors, rlimit_data=rlimit_data))
     result: dict[str, Any] = {}
     try:
         if worker.launch_error:
