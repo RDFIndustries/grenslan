@@ -33,6 +33,7 @@ from browser_proxy import BrowserProxy
 from worker import (
     CONTROL_PORT,
     RELAY_PORT,
+    RendererWatch,
     Worker,
     assert_clean,
     assert_sandboxed,
@@ -82,7 +83,13 @@ BOUNDARY_PROBE = (
 
 
 def is_fixture(target: str) -> bool:
-    return any(host in target for host in (*FIXTURE_HOSTS, "forbidden.test", FORBIDDEN_ADDRESS, "127.0.0.1"))
+    """Whether a proxy event's target names a fixture host exactly (or the control port on loopback)."""
+    authority = target.split(" ", 1)[0].split("://", 1)[-1].split("/", 1)[0]
+    host, _, port = authority.rpartition(":")
+    if host == "127.0.0.1":
+        return port == str(CONTROL_PORT)
+    return (host in FIXTURE_HOSTS or host in ("forbidden.test", FORBIDDEN_ADDRESS)
+            or host.endswith(".forbidden.test"))
 
 
 async def page_results(browser: Browser, url: str) -> dict[str, Any]:
@@ -108,17 +115,22 @@ async def with_worker(proxy_socket: Path | None, anchors: list[Path], args: list
     result: dict[str, Any] = {}
     try:
         if worker.launch_error:
-            return {"launch": worker.launch_error}
-        async with async_playwright() as playwright:
-            browser = await playwright.chromium.connect(worker.ws_endpoint, timeout=30000)
-            result = await body(browser)
-            page = await browser.new_page()  # a renderer must exist for the sandbox check
-            await page.goto("data:text/html,<p>check</p>")
-            result["sandbox"] = assert_sandboxed(browser_processes())["problems"]
-            await browser.close()
+            result["launch"] = worker.launch_error
+        else:
+            with RendererWatch() as watch:
+                async with async_playwright() as playwright:
+                    browser = await playwright.chromium.connect(worker.ws_endpoint, timeout=30000)
+                    result = await body(browser)
+                    page = await browser.new_page()  # a renderer must exist for the sandbox check
+                    await page.goto("data:text/html,<p>check</p>")
+                    result["sandbox"] = assert_sandboxed(browser_processes())["problems"]
+                    await browser.close()
+            result["renderers_over_lifetime"] = watch.summary()
+            if watch.unsandboxed():
+                raise AssertionError(json.dumps(watch.summary()))
     finally:
         await anyio.to_thread.run_sync(lambda: stop_worker(worker))
-    result["clean"] = assert_clean(worker)
+        result["clean"] = assert_clean(worker)
     return result
 
 

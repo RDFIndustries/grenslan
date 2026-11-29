@@ -10,6 +10,8 @@ only as a safety net for the host. A memory scenario passes only if a
 per-worker bound stops the page while the spike process and a sibling
 process keep running and the worker's processes stay well under the
 container limit; otherwise it is reported BLOCKED with the measurements.
+After each memory run the fixture server and the worker's egress proxy,
+both in the spike process, must still accept connections.
 ``--memory-control`` runs the unbounded page alone, to record what the
 container limit by itself does.
 
@@ -19,6 +21,7 @@ Usage (through run.sh): python limits_spike.py [--memory-control]
 from __future__ import annotations
 
 import json
+import socket
 import struct
 import subprocess
 import sys
@@ -75,7 +78,19 @@ async def timed(coro: Any) -> tuple[float, str]:
     return round(time.monotonic() - started, 2), result
 
 
-async def memory_run(browser: Browser, url: str) -> dict[str, Any]:
+def answers(address: str | tuple[str, int]) -> bool:
+    """Whether a listener still accepts a connection (a Unix socket path or a TCP address)."""
+    family = socket.AF_UNIX if isinstance(address, str) else socket.AF_INET
+    with socket.socket(family) as probe:
+        probe.settimeout(3)
+        try:
+            probe.connect(address)
+        except OSError:
+            return False
+    return True
+
+
+async def memory_run(browser: Browser, url: str, services: dict[str, str | tuple[str, int]]) -> dict[str, Any]:
     sibling = subprocess.Popen(["sleep", "600"])
     page = await browser.new_page()
     crashed: list[float] = []
@@ -89,7 +104,9 @@ async def memory_run(browser: Browser, url: str) -> dict[str, Any]:
     alive = sibling.poll() is None
     sibling.kill()
     with_page = {"renderer_crashed_after_s": crashed[0] if crashed else None, "peak_tree_rss_mib": peak,
-                 "sibling_alive": alive, "spike_alive": True}
+                 "sibling_alive": alive,
+                 "services_answering": {name: await anyio.to_thread.run_sync(answers, address)
+                                        for name, address in services.items()}}
     with_page["close"] = (await timed(page.close()))[1]
     return with_page
 
@@ -112,9 +129,12 @@ async def measure(work: Path, memory_control: bool) -> dict[str, Any]:
         scope = policy(destination("allowed.test", server.port, private=True))
         base = f"https://allowed.test:{server.port}"
 
+        services: dict[str, str | tuple[str, int]] = {"fixture_server": ("127.0.0.1", server.port)}
+
         async def with_proxy(max_bytes: int, args: list[str], body: Any, rlimit: int | None = None) -> dict[str, Any]:
             proxy = BrowserProxy(scope, resolver, max_bytes=max_bytes)
             path = Path(tempfile.mkdtemp(dir=work)) / "egress.sock"
+            services["egress_proxy"] = str(path)
             async with anyio.create_task_group() as tasks:
                 await tasks.start(proxy.serve, path)
                 outcome = await with_worker(path, [tls.ca_file], args, body, rlimit_data=rlimit)
@@ -124,7 +144,7 @@ async def measure(work: Path, memory_control: bool) -> dict[str, Any]:
 
         if memory_control:
             async def unbounded(browser: Browser) -> dict[str, Any]:
-                return await memory_run(browser, f"{base}/memory-heap.html")
+                return await memory_run(browser, f"{base}/memory-heap.html", services)
             results["memory_control_container_limit_only"] = await with_proxy(1 << 40, PROXY_ARGS, unbounded)
             return results
 
@@ -167,7 +187,7 @@ async def measure(work: Path, memory_control: bool) -> dict[str, Any]:
                                     ("rlimit_data", PROXY_ARGS, RLIMIT_DATA)):
             for page_name in ("memory-heap.html", "memory-buffers.html"):
                 async def run_memory(browser: Browser, url: str = f"{base}/{page_name}") -> dict[str, Any]:
-                    return await memory_run(browser, url)
+                    return await memory_run(browser, url, services)
                 results[f"memory_{bound}_{page_name.removesuffix('.html')}"] = await with_proxy(
                     256 * MIB, args, run_memory, rlimit)
     return results

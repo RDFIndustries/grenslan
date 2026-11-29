@@ -249,10 +249,25 @@ def _namespace(pid: int, kind: str) -> str | None:
         return f"unreadable: {error.strerror}"
 
 
+def parse_process(pid: int, arguments: list[str], status: str, namespaces: dict[str, str | None]) -> ProcessInfo | None:
+    """A browser process record, or None for any other process.
+
+    A process counts if it runs the browser executable or carries a Chromium
+    ``--type=`` argument, so a child that renames its argv[0] is still checked.
+    """
+    if not arguments or not (arguments[0].endswith(BROWSER_EXECUTABLE)
+                             or any(a.startswith("--type=") for a in arguments)):
+        return None
+    fields = dict(line.split(":\t", 1) for line in status.splitlines() if ":\t" in line)
+    return ProcessInfo(pid, int(fields.get("PPid", "0")), arguments, fields.get("Seccomp", "").strip() or None,
+                       int(fields.get("Seccomp_filters", "0").strip() or 0),
+                       [int(n) for n in fields.get("NSpid", "").split()], namespaces)
+
+
 def browser_processes() -> list[ProcessInfo]:
     found = []
     for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
             continue
         try:
             cmdline = (entry / "cmdline").read_bytes().split(b"\0")
@@ -262,15 +277,70 @@ def browser_processes() -> list[ProcessInfo]:
         arguments = [a.decode(errors="replace") for a in cmdline if a]
         if len(arguments) == 1:  # Chromium rewrites its command line into one space-joined string
             arguments = arguments[0].split(" ")
-        if not arguments or not arguments[0].endswith(BROWSER_EXECUTABLE):
-            continue
-        fields = dict(line.split(":\t", 1) for line in status.splitlines() if ":\t" in line)
         pid = int(entry.name)
-        found.append(ProcessInfo(pid, int(fields.get("PPid", "0")), arguments, fields.get("Seccomp", "").strip() or None,
-                                 int(fields.get("Seccomp_filters", "0").strip() or 0),
-                                 [int(n) for n in fields.get("NSpid", "").split()],
-                                 {kind: _namespace(pid, kind) for kind in ("user", "pid", "net")}))
+        info = parse_process(pid, arguments, status, {kind: _namespace(pid, kind) for kind in ("user", "pid", "net")})
+        if info is not None:
+            found.append(info)
     return sorted(found, key=lambda p: p.pid)
+
+
+def _sandbox_problems(browser: ProcessInfo, renderer: ProcessInfo) -> list[str]:
+    problems = []
+    if renderer.seccomp != "2" or renderer.seccomp_filters <= browser.seccomp_filters:
+        problems.append(f"renderer {renderer.pid} has no seccomp filter beyond the browser's")
+    if len(renderer.nspid) <= len(browser.nspid):
+        problems.append(f"renderer {renderer.pid} is not in a deeper PID namespace")
+    if _readable(renderer, browser) and renderer.namespaces["user"] == browser.namespaces["user"]:
+        problems.append(f"renderer {renderer.pid} shares the browser's user namespace")
+    return problems
+
+
+def _readable(*processes: ProcessInfo) -> bool:
+    return all(not str(p.namespaces["user"]).startswith("unreadable") for p in processes)
+
+
+class RendererWatch:
+    """Samples the browser's processes for a worker's whole life, so short-lived renderers are judged too.
+
+    Each renderer is judged by its last sample, against the browser process,
+    because a renderer applies its sandbox shortly after it starts.
+    """
+
+    def __init__(self, interval: float = 0.2) -> None:
+        self.interval = interval
+        self.browser: ProcessInfo | None = None
+        self.renderers: dict[int, ProcessInfo] = {}
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def record(self, processes: list[ProcessInfo]) -> None:
+        for p in processes:
+            if p.kind == "browser":
+                self.browser = p
+            elif p.kind == "renderer":
+                self.renderers[p.pid] = p
+
+    def unsandboxed(self) -> list[dict[str, Any]]:
+        if self.browser is None:
+            return [{"pid": p.pid, "problems": ["no browser process sampled"]} for p in self.renderers.values()]
+        return [{"pid": p.pid, "problems": problems} for p in self.renderers.values()
+                if (problems := _sandbox_problems(self.browser, p))]
+
+    def __enter__(self) -> RendererWatch:
+        def run() -> None:
+            while not self._stop.wait(self.interval):
+                self.record(browser_processes())
+        self._thread = threading.Thread(target=run, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join()
+
+    def summary(self) -> dict[str, Any]:
+        return {"renderers_seen": len(self.renderers), "unsandboxed": self.unsandboxed()}
 
 
 def assert_sandboxed(processes: list[ProcessInfo]) -> dict[str, Any]:
@@ -279,7 +349,9 @@ def assert_sandboxed(processes: list[ProcessInfo]) -> dict[str, Any]:
     Every process in the container already has Docker's seccomp filter, so
     ``Seccomp: 2`` alone proves nothing. A sandboxed renderer has more
     seccomp filters than the browser process (Chromium's own BPF policy on
-    top) and sits in a deeper PID namespace (more ``NSpid`` entries).
+    top) and sits in a deeper PID namespace (more ``NSpid`` entries). Where
+    a user namespace link cannot be read, that comparison is skipped and the
+    process is listed in ``user_namespace_unreadable``.
     """
     browsers = [p for p in processes if p.kind == "browser"]
     renderers = [p for p in processes if p.kind == "renderer"]
@@ -297,13 +369,8 @@ def assert_sandboxed(processes: list[ProcessInfo]) -> dict[str, Any]:
         problems.append("--no-sandbox present")
     for browser in browsers[:1]:
         for renderer in renderers:
-            if renderer.seccomp != "2" or renderer.seccomp_filters <= browser.seccomp_filters:
-                problems.append(f"renderer {renderer.pid} has no seccomp filter beyond the browser's")
-            if len(renderer.nspid) <= len(browser.nspid):
-                problems.append(f"renderer {renderer.pid} is not in a deeper PID namespace")
-            readable = all(not str(v).startswith("unreadable") for v in (renderer.namespaces["user"], browser.namespaces["user"]))
-            if readable and renderer.namespaces["user"] == browser.namespaces["user"]:
-                problems.append(f"renderer {renderer.pid} shares the browser's user namespace")
+            problems += _sandbox_problems(browser, renderer)
+        evidence["user_namespace_unreadable"] = [p.pid for p in [*browsers[:1], *renderers] if not _readable(p)]
     evidence["problems"] = problems
     if problems:
         raise AssertionError(json.dumps(evidence))

@@ -8,7 +8,8 @@ profile by run.sh (SPIKE_PROFILE):
   and sits in nested PID and user namespaces; no process has --no-sandbox.
   Also records what chrome://sandbox reports, if the headless shell serves it.
 - shipped: Grenslan's current profile lacks the sandbox's namespace calls;
-  no page may load, and no unsandboxed renderer may appear.
+  no page may load, and no unsandboxed renderer may appear at any point
+  while the worker runs (sampled throughout, not only at the end).
 - no-userns: Docker's default alone; the confining launcher cannot make its
   namespaces and exits with status 70, so no browser starts.
 
@@ -31,6 +32,7 @@ from playwright.async_api import async_playwright
 from worker import (
     DRIVER,
     HERE,
+    RendererWatch,
     Worker,
     assert_clean,
     assert_sandboxed,
@@ -73,6 +75,7 @@ def refuses_sandbox_false() -> dict[str, Any]:
 def main() -> dict[str, Any]:
     result: dict[str, Any] = {"profile": os.environ.get("SPIKE_PROFILE")}
     worker = start_worker(None)
+    watch = RendererWatch().__enter__()
     try:
         result["launch"] = worker.launch_error or "ok"
         result["launcher_exit_at_start"] = worker.process.poll()
@@ -87,11 +90,9 @@ def main() -> dict[str, Any]:
                 result["page_loaded"], result["sandbox"] = True, {"problems": json.loads(str(failure))["problems"]}
             except Exception as error:  # the spike records whatever went wrong
                 result["page_loaded"], result["error"] = False, f"{type(error).__name__}: {str(error)[:300]}"
-        result["unsandboxed_renderers"] = [
-            p.pid for p in browser_processes()
-            if p.kind == "renderer" and (p.seccomp_filters <= 2 or len(p.nspid) <= 1)
-        ]
     finally:
+        watch.__exit__()
+        result["renderers_over_lifetime"] = watch.summary()
         stop_worker(worker)
     try:
         result["clean"] = assert_clean(worker)
