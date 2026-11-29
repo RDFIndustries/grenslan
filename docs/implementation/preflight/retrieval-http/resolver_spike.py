@@ -223,6 +223,13 @@ async def main() -> dict[str, Any]:
 
     socket.getaddrinfo = counting_getaddrinfo  # type: ignore[assignment]
     work = Path(tempfile.mkdtemp(prefix="grenslan-s4-"))
+    try:
+        return await measure(work, looked_up)
+    finally:
+        shutil.rmtree(work)
+
+
+async def measure(work: Path, looked_up: list[str]) -> dict[str, Any]:
     (work / "good").mkdir()
     tls = make_tls_material(work / "good", hostnames=("dot.test", "doh.test"), ip_addresses=(DOT[0], DOH[0]))
     (work / "wrong").mkdir()
@@ -313,7 +320,6 @@ async def main() -> dict[str, Any]:
         results["routed_names_ever_sent_to_a_default_resolver"] = sorted(
             {n for n in dot.log.names + doh.log.names + wrong_dot.log.names if via_dot.route_for(n) != "(default)"}
         )
-    shutil.rmtree(work)
     return results
 
 
