@@ -13,7 +13,9 @@ everyday check stays fast. A skipped slow test is reported as not run.
 first line of its docstring) as JSON for the gate evidence report. A failure
 or error in any phase, or a collection error, is ``FAIL``; a skip or expected
 failure, or a test that never ran, is ``NOT RUN``; a test whose call passed
-with no failing phase is ``PASS``.
+with no failing phase is ``PASS``. A test the environment prevents from running
+skips with a reason starting ``BLOCKED:`` and is recorded as ``BLOCKED``. For a
+skipped test the entry's description is the skip reason.
 """
 
 from __future__ import annotations
@@ -70,7 +72,9 @@ class _ResultWriter:
             entry["outcome"] = "FAIL"
         elif entry["outcome"] != "FAIL":
             if report.skipped:
-                entry["outcome"] = "NOT RUN"
+                reason = _skip_reason(report)
+                entry["outcome"] = "BLOCKED" if reason.startswith("BLOCKED:") else "NOT RUN"
+                entry["doc"] = reason
             elif report.when == "call":
                 entry["outcome"] = "PASS"
 
@@ -108,3 +112,10 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         for item in items:
             if item.get_closest_marker("slow") is not None:
                 item.add_marker(skip)
+
+
+def _skip_reason(report: pytest.TestReport) -> str:
+    longrepr = report.longrepr
+    if isinstance(longrepr, tuple) and len(longrepr) == 3:
+        return str(longrepr[2]).removeprefix("Skipped: ")
+    return "skipped"

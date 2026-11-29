@@ -104,7 +104,7 @@ def test_errors_count_as_failures(pytester: pytest.Pytester) -> None:
         "test_ok": (PASS, "Nothing is sent."),
         "test_err": (FAIL, ""),
         "test_fail": (FAIL, ""),
-        "test_skip": (NOT_RUN, ""),
+        "test_skip": (NOT_RUN, "slow: run with --run-slow"),
     }
 
 
@@ -203,3 +203,25 @@ def test_a_test_that_never_ran_is_not_a_pass(pytester: pytest.Pytester) -> None:
     results = pytester.path / "results.json"
     pytester.runpytest("-x", "--gate-results", str(results))
     assert [r.outcome for r in read_results(results)] == [FAIL, NOT_RUN]
+
+
+def test_a_skip_whose_reason_starts_with_blocked_is_blocked(pytester: pytest.Pytester) -> None:
+    """A test the environment prevents says so with pytest.skip("BLOCKED: ...") and is not counted as not run."""
+    with_conftest(pytester)
+    pytester.makepyfile(
+        """
+        import pytest
+
+        def test_blocked():
+            pytest.skip("BLOCKED: no wheel source is reachable")
+
+        def test_skipped():
+            pytest.skip("deliberately not run")
+        """
+    )
+    results = pytester.path / "results.json"
+    pytester.runpytest("--gate-results", str(results))
+    assert [(r.outcome, r.doc) for r in read_results(results)] == [
+        (BLOCKED, "BLOCKED: no wheel source is reachable"),
+        (NOT_RUN, "deliberately not run"),
+    ]
