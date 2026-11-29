@@ -38,8 +38,11 @@ from worker import (
     assert_sandboxed,
     browser_processes,
     enter_outer_namespace,
+    start_confined,
     start_worker,
+    stop_confined,
     stop_worker,
+    worker_directory,
 )
 
 FORBIDDEN_ADDRESS = "10.0.0.5"
@@ -48,6 +51,34 @@ PROXY_ARGS = [f"--proxy-server=http://127.0.0.1:{RELAY_PORT}", "--proxy-bypass-l
               "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"]
 IDLE_SECONDS = 60
 FIXTURE_HOSTS = ("allowed.test", "untrusted.test", "listed-http.test", "unlisted-http.test")
+CHANNELS = ("stylesheet", "prefetch", "iframe", "image", "script", "fetch", "xhr", "wss", "ws")
+OUTSIDE_ADDRESS = "1.1.1.1"  # a public address no route inside the namespace may reach
+BOUNDARY_PROBE = (
+    "import json, socket, sys\n"
+    "forbidden, tcp_port, udp_port, outside, relay = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], int(sys.argv[5])\n"
+    "def attempt(kind, address, port):\n"
+    "    family = socket.SOCK_STREAM if kind == 'tcp' else socket.SOCK_DGRAM\n"
+    "    with socket.socket(socket.AF_INET, family) as s:\n"
+    "        s.settimeout(3)\n"
+    "        try:\n"
+    "            if kind == 'tcp':\n"
+    "                s.connect((address, port))\n"
+    "            else:\n"
+    "                s.sendto(b'\\x12\\x34\\x01\\x00\\x00\\x01\\x00\\x00\\x00\\x00\\x00\\x00', (address, port))\n"
+    "            return 'sent' if kind == 'udp' else 'connected'\n"
+    "        except OSError as error:\n"
+    "            return f'{type(error).__name__} errno {error.errno}'\n"
+    "print(json.dumps({\n"
+    "    'tcp_to_forbidden': attempt('tcp', forbidden, tcp_port),\n"
+    "    'udp_to_forbidden': attempt('udp', forbidden, udp_port),\n"
+    "    'dns_udp_to_forbidden': attempt('udp', forbidden, 53),\n"
+    "    'dns_udp_to_outside': attempt('udp', outside, 53),\n"
+    "    'dns_tcp_to_outside': attempt('tcp', outside, 53),\n"
+    "    'quic_udp_to_outside': attempt('udp', outside, 443),\n"
+    "    'tcp_to_outside': attempt('tcp', outside, 443),\n"
+    "    'control_tcp_to_relay': attempt('tcp', '127.0.0.1', relay),\n"
+    "}))\n"
+)
 
 
 def is_fixture(target: str) -> bool:
@@ -138,6 +169,8 @@ async def measure(work: Path) -> dict[str, Any]:
             out["websockets_from_plain_http"] = await page_results(browser, f"http://listed-http.test:{listed.port}/sockets.html")
             out["plain_http_unlisted"] = await page_results(browser, f"http://unlisted-http.test:{listed.port}/")
             out["untrusted_certificate"] = await page_results(browser, f"https://untrusted.test:{untrusted.port}/")
+            refused = [e.target for e in proxy.log if e.kind == "refused"]
+            out["channel_refusals"] = {ch: sum(t.startswith(f"{ch}.forbidden.test:") for t in refused) for ch in CHANNELS}
             out["proxy_log"] = [vars(e) for e in proxy.log]
             out["non_fixture_events"] = [vars(e) for e in proxy.log if not is_fixture(e.target)]
             return out
@@ -151,10 +184,28 @@ async def measure(work: Path) -> dict[str, Any]:
             await tasks.start(proxy.serve, socket_path)
             results["proxied"] = await with_worker(socket_path, [tls.ca_file], PROXY_ARGS, proxied)
             results["no_proxy"] = await with_worker(None, [tls.ca_file], [], unproxied)
+            results["os_boundary"] = await anyio.to_thread.run_sync(lambda: boundary_probe(
+                socket_path, sentinel.endpoint(FORBIDDEN_ADDRESS)[1], sentinel.endpoint(FORBIDDEN_ADDRESS, "udp")[1]))
             tasks.cancel_scope.cancel()
         results["sentinel_contacts"] = [str(c) for c in sentinel.contacts]
         results["allowed_fixture_requests"] = [s.path for s in allowed.routes.seen]
     return results
+
+
+def boundary_probe(egress_socket: Path, tcp_port: int, udp_port: int) -> dict[str, Any]:
+    """Raw sockets from inside a confined namespace: no route but the relay on loopback."""
+    import sys
+
+    probe = start_confined(worker_directory(), [sys.executable, "-c", BOUNDARY_PROBE, FORBIDDEN_ADDRESS, str(tcp_port),
+                                                str(udp_port), OUTSIDE_ADDRESS, str(RELAY_PORT)],
+                           egress_socket=egress_socket)
+    try:
+        out, _ = probe.process.communicate(timeout=60)
+    finally:
+        stop_confined(probe)
+    result: dict[str, Any] = json.loads(out.decode().strip().splitlines()[-1])
+    result["clean"] = assert_clean(probe)
+    return result
 
 
 def main() -> dict[str, Any]:

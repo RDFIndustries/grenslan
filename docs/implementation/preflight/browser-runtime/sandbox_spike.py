@@ -28,7 +28,17 @@ from typing import Any
 
 from playwright.async_api import async_playwright
 
-from worker import DRIVER, HERE, Worker, assert_clean, assert_sandboxed, browser_processes, start_worker, stop_worker
+from worker import (
+    DRIVER,
+    HERE,
+    Worker,
+    assert_clean,
+    assert_sandboxed,
+    browser_processes,
+    secret_in_command_lines,
+    start_worker,
+    stop_worker,
+)
 
 FRAMES = "data:text/html," + "".join(f"<iframe srcdoc='<p>frame {n}</p>'></iframe>" for n in range(3))
 PAGE_SECONDS = 60
@@ -40,7 +50,8 @@ async def exercise(worker: Worker) -> dict[str, Any]:
         page = await browser.new_page()
         await page.goto(FRAMES)
         await page.wait_for_timeout(500)
-        evidence: dict[str, Any] = {"renderer_check": assert_sandboxed(browser_processes())}
+        evidence: dict[str, Any] = {"renderer_check": assert_sandboxed(browser_processes()),
+                                    "ws_path_in_command_lines": secret_in_command_lines(worker.ws_path)}
         try:
             await page.goto("chrome://sandbox", timeout=10000)
             evidence["chrome_sandbox_page"] = (await page.inner_text("body"))[:600]
@@ -52,7 +63,7 @@ async def exercise(worker: Worker) -> dict[str, Any]:
 
 def refuses_sandbox_false() -> dict[str, Any]:
     options = json.dumps({"chromiumSandbox": False, "headless": True})
-    completed = subprocess.run([str(DRIVER / "node"), str(HERE / "launch_server.js"), options],
+    completed = subprocess.run([str(DRIVER / "node"), str(HERE / "launch_server.js")], input=options,
                                capture_output=True, text=True, timeout=30,
                                env={**os.environ, "PLAYWRIGHT_DRIVER_PACKAGE": str(DRIVER / "package")})
     return {"exit": completed.returncode, "stderr": completed.stderr.strip()[:200],

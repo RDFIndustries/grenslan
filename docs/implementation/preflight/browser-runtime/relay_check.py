@@ -4,7 +4,8 @@ Not Grenslan service code or conformance evidence. Inside the spike
 container, runs a plain HTTP server under ``confine_browser.py`` and shows
 that it is reachable from outside only through the control socket, and that
 a process inside the namespace cannot reach a listener on the container's
-own loopback.
+own loopback. A control leaves a directory in /tmp from inside a worker and
+shows that the cleanup check reports it.
 
 Usage (through run.sh): python relay_check.py
 """
@@ -16,7 +17,7 @@ import socket
 import sys
 from typing import Any
 
-from worker import CONTROL_PORT, start_confined, stop_confined, worker_directory
+from worker import CONTROL_PORT, assert_clean, start_confined, stop_confined, worker_directory
 
 INSIDE_CHECK = (
     "import socket,sys\n"
@@ -51,7 +52,16 @@ def main() -> dict[str, Any]:
         out, _ = probe.process.communicate(timeout=30)
         results["inside_to_outside_loopback"] = out.decode().strip().splitlines()[-1]
         stop_confined(probe)
-    results["clean"] = not any(p.exists() for p in (server.directory, probe.directory))
+    results["clean"] = [assert_clean(server), assert_clean(probe)]
+    leaker = start_confined(worker_directory(), [sys.executable, "-c",
+                                                 "import tempfile; tempfile.mkdtemp(prefix='leftover-', dir='/tmp')"])
+    leaker.process.communicate(timeout=30)
+    stop_confined(leaker)
+    try:
+        assert_clean(leaker)
+        results["cleanup_check_control"] = "not detected"
+    except AssertionError as error:
+        results["cleanup_check_control"] = f"detected: {error}"
     return results
 
 

@@ -40,25 +40,46 @@ def worker_directory() -> Path:
     return Path(tempfile.mkdtemp(prefix="grenslan-worker-", dir="/tmp"))
 
 
+SCRATCH = (Path("/tmp"), Path("/dev/shm"))
+
+
+def scratch_entries() -> frozenset[str]:
+    """Every entry directly under /tmp and /dev/shm, the places a browser leaves temporary files."""
+    found = set()
+    for place in SCRATCH:
+        try:
+            found.update(str(path) for path in place.iterdir())
+        except OSError:
+            pass
+    return frozenset(found)
+
+
 @dataclass
 class Confined:
     directory: Path
     process: subprocess.Popen[bytes]
     control_socket: Path
+    baseline: frozenset[str] = frozenset()
 
 
 def start_confined(directory: Path, command: list[str], *, egress_socket: Path | None = None,
                    wait_for_port: bool = False, rlimit_data: int | None = None,
-                   env: dict[str, str] | None = None, wrapper: list[str] | None = None) -> Confined:
+                   env: dict[str, str] | None = None, wrapper: list[str] | None = None,
+                   stdin_data: bytes | None = None) -> Confined:
     control = directory / "control.sock"
+    baseline = scratch_entries() - {str(directory)}
     argv = [sys.executable, str(HERE / "confine_browser.py"), "--relay-port", str(RELAY_PORT),
             "--egress-socket", str(egress_socket or directory / "no-egress.sock"),
             "--control-socket", str(control), "--control-port", str(CONTROL_PORT)]
     if rlimit_data is not None:
         argv += ["--rlimit-data", str(rlimit_data)]
     process = subprocess.Popen([*(wrapper or []), *argv, "--", *command], stdout=subprocess.PIPE,
+                               stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
                                env={**os.environ, **(env or {})}, start_new_session=True)
-    confined = Confined(directory, process, control)
+    if stdin_data is not None and process.stdin is not None:
+        process.stdin.write(stdin_data)
+        process.stdin.close()
+    confined = Confined(directory, process, control, baseline)
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and process.poll() is None:
         if control.exists() and (not wait_for_port or _control_answers(control)):
@@ -152,6 +173,7 @@ def _copy(source: socket.socket, sink: socket.socket) -> None:
 @dataclass
 class Worker(Confined):
     ws_endpoint: str = ""
+    ws_path: str = ""
     launch_error: str | None = None
     home: Path = field(default_factory=Path)
     downloads: Path = field(default_factory=Path)
@@ -180,10 +202,11 @@ def start_worker(egress_socket: Path | None, *, chromium_args: list[str] | None 
                "wsPath": ws_path, "args": chromium_args or [], "downloadsPath": str(downloads),
                "timeout": 30000, **(extra_options or {})}
     env = {"HOME": str(home), "PLAYWRIGHT_DRIVER_PACKAGE": str(DRIVER / "package")}
-    confined = start_confined(directory, [str(DRIVER / "node"), str(HERE / "launch_server.js"), json.dumps(options)],
+    confined = start_confined(directory, [str(DRIVER / "node"), str(HERE / "launch_server.js")],
                               egress_socket=egress_socket, rlimit_data=rlimit_data, env=env,
-                              wrapper=wrapper)
-    worker = Worker(confined.directory, confined.process, confined.control_socket, home=home, downloads=downloads)
+                              wrapper=wrapper, stdin_data=json.dumps(options).encode())
+    worker = Worker(confined.directory, confined.process, confined.control_socket, confined.baseline, home=home,
+                    downloads=downloads, ws_path=ws_path)
     assert worker.process.stdout is not None
     line = worker.process.stdout.readline().decode().strip()
     reply = json.loads(line) if line.startswith("{") else {"error": line or f"exit {worker.process.poll()}"}
@@ -287,17 +310,55 @@ def assert_sandboxed(processes: list[ProcessInfo]) -> dict[str, Any]:
     return evidence
 
 
+def secret_in_command_lines(secret: str) -> list[int]:
+    """PIDs of any process whose command line contains ``secret``."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit():
+            try:
+                if secret.encode() in (entry / "cmdline").read_bytes():
+                    found.append(int(entry.name))
+            except OSError:
+                pass
+    return found
+
+
 def assert_clean(worker: Confined) -> dict[str, Any]:
-    """After stop: no browser process remains and the worker directory is gone."""
+    """After stop: no process from the worker remains and nothing new is left in /tmp or /dev/shm.
+
+    Checks Chromium's processes, the launcher and Node, and every entry that
+    appeared under /tmp or /dev/shm since the worker started (the worker's own
+    directory included), so files a browser writes outside its directory count.
+    """
     deadline = time.monotonic() + 10
-    while browser_processes() and time.monotonic() < deadline:
+    while time.monotonic() < deadline and (browser_processes() or _worker_helpers()):
         time.sleep(0.2)
-    remaining = [p.pid for p in browser_processes()]
-    evidence = {"browser_processes_left": remaining, "directory_left": worker.directory.exists(),
-                "launcher_exit": worker.process.poll()}
-    if remaining or evidence["directory_left"]:
+    evidence = {"browser_processes_left": [p.pid for p in browser_processes()],
+                "helper_processes_left": _worker_helpers(),
+                "launcher_exit": worker.process.poll(),
+                "scratch_left": sorted(scratch_entries() - worker.baseline),
+                "directory_left": worker.directory.exists()}
+    if (evidence["browser_processes_left"] or evidence["helper_processes_left"] or evidence["scratch_left"]
+            or evidence["launcher_exit"] is None):
         raise AssertionError(json.dumps(evidence))
     return evidence
+
+
+def _worker_helpers() -> list[int]:
+    """PIDs of any confining launcher or browser server still running."""
+    return [pid for name in (b"confine_browser.py", b"launch_server.js") for pid in _pids_with(name)]
+
+
+def _pids_with(fragment: bytes) -> list[int]:
+    found = []
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit() and int(entry.name) != os.getpid():
+            try:
+                if fragment in (entry / "cmdline").read_bytes():
+                    found.append(int(entry.name))
+            except OSError:
+                pass
+    return found
 
 
 SIOCSIFADDR = 0x8916

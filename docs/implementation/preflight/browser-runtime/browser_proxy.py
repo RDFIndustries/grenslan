@@ -13,7 +13,11 @@ what a browser needs:
   without contacting the destination.
 - An absolute-form ``GET http://host:port/path`` is checked as plain HTTP
   (which the policy admits only to listed http destinations) and forwarded
-  in origin form.
+  in origin form with ``Connection: close``. Only that one request and its
+  ``Content-Length`` body are forwarded; nothing more the client sends on
+  the connection is relayed, so a browser reusing a proxy connection for
+  another origin cannot pass a request through unchecked. A request body
+  in chunked transfer coding is refused.
 - One instance is one worker's scope, with a cap on the bytes sent back to
   the worker; past it the connection is closed.
 
@@ -134,15 +138,37 @@ class BrowserProxy(EgressProxy):
         upstream = await self._connect(host, port)
         event = ProxyEvent("http", _url("http", host, port, "/" + path), 200)
         self.log.append(event)
-        kept = [h for h in headers.split(b"\r\n") if not h.lower().startswith(b"proxy-")]
+        lines = [h for h in headers.split(b"\r\n") if h]
+        if any(h.lower().startswith(b"transfer-encoding:") for h in lines):
+            await upstream.aclose()
+            raise _Refused(400)
+        length = 0
+        for h in lines:
+            if h.lower().startswith(b"content-length:"):
+                try:
+                    length = int(h.split(b":", 1)[1])
+                except ValueError:
+                    await upstream.aclose()
+                    raise _Refused(400) from None
+        kept = [h for h in lines if not h.lower().startswith((b"proxy-", b"connection:", b"keep-alive:"))]
         try:
-            await upstream.write(f"{method} /{path} {version}\r\n".encode() + b"\r\n".join(kept) + b"\r\n\r\n" + rest)
-            await self._relay_counted(client, upstream, event)
+            await upstream.write(f"{method} /{path} {version}\r\n".encode() + b"\r\n".join([*kept, b"Connection: close"])
+                                 + b"\r\n\r\n")
+            body = rest[:length]
+            await upstream.write(body)
+            remaining = length - len(body)
+            while remaining > 0:
+                chunk = await client.receive(min(READ_BYTES, remaining))
+                await upstream.write(chunk)
+                remaining -= len(chunk)
+            await self._relay_counted(client, upstream, event, outward=False)
         finally:
             await upstream.aclose()
 
     async def _relay_counted(self, client: SocketStream, upstream: httpcore2.AsyncNetworkStream,
-                             event: ProxyEvent) -> None:
+                             event: ProxyEvent, *, outward: bool = True) -> None:
+        relay_outward = outward
+
         async def outward() -> None:
             while True:
                 try:
@@ -165,7 +191,8 @@ class BrowserProxy(EgressProxy):
         with anyio.move_on_after(self._idle_timeout * 10):
             try:
                 async with anyio.create_task_group() as tasks:
-                    tasks.start_soon(outward)
+                    if relay_outward:
+                        tasks.start_soon(outward)
                     tasks.start_soon(inward)
             except* (httpcore2.ReadError, httpcore2.WriteError, anyio.BrokenResourceError,
                      anyio.ClosedResourceError):

@@ -58,6 +58,7 @@ run() {
           in_container "$p" python seccomp_spike.py
         done ;;
     b4) in_container "$PROFILES/candidate.json" python egress_spike.py ;;
+    b4-proxy) in_container "$PROFILES/candidate.json" python proxy_check.py ;;
     b5) EXTRA_DOCKER_ARGS="--memory=4g --memory-swap=4g" in_container "$PROFILES/candidate.json" python limits_spike.py ;;
     b5-control) EXTRA_DOCKER_ARGS="--memory=4g --memory-swap=4g" in_container "$PROFILES/candidate.json" \
           python limits_spike.py --memory-control ;;

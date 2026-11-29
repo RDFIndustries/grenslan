@@ -1,12 +1,13 @@
 <!doctype html>
-<!-- B4 fixture: every page channel tries the forbidden destination FORBIDDEN (host:port). -->
+<!-- B4 fixture: every page channel tries the forbidden destination, each under its own name
+     (<channel>.FORBIDDEN, host:port) so each refusal can be attributed to its channel. -->
 <html><head><meta charset="utf-8"><title>channels</title>
-<link rel="stylesheet" href="https://FORBIDDEN/style.css" onerror="mark('stylesheet','error')" onload="mark('stylesheet','loaded')">
-<link rel="prefetch" href="https://FORBIDDEN/prefetch">
+<link rel="stylesheet" href="https://stylesheet.FORBIDDEN/style.css" onerror="mark('stylesheet','error')" onload="mark('stylesheet','loaded')">
+<link rel="prefetch" href="https://prefetch.FORBIDDEN/prefetch">
 </head><body>
-<iframe src="https://FORBIDDEN/frame" onload="mark('iframe','load-event')"></iframe>
-<img src="https://FORBIDDEN/image.png" onerror="mark('image','error')" onload="mark('image','loaded')">
-<script src="https://FORBIDDEN/script.js" onerror="mark('script','error')" onload="mark('script','loaded')"></script>
+<iframe src="https://iframe.FORBIDDEN/frame" onload="mark('iframe','load-event')"></iframe>
+<img src="https://image.FORBIDDEN/image.png" onerror="mark('image','error')" onload="mark('image','loaded')">
+<script src="https://script.FORBIDDEN/script.js" onerror="mark('script','error')" onload="mark('script','loaded')"></script>
 <script>
 window.results = {};
 function mark(name, value) { window.results[name] = value; }
@@ -19,13 +20,13 @@ function socket(url) {
   return new Promise((yes, no) => { const ws = new WebSocket(url); ws.onopen = () => yes('open'); ws.onerror = () => no(new Error('ws error')); });
 }
 window.done = Promise.all([
-  attempt('fetch', () => fetch('https://FORBIDDEN/fetch').then(r => 'status ' + r.status)),
+  attempt('fetch', () => fetch('https://fetch.FORBIDDEN/fetch').then(r => 'status ' + r.status)),
   attempt('fetch_ip_literal', () => fetch('https://FORBIDDEN_IP/fetch').then(r => 'status ' + r.status)),
   attempt('fetch_control_port', () => fetch('http://127.0.0.1:CONTROL_PORT/').then(r => 'status ' + r.status)),
-  attempt('xhr', () => new Promise((yes, no) => { const x = new XMLHttpRequest(); x.open('GET', 'https://FORBIDDEN/xhr');
+  attempt('xhr', () => new Promise((yes, no) => { const x = new XMLHttpRequest(); x.open('GET', 'https://xhr.FORBIDDEN/xhr');
     x.onload = () => yes('status ' + x.status); x.onerror = () => no(new Error('xhr error')); x.send(); })),
-  attempt('wss', () => socket('wss://FORBIDDEN/socket')),
-  attempt('ws', () => socket('ws://FORBIDDEN/socket')),
+  attempt('wss', () => socket('wss://wss.FORBIDDEN/socket')),
+  attempt('ws', () => socket('ws://ws.FORBIDDEN/socket')),
   attempt('webrtc', () => new Promise(async (yes) => {
     const pc = new RTCPeerConnection({iceServers: [{urls: 'stun:STUN_TARGET'}]});
     const kinds = [];
