@@ -371,7 +371,7 @@ The local research knowledge base contains SearXNG, Crossref REST API and arXiv 
 | SearXNG | Complete for one host. Build pinned, Granian selected (Section 4.10) and process isolation and upstream egress control validated (Section 6.4). Open: the workaround for Ubuntu 23.10 and later (AppArmor user-namespace restriction), arm64 and rootless Docker (Section 6.4 limitations). |
 | Specialized providers | Complete for review: five adapters with fixtures and approved live smoke queries (Section 6.5). Keyed behaviour not checked live; unverified items listed in `PROVIDER-APIS.md`. |
 | Execution and resource defaults | Bounded admission, operations and cancellation implemented (Section 6.6). The `execution` values are configuration without built-in defaults; measured recommendations remain open. No telemetry is added. |
-| Container availability | Docker/WSL2 or appropriate Linux environment, nonprivileged protected endpoint proof; platform constraints remain explicit. |
+| Container availability | Complete for one host (Docker Engine 29.8.2 on WSL2, x86_64): the nonprivileged image passed the smoke, certificate replacement and offline installation tests in the gate run (Section 6.7). Ubuntu 23.10 and later, arm64 and rootless Docker remain open. |
 
 Complete applicable rows before the dependent code work. The approved PRP permits documentation, validation and independent work packages within scope; do not mark the preflight complete merely because initial checks pass. Full architecture acceptance status remains 0 of 120 until actual tests are executed and recorded.
 
@@ -993,4 +993,60 @@ Limitations:
 - Admission is fair between applications, not within one (EXECUTION-DESIGN.md E1, "Fairness").
 - The `execution` values in `examples/service.yaml` are examples, not measured recommendations.
 - Work that shields itself from cancellation cannot be stopped by an in-process bound. No current handler does.
-- The `SIGTERM` drain was verified in-process. The container's `docker stop` path has not been exercised, because the image could not be rebuilt while the host's `docker0` bridge was missing.
+- The `SIGTERM` drain was verified in-process; the container `docker stop` path is exercised in §6.7.
+
+### 6.7 F08: integration, gate evidence and handoff (complete for review)
+
+Decided by the maintainer on 2026-11-28:
+- gate evidence through test markers and a runner script;
+- acceptance status in a separate `ACCEPTANCE-STATUS.md`, with `ARCHITECTURE.md` unchanged;
+- credentials and a private CA for an external SearXNG instance built as part of F08 (the T-423 credential case of F-G06);
+- this WSL2 host as the selected foundation environment, with Ubuntu 23.10 and later, arm64 and rootless Docker kept as open risks.
+
+| Component | Behaviour | Basis |
+|---|---|---|
+| `tests/conftest.py`, `tests/support/gate_ids.py` | `@pytest.mark.gate("F-Gnn", ...)` marks a test as evidence for gates; unknown or missing IDs stop collection. `--gate` selects one gate's tests. `@pytest.mark.slow` tests run only with `--run-slow`. `--gate-results` writes each test's outcome, description and gates as JSON. A failure in any phase or a collection error is FAIL; a skip or a test that never ran is NOT RUN; a skip whose reason starts `BLOCKED:` is BLOCKED. | PRP-001 §8.1 |
+| `tests/gates.toml` | The 20 gates with their PRP §8 assertion and T references, and the portions outside pytest: the container smoke test (F-G01, F-G17), certificate replacement in the container (F-G03), the offline installation (F-G19), and F-G09's live smoke, the only portion that may be cited. | PRP-001 §8 |
+| `scripts/gate-evidence.sh`, `scripts/gate_evidence.py` | Runs each gate's tests and portions and writes `docs/implementation/evidence/FOUNDATION-GATES-<date>.md`. It records an allowlisted environment, never environment variable values. Docker portions need the image to build with `docker build --network=host`, or they are BLOCKED. A gate takes its worst outcome (FAIL, BLOCKED, NOT RUN, PASS), and a gate with no tests fails. Exits 1 if any gate fails. | PRP-001 §8.1 |
+| `config/secrets.py`, `providers/registry.py`, `searxng/provider.py`, `network/client.py` | External SearXNG `credential_ref` and `endpoint.private_ca_ref` (see the F05 External mode row). A CA bundle is a PEM file of at most 1 MiB in the secrets directory with at least one CA certificate, checked like a secret; the checked bytes are what the TLS context trusts. Both need an https endpoint. | PC-022, PC-023, T-423, T-429 |
+| `tests/support/independent_client.py` | A consumer using only the HTTPS base URL, a token and the service CA: REST with httpx2, MCP with the pinned SDK client. A test checks it imports nothing from Grenslan. | T-450, T-495 |
+| `tests/integration/gates/` | MCP/REST equivalence of web, image, capability, cursor and asynchronous-operation results (normalized for request and operation IDs, times and opaque cursors); envelope schemas and issue mapping through the independent client; a synthetic government-records extension registered through the launcher path; provider text written as instructions returned as data with no effect; a clean offline install from the lock serving a search. | T-461, T-481, T-482, T-431, T-434 |
+| `docker/certificate-restart-test.sh` | Replaces the mounted certificate and restarts the container without rebuilding the image; a probe verifies certificate A, then B, against the CA, and that a client without the CA refuses it. | T-429, T-503 |
+| `ACCEPTANCE-STATUS.md` | All 120 criteria, with the text copied from ARCHITECTURE.md (a test keeps it identical), a status and the remaining scope. | PRP-001 §8.1 |
+
+Validation on 2026-11-29 (UTC), on the same host (WSL2, Linux 5.15.167.4, x86_64, Docker Engine 29.8.2, no `docker0` bridge, so images built with `--network=host`):
+- `scripts/check.sh` passed: 1787 tests and 2 slow tests skipped by design. With `--run-slow` the clean-environment tests pass too (2).
+- `scripts/gate-evidence.sh` at commit `fc62e93` with a clean tree: **all 20 gates PASS**, with no FAIL, BLOCKED or NOT RUN result. The report is [`evidence/FOUNDATION-GATES-2026-11-29.md`](evidence/FOUNDATION-GATES-2026-11-29.md).
+
+| Gate | Outcome | Tests passed | Portions outside pytest |
+|---|---|---|---|
+| F-G01 | PASS | 70 | container smoke: PASS |
+| F-G02 | PASS | 27 | none |
+| F-G03 | PASS | 15 | certificate replacement in the container: PASS |
+| F-G04 | PASS | 135 | none |
+| F-G05 | PASS | 32 | none |
+| F-G06 | PASS | 92 | none |
+| F-G07 | PASS | 60 | none |
+| F-G08 | PASS | 40 | none |
+| F-G09 | PASS | 91 | live smoke: PASS, cited from §6.5 (2026-11-28) |
+| F-G10 | PASS | 19 | none |
+| F-G11 | PASS | 52 | none |
+| F-G12 | PASS | 31 | none |
+| F-G13 | PASS | 117 | none |
+| F-G14 | PASS | 80 | none |
+| F-G15 | PASS | 143 | none |
+| F-G16 | PASS | 68 | none |
+| F-G17 | PASS | 38 | container smoke: PASS |
+| F-G18 | PASS | 69 | none |
+| F-G19 | PASS | 23 | offline installation: PASS |
+| F-G20 | PASS | 4 | none |
+
+Findings while adding the gate tests:
+- MCP and REST returned equal results for every case, apart from the continuation cursor. It is opaque and issued per call by design, and each interface's cursor leads to the same next page.
+- F-G14's "retrieved prompt-like text cannot grant authority" had no test; one was added. It needed no new capability.
+- The container `docker stop` path, open in §6.6, is now exercised: the smoke test on a freshly built image includes a controlled `docker stop`.
+
+Limitations:
+- The gate is demonstrated on this host only (FOUNDATION-HANDOFF.md §6).
+- F-G09's live portion is cited, not re-run; the gate run makes no live provider calls.
+- Gate markers say which tests are evidence for a gate. They do not prove that every assertion in a gate's row is covered; each report row shows the test's own description so a reader can judge.

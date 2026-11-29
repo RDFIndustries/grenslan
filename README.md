@@ -12,7 +12,40 @@ Developed by RDF Industries, Inc., Grenslan takes its name from the Old Norse wo
 
 Grenslan is in development. The foundational v0.1 architecture is adopted as **Revision 12, Documentation Checkpoint 011**. The capabilities described below are the intended v0.1 scope; only those listed in the next paragraph are implemented.
 
-Implementation of the first milestone (PRP-001) is under way and not yet released. Implemented and tested so far, for review: the canonical contracts, HTTPS ingress over MCP and REST with authentication and trusted context, provider configuration and registration, outbound enforcement, bundled SearXNG, specialized discovery, `web_search` and `image_search`, and bounded execution. Bounded execution covers admission limits, shared invocation budgets, cancellation, and explicitly asynchronous searches tracked with `operation_status`, `operation_results` and `operation_cancel`. [`docs/implementation/FOUNDATION-VALIDATION.md`](docs/implementation/FOUNDATION-VALIDATION.md) records what has been validated and what has not. Installation instructions, API examples and compatibility information will be added as the implementation is validated.
+The first milestone (PRP-001, the foundation) is implemented and its 20 gate checks passed on 2026-11-29. It is awaiting maintainer review and is not released. What works today:
+
+- `web_search` and `image_search`, through bundled SearXNG or an approved external SearXNG instance, plus specialized discovery from arXiv, Crossref, PubMed, OpenAlex and GitHub;
+- `capabilities_get`, and the operation tools `operation_status`, `operation_results` and `operation_cancel` for searches run asynchronously;
+- MCP (Streamable HTTP, revision 2026-07-28) and REST, over HTTPS only, with static application credentials or OAuth access tokens.
+
+The other 26 tools in the contract, including retrieval, browsing, document processing and artifact delivery, are not implemented yet; Grenslan reports them as unsupported. [`FOUNDATION-HANDOFF.md`](docs/implementation/FOUNDATION-HANDOFF.md) summarizes the milestone, [`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md) gives the status of each of the 120 acceptance criteria, and [`FOUNDATION-VALIDATION.md`](docs/implementation/FOUNDATION-VALIDATION.md) records how each part was validated.
+
+### Known limitations
+
+- **Validated host:** the container is validated on one host only: Docker Engine 29.8.2 on WSL2, Linux x86_64. arm64, rootless Docker, and Windows and macOS Docker are untested.
+- **Ubuntu 23.10 and later:** bundled SearXNG is expected to be unavailable there, because of the AppArmor restriction on unprivileged user namespaces. It fails closed rather than running unconfined. This lasts until an AppArmor workaround is tested on an Ubuntu 24.04 host. An external SearXNG instance is not affected.
+- **Admission fairness:** limits apply per application, so users of one busy application can delay each other's searches. EXECUTION-DESIGN.md E1 gives sizing guidance.
+- **Sample values:** the limits in the sample configuration are illustrative, not measured recommendations.
+
+### Trying it
+
+Build the image, then run it as [`docker/README.md`](docker/README.md) describes. [`SERVICE-CONFIGURATION.md`](docs/implementation/SERVICE-CONFIGURATION.md) covers TLS, credentials, providers and every other setting. The image can issue a certificate (`grenslan tls new`) and a consumer token:
+
+```sh
+docker build --network=host -f docker/Dockerfile -t grenslan:dev .
+# Prints a token for the consumer and the token_sha256 line for the service file.
+docker run --rm --network none --entrypoint grenslan grenslan:dev credential new
+```
+
+A REST search, trusting the CA that issued the service certificate:
+
+```sh
+curl --cacert ca.pem https://grenslan.example:8443/api/v1/tools/web_search \
+  -H "Authorization: Bearer $GRENSLAN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"query": "graphene thermal conductivity", "max_results": 5}'
+```
+
+MCP clients connect to `https://grenslan.example:8443/mcp` with the same bearer token.
 
 ## What Grenslan is designed to do
 
@@ -76,7 +109,7 @@ Self-hosting does not imply that public web queries or retrieval requests remain
 
 The adopted architecture and active decision register define the v0.1 implementation baseline. They are intended to reside at `docs/ARCHITECTURE.md` and `docs/DECISION_REGISTER.md` in this repository. Earlier revisions are historical and do not impose additional implementation requirements.
 
-The baseline defines 120 acceptance criteria. Conformance will be established through executed and recorded tests, including multi-user isolation, provider failures, artifact expiry and secure transport. No implementation or conformance test results are claimed at this stage.
+The baseline defines 120 acceptance criteria. Conformance is established only through executed and recorded tests. At the end of the foundation milestone, 22 criteria are verified, 48 are partly demonstrated and 50 are not yet tested ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)). No v0.1 conformance is claimed. `scripts/check.sh` runs the test suite and `scripts/gate-evidence.sh` regenerates the gate evidence.
 
 ## License
 

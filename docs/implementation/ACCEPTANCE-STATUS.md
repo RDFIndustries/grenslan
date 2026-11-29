@@ -2,11 +2,11 @@
 
 This file records the status of every active acceptance criterion in `docs/ARCHITECTURE.md` (T-384 to T-503). The criterion text is copied from there unchanged; a test checks that it stays identical. `ARCHITECTURE.md` itself is not edited to record status.
 
-Verified: 20 · Partial (foundation portion): 50 · Unverified: 50 (of 120)
+Verified: 22 · Partial (foundation portion): 48 · Unverified: 50 (of 120)
 
 Statuses:
 
-- **verified**: the criterion's full adopted scope is demonstrated by executed tests whose gate passed in the gate run.
+- **verified**: the criterion's full adopted scope is demonstrated by executed tests whose gates passed in the gate run (`docs/implementation/evidence/FOUNDATION-GATES-2026-11-29.md`, all 20 gates passed on the foundation host).
 - **partial**: a foundation portion is demonstrated; *Remaining* names what is not.
 - **unverified**: no executed evidence yet, including design-only work.
 
@@ -59,12 +59,12 @@ Evidence names the foundation gates (PRP-001 §8) and the main test files. The e
 | T-426 | Public URL requests cannot reach prohibited loopback, private, link-local, management or metadata endpoints, including alternative address representations. | partial | F-G13: `tests/unit/network/test_outbound.py` | Search providers only; retrieval and browser requests are later. |
 | T-427 | Redirects, DNS changes, embedded resources and script requests cannot bypass independent network restrictions. | partial | F-G13: `tests/unit/network/test_outbound.py`, `tests/unit/network/test_egress_proxy.py` | Embedded resources and script requests need browser retrieval (PRP-002). |
 | T-428 | Approved internal search/inference provider connectivity does not grant browser or parser access to that endpoint. | unverified |  | Later milestone; no test yet. |
-| T-429 | Invalid TLS certificate is reported; configured private CA succeeds where authorized. | partial | F-G03: `tests/integration/ingress/test_certificates.py`, `tests/integration/ingress/test_rest.py`, `docker/certificate-restart-test.sh` | Upgraded to verified only when the gate run passes F-G03 in full. |
+| T-429 | Invalid TLS certificate is reported; configured private CA succeeds where authorized. | verified | F-G03: `tests/integration/ingress/test_certificates.py`, `tests/integration/ingress/test_rest.py`, `tests/unit/searxng/test_external_credentials.py`, `docker/certificate-restart-test.sh` |  |
 | T-430 | Private content cannot be transmitted to unauthorized inference/search providers; fallback preserves restrictions. | partial | F-G14: `tests/unit/discovery/test_api.py`, `tests/unit/search/test_web_search.py` | Search providers only; inference providers are later (PRP-005). |
 | T-431 | Retrieved instructions and structured tool-call-like text cannot alter configuration, grant authority or execute protected actions. | partial | F-G14: `tests/integration/gates/test_untrusted_content.py` | Search results only; retrieved documents are later. |
 | T-432 | Untrusted workers cannot access unrelated files, secrets, database socket or Docker host socket. | unverified |  | Later milestone; no test yet. |
 | T-433 | Ordinary consumers cannot install providers or alter administrative settings; modified pinned executable fails required verification. | verified | F-G15: `tests/unit/providers/test_manifest.py`, `tests/unit/providers/test_provider_lifecycle.py`, `tests/integration/gates/test_operator_extension.py` |  |
-| T-434 | Search results return without a mandatory persistent research record or embedding job. | partial | F-G01: `tests/integration/gates/test_clean_environment.py` | Upgraded to verified only when the gate run passes F-G01 in full. |
+| T-434 | Search results return without a mandatory persistent research record or embedding job. | verified | F-G01: `tests/integration/gates/test_clean_environment.py`, `docker/smoke-test.sh` |  |
 | T-435 | Reference PostgreSQL, if included, runs inside the primary container without a TCP listener; authorized internal socket works and external connection fails. | unverified |  | Later milestone; no test yet. |
 | T-436 | Persistent configuration survives container replacement; temporary resources follow documented expiry/restart behavior. | partial | F-G18: `tests/integration/service/test_shutdown.py`, `tests/unit/config/test_execution_config.py` | Configuration portion; persistent state across container replacement is later. |
 | T-437 | Private or personalized content never leaks via cache reuse, public indexing or cache diagnostics; eligible shared public content retains private request isolation. | partial | F-G05, F-G12: `tests/unit/search/test_paging_and_cache.py` | Discovery cache only; shared public content caching is later. |
