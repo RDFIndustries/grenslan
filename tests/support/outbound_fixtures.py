@@ -1,12 +1,15 @@
 """Loopback HTTP(S) servers, substitutable resolvers and redirect routes for outbound-enforcement tests.
 
-Every server listens on 127.0.0.1 only. Tests reach them through destinations
+Servers listen on 127.0.0.1 by default. Tests reach them through destinations
 that explicitly allow a private address, so nothing here touches a real
-network.
+network. Another ``host`` is only for use inside a private network namespace
+(``netns_fixtures``), where that address exists only on the namespace's
+loopback interface.
 """
 
 from __future__ import annotations
 
+import socket
 import ssl
 import threading
 from collections.abc import Iterator, Mapping, Sequence
@@ -64,10 +67,13 @@ class FixtureServer:
 
 
 @contextmanager
-def fixture_server(tls: TlsMaterial | None = None) -> Iterator[FixtureServer]:
+def fixture_server(
+    tls: TlsMaterial | None = None, *, host: str = "127.0.0.1", port: int = 0
+) -> Iterator[FixtureServer]:
     routes = Routes()
     handler = type("Handler", (_Handler,), {"routes": routes})
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server_class = _IPv6Server if ":" in host else ThreadingHTTPServer
+    server = server_class((host, port), handler)
     if tls is not None:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -80,6 +86,10 @@ def fixture_server(tls: TlsMaterial | None = None) -> Iterator[FixtureServer]:
     finally:
         server.shutdown()
         server.server_close()
+
+
+class _IPv6Server(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
 
 
 class StaticResolver:
@@ -148,7 +158,7 @@ def add_redirect_chain(
 
 
 @contextmanager
-def plain_fixture_server() -> Iterator[FixtureServer]:
+def plain_fixture_server(*, host: str = "127.0.0.1", port: int = 0) -> Iterator[FixtureServer]:
     """A plaintext HTTP fixture server, named so that tests say when they use plaintext."""
-    with fixture_server(tls=None) as server:
+    with fixture_server(tls=None, host=host, port=port) as server:
         yield server

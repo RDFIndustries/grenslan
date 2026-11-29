@@ -118,3 +118,13 @@ def test_sentinel_listens_on_a_chosen_port() -> None:
     with sentinel(("127.0.0.1",), port=free) as watch:
         assert watch.endpoint("127.0.0.1") == ("127.0.0.1", free)
         watch.assert_untouched()
+
+
+def _scoped_sentinel() -> int:
+    with sentinel(("fe80::5%lo",), port=443) as watch:
+        watch.assert_untouched()
+        return watch.endpoint("fe80::5%lo")[1]
+
+
+def test_sentinel_accepts_a_scoped_link_local_address() -> None:
+    assert run_in_namespace(["fe80::5"], _scoped_sentinel) == 443

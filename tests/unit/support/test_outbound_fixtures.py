@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import http.client
+import socket
 
 import pytest
+from netns_fixtures import run_in_namespace
 from outbound_fixtures import (
     Routes,
     SequencedResolver,
@@ -79,3 +81,17 @@ def test_add_redirect_rejects_a_non_redirect_status() -> None:
 def test_plain_fixture_server_speaks_plain_http() -> None:
     with plain_fixture_server() as server:
         assert get(server.port, "/")[0::2] == (200, b"ok")
+
+
+def _serve_on_public_address() -> tuple[str, int, bytes]:
+    with plain_fixture_server(host="9.9.9.9", port=80) as server:
+        with socket.create_connection(("9.9.9.9", 80), timeout=2) as client:
+            client.sendall(b"GET /x HTTP/1.0\r\n\r\n")
+            reply = client.recv(64)
+        return (server.routes.seen[0].path, server.port, reply.split(b"\r\n")[0])
+
+
+def test_fixture_server_listens_on_a_chosen_address_and_port() -> None:
+    path, port, status = run_in_namespace(["9.9.9.9"], _serve_on_public_address)
+    assert (path, port) == ("/x", 80)
+    assert status.endswith(b"200 OK")

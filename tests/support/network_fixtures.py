@@ -59,13 +59,21 @@ def _family(address: str) -> socket.AddressFamily:
     return socket.AF_INET6 if ipaddress.ip_address(address).version == 6 else socket.AF_INET
 
 
+def _sockaddr(address: str, port: int) -> tuple[str, int] | tuple[str, int, int, int]:
+    """A bindable socket address; a scoped IPv6 address such as ``fe80::5%lo`` needs its interface index."""
+    if "%" not in address:
+        return (address, port)
+    found = socket.getaddrinfo(address, port, socket.AF_INET6, socket.SOCK_STREAM)[0][4]
+    return (str(found[0]), int(found[1]), int(found[2]), int(found[3]))  # type: ignore[misc]
+
+
 class _Listener:
     def __init__(self, sentinel: Sentinel, address: str, transport: Transport, port: int) -> None:
         self.address = address
         self.transport = transport
         kind = socket.SOCK_STREAM if transport == "tcp" else socket.SOCK_DGRAM
         self.socket = socket.socket(_family(address), kind)
-        self.socket.bind((address, port))
+        self.socket.bind(_sockaddr(address, port))
         if transport == "tcp":
             self.socket.listen(16)
         self.port: int = self.socket.getsockname()[1]
@@ -125,10 +133,10 @@ class _Listener:
             with socket.socket(_family(self.address), kind) as client:
                 client.settimeout(WAIT_SECONDS)
                 if self.transport == "tcp":
-                    client.connect((self.address, self.port))
+                    client.connect(_sockaddr(self.address, self.port))
                     client.sendall(PROBE)
                     return client.recv(len(ALIVE)) == ALIVE
-                client.sendto(PROBE, (self.address, self.port))
+                client.sendto(PROBE, _sockaddr(self.address, self.port))
                 return client.recv(len(ALIVE)) == ALIVE
         except OSError:
             return False

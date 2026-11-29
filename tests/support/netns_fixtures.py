@@ -68,6 +68,8 @@ def _enter(addresses: Sequence[str]) -> None:
         raise _Blocked("iproute2 'ip' is not available")
     commands = [[tool, "link", "set", "lo", "up"]]
     for address in addresses:
+        if ipaddress.ip_address(address).is_loopback:
+            continue  # already on lo once it is up
         if ipaddress.ip_address(address).version == 6:
             commands.append([tool, "-6", "addr", "add", f"{address}/128", "dev", "lo", "nodad"])
         else:
