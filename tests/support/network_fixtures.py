@@ -60,12 +60,12 @@ def _family(address: str) -> socket.AddressFamily:
 
 
 class _Listener:
-    def __init__(self, sentinel: Sentinel, address: str, transport: Transport) -> None:
+    def __init__(self, sentinel: Sentinel, address: str, transport: Transport, port: int) -> None:
         self.address = address
         self.transport = transport
         kind = socket.SOCK_STREAM if transport == "tcp" else socket.SOCK_DGRAM
         self.socket = socket.socket(_family(address), kind)
-        self.socket.bind((address, 0))
+        self.socket.bind((address, port))
         if transport == "tcp":
             self.socket.listen(16)
         self.port: int = self.socket.getsockname()[1]
@@ -142,15 +142,15 @@ class _Listener:
 class Sentinel:
     """Listeners on loopback addresses that record every contact."""
 
-    def __init__(self, addresses: Sequence[str], *, udp: bool) -> None:
+    def __init__(self, addresses: Sequence[str], *, udp: bool, port: int = 0) -> None:
         self._lock = threading.Lock()
         self._contacts: list[Contact] = []
         self._listeners: dict[tuple[str, Transport], _Listener] = {}
         try:
             for address in addresses:
-                self._listeners[(address, "tcp")] = _Listener(self, address, "tcp")
+                self._listeners[(address, "tcp")] = _Listener(self, address, "tcp", port)
                 if udp:
-                    self._listeners[(address, "udp")] = _Listener(self, address, "udp")
+                    self._listeners[(address, "udp")] = _Listener(self, address, "udp", port)
         except BaseException:
             self.close()
             raise
@@ -204,18 +204,23 @@ class Sentinel:
 
 
 @contextmanager
-def sentinel(addresses: Sequence[str] = ("127.0.0.1",), *, udp: bool = False) -> Iterator[Sentinel]:
+def sentinel(addresses: Sequence[str] = ("127.0.0.1",), *, udp: bool = False, port: int = 0) -> Iterator[Sentinel]:
     """Listen on loopback ``addresses`` (TCP, and UDP if ``udp``) and record every contact.
 
-    A non-loopback address is refused. ``::1`` on a host without IPv6 loopback
+    ``port`` 0 picks a free port per listener. A non-loopback address is
+    refused, except inside a private network namespace set up by
+    ``netns_fixtures.run_in_namespace``, where it exists only on that
+    namespace's loopback interface. ``::1`` on a host without IPv6 loopback
     skips the test as BLOCKED, so it is never counted as a pass.
     """
+    from netns_fixtures import in_private_namespace
+
     for address in addresses:
-        if not ipaddress.ip_address(address).is_loopback:
+        if not ipaddress.ip_address(address).is_loopback and not in_private_namespace():
             raise ValueError(f"a sentinel listens on loopback addresses only, not {address}")
         if ipaddress.ip_address(address).version == 6 and not ipv6_loopback_available():
             pytest.skip("BLOCKED: no IPv6 loopback on this host")
-    watch = Sentinel(addresses, udp=udp)
+    watch = Sentinel(addresses, udp=udp, port=port)
     try:
         yield watch
     finally:
