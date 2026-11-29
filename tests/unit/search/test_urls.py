@@ -6,6 +6,8 @@ import pytest
 
 from grenslan.search.urls import comparison_key, host_of, source_id
 
+pytestmark = pytest.mark.gate("F-G08")
+
 
 @pytest.mark.parametrize(
     ("url", "key"),

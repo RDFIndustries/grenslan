@@ -40,6 +40,7 @@ def auth(token: str = TOKEN) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
 
+@pytest.mark.gate("F-G02")
 async def test_completed_search_returns_200_envelope(client: httpx2.AsyncClient, server: RunningServer) -> None:
     response = await client.post("/api/v1/tools/web_search", json={"query": "fixture"}, headers=auth())
     assert response.status_code == 200
@@ -53,6 +54,7 @@ async def test_completed_search_returns_200_envelope(client: httpx2.AsyncClient,
     assert call.context.user_id == "service-user"
 
 
+@pytest.mark.gate("F-G04")
 async def test_missing_credentials_return_401_challenge(client: httpx2.AsyncClient, server: RunningServer) -> None:
     response = await client.post("/api/v1/tools/web_search", json={"query": "x"})
     assert response.status_code == 401
@@ -60,6 +62,7 @@ async def test_missing_credentials_return_401_challenge(client: httpx2.AsyncClie
     assert server.handler.calls == []
 
 
+@pytest.mark.gate("F-G04")
 async def test_wrong_credential_returns_401(client: httpx2.AsyncClient) -> None:
     response = await client.post("/api/v1/tools/web_search", json={"query": "x"}, headers=auth("wrong-" + "x" * 40))
     assert response.status_code == 401
@@ -71,17 +74,20 @@ async def test_unknown_tool_returns_404(client: httpx2.AsyncClient) -> None:
     assert response.status_code == 404
 
 
+@pytest.mark.gate("F-G04")
 async def test_unknown_tool_is_indistinguishable_without_credentials(client: httpx2.AsyncClient) -> None:
     response = await client.post("/api/v1/tools/shell_exec", json={})
     assert response.status_code == 401
 
 
+@pytest.mark.gate("F-G04", "F-G16")
 async def test_unpermitted_tool_returns_403_envelope(client: httpx2.AsyncClient) -> None:
     response = await client.post("/api/v1/tools/image_search", json={"query": "x"}, headers=auth())
     assert response.status_code == 403
     assert response.json()["issues"][0]["code"] == "unauthorized"
 
 
+@pytest.mark.gate("F-G16")
 async def test_unimplemented_permitted_tool_returns_unsupported_outcome(client: httpx2.AsyncClient) -> None:
     response = await client.post("/api/v1/tools/document_read", json={"artifact_uri": "grenslan://a/b"}, headers=auth())
     assert response.status_code == 200
@@ -139,6 +145,7 @@ async def test_unavailable_routes_return_404(client: httpx2.AsyncClient, path: s
     assert response.status_code == 404
 
 
+@pytest.mark.gate("F-G04")
 async def test_delegated_identity_reaches_handler(client: httpx2.AsyncClient, server: RunningServer) -> None:
     headers = {**auth(DELEGATING_TOKEN), "Grenslan-User-Id": "alice", "Grenslan-Agent-Id": "researcher"}
     response = await client.post("/api/v1/tools/web_search", json={"query": "x"}, headers=headers)
@@ -151,6 +158,7 @@ async def test_delegated_identity_reaches_handler(client: httpx2.AsyncClient, se
     )
 
 
+@pytest.mark.gate("F-G04")
 async def test_delegation_without_permission_returns_403(client: httpx2.AsyncClient, server: RunningServer) -> None:
     headers = {**auth(), "Grenslan-User-Id": "alice"}
     response = await client.post("/api/v1/tools/web_search", json={"query": "x"}, headers=headers)
@@ -158,6 +166,7 @@ async def test_delegation_without_permission_returns_403(client: httpx2.AsyncCli
     assert server.handler.calls == []
 
 
+@pytest.mark.gate("F-G04")
 async def test_duplicate_delegation_header_returns_400(server: RunningServer) -> None:
     headers = [
         ("Authorization", f"Bearer {DELEGATING_TOKEN}"),
@@ -173,6 +182,7 @@ async def test_duplicate_delegation_header_returns_400(server: RunningServer) ->
     assert server.handler.calls == []
 
 
+@pytest.mark.gate("F-G04")
 async def test_revoked_credential_is_rejected_on_next_request(
     client: httpx2.AsyncClient, server: RunningServer
 ) -> None:
@@ -181,6 +191,7 @@ async def test_revoked_credential_is_rejected_on_next_request(
     assert (await client.post("/api/v1/tools/web_search", json={"query": "x"}, headers=auth())).status_code == 401
 
 
+@pytest.mark.gate("F-G04", "F-G05")
 async def test_revocation_stops_active_work(material: TlsMaterial) -> None:
     gate = asyncio.Event()
     async with (
@@ -197,6 +208,7 @@ async def test_revocation_stops_active_work(material: TlsMaterial) -> None:
         assert running.handler.cancelled
 
 
+@pytest.mark.gate("F-G05")
 async def test_revocation_leaves_other_credentials_work_running(material: TlsMaterial) -> None:
     gate = asyncio.Event()
     async with (
@@ -219,6 +231,7 @@ async def tls_handshake(port: int, context: ssl.SSLContext) -> None:
     writer.close()
 
 
+@pytest.mark.gate("F-G02")
 async def test_plaintext_http_is_not_served(server: RunningServer) -> None:
     reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
     writer.write(b"POST /api/v1/tools/web_search HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}")
@@ -230,6 +243,7 @@ async def test_plaintext_http_is_not_served(server: RunningServer) -> None:
 
 
 @pytest.mark.filterwarnings("ignore:ssl.TLSVersion.TLSv1:DeprecationWarning")
+@pytest.mark.gate("F-G02", "F-G03")
 async def test_tls_below_1_2_is_refused(server: RunningServer) -> None:
     context = ssl.create_default_context(cafile=str(server.material.ca_file))
     try:
@@ -241,12 +255,14 @@ async def test_tls_below_1_2_is_refused(server: RunningServer) -> None:
         await tls_handshake(server.port, context)
 
 
+@pytest.mark.gate("F-G03")
 async def test_client_without_the_test_ca_rejects_the_server(server: RunningServer) -> None:
     context = ssl.create_default_context()
     with pytest.raises(ssl.SSLCertVerificationError):
         await tls_handshake(server.port, context)
 
 
+@pytest.mark.gate("F-G03")
 async def test_negotiates_tls_1_3_when_offered(server: RunningServer) -> None:
     _, writer = await asyncio.open_connection(
         "127.0.0.1", server.port, ssl=server.material.client_context(), server_hostname="localhost"

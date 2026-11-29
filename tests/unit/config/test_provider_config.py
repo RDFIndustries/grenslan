@@ -10,6 +10,8 @@ from grenslan.config.provider_config import ConfigValidationError, validate_prov
 
 from config_fixtures import IMPLEMENTATIONS, connected_config
 
+pytestmark = pytest.mark.gate("F-G15")
+
 
 def problems(config: dict[str, Any]) -> list[str]:
     with pytest.raises(ConfigValidationError) as excinfo:
@@ -122,6 +124,7 @@ def test_missing_required_global_limit_is_rejected() -> None:
     assert_problem(config, "/limits", "required")
 
 
+@pytest.mark.gate("F-G14")
 def test_schema_problems_do_not_echo_values() -> None:
     config = connected_config()
     config["providers"]["searxng_local"]["limits"]["timeout_ms"] = "sk-not-a-number-secret"
@@ -174,12 +177,14 @@ def test_enabled_network_capable_provider_requires_scopes(family_provider: str) 
     assert_problem(config, f"/providers/{family_provider}", "network and disclosure scope")
 
 
+@pytest.mark.gate("F-G14")
 def test_credential_reference_must_exist() -> None:
     config = connected_config()
     add_external_provider(config, credential_ref="academic_key")
     assert_problem(config, "/providers/academic_one/credential_ref", "unknown")
 
 
+@pytest.mark.gate("F-G14")
 def test_credential_purpose_must_match_family() -> None:
     config = connected_config()
     config["credential_refs"]["academic_key"] = {
@@ -191,6 +196,7 @@ def test_credential_purpose_must_match_family() -> None:
     assert_problem(config, "/providers/academic_one/credential_ref", "purpose")
 
 
+@pytest.mark.gate("F-G14")
 def test_credential_destination_scope_must_match_provider_scope() -> None:
     config = connected_config()
     config["credential_refs"]["academic_key"] = {
@@ -220,6 +226,7 @@ def test_credential_scope_reference_must_exist() -> None:
         "https://api.example.org/v1/?Token=sk-query-secret",
     ],
 )
+@pytest.mark.gate("F-G14")
 def test_endpoint_must_not_carry_credentials(url: str) -> None:
     config = connected_config()
     add_external_provider(config, endpoint={"url": url})
@@ -228,6 +235,7 @@ def test_endpoint_must_not_carry_credentials(url: str) -> None:
     assert all("sk-" not in item for item in found)
 
 
+@pytest.mark.gate("F-G13")
 def test_endpoint_must_be_an_approved_destination_of_its_scope() -> None:
     config = connected_config()
     add_external_provider(config, endpoint={"url": "https://other.example.net/v1/"})

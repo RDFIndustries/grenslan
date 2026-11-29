@@ -11,7 +11,7 @@ import pytest
 from ingress_fixtures import running_server
 from tls_fixtures import TlsMaterial, make_tls_material
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.gate("F-G03")]
 
 
 async def handshake(port: int, context: ssl.SSLContext, server_hostname: str = "localhost") -> bytes:

@@ -13,6 +13,8 @@ from grenslan.providers.registry import ConfigurationProblem
 
 from discovery_fixtures import context, instance, no_pause, ok, request, scripted, started, status
 
+pytestmark = pytest.mark.gate("F-G09")
+
 
 def entry(number: str, **overrides: str) -> str:
     fields = {

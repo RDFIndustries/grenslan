@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import pytest
+
 from grenslan.service.execution import LEDGER, BudgetExhausted
 
 from fixture_providers import FixtureBehaviour
 from search_fixtures import d, searcher
+
+pytestmark = pytest.mark.gate("F-G11")
 
 
 def behaviour(index: int) -> FixtureBehaviour:

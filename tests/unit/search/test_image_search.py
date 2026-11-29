@@ -20,6 +20,8 @@ from grenslan.service.profiles import profile_tools
 from fixture_providers import FixtureBehaviour, FixtureSet, fixture_config
 from search_fixtures import searcher
 
+pytestmark = pytest.mark.gate("F-G07")
+
 IMAGES: tuple[Category, ...] = ("general", "images")
 
 
@@ -135,6 +137,7 @@ async def test_results_without_any_usable_url_are_dropped() -> None:
     assert image_urls(await search()) == ["https://cdn.test/c.jpg"]
 
 
+@pytest.mark.gate("F-G08")
 async def test_the_same_image_from_two_providers_is_merged_by_image_url() -> None:
     alpha = FixtureBehaviour(results=(img(1, "a"), img(2, "b")), categories=IMAGES)
     beta = FixtureBehaviour(results=(img(1, "a", source_page_url="https://elsewhere.test/a"),), categories=IMAGES)

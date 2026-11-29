@@ -21,6 +21,8 @@ from outbound_fixtures import FixtureServer, StaticResolver, fixture_server
 from grenslan.network.egress_proxy import EgressProxy
 from grenslan.network.policy import NetworkPolicy
 
+pytestmark = pytest.mark.gate("F-G13", "F-G17")
+
 LOOPBACK = ["127.0.0.1"]
 
 

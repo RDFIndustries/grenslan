@@ -71,6 +71,7 @@ def rpc(method: str, params: dict[str, Any] | None = None) -> bytes:
     ).encode()
 
 
+@pytest.mark.gate("F-G02", "F-G16")
 async def test_tool_discovery_lists_only_permitted_implemented_tools(
     server: RunningServer, http: httpx2.AsyncClient
 ) -> None:
@@ -83,6 +84,7 @@ async def test_tool_discovery_lists_only_permitted_implemented_tools(
     assert tools[0].output_schema == registry.output_schema("web_search")
 
 
+@pytest.mark.gate("F-G02")
 async def test_call_returns_canonical_envelope_as_structured_content(
     server: RunningServer, http: httpx2.AsyncClient
 ) -> None:
@@ -101,6 +103,7 @@ async def test_call_returns_canonical_envelope_as_structured_content(
     assert call.context.application_id == "app-a"
 
 
+@pytest.mark.gate("F-G04")
 async def test_forged_identity_argument_is_a_tool_error(server: RunningServer, http: httpx2.AsyncClient) -> None:
     http.headers["Authorization"] = f"Bearer {TOKEN}"
     async with mcp_client(server, http) as client:
@@ -111,6 +114,7 @@ async def test_forged_identity_argument_is_a_tool_error(server: RunningServer, h
     assert server.handler.calls == []
 
 
+@pytest.mark.gate("F-G04", "F-G16")
 async def test_unpermitted_tool_is_a_tool_error(server: RunningServer, http: httpx2.AsyncClient) -> None:
     http.headers["Authorization"] = f"Bearer {TOKEN}"
     async with mcp_client(server, http) as client:
@@ -128,6 +132,7 @@ async def test_unknown_tool_is_a_protocol_error(server: RunningServer, http: htt
     assert excinfo.value.code == -32602
 
 
+@pytest.mark.gate("F-G04")
 async def test_delegated_identity_reaches_handler(server: RunningServer, http: httpx2.AsyncClient) -> None:
     http.headers["Authorization"] = f"Bearer {DELEGATING_TOKEN}"
     http.headers["Grenslan-User-Id"] = "alice"
@@ -137,6 +142,7 @@ async def test_delegated_identity_reaches_handler(server: RunningServer, http: h
     assert (call.context.application_id, call.context.user_id) == ("app-b", "alice")
 
 
+@pytest.mark.gate("F-G04")
 async def test_missing_credentials_return_401(server: RunningServer, http: httpx2.AsyncClient) -> None:
     response = await http.post(
         f"{server.base_url}/mcp", content=rpc("tools/list"), headers=headers("tools/list", token=None)
@@ -152,6 +158,7 @@ async def test_non_post_methods_return_405(server: RunningServer, http: httpx2.A
     assert response.headers["allow"] == "POST"
 
 
+@pytest.mark.gate("F-G02")
 async def test_invalid_origin_returns_403(server: RunningServer, http: httpx2.AsyncClient) -> None:
     response = await http.post(
         f"{server.base_url}/mcp",
@@ -169,6 +176,7 @@ async def test_allowed_origin_is_accepted(server: RunningServer, http: httpx2.As
     assert response.status_code == 200
 
 
+@pytest.mark.gate("F-G02")
 async def test_invalid_origin_is_rejected_before_authentication(
     server: RunningServer, http: httpx2.AsyncClient
 ) -> None:
@@ -180,6 +188,7 @@ async def test_invalid_origin_is_rejected_before_authentication(
     assert response.status_code == 403
 
 
+@pytest.mark.gate("F-G02")
 async def test_unexpected_host_is_rejected(server: RunningServer, http: httpx2.AsyncClient) -> None:
     response = await http.post(
         f"{server.base_url}/mcp", content=rpc("tools/list"), headers=headers("tools/list", Host="rebound.example")
@@ -188,6 +197,7 @@ async def test_unexpected_host_is_rejected(server: RunningServer, http: httpx2.A
 
 
 @pytest.mark.parametrize("version", ["2025-11-25", "2025-06-18", "2024-11-05"])
+@pytest.mark.gate("F-G02")
 async def test_handshake_era_versions_are_rejected(
     server: RunningServer, http: httpx2.AsyncClient, version: str
 ) -> None:
@@ -200,6 +210,7 @@ async def test_handshake_era_versions_are_rejected(
     assert response.json()["error"]["code"] == -32022
 
 
+@pytest.mark.gate("F-G02")
 async def test_missing_protocol_version_is_rejected(server: RunningServer, http: httpx2.AsyncClient) -> None:
     sent = headers("tools/list")
     del sent["MCP-Protocol-Version"]
@@ -207,6 +218,7 @@ async def test_missing_protocol_version_is_rejected(server: RunningServer, http:
     assert response.status_code == 400
 
 
+@pytest.mark.gate("F-G02")
 async def test_legacy_initialize_is_not_served(server: RunningServer, http: httpx2.AsyncClient) -> None:
     body = json.dumps(
         {
@@ -234,6 +246,7 @@ async def test_oversized_mcp_body_returns_413(server: RunningServer, http: httpx
     assert server.handler.calls == []
 
 
+@pytest.mark.gate("F-G04", "F-G05")
 async def test_revocation_stops_active_mcp_work(material: TlsMaterial) -> None:
     gate = asyncio.Event()
     async with running_server(material, gate=gate) as running:
@@ -251,6 +264,7 @@ async def test_revocation_stops_active_mcp_work(material: TlsMaterial) -> None:
         assert running.handler.cancelled
 
 
+@pytest.mark.gate("F-G02")
 async def test_auto_mode_client_settles_on_current_revision(server: RunningServer, http: httpx2.AsyncClient) -> None:
     http.headers["Authorization"] = f"Bearer {TOKEN}"
     transport = streamable_http_client(f"{server.base_url}/mcp", http_client=http, terminate_on_close=False)
@@ -268,6 +282,7 @@ async def test_auto_mode_client_settles_on_current_revision(server: RunningServe
         pytest.param(b'"tools/list"', id="not-an-object"),
     ],
 )
+@pytest.mark.gate("F-G02")
 async def test_malformed_protocol_messages_are_rejected(
     server: RunningServer, http: httpx2.AsyncClient, body: bytes
 ) -> None:
@@ -277,6 +292,7 @@ async def test_malformed_protocol_messages_are_rejected(
     assert server.handler.calls == []
 
 
+@pytest.mark.gate("F-G02")
 async def test_method_header_must_match_body(server: RunningServer, http: httpx2.AsyncClient) -> None:
     response = await http.post(
         f"{server.base_url}/mcp",

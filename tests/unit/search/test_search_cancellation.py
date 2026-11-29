@@ -5,11 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 import anyio
+import pytest
 
 from grenslan.service.execution import CancelReason, InvocationCancellation
 
 from fixture_providers import FixtureBehaviour
 from search_fixtures import d, searcher, urls
+
+pytestmark = pytest.mark.gate("F-G11", "F-G18")
 
 
 async def cancelled_after(search: Any, provider: str, reason: CancelReason) -> dict[str, Any]:

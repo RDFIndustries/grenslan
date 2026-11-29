@@ -7,6 +7,8 @@ import pytest
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.service.profiles import ALWAYS_AVAILABLE, PROFILES, UnknownProfileError, profile_tools
 
+pytestmark = pytest.mark.gate("F-G16")
+
 BASIC_RESEARCH = {"web_search", "web_open", "web_read", "web_find", "image_search", "artifact_get"}
 TECHNICAL_ADDITIONS = {
     "document_open", "document_inspect", "document_read", "document_find", "document_tables",

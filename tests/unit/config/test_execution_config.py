@@ -14,6 +14,8 @@ from grenslan.contracts.registry import ToolRegistry
 from config_fixtures import LIMITS
 from service_fixtures import EXECUTION, service_data
 
+pytestmark = pytest.mark.gate("F-G18")
+
 TOOLS = frozenset(ToolRegistry.load().tool_names)
 
 

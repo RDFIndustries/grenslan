@@ -26,7 +26,7 @@ from grenslan.service.execution import LEDGER, InvocationBudget
 
 from config_fixtures import connected_config
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.gate("F-G06")]
 
 PREFIX = Path(__file__).parents[3] / "local" / "searxng"
 

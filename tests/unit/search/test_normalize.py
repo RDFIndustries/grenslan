@@ -10,6 +10,8 @@ from grenslan.providers.contract import Discovery, Metadata
 from grenslan.search.normalize import candidate, publication_date
 from grenslan.search.urls import NoCleaning
 
+pytestmark = pytest.mark.gate("F-G07")
+
 
 class StripTracking:
     def clean(self, url: str) -> str:

@@ -33,6 +33,8 @@ from fixture_providers import (
     fixture_config,
 )
 
+pytestmark = pytest.mark.gate("F-G15")
+
 
 def config(*provider_ids: str, registry: ImplementationRegistry, **kwargs: object) -> ProviderConfig:
     return validate_provider_config(fixture_config(*provider_ids, **kwargs), registry.specs())  # type: ignore[arg-type]

@@ -11,6 +11,8 @@ from grenslan.server.tls import TlsConfigError, server_ssl_context
 
 from tls_fixtures import make_tls_material
 
+pytestmark = pytest.mark.gate("F-G03")
+
 
 def test_context_requires_tls_1_2_or_later(tmp_path: Path) -> None:
     material = make_tls_material(tmp_path)

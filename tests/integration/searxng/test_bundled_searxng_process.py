@@ -23,7 +23,7 @@ from outbound_fixtures import StaticResolver
 from grenslan.network.policy import NetworkPolicy
 from grenslan.searxng.bundled import BundledSearxng, BundledSettings
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.gate("F-G13", "F-G17")]
 
 PREFIX = Path(os.environ.get("GRENSLAN_TEST_SEARXNG_PREFIX", Path(__file__).parents[3] / "local" / "searxng"))
 

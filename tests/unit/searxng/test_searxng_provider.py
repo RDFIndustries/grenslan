@@ -24,6 +24,8 @@ from grenslan.searxng import provider as searxng
 from grenslan.searxng.provider import Reply, SearxngProvider, TransportFailure
 from grenslan.service.execution import LEDGER, InvocationBudget
 
+pytestmark = pytest.mark.gate("F-G06")
+
 LIMITS = {"timeout_ms": 10_000, "max_download_bytes": 1_000_000, "max_concurrency": 4}
 DISCLOSURE = {
     "allow_query": True,
@@ -127,6 +129,7 @@ def test_an_external_instance_rejects_bundled_only_settings() -> None:
         searxng.create(instance(deployment="external", adapter=adapter, extra=EXTERNAL))
 
 
+@pytest.mark.gate("F-G19")
 def test_the_pinned_commit_matches_the_packaging_record() -> None:
     from pathlib import Path
 

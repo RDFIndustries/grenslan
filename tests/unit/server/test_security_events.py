@@ -11,6 +11,8 @@ from grenslan.server.auth import ApplicationCredential, token_digest
 from grenslan.server.oauth import TokenPrincipal
 from grenslan.server.security_events import MAX_DETAIL_CHARS, SecurityEvent, SecurityLog
 
+pytestmark = pytest.mark.gate("F-G14")
+
 CREDENTIAL = ApplicationCredential(
     credential_id="plain",
     application_id="app-a",

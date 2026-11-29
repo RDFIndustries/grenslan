@@ -51,6 +51,7 @@ def test_check_config_accepts_a_valid_deployment(tmp_path: Path) -> None:
     assert err.getvalue() == ""
 
 
+@pytest.mark.gate("F-G14", "F-G15")
 def test_check_config_reports_every_problem_without_values(tmp_path: Path) -> None:
     data = service_data()
     data["credentials"]["qor"]["permissions"] = [QOR_TOKEN.replace("-", "_")]
@@ -77,6 +78,7 @@ def test_check_config_loads_the_tls_pair(tmp_path: Path) -> None:
     assert "TLS" in err.getvalue()
 
 
+@pytest.mark.gate("F-G15")
 def test_check_config_rejects_unregistered_provider_implementations(tmp_path: Path) -> None:
     environ = environment(tmp_path)
     Path(environ["GRENSLAN_PROVIDER_CONFIG"]).write_text(yaml.safe_dump(fixture_config("primary")), encoding="utf-8")
@@ -91,6 +93,7 @@ def test_main_requires_a_command() -> None:
     assert excinfo.value.code == 2
 
 
+@pytest.mark.gate("F-G15")
 def test_extension_launcher_registers_the_extension(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -105,6 +108,7 @@ def test_extension_launcher_registers_the_extension(
     assert "/providers/primary" in capsys.readouterr().err
 
 
+@pytest.mark.gate("F-G15")
 def test_check_config_verifies_the_extension_manifest(tmp_path: Path) -> None:
     import json
 

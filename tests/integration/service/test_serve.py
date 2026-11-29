@@ -35,6 +35,7 @@ async def search(client: httpx2.AsyncClient, token: str) -> int:
     return response.status_code
 
 
+@pytest.mark.gate("F-G04")
 async def test_configured_service_authenticates_consumers(tmp_path: Path) -> None:
     deployment = Deployment(tmp_path, FixtureSet())
     async with deployment.running() as client:
@@ -42,6 +43,7 @@ async def test_configured_service_authenticates_consumers(tmp_path: Path) -> Non
         assert await search(client, "not-a-credential-" + "x" * 30) == 401
 
 
+@pytest.mark.gate("F-G05")
 async def test_sighup_revokes_a_removed_credential_without_restart(tmp_path: Path) -> None:
     deployment = Deployment(tmp_path, FixtureSet())
     async with deployment.running() as client:
@@ -82,6 +84,7 @@ async def test_provider_declaration_mismatch_stops_startup(tmp_path: Path) -> No
         await run_service(deployment.environ, implementations=deployment.registry)
 
 
+@pytest.mark.gate("F-G15")
 async def test_failed_provider_does_not_stop_startup_and_is_shut_down(tmp_path: Path) -> None:
     fixtures = FixtureSet(behaviours={"broken": FixtureBehaviour(initialize="fail")})
     deployment = Deployment(tmp_path, fixtures, ("broken", "primary"))
@@ -101,6 +104,7 @@ async def capabilities(client: httpx2.AsyncClient, token: str) -> dict[str, Any]
     return dict(body["result"])
 
 
+@pytest.mark.gate("F-G16")
 async def test_capabilities_reflect_the_credential_and_configuration(tmp_path: Path) -> None:
     deployment = Deployment(tmp_path, FixtureSet(), ("primary",))
     async with deployment.running() as client:
@@ -117,6 +121,7 @@ async def test_capabilities_reflect_the_credential_and_configuration(tmp_path: P
     assert "primary" not in json.dumps(qor)
 
 
+@pytest.mark.gate("F-G02")
 async def test_a_search_runs_end_to_end_through_the_configured_provider(tmp_path: Path) -> None:
     results = (Discovery(original_rank=1, url="https://example.org/a", title="Fixture result"),)
     deployment = Deployment(
@@ -164,6 +169,7 @@ async def test_the_running_service_removes_trackers_with_the_bundled_rules(tmp_p
     assert any("bundled ClearURLs rules" in limitation for limitation in entry["limitations"])
 
 
+@pytest.mark.gate("F-G07")
 async def test_an_image_search_runs_end_to_end(tmp_path: Path) -> None:
     results = (
         Discovery(

@@ -56,6 +56,7 @@ def provider(**kwargs: Any) -> github.GithubProvider:
 # Pacing
 
 
+@pytest.mark.gate("F-G11")
 async def test_requests_are_paced_one_at_a_time() -> None:
     pacer = Pacer(0.2)
     starts: list[float] = []
@@ -72,6 +73,7 @@ async def test_requests_are_paced_one_at_a_time() -> None:
     assert all(later - earlier >= 0.19 for earlier, later in itertools.pairwise(starts))
 
 
+@pytest.mark.gate("F-G11")
 async def test_pacing_that_would_pass_the_deadline_sends_nothing() -> None:
     pacer = Pacer(5)
     async with pacer.slot(time.monotonic() + 1):
@@ -82,6 +84,7 @@ async def test_pacing_that_would_pass_the_deadline_sends_nothing() -> None:
     assert (raised.value.issue.code, raised.value.outcome) == ("timeout", "timed_out")
 
 
+@pytest.mark.gate("F-G11")
 async def test_a_busy_provider_times_out_waiting_for_its_turn() -> None:
     pacer = Pacer(0)
     entered = anyio.Event()
@@ -101,6 +104,7 @@ async def test_a_busy_provider_times_out_waiting_for_its_turn() -> None:
         release.set()
 
 
+@pytest.mark.gate("F-G11")
 async def test_a_blocked_pacer_refuses_with_the_remaining_wait() -> None:
     pacer = Pacer(0)
     pacer.block(30)
@@ -111,6 +115,7 @@ async def test_a_blocked_pacer_refuses_with_the_remaining_wait() -> None:
     assert 29_000 < (raised.value.issue.retry_after_ms or 0) <= 30_001
 
 
+@pytest.mark.gate("F-G11")
 async def test_a_pause_is_reported_at_once_even_while_another_request_runs() -> None:
     pacer = Pacer(0)
     entered = anyio.Event()
@@ -149,6 +154,7 @@ async def test_a_pause_is_reported_at_once_even_while_another_request_runs() -> 
         (status(302, b"", ("Location", "https://elsewhere.test/")), "provider_unavailable", False),
     ],
 )
+@pytest.mark.gate("F-G09", "F-G10")
 async def test_unsuccessful_answers_are_reported_by_class(reply: Reply, code: str, retryable: bool) -> None:
     searcher = await started(provider())
     fetcher = scripted(searcher, Reply(reply.status, reply.headers, b"secret provider detail"))
@@ -160,6 +166,7 @@ async def test_unsuccessful_answers_are_reported_by_class(reply: Reply, code: st
     assert len(fetcher.sent) == 1
 
 
+@pytest.mark.gate("F-G10")
 async def test_a_rejected_token_is_distinguished_from_a_missing_one() -> None:
     searcher = await started(provider(secret=lambda: "t"))
     scripted(searcher, status(401))
@@ -175,6 +182,7 @@ async def test_a_rejected_token_is_distinguished_from_a_missing_one() -> None:
     )
 
 
+@pytest.mark.gate("F-G10", "F-G11")
 async def test_a_rate_limit_answer_pauses_further_requests() -> None:
     searcher = await started(provider())
     fetcher = scripted(searcher, status(429, b"", ("Retry-After", "120")))
@@ -187,6 +195,7 @@ async def test_a_rate_limit_answer_pauses_further_requests() -> None:
     assert len(fetcher.sent) == 1  # nothing was sent during the pause
 
 
+@pytest.mark.gate("F-G11")
 async def test_a_rate_limit_without_a_retry_time_pauses_for_the_default() -> None:
     searcher = await started(provider())
     scripted(searcher, status(429))
@@ -196,6 +205,7 @@ async def test_a_rate_limit_without_a_retry_time_pauses_for_the_default() -> Non
     assert paused.issues[0].retry_after_ms > (api.RATE_LIMIT_PAUSE_SECONDS - 2) * 1000
 
 
+@pytest.mark.gate("F-G11")
 def test_retry_after_accepts_seconds_and_http_dates() -> None:
     assert retry_seconds(Reply(429, (("Retry-After", "7"),), b"")) == 7
     assert (
@@ -209,6 +219,7 @@ def test_retry_after_accepts_seconds_and_http_dates() -> None:
 # Lifecycle and credentials
 
 
+@pytest.mark.gate("F-G14")
 async def test_an_unreadable_credential_leaves_the_provider_unavailable() -> None:
     def unreadable() -> str:
         raise SecretUnavailable("the secret 'github_token' cannot be read")
@@ -234,6 +245,7 @@ async def test_health_is_ready_after_initialization_without_probing() -> None:
     assert not fetcher.started
 
 
+@pytest.mark.gate("F-G14")
 async def test_only_the_user_agent_identifies_the_request() -> None:
     searcher = await started(provider())
     fetcher = scripted(searcher, Reply(200, (), b'{"total_count": 0, "items": []}'))
@@ -248,6 +260,7 @@ async def test_only_the_user_agent_identifies_the_request() -> None:
 # Requests that are refused before anything is sent
 
 
+@pytest.mark.gate("F-G09")
 async def test_requests_outside_the_provider_are_refused_without_sending() -> None:
     searcher = await started(provider())
     fetcher = scripted(searcher)
@@ -262,6 +275,7 @@ async def test_requests_outside_the_provider_are_refused_without_sending() -> No
     assert fetcher.sent == []
 
 
+@pytest.mark.gate("F-G10", "F-G11")
 async def test_a_slow_provider_times_out_and_a_cancelled_search_stops() -> None:
     searcher = await started(provider())
     scripted(searcher, status(200, REPOSITORIES), delay=5)
@@ -285,6 +299,7 @@ async def test_a_slow_provider_times_out_and_a_cancelled_search_stops() -> None:
 # Continuations
 
 
+@pytest.mark.gate("F-G09")
 def test_offset_continuations() -> None:
     assert offset_of(None) == 0
     assert offset_of("o20") == 20
@@ -297,6 +312,7 @@ def test_offset_continuations() -> None:
     assert next_offset(MAX_OFFSET - 10, 10, 10, None) is None
 
 
+@pytest.mark.gate("F-G09")
 def test_page_continuations_resume_within_or_after_a_page() -> None:
     first = page_of(None, 3)
     assert first == PagePosition(3, 1, 0)
@@ -334,6 +350,7 @@ def test_provider_values_are_checked() -> None:
 # Configuration
 
 
+@pytest.mark.gate("F-G13")
 def test_the_network_scope_must_admit_the_api() -> None:
     with pytest.raises(ConfigurationProblem, match="does not admit"):
         github.create(
@@ -343,12 +360,14 @@ def test_the_network_scope_must_admit_the_api() -> None:
     assert github.create(instance("api.github.com", scope=open_web)) is not None
 
 
+@pytest.mark.gate("F-G14")
 def test_queries_may_be_sent_only_where_disclosure_allows() -> None:
     closed = {"allow_query": False, "allow_external": True}
     with pytest.raises(ConfigurationProblem, match="disclosure_scope"):
         github.create(instance("api.github.com", disclosure=closed))
 
 
+@pytest.mark.gate("F-G14")
 def test_a_credential_needs_a_disclosure_scope_allowing_credentials() -> None:
     no_credentials = {**DISCLOSURE, "allow_credentials": False}
     with pytest.raises(ConfigurationProblem, match="must allow credentials"):
@@ -385,6 +404,7 @@ def local_scope(server: FixtureServer) -> dict[str, Any]:
     }
 
 
+@pytest.mark.gate("F-G14")
 async def test_the_token_is_sent_to_the_api_origin_through_outbound_enforcement(server: FixtureServer) -> None:
     server.routes.responses["/search/repositories?q=grenslan&per_page=10&page=1"] = (
         200, [("Content-Type", "application/json")], b'{"total_count": 0, "incomplete_results": false, "items": []}',
@@ -408,6 +428,7 @@ async def get(fetcher: OutboundFetcher, url: str) -> Reply:
     return await fetcher.fetch("GET", url, headers=(), body=None, credential=None, timeout=5)
 
 
+@pytest.mark.gate("F-G14")
 async def test_redirects_are_not_followed(server: FixtureServer) -> None:
     server.routes.responses["/moved"] = (302, [("Location", "/elsewhere")], b"")
     fetcher = OutboundFetcher(NetworkPolicy.from_scope(local_scope(server)), max_bytes=1000)
@@ -421,6 +442,7 @@ async def test_redirects_are_not_followed(server: FixtureServer) -> None:
     assert [seen.path for seen in server.routes.seen] == ["/moved"]
 
 
+@pytest.mark.gate("F-G13")
 async def test_oversized_answers_and_unapproved_destinations_are_refused(server: FixtureServer) -> None:
     server.routes.responses["/big"] = (200, [], b"x" * 2000)
     fetcher = OutboundFetcher(NetworkPolicy.from_scope(local_scope(server)), max_bytes=1000)
@@ -458,6 +480,7 @@ async def test_every_request_carries_the_invocation_budget_handle(module: Any, h
     assert {sent.budget_handle for sent in fetcher.sent} == {shared.budget_handle}
 
 
+@pytest.mark.gate("F-G11")
 def test_an_exhausted_budget_is_a_resource_limit() -> None:
     failure = api._outbound_failure(OutboundError("budget", "the request's download budget is exhausted"))
     assert failure.issue.code == "resource_limit"

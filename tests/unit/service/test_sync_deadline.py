@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import anyio
+import pytest
 
 from grenslan.contracts.envelope import Issue, Status
 from grenslan.contracts.registry import ToolRegistry
@@ -15,6 +16,8 @@ from grenslan.service.admission import Admission
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ArgumentLimits, Invocation, ToolDispatcher, ToolOutcome
 from grenslan.service.profiles import profile_tools
+
+pytestmark = pytest.mark.gate("F-G11", "F-G18")
 
 SEARCH_RESULT = {"results": [], "constraints": [], "ranking": "provider_order", "freshness": "default"}
 CONTEXT = InvocationContext(

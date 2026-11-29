@@ -6,6 +6,8 @@ import pytest
 
 from grenslan.service.execution import BudgetExhausted, BudgetLedger, InvocationBudget
 
+pytestmark = pytest.mark.gate("F-G11")
+
 
 def budget(download_bytes: int = 1000) -> InvocationBudget:
     return InvocationBudget(deadline=0.0, download_bytes=download_bytes, output_bytes=1)

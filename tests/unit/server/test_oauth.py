@@ -13,6 +13,8 @@ from grenslan.server.oauth import AccessTokenValidator, InvalidAccessToken, Toke
 
 from jwt_fixtures import ISSUER, RESOURCE, SigningKey, claims, ec_key, rsa_key
 
+pytestmark = pytest.mark.gate("F-G04")
+
 SCOPES = {"grenslan.search": frozenset({"web_search", "image_search"}), "grenslan.read": frozenset({"document_read"})}
 
 

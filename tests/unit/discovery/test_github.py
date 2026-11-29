@@ -5,10 +5,14 @@ from __future__ import annotations
 import time
 from typing import Any
 
+import pytest
+
 from grenslan.discovery import github
 from grenslan.providers.contract import Discovery
 
 from discovery_fixtures import context, instance, no_pause, ok, request, scripted, started, status
+
+pytestmark = pytest.mark.gate("F-G09")
 
 REPOSITORY = {
     "full_name": "octo/graphene",

@@ -17,6 +17,8 @@ from grenslan.service.dispatch import ArgumentLimits, Invocation, ToolDispatcher
 from grenslan.service.execution import CancelReason, InvocationCancellation, cancellation_outcome
 from grenslan.service.profiles import profile_tools
 
+pytestmark = pytest.mark.gate("F-G11", "F-G18")
+
 CONTEXT = InvocationContext(application_id="app-a", user_id=None, agent_id=None, instance_id=None)
 
 

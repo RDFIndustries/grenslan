@@ -19,7 +19,7 @@ from ingress_fixtures import RunningServer, running_server
 from jwt_fixtures import ISSUER, RESOURCE, SigningKey, claims, rsa_key
 from tls_fixtures import TlsMaterial, make_tls_material
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.gate("F-G04")]
 VERSION = "2026-07-28"
 METADATA_PATH = "/.well-known/oauth-protected-resource/mcp"
 SCOPES = {"grenslan.search": frozenset({"web_search"}), "grenslan.read": frozenset({"document_read"})}

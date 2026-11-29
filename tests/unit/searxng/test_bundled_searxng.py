@@ -13,6 +13,8 @@ import pytest
 from grenslan.network.policy import NetworkPolicy
 from grenslan.searxng.bundled import BundledSearxng, BundledSettings, SearxngUnavailable
 
+pytestmark = pytest.mark.gate("F-G06", "F-G17")
+
 POLICY = NetworkPolicy.from_scope({"destinations": [], "public_web": False, "allow_outbound_http": False})
 
 
@@ -90,6 +92,7 @@ async def test_the_child_receives_only_a_minimal_environment(tmp_path: Path, mon
 
 
 @pytest.mark.parametrize("recorded", ["commit=0000000000000000000000000000000000000000\n", None])
+@pytest.mark.gate("F-G19")
 async def test_an_installation_of_another_build_is_refused(tmp_path: Path, recorded: str | None) -> None:
     (tmp_path / "run").mkdir()
     prefix = fake_install(tmp_path / "install")

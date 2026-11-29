@@ -9,6 +9,8 @@ import pytest
 
 from grenslan.searxng.settings import render_settings
 
+pytestmark = pytest.mark.gate("F-G06")
+
 
 def rendered(**overrides: Any) -> dict[str, Any]:
     options: dict[str, Any] = {
@@ -26,6 +28,7 @@ def test_only_the_configured_engines_are_kept() -> None:
     assert rendered()["use_default_settings"] == {"engines": {"keep_only": ["wikipedia", "google cse"]}}
 
 
+@pytest.mark.gate("F-G19")
 def test_no_plugins_are_loaded_so_nothing_downloads_at_start() -> None:
     assert rendered()["plugins"] == {}
 

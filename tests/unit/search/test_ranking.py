@@ -5,7 +5,11 @@ from __future__ import annotations
 import datetime
 from fractions import Fraction
 
+import pytest
+
 from grenslan.search.ranking import RRF_K, Attribution, Candidate, merge, order
+
+pytestmark = pytest.mark.gate("F-G08")
 
 
 def c(provider: str, rank: int, key: str, published: str | None = None, **record: object) -> Candidate:

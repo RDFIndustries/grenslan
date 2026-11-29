@@ -10,6 +10,8 @@ from types import ModuleType
 
 import pytest
 
+pytestmark = pytest.mark.gate("F-G19")
+
 ROOT = Path(__file__).resolve().parents[3]
 SHA = "a" * 64
 

@@ -15,6 +15,8 @@ from grenslan.service.context import InvocationContext
 from fixture_providers import FixtureBehaviour
 from search_fixtures import CALLER, searcher, urls
 
+pytestmark = pytest.mark.gate("F-G12")
+
 
 def d(rank: int, url: str) -> Discovery:
     return Discovery(original_rank=rank, url=url)
@@ -116,6 +118,7 @@ async def test_a_cursor_may_be_presented_again_until_it_expires() -> None:
     [caller(user="u2"), caller(application="app-b"), caller(user=None)],
     ids=["other-user", "other-application", "no-user"],
 )
+@pytest.mark.gate("F-G05")
 async def test_another_callers_cursor_is_indistinguishable_from_an_unknown_one(other: InvocationContext) -> None:
     search = await searcher({"alpha": FixtureBehaviour(pages=PAGES)})
     cursor = (await search(max_results=2))["result"]["continuation"]
@@ -274,6 +277,7 @@ async def test_a_revalidated_search_replaces_the_retained_result() -> None:
     assert urls(await search(freshness="cache_only")) == ["https://a.test/3", "https://a.test/4"]
 
 
+@pytest.mark.gate("F-G05")
 async def test_retained_results_are_private_to_the_caller_by_default() -> None:
     search = await searcher({"alpha": FixtureBehaviour(results=PAGES[0])})
     await search()
@@ -282,6 +286,7 @@ async def test_retained_results_are_private_to_the_caller_by_default() -> None:
     assert (await search(caller=CALLER, freshness="cache_only"))["status"] == "completed"
 
 
+@pytest.mark.gate("F-G05")
 async def test_sharing_is_within_one_application_only() -> None:
     search = await searcher(
         {"alpha": FixtureBehaviour(results=PAGES[0])}, cache={"share_eligible_public_content": True}

@@ -16,6 +16,8 @@ import anyio
 import pytest
 from anyio.abc import SocketStream
 
+pytestmark = pytest.mark.gate("F-G17")
+
 
 def launch(egress: Path, *command: str, probe: bool = False) -> subprocess.CompletedProcess[str]:
     arguments = [

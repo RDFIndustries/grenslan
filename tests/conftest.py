@@ -9,8 +9,8 @@ it to run each gate's evidence.
 ``@pytest.mark.slow`` tests are skipped unless ``--run-slow`` is given, so the
 everyday check stays fast. A skipped slow test is reported as not run.
 
-``--gate-results PATH`` writes one entry per test (node ID, outcome and the
-first line of its docstring) as JSON for the gate evidence report. A failure
+``--gate-results PATH`` writes one entry per test (node ID, outcome, the
+first line of its docstring and the gates it is marked for) as JSON for the gate evidence report. A failure
 or error in any phase, or a collection error, is ``FAIL``; a skip or expected
 failure, or a test that never ran, is ``NOT RUN``; a test whose call passed
 with no failing phase is ``PASS``. A test the environment prevents from running
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -52,9 +53,9 @@ def pytest_configure(config: pytest.Config) -> None:
 class _ResultWriter:
     def __init__(self, path: Path) -> None:
         self._path = path
-        self._results: dict[str, dict[str, str]] = {}
+        self._results: dict[str, dict[str, Any]] = {}
 
-    def _entry(self, node_id: str) -> dict[str, str]:
+    def _entry(self, node_id: str) -> dict[str, Any]:
         return self._results.setdefault(node_id, {"node_id": node_id, "outcome": "NOT RUN", "doc": ""})
 
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
@@ -64,7 +65,9 @@ class _ResultWriter:
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         for item in session.items:
             doc = getattr(getattr(item, "obj", None), "__doc__", None) or ""
-            self._entry(item.nodeid)["doc"] = doc.strip().split("\n", 1)[0].strip()
+            entry = self._entry(item.nodeid)
+            entry["doc"] = doc.strip().split("\n", 1)[0].strip()
+            entry["gates"] = sorted(_gates(item))
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         entry = self._entry(report.nodeid)

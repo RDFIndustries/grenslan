@@ -33,6 +33,7 @@ def _refs(node: Any) -> list[str]:
     return found
 
 
+@pytest.mark.gate("F-G01")
 def test_packaged_registry_is_byte_identical_to_adopted_contract() -> None:
     assert registry_module.PACKAGED_REGISTRY.read_bytes() == DOCS_REGISTRY.read_bytes()
 
@@ -41,6 +42,7 @@ def test_registry_reports_contract_version(registry: ToolRegistry) -> None:
     assert registry.contract_version == "1.0"
 
 
+@pytest.mark.gate("F-G01")
 def test_registry_has_the_32_adopted_tools(registry: ToolRegistry) -> None:
     adopted = set(json.loads(DOCS_REGISTRY.read_text(encoding="utf-8"))["tools"])
     assert set(registry.tool_names) == adopted

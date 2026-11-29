@@ -15,6 +15,8 @@ from grenslan.server.auth import (
     token_digest,
 )
 
+pytestmark = pytest.mark.gate("F-G04")
+
 TOKEN_A = "a" * 43
 TOKEN_B = "b" * 43
 

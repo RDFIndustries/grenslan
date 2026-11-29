@@ -115,6 +115,7 @@ def test_very_long_urls_are_left_unchanged() -> None:
 # The bundled copy
 
 
+@pytest.mark.gate("F-G19")
 def test_the_bundled_rules_are_the_recorded_pinned_copy() -> None:
     bundle = files("grenslan.search") / "clearurls"
     source = json.loads(bundle.joinpath("SOURCE.json").read_text())
@@ -148,6 +149,7 @@ def test_the_bundled_rules_clean_common_trackers(url: str, expected: str) -> Non
     assert clean_url(bundled_rules(), url) == expected
 
 
+@pytest.mark.gate("F-G19")
 def test_a_tampered_bundle_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     bundle = tmp_path / "grenslan_search" / "clearurls"
     bundle.mkdir(parents=True)

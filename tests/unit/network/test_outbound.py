@@ -27,6 +27,8 @@ from grenslan.service.execution import LEDGER, InvocationBudget
 
 from tls_fixtures import TlsMaterial, make_tls_material
 
+pytestmark = pytest.mark.gate("F-G13")
+
 LOOPBACK = ["127.0.0.1"]
 
 
@@ -324,6 +326,7 @@ async def test_redirect_method_and_body_follow_http_semantics(
 # Credentials
 
 
+@pytest.mark.gate("F-G14")
 async def test_credentials_are_sent_only_to_their_origin_and_never_after_leaving_it() -> None:
     with fixture_server() as first, fixture_server() as second:
         origin = f"http://fixture.test:{first.port}"
@@ -340,6 +343,7 @@ async def test_credentials_are_sent_only_to_their_origin_and_never_after_leaving
         assert "authorization" not in back.headers
 
 
+@pytest.mark.gate("F-G14")
 async def test_credentials_for_another_origin_are_not_sent(server: FixtureServer) -> None:
     resolver = StaticResolver({"fixture.test": LOOPBACK})
     credential = Credential("https://fixture.test", (("Authorization", "Bearer fixture-token-not-a-secret"),))
@@ -348,6 +352,7 @@ async def test_credentials_for_another_origin_are_not_sent(server: FixtureServer
     assert "authorization" not in server.routes.seen[0].headers
 
 
+@pytest.mark.gate("F-G14")
 def test_credential_origin_must_be_an_origin() -> None:
     with pytest.raises(ValueError, match="origin"):
         Credential("https://fixture.test/path", (("Authorization", "x"),))
@@ -356,6 +361,7 @@ def test_credential_origin_must_be_an_origin() -> None:
 # TLS
 
 
+@pytest.mark.gate("F-G03")
 async def test_https_is_verified_against_the_configured_trust(tls: TlsMaterial) -> None:
     with fixture_server(tls) as running:
         resolver = StaticResolver({"fixture.test": LOOPBACK})
@@ -366,6 +372,7 @@ async def test_https_is_verified_against_the_configured_trust(tls: TlsMaterial) 
 
 
 @pytest.mark.parametrize("host", ["fixture.test", "unnamed.test"])
+@pytest.mark.gate("F-G03")
 async def test_untrusted_or_mismatched_certificates_fail_as_tls_errors(tls: TlsMaterial, host: str) -> None:
     with fixture_server(tls) as running:
         resolver = StaticResolver({host: LOOPBACK})
@@ -377,6 +384,7 @@ async def test_untrusted_or_mismatched_certificates_fail_as_tls_errors(tls: TlsM
     assert running.routes.seen == []
 
 
+@pytest.mark.gate("F-G03")
 def test_a_context_without_verification_is_refused() -> None:
     context = outbound_ssl_context()
     context.check_hostname = False
@@ -385,6 +393,7 @@ def test_a_context_without_verification_is_refused() -> None:
         OutboundClient(scope(public_web=True), ssl_context=context)
 
 
+@pytest.mark.gate("F-G03")
 def test_a_context_accepting_tls_below_1_2_is_refused() -> None:
     context = outbound_ssl_context()
     context.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
@@ -405,6 +414,7 @@ async def test_responses_larger_than_the_limit_are_refused(server: FixtureServer
     assert caught.value.kind == "too_large"
 
 
+@pytest.mark.gate("F-G11")
 async def test_transfer_stops_when_the_shared_budget_is_exhausted(server: FixtureServer) -> None:
     server.routes.responses["/big"] = (200, [], b"x" * 10_000)
     resolver = StaticResolver({"fixture.test": LOOPBACK})
@@ -421,6 +431,7 @@ async def test_transfer_stops_when_the_shared_budget_is_exhausted(server: Fixtur
     assert shared.remaining_download >= 0
 
 
+@pytest.mark.gate("F-G11")
 async def test_requests_share_one_budget(server: FixtureServer) -> None:
     server.routes.responses["/part"] = (200, [], b"x" * 600)
     resolver = StaticResolver({"fixture.test": LOOPBACK})
@@ -504,6 +515,7 @@ async def test_redirect_from_https_to_plain_http_is_denied_without_outbound_http
 
 
 @pytest.mark.parametrize("name", ["Authorization", "cookie", "Proxy-Authorization"])
+@pytest.mark.gate("F-G14")
 async def test_credential_headers_cannot_be_passed_as_ordinary_headers(name: str) -> None:
     async with OutboundClient(scope(public_web=True), resolver=StaticResolver({})) as outbound:
         with pytest.raises(ValueError, match="Credential"):

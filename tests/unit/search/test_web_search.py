@@ -35,6 +35,7 @@ TWO = (d(1, "https://a.test/3"), d(2, "https://b.test/x"), d(3, "https://a.test/
 # Ordering, attribution and normalization (F-G08)
 
 
+@pytest.mark.gate("F-G08")
 async def test_one_provider_keeps_its_order_and_attribution() -> None:
     search = await searcher({"alpha": FixtureBehaviour(results=ONE)})
     envelope = await search()
@@ -53,6 +54,7 @@ async def test_one_provider_keeps_its_order_and_attribution() -> None:
     assert all("aggregated_rank" not in item for item in result["results"])
 
 
+@pytest.mark.gate("F-G08")
 async def test_several_providers_default_to_relevance_and_merge_exact_duplicates() -> None:
     search = await searcher({"alpha": FixtureBehaviour(results=ONE), "beta": FixtureBehaviour(results=TWO)})
     envelope = await search()
@@ -68,6 +70,7 @@ async def test_several_providers_default_to_relevance_and_merge_exact_duplicates
     assert [item["aggregated_rank"] for item in result["results"]] == [1, 2, 3, 4]
 
 
+@pytest.mark.gate("F-G08")
 async def test_requested_provider_order_and_recency() -> None:
     dated = (
         d(1, "https://a.test/old", metadata=Metadata(published_at="2020-01-01")),
@@ -83,6 +86,7 @@ async def test_requested_provider_order_and_recency() -> None:
     assert recency["result"]["results"][0]["published_at"] == "2026-01-01"
 
 
+@pytest.mark.gate("F-G06", "F-G08")
 async def test_upstream_engines_are_attributed_individually() -> None:
     item = d(
         1, "https://a.test/", upstream_engine="wikipedia", category_metadata=(("upstream_engines", "wikipedia,brave"),)
@@ -94,6 +98,7 @@ async def test_upstream_engines_are_attributed_individually() -> None:
     ]
 
 
+@pytest.mark.gate("F-G06")
 async def test_an_alternate_provider_gives_the_same_public_form() -> None:
     """Replacing the provider changes attribution only, not the contract (F-G06)."""
     first = await (await searcher({"searxng_local": FixtureBehaviour(results=ONE)}))()
@@ -106,6 +111,7 @@ async def test_an_alternate_provider_gives_the_same_public_form() -> None:
     assert first["result"]["results"][0]["attribution"] == [{"provider": "searxng_local", "provider_rank": 1}]
 
 
+@pytest.mark.gate("F-G07")
 async def test_max_results_bounds_the_merged_list_and_reaches_each_provider() -> None:
     search = await searcher({"alpha": FixtureBehaviour(results=ONE), "beta": FixtureBehaviour(results=TWO)})
     envelope = await search(max_results=2)
@@ -113,6 +119,7 @@ async def test_max_results_bounds_the_merged_list_and_reaches_each_provider() ->
     assert [calls.requests[0].max_results for calls in search.calls.values()] == [2, 2]
 
 
+@pytest.mark.gate("F-G07")
 async def test_max_results_above_the_operator_bound_is_reduced_and_reported() -> None:
     search = await searcher({"alpha": FixtureBehaviour(results=ONE)}, max_items=2)
     envelope = await search(max_results=50)
@@ -133,6 +140,7 @@ async def test_the_default_result_count_is_ten() -> None:
 # Outcomes (F-G10)
 
 
+@pytest.mark.gate("F-G10")
 async def test_an_empty_result_is_a_completed_search() -> None:
     envelope = await (await searcher({"alpha": FixtureBehaviour()}))()
     assert envelope["status"] == "completed"
@@ -140,6 +148,7 @@ async def test_an_empty_result_is_a_completed_search() -> None:
     assert envelope["issues"] == []
 
 
+@pytest.mark.gate("F-G10")
 async def test_a_failed_provider_makes_the_result_partial_and_keeps_the_others_results() -> None:
     down = FixtureBehaviour(
         search_outcome="failed",
@@ -154,6 +163,7 @@ async def test_a_failed_provider_makes_the_result_partial_and_keeps_the_others_r
     ]
 
 
+@pytest.mark.gate("F-G10")
 async def test_a_partial_provider_makes_the_result_partial() -> None:
     partial = FixtureBehaviour(
         results=ONE, search_outcome="partial", search_issues=(Issue(code="network_error", message="engine x down"),)
@@ -164,6 +174,7 @@ async def test_a_partial_provider_makes_the_result_partial() -> None:
     assert envelope["issues"][0]["provider"] == "alpha"
 
 
+@pytest.mark.gate("F-G10")
 async def test_every_provider_failing_is_a_failure_with_each_issue() -> None:
     fail = FixtureBehaviour(
         search_outcome="failed", search_issues=(Issue(code="provider_unavailable", message="down"),)
@@ -174,6 +185,7 @@ async def test_every_provider_failing_is_a_failure_with_each_issue() -> None:
     assert [issue["provider"] for issue in envelope["issues"]] == ["alpha", "beta"]
 
 
+@pytest.mark.gate("F-G10", "F-G11")
 async def test_a_provider_that_overruns_the_deadline_is_timed_out_by_the_core() -> None:
     search = await searcher({"alpha": FixtureBehaviour(search_delay=30)})
     envelope = await search(execution={"timeout_ms": 50})
@@ -184,6 +196,7 @@ async def test_a_provider_that_overruns_the_deadline_is_timed_out_by_the_core() 
     assert search.calls["alpha"].contexts[0].cancellation.requested()
 
 
+@pytest.mark.gate("F-G10")
 async def test_one_slow_provider_does_not_lose_the_others_results() -> None:
     search = await searcher({"alpha": FixtureBehaviour(results=ONE), "beta": FixtureBehaviour(search_delay=30)})
     envelope = await search(execution={"timeout_ms": 100})
@@ -192,6 +205,7 @@ async def test_one_slow_provider_does_not_lose_the_others_results() -> None:
     assert envelope["issues"][0]["code"] == "timeout"
 
 
+@pytest.mark.gate("F-G10", "F-G14")
 async def test_a_provider_exception_is_contained_without_its_text() -> None:
     envelope = await (await searcher({"alpha": FixtureBehaviour(search_raises=True)}))()
     assert envelope["status"] == "failed"
@@ -201,6 +215,7 @@ async def test_a_provider_exception_is_contained_without_its_text() -> None:
     assert FAILURE_DETAIL_TEXT not in str(envelope)
 
 
+@pytest.mark.gate("F-G10")
 async def test_a_provider_timed_out_outcome_is_reported_as_timed_out() -> None:
     late = FixtureBehaviour(search_outcome="timed_out", search_issues=(Issue(code="timeout", message="late"),))
     assert (await (await searcher({"alpha": late}))())["status"] == "timed_out"
@@ -209,6 +224,7 @@ async def test_a_provider_timed_out_outcome_is_reported_as_timed_out() -> None:
 # Selection
 
 
+@pytest.mark.gate("F-G07")
 async def test_an_unserved_category_is_unsupported_and_no_provider_is_asked() -> None:
     search = await searcher({"alpha": FixtureBehaviour(results=ONE)})
     envelope = await search(category="patents")
@@ -219,6 +235,7 @@ async def test_an_unserved_category_is_unsupported_and_no_provider_is_asked() ->
     assert search.calls["alpha"].requests == []
 
 
+@pytest.mark.gate("F-G07")
 async def test_a_declared_but_unavailable_category_is_provider_unavailable() -> None:
     down = FixtureBehaviour(initialize="fail", categories=("academic",))
     envelope = await (await searcher({"alpha": FixtureBehaviour(), "beta": down}))(category="academic")
@@ -226,6 +243,7 @@ async def test_a_declared_but_unavailable_category_is_provider_unavailable() -> 
     assert envelope["issues"][0]["code"] == "provider_unavailable"
 
 
+@pytest.mark.gate("F-G07")
 async def test_only_providers_declaring_the_category_are_searched() -> None:
     academic = FixtureBehaviour(results=TWO, categories=("general", "academic"))
     search = await searcher({"alpha": FixtureBehaviour(results=ONE), "beta": academic})
@@ -235,6 +253,7 @@ async def test_only_providers_declaring_the_category_are_searched() -> None:
     assert search.calls["beta"].requests[0].category == "academic"
 
 
+@pytest.mark.gate("F-G07")
 async def test_named_providers_narrow_the_selection_in_route_order() -> None:
     search = await searcher(
         {"alpha": FixtureBehaviour(results=ONE), "beta": FixtureBehaviour(results=TWO), "gamma": FixtureBehaviour()}
@@ -245,6 +264,7 @@ async def test_named_providers_narrow_the_selection_in_route_order() -> None:
     assert envelope["status"] == "completed"
 
 
+@pytest.mark.gate("F-G07", "F-G14")
 async def test_an_unavailable_named_provider_is_reported_and_nothing_is_substituted() -> None:
     search = await searcher({"alpha": FixtureBehaviour(results=ONE), "beta": FixtureBehaviour(results=TWO)})
     envelope = await search(providers=["alpha", "nonexistent"])
@@ -262,6 +282,7 @@ async def test_an_unavailable_named_provider_is_reported_and_nothing_is_substitu
     assert only["issues"][-1]["message"] == "none of the requested providers is available for this search"
 
 
+@pytest.mark.gate("F-G07")
 async def test_disabled_providers_are_never_searched() -> None:
     search = await searcher({"alpha": FixtureBehaviour(results=ONE), "beta": FixtureBehaviour()}, disabled=("beta",))
     envelope = await search(providers=["beta"])
@@ -271,6 +292,7 @@ async def test_disabled_providers_are_never_searched() -> None:
 # Constraints (F-G07)
 
 
+@pytest.mark.gate("F-G07")
 async def test_provider_dispositions_are_reported_with_the_provider_name() -> None:
     behaviour = FixtureBehaviour(
         results=ONE,
@@ -288,6 +310,7 @@ async def test_provider_dispositions_are_reported_with_the_provider_name() -> No
     assert constraint(envelope, "safe_search", "alpha")["detail"] == "operator default"
 
 
+@pytest.mark.gate("F-G07")
 async def test_a_requested_constraint_the_provider_did_not_report_is_unsupported() -> None:
     envelope = await (await searcher({"alpha": FixtureBehaviour(results=ONE)}))(file_types=["pdf"], region="de")
     for name in ("file_types", "region"):
@@ -299,6 +322,7 @@ async def test_a_requested_constraint_the_provider_did_not_report_is_unsupported
         }
 
 
+@pytest.mark.gate("F-G07")
 async def test_domain_constraints_are_applied_locally_including_subdomains() -> None:
     items = (
         d(1, "https://docs.example.org/a"),
@@ -319,6 +343,7 @@ async def test_domain_constraints_are_applied_locally_including_subdomains() -> 
     assert search.calls["alpha"].requests[0].include_domains == ("Example.ORG.",)
 
 
+@pytest.mark.gate("F-G07")
 async def test_ip_address_domains_match_exactly() -> None:
     items = (d(1, "https://[2001:db8::1]/a"), d(2, "https://192.0.2.7/b"), d(3, "https://a.test/c"))
     envelope = await (await searcher({"alpha": FixtureBehaviour(results=items)}))(
@@ -329,6 +354,7 @@ async def test_ip_address_domains_match_exactly() -> None:
     assert urls(suffix) == []
 
 
+@pytest.mark.gate("F-G07")
 async def test_date_constraints_keep_undated_results_and_say_so() -> None:
     items = (
         d(1, "https://a.test/in", metadata=Metadata(published_at="2025-06-01")),
@@ -346,6 +372,7 @@ async def test_date_constraints_keep_undated_results_and_say_so() -> None:
         assert "1 result(s) without a publication date were kept" in found["detail"]
 
 
+@pytest.mark.gate("F-G07")
 async def test_date_constraints_over_fully_dated_results_are_locally_applied() -> None:
     items = (d(1, "https://a.test/in", metadata=Metadata(published_at="2025-06-01")),)
     envelope = await (await searcher({"alpha": FixtureBehaviour(results=items)}))(date_from="2025-01-01")
@@ -363,6 +390,7 @@ async def test_date_constraints_over_fully_dated_results_are_locally_applied() -
         ({"date_from": "2026-02-01", "date_to": "2026-01-01"}, "/date_from"),
     ],
 )
+@pytest.mark.gate("F-G07")
 async def test_invalid_constraints_are_rejected_before_any_search(arguments: dict[str, Any], location: str) -> None:
     search = await searcher({"alpha": FixtureBehaviour(results=ONE)})
     envelope = await search(**arguments)
@@ -407,6 +435,7 @@ async def test_the_provider_deadline_is_the_lowest_of_request_global_and_instanc
 # Explicit limitations
 
 
+@pytest.mark.gate("F-G16")
 async def test_retrieval_is_reported_unsupported_with_discovery_kept_as_partial() -> None:
     envelope = await (await searcher({"alpha": FixtureBehaviour(results=ONE)}))(
         retrieve={"max_sources": 2, "representation": "text"}
@@ -434,6 +463,7 @@ async def test_async_requests_without_an_operation_store_are_refused_without_sea
     assert search.calls["alpha"].requests == []
 
 
+@pytest.mark.gate("F-G07")
 async def test_results_beyond_the_output_limit_are_omitted_and_reported() -> None:
     many = tuple(d(rank, f"https://a.test/{rank}", snippet="x" * 200) for rank in range(1, 21))
     search = await searcher({"alpha": FixtureBehaviour(results=many)})

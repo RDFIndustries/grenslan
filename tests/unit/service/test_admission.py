@@ -9,6 +9,8 @@ import pytest
 
 from grenslan.service.admission import Admission, AdmissionRefused
 
+pytestmark = pytest.mark.gate("F-G11")
+
 
 def admission(max_concurrent: int = 2, per_application: int = 2, waiting: int = 4) -> Admission:
     return Admission(max_concurrent=max_concurrent, max_per_application=per_application, max_waiting=waiting)

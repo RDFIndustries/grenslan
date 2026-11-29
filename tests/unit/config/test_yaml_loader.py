@@ -6,6 +6,8 @@ import pytest
 
 from grenslan.config.yaml_loader import ConfigSyntaxError, load_config_text
 
+pytestmark = pytest.mark.gate("F-G15")
+
 LIMIT = 64 * 1024
 
 

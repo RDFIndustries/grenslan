@@ -65,6 +65,7 @@ async def terminal(http: httpx2.AsyncClient, name: str, operation_id: str) -> di
     raise AssertionError("the operation did not finish")
 
 
+@pytest.mark.gate("F-G18")
 async def test_async_search_is_accepted_with_202_and_completes(material: TlsMaterial) -> None:
     async with (
         running_server(material, operations=True, extra_credentials=CALLERS) as server,
@@ -82,6 +83,7 @@ async def test_async_search_is_accepted_with_202_and_completes(material: TlsMate
         assert results.json()["result"]["output"]["tool_name"] == "web_search"
 
 
+@pytest.mark.gate("F-G18")
 async def test_async_disconnect_does_not_cancel(material: TlsMaterial) -> None:
     gate = asyncio.Event()
     async with running_server(material, gate=gate, operations=True, extra_credentials=CALLERS) as server:
@@ -95,6 +97,7 @@ async def test_async_disconnect_does_not_cancel(material: TlsMaterial) -> None:
         assert server.handler.cancelled is False
 
 
+@pytest.mark.gate("F-G05")
 async def test_three_applications_identical_agent_names_isolated(material: TlsMaterial) -> None:
     async with (
         running_server(material, operations=True, extra_credentials=CALLERS) as server,
@@ -120,6 +123,7 @@ async def test_three_applications_identical_agent_names_isolated(material: TlsMa
         assert len(bodies) == 1
 
 
+@pytest.mark.gate("F-G05")
 async def test_revoked_credential_operation_reads_as_not_found_for_its_replacement(material: TlsMaterial) -> None:
     gate = asyncio.Event()
     async with (

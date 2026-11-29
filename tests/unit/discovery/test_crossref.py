@@ -12,6 +12,8 @@ from grenslan.providers.registry import ConfigurationProblem
 
 from discovery_fixtures import context, instance, no_pause, ok, request, scripted, started
 
+pytestmark = pytest.mark.gate("F-G09")
+
 WORK = {
     "DOI": "10.1000/xyz123",
     "URL": "https://doi.org/10.1000/xyz123",

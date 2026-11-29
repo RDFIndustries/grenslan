@@ -11,6 +11,8 @@ from grenslan.providers.contract import Discovery, Metadata
 
 from discovery_fixtures import context, instance, no_pause, ok, request, scripted, started, status
 
+pytestmark = pytest.mark.gate("F-G09")
+
 WORK = {
     "id": "https://openalex.org/W2741809807",
     "doi": "https://doi.org/10.1000/xyz123",

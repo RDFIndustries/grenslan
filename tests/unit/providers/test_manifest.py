@@ -14,6 +14,8 @@ from grenslan.providers.manifest import ManifestError, load_manifest, running_pl
 
 from fixture_providers import FIXTURE_MANIFEST, Calls, FixtureBehaviour, FixtureSearchProvider
 
+pytestmark = pytest.mark.gate("F-G15")
+
 DESCRIPTION = FixtureSearchProvider("p", FixtureBehaviour(), Calls()).describe()
 
 

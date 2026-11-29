@@ -24,6 +24,8 @@ from grenslan.service.profiles import profile_tools
 
 from discovery_fixtures import context, request
 
+pytestmark = pytest.mark.gate("F-G09")
+
 SAMPLE = Path(__file__).parents[3] / "examples" / "providers.yaml"
 ADAPTERS = ("arxiv", "crossref", "pubmed", "openalex", "github")
 
@@ -74,6 +76,7 @@ def test_a_credential_for_a_provider_that_takes_none_is_refused_at_registration(
         registry.check(validate_provider_config(data, registry.specs()))
 
 
+@pytest.mark.gate("F-G14")
 async def test_a_token_from_the_secrets_directory_reaches_the_api(tmp_path: Path) -> None:
     secrets = tmp_path / "secrets"
     secrets.mkdir(mode=0o755)
@@ -108,6 +111,7 @@ async def test_a_token_from_the_secrets_directory_reaches_the_api(tmp_path: Path
     assert server.routes.seen[-1].headers["authorization"] == "Bearer fixture-token-from-file"
 
 
+@pytest.mark.gate("F-G14")
 async def test_without_a_readable_secret_the_provider_is_unavailable(tmp_path: Path) -> None:
     data = with_github_token(sample())
     data["providers"] = {"github": {**data["providers"]["github"], "enabled": True}}

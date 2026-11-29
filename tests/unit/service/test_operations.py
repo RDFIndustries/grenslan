@@ -16,6 +16,8 @@ from grenslan.service.execution import CancelReason, cancellation_outcome
 from fixture_providers import FixtureBehaviour
 from search_fixtures import d
 
+pytestmark = pytest.mark.gate("F-G18")
+
 FAST = FixtureBehaviour(results=(d(1, "https://fast.example/a"),))
 SLOW = FixtureBehaviour(results=(d(1, "https://slow.example/a"),), search_delay=30)
 NOT_FOUND = {"code": "not_found", "message": "the operation does not exist or is not available to this caller"}
@@ -93,6 +95,7 @@ async def test_running_operation_has_no_output_and_reports_progress() -> None:
         await h.cancel(operation_id)
 
 
+@pytest.mark.gate("F-G11")
 async def test_cancel_running_is_requested_and_keeps_partial_results() -> None:
     async with harness({"fast": FAST, "slow": SLOW}) as h:
         operation_id = await h.start()
@@ -109,6 +112,7 @@ async def test_cancel_running_is_requested_and_keeps_partial_results() -> None:
         assert "cancelled" in [issue["code"] for issue in results["result"]["operation_issues"]]
 
 
+@pytest.mark.gate("F-G11")
 async def test_cancel_queued_is_immediate() -> None:
     async with harness({"slow": SLOW}, max_concurrent=1) as h:
         first = await h.start()
@@ -154,6 +158,7 @@ async def test_results_larger_than_requested_are_omitted() -> None:
         assert "resource_limit" in [issue["code"] for issue in results["issues"]]
 
 
+@pytest.mark.gate("F-G05")
 async def test_foreign_unknown_and_expired_ids_are_identical() -> None:
     async with harness({"fast": FAST}) as h:
         mine = await h.start()
@@ -177,6 +182,7 @@ async def test_foreign_unknown_and_expired_ids_are_identical() -> None:
         assert len({str(sorted(without_request_id(a.envelope).items())) for a in answers if a.envelope}) == 1
 
 
+@pytest.mark.gate("F-G05")
 async def test_lost_originating_tool_permission_hides_operation() -> None:
     async with harness({"fast": FAST}) as h:
         operation_id = await h.start()
@@ -193,6 +199,7 @@ async def test_lost_originating_tool_permission_hides_operation() -> None:
         assert answer.kind is DispatchKind.NOT_FOUND
 
 
+@pytest.mark.gate("F-G11")
 async def test_operation_bounds_refuse_with_resource_limit() -> None:
     async with harness({"slow": SLOW}, max_operations=2, max_operations_per_application=1) as h:
         await h.start()

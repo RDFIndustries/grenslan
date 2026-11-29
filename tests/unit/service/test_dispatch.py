@@ -91,6 +91,7 @@ async def test_unknown_tool_has_no_envelope(registry: ToolRegistry) -> None:
     assert outcome.envelope is None
 
 
+@pytest.mark.gate("F-G04", "F-G16")
 async def test_unpermitted_tool_is_forbidden_and_not_executed(registry: ToolRegistry) -> None:
     handler = completed_search()
     dispatcher = make(registry, {"web_search": handler}, policy=AllowOnly(frozenset()))
@@ -102,6 +103,7 @@ async def test_unpermitted_tool_is_forbidden_and_not_executed(registry: ToolRegi
     assert handler.calls == []
 
 
+@pytest.mark.gate("F-G16")
 async def test_tool_outside_profile_is_not_executed(registry: ToolRegistry) -> None:
     handler = completed_search()
     dispatcher = make(registry, {"web_search": handler}, profile=profile_tools("custom", custom={"web_open"}))
@@ -114,6 +116,7 @@ async def test_tool_outside_profile_is_not_executed(registry: ToolRegistry) -> N
 
 
 @pytest.mark.parametrize("tool", sorted(MINIMAL_REQUESTS))
+@pytest.mark.gate("F-G16")
 async def test_unimplemented_tool_reports_unsupported_capability(registry: ToolRegistry, tool: str) -> None:
     outcome = await make(registry, {}).invoke(tool, MINIMAL_REQUESTS[tool], CONTEXT)
     assert outcome.kind is DispatchKind.OUTCOME
@@ -133,6 +136,7 @@ async def test_schema_invalid_input_is_rejected_before_execution(registry: ToolR
     assert handler.calls == []
 
 
+@pytest.mark.gate("F-G04")
 async def test_forged_identity_argument_is_rejected(registry: ToolRegistry) -> None:
     handler = completed_search()
     outcome = await make(registry, {"web_search": handler}).invoke(
@@ -152,6 +156,7 @@ async def test_semantic_issues_reject_before_execution(registry: ToolRegistry) -
     assert handler.calls == []
 
 
+@pytest.mark.gate("F-G04")
 async def test_successful_invocation_passes_trusted_context_and_arguments(registry: ToolRegistry) -> None:
     handler = completed_search()
     outcome = await make(registry, {"web_search": handler}).invoke("web_search", {"query": "x"}, CONTEXT)
@@ -209,6 +214,7 @@ async def test_partial_without_issue_becomes_internal_error(registry: ToolRegist
     assert outcome.envelope["issues"][0]["code"] == IssueCode.INTERNAL_ERROR.value
 
 
+@pytest.mark.gate("F-G10")
 async def test_genuine_empty_result_is_completed_not_failure(registry: ToolRegistry) -> None:
     outcome = await make(registry, {"web_search": completed_search()}).invoke("web_search", {"query": "x"}, CONTEXT)
     assert outcome.envelope is not None
@@ -245,6 +251,7 @@ async def test_body_dispatch_for_unknown_tool_does_not_parse(registry: ToolRegis
     assert outcome.kind is DispatchKind.UNKNOWN_TOOL
 
 
+@pytest.mark.gate("F-G16")
 async def test_exposed_tools_are_implemented_profiled_and_permitted(registry: ToolRegistry) -> None:
     handlers = {"web_search": completed_search(), "web_open": completed_search(), "document_read": completed_search()}
     dispatcher = make(

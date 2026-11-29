@@ -12,6 +12,8 @@ from grenslan.config.loader import ConfigLoadError, load_provider_config_file
 
 from config_fixtures import IMPLEMENTATIONS, connected_config
 
+pytestmark = pytest.mark.gate("F-G15")
+
 DOCS_SCHEMA = Path(__file__).resolve().parents[3] / "docs" / "contracts" / "PROVIDER_CONFIG_SCHEMA.json"
 
 

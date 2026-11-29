@@ -10,6 +10,7 @@ The development and reference image runs Grenslan's service with bundled SearXNG
 | `seccomp.py` | Regenerates `seccomp.json`. Run with `--check` to verify it is current. |
 | `NOTICE.md` | Installed as `/usr/share/doc/grenslan/NOTICE.md`, with all third-party notices. |
 | `smoke-test.sh` | Isolation smoke test for a built image. |
+| `certificate-restart-test.sh` | Replaces the mounted certificate and restarts the container, without rebuilding the image. |
 | `offline-install-test.sh` | Installs both environments with no network, from a hash-verified wheelhouse and a local SearXNG mirror. |
 
 ## Build
@@ -223,6 +224,14 @@ The test runs the image on a temporary internal Docker network with an untrusted
 - the egress proxy refuses unlisted hosts, metadata, loopback and Grenslan itself;
 - there is no Docker socket;
 - `docker stop` shuts down cleanly.
+
+## Certificate replacement test
+
+```sh
+docker/certificate-restart-test.sh grenslan:dev
+```
+
+The test starts the image with a throwaway certificate A mounted, replaces the mounted files with certificate B from the same CA, and restarts the container. From a probe container on a temporary internal network it checks that the service presents A, then B, both verified against the CA; that the same image served both; and that a client without the CA refuses the certificate.
 
 ## Source and notices
 

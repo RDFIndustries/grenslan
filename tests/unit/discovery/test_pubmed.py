@@ -11,6 +11,8 @@ from grenslan.providers.contract import Discovery, Metadata
 
 from discovery_fixtures import context, instance, no_pause, ok, request, scripted, started, status
 
+pytestmark = pytest.mark.gate("F-G09")
+
 
 def searched(*ids: str, count: int | None = None) -> dict[str, Any]:
     return {

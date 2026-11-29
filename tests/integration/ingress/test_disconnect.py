@@ -16,7 +16,7 @@ from grenslan.service.execution import CancelReason
 from ingress_fixtures import TOKEN, RunningServer, running_server
 from tls_fixtures import TlsMaterial, make_tls_material
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.gate("F-G18")]
 
 VERSION = "2026-07-28"
 

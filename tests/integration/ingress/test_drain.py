@@ -22,7 +22,7 @@ from grenslan.service.admission import Admission
 from ingress_fixtures import RunningServer, running_server
 from tls_fixtures import TlsMaterial, make_tls_material
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.gate("F-G18")]
 
 TOOLS = frozenset({"web_search", "operation_status", "operation_results", "operation_cancel"})
 TOKEN = "test-token-drain-" + "d" * 32

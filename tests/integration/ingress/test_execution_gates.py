@@ -19,7 +19,7 @@ from grenslan.service.dispatch import Invocation
 from fixture_providers import FixtureBehaviour
 from search_fixtures import d, searcher
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.gate("F-G11")]
 
 SAMPLE = Path(__file__).parents[3] / "examples" / "providers.yaml"
 

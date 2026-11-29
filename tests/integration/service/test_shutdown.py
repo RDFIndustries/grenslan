@@ -19,7 +19,7 @@ from grenslan.providers.contract import Discovery
 from fixture_providers import FixtureBehaviour, FixtureSet, fixture_config
 from service_fixtures import QOR_TOKEN, service_data
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.gate("F-G18")]
 
 FAST = FixtureBehaviour(results=(Discovery(original_rank=1, url="https://example.org/a", title="Fast"),))
 SLOW = FixtureBehaviour(search_delay=20.0)

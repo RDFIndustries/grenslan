@@ -11,6 +11,8 @@ from grenslan.config.secrets import MAX_CA_BYTES, MAX_SECRET_BYTES, SecretStore,
 
 from tls_fixtures import make_tls_material
 
+pytestmark = pytest.mark.gate("F-G14")
+
 TOKEN = "ghp_EXAMPLEexample0123456789"  # noqa: S105 - a fixture, not a credential
 
 

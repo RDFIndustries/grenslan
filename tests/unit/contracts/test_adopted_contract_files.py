@@ -51,12 +51,14 @@ def test_registry_declares_draft_2020_12() -> None:
     assert REGISTRY["$schema"] == "https://json-schema.org/draft/2020-12/schema"
 
 
+@pytest.mark.gate("F-G01")
 def test_registry_lists_32_tools() -> None:
     assert len(TOOL_NAMES) == 32
 
 
 @pytest.mark.parametrize("tool", TOOL_NAMES)
 @pytest.mark.parametrize("direction", ["inputSchema", "outputSchema"])
+@pytest.mark.gate("F-G01")
 def test_tool_schema_projects_to_valid_object_schema(tool: str, direction: str) -> None:
     schema = _project(REGISTRY["tools"][tool][direction]["$ref"])
     assert schema["type"] == "object"
@@ -77,6 +79,7 @@ def test_format_checker_has_uri_support_without_gpl_extra() -> None:
     assert not FormatChecker().conforms("not a uri", "uri")
 
 
+@pytest.mark.gate("F-G01")
 def test_provider_config_schema_is_valid_draft_2020_12() -> None:
     config = json.loads((CONTRACTS / "PROVIDER_CONFIG_SCHEMA.json").read_text(encoding="utf-8"))
     Draft202012Validator.check_schema(config)

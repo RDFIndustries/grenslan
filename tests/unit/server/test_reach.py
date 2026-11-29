@@ -13,6 +13,8 @@ from grenslan.server.oauth import AccessTokenValidator, TokenPolicy, TrustedIssu
 
 from jwt_fixtures import ISSUER, RESOURCE, SigningKey, claims, rsa_key
 
+pytestmark = pytest.mark.gate("F-G05")
+
 OWNER = ("app-a", "user-1", "agent-1", None)
 TOOLS = frozenset({"web_search", "operation_status"})
 

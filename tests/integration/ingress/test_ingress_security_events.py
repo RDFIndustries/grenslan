@@ -17,7 +17,7 @@ from ingress_fixtures import ALLOWED_ORIGIN, TOKEN, RunningServer, running_serve
 from jwt_fixtures import ISSUER, RESOURCE, SigningKey, claims, rsa_key
 from tls_fixtures import TlsMaterial, make_tls_material
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.gate("F-G14")]
 VERSION = "2026-07-28"
 REJECTED_IDENTITY = "mallory-identity-value"
 

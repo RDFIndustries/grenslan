@@ -20,6 +20,8 @@ from grenslan.service.profiles import profile_tools
 
 from fixture_providers import FixtureBehaviour, FixtureSet, fixture_config
 
+pytestmark = pytest.mark.gate("F-G16")
+
 REGISTRY = ToolRegistry.load()
 SEARCH_TOOLS = ("web_search", "image_search")
 EVERYTHING = frozenset(REGISTRY.tool_names)
@@ -133,6 +135,7 @@ async def test_one_working_provider_keeps_the_function_enabled() -> None:
     assert by_name(await capabilities(providers, config))["web_search"]["status"] == "enabled"
 
 
+@pytest.mark.gate("F-G19")
 async def test_no_enabled_provider_means_disabled() -> None:
     providers, config = await providers_for(FixtureSet(), "spare", disabled=("spare",))
     assert by_name(await capabilities(providers, config))["web_search"]["status"] == "disabled"
