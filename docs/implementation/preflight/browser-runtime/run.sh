@@ -53,6 +53,7 @@ run() {
     b2) for p in candidate shipped no-userns; do
           in_container "$PROFILES/$p.json" python sandbox_spike.py
         done ;;
+    b3-trace) in_container "$PROFILES/diagnostic.json" python seccomp_spike.py --trace ;;
     b3) for p in "$PROFILES"/candidate.json "$PROFILES"/without-*.json; do
           in_container "$p" python seccomp_spike.py
         done ;;

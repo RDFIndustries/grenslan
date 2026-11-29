@@ -49,14 +49,15 @@ class Confined:
 
 def start_confined(directory: Path, command: list[str], *, egress_socket: Path | None = None,
                    wait_for_port: bool = False, rlimit_data: int | None = None,
-                   env: dict[str, str] | None = None) -> Confined:
+                   env: dict[str, str] | None = None, wrapper: list[str] | None = None) -> Confined:
     control = directory / "control.sock"
     argv = [sys.executable, str(HERE / "confine_browser.py"), "--relay-port", str(RELAY_PORT),
             "--egress-socket", str(egress_socket or directory / "no-egress.sock"),
             "--control-socket", str(control), "--control-port", str(CONTROL_PORT)]
     if rlimit_data is not None:
         argv += ["--rlimit-data", str(rlimit_data)]
-    process = subprocess.Popen([*argv, "--", *command], stdout=subprocess.PIPE, env={**os.environ, **(env or {})})
+    process = subprocess.Popen([*(wrapper or []), *argv, "--", *command], stdout=subprocess.PIPE,
+                               env={**os.environ, **(env or {})}, start_new_session=True)
     confined = Confined(directory, process, control)
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and process.poll() is None:
@@ -81,13 +82,23 @@ def _control_answers(control: Path) -> bool:
 
 
 def stop_confined(confined: Confined) -> None:
+    # The launcher makes no PID namespace, so Chromium's processes can outlive it;
+    # the whole session (process group) is signalled.
+    group = confined.process.pid
     if confined.process.poll() is None:
         confined.process.send_signal(signal.SIGTERM)
         try:
             confined.process.wait(timeout=10)
         except subprocess.TimeoutExpired:
-            confined.process.kill()
-            confined.process.wait(timeout=10)
+            pass
+    for number in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(group, number)
+        except ProcessLookupError:
+            break
+        time.sleep(1)
+    if confined.process.poll() is None:
+        confined.process.wait(timeout=10)
     if confined.process.stdout is not None:
         confined.process.stdout.close()
     shutil.rmtree(confined.directory, ignore_errors=True)
@@ -158,7 +169,7 @@ def build_nss_db(home: Path, anchors: list[Path]) -> None:
 
 def start_worker(egress_socket: Path | None, *, chromium_args: list[str] | None = None,
                  anchors: list[Path] | None = None, rlimit_data: int | None = None,
-                 extra_options: dict[str, Any] | None = None) -> Worker:
+                 extra_options: dict[str, Any] | None = None, wrapper: list[str] | None = None) -> Worker:
     directory = worker_directory()
     home, downloads = directory / "home", directory / "downloads"
     home.mkdir(mode=0o700)
@@ -170,7 +181,8 @@ def start_worker(egress_socket: Path | None, *, chromium_args: list[str] | None 
                "timeout": 30000, **(extra_options or {})}
     env = {"HOME": str(home), "PLAYWRIGHT_DRIVER_PACKAGE": str(DRIVER / "package")}
     confined = start_confined(directory, [str(DRIVER / "node"), str(HERE / "launch_server.js"), json.dumps(options)],
-                              egress_socket=egress_socket, rlimit_data=rlimit_data, env=env)
+                              egress_socket=egress_socket, rlimit_data=rlimit_data, env=env,
+                              wrapper=wrapper)
     worker = Worker(confined.directory, confined.process, confined.control_socket, home=home, downloads=downloads)
     assert worker.process.stdout is not None
     line = worker.process.stdout.readline().decode().strip()
@@ -195,6 +207,8 @@ class ProcessInfo:
     ppid: int
     cmdline: list[str]
     seccomp: str | None
+    seccomp_filters: int
+    nspid: list[int]
     namespaces: dict[str, str | None]
 
     @property
@@ -223,37 +237,50 @@ def browser_processes() -> list[ProcessInfo]:
         except OSError:
             continue
         arguments = [a.decode(errors="replace") for a in cmdline if a]
+        if len(arguments) == 1:  # Chromium rewrites its command line into one space-joined string
+            arguments = arguments[0].split(" ")
         if not arguments or not arguments[0].endswith(BROWSER_EXECUTABLE):
             continue
         fields = dict(line.split(":\t", 1) for line in status.splitlines() if ":\t" in line)
         pid = int(entry.name)
         found.append(ProcessInfo(pid, int(fields.get("PPid", "0")), arguments, fields.get("Seccomp", "").strip() or None,
+                                 int(fields.get("Seccomp_filters", "0").strip() or 0),
+                                 [int(n) for n in fields.get("NSpid", "").split()],
                                  {kind: _namespace(pid, kind) for kind in ("user", "pid", "net")}))
     return sorted(found, key=lambda p: p.pid)
 
 
 def assert_sandboxed(processes: list[ProcessInfo]) -> dict[str, Any]:
-    """Evidence that every renderer is in Chromium's sandbox; raises AssertionError if not."""
+    """Evidence that every renderer is in Chromium's sandbox; raises AssertionError if not.
+
+    Every process in the container already has Docker's seccomp filter, so
+    ``Seccomp: 2`` alone proves nothing. A sandboxed renderer has more
+    seccomp filters than the browser process (Chromium's own BPF policy on
+    top) and sits in a deeper PID namespace (more ``NSpid`` entries).
+    """
     browsers = [p for p in processes if p.kind == "browser"]
     renderers = [p for p in processes if p.kind == "renderer"]
-    evidence = {
-        "processes": [{"pid": p.pid, "kind": p.kind, "seccomp": p.seccomp, "namespaces": p.namespaces} for p in processes],
+    evidence: dict[str, Any] = {
+        "processes": [{"pid": p.pid, "kind": p.kind, "seccomp": p.seccomp, "seccomp_filters": p.seccomp_filters,
+                       "nspid": p.nspid, "namespaces": p.namespaces} for p in processes],
         "no_sandbox_flag": [p.pid for p in processes if "--no-sandbox" in p.cmdline],
     }
     problems = []
-    if not browsers:
-        problems.append("no browser process")
+    if len(browsers) != 1:
+        problems.append(f"{len(browsers)} browser processes")
     if not renderers:
         problems.append("no renderer process")
     if evidence["no_sandbox_flag"]:
         problems.append("--no-sandbox present")
-    for renderer in renderers:
-        if renderer.seccomp != "2":
-            problems.append(f"renderer {renderer.pid} Seccomp {renderer.seccomp}")
-        for browser in browsers:
-            for kind in ("user", "pid"):
-                if renderer.namespaces[kind] == browser.namespaces[kind]:
-                    problems.append(f"renderer {renderer.pid} shares the browser's {kind} namespace")
+    for browser in browsers[:1]:
+        for renderer in renderers:
+            if renderer.seccomp != "2" or renderer.seccomp_filters <= browser.seccomp_filters:
+                problems.append(f"renderer {renderer.pid} has no seccomp filter beyond the browser's")
+            if len(renderer.nspid) <= len(browser.nspid):
+                problems.append(f"renderer {renderer.pid} is not in a deeper PID namespace")
+            readable = all(not str(v).startswith("unreadable") for v in (renderer.namespaces["user"], browser.namespaces["user"]))
+            if readable and renderer.namespaces["user"] == browser.namespaces["user"]:
+                problems.append(f"renderer {renderer.pid} shares the browser's user namespace")
     evidence["problems"] = problems
     if problems:
         raise AssertionError(json.dumps(evidence))
@@ -271,3 +298,30 @@ def assert_clean(worker: Confined) -> dict[str, Any]:
     if remaining or evidence["directory_left"]:
         raise AssertionError(json.dumps(evidence))
     return evidence
+
+
+SIOCSIFADDR = 0x8916
+SIOCSIFNETMASK = 0x891C
+
+
+def enter_outer_namespace(addresses: list[str]) -> None:
+    """Move this process into new user and network namespaces with ``addresses`` on loopback.
+
+    Keeps the real user and group IDs (Chromium refuses a sandboxed launch as
+    uid 0). Must run before any thread starts. Addresses are IPv4 aliases of
+    ``lo`` set by ioctl, which needs only the capabilities this process has
+    in its own new namespace.
+    """
+    import fcntl
+    import struct
+
+    from grenslan.searxng.confine import bring_up_loopback, enter_namespaces
+
+    enter_namespaces()
+    bring_up_loopback()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
+        for number, address in enumerate(addresses):
+            name = f"lo:{number}".encode()
+            fcntl.ioctl(control, SIOCSIFADDR, struct.pack("16sHH4s8x", name, socket.AF_INET, 0, socket.inet_aton(address)))
+            fcntl.ioctl(control, SIOCSIFNETMASK,
+                        struct.pack("16sHH4s8x", name, socket.AF_INET, 0, socket.inet_aton("255.255.255.255")))
