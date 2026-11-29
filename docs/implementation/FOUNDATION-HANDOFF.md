@@ -43,7 +43,7 @@ An operator can add further providers through the launcher pattern in EXTENSIONS
 | Slow tests too (clean-environment install) | `scripts/check.sh --run-slow` |
 | One gate's tests | `uv run pytest --gate F-G05` |
 | All gate evidence, with a dated report | `scripts/gate-evidence.sh` |
-| Container image | `docker build --network=host -f docker/Dockerfile -t grenslan:dev .` |
+| Container image | `docker build -f docker/Dockerfile -t grenslan:dev .` |
 | Container checks | `docker/smoke-test.sh IMAGE`, `docker/certificate-restart-test.sh IMAGE`, `docker/offline-install-test.sh` |
 
 The gate run makes no live provider calls. The offline-install test's preparation step downloads the hash-locked packages and SearXNG's pinned commit before installing with no network. Verified versions are recorded in the report's environment table: Python 3.12.3, uv 0.13.10, mcp 2.3.0, Starlette 1.10.0, uvicorn 0.54.0, AnyIO 4.16.0, httpx2 2.16.2 and SearXNG 2026.9.21+df67eb6c2.
@@ -67,7 +67,6 @@ Operator setup: [`SERVICE-CONFIGURATION.md`](SERVICE-CONFIGURATION.md) covers th
 - **Untested hosts:** arm64, rootless Docker, and Windows and macOS Docker.
 - **Admission fairness** is per application only. Many users of one application share its limit, so a busy application can delay its own users' searches (EXECUTION-DESIGN E1, "Fairness", with sizing guidance).
 - **Execution and cache defaults** are illustrative values in the sample configuration, not measured recommendations.
-- **The host's `docker0` bridge is missing** (a host fault, not Grenslan's). Builds use `--network=host`; the container tests use their own internal networks and are unaffected.
 - **Live checks** of the hosted APIs were anonymous only; keyed behaviour is unverified (`preflight/PROVIDER-APIS.md`).
 
 ## 7. Deferred work

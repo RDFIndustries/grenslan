@@ -40,7 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "tests" / "gates.toml"
 EVIDENCE = ROOT / "docs" / "implementation" / "evidence"
 IMAGE = "grenslan:gate"
-BUILD = ("docker", "build", "--network=host", "-f", "docker/Dockerfile", "-t", IMAGE, ".")
+BUILD = ("docker", "build", "-f", "docker/Dockerfile", "-t", IMAGE, ".")
 EXTERNAL_TIMEOUT_SECONDS = 1800
 GATE_IDS = tuple(f"F-G{number:02d}" for number in range(1, 21))
 CITABLE = frozenset({"F-G09"})

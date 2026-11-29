@@ -2,7 +2,7 @@
 #
 # title and t_refs are copied from the PRP-001 §8 gate table. Each [[F-Gnn.external]]
 # entry is a portion run by scripts/gate-evidence.sh outside pytest:
-#   precondition "docker-image": runs only if the image builds (docker build --network=host),
+#   precondition "docker-image": runs only if the image builds (docker build),
 #     otherwise the portion is BLOCKED;
 #   precondition "cited": recorded evidence quoted with its date and source, not re-run.
 

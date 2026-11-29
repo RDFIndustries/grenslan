@@ -32,7 +32,7 @@ The other 26 tools in the contract, including retrieval, browsing, document proc
 Build the image, then run it as [`docker/README.md`](docker/README.md) describes. [`SERVICE-CONFIGURATION.md`](docs/implementation/SERVICE-CONFIGURATION.md) covers TLS, credentials, providers and every other setting. The image can issue a certificate (`grenslan tls new`) and a consumer token:
 
 ```sh
-docker build --network=host -f docker/Dockerfile -t grenslan:dev .
+docker build -f docker/Dockerfile -t grenslan:dev .
 # Prints a token for the consumer and the token_sha256 line for the service file.
 docker run --rm --network none --entrypoint grenslan grenslan:dev credential new
 ```

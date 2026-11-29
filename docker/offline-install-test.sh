@@ -31,8 +31,8 @@ result() {
 as_me=(--user "$(id -u):$(id -g)" -e HOME=/tmp -v "$root:/src:ro" -v "$work:/work" -w /src)
 
 # 1. Connected preparation.
-docker build -q --network host -f "$root/docker/Dockerfile" --target tools -t "$tools" "$root" >/dev/null
-docker run --rm --network host "${as_me[@]}" "$tools" sh -euc '
+docker build -q -f "$root/docker/Dockerfile" --target tools -t "$tools" "$root" >/dev/null
+docker run --rm "${as_me[@]}" "$tools" sh -euc '
     mkdir -p /work/wheels/grenslan /work/wheels/searxng /work/project
     uv export --frozen --no-dev --no-emit-project --format requirements-txt --output-file /work/requirements.txt -q
     python -m pip download -q --disable-pip-version-check --no-deps --require-hashes \
