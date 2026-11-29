@@ -3,10 +3,10 @@
 | Attribute | Value |
 |---|---|
 | Date | 2026-11-29 (UTC) |
-| Scope | PRP-002 §5 R01: foundation checkpoint (gate R-G01) and the shared controlled test fixtures |
+| Scope | PRP-002 §5 R01: foundation checkpoint (gate R-G01), the shared controlled test fixtures and the direct HTTP(S) acquisition preflight |
 | Architecture | v0.1, Revision 12, Checkpoint 011 |
 | PRP-002 | Adopted by the maintainer, 2026-11-28 (§10) |
-| Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5) and controlled fixtures (§2). Open: direct HTTP(S) acquisition, browser runtime (pin, sandbox, seccomp, AppArmor profile, egress) and alternative browser evaluation, which later sections will record |
+| Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2) and direct HTTP(S) acquisition (§3; proposals in §3.8 await approval). Open: browser runtime (pin, sandbox, seccomp, AppArmor profile, egress) and alternative browser evaluation, which later sections will record |
 | Runtime acceptance | Unchanged: 12 verified, 58 partial (foundation portion), 50 unverified, of 120 ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
 
 ## 1. Foundation checkpoint (R-G01)
@@ -109,7 +109,7 @@ This rerun is the R-G01 evidence of record.
 
 ## 2. Controlled fixtures
 
-PRP-002 §7 requires probing real network targets with instrumented sentinels: a rejected API call without observed traffic is not enough. These fixtures are shared by the retrieval preflight and the later work packages. All of them listen on loopback only and use test-only certificates.
+PRP-002 §7 requires probing real network targets with instrumented sentinels: a rejected API call without observed traffic is not enough. These fixtures are shared by the retrieval preflight and the later work packages. They listen on loopback, or on addresses that exist only inside a private network namespace with no route off the host, and use test-only certificates.
 
 ### 2.1 Gate tooling
 
@@ -127,16 +127,368 @@ The foundation report's wording is unchanged. A rendering of all twenty foundati
 
 | Fixture | Purpose | Tests | Result on this host |
 |---|---|---|---|
-| `network_fixtures.sentinel()` | Records every TCP connection (and optionally UDP datagram) on chosen loopback addresses, with the first 64 bytes. `assert_untouched()` probes each listener first, and fails if a listener is dead or hit an accept or receive error, so a lost contact cannot pass. Non-loopback addresses are refused | `tests/unit/support/test_network_fixtures.py` | 9 passed, including `::1`. The host has IPv6 loopback; without it the `::1` cases skip as BLOCKED. 5 consecutive runs were stable |
+| `network_fixtures.sentinel()` | Records every TCP connection (and optionally UDP datagram) on chosen loopback addresses, with the first 64 bytes. `assert_untouched()` probes each listener first, and fails if a listener is dead or hit an accept or receive error, so a lost contact cannot pass. Non-loopback addresses are refused, except inside the private namespace below. `port=` fixes the listening port; a scoped link-local address such as `fe80::5%lo` is accepted | `tests/unit/support/test_network_fixtures.py`, `tests/unit/support/test_netns_fixtures.py` | 9 passed, including `::1`. The host has IPv6 loopback; without it the `::1` cases skip as BLOCKED. 5 consecutive runs were stable |
 | `tls_fixtures.make_tls_material(...)` variants | Several DNS and IP names, plus expired, not yet valid and self-signed certificates. `make_unrelated_ca()` provides an untrusted issuer | `tests/unit/support/test_tls_variants.py` | 8 passed. The refusals carry OpenSSL verify codes 10 (expired), 9 (not yet valid), 18 (self-signed), 62 (hostname mismatch) and 20 (unknown issuer) |
 | `outbound_fixtures.SequencedResolver` | Scripted DNS answers per name, one per lookup (the last repeats), with every lookup recorded. Used for DNS change and rebinding | `tests/unit/support/test_outbound_fixtures.py` | Passed |
 | `outbound_fixtures.add_redirect`, `add_redirect_chain` | 301/302/303/307/308 redirects, chains, loops and `Location` values served exactly as given, including malformed ones | `tests/unit/support/test_outbound_fixtures.py` | Passed |
 | `outbound_fixtures.plain_fixture_server()` | Plaintext HTTP origin for operator-authorized HTTP-only sources (AD-428) and downgrade tests | `tests/unit/support/test_outbound_fixtures.py` | Passed |
+| `outbound_fixtures.fixture_server(host=, port=, tls_maximum=)` and `Routes.slow`, `Routes.unsized`, `Routes.closed` | Origins on a chosen address and port (inside the private namespace), a capped TLS version, delayed headers, trickled bodies, bodies without `Content-Length`, and a record of clients that disconnected mid-body | `tests/unit/support/test_outbound_fixtures.py` | Passed |
+| `netns_fixtures.run_in_namespace()` | Runs a test body in a private, unprivileged user and network namespace with chosen addresses on its loopback interface (§3.1) | `tests/unit/support/test_netns_fixtures.py` | 12 passed |
+| `boundary_fixtures` | Shared policy, destination and `attempt()` helpers for boundary tests | Used by `tests/unit/network/test_outbound_*.py` | – |
 
 There are no scripted browser pages yet. They will be added with the browser runtime.
 
-## 3. Open items carried into retrieval
+## 3. Direct acquisition
+
+PRP-002 §4 requires the foundation's outbound client, adapted where necessary, to be proven against every outbound boundary before the direct HTTP(S) retrieval provider (R02) is built on it. §7 requires that proof to observe traffic with sentinels. This section records permanent tests of the client as it stands, five disposable spikes that settle the mechanisms R02 and R03 must add, and the proposals awaiting the maintainer's approval (§3.8). No service code, contract, schema, decision or lock entry was changed.
+
+| Item | Value |
+|---|---|
+| Commits | `431ff1b`..`fa87522` on branch `r01-2-direct-http-preflight`, from `e9f08c0` |
+| Host | As §1.1. User and network namespaces available; iproute2 6.1.0; OpenSSL able to serve TLS 1.1 when asked |
+| Evaluated, not adopted | brotli 1.2.1 (MIT, no dependencies) and dnspython 2.9.2 (ISC, no dependencies), each installed only into a throwaway environment by the spike runner |
+
+### 3.1 Permanent boundary tests
+
+The tests are not yet marked for any gate. R-G12 and R-G13 are written against the direct retrieval provider, so R02 adds the markers and negative-assertion entries once the provider path is exercised too. A test that shows the client is wrong is kept as a strict expected failure naming the gap (§3.7).
+
+**Private namespace harness.** Several forbidden destinations cannot sit on host loopback: private ranges, CGNAT, link-local, metadata and a public address on port 443. `netns_fixtures.run_in_namespace()` forks a child into a new unprivileged user and network namespace, adds the test's addresses to that namespace's `lo`, and runs the test body there, with real sentinels on those addresses. The namespace has no other interface: `test_namespace_has_no_route_off_the_host` shows a connection to 1.1.1.1 fails with no route. A body that raises, exits early or hangs fails the test. A host without user namespaces or `ip` reports the case as BLOCKED, never as passed. The in-namespace "public" address is 9.9.9.9 (`2620:fe::9`), because documentation ranges such as 203.0.113.0/24 are classified non-public.
+
+| File | What it proves | Result | Where |
+|---|---|---|---|
+| `tests/unit/support/test_netns_fixtures.py` | The harness itself: requested addresses present, port 443 bindable, no route off the host, scoped `fe80::5%lo` sentinel, body error, early exit, hang (2 s timeout), BLOCKED without namespaces, skips propagate, the loopback-only guard is unchanged on the host | 12 passed | Namespace and host |
+| `tests/unit/network/test_outbound_boundaries.py` | Positive control: a public TLS origin at 9.9.9.9:443 is reached. Every forbidden answer is denied with its sentinel untouched: 127.0.0.1, 10/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16, metadata v4 and v6 (even where private addresses are allowed), `::1`, `fd00::/8`, scoped `fe80::5`, unspecified, multicast and broadcast answers, IPv4-mapped, NAT64 and 6to4 forms of loopback and metadata, `127.1`, `2130706433`, `0x7f.0.0.1`, `017700000001` and `0177.0.0.1` through the system resolver, bracketed IPv6 literals. Unlisted, zero and out-of-range ports are denied before any lookup | 33 passed | Namespace, except the port cases |
+| `tests/unit/network/test_outbound_rebinding.py` | A name answering 9.9.9.9 and then 127.0.0.1, between requests and on a redirect hop, never reaches the loopback sentinel. A mixed public and private answer is refused with neither address contacted. No answer is `unresolved` | 4 passed | Namespace |
+| `tests/unit/network/test_outbound_redirects.py` | Each of 301, 302, 303, 307 and 308 to a forbidden address is denied with its sentinel untouched. A redirect to an unlisted port is denied and the other server sees nothing. HTTPS→HTTP is denied under the current rule. Loops and over-long chains stop at the limit after exactly six requests. A relative `Location` resolves correctly. A credential is not sent again after a redirect returns to its origin. A malformed `Location` sends no second request | 12 passed, 1 expected failure (gap G1) | Namespace and host |
+| `tests/unit/network/test_outbound_limits.py` | Expired, not-yet-valid, self-signed, wrong-host and unknown-issuer certificates fail as `tls` with no request reaching the server. A server limited to TLS 1.1 is refused. Slow headers and a trickled body hit the total deadline in under 2 s. A body with no `Content-Length` stops at the size limit. Cancellation during connect, headers and body leaves the client usable, and during the body the server observes the disconnect | 12 passed | Host |
+
+Host-name normalisation (case, trailing dot) is already covered by `test_host_names_are_compared_case_insensitively_without_trailing_dot` in `tests/unit/network/test_outbound.py`.
+
+**Can the tests fail?** With a destination that allows private addresses substituted for the forbidden one, the same helper failed with `sentinel was contacted: tcp 10.0.0.5:443`, so a real contact is detected. Each namespace test file also has a positive control on the same harness.
+
+**Commands.**
+
+| When (UTC) | Command | Result |
+|---|---|---|
+| 2026-11-29 | `scripts/check.sh` | Lock, ruff, format and mypy clean; 1919 passed, 2 skipped (slow), 1 expected failure (G1) |
+| 2026-11-29 | `scripts/check.sh --run-slow` | Lock, ruff, format and mypy clean; 1921 passed, 0 skipped, 1 expected failure (G1) |
+
+**Limitation.** The harness forks the test process. When earlier tests have left threads running, Python warns that forking a multi-threaded process may deadlock the child; this was seen for two tests in a full run. A deadlocked child fails on the harness timeout and is never counted as a pass.
+
+### 3.2 S1: streaming capture
+
+**Question.** Can a response be written to a scoped temporary file while being hashed, within byte and cancellation limits, leaving nothing behind on failure?
+
+**Command.** `docs/implementation/preflight/retrieval-http/run.sh s1`, using the project environment. A 200 MiB deterministic body is served from a separate process, and streamed through an `httpcore2` pool built on `PolicyBackend` as `OutboundClient` builds it, into a file opened with `O_CREAT | O_EXCL` and mode 0600 in a fresh `mkdtemp` directory.
+
+```json
+{
+  "body_bytes": 209715200,
+  "full": {
+    "sha256_matches": true,
+    "size": 209715200,
+    "mode": "0o600",
+    "seconds": 0.9,
+    "mib_per_second": 222.3,
+    "peak_rss_kib": 41536,
+    "baseline_rss_kib": 41536
+  },
+  "cancel_at_50_mib": {
+    "outcome": "cancelled",
+    "files_left": [],
+    "descriptors_before": 9,
+    "descriptors_after": 9
+  },
+  "cap_10_mib": {
+    "outcome": "too_large",
+    "files_left": [],
+    "descriptors_before": 9,
+    "descriptors_after": 9
+  }
+}
+```
+
+Memory did not grow while streaming 200 MiB: peak RSS equalled the baseline taken before the transfer. The SHA-256 matched. Cancellation at 50 MiB and the 10 MiB cap each removed the file, and left the descriptor count unchanged.
+
+**Recommendation for R02.** Add a streaming entry point beside `request()`, for example `OutboundClient.stream_to(method, url, sink, *, timeout, max_bytes, budget_handle, credential) -> StreamedResponse`. It applies the same per-hop redirect and credential rules, writes each chunk to a sink that hashes as it writes, charges the budget per chunk as `request()` does, and removes the partial file on any failure, cancellation or limit.
+
+### 3.3 S3: connection-pool isolation
+
+**Question.** Can a pooled connection opened for one consumer context or credential carry another context's request?
+
+**Command.** `run.sh s3`. A keep-alive TLS origin records each request's client port.
+
+```json
+{
+  "shared_client_two_contexts": {
+    "client_ports": [
+      46459,
+      46459
+    ],
+    "connection_reused": true
+  },
+  "cost_over_tls": {
+    "requests": 200,
+    "pool_per_context_ms_per_request": 1.24,
+    "pool_per_context_connections": 1,
+    "pool_per_invocation_ms_per_request": 5.98,
+    "pool_per_invocation_connections": 200
+  }
+}
+```
+
+One `OutboundClient` reused the connection opened by a credentialed request for the next, uncredentialed request (gap G2). Credentials are headers, so they were not resent. But the connection, and any state bound to it, is shared across contexts. Over loopback TLS, a pool kept per context costs 1.06 ms per request; a fresh pool per invocation costs 5.35 ms, mostly the handshake. A first measurement showed about 52 ms for both, an artefact of delayed ACKs with Nagle's algorithm on the fixture server; it was disabled for the run above.
+
+**Recommendation for R02.** Key the pool, or select a client, by (application namespace, user, agent instance, credential identity). Never share connections across those keys. A fresh pool per invocation is the simple fallback where a keyed pool is not yet available.
+
+### 3.4 S2: content decoding
+
+**Question.** What are the "original bytes" of a response sent with `Content-Encoding`, and how are expansion bombs bounded?
+
+**Command.** `run.sh s2`, in a throwaway environment with brotli. Each case runs in its own process so its peak memory is its own. The decoder works in 64 KiB output steps (`zlib` `max_length` and `unconsumed_tail`; brotli `output_buffer_limit`), with a 64 MiB decoded cap and an optional ratio cap of 100 judged only after a threshold of decoded bytes. The gzip bomb is 10 GiB of zeros produced lazily, about 10 MB compressed (gzip cannot exceed a ratio of about 1030); the brotli bomb is 1 GiB of zeros.
+
+| Path | Accept-Encoding | Ratio cap | Ratio judged after (bytes) | Unrequested | Outcome | Encoded | Decoded | Exact | Peak RSS (KiB) |
+|---|---|---|---|---|---|---|---|---|---|
+| `/gzip` | gzip, deflate | 100 | 65,536 | no | stopped: ratio cap | 348 | 116,000 | – | 30,752 |
+| `/gzip` | gzip, deflate | 100 | 1,048,576 | no | decoded | 348 | 116,000 | True | 28,864 |
+| `/deflate-zlib` | gzip, deflate | 100 | 1,048,576 | no | decoded | 336 | 116,000 | True | 28,868 |
+| `/deflate-raw` | gzip, deflate | 100 | 1,048,576 | no | decoded | 330 | 116,000 | True | 28,868 |
+| `/br` | gzip, deflate, br | 100 | 1,048,576 | no | decoded | 41 | 116,000 | True | 29,084 |
+| `/unrequested-gzip` | identity | 100 | 1,048,576 | yes | decoded | 348 | 116,000 | True | 28,868 |
+| `/mislabelled-gzip` | gzip, deflate | 100 | 1,048,576 | no | stopped: invalid gzip data: Error -3 while decompressing data: incorrect header check | 13,032 | 0 | – | 28,872 |
+| `/bomb-gzip` | gzip, deflate | off | 1,048,576 | no | stopped: decoded cap | 65,742 | 67,136,732 | – | 28,992 |
+| `/bomb-gzip` | gzip, deflate | 100 | 1,048,576 | no | stopped: ratio cap | 4,119 | 1,114,112 | – | 28,992 |
+| `/bomb-br` | gzip, deflate, br | off | 1,048,576 | no | stopped: decoded cap | 1,617 | 67,119,776 | – | 33,188 |
+| `/bomb-br` | gzip, deflate, br | 100 | 1,048,576 | no | stopped: ratio cap | 1,617 | 1,080,992 | – | 33,176 |
+
+- Every supported encoding decodes exactly, including raw deflate, which is detected from the first two bytes.
+- A gzip body sent in reply to `Accept-Encoding: identity` arrives regardless; the client can tell it was not requested.
+- A body mislabelled as gzip fails explicitly.
+- Both bombs stop at the decoded cap with flat memory, after reading only about 65 KB (gzip) and 1.6 KB (brotli). With the ratio cap they stop after about 1 MiB.
+- A ratio cap judged after only 64 KiB stopped a legitimate, very repetitive 116 KB text body (ratio 333). Judged after 1 MiB, it passed.
+- A decoder must drain buffered output at the end of the stream and treat a stream that ends early as an error. The spike's first brotli run lost the last 18 KB until it did.
+
+**Recommendation for R02.**
+- The retained original is the decoded entity. Its record also carries the received `Content-Encoding` and the encoded size.
+- Request `Accept-Encoding: gzip, deflate`, or `identity` if decoding is turned off. Decode an unrequested but supported encoding, and record that it was unrequested.
+- An unsupported or invalid encoding fails explicitly: `protocol`, or a new failure kind to be proposed.
+- The decoded-size cap is the primary bound. A ratio cap, if configured, applies only after at least 1 MiB has been decoded.
+- `br` needs brotli, a new dependency, and stays out until the maintainer approves it.
+
+### 3.5 S4: resolver (secure DNS and domain routes)
+
+**Question.** How would the resolver proposed in AD-434 (§3.8) be built and proven?
+
+**Command.** `run.sh s4`, in a throwaway environment with dnspython, inside a new user and network namespace created with `unshare --map-root-user --net`, whose loopback interface also carries 10.0.0.5. The spike refuses to run unless `lo` is the only interface. Loopback fixtures:
+- a plain-DNS customer resolver at 127.0.0.53:5353 (UDP and TCP);
+- a DNS-over-TLS server at 127.0.0.2:8853;
+- a DNS-over-HTTPS server at 127.0.0.3:8443;
+- a DoT server presenting a wrong-host certificate at 127.0.0.4:8853.
+
+Each records the names it was asked. A UDP and TCP sentinel on 127.0.0.1:53 stands in for the system resolver, and `socket.getaddrinfo` is counted.
+
+The prototype `RouteResolver` sends a name to the route with the longest matching whole-label suffix, or else to the default, and never falls back. `DnsResolver` asks for A and AAAA records and follows up to eight CNAMEs, using dnspython only for messages. DoT runs over `PolicyBackend`, and DoH over `OutboundClient` whose scope lists only the DoH server, so the resolver's own connections are policy-checked. Resolver servers are IP literals, so no bootstrap lookup is needed. Plain DNS is accepted only to a non-public address.
+
+```json
+{
+  "1_secure_default": {
+    "dot": [
+      "2620:fe::11",
+      "9.9.9.11"
+    ],
+    "doh": [
+      "9.9.9.10"
+    ]
+  },
+  "2_routing": {
+    "answers": {
+      "corp.example.com": [
+        "corp.example.com",
+        [
+          "10.0.0.5"
+        ]
+      ],
+      "a.corp.example.com": [
+        "corp.example.com",
+        [
+          "10.0.0.6"
+        ]
+      ],
+      "alias.corp.example.com": [
+        "corp.example.com",
+        [
+          "10.0.0.6"
+        ]
+      ],
+      "example.com": [
+        "(default)",
+        [
+          "9.9.9.10"
+        ]
+      ],
+      "notcorp.example.com": [
+        "(default)",
+        [
+          "2620:fe::11",
+          "9.9.9.11"
+        ]
+      ],
+      "A.Corp.Example.COM.": [
+        "corp.example.com",
+        [
+          "10.0.0.6"
+        ]
+      ]
+    },
+    "default_asked": [
+      "example.com",
+      "notcorp.example.com"
+    ],
+    "customer_asked": [
+      "a.corp.example.com",
+      "alias.corp.example.com",
+      "corp.example.com"
+    ]
+  },
+  "3_customer_down": {
+    "a.corp.example.com via dot": "unresolved: lookup failed: TimeoutError",
+    "a.corp.example.com via doh": "unresolved: lookup failed: TimeoutError",
+    "default_asked_after": []
+  },
+  "4_dot_identity_failure": {
+    "example.com": "unresolved: lookup failed: ConnectError",
+    "wrong_server_answered": []
+  },
+  "6_plain_to_public": "refused: plain DNS is permitted only to a non-public resolver, not 9.9.9.9",
+  "7_private_answer": {
+    "outcome": "denied",
+    "private_sentinel_contacts": 0
+  },
+  "8_median_lookup_ms": {
+    "dot": 8.03,
+    "doh": 2.85,
+    "plain_route": 1.65
+  },
+  "5_system_resolver": {
+    "sentinel_127.0.0.1:53_contacts": 0,
+    "getaddrinfo_hosts": []
+  },
+  "routed_names_ever_sent_to_a_default_resolver": []
+}
+```
+
+All checks held:
+- DoT and DoH resolve.
+- Routed names, including a CNAME and a mixed-case name with a trailing dot, reached only the customer resolver, and no routed name ever reached a default resolver.
+- With the customer resolver stopped, the lookup failed as `unresolved`, and the default resolver received nothing.
+- A DoT identity failure failed the lookup, with no plain-DNS retry.
+- A plain-DNS route to 9.9.9.9 was refused at configuration.
+- A customer answer of 10.0.0.5, for a destination admitted only through `public_web`, was denied, and its sentinel was untouched.
+- The system-resolver sentinel was untouched, and `getaddrinfo` was never called.
+
+**Findings and recommendation for R03.**
+- dnspython (ISC, no dependencies) is preferred to a hand-written parser, because DNS messages are untrusted input. Selecting it is the maintainer's decision.
+- The resolver reaches `OutboundClient`, `PolicyBackend` and the egress proxy through their existing `resolver=` parameter. No interface change is needed.
+- `httpcore2` reports a DoT certificate failure as a connection error, so R03 should classify TLS-upgrade failures as `tls` in diagnostics.
+- DoT should keep its connection open across queries (RFC 7858 §3.4). Opening one per query cost 4.98 ms, against 1.75 ms for pooled DoH and 1.2 ms for plain DNS.
+
+### 3.6 S5: public plain HTTP for retrieval
+
+**Question.** How are the maintainer's decisions on public `http://` sources for retrieval providers enforced at both the URL and the connection layer?
+
+**Command.** `run.sh s5`, using the project environment, in a private network namespace (`netns_fixtures`) with a plain origin at 9.9.9.9:80, a TLS origin at 9.9.9.9:443 and a local plain origin at 10.0.0.5:80. The prototype subclasses `NetworkPolicy` and `PolicyBackend` within the spike; `policy.py` is unchanged.
+
+```json
+{
+  "1_listed_public_http": {
+    "retrieval": "ok:200",
+    "non_retrieval": "denied"
+  },
+  "2_public_web_never_admits_http": "denied",
+  "3_credential_to_public_http": {
+    "outcome": "denied",
+    "requests_seen": 0
+  },
+  "3b_connection_time_backstop": {
+    "outcome": "denied",
+    "requests_seen": 0
+  },
+  "4_credential_to_local_http": {
+    "outcome": "ok:200",
+    "authorization_sent": true
+  },
+  "5_https_to_http_redirect": {
+    "to_listed": "ok:200",
+    "landed_with_authorization": [
+      false
+    ],
+    "to_unlisted": "denied",
+    "unlisted_requests_seen": 0
+  },
+  "6_existing_outbound_tests": "89 passed in 12.88s"
+}
+```
+
+**How the credential rule is enforced.** A listed public `http://` destination's connection rule admits only public addresses, and a listed local one only non-public addresses. A credential can therefore be refused from the destination's listing when the request is made. A backstop also refuses it where the connection is opened, from the address actually resolved. Check 3b disables the request-time check to show the backstop refusing on its own, before any byte is sent. A credential never follows an HTTPS-to-HTTP redirect, because credentials are bound to their origin.
+
+**Proposal for R02.** For approval with §3.8:
+- `NetworkPolicy` gains a retrieval-scope flag. `check_url` and `connection_rule` admit a listed `http://` destination with `allow_private_address: false` only for a retrieval scope. The rule for that destination is `public`, and `public_web` never admits plain HTTP.
+- `OutboundClient.request` refuses a `Credential` whose origin is such a destination. `PolicyBackend` refuses a credentialed plain-HTTP connection to a public address.
+- `PROVIDER_CONFIG_SCHEMA.json` documents that a public `http://` destination is accepted only in a retrieval provider's scope.
+- The pool's network backend needs a supported construction hook; the spike swapped a private attribute.
+
+### 3.7 Gaps
+
+| Gap | Found by | Effect | Closes in |
+|---|---|---|---|
+| G1. A malformed redirect `Location` (for example `http://[::1`) raises `ValueError` out of `OutboundClient.request` rather than an `OutboundError`. No second request is sent | `test_malformed_location_fails_as_an_outbound_error` (strict expected failure) | An unclassified failure reaches the caller | R02 |
+| G2. One `OutboundClient` reuses a connection across consumer contexts and credentials | S3 | Connections, and any state bound to them, are shared between contexts | R02 (keyed pools) |
+| G3. Responses are buffered in memory up to 16 MiB; there is no streaming capture to staging with a hash | S1 | Large originals cannot be captured | R02 (`stream_to`) |
+| G4. No `Content-Encoding` handling or expansion limits | S2 | Encoded bodies are stored as received, without bomb protection | R02 |
+| G5. Public plain HTTP for retrieval is not yet expressible | S5 | Maintainer decision not yet implemented | R02, after §3.8 approval |
+| G6. No configurable resolver: secure DNS and domain routes are absent | S4 | AD-434, if approved, is not yet met | R03, after §3.8 approval |
+| G7. A TLS-upgrade failure on a resolver connection surfaces as a connection error | S4 | Diagnostics say `connect` where `tls` is meant | R03 |
+
+No security defect was found in the existing foundation behaviour: no forbidden sentinel was ever contacted, no credential leaked and no TLS failure was bypassed.
+
+### 3.8 Proposals awaiting approval
+
+None of these is normative until the maintainer approves it.
+
+**AD-434, resolver selection and secure DNS.** This is the decision-register text and acceptance criteria as proposed. The register's next free decision is AD-434, and the next free acceptance criterion T-504.
+
+> ### AD-434 — Resolver selection and secure DNS
+>
+> **Status:** Proposed
+>
+> Grenslan SHALL resolve every outbound destination name through one service-wide resolver configuration, applied equally to service requests, provider requests, the egress proxy used by bundled SearXNG and browser workers, and any other outbound path. Without configuration, Grenslan SHALL use the host's system resolver.
+>
+> An operator MAY configure:
+> - a default resolver using DNS-over-HTTPS (RFC 8484) or DNS-over-TLS (RFC 7858), with an operator-chosen server, verified TLS identity and an approved CA where needed;
+> - domain routes that send lookups for named domains and their subdomains to an operator-designated resolver.
+>
+> A domain route MAY use DNS-over-HTTPS, DNS-over-TLS or plain DNS. Plain DNS SHALL be permitted only to a resolver at a non-public address. Every configured resolver SHALL be an explicitly configured destination; resolver traffic SHALL NOT be used to reach any other destination.
+>
+> When a configured resolver cannot answer, the lookup SHALL fail as unresolved. Grenslan SHALL NOT fall back to another resolver, to the system resolver or to plain DNS. A name matching a domain route SHALL NOT be sent to any other resolver.
+>
+> A resolver answer SHALL NOT grant access. Resolved addresses remain subject to the destination's address rules (AD-400 and the connection-time checks). Grenslan SHALL NOT require any external DNS service by default, and SHALL NOT download resolver lists at runtime.
+>
+> Diagnostics SHALL record the resolver route used, not query contents tied to consumer context, consistent with the redaction rules.
+
+Proposed acceptance criteria:
+- T-504: with a DoH or DoT default resolver configured, a sentinel listening for plain DNS receives no query, and names resolve through the configured server.
+- T-505: a routed internal name resolves only through its route's resolver. With that resolver unavailable, the lookup fails and the default resolver receives no query for the name.
+- T-506: a plain-DNS route to a public resolver address is refused at configuration load, and secure resolver identity failures fail the lookup.
+- T-507: a private address returned by a customer resolver is denied unless the destination allows private addresses.
+
+**Retrieval plain-HTTP amendment.** The maintainer decided on 2026-11-29 that an operator may list a specific public `http://` destination for retrieval providers only. It is never admitted through `public_web`, and an HTTPS-to-HTTP redirect is followed only to a listed HTTP destination. A credential is refused only for public plain-HTTP destinations: listed local-network `http://` destinations may still receive one, and other providers are unchanged. This amends, for retrieval providers only, the 2026-11-27 local-network-only rule (FOUNDATION-VALIDATION §6.4), and applies PRP-002 §4.1 and AD-428's allowance for "authorized outbound retrieval of HTTP-only sources". The concrete change is in §3.6.
+
+**Content-decoding rule.** As recommended in §3.4.
+
+**Streaming capture and pool isolation.** The interface sketches in §3.2 and §3.3.
+
+## 4. Open items carried into retrieval
 
 - **Ubuntu 23.10+ AppArmor.** The maintainer decided on 2026-11-29 to ship and require an explicit `grenslan` AppArmor profile (docker-default plus `abi <abi/4.0>,` and `userns,`; `mqueue,` only if tests show it is used). No host with AppArmor is available: the reference host and the maintainer's laptop both run stock WSL2 kernels without AppArmor. The profile's AppArmor-dependent behaviour therefore remains unverified, and the release documentation must say so. Seccomp and the Chromium sandbox can be tested on the reference host.
 - **Untested hosts:** arm64, rootless Docker, and Windows and macOS Docker (FOUNDATION-HANDOFF §6).
-- **Retrieval gates R-G02 to R-G24** have no evidence yet and are reported NOT RUN.
+- **Retrieval gates R-G02 to R-G24** have no evidence yet and are reported NOT RUN. The direct-acquisition tests in §3.1 are not yet gate-marked (§3.1).

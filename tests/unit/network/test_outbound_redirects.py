@@ -1,4 +1,4 @@
-"""Redirect and credential boundaries, observed with sentinels and fixture logs (PRP-002 §4; AD-400, PC-022).
+"""Redirect and credential boundaries, observed with sentinels and fixture logs (PRP-002 §4; AD-398, AD-400, PC-022).
 
 Every redirect hop is checked as a new destination. A forbidden target must
 receive nothing, and a credential is sent only while the request stays at

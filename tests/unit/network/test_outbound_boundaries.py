@@ -1,4 +1,4 @@
-"""Outbound address and port boundaries, observed with sentinels (PRP-002 §4, §7; AD-400, AD-401).
+"""Outbound address and port boundaries, observed with sentinels (PRP-002 §4, §7; AD-400).
 
 A denial is not taken on the client's word. Each forbidden address runs a
 real listener inside a private network namespace (``netns_fixtures``), and

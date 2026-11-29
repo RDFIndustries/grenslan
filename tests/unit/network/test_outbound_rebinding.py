@@ -1,4 +1,4 @@
-"""DNS change and rebinding, observed with sentinels (PRP-002 §4; AD-401).
+"""DNS change and rebinding, observed with sentinels (PRP-002 §4; AD-400).
 
 A name that first resolves to a public address and later to loopback must
 never reach loopback: each connection uses the answer that was checked for

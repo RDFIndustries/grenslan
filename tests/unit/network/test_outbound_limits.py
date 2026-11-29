@@ -1,4 +1,4 @@
-"""TLS failures, time and size limits and cancellation of the outbound client (PRP-002 §4; AD-398, AD-428).
+"""TLS failures, time and size limits and cancellation of the outbound client (PRP-002 §4; AD-401, AD-428).
 
 A failed TLS handshake must send no request. A slow or oversized response
 must stop at its limit. A cancelled request must close its connection and
