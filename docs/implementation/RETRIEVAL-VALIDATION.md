@@ -3,10 +3,10 @@
 | Attribute | Value |
 |---|---|
 | Date | 2026-11-29 (UTC) |
-| Scope | PRP-002 §5 R01: foundation checkpoint (gate R-G01), the shared controlled test fixtures and the direct HTTP(S) acquisition preflight |
+| Scope | PRP-002 §5 R01: foundation checkpoint (gate R-G01), the shared controlled test fixtures, the direct HTTP(S) acquisition preflight and the browser runtime preflight |
 | Architecture | v0.1, Revision 12, Checkpoint 011 during this preflight; Revision 13, Checkpoint 012 adds AD-434 (§3.8) |
 | PRP-002 | Adopted by the maintainer, 2026-11-28 (§10) |
-| Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2) and direct HTTP(S) acquisition (§3; proposals in §3.8 approved). Open: browser runtime (pin, sandbox, seccomp, AppArmor profile, egress) and alternative browser evaluation, which later sections will record |
+| Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2), direct HTTP(S) acquisition (§3; proposals in §3.8 approved) and browser runtime (§5; proposals in §5.9 await approval). Open: alternative browser evaluation |
 | Runtime acceptance | 12 verified, 58 partial (foundation portion), 54 unverified, of 124: AD-434 added T-504 to T-507, all unverified ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
 
 ## 1. Foundation checkpoint (R-G01)
@@ -492,6 +492,144 @@ Proposed acceptance criteria:
 
 ## 4. Open items carried into retrieval
 
-- **Ubuntu 23.10+ AppArmor.** The maintainer decided on 2026-11-29 to ship and require an explicit `grenslan` AppArmor profile (docker-default plus `abi <abi/4.0>,` and `userns,`; `mqueue,` only if tests show it is used). No host with AppArmor is available: the reference host and the maintainer's laptop both run stock WSL2 kernels without AppArmor. The profile's AppArmor-dependent behaviour therefore remains unverified, and the release documentation must say so. Seccomp and the Chromium sandbox can be tested on the reference host.
+- **Ubuntu 23.10+ AppArmor.** The maintainer decided on 2026-11-29 to ship and require an explicit `grenslan` AppArmor profile (docker-default plus `abi <abi/4.0>,` and `userns,`; `mqueue,` only if tests show it is used). It is generated and parse-checked in §5.7. No host with AppArmor is available: the reference host and the maintainer's laptop both run stock WSL2 kernels without AppArmor. The profile's AppArmor-dependent behaviour therefore remains unverified, and the release documentation must say so. Seccomp and the Chromium sandbox can be tested on the reference host.
 - **Untested hosts:** arm64, rootless Docker, and Windows and macOS Docker (FOUNDATION-HANDOFF §6).
 - **Retrieval gates R-G02 to R-G25** have no evidence yet and are reported NOT RUN. The direct-acquisition tests in §3.1 are not yet gate-marked (§3.1).
+
+## 5. Browser runtime
+
+PRP-002 §4 requires a pinned Playwright and a compatible Chromium to be proven on the reference host before any browser capability is built (R04): the browser's own sandbox on, launch failing closed without it, every network path mediated by Grenslan's policy, and page and download limits enforced by the worker, not only by caller parameters. This section records six disposable spikes, run inside the Grenslan container, and the proposals they lead to (§5.9). No service code, contract, schema, decision, shipped seccomp profile, Dockerfile or lock entry was changed.
+
+| Item | Value |
+|---|---|
+| Commits | `204edfc`..`7b728d7` on branch `r01-3-browser-runtime`, from `bcc72b8` |
+| Host | As §1.1: WSL2 x86-64, kernel 5.15.167.4-microsoft-standard-WSL2, Docker Engine 29.8.2. No AppArmor in this kernel |
+| Spikes | `docs/implementation/preflight/browser-runtime/`, driven by `run.sh b0`–`b5` (and `b3-trace`, `b5-control`) |
+| Images | Base built from `docker/Dockerfile` at the branch commit (`sha256:7a839ab6d623…`); spike image `Dockerfile.spike` on top (`sha256:6874587c41da…`). The spike layer is the only place Playwright, the browser and their Debian packages are installed |
+| Container flags (every run) | `--network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m --shm-size=256m --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 --security-opt seccomp=<profile under test>`; B5 adds `--memory=4g --memory-swap=4g` as a host safety net only |
+| Evaluated, not adopted | Playwright for Python 1.65.2 and its headless Chromium shell, with Chromium's Debian runtime libraries |
+
+### 5.1 Design as tested
+
+The browser runs as a confined worker. A copy of the SearXNG launcher (`confine_browser.py`, built on `grenslan.searxng.confine`) puts Playwright's browser server and Chromium in new user and network namespaces, where the only interface is loopback. Their only way out is the launcher's relay from `127.0.0.1:3128` to an egress proxy socket, and Chromium is started with `--proxy-server` pointing at that relay. The launcher also accepts one inbound channel: an owner-only Unix socket relayed to the browser server's port inside the namespace, and to nothing else. The service side, outside the namespaces, connects through it with Playwright's documented `browser_type.connect()`.
+
+The browser server is started with Playwright's documented Node API `chromium.launchServer()` (`launch_server.js`, run by Playwright's bundled Node). The launch options, including `chromiumSandbox: true`, Chromium arguments and a random WebSocket path, are fixed by the launcher, not by the connecting client. The launcher refuses `chromiumSandbox` false before anything starts. Playwright's `run-server` command was rejected: it is undocumented, and it drops a client's `chromiumSandbox` and `args` unless started with `--unsafe`, so the browser would run with `--no-sandbox` or any client could choose arguments and executable.
+
+Each worker has its own directory under `/tmp`, holding the control socket, a home directory with its own NSS certificate store built at launch from the configured trust anchors, and a downloads directory. Stopping a worker signals the launcher's whole process group, because the launcher makes no PID namespace and Chromium's processes otherwise outlive it.
+
+### 5.2 B1: pin and integrity
+
+| Item | Value |
+|---|---|
+| Playwright for Python | 1.65.2 (current on PyPI, uploaded 2026-11-14; checked 2026-11-29), Apache-2.0. Requires `greenlet>=3.1.1,<4` |
+| Driver | `playwright-core` 1.65.1 (Apache-2.0) with bundled Node v26.13.1. The Node binary needs `libatomic1`, which the slim base image lacks |
+| Browser | Chrome Headless Shell 159.0.8154.6 (Playwright `chromium-headless-shell` revision 1255), downloaded at build time from `https://cdn.playwright.dev/builds/cft/159.0.8154.6/linux64/chrome-headless-shell-linux64.zip` |
+| Executable SHA-256 | `24eb0a14de64ab0c9c2e283a5512ca817db64af8fd853cdb4d818f19a8e23b9b` (`chrome-headless-shell`); every other file over 1 MiB is hashed in the B1 output |
+| Also installed | FFmpeg (Playwright revision 1013, LGPL-2.1), which `playwright install --only-shell chromium` adds although headless capture does not need it |
+| Debian packages | 112 added by `playwright install --with-deps` (licences from their `copyright` files: mostly GPL-2+, LGPL-2.1+, MIT/Expat, Apache-2.0, BSD; 13 files did not parse and need reading by hand), plus `libnss3-tools` for the per-worker certificate store. The spike image also has `strace`, for B3 only |
+| Run-time downloads | None. The browsers directory is read-only and `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`; with the browser missing, launch fails with Playwright's "Executable doesn't exist" error |
+
+**Redistribution.** The archive is Google's Chrome for Testing build of the headless shell, served from Playwright's CDN. Its bundled licence file (`LICENSE.headless_shell`, 2.2 MB) is Chromium's BSD-3-Clause licence followed by the third-party notices, which permit redistribution with those notices. Three questions remain **unresolved and need the maintainer's review** before bundling: whether Google's Chrome for Testing distribution adds terms beyond the bundled licence file; whether the build includes proprietary codecs (H.264, AAC) and their patent licensing; and the corresponding-source obligations of the GPL and LGPL Debian packages and FFmpeg when the image is distributed, in the way DEPENDENCIES.md already handles SearXNG.
+
+### 5.3 B3: seccomp rules
+
+Under a diagnostic profile (Grenslan's shipped profile plus `clone` and `unshare` with any flags and unconditional `chroot`, used only for this), `strace` recorded every namespace call Chromium's sandbox made while confined:
+
+| Call | Exact flags | Purpose |
+|---|---|---|
+| `clone` | `CLONE_NEWUSER \| SIGCHLD` | Probe for user namespace support |
+| `clone` | `CLONE_NEWUSER \| CLONE_NEWPID \| CLONE_NEWNET \| SIGCHLD` | Sandboxed zygote in new user, PID and network namespaces |
+| `clone` | `CLONE_NEWPID \| SIGCHLD` | Nested PID namespace inside the sandbox |
+| `unshare` | `CLONE_NEWUSER` | New user namespace for a sandboxed process |
+| `chroot` | (into `/proc/self/fdinfo/`, an empty directory) | Filesystem isolation |
+
+`clone3` was also called, for threads. Docker's default profile answers it with `ENOSYS` and glibc falls back to `clone`, so no `clone3` rule is needed, and none could filter flags, since its flags are in memory.
+
+The candidate profile is the shipped profile plus one rule per row, each an exact `SCMP_CMP_EQ` on the flags argument (`chroot` takes no flags). Removing each rule in turn:
+
+| Variant | Result |
+|---|---|
+| candidate | Launches; sandboxed (§5.4); clean |
+| without `chroot`, the zygote `clone`, the probe `clone` or `unshare(NEWUSER)` | The browser exits during launch ("Failed to launch browser"); clean |
+| without `clone(NEWPID)` | The browser starts but no renderer ever does; no page within 60 s; clean |
+
+Every rule is necessary, and no removal produced an unsandboxed renderer.
+
+### 5.4 B2: sandbox
+
+| Profile | Result |
+|---|---|
+| candidate | Launches. Every renderer has three seccomp filters against the browser process's two (Docker's, the shipped one's, and Chromium's own BPF policy on top) and sits two PID namespaces deeper (`NSpid` `102 4 1` against `21`). No process has `--no-sandbox`. Clean |
+| shipped (`docker/seccomp.json`) | The browser exits during launch; no renderer ever runs. Clean |
+| Docker's default alone | The confining launcher cannot make its namespaces and exits with status 70; no browser starts |
+
+Every process in the container already has Docker's seccomp filter, so `Seccomp: 2` in `/proc/<pid>/status` proves nothing about Chromium's sandbox. The evidence is the filter count and the PID namespace depth, read from outside the namespaces. `chrome://sandbox` is not served by the headless shell (`net::ERR_INVALID_URL`). Chromium's GPU and network-service processes run in the browser process's namespaces, which is Chromium's design on Linux; they remain inside the confined network namespace.
+
+### 5.5 B4: confined egress
+
+The spike runs in its own user and network namespaces, keeping its real user ID (Chromium refuses a sandboxed launch as root), with `10.0.0.5` on loopback for the forbidden sentinel. Inside the confined namespace `127.0.0.0/8` is the namespace's own loopback, so a sentinel there would prove nothing. The worker's Chromium uses the browser proxy for everything, loopback included (`--proxy-bypass-list=<-loopback>`), and resolves nothing itself (`--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1`).
+
+The browser proxy (`browser_proxy.py`) is built on the shipped `EgressProxy`, with every outbound connection through `PolicyBackend`. It refuses a `CONNECT` target for which neither https nor http is allowed, answers 200 otherwise, reads the tunnel's first bytes and checks the real scheme: a TLS ClientHello as `https`, a plaintext WebSocket upgrade as `http` (so `ws://` needs a listed plain-HTTP destination). It forwards absolute-form `http://` requests only to listed plain-HTTP destinations, rewritten to origin form. One instance is one worker's scope, with a cap on bytes returned.
+
+| Scenario | Result |
+|---|---|
+| Permitted HTTPS page | Loads and runs its script (`generated by script`) |
+| Forbidden destination from that page: iframe, image, stylesheet, script, prefetch, `fetch`, `fetch` by IP literal, XHR, `wss://` | Each refused by the proxy (403) before any connection; the page sees each fail |
+| `fetch` to the browser server's port inside the namespace | Sent to the proxy and refused (403) |
+| WebRTC with a STUN server at the sentinel's UDP port | No candidates gathered (no interface but loopback) |
+| Top-level redirect to the forbidden destination | `net::ERR_TUNNEL_CONNECTION_FAILED` |
+| Listed `http://` destination | 200 |
+| Unlisted `http://` destination | 403 |
+| Untrusted certificate | `net::ERR_CERT_AUTHORITY_INVALID`: the worker's NSS store trusts only the test CA |
+| WebSockets from a plain-HTTP page (`ws://` is blocked from HTTPS pages as mixed content) | `ws://` to the listed HTTP host admitted (checked as http); `wss://` to the allowed host admitted (https); `ws://` to an https-only host refused after the upgrade was read; `ws://` to the forbidden host refused |
+| Worker without any proxy flag | `net::ERR_INTERNET_DISCONNECTED` for names and addresses alike |
+| 60 s idle after launch | No proxy events: Chromium made no background requests |
+| Forbidden sentinel (TCP and UDP) | No contact in any scenario |
+
+The fixture servers do not speak WebSocket, so admitted WebSocket tunnels are judged by the proxy's decision, not by an open socket.
+
+### 5.6 B5: limits
+
+| Scenario | Result |
+|---|---|
+| Navigation to a body that never ends, 5 s timeout | Fails at 5.0 s |
+| Infinite script loop, 5 s timeout | Navigation fails at 5.01 s; `page.close()` returns in 0.05 s |
+| Full-page screenshot of a 40,000 px page, cap 1280×16384 | PNG exactly 1280×16384 |
+| 50 MiB download, proxy cap 10 MiB | The proxy closes at the cap; Playwright reports the download `canceled`; nothing remains |
+| JavaScript heap growth, `--js-flags=--max-old-space-size=512` | Renderer killed at 14.7 s, worker peak 948 MiB |
+| Array-buffer growth, same flag | Not bounded by the flag: worker peak 4083 MiB, stopped by the container's safety-net limit |
+| JavaScript heap growth, `RLIMIT_DATA` 2 GiB on the confined tree | Renderer killed at 16.8 s, worker peak 1991 MiB |
+| Array-buffer growth, `RLIMIT_DATA` 2 GiB | Allocations fail inside the page; no crash; worker peak 1444 MiB |
+| Control: heap growth with only the container limit | Renderer killed by the kernel's out-of-memory killer at 4094 MiB after 9.7 s |
+
+In every case a sibling process and the spike itself kept running, and the worker left no process or file. `RLIMIT_DATA` bounds each process, not the worker: a worker with several renderers can use several times the limit. A total per-worker memory budget needs a cgroup the worker can be placed in, which an unprivileged container without cgroup delegation cannot create, so it is **BLOCKED** on this host (gap G13). The container limit alone is not a per-worker bound: every worker and the service share it.
+
+### 5.7 AppArmor profile
+
+`apparmor_profile.py` renders `grenslan.apparmor` from Docker's default container profile: `baseTemplate` in `github.com/moby/profiles` `apparmor/template.go` at `apparmor/v0.2.2`, the version Docker Engine 29.8.2 vendors (Apache-2.0; SHA-256 `cce1c730656ad73cb04b19bf25caa2351732a00e04a06eeaf3010105e1ba6a57`, vendored unchanged). It uses Docker's own values for the template fields, names the profile `grenslan`, declares `abi <abi/4.0>,` (the template's comment confirms that ABIs above 4.0 drop Unix sockets from `network,`) and adds `userns,`. `mqueue,` is not added: nothing observed uses POSIX message queues.
+
+`apparmor_parser` 4.1.0-1 (Debian trixie, the base image's release, in a throwaway container) compiles the profile with `-Q -K` (exit 0) and rejects a control with an unknown ABI (exit 1). The profile cannot be loaded or exercised on this host, so its enforcement, and whether it lets SearXNG and the browser create their namespaces under Ubuntu 23.10+, are **unverified**, as the maintainer decided on 2026-11-29.
+
+### 5.8 Gaps
+
+| Gap | Found by | Effect | Closes in |
+|---|---|---|---|
+| G8. The shipped seccomp profile lacks the browser sandbox's five calls | B2, B3 | The browser cannot run in the shipped container | R04, after §5.9 approval |
+| G9. The shipped egress proxy accepts only `CONNECT`, checks every tunnel as https and has one scope per process | B4 | Plain-HTTP pages and `ws://` cannot be mediated; workers cannot have their own scopes | R03 |
+| G10. No browser runtime in the image (Playwright, headless shell, Debian libraries, `libatomic1`, `libnss3-tools`) and no notices for the Debian packages | B1 | No browser capability can be built or distributed | R04, after §5.9 approval and the redistribution review |
+| G11. The redistribution questions in §5.2 | B1 | The browser binary cannot be bundled until resolved | Maintainer review |
+| G12. No end-to-end WebSocket fixture | B4 | Admitted WebSocket tunnels are proven only at the proxy decision | R03 fixtures |
+| G13. No per-worker total memory budget (cgroup) in an unprivileged container | B5 | Several renderers can together exceed one worker's share; only per-process bounds hold | R09 (R-G20, R-G22) |
+| G14. Chromium's GPU and network-service processes are not in Chromium's sandbox (Linux design) | B2 | They rely on the confined namespace and Docker's filter only | R03 (record in the worker isolation design) |
+
+### 5.9 Proposals awaiting approval
+
+None of these is normative until the maintainer approves it.
+
+1. **Browser pin (a dependency selection).** Playwright for Python 1.65.2, its driver and Chrome Headless Shell 159.0.8154.6 (revision 1255), installed at image build and pinned by the hashes in §5.2, subject to the redistribution review (G11). The headless shell, not full Chromium: it is what Playwright uses for headless runs, and its sandbox was proven here.
+2. **Seccomp.** Add to `docker/seccomp.py` the five exact rules of §5.3, alongside the existing SearXNG rule, with `docker/seccomp.py --check` guarding the generated file as it does now.
+3. **Image.** A build stage that installs Playwright into the venv, runs `playwright install --with-deps --only-shell chromium` into a read-only `/opt/ms-playwright`, adds `libatomic1` and `libnss3-tools`, sets `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`, and leaves FFmpeg out if Playwright allows it. Extend `notices.py` to the Debian packages, with corresponding source available as for SearXNG.
+4. **Worker design for R03/R04.** The confined worker of §5.1: Playwright's documented `chromium.launchServer()` inside, `browser_type.connect()` outside through an owner-only control socket, launch options fixed by the launcher, `chromiumSandbox: true` always, a per-worker NSS store from the configured trust anchors, `--proxy-bypass-list=<-loopback>` and no local resolution, and process-group cleanup. The sandbox check of §5.4 (filter count and PID namespace depth) as the worker's start-up self-test, failing closed.
+5. **Browser egress proxy for R03.** The scheme-aware `CONNECT`, absolute-form plain HTTP to listed destinations only, one scope and byte budget per worker (§5.5).
+6. **AppArmor.** Ship `grenslan.apparmor` (§5.7) in `docker/apparmor/`, documented as required and unverified.
+7. **Default limits.** Each mechanism below was shown to be enforced in B5; the values are proposed defaults, not measured optima: navigation timeout 30 s, screenshot cap 1280×16384 pixels, download cap by the per-worker proxy budget, `--js-flags=--max-old-space-size=512` and `RLIMIT_DATA` 2 GiB per browser process. The per-worker total memory budget stays open (G13).
