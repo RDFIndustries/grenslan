@@ -22,12 +22,11 @@ project_python() {
 }
 
 # Run a spike in a throwaway venv holding the locked project dependencies plus extra packages.
-evaluation_python() {
-  local packages=$1
+evaluation_python() (
+  packages=$1
   shift
-  local work
   work=$(mktemp -d)
-  trap 'rm -rf "$work"' RETURN
+  trap 'rm -rf "$work"' EXIT
   (cd "$ROOT" && uv export --locked --no-dev --no-emit-project --no-hashes -q -o "$work/requirements.txt")
   uv venv -q "$work/venv" --python "$(cd "$ROOT" && uv run --locked python -c 'import sys; print(sys.executable)')"
   uv pip install -q --python "$work/venv/bin/python" -r "$work/requirements.txt" $packages
@@ -46,7 +45,7 @@ for f in licences:
 EOF
   done
   "$work/venv/bin/python" "$@"
-}
+)
 
 run() {
   case $1 in
