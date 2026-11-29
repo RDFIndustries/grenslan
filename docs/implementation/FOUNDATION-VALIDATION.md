@@ -1015,8 +1015,8 @@ Decided by the maintainer on 2026-11-28:
 | `ACCEPTANCE-STATUS.md` | All 120 criteria, with the text copied from ARCHITECTURE.md (a test keeps it identical), a status and the remaining scope. | PRP-001 §8.1 |
 
 Validation on 2026-11-29 (UTC), on the same host (WSL2, Linux 5.15.167.4, x86_64, Docker Engine 29.8.2, no `docker0` bridge, so images built with `--network=host`):
-- `scripts/check.sh` passed: 1787 tests and 2 slow tests skipped by design. With `--run-slow` the clean-environment tests pass too (2).
-- `scripts/gate-evidence.sh` at commit `fc62e93` with a clean tree: **all 20 gates PASS**, with no FAIL, BLOCKED or NOT RUN result. The report is [`evidence/FOUNDATION-GATES-2026-11-29.md`](evidence/FOUNDATION-GATES-2026-11-29.md).
+- `scripts/check.sh` passed: 1793 tests and 2 slow tests skipped by design. With `--run-slow` the clean-environment tests pass too (2).
+- `scripts/gate-evidence.sh` at commit `12001fb` with a clean tree: **all 20 gates PASS**, with no FAIL, BLOCKED or NOT RUN result. The report is [`evidence/FOUNDATION-GATES-2026-11-29.md`](evidence/FOUNDATION-GATES-2026-11-29.md).
 
 | Gate | Outcome | Tests passed | Portions outside pytest |
 |---|---|---|---|
@@ -1025,7 +1025,7 @@ Validation on 2026-11-29 (UTC), on the same host (WSL2, Linux 5.15.167.4, x86_64
 | F-G03 | PASS | 15 | certificate replacement in the container: PASS |
 | F-G04 | PASS | 135 | none |
 | F-G05 | PASS | 32 | none |
-| F-G06 | PASS | 92 | none |
+| F-G06 | PASS | 94 | none |
 | F-G07 | PASS | 60 | none |
 | F-G08 | PASS | 40 | none |
 | F-G09 | PASS | 91 | live smoke: PASS, cited from §6.5 (2026-11-28) |
@@ -1033,7 +1033,7 @@ Validation on 2026-11-29 (UTC), on the same host (WSL2, Linux 5.15.167.4, x86_64
 | F-G11 | PASS | 52 | none |
 | F-G12 | PASS | 31 | none |
 | F-G13 | PASS | 117 | none |
-| F-G14 | PASS | 80 | none |
+| F-G14 | PASS | 82 | none |
 | F-G15 | PASS | 143 | none |
 | F-G16 | PASS | 68 | none |
 | F-G17 | PASS | 38 | container smoke: PASS |

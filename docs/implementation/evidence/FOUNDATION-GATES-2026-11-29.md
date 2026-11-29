@@ -10,7 +10,7 @@ Configuration is fixture configuration only; no secrets are recorded.
 
 | Fact | Value |
 |---|---|
-| timestamp_utc | 2026-11-29T01:16:14Z |
+| timestamp_utc | 2026-11-29T01:46:57Z |
 | os | Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39 |
 | kernel | 5.15.167.4-microsoft-standard-WSL2 |
 | python | 3.12.3 |
@@ -22,7 +22,7 @@ Configuration is fixture configuration only; no secrets are recorded.
 | httpx2 | 2.16.2 |
 | mcp_protocol_revision | 2026-07-28 |
 | searxng_build | 2026.9.21+df67eb6c2 |
-| git_commit | fc62e9313a10e3622676da3d6e69483865e97649 |
+| git_commit | 12001fb1ad2328b1b57c0eb30c0cd2dd72bcbc44 |
 | git_tree_clean | yes |
 
 ## Summary
@@ -34,7 +34,7 @@ Configuration is fixture configuration only; no secrets are recorded.
 | F-G03 | PASS | 15 / 0 / 0 | certificate replacement in the container: PASS |
 | F-G04 | PASS | 135 / 0 / 0 | none |
 | F-G05 | PASS | 32 / 0 / 0 | none |
-| F-G06 | PASS | 92 / 0 / 0 | none |
+| F-G06 | PASS | 94 / 0 / 0 | none |
 | F-G07 | PASS | 60 / 0 / 0 | none |
 | F-G08 | PASS | 40 / 0 / 0 | none |
 | F-G09 | PASS | 91 / 0 / 0 | authorized live smoke: PASS (cited) |
@@ -42,7 +42,7 @@ Configuration is fixture configuration only; no secrets are recorded.
 | F-G11 | PASS | 52 / 0 / 0 | none |
 | F-G12 | PASS | 31 / 0 / 0 | none |
 | F-G13 | PASS | 117 / 0 / 0 | none |
-| F-G14 | PASS | 80 / 0 / 0 | none |
+| F-G14 | PASS | 82 / 0 / 0 | none |
 | F-G15 | PASS | 143 / 0 / 0 | none |
 | F-G16 | PASS | 68 / 0 / 0 | none |
 | F-G17 | PASS | 38 / 0 / 0 | container smoke: PASS |
@@ -134,6 +134,10 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/contracts/test_registry.py::test_packaged_registry_is_byte_identical_to_adopted_contract` | PASS | — |
 | `tests/unit/contracts/test_registry.py::test_registry_has_the_32_adopted_tools` | PASS | — |
 
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/integration/gates/test_clean_environment.py::test_the_lock_needs_no_gpu_llm_vector_or_database_package`: the locked runtime contains no GPU, LLM, vector-store or database package (PASS)
+
 Portions outside pytest:
 
 | Portion | Outcome | Command | Detail |
@@ -181,6 +185,11 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/integration/ingress/test_rest.py::test_tls_below_1_2_is_refused` | PASS | — |
 | `tests/integration/service/test_serve.py::test_a_search_runs_end_to_end_through_the_configured_provider` | PASS | — |
 
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/integration/ingress/test_mcp.py::test_handshake_era_versions_are_rejected`: earlier MCP protocol revisions are refused (PASS)
+- `tests/integration/ingress/test_mcp.py::test_invalid_origin_is_rejected_before_authentication`: a foreign Origin is refused before any credential is examined (PASS)
+
 ## F-G03: PASS
 
 - **Required assertion (PRP-001 §8):** Valid trusted CA succeeds, invalid/untrusted/expired/wrong hostname rejects; test-only private CA; no verification disable or insecure fallback; replace mounted test certificate and controlled restart without image rebuild
@@ -209,6 +218,12 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/server/test_tls.py::test_context_disables_compression_and_renegotiation` | PASS | — |
 | `tests/unit/server/test_tls.py::test_missing_certificate_fails_startup` | PASS | — |
 | `tests/unit/server/test_tls.py::test_mismatched_key_fails_startup` | PASS | — |
+
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/integration/ingress/test_certificates.py::test_expired_server_certificate_is_rejected`: an expired certificate is not accepted (PASS)
+- `tests/integration/ingress/test_certificates.py::test_wrong_hostname_is_rejected`: a certificate for another host name is not accepted (PASS)
+- `tests/unit/network/test_outbound.py::test_a_context_without_verification_is_refused`: an outbound TLS context without verification cannot be used (PASS)
 
 Portions outside pytest:
 
@@ -365,6 +380,12 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/service/test_dispatch.py::test_forged_identity_argument_is_rejected` | PASS | — |
 | `tests/unit/service/test_dispatch.py::test_successful_invocation_passes_trusted_context_and_arguments` | PASS | — |
 
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/integration/ingress/test_rest.py::test_wrong_credential_returns_401`: a wrong credential gets no access (PASS)
+- `tests/integration/ingress/test_access_tokens.py::test_identity_headers_are_refused_for_tokens`: caller-supplied identity headers are refused for access tokens (PASS)
+- `tests/integration/ingress/test_access_tokens.py::test_revoked_token_rejected_with_mcp_protocol_error`: a revoked token is refused (PASS)
+
 ## F-G05: PASS
 
 - **Required assertion (PRP-001 §8):** Concurrent three applications and multiple users/agents with identical names; private searches, cursors, cache, operations/results/status/cancel remain isolated, ID guessing denied without unrelated existence disclosure; revoke one active credential without cancelling other work
@@ -411,6 +432,11 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/service/test_operations.py::test_foreign_unknown_and_expired_ids_are_identical` | PASS | — |
 | `tests/unit/service/test_operations.py::test_lost_originating_tool_permission_hides_operation` | PASS | — |
 
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/unit/search/test_paging_and_cache.py::test_another_callers_cursor_is_indistinguishable_from_an_unknown_one`: another user's or application's cursor reveals nothing and returns nothing (PASS)
+- `tests/integration/ingress/test_operations_http.py::test_revoked_credential_operation_reads_as_not_found_for_its_replacement`: a revoked credential's operation is not readable through its replacement (PASS)
+
 ## F-G06: PASS
 
 - **Required assertion (PRP-001 §8):** SearXNG fixture with multiple upstream engines normalizes source/title/snippet/rank/attribution; replace with alternate registered fixture provider without changing public contract; bundled and approved external mode smoke
@@ -444,6 +470,8 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/searxng/test_external_credentials.py::test_an_unreadable_credential_leaves_the_provider_unavailable[private_ca]` | PASS | Nothing is sent when the credential or CA cannot be read, and the message names the reference only. |
 | `tests/unit/searxng/test_external_credentials.py::test_credentials_need_an_https_endpoint[secret-/credential_ref]` | PASS | — |
 | `tests/unit/searxng/test_external_credentials.py::test_credentials_need_an_https_endpoint[private_ca-/endpoint/private_ca_ref]` | PASS | — |
+| `tests/unit/searxng/test_external_credentials.py::test_a_credential_needs_a_disclosure_scope_that_allows_credentials` | PASS | A configured credential is refused when the disclosure scope forbids disclosing credentials. |
+| `tests/unit/searxng/test_external_credentials.py::test_a_private_ca_alone_needs_no_credential_disclosure` | PASS | Trusting a private CA discloses nothing, so it works under a scope without credentials. |
 | `tests/unit/searxng/test_external_credentials.py::test_the_configured_secrets_directory_supplies_both` | PASS | — |
 | `tests/unit/searxng/test_external_credentials.py::test_without_a_secrets_directory_the_provider_is_unavailable` | PASS | — |
 | `tests/unit/searxng/test_searxng_provider.py::test_a_valid_bundled_configuration_creates_a_provider` | PASS | — |
@@ -516,6 +544,12 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/searxng/test_searxng_settings.py::test_invalid_settings_are_refused[zero-timeout]` | PASS | — |
 | `tests/unit/searxng/test_searxng_settings.py::test_invalid_settings_are_refused[timeout-above-maximum]` | PASS | — |
 | `tests/unit/searxng/test_searxng_settings.py::test_values_cannot_change_the_document_structure` | PASS | — |
+
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/unit/searxng/test_bundled_searxng.py::test_without_confinement_searxng_is_not_started`: bundled SearXNG never starts unconfined (PASS)
+- `tests/unit/searxng/test_external_credentials.py::test_without_the_private_ca_the_instance_is_not_trusted`: an instance signed by a private CA is not trusted without that CA (PASS)
+- `tests/unit/searxng/test_external_credentials.py::test_a_credential_needs_a_disclosure_scope_that_allows_credentials`: a credential is refused under a disclosure scope that forbids credentials (PASS)
 
 ## F-G07: PASS
 
@@ -591,6 +625,11 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/search/test_web_search.py::test_invalid_constraints_are_rejected_before_any_search[arguments4-/date_from]` | PASS | — |
 | `tests/unit/search/test_web_search.py::test_results_beyond_the_output_limit_are_omitted_and_reported` | PASS | — |
 
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/unit/search/test_image_search.py::test_no_thumbnail_artifact_is_claimed_and_nothing_is_fetched`: image search fetches nothing and claims no artifact (PASS)
+- `tests/unit/search/test_image_search.py::test_web_search_cursors_are_not_image_search_cursors`: a web_search cursor is refused by image_search (PASS)
+
 ## F-G08: PASS
 
 - **Required assertion (PRP-001 §8):** Single provider order exact; deterministic multi-provider aggregate with duplicates, source attribution, stable tie cases and explicit recency; do not equate duplicates to corroboration or add trust/ideological scoring
@@ -644,6 +683,10 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/search/test_web_search.py::test_several_providers_default_to_relevance_and_merge_exact_duplicates` | PASS | — |
 | `tests/unit/search/test_web_search.py::test_requested_provider_order_and_recency` | PASS | — |
 | `tests/unit/search/test_web_search.py::test_upstream_engines_are_attributed_individually` | PASS | — |
+
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/unit/search/test_ranking.py::test_providers_are_never_weighted`: no provider is weighted above another (PASS)
 
 ## F-G09: PASS
 
@@ -750,6 +793,11 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/discovery/test_registration.py::test_without_a_readable_secret_the_provider_is_unavailable` | PASS | — |
 | `tests/unit/discovery/test_registration.py::test_capability_discovery_shows_the_provider_notices` | PASS | — |
 
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/unit/discovery/test_api.py::test_requests_outside_the_provider_are_refused_without_sending`: a request outside the provider's API is refused without being sent (PASS)
+- `tests/integration/gates/test_operator_extension.py::test_a_modified_extension_manifest_is_refused`: an extension whose files do not match its manifest is not registered (PASS)
+
 Portions outside pytest:
 
 | Portion | Outcome | Command | Detail |
@@ -788,6 +836,11 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/search/test_web_search.py::test_a_provider_exception_is_contained_without_its_text` | PASS | — |
 | `tests/unit/search/test_web_search.py::test_a_provider_timed_out_outcome_is_reported_as_timed_out` | PASS | — |
 | `tests/unit/service/test_dispatch.py::test_genuine_empty_result_is_completed_not_failure` | PASS | — |
+
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/unit/search/test_web_search.py::test_a_failed_provider_makes_the_result_partial_and_keeps_the_others_results`: one provider's failure is reported as partial, not as success or as an empty result (PASS)
+- `tests/unit/search/test_web_search.py::test_every_provider_failing_is_a_failure_with_each_issue`: all providers failing is a failure, not an empty success (PASS)
 
 ## F-G11: PASS
 
@@ -855,6 +908,12 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/service/test_sync_deadline.py::test_time_spent_waiting_counts_against_the_requested_timeout` | PASS | — |
 | `tests/unit/service/test_sync_deadline.py::test_the_operators_timeout_bounds_a_call_that_names_none` | PASS | — |
 
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/integration/ingress/test_execution_gates.py::test_nested_budget_cannot_enlarge`: a nested budget cannot exceed its parent (PASS)
+- `tests/unit/discovery/test_api.py::test_pacing_that_would_pass_the_deadline_sends_nothing`: a request that would pass the deadline is not sent (PASS)
+- `tests/unit/service/test_admission.py::test_global_limit_queues_then_refuses`: work beyond the queue is refused, not admitted (PASS)
+
 ## F-G12: PASS
 
 - **Required assertion (PRP-001 §8):** Default/cache_only/revalidate/fresh_independent fixture count and timestamps; cache-only sends no network traffic; context-bound cursor cannot replay in unrelated context; expired cursor explicit
@@ -899,6 +958,11 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/search/test_paging_and_cache.py::test_incomplete_provider_results_are_not_retained` | PASS | — |
 | `tests/unit/search/test_paging_and_cache.py::test_retained_pages_can_be_followed_with_cache_only` | PASS | — |
 | `tests/unit/search/test_paging_and_cache.py::test_the_cache_is_bounded_by_bytes_and_drops_the_oldest` | PASS | — |
+
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/unit/search/test_paging_and_cache.py::test_a_url_returned_on_an_earlier_page_is_not_returned_again`: a later page does not repeat an earlier page's URL (PASS)
+- `tests/unit/search/test_paging_and_cache.py::test_cursors_do_not_survive_a_restart`: a cursor from before a restart returns nothing (PASS)
 
 ## F-G13: PASS
 
@@ -1031,6 +1095,11 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/network/test_outbound.py::test_a_connection_whose_peer_differs_from_the_checked_address_is_closed[peer0]` | PASS | — |
 | `tests/unit/network/test_outbound.py::test_a_connection_whose_peer_differs_from_the_checked_address_is_closed[peer1]` | PASS | — |
 
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/unit/network/test_egress_proxy.py::test_tunnels_outside_the_scope_are_refused_without_connecting`: a tunnel outside the scope is refused without any connection (PASS)
+- `tests/unit/discovery/test_api.py::test_oversized_answers_and_unapproved_destinations_are_refused`: an unapproved destination or an oversized answer is refused (PASS)
+
 ## F-G14: PASS
 
 - **Required assertion (PRP-001 §8):** Source credentials and query disclosure scoped; credential not forwarded across unauthorized redirect/fallback, private query not sent to unapproved provider, retrieved prompt-like text cannot grant authority, diagnostic output redacted
@@ -1114,6 +1183,8 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/searxng/test_external_credentials.py::test_an_unreadable_credential_leaves_the_provider_unavailable[private_ca]` | PASS | Nothing is sent when the credential or CA cannot be read, and the message names the reference only. |
 | `tests/unit/searxng/test_external_credentials.py::test_credentials_need_an_https_endpoint[secret-/credential_ref]` | PASS | — |
 | `tests/unit/searxng/test_external_credentials.py::test_credentials_need_an_https_endpoint[private_ca-/endpoint/private_ca_ref]` | PASS | — |
+| `tests/unit/searxng/test_external_credentials.py::test_a_credential_needs_a_disclosure_scope_that_allows_credentials` | PASS | A configured credential is refused when the disclosure scope forbids disclosing credentials. |
+| `tests/unit/searxng/test_external_credentials.py::test_a_private_ca_alone_needs_no_credential_disclosure` | PASS | Trusting a private CA discloses nothing, so it works under a scope without credentials. |
 | `tests/unit/searxng/test_external_credentials.py::test_the_configured_secrets_directory_supplies_both` | PASS | — |
 | `tests/unit/searxng/test_external_credentials.py::test_without_a_secrets_directory_the_provider_is_unavailable` | PASS | — |
 | `tests/unit/server/test_security_events.py::test_event_is_structured_and_logged_as_warning` | PASS | — |
@@ -1124,6 +1195,11 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/server/test_security_events.py::test_limits_must_be_positive[0-60.0]` | PASS | — |
 | `tests/unit/server/test_security_events.py::test_limits_must_be_positive[10-0.0]` | PASS | — |
 | `tests/unit/test_cli.py::test_check_config_reports_every_problem_without_values` | PASS | — |
+
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/integration/gates/test_untrusted_content.py::test_instruction_like_provider_text_is_returned_as_data_and_changes_nothing`: provider text written as instructions changes no configuration or authority (PASS)
+- `tests/integration/ingress/test_ingress_security_events.py::test_unknown_credential_is_recorded_without_the_token`: a rejected token is never written to the log (PASS)
 
 ## F-G15: PASS
 
@@ -1282,6 +1358,11 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/test_cli.py::test_extension_launcher_registers_the_extension` | PASS | — |
 | `tests/unit/test_cli.py::test_check_config_verifies_the_extension_manifest` | PASS | — |
 
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/integration/gates/test_operator_extension.py::test_a_modified_extension_manifest_is_refused`: an extension that fails its manifest checks is not registered (PASS)
+- `tests/unit/config/test_provider_config.py::test_unknown_top_level_key_is_rejected`: an unknown configuration key is refused (PASS)
+
 ## F-G16: PASS
 
 - **Required assertion (PRP-001 §8):** Capability states and configured profile expose only enabled/authorized implemented tools; other tool requests return explicit limitations; bounded batch/search composition cannot be falsely represented as retrieval
@@ -1364,6 +1445,11 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/service/test_profiles.py::test_custom_profile_always_keeps_capability_and_operation_tools` | PASS | — |
 | `tests/unit/service/test_profiles.py::test_custom_profile_rejects_unknown_tool_names` | PASS | — |
 
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/unit/service/test_capabilities.py::test_unauthorized_tools_are_omitted`: tools the credential may not use are not advertised (PASS)
+- `tests/unit/service/test_capabilities.py::test_provider_identities_and_health_details_are_never_reported`: provider identities and health details are never reported (PASS)
+
 ## F-G17: PASS
 
 - **Required assertion (PRP-001 §8):** Scope-limited internal SearXNG endpoint, nonprivileged container, no host socket or external bypass ingress; verify separate supervision and controlled shutdown; untrusted probe cannot reach internal service under validated isolation design
@@ -1415,6 +1501,11 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/searxng/test_confine.py::test_the_relay_reaches_the_egress_socket` | PASS | — |
 | `tests/unit/searxng/test_confine.py::test_any_interface_besides_loopback_stops_confinement` | PASS | — |
 | `tests/unit/searxng/test_confine.py::test_the_launcher_refuses_to_run_with_another_interface` | PASS | — |
+
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/unit/network/test_egress_proxy.py::test_tunnels_outside_the_scope_are_refused_without_connecting`: the SearXNG egress proxy opens no tunnel outside the scope (PASS)
+- `tests/integration/searxng/test_bundled_searxng_process.py::test_searxng_reaches_only_approved_destinations_through_the_proxy`: confined SearXNG reaches no destination except through the proxy (PASS)
 
 Portions outside pytest:
 
@@ -1505,6 +1596,11 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/service/test_sync_deadline.py::test_time_spent_waiting_counts_against_the_requested_timeout` | PASS | — |
 | `tests/unit/service/test_sync_deadline.py::test_the_operators_timeout_bounds_a_call_that_names_none` | PASS | — |
 
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/integration/ingress/test_drain.py::test_new_work_is_refused_with_503_during_drain`: new work is refused during a drain (PASS)
+- `tests/integration/service/test_shutdown.py::test_restart_makes_earlier_operation_ids_not_found`: operations are not replayed after a restart (PASS)
+
 ## F-G19: PASS
 
 - **Required assertion (PRP-001 §8):** Inspect pinned dependency and SearXNG distribution manifest/license/source availability, offline install from approved dependencies, disable external providers and report capabilities without startup downloads
@@ -1542,6 +1638,11 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/searxng/test_searxng_settings.py::test_no_plugins_are_loaded_so_nothing_downloads_at_start` | PASS | — |
 | `tests/unit/service/test_capabilities.py::test_no_enabled_provider_means_disabled` | PASS | — |
 
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/unit/packaging/test_notices.py::test_compiled_code_not_listed_anywhere_is_reported`: compiled code without a notice is reported, not accepted (PASS)
+- `tests/unit/packaging/test_notices.py::test_packages_without_licence_files_are_reported`: a package without licence files is reported (PASS)
+
 Portions outside pytest:
 
 | Portion | Outcome | Command | Detail |
@@ -1565,3 +1666,8 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/integration/gates/test_independent_client.py::test_envelopes_match_the_published_schemas` | PASS | — |
 | `tests/integration/gates/test_independent_client.py::test_only_enabled_tools_are_advertised` | PASS | No tool beyond the implemented set is listed over MCP or reported enabled by capability discovery. |
 | `tests/integration/gates/test_independent_client.py::test_issue_mapping_is_the_same_over_both_interfaces` | PASS | An invalid argument, an unpermitted tool and an unimplemented tool fail with the same issues either way. |
+
+Negative assertions (tests asserting that something must not happen):
+
+- `tests/integration/gates/test_independent_client.py::test_the_independent_client_imports_nothing_from_grenslan`: the independent client uses no Grenslan code (PASS)
+- `tests/integration/gates/test_independent_client.py::test_only_enabled_tools_are_advertised`: tools that are not enabled are not advertised (PASS)

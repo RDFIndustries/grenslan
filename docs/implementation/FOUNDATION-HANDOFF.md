@@ -4,7 +4,7 @@ This is the handoff for the foundation milestone (PRP-001 §10). It summarizes w
 
 ## 1. Outcome
 
-All 20 foundation gates (F-G01 to F-G20) passed in one run of `scripts/gate-evidence.sh` on 2026-11-29 (UTC) at commit `fc62e93`, on the selected foundation environment: this WSL2 host, x86_64, Docker Engine 29.8.2. This includes the container portions: the isolation smoke test, certificate replacement without a rebuild, and the offline installation. F-G09's live smoke against the five hosted APIs is cited from its recorded run on 2026-11-28 (FOUNDATION-VALIDATION §6.5) and was not repeated.
+All 20 foundation gates (F-G01 to F-G20) passed in one run of `scripts/gate-evidence.sh` on 2026-11-29 (UTC) at commit `12001fb`, on the selected foundation environment: this WSL2 host, x86_64, Docker Engine 29.8.2. This includes the container portions: the isolation smoke test, certificate replacement without a rebuild, and the offline installation. F-G09's live smoke against the five hosted APIs is cited from its recorded run on 2026-11-28 (FOUNDATION-VALIDATION §6.5) and was not repeated.
 
 The milestone gate is demonstrated on that host only. The maintainer selected it as the foundation environment on 2026-11-28, with these hosts recorded as open risks rather than F08 work: Ubuntu 23.10 and later, arm64, and rootless Docker (§5).
 
