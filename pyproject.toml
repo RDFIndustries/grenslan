@@ -81,7 +81,7 @@ extend-exclude = ["docs"]
 select = ["E", "F", "W", "I", "B", "UP", "S", "BLE", "RUF", "PT", "SIM"]
 
 [tool.ruff.lint.isort]
-known-local-folder = ["minimal_requests", "config_fixtures", "tls_fixtures", "ingress_fixtures", "jwt_fixtures", "fixture_providers", "service_fixtures", "example_launcher", "search_fixtures", "discovery_fixtures", "gate_ids", "gate_evidence", "independent_client", "independent_fixtures"]
+known-local-folder = ["minimal_requests", "config_fixtures", "tls_fixtures", "ingress_fixtures", "jwt_fixtures", "fixture_providers", "service_fixtures", "example_launcher", "search_fixtures", "discovery_fixtures", "gate_ids", "gate_evidence", "independent_client", "independent_fixtures", "government_extension"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
