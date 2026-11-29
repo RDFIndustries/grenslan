@@ -6,7 +6,7 @@
 | Scope | PRP-002 §5 R01: foundation checkpoint (gate R-G01) and the shared controlled test fixtures |
 | Architecture | v0.1, Revision 12, Checkpoint 011 |
 | PRP-002 | Adopted by the maintainer, 2026-11-28 (§10) |
-| Preflight status | In progress. Complete: foundation checkpoint (§1) and controlled fixtures (§2). Open: direct HTTP(S) acquisition, browser runtime (pin, sandbox, seccomp, AppArmor profile, egress) and alternative browser evaluation, which later sections will record |
+| Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5) and controlled fixtures (§2). Open: direct HTTP(S) acquisition, browser runtime (pin, sandbox, seccomp, AppArmor profile, egress) and alternative browser evaluation, which later sections will record |
 | Runtime acceptance | Unchanged: 12 verified, 58 partial (foundation portion), 50 unverified, of 120 ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
 
 ## 1. Foundation checkpoint (R-G01)
@@ -86,10 +86,26 @@ What changed between the runs:
 
 The acceptance ledger still reads 12 verified, 58 partial and 50 unverified, of 120.
 
-### 1.4 Limitations
+### 1.4 First run limitations
 
-- The run was made on an uncommitted working tree (`git_tree_clean: no` in both reports). Rerun R-G01 after the changes are committed to tie the evidence to a single commit.
-- The detail column of this R-G01 report shows only the nested run's last line. The per-gate evidence is in `FOUNDATION-GATES-2026-11-29-2.md`. A rerun records the nested report's path in the detail column.
+- The first run (18:25) was made on an uncommitted working tree, so both of its reports say `git_tree_clean: no`.
+- Its R-G01 report shows only the nested run's last line in the detail column. The per-gate evidence is in `FOUNDATION-GATES-2026-11-29-2.md`.
+
+§1.5 records a rerun on a committed, clean tree. It covers both points.
+
+### 1.5 Rerun on a committed tree
+
+| When (UTC) | Command | Result |
+|---|---|---|
+| 2026-11-29 18:58–19:11 | `scripts/gate-evidence.sh --milestone retrieval --gate R-G01` at `93ad67d2a4fb24eb0c661050ee478d76a2d65eda` (`git_tree_clean: yes`) | R-G01 PASS, exit 0 |
+
+- Reports:
+  - [`evidence/RETRIEVAL-GATES-2026-11-29-partial-2.md`](evidence/RETRIEVAL-GATES-2026-11-29-partial-2.md). Its R-G01 portion names the foundation report it produced.
+  - [`evidence/FOUNDATION-GATES-2026-11-29-3.md`](evidence/FOUNDATION-GATES-2026-11-29-3.md). Milestone gate demonstrated: yes.
+- Every gate's outcome and test counts are identical to the acceptance run in §1.3.
+- The files hashed in §1.1 are unchanged between `46ad3aa` and `93ad67d`, so the hashes apply to this run as well.
+
+This rerun is the R-G01 evidence of record.
 
 ## 2. Controlled fixtures
 
