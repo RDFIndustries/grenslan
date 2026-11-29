@@ -1,0 +1,112 @@
+# Foundation milestone gates (PRP-001 §8) and the evidence that is not a pytest test.
+#
+# title and t_refs are copied from the PRP-001 §8 gate table. Each [[F-Gnn.external]]
+# entry is a portion run by scripts/gate-evidence.sh outside pytest:
+#   precondition "docker-image": runs only if the image builds (docker build --network=host),
+#     otherwise the portion is BLOCKED;
+#   precondition "cited": recorded evidence quoted with its date and source, not re-run.
+
+[F-G01]
+title = "Clean isolated CPU environment installs locked prerequisites, starts foundation search with no GPU/LLM/vector DB/persistent DB requirement; schema inventory equals 32 and no schema drift"
+t_refs = ["T-384 (foundation portion)", "T-434", "T-494 (portion)"]
+
+[[F-G01.external]]
+name = "container start"
+command = ["docker/smoke-test.sh", "grenslan:gate"]
+precondition = "docker-image"
+
+[F-G02]
+title = "Actual HTTPS MCP current revision discover/invoke and REST equivalent deterministic fixture; rejects unsupported revision/legacy transport/plaintext; no listening plaintext consumer port"
+t_refs = ["T-385 (portion)", "T-481–482", "T-496", "T-499–500"]
+
+[F-G03]
+title = "Valid trusted CA succeeds, invalid/untrusted/expired/wrong hostname rejects; test-only private CA; no verification disable or insecure fallback; replace mounted test certificate and controlled restart without image rebuild"
+t_refs = ["T-429", "T-501 (private CA portion)", "T-502 (foundation clients)", "T-503 (foundation smoke)"]
+
+[[F-G03.external]]
+name = "certificate replacement in the container"
+command = ["docker/certificate-restart-test.sh", "grenslan:gate"]
+precondition = "docker-image"
+
+[F-G04]
+title = "Missing/invalid/revoked bearer denied; forged app namespace or model arg rejected; unauthorized delegated headers rejected, including duplicate headers; two supported auth paths apply same policy"
+t_refs = ["T-419", "T-422", "T-491"]
+
+[F-G05]
+title = "Concurrent three applications and multiple users/agents with identical names; private searches, cursors, cache, operations/results/status/cancel remain isolated, ID guessing denied without unrelated existence disclosure; revoke one active credential without cancelling other work"
+t_refs = ["T-420–422 (foundation objects)", "T-437", "T-443", "T-490 (scope portion)", "T-492"]
+
+[F-G06]
+title = "SearXNG fixture with multiple upstream engines normalizes source/title/snippet/rank/attribution; replace with alternate registered fixture provider without changing public contract; bundled and approved external mode smoke"
+t_refs = ["T-388", "T-451", "T-423 (credential case)", "T-449 (portion)"]
+
+[F-G07]
+title = "Synthetic general/specialized search and image records, provider/local/partial/unsupported filter cases; category unavailable explicit; image metadata, no invented full-resolution retrieval"
+t_refs = ["T-389", "T-407 (discovery portion)", "T-452", "T-486"]
+
+[F-G08]
+title = "Single provider order exact; deterministic multi-provider aggregate with duplicates, source attribution, stable tie cases and explicit recency; do not equate duplicates to corroboration or add trust/ideological scoring"
+t_refs = ["T-390–391 (URL discovery portion)"]
+
+[F-G09]
+title = "Fixture adapters for arXiv, Crossref, PubMed, OpenAlex, GitHub normalize distinct results, pagination and failure/unsupported metadata; operator-installed mock government adapter via same interface; authorized live smoke where configured"
+t_refs = ["T-461", "T-451–452"]
+
+[[F-G09.external]]
+name = "authorized live smoke"
+precondition = "cited"
+cited = "FOUNDATION-VALIDATION.md §6.5 (Live smoke, 2026-11-28): one anonymous search per adapter, all five completed"
+
+[F-G10]
+title = "Empty fixture result completed; provider outage, timeout, access challenge, rate limit, malformed result, partial multi-provider result all distinct; original successful results preserved"
+t_refs = ["T-397–398", "T-493"]
+
+[F-G11]
+title = "Shared provider limit and Retry-After under concurrency; bounded retries/deadline; queue saturation explicit; cancel queued/running search; nested budget cannot enlarge allocation"
+t_refs = ["T-398", "T-441", "T-443–444 (search portion)"]
+
+[F-G12]
+title = "Default/cache_only/revalidate/fresh_independent fixture count and timestamps; cache-only sends no network traffic; context-bound cursor cannot replay in unrelated context; expired cursor explicit"
+t_refs = ["T-399 (discovery portion)", "T-437–438"]
+
+[F-G13]
+title = "Deny loopback/private/link-local/metadata, alternate address representations, unauthorized redirect and simulated DNS change/rebinding; validate actual connect destination, not only input URL; approved fixture exception scoped"
+t_refs = ["T-426–427 (search portion)", "T-458"]
+
+[F-G14]
+title = "Source credentials and query disclosure scoped; credential not forwarded across unauthorized redirect/fallback, private query not sent to unapproved provider, retrieved prompt-like text cannot grant authority, diagnostic output redacted"
+t_refs = ["T-423", "T-430–431", "T-458"]
+
+[F-G15]
+title = "Provider config unknown/duplicate/unsafe YAML rejected, unauthorized runtime install/config/activation denied, modified executable fixture verification fails; optional failed provider leaves unrelated capability usable"
+t_refs = ["T-433", "T-449", "T-459"]
+
+[F-G16]
+title = "Capability states and configured profile expose only enabled/authorized implemented tools; other tool requests return explicit limitations; bounded batch/search composition cannot be falsely represented as retrieval"
+t_refs = ["T-386 (search portion)", "T-484–485 (discovery portion)", "T-493"]
+
+[F-G17]
+title = "Scope-limited internal SearXNG endpoint, nonprivileged container, no host socket or external bypass ingress; verify separate supervision and controlled shutdown; untrusted probe cannot reach internal service under validated isolation design"
+t_refs = ["T-448 (foundation portion)", "T-472 (foundation endpoint portion)", "T-445 (portion)"]
+
+[[F-G17.external]]
+name = "container smoke"
+command = ["docker/smoke-test.sh", "grenslan:gate"]
+precondition = "docker-image"
+
+[F-G18]
+title = "Sync and async search accepted/complete/partial/failed/cancelled/timed_out states, authorized results; disconnect cancellation, restart expiry/interruption, resource cleanup; no durable replay"
+t_refs = ["T-443–445 (search portion)", "T-436 (foundation config portion)"]
+
+[F-G19]
+title = "Inspect pinned dependency and SearXNG distribution manifest/license/source availability, offline install from approved dependencies, disable external providers and report capabilities without startup downloads"
+t_refs = ["T-460", "T-449 (portion)", "deployment/license suite"]
+
+[[F-G19.external]]
+name = "offline installation"
+command = ["docker/offline-install-test.sh"]
+precondition = "docker-image"
+
+[F-G20]
+title = "Independent test client using only public authorized inputs and no consumer-framework dependency; verify result envelope and issue mapping, no future tools advertised as available"
+t_refs = ["T-450 (search portion)", "T-495"]

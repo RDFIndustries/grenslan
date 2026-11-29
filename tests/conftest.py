@@ -8,9 +8,18 @@ it to run each gate's evidence.
 
 ``@pytest.mark.slow`` tests are skipped unless ``--run-slow`` is given, so the
 everyday check stays fast. A skipped slow test is reported as not run.
+
+``--gate-results PATH`` writes one entry per test (node ID, outcome and the
+first line of its docstring) as JSON for the gate evidence report. A failure
+or error in any phase, or a collection error, is ``FAIL``; a skip or expected
+failure, or a test that never ran, is ``NOT RUN``; a test whose call passed
+with no failing phase is ``PASS``.
 """
 
 from __future__ import annotations
+
+import json
+from pathlib import Path
 
 import pytest
 
@@ -29,6 +38,44 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="run only tests marked as evidence for this foundation gate (repeatable)",
     )
     group.addoption("--run-slow", action="store_true", default=False, help="run tests marked slow")
+    group.addoption("--gate-results", default=None, metavar="PATH", help="write per-test outcomes as JSON")
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    path = config.getoption("gate_results")
+    if path is not None:
+        config.pluginmanager.register(_ResultWriter(Path(path)), "grenslan-gate-results")
+
+
+class _ResultWriter:
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._results: dict[str, dict[str, str]] = {}
+
+    def _entry(self, node_id: str) -> dict[str, str]:
+        return self._results.setdefault(node_id, {"node_id": node_id, "outcome": "NOT RUN", "doc": ""})
+
+    def pytest_collectreport(self, report: pytest.CollectReport) -> None:
+        if report.failed:
+            self._entry(report.nodeid or "<collection>")["outcome"] = "FAIL"
+
+    def pytest_collection_finish(self, session: pytest.Session) -> None:
+        for item in session.items:
+            doc = getattr(getattr(item, "obj", None), "__doc__", None) or ""
+            self._entry(item.nodeid)["doc"] = doc.strip().split("\n", 1)[0].strip()
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        entry = self._entry(report.nodeid)
+        if report.failed:
+            entry["outcome"] = "FAIL"
+        elif entry["outcome"] != "FAIL":
+            if report.skipped:
+                entry["outcome"] = "NOT RUN"
+            elif report.when == "call":
+                entry["outcome"] = "PASS"
+
+    def pytest_sessionfinish(self, session: pytest.Session) -> None:
+        self._path.write_text(json.dumps(list(self._results.values()), indent=1), encoding="utf-8")
 
 
 def _check(gate_id: object) -> str:
