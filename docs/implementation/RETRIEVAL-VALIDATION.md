@@ -4,10 +4,10 @@
 |---|---|
 | Date | 2026-11-29 (UTC) |
 | Scope | PRP-002 §5 R01: foundation checkpoint (gate R-G01), the shared controlled test fixtures and the direct HTTP(S) acquisition preflight |
-| Architecture | v0.1, Revision 12, Checkpoint 011 |
+| Architecture | v0.1, Revision 12, Checkpoint 011 during this preflight; Revision 13, Checkpoint 012 adds AD-434 (§3.8) |
 | PRP-002 | Adopted by the maintainer, 2026-11-28 (§10) |
-| Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2) and direct HTTP(S) acquisition (§3; proposals in §3.8 await approval). Open: browser runtime (pin, sandbox, seccomp, AppArmor profile, egress) and alternative browser evaluation, which later sections will record |
-| Runtime acceptance | Unchanged: 12 verified, 58 partial (foundation portion), 50 unverified, of 120 ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
+| Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2) and direct HTTP(S) acquisition (§3; proposals in §3.8 approved). Open: browser runtime (pin, sandbox, seccomp, AppArmor profile, egress) and alternative browser evaluation, which later sections will record |
+| Runtime acceptance | 12 verified, 58 partial (foundation portion), 54 unverified, of 124: AD-434 added T-504 to T-507, all unverified ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
 
 ## 1. Foundation checkpoint (R-G01)
 
@@ -140,7 +140,7 @@ There are no scripted browser pages yet. They will be added with the browser run
 
 ## 3. Direct acquisition
 
-PRP-002 §4 requires the foundation's outbound client, adapted where necessary, to be proven against every outbound boundary before the direct HTTP(S) retrieval provider (R02) is built on it. §7 requires that proof to observe traffic with sentinels. This section records permanent tests of the client as it stands, five disposable spikes that settle the mechanisms R02 and R03 must add, and the proposals awaiting the maintainer's approval (§3.8). No service code, contract, schema, decision or lock entry was changed.
+PRP-002 §4 requires the foundation's outbound client, adapted where necessary, to be proven against every outbound boundary before the direct HTTP(S) retrieval provider (R02) is built on it. §7 requires that proof to observe traffic with sentinels. This section records permanent tests of the client as it stands, five disposable spikes that settle the mechanisms R02 and R03 must add, and the proposals the maintainer approved (§3.8). No service code, contract, schema, decision or lock entry was changed.
 
 | Item | Value |
 |---|---|
@@ -454,11 +454,11 @@ All checks held:
 
 No security defect was found in the existing foundation behaviour: no forbidden sentinel was ever contacted, no credential leaked and no TLS failure was bypassed.
 
-### 3.8 Proposals awaiting approval
+### 3.8 Proposals approved
 
-None of these is normative until the maintainer approves it.
+The maintainer approved all four on 2026-11-29. AD-434 and T-504 to T-507 are in the decision register and architecture (Revision 13, Checkpoint 012); the other three are implementation rules for R02 and R03. Selecting dnspython and brotli remains a separate decision, with their license and integrity review.
 
-**AD-434, resolver selection and secure DNS.** This is the decision-register text and acceptance criteria as proposed. The register's next free decision is AD-434, and the next free acceptance criterion T-504.
+**AD-434, resolver selection and secure DNS.** Adopted into `docs/DECISION_REGISTER.md` with this text, as `Accepted (maintainer approval, 2026-11-29)`; T-504 to T-507 are in `docs/ARCHITECTURE.md` §14. The text as proposed:
 
 > ### AD-434 — Resolver selection and secure DNS
 >
@@ -484,11 +484,11 @@ Proposed acceptance criteria:
 - T-506: a plain-DNS route to a public resolver address is refused at configuration load, and secure resolver identity failures fail the lookup.
 - T-507: a private address returned by a customer resolver is denied unless the destination allows private addresses.
 
-**Retrieval plain-HTTP amendment.** The maintainer decided on 2026-11-29 that an operator may list a specific public `http://` destination for retrieval providers only. It is never admitted through `public_web`, and an HTTPS-to-HTTP redirect is followed only to a listed HTTP destination. A credential is refused only for public plain-HTTP destinations: listed local-network `http://` destinations may still receive one, and other providers are unchanged. This amends, for retrieval providers only, the 2026-11-27 local-network-only rule (FOUNDATION-VALIDATION §6.4), and applies PRP-002 §4.1 and AD-428's allowance for "authorized outbound retrieval of HTTP-only sources". The concrete change is in §3.6.
+**Retrieval plain-HTTP amendment.** The maintainer decided on 2026-11-29 that an operator may list a specific public `http://` destination for retrieval providers only. It is never admitted through `public_web`, and an HTTPS-to-HTTP redirect is followed only to a listed HTTP destination. A credential is refused only for public plain-HTTP destinations: listed local-network `http://` destinations may still receive one, and other providers are unchanged. This amends, for retrieval providers only, the 2026-11-27 local-network-only rule (FOUNDATION-VALIDATION §6.4), and applies PRP-002 §4.1 and AD-428's allowance for "authorized outbound retrieval of HTTP-only sources". The concrete change is in §3.6. Approved for R02, which applies it to `NetworkPolicy`, the client and the provider configuration schema.
 
-**Content-decoding rule.** As recommended in §3.4.
+**Content-decoding rule.** Approved as recommended in §3.4; `br` support waits on the brotli selection.
 
-**Streaming capture and pool isolation.** The interface sketches in §3.2 and §3.3.
+**Streaming capture and pool isolation.** Approved as sketched in §3.2 and §3.3.
 
 ## 4. Open items carried into retrieval
 

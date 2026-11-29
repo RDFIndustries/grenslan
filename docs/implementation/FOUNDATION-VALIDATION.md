@@ -631,7 +631,7 @@ Refinement of S3, accepted by the maintainer on 2026-11-27: S3 says that each al
 
 Network-scope semantics (the schema defines the fields but not their meaning):
 - `public_web` admits https on port 443 only, and never plain http. Any other port must be a listed destination. Decided by the maintainer, 2026-11-27: standard TLS port only, no plain http on the public web.
-- Plain http is for local network use only. It needs `allow_outbound_http` and a listed destination with `allow_private_address`, and every address it resolves to must be non-public (private, loopback or link-local; never metadata). Decided by the maintainer, 2026-11-27.
+- Plain http is for local network use only. It needs `allow_outbound_http` and a listed destination with `allow_private_address`, and every address it resolves to must be non-public (private, loopback or link-local; never metadata). Decided by the maintainer, 2026-11-27. Amended for retrieval providers by the maintainer on 2026-11-29: a listed public `http://` destination is permitted in a retrieval provider's scope, without credentials (`RETRIEVAL-VALIDATION.md` §3.8).
 - A listed destination without `allow_private_address` must resolve only to public addresses. `allow_private_address` admits private, loopback and link-local addresses, but never metadata, unspecified, multicast or broadcast addresses. Confirmed by the maintainer, 2026-11-27.
 - A credential is never re-sent within a request once a redirect has left its origin, even if a later hop returns there. Confirmed by the maintainer, 2026-11-27.
 

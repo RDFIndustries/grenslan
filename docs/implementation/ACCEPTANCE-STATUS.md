@@ -1,8 +1,8 @@
 # Architecture acceptance status
 
-This file records the status of every active acceptance criterion in `docs/ARCHITECTURE.md` (T-384 to T-503). The criterion text is copied from there unchanged; a test checks that it stays identical. `ARCHITECTURE.md` itself is not edited to record status.
+This file records the status of every active acceptance criterion in `docs/ARCHITECTURE.md` (T-384 to T-507). The criterion text is copied from there unchanged; a test checks that it stays identical. `ARCHITECTURE.md` itself is not edited to record status.
 
-Verified: 12 · Partial (foundation portion): 58 · Unverified: 50 (of 120)
+Verified: 12 · Partial (foundation portion): 58 · Unverified: 54 (of 124)
 
 Statuses:
 
@@ -134,3 +134,7 @@ Evidence names the foundation gates (PRP-001 §8) and the main test files. The e
 | T-501 | Grenslan operates successfully using both publicly trusted and privately trusted TLS certificates. | partial | F-G03: `tests/integration/ingress/test_certificates.py` | Publicly trusted certificate smoke is PRP-006. |
 | T-502 | Grenslan-provided clients reject invalid or untrusted server certificates and never fall back to insecure communication. | partial | F-G03: `tests/unit/network/test_outbound.py` | Grenslan-provided clients (SDK, CLI) are PRP-006. |
 | T-503 | Deployment certificates can be replaced without rebuilding the Grenslan container. | partial | F-G03: `docker/certificate-restart-test.sh` | Foundation smoke only; release images are PRP-006. |
+| T-504 | with a DoH or DoT default resolver configured, a sentinel listening for plain DNS receives no query, and names resolve through the configured server. | unverified |  | Configurable resolver not built (AD-434). The retrieval preflight demonstrated the design with fixtures (RETRIEVAL-VALIDATION §3.5), which is not runtime evidence. |
+| T-505 | a routed internal name resolves only through its route's resolver. With that resolver unavailable, the lookup fails and the default resolver receives no query for the name. | unverified |  | Configurable resolver not built (AD-434). The retrieval preflight demonstrated the design with fixtures (RETRIEVAL-VALIDATION §3.5), which is not runtime evidence. |
+| T-506 | a plain-DNS route to a public resolver address is refused at configuration load, and secure resolver identity failures fail the lookup. | unverified |  | Configurable resolver not built (AD-434). The retrieval preflight demonstrated the design with fixtures (RETRIEVAL-VALIDATION §3.5), which is not runtime evidence. |
+| T-507 | a private address returned by a customer resolver is denied unless the destination allows private addresses. | unverified |  | Configurable resolver not built (AD-434). The retrieval preflight demonstrated the design with fixtures (RETRIEVAL-VALIDATION §3.5), which is not runtime evidence. |

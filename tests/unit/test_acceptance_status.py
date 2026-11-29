@@ -27,7 +27,7 @@ def rows() -> list[tuple[str, str, str, str, str]]:
 
 def test_every_architecture_criterion_appears_once_with_its_text() -> None:
     adopted = criteria()
-    assert len(adopted) == 120
+    assert len(adopted) == 124
     assert [(identifier, text) for identifier, text, *_ in rows()] == adopted
 
 
@@ -37,10 +37,10 @@ def test_statuses_and_summary_agree() -> None:
     counts = {status: statuses.count(status) for status in STATUSES}
     summary = (
         f"Verified: {counts['verified']} · Partial (foundation portion): {counts['partial']} · "
-        f"Unverified: {counts['unverified']} (of 120)"
+        f"Unverified: {counts['unverified']} (of 124)"
     )
     assert summary in STATUS.read_text(encoding="utf-8")
-    assert sum(counts.values()) == 120
+    assert sum(counts.values()) == 124
 
 
 def test_partial_and_verified_rows_name_evidence() -> None:

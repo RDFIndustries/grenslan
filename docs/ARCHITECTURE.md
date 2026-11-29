@@ -5,11 +5,11 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product version | 0.1 |
-| Document revision | 12 |
-| Documentation checkpoint | 011 |
-| Date | 2026-11-25 (Pacific) |
+| Document revision | 13 |
+| Documentation checkpoint | 012 |
+| Date | 2026-11-29 |
 | License | Apache-2.0 (original Grenslan code) |
-| Status | Adopted foundational architecture through Round 10; project naming adopted |
+| Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted |
 
 ## 1. Implementation authority
 
@@ -574,6 +574,10 @@ Synchronous is the default; explicit bounded async operations return an authoriz
 - [ ] T-501: Grenslan operates successfully using both publicly trusted and privately trusted TLS certificates.
 - [ ] T-502: Grenslan-provided clients reject invalid or untrusted server certificates and never fall back to insecure communication.
 - [ ] T-503: Deployment certificates can be replaced without rebuilding the Grenslan container.
+- [ ] T-504: with a DoH or DoT default resolver configured, a sentinel listening for plain DNS receives no query, and names resolve through the configured server.
+- [ ] T-505: a routed internal name resolves only through its route's resolver. With that resolver unavailable, the lookup fails and the default resolver receives no query for the name.
+- [ ] T-506: a plain-DNS route to a public resolver address is refused at configuration load, and secure resolver identity failures fail the lookup.
+- [ ] T-507: a private address returned by a customer resolver is denied unless the destination allows private addresses.
 
 ## 18. Project identity and naming
 
@@ -595,16 +599,27 @@ Grenslan remains independent of QOR, Mnemosyne, Zygos and all other consuming ap
 
 No additional implementation acceptance criterion is introduced by the naming decision. Documentation consistency is checked editorially, not counted as an executed runtime acceptance test.
 
-## 19. Documentation checkpoint 011
+## 19. Outbound name resolution
 
-Round 10 remains adopted with current MCP compatibility only, URI-first large-artifact delivery and mandatory HTTPS for all consumer-facing network interfaces. The foundational architectural review is closed; all active implementation requirements target v0.1. The project naming review is complete and Grenslan is adopted under AD-433. Revision 12 supersedes Revision 11 (Checkpoint 010) as the implementation baseline; no functional, security, transport or deployment requirements are changed by the rename. Historical IDs remain reserved, not implementation requirements. Acceptance criteria remain unexecuted until implementation and recorded validation.
+Every outbound destination name is resolved through one service-wide resolver configuration: Grenslan's own requests, provider requests, and the egress proxy that resolves for bundled SearXNG and browser workers all use it. Without configuration it is the host's system resolver, so no external DNS service is needed by default. An operator may choose a default resolver using DNS-over-HTTPS or DNS-over-TLS, for privacy on the network path, and domain routes that send named domains and their subdomains to the customer's own resolver, for internal names that resolve only there. A domain route may use plain DNS only to a resolver at a non-public address, so an unencrypted lookup stays on the customer's network.
+
+Resolution fails closed. A configured resolver that cannot answer fails the lookup as unresolved; there is no fallback to another resolver, the system resolver or plain DNS, and a routed name is never sent to any other resolver. A resolver's answer grants no access: resolved addresses remain subject to the destination's address rules and the connection-time checks (AD-400). The resolver servers are themselves explicitly configured destinations, given as addresses so that no bootstrap lookup is needed.
+
+The retrieval preflight demonstrated this design with loopback fixtures (`docs/implementation/RETRIEVAL-VALIDATION.md` §3.5). The DNS message library is selected separately, with its license and integrity review.
+
+| Decision | Requirement |
+|---|---|
+| AD-434 | Resolver selection and secure DNS |
+
+## 20. Documentation checkpoint 012
+
+Round 10 remains adopted with current MCP compatibility only, URI-first large-artifact delivery and mandatory HTTPS for all consumer-facing network interfaces. The foundational architectural review is closed; all active implementation requirements target v0.1. Grenslan is adopted under AD-433. Revision 13 supersedes Revision 12 (Checkpoint 011) as the implementation baseline. It adds AD-434, resolver selection and secure DNS, approved by the maintainer on 2026-11-29, with acceptance criteria T-504–507; no other requirement is changed. Historical IDs remain reserved, not implementation requirements. Acceptance criteria remain unexecuted until implementation and recorded validation; their status is recorded in `docs/implementation/ACCEPTANCE-STATUS.md`.
 
 | Item | Count or identifier |
 |---|---|
-| Active accepted decisions | 69 (AD-365–433) |
+| Active accepted decisions | 70 (AD-365–434) |
 | Pending architectural decisions | 0 |
-| Active acceptance criteria | 120 (T-384–503) |
-| Executed acceptance tests | 0 |
-| Next decision | AD-434 |
-| Next test | T-504 |
-| Next activity | Create the Grenslan repository and README; finalize implementation-level contracts before coding |
+| Active acceptance criteria | 124 (T-384–507) |
+| Next decision | AD-435 |
+| Next test | T-508 |
+| Next activity | Continue PRP-002 (retrieval) implementation |

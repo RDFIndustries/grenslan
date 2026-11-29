@@ -5,19 +5,19 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product version | 0.1 |
-| Document revision | 12 |
-| Documentation checkpoint | 011 |
-| Date | 2026-11-25 (Pacific) |
+| Document revision | 13 |
+| Documentation checkpoint | 012 |
+| Date | 2026-11-29 |
 | License | Apache-2.0 (original Grenslan code) |
-| Status | Adopted foundational architecture through Round 10; project naming adopted |
+| Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted |
 
 ## Register authority
 
-This register contains only the active requirements of the current Revision 12 baseline. Earlier IDs AD-001–364 are historical/reserved and SHALL NOT be reused. The archived Revision 7 register and the separate reconciliation crosswalk retain historical context. No historical decision imposes an independent implementation obligation. AD-365–417 are accepted as part of the approved narrowed scope; AD-418–422 are accepted in Round 8 with the customer amendments; AD-423–427 are accepted in Round 9 with the internal SearXNG and distribution-license amendments. AD-370 and AD-415 are reconciled to the adopted internal SearXNG deployment. AD-428–432 are accepted in Round 10, including current MCP-only compatibility, URI-first large-artifact delivery and mandatory HTTPS for consumer-facing network interfaces. AD-367, AD-394, AD-396, AD-401 and AD-415 are read together with these adopted refinements; AD-428 and AD-430 govern the more specific transport and artifact requirements. AD-433 is accepted following the project naming review, superseding the working designation Agent Research Engine (ARE) with Grenslan. It changes project identity only; AD-365–432 and their existing acceptance criteria remain in force. Exact consolidated wording is editorial implementation of those approvals. New changes require explicit review.
+This register contains only the active requirements of the current Revision 13 baseline. Earlier IDs AD-001–364 are historical/reserved and SHALL NOT be reused. The archived Revision 7 register and the separate reconciliation crosswalk retain historical context. No historical decision imposes an independent implementation obligation. AD-365–417 are accepted as part of the approved narrowed scope; AD-418–422 are accepted in Round 8 with the customer amendments; AD-423–427 are accepted in Round 9 with the internal SearXNG and distribution-license amendments. AD-370 and AD-415 are reconciled to the adopted internal SearXNG deployment. AD-428–432 are accepted in Round 10, including current MCP-only compatibility, URI-first large-artifact delivery and mandatory HTTPS for consumer-facing network interfaces. AD-367, AD-394, AD-396, AD-401 and AD-415 are read together with these adopted refinements; AD-428 and AD-430 govern the more specific transport and artifact requirements. AD-433 is accepted following the project naming review, superseding the working designation Agent Research Engine (ARE) with Grenslan. It changes project identity only; AD-365–432 and their existing acceptance criteria remain in force. AD-434 is accepted by the maintainer on 2026-11-29, following the retrieval preflight (`docs/implementation/RETRIEVAL-VALIDATION.md` §3.5 and §3.8). It adds resolver selection and secure DNS, with T-504–507, and changes no other decision. Exact consolidated wording is editorial implementation of those approvals. New changes require explicit review.
 
 | Active decisions | Active acceptance criteria | Next decision | Next test |
 |---:|---:|---|---|
-| 69 | 120 | AD-434 | T-504 |
+| 70 | 124 | AD-435 | T-508 |
 
 ## Purpose and public contracts
 
@@ -480,4 +480,26 @@ The project SHALL be named Grenslan, superseding the working designation Agent R
 
 **Conformance:** Documentation consistency review only. No additional runtime acceptance criterion; all existing T-384–503 criteria remain unchanged in substance and unexecuted.
 
-Next unused decision ID: AD-434. Next unused test ID: T-504.
+## Outbound name resolution
+
+### AD-434 — Resolver selection and secure DNS
+
+**Status:** Accepted (maintainer approval, 2026-11-29)
+
+Grenslan SHALL resolve every outbound destination name through one service-wide resolver configuration, applied equally to service requests, provider requests, the egress proxy used by bundled SearXNG and browser workers, and any other outbound path. Without configuration, Grenslan SHALL use the host's system resolver.
+
+An operator MAY configure:
+- a default resolver using DNS-over-HTTPS (RFC 8484) or DNS-over-TLS (RFC 7858), with an operator-chosen server, verified TLS identity and an approved CA where needed;
+- domain routes that send lookups for named domains and their subdomains to an operator-designated resolver.
+
+A domain route MAY use DNS-over-HTTPS, DNS-over-TLS or plain DNS. Plain DNS SHALL be permitted only to a resolver at a non-public address. Every configured resolver SHALL be an explicitly configured destination; resolver traffic SHALL NOT be used to reach any other destination.
+
+When a configured resolver cannot answer, the lookup SHALL fail as unresolved. Grenslan SHALL NOT fall back to another resolver, to the system resolver or to plain DNS. A name matching a domain route SHALL NOT be sent to any other resolver.
+
+A resolver answer SHALL NOT grant access. Resolved addresses remain subject to the destination's address rules (AD-400 and the connection-time checks). Grenslan SHALL NOT require any external DNS service by default, and SHALL NOT download resolver lists at runtime.
+
+Diagnostics SHALL record the resolver route used, not query contents tied to consumer context, consistent with the redaction rules.
+
+**Conformance:** T-504–507.
+
+Next unused decision ID: AD-435. Next unused test ID: T-508.
