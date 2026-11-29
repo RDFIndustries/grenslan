@@ -229,7 +229,8 @@ This PRP is a coordination document for the adopted Revision 12 baseline, not a 
 | Tool Contract | Adopted, TC-001 through TC-057 |
 | Provider Contract | Adopted, PC-001 through PC-066 |
 | PRP-001 | Adopted by maintainer, 2026-11-26 |
-| PRP-002 through PRP-006 | Pending |
+| PRP-002 | Adopted by maintainer, 2026-11-28 |
+| PRP-003 through PRP-006 | Pending |
 | Runtime conformance | 0 of 120 executed |
 
 **Next:** Review PRP-001-FOUNDATION and resolve its foundation-affecting technical choices before service implementation. Preserve all adopted contracts and acceptance criteria.
