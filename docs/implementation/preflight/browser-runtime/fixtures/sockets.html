@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- B4 fixture, served over plain HTTP so that ws:// is not blocked as mixed content. -->
+<html><head><meta charset="utf-8"><title>sockets</title></head><body><script>
+window.results = {};
+function socket(name, url) {
+  return new Promise((done) => {
+    const ws = new WebSocket(url);
+    ws.onopen = () => { window.results[name] = 'open'; done(); };
+    ws.onerror = () => { window.results[name] = 'error'; done(); };
+    setTimeout(() => { window.results[name] = window.results[name] || 'timeout'; done(); }, 8000);
+  });
+}
+window.done = Promise.all([
+  socket('ws_forbidden', 'ws://FORBIDDEN/socket'),
+  socket('ws_listed', 'ws://LISTED_WS/socket'),
+  socket('wss_allowed', 'wss://ALLOWED_WSS/socket'),
+  socket('ws_to_https_only', 'ws://ALLOWED_WSS/socket'),
+]);
+</script></body></html>

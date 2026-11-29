@@ -35,6 +35,9 @@ RUN test -n "$PLAYWRIGHT_VERSION" \
     && dpkg-query -W -f '${Package}\t${Version}\n' | sort > /opt/spike/dpkg-tools.txt \
     && rm -rf /var/lib/apt/lists/* /usr/local/bin/uv \
     && chmod -R a-w /opt/ms-playwright
+# The shared test fixtures (tests/support) import pytest; the locked version.
+COPY --from=uv /uv /tmp/uv
+RUN /tmp/uv pip install --python /opt/grenslan/venv/bin/python "pytest==9.2.0" && rm /tmp/uv
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 USER 10001:10001
 ENTRYPOINT []
