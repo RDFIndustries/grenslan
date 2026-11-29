@@ -108,6 +108,8 @@ def fixture_server(
         context.minimum_version = ssl.TLSVersion.TLSv1_2 if tls_maximum is None else ssl.TLSVersion.MINIMUM_SUPPORTED
         if tls_maximum is not None:
             context.maximum_version = tls_maximum
+            # OpenSSL 3 offers TLS 1.0 and 1.1 only at security level 0.
+            context.set_ciphers("ALL:@SECLEVEL=0")
         context.load_cert_chain(str(tls.cert_file), str(tls.key_file))
         server.socket = context.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -193,3 +195,22 @@ def plain_fixture_server(*, host: str = "127.0.0.1", port: int = 0) -> Iterator[
     """A plaintext HTTP fixture server, named so that tests say when they use plaintext."""
     with fixture_server(tls=None, host=host, port=port) as server:
         yield server
+
+
+def legacy_tls_version(host: str, port: int) -> str | None:
+    """The TLS version a fixture server negotiates with a client that permits every version, or None.
+
+    This probes what a fixture actually serves, so a test of a legacy-version
+    refusal can show that the server really offered the legacy version. It does
+    not verify the server, and is never used for requests under test.
+    """
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    context.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+    context.set_ciphers("ALL:@SECLEVEL=0")
+    try:
+        with socket.create_connection((host, port), timeout=3) as raw, context.wrap_socket(raw) as secured:
+            return secured.version()
+    except (OSError, ssl.SSLError):
+        return None

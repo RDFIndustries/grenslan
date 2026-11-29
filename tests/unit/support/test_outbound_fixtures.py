@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import http.client
 import socket
+import ssl
 import time
+import warnings
+from pathlib import Path
 
 import pytest
 from netns_fixtures import run_in_namespace
@@ -13,8 +16,12 @@ from outbound_fixtures import (
     SequencedResolver,
     add_redirect,
     add_redirect_chain,
+    fixture_server,
+    legacy_tls_version,
     plain_fixture_server,
 )
+
+from tls_fixtures import make_tls_material
 
 
 def get(port: int, path: str) -> tuple[int, str | None, bytes]:
@@ -141,3 +148,11 @@ def test_route_records_a_client_disconnect() -> None:
         while not server.routes.closed and time.monotonic() < deadline:
             time.sleep(0.05)
         assert server.routes.closed == ["/t"]
+
+
+def test_tls_maximum_fixture_completes_a_tls_1_1_handshake(tmp_path: Path) -> None:
+    tls = make_tls_material(tmp_path, hostnames=("fixture.test",))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        with fixture_server(tls, tls_maximum=ssl.TLSVersion.TLSv1_1) as server:
+            assert legacy_tls_version("127.0.0.1", server.port) == "TLSv1.1"

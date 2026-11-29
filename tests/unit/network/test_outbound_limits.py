@@ -7,18 +7,15 @@ leave the client usable for the next request.
 
 from __future__ import annotations
 
-import socket
 import ssl
-import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import anyio
 import pytest
 from boundary_fixtures import attempt, destination, policy
-from outbound_fixtures import StaticResolver, fixture_server, plain_fixture_server
+from outbound_fixtures import StaticResolver, fixture_server, legacy_tls_version, plain_fixture_server
 
 from grenslan.network.client import OutboundClient, outbound_ssl_context
 from grenslan.network.policy import NetworkPolicy
@@ -78,50 +75,12 @@ async def test_tls_failures_send_no_request(
         assert server.routes.seen == []
 
 
-def _can_serve_tls_1_1(tls: TlsMaterial) -> bool:
-    """Whether this host's OpenSSL completes a TLS 1.1 handshake at all, with a client that permits it."""
-    server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    server_context.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
-    server_context.maximum_version = ssl.TLSVersion.TLSv1_1
-    server_context.set_ciphers("ALL:@SECLEVEL=0")
-    server_context.load_cert_chain(str(tls.cert_file), str(tls.key_file))
-    client_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    client_context.check_hostname = False
-    client_context.verify_mode = ssl.CERT_NONE  # a capability probe of the local OpenSSL, never used for requests
-    client_context.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
-    client_context.set_ciphers("ALL:@SECLEVEL=0")
-    listener = socket.create_server(("127.0.0.1", 0))
-    result: dict[str, Any] = {}
-
-    def serve() -> None:
-        connection, _ = listener.accept()
-        try:
-            with server_context.wrap_socket(connection, server_side=True):
-                result["ok"] = True
-        except (OSError, ssl.SSLError):
-            result["ok"] = False
-
-    thread = threading.Thread(target=serve, daemon=True)
-    thread.start()
-    try:
-        with (
-            socket.create_connection(listener.getsockname(), timeout=2) as raw,
-            client_context.wrap_socket(raw) as secured,
-        ):
-            return secured.version() == "TLSv1.1"
-    except (OSError, ssl.SSLError):
-        return False
-    finally:
-        thread.join(2)
-        listener.close()
-
-
 @pytest.mark.filterwarnings("ignore:ssl.TLSVersion.TLSv1_1 is deprecated:DeprecationWarning")
 async def test_tls_below_1_2_is_refused(tmp_path: Path) -> None:
     tls = make_tls_material(tmp_path, hostnames=("fixture.test",))
-    if not _can_serve_tls_1_1(tls):
-        pytest.skip("BLOCKED: OpenSSL here cannot serve TLS 1.1")
     with fixture_server(tls, tls_maximum=ssl.TLSVersion.TLSv1_1) as server:
+        if legacy_tls_version("127.0.0.1", server.port) != "TLSv1.1":
+            pytest.skip("BLOCKED: OpenSSL here cannot serve TLS 1.1")
         context = outbound_ssl_context(str(tls.ca_file))
         async with OutboundClient(_tls_scope(server.port), resolver=_resolver(), ssl_context=context) as client:
             assert await attempt(client, f"https://fixture.test:{server.port}/") == "tls"
