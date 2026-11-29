@@ -15,19 +15,21 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../../.." && pwd)
-export PYTHONPATH="$ROOT/src:$ROOT/tests/support"
+export PYTHONPATH="$ROOT/src:$ROOT/tests/support:$HERE"
 
 project_python() {
   (cd "$ROOT" && uv run --locked python "$@")
 }
 
-# Run a spike in a throwaway venv holding the locked project dependencies plus extra packages.
+# Run a spike in a throwaway venv holding the locked project and test dependencies plus extra packages.
+# With IN_NAMESPACE=1 the spike runs inside a new unprivileged user and network namespace whose
+# loopback interface also carries 10.0.0.5; nothing in it can leave the host.
 evaluation_python() (
   packages=$1
   shift
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
-  (cd "$ROOT" && uv export --locked --no-dev --no-emit-project --no-hashes -q -o "$work/requirements.txt")
+  (cd "$ROOT" && uv export --locked --no-emit-project --no-hashes -q -o "$work/requirements.txt")
   uv venv -q "$work/venv" --python "$(cd "$ROOT" && uv run --locked python -c 'import sys; print(sys.executable)')"
   uv pip install -q --python "$work/venv/bin/python" -r "$work/requirements.txt" $packages
   echo "--- evaluated packages ($packages)"
@@ -44,7 +46,12 @@ for f in licences:
     print(f"--- {f}\n" + f.read_text()[:400])
 EOF
   done
-  "$work/venv/bin/python" "$@"
+  if [ "${IN_NAMESPACE:-0}" = 1 ]; then
+    unshare --map-root-user --net sh -c 'ip link set lo up && ip addr add 10.0.0.5/32 dev lo && exec "$@"' \
+      sh "$work/venv/bin/python" "$@"
+  else
+    "$work/venv/bin/python" "$@"
+  fi
 )
 
 run() {
@@ -52,7 +59,7 @@ run() {
     s1) project_python "$HERE/stream_capture_spike.py" ;;
     s2) evaluation_python "brotli" "$HERE/decoding_spike.py" ;;
     s3) project_python "$HERE/pool_isolation_spike.py" ;;
-    s4) evaluation_python "dnspython" "$HERE/resolver_spike.py" ;;
+    s4) IN_NAMESPACE=1 evaluation_python "dnspython" "$HERE/resolver_spike.py" ;;
     s5) project_python "$HERE/public_http_spike.py" ;;
     *) echo "unknown spike: $1" >&2; exit 2 ;;
   esac
