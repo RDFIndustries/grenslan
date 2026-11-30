@@ -129,6 +129,17 @@ Every section and field is required unless marked optional. Unknown keys are rej
 | `secrets` | optional section | Absent: provider secrets are read from `/run/secrets`. |
 | `secrets.directory` | absolute path | The directory holding provider secret files (`credential_refs.*.secret_ref` in the provider file). See D6. |
 | `tracker_rules_file` | optional absolute path | A ClearURLs rules file that replaces the bundled rules for removing tracking parameters from result URLs. Absent: the bundled copy is used. See Section 7b. |
+| `resolver` | optional section | Absent: every outbound name is resolved by the host's system resolver. Present: the rules of D9 apply to every outbound path. Restart-only. |
+| `resolver.timeout_ms` | integer ≥ 1 | Bound on one lookup, all queries and alias steps included. |
+| `resolver.cache.max_entries`, `.max_ttl_seconds` | integers ≥ 0 | Answers are kept for the smaller of their DNS lifetime and `max_ttl_seconds`, in a cache of at most `max_entries` names. `max_entries: 0` turns the cache off. |
+| `resolver.hosts_file` | optional absolute path, or `null` | Answered before any resolver. Absent: `/etc/hosts`. `null`: no hosts step. |
+| `resolver.default` | optional resolver server, `protocol` `dot` or `doh` | Receives every name that no route matches. Absent: those names go to the system resolver, as absolute names. |
+| `resolver.routes` | optional list of resolver servers, each with a `domain` | Names equal to `domain` or under it go to that server only. The longest matching domain wins. A single label (`searxng`) is allowed. Domains are unique. |
+| `….protocol` | `plain`, `dot` or `doh` | `plain` only in a route, and only to a non-public `address`. |
+| `….address`, `….port` | IP address (no zone), integer 1–65535 | A host name is refused: resolver servers are never looked up. |
+| `….tls_name` | optional host name or IP address; `dot` and `doh` only | The identity the server's certificate must show. Absent: the address, which must then appear in the certificate. |
+| `….path` | absolute path without query or fragment; required for `doh`, refused otherwise | The DNS-over-HTTPS request path, for example `/dns-query`. |
+| `….ca_ref` | optional identifier; `dot` and `doh` only | A PEM bundle in the secrets directory, with the same checks as a provider's `private_ca_ref`. It replaces the system trust store for that server. |
 | `execution.max_concurrent_per_application` | integer ≥ 1, at most the provider file's `limits.max_concurrency` | Work invocations (`web_search`, `image_search`) running at once for one application. The cap across all applications is `limits.max_concurrency`. Lightweight tools are not admitted through these limits. See EXECUTION-DESIGN.md E1. |
 | `execution.max_waiting`, `.max_wait_ms` | integers ≥ 1 | Synchronous calls that may wait for a slot, and how long each may wait. A call's deadline is fixed on arrival, so waiting counts against it, and a wait that reaches it ends `timed_out`. Beyond either limit, the call fails with `rate_limited` (REST 429 with `Retry-After`). |
 | `execution.max_operations`, `.max_operations_per_application` | integers ≥ 1; the second at most the first | Asynchronous operations held at once (queued, running or retained), in total and per application. |
@@ -153,7 +164,7 @@ The alternative is a `secret_ref` to a file holding the raw token, as the illust
 
 - **If valid:** credentials, OAuth issuers (including re-read keys) and tracker rules are replaced atomically. In-flight work whose credential, issuer or key was removed or changed is cancelled; all other work continues. This is the revocation path F03 and F-G05 require without a restart.
 - **If invalid:** nothing changes, and the problems are logged as on startup.
-- **Changes needing a restart:** `listen`, `tls`, `ingress`, `tools`, `security_events`, adding the `oauth` section, and `oauth.resource`, `oauth.leeway_seconds` and `oauth.max_token_lifetime_seconds`. These are reported in the log and not applied.
+- **Changes needing a restart:** `listen`, `tls`, `ingress`, `tools`, `security_events`, `resolver`, adding the `oauth` section, and `oauth.resource`, `oauth.leeway_seconds` and `oauth.max_token_lifetime_seconds`. These are reported in the log and not applied.
 - **Removing the `oauth` section** removes every issuer, so all access tokens are revoked at once. The metadata document is withdrawn at the next restart.
 
 A controlled restart also applies everything. The provider file is not reloaded by `SIGHUP`; provider changes need a restart (PC-056: "Reconfiguration and controlled restart are sufficient").
@@ -242,3 +253,4 @@ Limitations:
 | D6 | `check-config`, `serve` and `credential new` commands. | Server start only. |
 | D7 | Single process on Uvicorn. | Not applicable until packaging. |
 | D8 | Lifecycle deadlines from the provider configuration's `timeout_ms`. Invalid configuration stops startup; provider failure makes only the affected capabilities `unavailable`. | Stop startup whenever any enabled provider fails to initialize. |
+| D9 | AD-434 resolver: one `resolver` section for every outbound path. Servers are IP addresses with an optional TLS identity, so no lookup precedes the resolver. Plain DNS only in a route to a non-public address. The hosts file is answered first, and routes may name single labels for container names. A routed name never reaches another resolver, and a failure is unresolved with no fallback. Restart-only. The answer cache is shared by all consumers, which gives the same timing signal as a caching host resolver; `max_entries: 0` removes it. Diagnostics record the route, never the name. | A local resolver daemon in the container, outside Grenslan's network enforcement. |

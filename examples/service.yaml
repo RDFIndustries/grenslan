@@ -68,6 +68,27 @@ oauth:
         grenslan.search: [web_search, image_search]
       user_claim: sub
 
+# Optional: the resolver for every outbound name (SERVICE-CONFIGURATION.md D9).
+# Without this section, the host's system resolver is used. Servers are IP
+# addresses, never looked up; tls_name is the identity the certificate must
+# show. Plain DNS is accepted only in a route to a non-public address. The
+# hosts file (default /etc/hosts; null turns it off) is answered first.
+# resolver:
+#   timeout_ms: 2000
+#   cache:
+#     max_entries: 4096      # 0 turns the cache off
+#     max_ttl_seconds: 300
+#   default:
+#     protocol: dot          # dot or doh
+#     address: 9.9.9.9
+#     port: 853
+#     tls_name: dns.quad9.net
+#   routes:
+#     - domain: searxng      # a container name, sent to Docker's embedded DNS
+#       protocol: plain
+#       address: 127.0.0.11
+#       port: 53
+
 security_events:
   max_events_per_window: 100
   window_seconds: 60

@@ -22,6 +22,7 @@ from grenslan.server.deployment import (
     ingress_settings,
     load_issuers,
     load_tracker_rules,
+    restart_required,
 )
 from grenslan.service.profiles import ALWAYS_AVAILABLE, PROFILES
 
@@ -246,6 +247,14 @@ def test_restart_only_changes_are_reported_and_not_applied(tmp_path: Path, caplo
     assert not reload.accepts(ZYGOS_TOKEN)
     assert not reload.accepts(key.sign(claims()))
     assert reload.authenticator.tokens is None
+
+
+def test_resolver_change_needs_a_restart() -> None:
+    resolver = {"timeout_ms": 2000, "cache": {"max_entries": 4096, "max_ttl_seconds": 300}}
+    running = configured(service_data(resolver=resolver))
+    candidate = configured(service_data(resolver={**resolver, "timeout_ms": 1000}))
+    assert restart_required(running, candidate) == ["resolver"]
+    assert restart_required(configured(service_data()), running) == ["resolver"]
 
 
 def test_reload_applies_environment_overrides_as_at_startup(tmp_path: Path) -> None:

@@ -96,6 +96,26 @@
       "required": ["directory"],
       "properties": { "directory": { "$ref": "#/$defs/absolute_path" } }
     },
+    "resolver": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timeout_ms", "cache"],
+      "properties": {
+        "timeout_ms": { "$ref": "#/$defs/positive_integer" },
+        "cache": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["max_entries", "max_ttl_seconds"],
+          "properties": {
+            "max_entries": { "type": "integer", "minimum": 0 },
+            "max_ttl_seconds": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "hosts_file": { "oneOf": [{ "$ref": "#/$defs/absolute_path" }, { "type": "null" }] },
+        "default": { "$ref": "#/$defs/resolver_server" },
+        "routes": { "type": "array", "items": { "$ref": "#/$defs/resolver_route" } }
+      }
+    },
     "security_events": {
       "type": "object",
       "additionalProperties": false,
@@ -133,6 +153,25 @@
     }
   },
   "$defs": {
+    "resolver_fields": {
+      "type": "object",
+      "required": ["protocol", "address", "port"],
+      "properties": {
+        "protocol": { "enum": ["plain", "dot", "doh"] },
+        "address": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "tls_name": { "type": "string", "minLength": 1, "maxLength": 253 },
+        "path": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "ca_ref": { "$ref": "#/$defs/identifier" }
+      }
+    },
+    "resolver_server": { "allOf": [{ "$ref": "#/$defs/resolver_fields" }], "unevaluatedProperties": false },
+    "resolver_route": {
+      "allOf": [{ "$ref": "#/$defs/resolver_fields" }],
+      "required": ["domain"],
+      "properties": { "domain": { "type": "string", "minLength": 1, "maxLength": 254 } },
+      "unevaluatedProperties": false
+    },
     "positive_integer": { "type": "integer", "minimum": 1 },
     "identifier": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]{0,127}$" },
     "identity": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}$" },

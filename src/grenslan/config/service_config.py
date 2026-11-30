@@ -35,6 +35,8 @@ from grenslan.config.provider_config import (
     schema_problems,
 )
 from grenslan.config.secrets import DEFAULT_SECRETS_DIRECTORY, SecretStore
+from grenslan.network.addresses import address_permitted
+from grenslan.network.resolver_settings import ResolverRoute, ResolverServer, ResolverSettings
 from grenslan.service.profiles import PROFILES
 
 PACKAGED_SCHEMA = Path(__file__).with_name("SERVICE_CONFIG_SCHEMA.json")
@@ -58,6 +60,7 @@ _OVERRIDES: Mapping[str, tuple[tuple[str, str], str]] = {
 _DECIMAL = re.compile(r"^[0-9]{1,10}$")
 _LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+_DEFAULT_HOSTS_FILE = "/etc/hosts"
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,7 +227,63 @@ class _Checker:
         if execution["shutdown_grace_ms"] < execution["cancel_grace_ms"]:
             # A shorter drain would close connections before stopped work could answer.
             self.problem("/execution/shutdown_grace_ms", "must be at least cancel_grace_ms")
+        if "resolver" in self.data:
+            self.resolver(self.data["resolver"])
         return self.problems
+
+    def resolver(self, resolver: dict[str, Any]) -> None:
+        resolver.setdefault("hosts_file", _DEFAULT_HOSTS_FILE)
+        if "default" in resolver:
+            self.resolver_server("/resolver/default", resolver["default"], routed=False)
+        seen: set[str] = set()
+        for index, route in enumerate(resolver.get("routes", [])):
+            base = f"/resolver/routes/{index}"
+            self.resolver_server(base, route, routed=True)
+            domain = route["domain"].lower()
+            domain = domain[:-1] if domain.endswith(".") else domain
+            try:
+                ipaddress.ip_address(domain)
+            except ValueError:
+                literal = False
+            else:
+                literal = True
+            if literal or not domain or not is_host(domain):
+                self.problem(f"{base}/domain", "must be a domain name of whole labels, without wildcards")
+            elif domain in seen:
+                self.problem(f"{base}/domain", "domain already has a route")
+            seen.add(domain)
+            route["domain"] = domain
+
+    def resolver_server(self, base: str, server: dict[str, Any], *, routed: bool) -> None:
+        protocol = server["protocol"]
+        try:
+            if "%" in server["address"]:
+                raise ValueError("zone-scoped address")
+            address = ipaddress.ip_address(server["address"])
+        except ValueError:
+            # A host name would need a lookup before the resolver exists; zone-scoped addresses are refused too.
+            self.problem(f"{base}/address", "must be an IP address; resolver servers are never looked up")
+            address = None
+        if address is not None:
+            server["address"] = str(address)
+        if protocol == "plain":
+            if not routed:
+                self.problem(f"{base}/protocol", "the default resolver must use dot or doh")
+            elif address is not None and address_permitted(address):
+                self.problem(f"{base}/address", "plain DNS is permitted only to a non-public resolver address")
+            for name in ("tls_name", "ca_ref"):
+                if name in server:
+                    self.problem(f"{base}/{name}", "applies only to dot and doh")
+        elif "tls_name" in server:
+            server["tls_name"] = self.host(f"{base}/tls_name", server["tls_name"])
+        if protocol == "doh":
+            path = server.get("path")
+            if path is None:
+                self.problem(f"{base}/path", "is required for doh")
+            elif not path.startswith("/") or "?" in path or "#" in path:
+                self.problem(f"{base}/path", "must be an absolute path without query or fragment")
+        elif "path" in server:
+            self.problem(f"{base}/path", "applies only to doh")
 
     def host(self, location: str, value: str) -> str:
         normalized = value.lower()
@@ -328,6 +387,69 @@ def load_service_config_file(
     if problems:
         raise ConfigLoadError(problems)
     return config
+
+
+def _resolver_server(server: Mapping[str, Any]) -> ResolverServer:
+    return ResolverServer(
+        protocol=server["protocol"],
+        address=server["address"],
+        port=server["port"],
+        tls_name=server.get("tls_name"),
+        path=server.get("path"),
+        ca_ref=server.get("ca_ref"),
+    )
+
+
+def resolver_settings(config: ServiceConfig) -> ResolverSettings | None:
+    """The configured resolver, or ``None`` when the section is absent and the system resolver applies."""
+    section = config.data.get("resolver")
+    if section is None:
+        return None
+    default = section.get("default")
+    hosts_file = section["hosts_file"]
+    return ResolverSettings(
+        timeout_ms=section["timeout_ms"],
+        cache_max_entries=section["cache"]["max_entries"],
+        cache_max_ttl_seconds=section["cache"]["max_ttl_seconds"],
+        hosts_file=None if hosts_file is None else Path(hosts_file),
+        default=None if default is None else _resolver_server(default),
+        routes=tuple(ResolverRoute(r["domain"], _resolver_server(r)) for r in section.get("routes", ())),
+    )
+
+
+@cache
+def _resolver_section_validator() -> Draft202012Validator:
+    full = json.loads(PACKAGED_SCHEMA.read_text(encoding="utf-8"))
+    schema = {
+        "$schema": full["$schema"],
+        "type": "object",
+        "properties": {name: full["properties"][name] for name in ("resolver", "secrets")},
+        "$defs": full["$defs"],
+    }
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema)
+
+
+def load_resolver_section(path: Path, environ: Mapping[str, str]) -> tuple[ResolverSettings | None, SecretStore]:
+    """The resolver and secret store from the service file at ``path``, checking only those two sections.
+
+    For outbound commands that run without a full service configuration. A
+    missing file means no resolver configuration, so the system resolver
+    applies; an unreadable file or an invalid section is a ConfigLoadError.
+    """
+    if not path.exists():
+        return None, SecretStore(DEFAULT_SECRETS_DIRECTORY)
+    data, environment_problems = apply_environment(read_config_data(path), environ)
+    sections: dict[str, Any] = {name: data[name] for name in ("resolver", "secrets") if name in data}
+    problems = environment_problems + schema_problems(_resolver_section_validator(), sections)
+    if not problems and "resolver" in sections:
+        checker = _Checker(sections, ())
+        checker.resolver(sections["resolver"])
+        problems = checker.problems
+    if problems:
+        raise ConfigLoadError([LoadProblem(p.location, p.message) for p in problems])
+    config = ServiceConfig(freeze_config(sections))
+    return resolver_settings(config), secret_store(config)
 
 
 def secret_store(config: ServiceConfig) -> SecretStore:
