@@ -1,0 +1,466 @@
+"""The confined browser worker, started for real (RETRIEVAL-VALIDATION §5, gates R-G14 and R-G15).
+
+These tests need the pinned headless browser and run only in the browser
+test image (``scripts/browser-gates.sh``). Each worker test runs in a private
+user and network namespace whose loopback carries the addresses below, so
+nothing leaves the host:
+
+- ``allowed.test`` at 9.9.9.10, an HTTPS fixture on port 8443 listed in the
+  worker's scope, with a certificate from a test CA the worker trusts;
+- 10.0.0.5, a private address nothing in the scope admits.
+
+Chromium refuses a sandboxed launch as user 0, and the namespace maps the
+test to user 0 so it can configure its interfaces. After that the body moves
+into a nested user namespace that maps the test's own user back, so the
+worker runs as an ordinary user, as in the service.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import signal
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable, Coroutine
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+from netns_fixtures import run_in_namespace
+from outbound_fixtures import FixtureServer, StaticResolver, fixture_server
+from playwright.async_api import Browser, Error, async_playwright
+
+from grenslan.browser import worker as worker_module
+from grenslan.browser.sandbox import BROWSER_EXECUTABLE, ProcessInfo, read_processes, sandbox_problems
+from grenslan.browser.worker import (
+    LAUNCH_SERVER,
+    BrowserWorker,
+    BrowserWorkerUnavailable,
+    WorkerSettings,
+    playwright_driver,
+)
+from grenslan.network.policy import NetworkPolicy
+
+from tls_fixtures import TlsMaterial, make_tls_material
+
+pytestmark = pytest.mark.browser
+
+ALLOWED, FORBIDDEN = "9.9.9.10", "10.0.0.5"
+ADDRESSES = [FORBIDDEN, ALLOWED]
+PORT = 8443
+PAGE_URL = f"https://allowed.test:{PORT}/"
+PAGE = b"<!doctype html><title>waiting</title><script>document.title = 'script ran';</script>"
+LAB_SECONDS = 180.0
+SCRATCH = (Path("/tmp"), Path("/dev/shm"))  # noqa: S108 - only listed, never written
+
+POLICY = NetworkPolicy.from_scope(
+    {
+        "destinations": [{"scheme": "https", "host": "allowed.test", "port": PORT}],
+        "public_web": False,
+        "allow_outbound_http": False,
+    },
+    retrieval=True,
+)
+
+
+@dataclass
+class Lab:
+    work: Path
+    tls: TlsMaterial
+    server: FixtureServer
+    resolver: StaticResolver
+
+    def worker(self, **overrides: Any) -> BrowserWorker:
+        settings = WorkerSettings(trust_anchors=(self.tls.ca_file,), **overrides)
+        return BrowserWorker(settings, POLICY, resolver=self.resolver)
+
+
+def _as_user(uid: int, gid: int) -> None:
+    """Enter a nested user namespace in which this process is ``uid``:``gid`` again, not user 0."""
+    os.unshare(os.CLONE_NEWUSER)
+    for name, text in (("setgroups", "deny"), ("uid_map", f"{uid} 0 1"), ("gid_map", f"{gid} 0 1")):
+        with open(f"/proc/self/{name}", "w") as handle:
+            handle.write(text)
+
+
+def in_lab[T](scenario: Callable[[Lab], Coroutine[Any, Any, T]]) -> T:
+    """Run ``scenario`` with a permitted HTTPS fixture, in a private namespace, as the test's own user."""
+    uid, gid = os.getuid(), os.getgid()
+
+    def body() -> T:
+        _as_user(uid, gid)
+        with tempfile.TemporaryDirectory(prefix="grenslan-worker-test-") as work:
+            tls = make_tls_material(Path(work), hostnames=("allowed.test",), ip_addresses=())
+            with fixture_server(tls, host=ALLOWED, port=PORT) as server:
+                server.routes.responses["/"] = (200, [("Content-Type", "text/html")], PAGE)
+                lab = Lab(Path(work), tls, server, StaticResolver({"allowed.test": [ALLOWED]}))
+                return asyncio.run(scenario(lab))
+
+    return run_in_namespace(ADDRESSES, body, timeout=LAB_SECONDS)
+
+
+def scratch_entries() -> frozenset[str]:
+    """Every entry directly under /tmp and /dev/shm, where a browser would leave temporary files."""
+    return frozenset(str(entry) for place in SCRATCH for entry in place.iterdir())
+
+
+def live_members(group: int) -> list[int]:
+    """PIDs in process group ``group`` that are not zombies (an orphan stays a zombie under a non-reaping PID 1)."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text()
+        except OSError:
+            continue
+        state, _, pgrp = stat.rsplit(")", 1)[1].split()[:3]
+        if int(pgrp) == group and state != "Z":
+            found.append(int(entry.name))
+    return found
+
+
+def wait_until_gone(group: int, seconds: float = 10) -> list[int]:
+    deadline = time.monotonic() + seconds
+    while (members := live_members(group)) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return members
+
+
+def live_browsers() -> list[int]:
+    """PIDs of running (not zombie) processes of the browser executable, anywhere."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        try:
+            if not entry.name.isdigit() or BROWSER_EXECUTABLE.encode() not in (entry / "cmdline").read_bytes():
+                continue
+            if (entry / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
+                found.append(int(entry.name))
+        except OSError:
+            continue
+    return found
+
+
+def cleanliness(groups: list[int], directory: Path, baseline: frozenset[str]) -> dict[str, Any]:
+    return {
+        "group_members": [pid for group in groups for pid in wait_until_gone(group)],
+        "browsers_left": live_browsers(),
+        "scratch_left": sorted(scratch_entries() - baseline),
+        "directory_left": directory.exists(),
+    }
+
+
+CLEAN = {"group_members": [], "browsers_left": [], "scratch_left": [], "directory_left": False}
+
+
+def worker_groups(worker: BrowserWorker) -> list[int]:
+    """The launcher's and the browser's process groups."""
+    groups = [worker.process_group, worker.browser_process_group]
+    assert None not in groups, groups
+    return [group for group in groups if group is not None]
+
+
+def processes_with(secret: bytes) -> list[str]:
+    """``/proc/<pid>/{cmdline,environ}`` files, of those this test may read, that contain ``secret``."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        for name in ("cmdline", "environ"):
+            try:
+                if secret in (entry / name).read_bytes():
+                    found.append(f"{entry.name}/{name}")
+            except OSError:
+                continue
+    return found
+
+
+def established_clients(pid: int, port: int) -> int:
+    """Established TCP connections to ``127.0.0.1:port`` in the network namespace of ``pid``."""
+    count = 0
+    for line in Path(f"/proc/{pid}/net/tcp").read_text().splitlines()[1:]:
+        fields = line.split()
+        local_port = int(fields[1].rsplit(":", 1)[1], 16)
+        if local_port == port and fields[3] == "01":
+            count += 1
+    return count
+
+
+def control_port(worker: BrowserWorker) -> int:
+    arguments = worker.confinement_arguments()
+    return int(arguments[arguments.index("--control-port") + 1])
+
+
+def browser_process(group: int) -> ProcessInfo:
+    browsers = [process for process in read_processes(group) if process.kind == "browser"]
+    assert len(browsers) == 1, browsers
+    return browsers[0]
+
+
+async def sandbox_evidence(group: int, seconds: float = 10) -> tuple[list[ProcessInfo], list[str]]:
+    deadline = time.monotonic() + seconds
+    while True:
+        processes = read_processes(group)
+        problems = sandbox_problems(processes)
+        if not problems or time.monotonic() > deadline:
+            return processes, problems
+        await asyncio.sleep(0.2)
+
+
+@pytest.mark.gate("R-G14")
+def test_worker_loads_a_permitted_page() -> None:
+    """A confined worker loads a permitted HTTPS page through its proxy and runs the page's script."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with lab.worker() as browser:
+            page = await browser.new_page()
+            response = await page.goto(PAGE_URL)
+            title = await page.title()
+            status = response.status if response is not None else None
+            await page.close()
+        return {"status": status, "title": title, "paths": [seen.path for seen in lab.server.routes.seen]}
+
+    assert in_lab(scenario) == {"status": 200, "title": "script ran", "paths": ["/"]}
+
+
+@pytest.mark.gate("R-G15")
+def test_worker_is_sandboxed_and_has_no_no_sandbox_flag() -> None:
+    """Every renderer has Chromium's own seccomp filter and PID namespace, and no process has --no-sandbox."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        worker = lab.worker()
+        async with worker as browser:
+            launcher, group = worker_groups(worker)
+            page = await browser.new_page()
+            await page.goto(PAGE_URL)
+            processes, problems = await sandbox_evidence(group)
+            flagged = []
+            for pid in live_members(launcher) + live_members(group):
+                try:
+                    if b"--no-sandbox" in Path(f"/proc/{pid}/cmdline").read_bytes():
+                        flagged.append(pid)
+                except OSError:
+                    continue
+            await page.close()
+        return {
+            "problems": problems,
+            "renderers": sum(process.kind == "renderer" for process in processes),
+            "flagged": flagged,
+        }
+
+    result = in_lab(scenario)
+    assert result["problems"] == []
+    assert result["renderers"] >= 1
+    assert result["flagged"] == []
+
+
+@pytest.mark.gate("R-G15")
+def test_launch_options_appear_in_no_command_line() -> None:
+    """The browser server's secret WebSocket path is in no readable process command line or environment."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        worker = lab.worker()
+        async with worker as browser:
+            page = await browser.new_page()
+            await page.goto(PAGE_URL)
+            secret = worker._ws_path.encode()
+            found = processes_with(secret)
+            await page.close()
+        return {"secret_length": len(secret), "found": found}
+
+    result = in_lab(scenario)
+    assert result["secret_length"] > 32
+    assert result["found"] == []
+
+
+@pytest.mark.gate("R-G15")
+def test_control_channel_refuses_a_client_without_the_credential() -> None:
+    """A client on the control socket with a guessed WebSocket path is refused; the worker's client is the only one."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        worker = lab.worker()
+        async with worker as browser:
+            browser_pid = browser_process(worker_groups(worker)[1]).pid
+            port = control_port(worker)
+            before = established_clients(browser_pid, port)
+            refused: str | None = None
+            async with async_playwright() as playwright:
+                url = f"ws+unix://{worker.directory / 'control.sock'}:/guessed-path"
+                try:
+                    intruder = await playwright.chromium.connect(url, timeout=10_000)
+                except Error as error:
+                    refused = str(error).splitlines()[0]
+                else:
+                    await intruder.close()
+            deadline = time.monotonic() + 5
+            while (after := established_clients(browser_pid, port)) != before and time.monotonic() < deadline:
+                await asyncio.sleep(0.1)
+            page = await browser.new_page()
+            await page.goto(PAGE_URL)
+            still_works = await page.title() == "script ran"
+            await page.close()
+        return {"before": before, "after": after, "refused": refused, "still_works": still_works}
+
+    result = in_lab(scenario)
+    assert result["refused"] is not None, "a client with a guessed path was able to connect"
+    assert result["before"] == 1
+    assert result["after"] == 1
+    assert result["still_works"] is True
+
+
+@pytest.mark.gate("R-G15")
+def test_launch_server_refuses_chromium_sandbox_false() -> None:
+    """launch_server.js exits 64 and starts no browser when chromiumSandbox is false."""
+    driver = playwright_driver()
+    completed = subprocess.run(  # noqa: S603 - fixed arguments
+        [str(driver / "node"), str(LAUNCH_SERVER)],
+        input=json.dumps({"chromiumSandbox": False, "headless": True}),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PLAYWRIGHT_DRIVER_PACKAGE": str(driver / "package")},
+        check=False,
+    )
+    browsers = []
+    for entry in Path("/proc").iterdir():
+        try:
+            if entry.name.isdigit() and BROWSER_EXECUTABLE.encode() in (entry / "cmdline").read_bytes():
+                browsers.append(int(entry.name))
+        except OSError:
+            continue
+    assert completed.returncode == 64, completed.stderr
+    assert "chromiumSandbox" in completed.stderr
+    assert browsers == []
+
+
+@pytest.mark.gate("R-G15")
+def test_stop_leaves_no_process_and_no_files() -> None:
+    """After stop no process of the worker runs and nothing new is left in /tmp or /dev/shm."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        baseline = scratch_entries()
+        worker = lab.worker()
+        async with worker as browser:
+            groups = worker_groups(worker)
+            page = await browser.new_page()
+            await page.goto(PAGE_URL)
+            await page.close()
+        left = [worker.process_group, worker.browser_process_group]
+        return {"cleanliness": cleanliness(groups, worker.directory, baseline), "left": left}
+
+    result = in_lab(scenario)
+    assert result["cleanliness"] == CLEAN
+    assert result["left"] == [None, None]
+
+
+@pytest.mark.gate("R-G15")
+@pytest.mark.parametrize("killed", ["browser", "launcher", "both"])
+def test_stop_after_browser_crash_is_clean(killed: str) -> None:
+    """When the worker's processes are killed from outside, stop still returns, twice, and leaves nothing.
+
+    Killing only the launcher's group leaves the browser orphaned in its own group, which stop must still end.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        baseline = scratch_entries()
+        worker = lab.worker()
+        browser: Browser = await worker.start()
+        launcher, group = worker_groups(worker)
+        targets = {"browser": [group], "launcher": [launcher], "both": [launcher, group]}[killed]
+        for target in targets:
+            os.killpg(target, signal.SIGKILL)
+        started = time.monotonic()
+        await worker.stop()
+        await worker.stop()
+        return {
+            "stop_seconds": time.monotonic() - started,
+            "connected": browser.is_connected(),
+            "cleanliness": cleanliness([launcher, group], worker.directory, baseline),
+        }
+
+    result = in_lab(scenario)
+    assert result["cleanliness"] == CLEAN
+    assert result["connected"] is False
+    assert result["stop_seconds"] < 20
+
+
+@pytest.mark.gate("R-G15")
+def test_no_renderer_within_startup_timeout_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If no sandboxed renderer can be seen before the startup timeout, start fails and leaves nothing."""
+    groups: list[int] = []
+
+    def browser_only(group: int) -> list[ProcessInfo]:
+        groups.append(group)
+        return [process for process in read_processes(group) if process.kind == "browser"]
+
+    monkeypatch.setattr(worker_module, "read_processes", browser_only)
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        baseline = scratch_entries()
+        worker = lab.worker(startup_timeout_s=20)
+        failure: str | None = None
+        try:
+            await worker.start()
+        except BrowserWorkerUnavailable as error:
+            failure = str(error)
+        else:
+            await worker.stop()
+        return {
+            "failure": failure,
+            "checked": bool(groups),
+            "cleanliness": cleanliness(groups[:1], worker.directory, baseline),
+        }
+
+    result = in_lab(scenario)
+    assert result["failure"] is not None
+    assert "no renderer process" in result["failure"]
+    assert result["checked"] is True
+    assert result["cleanliness"] == CLEAN
+
+
+@pytest.mark.gate("R-G15")
+def test_confinement_failure_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When the launcher cannot build the confinement (status 70), start fails, nothing runs and nothing is left."""
+    original = BrowserWorker.confinement_arguments
+
+    def with_missing_bind(self: BrowserWorker) -> list[str]:
+        return [*original(self), "--bind-ro", "/nonexistent-grenslan-path"]
+
+    monkeypatch.setattr(BrowserWorker, "confinement_arguments", with_missing_bind)
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        baseline = scratch_entries()
+        worker = lab.worker()
+        failure: str | None = None
+        try:
+            await worker.start()
+        except BrowserWorkerUnavailable as error:
+            failure = str(error)
+        else:
+            await worker.stop()
+        return {"failure": failure, "cleanliness": cleanliness([], worker.directory, baseline)}
+
+    result = in_lab(scenario)
+    assert result["failure"] is not None
+    assert result["failure"].startswith("confinement unavailable: ")
+    assert "/nonexistent-grenslan-path" in result["failure"]
+    assert result["cleanliness"] == CLEAN
+
+
+def test_rlimit_and_heap_flag_reach_the_browser() -> None:
+    """The browser process runs with the 2 GiB data-segment limit and the 512 MiB JavaScript heap flag."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        worker = lab.worker()
+        async with worker:
+            pid = browser_process(worker_groups(worker)[1]).pid
+            limits = Path(f"/proc/{pid}/limits").read_text().splitlines()
+            arguments = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        data = next(line for line in limits if line.startswith("Max data size"))
+        return {"data": data.split()[3:5], "heap_flag": b"--js-flags=--max-old-space-size=512" in arguments}
+
+    assert in_lab(scenario) == {"data": ["2147483648", "2147483648"], "heap_flag": True}

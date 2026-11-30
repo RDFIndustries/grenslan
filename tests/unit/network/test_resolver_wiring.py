@@ -18,6 +18,7 @@ import pytest
 from retrieval_fixtures import budget
 from retrieval_fixtures import context as retrieval_context
 
+from grenslan.browser.worker import BrowserWorker, WorkerSettings
 from grenslan.discovery import arxiv, crossref, github, openalex, pubmed
 from grenslan.discovery.api import OutboundFetcher
 from grenslan.network.browser_proxy import BrowserEgressProxy
@@ -105,6 +106,7 @@ def test_outbound_constructors_require_a_resolver() -> None:
         ),
         lambda: direct_http.DirectHttpProvider(RETRIEVAL),  # type: ignore[call-arg]
         lambda: OutboundFetcher(POLICY, max_bytes=1),  # type: ignore[call-arg]
+        lambda: BrowserWorker(WorkerSettings(trust_anchors=()), RETRIEVAL),  # type: ignore[call-arg]
     ]
     for build in builders:
         with pytest.raises(TypeError):
