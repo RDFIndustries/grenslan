@@ -9,8 +9,10 @@
 // change them. Without "chromiumSandbox": true nothing is launched (exit 64).
 //
 // On success it prints one line, {"port": N}, the port the server listens on.
-// On a launch failure it prints {"error": "..."} and exits 65. SIGTERM and
-// SIGINT close the server and exit.
+// On a launch failure it prints {"error": "..."} and exits 65; the error is
+// Playwright's first line followed by every FATAL line the browser wrote to
+// standard error (such as Chromium's "No usable sandbox!"). SIGTERM and SIGINT
+// close the server and exit.
 'use strict';
 
 const fs = require('fs');
@@ -18,6 +20,20 @@ const fs = require('fs');
 function fail(status, message) {
   console.log(JSON.stringify({ error: message }));
   process.exit(status);
+}
+
+// At most this many of the browser's FATAL lines, each cut to this length, are reported.
+const FATAL_LINES = 4;
+const FATAL_LENGTH = 500;
+
+// Playwright's first line, then the browser's own FATAL lines from the log Playwright appends.
+function launchError(error) {
+  const lines = String(error.message).split('\n');
+  const fatal = lines
+    .filter((line) => line.includes(':FATAL:'))
+    .slice(0, FATAL_LINES)
+    .map((line) => line.replace(/^\[pid=\d+\]\[err\] /, '').slice(0, FATAL_LENGTH));
+  return [lines[0], ...fatal].join(' ');
 }
 
 let options;
@@ -43,7 +59,7 @@ process.on('SIGINT', early);
     const { chromium } = require(process.env.PLAYWRIGHT_DRIVER_PACKAGE);
     server = await chromium.launchServer(options);
   } catch (error) {
-    fail(65, String(error.message).split('\n')[0]);
+    fail(65, launchError(error));
   }
   const port = Number(new URL(server.wsEndpoint()).port);
   console.log(JSON.stringify({ port }));
