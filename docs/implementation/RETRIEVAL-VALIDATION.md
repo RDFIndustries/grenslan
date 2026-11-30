@@ -3,11 +3,11 @@
 | Attribute | Value |
 |---|---|
 | Date | 2026-11-29 (UTC) |
-| Scope | PRP-002 §5 R01: foundation checkpoint (gate R-G01), the shared controlled test fixtures, the direct HTTP(S) acquisition preflight and the browser runtime preflight. R02, the direct HTTP(S) retrieval provider, records its results in §6 |
+| Scope | PRP-002 §5 R01: foundation checkpoint (gate R-G01), the shared controlled test fixtures, the direct HTTP(S) acquisition preflight and the browser runtime preflight. R02, the direct HTTP(S) retrieval provider, records its results in §6; the service-wide resolver of R03 (AD-434) in §7 |
 | Architecture | v0.1, Revision 12, Checkpoint 011 during this preflight; Revision 13, Checkpoint 012 adds AD-434 (§3.8) |
 | PRP-002 | Adopted by the maintainer, 2026-11-28 (§10) |
 | Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2), direct HTTP(S) acquisition (§3; proposals in §3.8 approved) and browser runtime (§5; proposals in §5.9 approved). Deferred by the maintainer until the rest of PRP-002 is complete: alternative browser evaluation (PRP-002 §10) |
-| Runtime acceptance | 12 verified, 61 partial, 51 unverified, of 124, after R02 (§6): AD-434 added T-504 to T-507, all unverified ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
+| Runtime acceptance | 12 verified, 65 partial, 47 unverified, of 124, after the R03 resolver (§7): T-504 to T-507 are partial, pending the browser worker portion ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
 
 ## 1. Foundation checkpoint (R-G01)
 
@@ -449,8 +449,8 @@ All checks held:
 | G3. Responses are buffered in memory up to 16 MiB; there is no streaming capture to staging with a hash | S1 | Large originals cannot be captured | Closed in R02: `OutboundClient.stream_to` and request staging, `test_streams_200_mib_with_flat_memory` (§6) |
 | G4. No `Content-Encoding` handling or expansion limits | S2 | Encoded bodies are stored as received, without bomb protection | Closed in R02: `tests/unit/network/test_outbound_stream.py` (§6) |
 | G5. Public plain HTTP for retrieval is not yet expressible | S5 | Maintainer decision not yet implemented | Closed in R02: `tests/unit/network/test_outbound_public_http.py` and the provider-configuration tests (§6) |
-| G6. No configurable resolver: secure DNS and domain routes are absent | S4 | AD-434, if approved, is not yet met | R03, after §3.8 approval |
-| G7. A TLS-upgrade failure on a resolver connection surfaces as a connection error | S4 | Diagnostics say `connect` where `tls` is meant | R03 |
+| G6. No configurable resolver: secure DNS and domain routes are absent | S4 | AD-434, if approved, is not yet met | Closed in R03 for the direct client and the SearXNG egress proxy (§7): `tests/unit/network/test_resolver_boundaries.py`. The browser worker uses the same resolver through the egress proxy once it exists (R03 worker boundary, R04) |
+| G7. A TLS-upgrade failure on a resolver connection surfaces as a connection error | S4 | Diagnostics say `connect` where `tls` is meant | Closed in R03 (§7): `test_dot_with_unapproved_ca_is_a_tls_failure`, `test_resolver_identity_failure_fails_the_lookup` |
 
 No security defect was found in the existing foundation behaviour: no forbidden sentinel was ever contacted, no credential leaked and no TLS failure was bypassed.
 
@@ -685,7 +685,41 @@ The provider-level SSRF, rebinding and redirect tests were also run against a po
 ### 6.4 Scope and what is not yet shown
 
 - The evidence is at the provider and core-call level. No public tool exposes retrieval yet: `web_open` and the end-to-end part of R-G04 are R08, and resource publication of originals is R07. Until then originals are request-local.
-- Cache status and `cache_only` retrieval are R05. The resolver of AD-434 is R03 (G6).
+- Cache status and `cache_only` retrieval are R05. The resolver of AD-434 is recorded in §7.
 - The provider sends no outbound credentials, by the maintainer's decision; the credential rules are evidenced at the client level.
 - **G16. The direct provider trusts only the system store.** A listed internal HTTPS source signed by a private CA fails as a TLS error, because no private CA can be configured for a retrieval destination. The service's other private-CA paths are unchanged, so T-429's status is not changed here. Closes in: a maintainer decision on how retrieval destinations name an approved CA. The maintainer is looking into whether internal sources can instead carry publicly trusted certificates from Let's Encrypt (for example through the DNS-01 challenge, which needs a public DNS name but no inbound access); such a source already verifies against the system store. A source that keeps a private CA still needs the decision. Noted 2026-11-30.
 
+
+## 7. R03: service-wide resolver (AD-434)
+
+| Attribute | Value |
+|---|---|
+| Commits | `f8ea609`..`d9293bd` (branch `r03-1-resolver`) |
+| Gate report | [`evidence/RETRIEVAL-GATES-2026-11-30-partial-4.md`](evidence/RETRIEVAL-GATES-2026-11-30-partial-4.md), at `d9293bd`, clean tree |
+| Dependency | dnspython 2.9.2 (ISC), selected by the maintainer on 2026-11-29 (§3.8). Advisory review on 2026-11-29 recorded in `DEPENDENCIES.md`: the three known advisories are fixed in or before 2.9.2 |
+| Host | The reference host of §1.1 (WSL2, Linux 5.15.167.4-microsoft-standard-WSL2, x86_64) |
+
+### 7.1 What was built
+
+- **Configuration.** An optional `resolver` section in the service configuration (SERVICE-CONFIGURATION.md §3, decision D9). Without it, the system resolver is used, as before. It names an optional DoT or DoH default, domain routes (DoT, DoH, or plain DNS to a non-public address only), an optional hosts file (default `/etc/hosts`), and operator-stated lookup and cache limits. Servers are IP literals with an optional TLS identity, so no lookup precedes the resolver. A change needs a restart, and `check-config` reads the resolver's CA bundles and hosts file.
+- **The resolver** (`grenslan.network.resolver`). The hosts file is answered first. Each other name goes to the route whose domain is its longest whole-label suffix, else to the default, else (with no default) to the system resolver as an absolute name, so the search list cannot expand it. An alias chain is followed only while it stays in the queried name's route; a name in another route is looked up afresh there. A failure is unresolved, with no fallback. Its message and log name the route and the cause (`connect`, `tls`, `timeout` or `protocol`), never the name. Positive answers are cached for the smaller of their TTL and `max_ttl_seconds`, in at most `max_entries` names.
+- **Transports** (`grenslan.network.dns_transports`). DoT over `PolicyBackend` and DoH over `OutboundClient`, each with a network scope of one destination and a resolver that knows only the server's identity. DoT keeps one connection open (RFC 7858 §3.4) and retries once on a new connection when a reused one has closed. DoH follows no redirects and accepts at most 65,535 bytes. Plain DNS falls back to TCP on truncation.
+- **Every outbound path.** The resolver is a required argument of `OutboundClient`, `EgressProxy`, `BundledSearxng`, the discovery fetcher, the direct retrieval provider and `InstanceSettings`. The service opens it before its providers start and closes it after they stop. `grenslan tracker-rules update` uses the service configuration's resolver, or the system resolver when no service file exists, as in the offline preparation workflow (`docker/README.md`).
+
+### 7.2 Commands and results
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow` | 2201 passed, 0 skipped (lock, ruff, format and mypy clean), at `d9293bd`, 2026-11-30 06:35–06:40 UTC |
+| `scripts/gate-evidence.sh --milestone retrieval --gate R-G25` | R-G25 PASS (17 tests), at `d9293bd`, clean tree |
+
+The gate tests run in a private network namespace with DoT, DoH and plain-DNS fixtures that record every name they are asked. A plain-DNS sentinel at 127.0.0.1:53 stands in for the system resolver, and every name passed to `getaddrinfo` is counted. Each assertion is made through the direct client and through a CONNECT on the egress proxy that bundled SearXNG uses. The sentinel was never contacted, and `getaddrinfo` was never given a name. Before the gate tests were registered, they were run against three deliberate faults:
+- the resolver replaced by the system resolver: 13 of 17 failed;
+- the alias route boundary removed: the chain test failed;
+- TLS failures classified as connection failures: the identity tests failed.
+
+### 7.3 Scope and what is not yet shown
+
+- **R-G25 is reported PASS by the gate tooling, but covers only two of its three paths.** The browser worker portion runs once the worker exists (the R03 worker boundary, then R04). T-504 to T-507 are therefore partial, not verified.
+- DNSSEC validation is out of scope by the maintainer's decision.
+- The answer cache is shared by all consumers. That gives the same timing signal as a caching host resolver, and `max_entries: 0` removes it (SERVICE-CONFIGURATION.md D9).
