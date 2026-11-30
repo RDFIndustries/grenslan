@@ -682,3 +682,57 @@ def test_declined_upgrade_closes_the_tunnel() -> None:
     assert body == b"ok"
     assert observed["elapsed"] < 1  # closed once the response ends, not at the idle timeout
     assert observed["request_lines"] == ["GET /echo HTTP/1.1"]
+
+
+async def _declined_huge(lab: Lab, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    sent = 0
+
+    async def streaming(connection: SocketStream) -> None:
+        nonlocal sent
+        async with connection:
+            head = b""
+            with suppress(anyio.EndOfStream, anyio.BrokenResourceError, anyio.ClosedResourceError):
+                while b"\r\n\r\n" not in head:
+                    head += await connection.receive()
+                await connection.send(b"HTTP/1.1 200 OK\r\nContent-Length: 10000000000\r\n\r\n")
+                await anyio.sleep(0.2)  # the body arrives apart from the head
+                while sent < 4_000_000:
+                    await connection.send(b"x" * 65536)
+                    sent += 65536
+                await anyio.sleep(10)
+
+    proxy = lab.proxy(idle_timeout=3, max_bytes=1000)
+    delivered: list[int] = []
+    deliver = proxy._deliver
+
+    async def recording(client: SocketStream, chunk: bytes) -> bool:
+        delivered.append(len(chunk))
+        return await deliver(client, chunk)
+
+    monkeypatch.setattr(proxy, "_deliver", recording)
+    listener = await anyio.create_tcp_listener(local_host=PLAIN, local_port=80)
+    async with anyio.create_task_group() as upstream:
+        upstream.start_soon(listener.serve, streaming)
+        async with lab.running(proxy) as path:
+            stream, _ = await connect(path, "plain.test:80")
+            await stream.send(upgrade_request("plain.test", "/echo", key=new_key()))
+            started = time.monotonic()
+            received = await read_all(stream)
+            elapsed = time.monotonic() - started
+        upstream.cancel_scope.cancel()
+    return {
+        "received": received,
+        "elapsed": elapsed,
+        "delivered": delivered,
+        "returned": proxy.bytes_returned,
+        "sent": sent,
+    }
+
+
+def test_declined_upgrade_body_is_streamed_within_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    observed = in_lab(lambda lab: _declined_huge(lab, monkeypatch))
+    assert observed["received"].startswith(b"HTTP/1.1 200")
+    assert len(observed["received"]) == 1000  # the body is streamed until the budget is spent
+    assert observed["returned"] == len(observed["received"])
+    assert observed["elapsed"] < 1.5  # closed when the budget ran out, not at the idle timeout
+    assert max(observed["delivered"]) <= 65536  # never more than one read chunk held at a time

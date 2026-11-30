@@ -368,12 +368,20 @@ class BrowserEgressProxy(EgressProxy):
         reply = b"\r\n".join([status_line, *kept, b"Connection: close"]) + b"\r\n\r\n"
         if not await self._deliver(client, reply):
             return
-        body = rest[:length]
-        with anyio.move_on_after(self._idle_timeout):
-            while len(body) < length and (chunk := await upstream.read(min(READ_BYTES, length - len(body)))):
-                body += chunk
-        if body:
-            await self._deliver(client, body)
+        remaining = length
+        pending = rest[:remaining]
+        # Streamed one read at a time, so a huge declared length never accumulates here.
+        with anyio.move_on_after(self._idle_timeout) as idle:
+            while remaining > 0:
+                if not pending:
+                    pending = await upstream.read(min(READ_BYTES, remaining))
+                    if not pending:
+                        return
+                    idle.deadline = anyio.current_time() + self._idle_timeout
+                if not await self._deliver(client, pending):
+                    return
+                remaining -= len(pending)
+                pending = b""
 
     async def _classify(
         self, client: SocketStream, data: bytes
