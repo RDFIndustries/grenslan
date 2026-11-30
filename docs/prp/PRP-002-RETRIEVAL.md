@@ -349,6 +349,13 @@ The maintainer amended this PRP on 2026-11-29, after adopting AD-434 (resolver s
 - R03 also implements the AD-434 resolver on every outbound path.
 - Gate R-G25 measures it, mapped to T-504 to T-507, and the conformance ledger counts 124 criteria.
 
+The maintainer decided on 2026-11-29, after the browser runtime preflight (RETRIEVAL-VALIDATION §5), to defer the alternative browser evaluation (R01 part 4):
+
+- Playwright's bundled Chromium (the pin approved in RETRIEVAL-VALIDATION §5.9) is the only browser built and tested in this milestone. The Clearcote open build and Brave Origin are evaluated after the rest of this PRP is complete. This is permitted by AD-419, which names them as targets subject to licensing, compatibility and validation, and by the gate policy in Section 7.
+- R-G23 is assessed on the reference Chromium only. T-454 and T-462 are reported unverified, with the deferral as the reason, and are not passed. They remain v0.1 criteria.
+- R04 keeps the browser engine and controller contracts separate (AD-375), with the browser executable chosen by operator configuration, so an alternative can be added without changing the contracts.
+- For that later evaluation, the maintainer, acting as operator, accepted Brave Origin's Linux free tier, so the evaluation may launch it with the switch that records that acceptance. This does not change the default: Grenslan never accepts third-party terms unless the operator configures it.
+
 The text below is the proposal as reviewed.
 
 This PRP was proposed for maintainer review. The supplied handoff reports 20/20 foundation gates passed and the supplied acceptance ledger establishes the 12 verified / 58 partial / 50 unverified baseline. The raw gate evidence and checkout have not been independently inspected or rerun here. Maintainer foundation acceptance, technical preflight and the platform-risk decision in Section 2.1 remain prerequisites. Recommended sequencing refinement: minimum artifact delivery for retrieval outputs is implemented here; full progressive extraction and storage/lifecycle remain later milestones as described in Section 3. This proposal changes no adopted AD/TC/PC decision, schema or T acceptance criterion. No source repository modification or runtime test claim is made by drafting it.
