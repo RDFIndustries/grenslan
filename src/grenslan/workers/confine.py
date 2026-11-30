@@ -33,7 +33,9 @@ read-only root that holds only: the host's top-level ``/bin``, ``/sbin`` and
 ``/lib*`` entries (recreated as symlinks where the host has symlinks, bound
 read-only otherwise), each ``--bind-ro`` path (read-only) and ``--bind-rw``
 path (read-write) at its own absolute path, the ``--etc`` names from
-``ETC_ALLOWLIST``, a fresh procfs that lists only the namespace's processes,
+``ETC_ALLOWLIST``, a fresh procfs that lists only the namespace's processes
+(with the paths Docker masks or makes read-only in a container's ``/proc``
+masked or read-only too),
 private ``/tmp`` and ``/dev/shm`` tmpfs mounts and the ``/dev`` nodes
 ``null``, ``zero``, ``random`` and ``urandom``. Nothing else of the host's
 filesystem is reachable, including other Unix sockets. The egress and control
@@ -113,6 +115,11 @@ DEVICE_LINKS = (
     ("stderr", "/proc/self/fd/2"),
 )
 TMPFS_SIZES = (("tmp", "512m"), ("dev/shm", "256m"))
+# Docker's default masked and read-only /proc paths (MaskedPaths and ReadonlyPaths in moby's
+# oci/defaults.go), which a bind of the container's /proc kept and a fresh procfs does not have.
+PROC_MASKED_FILES = ("interrupts", "kcore", "keys", "latency_stats", "timer_list", "timer_stats", "sched_debug")
+PROC_MASKED_DIRECTORIES = ("acpi", "asound", "scsi")
+PROC_READ_ONLY = ("bus", "fs", "irq", "sys", "sysrq-trigger")
 ETC_ALLOWLIST: tuple[str, ...] = ("ld.so.cache", "fonts", "passwd", "group", "nsswitch.conf", "localtime")
 
 
@@ -201,6 +208,27 @@ class _Mounts:
             self.mount(None, str(target), None, MS_REMOUNT | MS_BIND | MS_RDONLY | locked)
 
 
+def _mask_proc(mounts: _Mounts, proc: Path) -> None:
+    """Hide and protect in the fresh procfs at ``proc`` what Docker hides and protects in a container's /proc.
+
+    A masked file becomes /dev/null, a masked directory an empty read-only
+    tmpfs, and a read-only path a read-only bind of itself. Paths this kernel
+    does not have are skipped; a failure on one it has raises ConfinementError.
+    """
+    for name in PROC_MASKED_FILES:
+        if os.path.lexists(proc / name):
+            mounts.mount("/dev/null", str(proc / name), None, MS_BIND)
+    for name in PROC_MASKED_DIRECTORIES:
+        if os.path.lexists(proc / name):
+            mounts.mount("tmpfs", str(proc / name), "tmpfs", MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, "size=4k")
+    for name in PROC_READ_ONLY:
+        if os.path.lexists(proc / name):
+            mounts.mount(str(proc / name), str(proc / name), None, MS_BIND | MS_REC)
+            mounts.mount(
+                None, str(proc / name), None, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC
+            )
+
+
 def _inside(root: Path, path: str) -> Path:
     return root / os.path.normpath(path).lstrip("/")
 
@@ -252,6 +280,7 @@ def build_private_root(ro: Sequence[str], rw: Sequence[str], etc: Sequence[str])
     (new / "proc").mkdir()
     # This process is the PID namespace's init, so the fresh procfs shows only the namespace's processes.
     mounts.mount("proc", str(new / "proc"), "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)
+    _mask_proc(mounts, new / "proc")
     for place, size in TMPFS_SIZES:
         (new / place).mkdir(parents=True)
         mounts.mount("tmpfs", str(new / place), "tmpfs", MS_NOSUID | MS_NODEV, f"mode=1777,size={size}")

@@ -332,3 +332,58 @@ def test_namespace_init_dies_with_the_launcher(tmp_path: Path, worker: Path) -> 
             os.killpg(launcher.pid, signal.SIGKILL)
             launcher.wait()
         _kill_all(marker.encode())
+
+
+# Docker's default masked and read-only /proc paths (moby oci/defaults.go), as in docker 29.
+DOCKER_MASKED_FILES = ("interrupts", "kcore", "keys", "latency_stats", "timer_list", "timer_stats", "sched_debug")
+DOCKER_MASKED_DIRECTORIES = ("acpi", "asound", "scsi")
+DOCKER_READ_ONLY = ("bus", "fs", "irq", "sys", "sysrq-trigger")
+
+MASKS = """
+import errno, json, os, sys
+files, directories, read_only = (names.split(",") for names in sys.argv[1:4])
+mounts = {}
+for line in open("/proc/self/mountinfo"):
+    fields = line.split()
+    mounts[fields[4]] = fields[5].split(",")
+report = {"files": {}, "directories": {}, "read_only": {}, "writes": {}}
+for name in files:
+    path = "/proc/" + name
+    try:
+        report["files"][name] = open(path, "rb").read(4096).decode(errors="replace")
+    except FileNotFoundError:
+        report["files"][name] = None
+    except OSError as error:
+        report["files"][name] = errno.errorcode[error.errno]
+for name in directories:
+    path = "/proc/" + name
+    report["directories"][name] = os.listdir(path) if os.path.lexists(path) else None
+for name in read_only:
+    path = "/proc/" + name
+    report["read_only"][name] = "ro" in mounts.get(path, []) if os.path.lexists(path) else None
+for path in ("/proc/sys/kernel/hostname", "/proc/sysrq-trigger"):
+    if not os.path.lexists(path):
+        report["writes"][path] = None
+        continue
+    try:
+        open(path, "w").write("x")
+        report["writes"][path] = "written"
+    except OSError as error:
+        report["writes"][path] = errno.errorcode[error.errno]
+print(json.dumps(report))
+"""
+
+
+def test_private_proc_masks_the_paths_docker_masks(tmp_path: Path, worker: Path) -> None:
+    extra = [*runtime_binds(), "--bind-rw", str(worker)]
+    names = [",".join(DOCKER_MASKED_FILES), ",".join(DOCKER_MASKED_DIRECTORIES), ",".join(DOCKER_READ_ONLY)]
+    result = launch(tmp_path, sys.executable, "-c", MASKS, *names, extra=extra)
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    # A masked file is /dev/null: it reads empty, rather than being refused.
+    assert {name: text for name, text in report["files"].items() if text not in (None, "")} == {}
+    assert {name: entries for name, entries in report["directories"].items() if entries} == {}
+    assert {name: ro for name, ro in report["read_only"].items() if ro is False} == {}
+    assert report["read_only"]["sys"] is True
+    assert report["writes"]["/proc/sys/kernel/hostname"] == "EROFS"
+    assert report["writes"]["/proc/sysrq-trigger"] in (None, "EROFS")
