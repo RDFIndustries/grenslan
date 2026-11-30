@@ -130,6 +130,7 @@ async def test_plain_http_listed_local_fixture_capture_matches(tmp_path: Path) -
 
 
 @pytest.mark.gate("R-G02")
+@pytest.mark.gate("R-G13")
 @pytest.mark.parametrize("variant", ["untrusted", "expired", "wrong_host"])
 async def test_untrusted_expired_and_wrong_host_certificates_fail_as_tls(tmp_path: Path, variant: str) -> None:
     tls = make_tls_material(

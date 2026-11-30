@@ -60,13 +60,17 @@ class Target:
 
 def parse_origin(url: str) -> tuple[str, str, int]:
     """Scheme, normalized host and port of an absolute http(s) URL; raises ``DestinationDenied``."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        hostname = parts.hostname
+    except ValueError as error:
+        raise DestinationDenied("the URL is malformed") from error
     scheme = parts.scheme.lower()
     if scheme not in DEFAULT_PORTS:
         raise DestinationDenied(f"the scheme {scheme or '(none)'!r} is not permitted")
     if parts.username is not None or parts.password is not None:
         raise DestinationDenied("URLs carrying user information are not permitted")
-    if not parts.hostname:
+    if not hostname:
         raise DestinationDenied("the URL has no host")
     try:
         port = parts.port
@@ -74,7 +78,7 @@ def parse_origin(url: str) -> tuple[str, str, int]:
         raise DestinationDenied("the URL port is invalid") from error
     if port == 0:
         raise DestinationDenied("the URL port is invalid")
-    return scheme, normalize_host(parts.hostname), DEFAULT_PORTS[scheme] if port is None else port
+    return scheme, normalize_host(hostname), DEFAULT_PORTS[scheme] if port is None else port
 
 
 @dataclass(frozen=True, slots=True)

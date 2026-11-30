@@ -326,6 +326,7 @@ async def test_redirect_method_and_body_follow_http_semantics(
 # Credentials
 
 
+@pytest.mark.gate("R-G13")
 @pytest.mark.gate("F-G14")
 async def test_credentials_are_sent_only_to_their_origin_and_never_after_leaving_it() -> None:
     with fixture_server() as first, fixture_server() as second:
@@ -343,6 +344,7 @@ async def test_credentials_are_sent_only_to_their_origin_and_never_after_leaving
         assert "authorization" not in back.headers
 
 
+@pytest.mark.gate("R-G13")
 @pytest.mark.gate("F-G14")
 async def test_credentials_for_another_origin_are_not_sent(server: FixtureServer) -> None:
     resolver = StaticResolver({"fixture.test": LOOPBACK})
@@ -361,6 +363,7 @@ def test_credential_origin_must_be_an_origin() -> None:
 # TLS
 
 
+@pytest.mark.gate("R-G13")
 @pytest.mark.gate("F-G03")
 async def test_https_is_verified_against_the_configured_trust(tls: TlsMaterial) -> None:
     with fixture_server(tls) as running:
@@ -371,6 +374,7 @@ async def test_https_is_verified_against_the_configured_trust(tls: TlsMaterial) 
     assert response.status == 200
 
 
+@pytest.mark.gate("R-G13")
 @pytest.mark.parametrize("host", ["fixture.test", "unnamed.test"])
 @pytest.mark.gate("F-G03")
 async def test_untrusted_or_mismatched_certificates_fail_as_tls_errors(tls: TlsMaterial, host: str) -> None:
@@ -503,6 +507,7 @@ async def test_connection_refused_is_a_connect_failure() -> None:
     assert caught.value.kind == "connect"
 
 
+@pytest.mark.gate("R-G13")
 async def test_redirect_from_https_to_plain_http_is_denied_without_outbound_http(tls: TlsMaterial) -> None:
     with fixture_server(tls) as secure, fixture_server() as plain:
         redirect(secure, "/start", f"http://fixture.test:{plain.port}/downgraded")
@@ -514,6 +519,7 @@ async def test_redirect_from_https_to_plain_http_is_denied_without_outbound_http
         assert plain.routes.seen == []
 
 
+@pytest.mark.gate("R-G13")
 @pytest.mark.parametrize("name", ["Authorization", "cookie", "Proxy-Authorization"])
 @pytest.mark.gate("F-G14")
 async def test_credential_headers_cannot_be_passed_as_ordinary_headers(name: str) -> None:

@@ -27,6 +27,8 @@ from grenslan.network.client import Credential, OutboundClient, outbound_ssl_con
 
 from tls_fixtures import make_tls_material
 
+pytestmark = pytest.mark.gate("R-G13")
+
 LOOPBACK = ["127.0.0.1"]
 
 

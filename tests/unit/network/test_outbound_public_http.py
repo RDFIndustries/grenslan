@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 import anyio
+import pytest
 from boundary_fixtures import PUBLIC_ADDRESS, attempt, destination
 from netns_fixtures import run_in_namespace
 from network_fixtures import sentinel
@@ -22,6 +23,8 @@ from grenslan.network.client import Credential, OutboundClient
 from grenslan.network.policy import NetworkPolicy
 
 from tls_fixtures import make_tls_material
+
+pytestmark = pytest.mark.gate("R-G13")
 
 LOCAL_ADDRESS = "10.0.0.5"
 HTTP = 80

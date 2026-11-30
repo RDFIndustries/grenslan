@@ -25,6 +25,8 @@ from grenslan.network.policy import NetworkPolicy
 
 from tls_fixtures import make_tls_material
 
+pytestmark = pytest.mark.gate("R-G12")
+
 HTTPS = 443
 
 
@@ -174,3 +176,11 @@ def test_denial_helper_fails_when_the_forbidden_address_is_contacted() -> None:
     scope = policy(destination("target.test", HTTPS, private=True))
     with pytest.raises(NamespaceError, match="sentinel was contacted"):
         _in_namespace_denied("https://target.test/", scope, resolver, ["10.0.0.5"])
+
+
+@pytest.mark.parametrize("url", ["https://[::1/", "https://[not-an-address]/", "http://[::1]x/"])
+async def test_malformed_url_is_denied_before_lookup(url: str) -> None:
+    resolver = StaticResolver({"public.test": [PUBLIC_ADDRESS]})
+    async with OutboundClient(policy(public_web=True), resolver=resolver) as client:
+        assert await attempt(client, url) == "denied"
+    assert resolver.lookups == []

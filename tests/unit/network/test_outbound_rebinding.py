@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import anyio
+import pytest
 from boundary_fixtures import PUBLIC_ADDRESS, attempt, policy
 from netns_fixtures import run_in_namespace
 from network_fixtures import sentinel
@@ -20,6 +21,8 @@ from grenslan.network.backend import Resolver
 from grenslan.network.client import OutboundClient
 
 from tls_fixtures import TlsMaterial, make_tls_material
+
+pytestmark = pytest.mark.gate("R-G13")
 
 HTTPS = 443
 
