@@ -5,7 +5,7 @@
 2. Starts the egress proxy on a socket in that directory.
 3. Checks that confinement works on this host. If it does not, it fails with
    ``SearxngUnavailable`` rather than run SearXNG unconfined.
-4. Starts SearXNG under Granian through ``grenslan.searxng.confine``, bound to a
+4. Starts SearXNG under Granian through ``grenslan.workers.confine``, bound to a
    second socket in the directory.
 5. Waits until SearXNG's health endpoint answers.
 
@@ -115,7 +115,7 @@ class BundledSearxng:
         return [
             sys.executable,
             "-m",
-            "grenslan.searxng.confine",
+            "grenslan.workers.confine",
             "--relay-port",
             str(RELAY_PORT),
             "--egress-socket",

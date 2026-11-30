@@ -185,7 +185,7 @@ connecting=$?
 [[ $listing == 0 && $connecting == 0 ]]; result $? "another user in the container cannot reach SearXNG's or the proxy's socket"
 
 # 8. A confined process has only loopback and no route out.
-docker exec "$server" python -I -m grenslan.searxng.confine --relay-port 3128 --egress-socket /tmp/none.sock -- \
+docker exec "$server" python -I -m grenslan.workers.confine --relay-port 3128 --egress-socket /tmp/none.sock -- \
     python -I -c '
 import socket
 names = sorted(name for _, name in socket.if_nameindex())
