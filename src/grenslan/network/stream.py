@@ -3,9 +3,11 @@
 A body is decoded as it arrives, in steps of at most ``STEP`` output bytes,
 so a small compressed body can never expand in memory past the decoded-size
 limit before that limit is checked. gzip and deflate are the only content
-codings decoded; ``identity`` means no coding, and anything else, including a
-stacked coding such as ``gzip, gzip``, is refused rather than passed on
-undecoded under a false description.
+codings decoded, gzip with every member in turn (RFC 1952). Data after the end
+of a deflate stream, or after a gzip member that is not a further member, is
+refused. ``identity`` means no coding, and anything else, including a stacked
+coding such as ``gzip, gzip`` given in one header line or in several, is
+refused rather than passed on undecoded under a false description.
 """
 
 from __future__ import annotations
@@ -103,13 +105,21 @@ class Decoder:
         try:
             while data:
                 if self._zlib.eof:
-                    raise OutboundError("encoding", f"data follows the end of the {self.coding} stream")
+                    data = self._next_member(data)
                 out = self._zlib.decompress(data, STEP)
-                data = self._zlib.unconsumed_tail
                 if out:
                     yield self._count(out)
+                # At the end of a stream the remaining input is in unused_data, not unconsumed_tail.
+                data = self._zlib.unused_data if self._zlib.eof else self._zlib.unconsumed_tail
         except zlib.error as error:
             raise OutboundError("encoding", f"the {self.coding} data is invalid") from error
+
+    def _next_member(self, data: bytes) -> bytes:
+        """Input after the end of a stream: the next gzip member, or an error for anything else."""
+        if self.coding != "gzip":
+            raise OutboundError("encoding", f"data follows the end of the {self.coding} stream")
+        self._zlib = zlib.decompressobj(_GZIP_WBITS)
+        return data
 
     def finish(self) -> Iterator[bytes]:
         """Output still buffered at the end of the body; an encoded stream that ends early is invalid.

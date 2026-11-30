@@ -239,3 +239,33 @@ async def test_unavailable_provider(tmp_path: Path) -> None:
         )
     assert answer.outcome == "failed"
     assert _codes(answer) == ["provider_unavailable"]
+
+
+async def test_an_exhausted_allowance_is_a_resource_limit(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    async def counted(request: RetrievalRequest, context: ProviderExecutionContext) -> Any:
+        calls.append(request.url)
+        return await _staged(request, context)
+
+    providers = await retrieval_providers({"direct": counted})
+    budget = InvocationBudget(deadline=time.monotonic() + 60, download_bytes=100, output_bytes=1000)
+    handle = LEDGER.open(budget)
+    try:
+        LEDGER.charge(handle, 100)
+        invocation = Invocation(request_id="req_1", tool="web_open", arguments={}, context=CALLER)
+        async with RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging:
+            answer = await retrieve(
+                providers,
+                "direct",
+                RetrievalRequest(url=URL, freshness="default"),
+                invocation,
+                timeout=1,
+                budget=(handle, budget),
+                staging=staging,
+            )
+    finally:
+        LEDGER.close(handle)
+    assert answer.outcome == "failed"
+    assert _codes(answer) == ["resource_limit"]
+    assert calls == []

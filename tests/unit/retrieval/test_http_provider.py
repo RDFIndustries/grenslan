@@ -10,9 +10,11 @@ or bodies.
 
 from __future__ import annotations
 
+import errno
 import gzip
 import hashlib
 import logging
+import os
 import socket
 import threading
 from collections.abc import Iterator
@@ -456,3 +458,51 @@ async def test_each_call_uses_a_fresh_connection(tmp_path: Path) -> None:
             assert result.outcome == "completed"
             assert content == b"ok"
     assert len(connections) == 2
+
+
+class _FullDisk(RequestStaging):
+    async def stage(self, chunks: Any, media_type: str) -> Any:
+        async for _ in chunks:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
+async def test_a_full_disk_is_a_resource_limit(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/doc"] = (200, [], bytes(10_000))
+        async with _FullDisk(max_temp_bytes=1_000_000, root=tmp_path) as staging:
+            with budget() as handle:
+                result = await _plain(origin.port).retrieve(
+                    RetrievalRequest(url=f"http://origin.test:{origin.port}/doc", freshness="default"),
+                    context(staging, handle),
+                )
+    assert result.outcome == "failed"
+    assert _codes(result) == ["resource_limit"]
+    assert result.value is not None
+    assert result.value.original is None
+
+
+def _descriptors() -> int:
+    return len(os.listdir("/proc/self/fd"))
+
+
+async def test_failures_leak_no_descriptor(tmp_path: Path) -> None:
+    def serve() -> Any:
+        server = plain_fixture_server()
+        origin = server.__enter__()
+        origin.routes.responses["/cut"] = (200, [], bytes(100_000))
+        origin.routes.truncated.add("/cut")
+        origin.routes.responses["/slow"] = (200, [], bytes(200))
+        origin.routes.slow["/slow"] = (0.0, 0.05)
+        return server, origin
+
+    server, origin = serve()
+    await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/cut", tmp_path)  # warm up imports
+    server.__exit__(None, None, None)
+    before = _descriptors()
+    server, origin = serve()
+    for _ in range(3):
+        await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/cut", tmp_path)
+        await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/slow", tmp_path, seconds=0.3)
+    server.__exit__(None, None, None)  # joins the fixture's handler threads and closes their sockets
+    assert _descriptors() <= before

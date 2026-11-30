@@ -24,6 +24,7 @@ or bodies.
 
 from __future__ import annotations
 
+import errno
 import logging
 import re
 import time
@@ -306,6 +307,14 @@ class DirectHttpProvider:
             issue = Issue(code="retrieval_failed", message="the body exceeds the temporary storage limit")
             value = self._value(request, heads[-1], complete=False) if heads else None
             return ProviderResult(outcome="failed", value=value, issues=(issue,)), False
+        except OSError as error:
+            # Staging could not write the original, as when the temporary file system is full.
+            _logger.warning("direct retrieval of %s failed: staging error %s", redact_url(request.url), error.errno)
+            full = error.errno in (errno.ENOSPC, errno.EDQUOT)
+            code: IssueCode = "resource_limit" if full else "retrieval_failed"
+            message = "temporary storage is full" if full else "the original could not be staged"
+            value = self._value(request, heads[-1], complete=False) if heads else None
+            return ProviderResult(outcome="failed", value=value, issues=(Issue(code=code, message=message),)), False
         return self._answer(request, streamed), False
 
     def _transfer_failure(

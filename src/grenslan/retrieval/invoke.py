@@ -104,6 +104,8 @@ async def retrieve(
         provider = providers.provider(provider_id)
     except LookupError:
         return _refused(provider_id, "provider_unavailable", "the provider is not available")
+    if budget[1].remaining_download < 1:
+        return _refused(provider_id, "resource_limit", "the request's download allowance is exhausted")
     seconds = min(timeout, providers.timeout_seconds(provider_id))
     cancellation = _Cancellation()
     context = pc.ProviderExecutionContext(

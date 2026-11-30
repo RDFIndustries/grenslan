@@ -260,7 +260,9 @@ class OutboundClient:
 
         async def stream(response: httpcore2.Response, head: ResponseHead) -> StreamedResponse[T]:
             heads.append(head)
-            raw_coding = head.header("content-encoding")
+            # Repeated header lines are one comma-separated list (RFC 9110 §5.3).
+            codings = [value for key, value in head.headers if key.lower() == "content-encoding"]
+            raw_coding = ", ".join(codings) if codings else None
             try:
                 coding, coding_error = content_coding(raw_coding), None
             except OutboundError as error:

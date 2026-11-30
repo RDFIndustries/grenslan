@@ -407,3 +407,40 @@ async def test_transport_tracing_never_logs_headers(caplog: pytest.LogCaptureFix
             await _stream(origin.port, "/?q=QUERYVALUE")
     for secret in ("T0KENVALUE", "C00KIEVALUE", "QUERYVALUE"):
         assert secret not in caplog.text
+
+
+async def test_every_gzip_member_is_decoded() -> None:
+    with plain_fixture_server() as origin:
+        _serve(
+            origin.routes, "/members", gzip.compress(b"part1 ") + gzip.compress(b"part2"), ("Content-Encoding", "gzip")
+        )
+        result = await _stream(origin.port, "/members")
+    assert bytes(result.value.body) == b"part1 part2"  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("coding", "body"),
+    [
+        ("gzip", gzip.compress(b"complete") + b"trailing junk"),
+        ("deflate", zlib.compress(b"complete") + b"trailing junk"),
+        ("deflate", zlib.compress(b"one") + zlib.compress(b"two")),
+    ],
+    ids=["gzip-junk", "deflate-junk", "deflate-two-streams"],
+)
+async def test_data_after_the_encoded_stream_is_refused(coding: str, body: bytes) -> None:
+    with plain_fixture_server() as origin:
+        _serve(origin.routes, "/z", body, ("Content-Encoding", coding))
+        with pytest.raises(OutboundError) as error:
+            await _stream(origin.port, "/z")
+    assert _kind(error) == "encoding"
+
+
+async def test_repeated_content_encoding_lines_are_one_list() -> None:
+    body = gzip.compress(gzip.compress(b"twice"))
+    with plain_fixture_server() as origin:
+        _serve(origin.routes, "/twice", body, ("Content-Encoding", "gzip"), ("Content-Encoding", "gzip"))
+        _serve(origin.routes, "/br", gzip.compress(b"x"), ("Content-Encoding", "gzip"), ("Content-Encoding", "br"))
+        for path in ("/twice", "/br"):
+            with pytest.raises(OutboundError) as error:
+                await _stream(origin.port, path)
+            assert _kind(error) == "encoding", path
