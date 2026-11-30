@@ -21,6 +21,19 @@ group, so a caller that signals the launcher's group reaches every descendant.
 It also inherits standard input, so options can be passed without appearing in
 a command line.
 
+``--private-root`` gives the command a private filesystem view. The launcher
+also enters a mount namespace and, before the relays or the command start,
+pivots into a fresh read-only root that holds only: the host's top-level
+``/bin``, ``/sbin`` and ``/lib*`` entries (recreated as symlinks where the host
+has symlinks, bound read-only otherwise), each ``--bind-ro`` path (read-only) and
+``--bind-rw`` path (read-write) at its own absolute path, the ``--etc`` names
+from ``ETC_ALLOWLIST``, a recursive bind of ``/proc``, private ``/tmp`` and
+``/dev/shm`` tmpfs mounts and the ``/dev`` nodes ``null``, ``zero``,
+``random`` and ``urandom``. Nothing else of the host's filesystem is
+reachable, including other Unix sockets. The egress and control sockets are
+opened after the pivot, so they must lie under a bound path. A bind of a
+missing path, or any failed mount, stops the launcher before the command runs.
+
 Standard library only. The namespaces are created first, before any thread
 exists, because a multithreaded process cannot create a user namespace.
 """
@@ -30,6 +43,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import ctypes
+import errno
 import fcntl
 import os
 import resource
@@ -46,17 +61,55 @@ IFF_UP = 0x1
 NAMESPACE_UNAVAILABLE = 70
 RELAY_BYTES = 65536
 
+# mount(2) flags, from <linux/mount.h>.
+MS_RDONLY = 0x1
+MS_NOSUID = 0x2
+MS_NODEV = 0x4
+MS_NOEXEC = 0x8
+MS_REMOUNT = 0x20
+MS_NOATIME = 0x400
+MS_NODIRATIME = 0x800
+MS_BIND = 0x1000
+MS_REC = 0x4000
+MS_PRIVATE = 0x40000
+MS_RELATIME = 0x200000
+MNT_DETACH = 0x2
+PIVOT_ROOT_SYSCALL = {"x86_64": 155, "aarch64": 41}
+# A user namespace refuses a remount that would clear one of these on a mount
+# inherited from the host, so a read-only remount repeats the source's own.
+LOCKED_FLAGS = (
+    (os.ST_NOSUID, MS_NOSUID),
+    (os.ST_NODEV, MS_NODEV),
+    (os.ST_NOEXEC, MS_NOEXEC),
+    (os.ST_NOATIME, MS_NOATIME),
+    (os.ST_NODIRATIME, MS_NODIRATIME),
+    (os.ST_RELATIME, MS_RELATIME),
+)
+NEW_ROOT = Path("/mnt")
+LINKED_TOP_LEVEL = ("bin", "sbin", "lib", "lib32", "lib64", "libx32")
+DEVICES = ("null", "zero", "random", "urandom")
+DEVICE_LINKS = (
+    ("fd", "/proc/self/fd"),
+    ("stdin", "/proc/self/fd/0"),
+    ("stdout", "/proc/self/fd/1"),
+    ("stderr", "/proc/self/fd/2"),
+)
+TMPFS_SIZES = (("tmp", "512m"), ("dev/shm", "256m"))
+ETC_ALLOWLIST: tuple[str, ...] = ("ld.so.cache", "fonts", "passwd", "group", "nsswitch.conf", "localtime")
+
 
 class ConfinementError(Exception):
     pass
 
 
-def enter_namespaces() -> None:
+def enter_namespaces(*, new_mount: bool = False) -> None:
     uid, gid = os.getuid(), os.getgid()
+    flags = os.CLONE_NEWUSER | os.CLONE_NEWNET | (os.CLONE_NEWNS if new_mount else 0)
     try:
-        os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNET)
+        os.unshare(flags)
     except OSError as error:
-        raise ConfinementError(f"cannot create user and network namespaces: {error.strerror}") from error
+        kinds = "user, network and mount" if new_mount else "user and network"
+        raise ConfinementError(f"cannot create {kinds} namespaces: {error.strerror}") from error
     with open("/proc/self/setgroups", "w") as setgroups:
         setgroups.write("deny")
     with open("/proc/self/uid_map", "w") as uid_map:
@@ -76,6 +129,123 @@ def require_loopback_only() -> None:
     names = sorted(name for _, name in socket.if_nameindex())
     if names != ["lo"]:
         raise ConfinementError(f"the confined network has unexpected interfaces: {names}")
+
+
+class _Mounts:
+    """The mount(2), umount2(2) and pivot_root(2) calls, raising ConfinementError on failure."""
+
+    def __init__(self) -> None:
+        machine = os.uname().machine
+        if machine not in PIVOT_ROOT_SYSCALL:
+            raise ConfinementError(f"pivot_root is not supported on {machine}")
+        self._pivot_root = PIVOT_ROOT_SYSCALL[machine]
+        self._libc = ctypes.CDLL(None, use_errno=True)
+        self._libc.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_char_p]
+        self._libc.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
+
+    @staticmethod
+    def _check(status: int, call: str, target: str) -> None:
+        if status != 0:
+            number = ctypes.get_errno()
+            raise ConfinementError(f"{call} {target}: {os.strerror(number)}")
+
+    def mount(self, source: str | None, target: str, fstype: str | None, flags: int, data: str | None = None) -> None:
+        status = self._libc.mount(
+            os.fsencode(source) if source is not None else None,
+            os.fsencode(target),
+            fstype.encode() if fstype is not None else None,
+            flags,
+            data.encode() if data is not None else None,
+        )
+        self._check(status, "mount", target)
+
+    def umount2(self, target: str, flags: int) -> None:
+        self._check(self._libc.umount2(os.fsencode(target), flags), "umount2", target)
+
+    def pivot_root(self, new_root: str, put_old: str) -> None:
+        status = self._libc.syscall(ctypes.c_long(self._pivot_root), os.fsencode(new_root), os.fsencode(put_old))
+        self._check(status, "pivot_root", new_root)
+
+    def bind(self, source: str, target: Path, *, read_only: bool) -> None:
+        self.mount(source, str(target), None, MS_BIND | MS_REC)
+        if read_only:
+            source_flags = os.statvfs(source).f_flag
+            locked = 0
+            for statvfs_flag, mount_flag in LOCKED_FLAGS:
+                if source_flags & statvfs_flag:
+                    locked |= mount_flag
+            self.mount(None, str(target), None, MS_REMOUNT | MS_BIND | MS_RDONLY | locked)
+
+
+def _inside(root: Path, path: str) -> Path:
+    return root / os.path.normpath(path).lstrip("/")
+
+
+def _mount_point(target: Path, source: Path) -> None:
+    if source.is_dir():
+        target.mkdir(parents=True, exist_ok=True)
+    else:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            target.touch()
+
+
+def build_private_root(ro: Sequence[str], rw: Sequence[str], etc: Sequence[str]) -> None:
+    """Pivot into a new read-only root holding only the given paths (see the module description).
+
+    Must run inside a new user and mount namespace. Bound paths keep their own
+    absolute paths; a parent is bound before anything beneath it.
+    """
+    binds = [(os.path.normpath(path), True) for path in ro] + [(os.path.normpath(path), False) for path in rw]
+    for path, _ in binds:
+        if not os.path.isabs(path):
+            raise ConfinementError(f"bind {path}: not an absolute path")
+        if not os.path.exists(path):
+            raise ConfinementError(f"bind {path}: {os.strerror(errno.ENOENT)}")
+    for name in etc:
+        if name not in ETC_ALLOWLIST:
+            raise ConfinementError(f"/etc/{name} is not in the /etc allowlist")
+    mounts = _Mounts()
+    new = NEW_ROOT
+    mounts.mount(None, "/", None, MS_REC | MS_PRIVATE)
+    mounts.mount("tmpfs", str(new), "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=16m")
+    for name in LINKED_TOP_LEVEL:
+        host = Path("/") / name
+        if host.is_symlink():
+            os.symlink(os.readlink(host), new / name)
+        elif host.is_dir():
+            (new / name).mkdir()
+            mounts.bind(str(host), new / name, read_only=True)
+    (new / "etc").mkdir()
+    for name in etc:
+        host = Path("/etc") / name
+        if host.is_symlink():
+            os.symlink(os.readlink(host), new / "etc" / name)
+        elif host.exists():
+            _mount_point(new / "etc" / name, host)
+            mounts.bind(str(host), new / "etc" / name, read_only=True)
+    (new / "proc").mkdir()
+    # A fresh procfs needs a PID namespace of its own; the host's is bound instead.
+    mounts.mount("/proc", str(new / "proc"), None, MS_BIND | MS_REC)
+    for place, size in TMPFS_SIZES:
+        (new / place).mkdir(parents=True)
+        mounts.mount("tmpfs", str(new / place), "tmpfs", MS_NOSUID | MS_NODEV, f"mode=1777,size={size}")
+    for device in DEVICES:
+        (new / "dev" / device).touch()
+        mounts.mount(f"/dev/{device}", str(new / "dev" / device), None, MS_BIND)
+    for name, link in DEVICE_LINKS:
+        os.symlink(link, new / "dev" / name)
+    # After the tmpfs mounts, which would otherwise hide a bound path beneath them.
+    for path, read_only in sorted(binds, key=lambda bind: len(Path(bind[0]).parts)):
+        target = _inside(new, path)
+        _mount_point(target, Path(path))
+        mounts.bind(path, target, read_only=read_only)
+    os.chdir(new)
+    mounts.pivot_root(".", ".")
+    mounts.umount2(".", MNT_DETACH)
+    os.chdir("/")
+    # The root tmpfs was created in this namespace, so it carries no locked flags.
+    mounts.mount(None, "/", None, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV)
 
 
 async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -143,13 +313,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--control-socket", help="owner-only Unix socket relayed to --control-port inside")
     parser.add_argument("--control-port", type=int, help="loopback port inside the namespaces for --control-socket")
     parser.add_argument("--rlimit-data", type=int, help="data-segment limit in bytes, inherited by the command")
+    parser.add_argument("--private-root", action="store_true", help="run the command in a private filesystem view")
+    parser.add_argument("--bind-ro", action="append", default=[], metavar="PATH", help="bind PATH read-only")
+    parser.add_argument("--bind-rw", action="append", default=[], metavar="PATH", help="bind PATH read-write")
+    parser.add_argument("--etc", action="append", default=[], choices=ETC_ALLOWLIST, help="include /etc/ETC")
     parser.add_argument("--probe", action="store_true", help="check that confinement works, then exit")
     parser.add_argument("command", nargs="*")
     arguments = parser.parse_args(argv)
+    if not arguments.private_root and (arguments.bind_ro or arguments.bind_rw or arguments.etc):
+        parser.error("--bind-ro, --bind-rw and --etc require --private-root")
     try:
-        enter_namespaces()
+        if arguments.private_root:
+            enter_namespaces(new_mount=True)
+        else:
+            enter_namespaces()
         bring_up_loopback()
         require_loopback_only()
+        if arguments.private_root:
+            build_private_root(arguments.bind_ro, arguments.bind_rw, arguments.etc)
     except (ConfinementError, OSError) as error:
         print(f"confinement failed: {error}", file=sys.stderr)
         return NAMESPACE_UNAVAILABLE
