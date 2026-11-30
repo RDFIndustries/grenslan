@@ -119,7 +119,6 @@ async def test_malformed_location_sends_no_second_request() -> None:
         assert len(origin.routes.seen) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="gap: a malformed redirect Location raises ValueError, not an OutboundError")
 async def test_malformed_location_fails_as_an_outbound_error() -> None:
     with plain_fixture_server() as origin:
         add_redirect(origin.routes, "/go", "http://[::1")

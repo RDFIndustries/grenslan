@@ -185,7 +185,13 @@ class OutboundClient:
             if len(visited) >= self._max_redirects:
                 raise OutboundError("redirect_limit", f"more than {self._max_redirects} redirects")
             visited.append(url)
-            url = urljoin(url, location)
+            try:
+                url = urljoin(url, location)
+                self._policy.check_url(url)
+            except DestinationDenied:
+                pass  # refused at the top of the next hop, before anything is sent
+            except ValueError as error:
+                raise OutboundError("protocol", "the redirect location is not a valid URL") from error
             if status == 303 or (status in (301, 302) and method == "POST"):
                 method = "GET" if method != "HEAD" else method
                 body = None
