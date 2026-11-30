@@ -14,10 +14,18 @@ Chromium reaches every destination through the proxy in one of two forms:
   they are. A TLS record header (``0x16 0x03``) is checked as
   ``https://host:port``; a complete plaintext ``GET`` head with
   ``Upgrade: websocket`` is checked as ``http://host:port``, so ``ws://``
-  needs a listed plain-HTTP destination. Anything else, a refused scheme or
-  silence is closed without opening any upstream connection.
+  needs a listed plain-HTTP destination. The upgrade must name the tunnel's
+  own ``host:port`` in its single ``Host`` header (and in its target, if
+  absolute), and nothing may follow it before the upstream answers.
+  Anything else, a refused scheme or silence is closed without opening any
+  upstream connection. If the upstream declines the upgrade, its answer is
+  passed on with ``Connection: close`` and the tunnel ends, so no second
+  request can follow on it.
 - An absolute-form ``http://`` request (``GET http://host/path``) is checked
-  as plain HTTP and forwarded in origin form with ``Connection: close``.
+  as plain HTTP and forwarded in origin form with ``Connection: close`` and
+  an explicit ``Content-Length``. Header names must be tokens and values may
+  hold no control character but a tab; a ``Connection`` header cannot remove
+  ``Content-Length``, ``Transfer-Encoding`` or ``Host``.
   Exactly one request is forwarded per client connection, with its
   ``Content-Length`` body; nothing more the client sends is read. A browser
   reusing a proxy connection therefore cannot pass a second, unchecked
@@ -33,6 +41,7 @@ with a path or query.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -64,7 +73,11 @@ NOT_FORWARDED = frozenset(
         "upgrade",
     }
 )
+# Framing headers that a Connection header can never remove; Content-Length is always rewritten.
+FRAMING = frozenset({"content-length", "transfer-encoding", "host"})
 UPGRADE_PREFIX = b"GET "
+TOKEN = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+FIELD_VALUE = re.compile(r"[\t\x20-\x7e\x80-\xff]*")
 
 
 def _bracketed(host: str) -> str:
@@ -85,25 +98,62 @@ def _checked_host(host: str) -> str:
         raise _Refused(400) from None
 
 
-def _headers(lines: list[bytes]) -> list[tuple[str, str]]:
-    """Header fields as ``(name, value)``; refuses obsolete line folding and malformed fields."""
+def _headers(block: bytes) -> list[tuple[str, str]]:
+    """Header fields as ``(name, value)`` from the lines after a request line.
+
+    A name must be an RFC 9110 token, and a value may hold no control
+    character but a tab: a bare CR, LF or NUL inside a line is refused rather
+    than passed on, where another parser could read it as a line break.
+    Obsolete line folding is refused too.
+    """
     fields = []
-    for line in lines:
-        if line[:1] in (b" ", b"\t"):
-            raise _Refused(400)
+    for line in block.split(b"\r\n"):
+        if not line:
+            continue
         name, separator, value = line.decode("latin-1").partition(":")
-        if not separator or not name or name != name.strip() or any(c in name for c in " \t"):
+        if not separator or not TOKEN.fullmatch(name) or not FIELD_VALUE.fullmatch(value):
             raise _Refused(400)
-        fields.append((name, value.strip()))
+        fields.append((name, value.strip(" \t")))
     return fields
 
 
-def _is_websocket_upgrade(head: bytes) -> bool:
-    lines = head.split(b"\r\n")
-    if not lines[0].startswith(UPGRADE_PREFIX):
+def _authority_matches(authority: str, host: str, port: int) -> bool:
+    """Whether ``authority`` (``host[:port]``) names ``host`` and ``port``; port 80 may be left out."""
+    try:
+        parts = urlsplit(f"http://{authority}")
+        named, named_port = parts.hostname, parts.port
+    except ValueError:
+        return False
+    if not named or parts.username is not None or parts.password is not None or parts.netloc != authority:
         return False
     try:
-        fields = _headers(lines[1:])
+        return normalize_host(named) == host and (named_port or 80) == port
+    except DestinationDenied:
+        return False
+
+
+def _upgrade_names(head: bytes, host: str, port: int) -> bool:
+    """Whether a WebSocket upgrade head names only the tunnel's ``host:port``, in Host and in its target."""
+    line, _, block = head.partition(b"\r\n")
+    target = line.decode("latin-1").split(" ")[1]
+    hosts = [value for name, value in _headers(block) if name.lower() == "host"]
+    if len(hosts) != 1 or not _authority_matches(hosts[0], host, port):
+        return False
+    if target.startswith("/"):
+        return True
+    scheme, separator, rest = target.partition("://")
+    if not separator or scheme.lower() not in ("ws", "http"):
+        return False
+    authority = rest.split("/", 1)[0].split("?", 1)[0]
+    return _authority_matches(authority, host, port)
+
+
+def _is_websocket_upgrade(head: bytes) -> bool:
+    line, _, block = head.partition(b"\r\n")
+    if not line.startswith(UPGRADE_PREFIX) or len(line.split(b" ")) != 3:
+        return False
+    try:
+        fields = _headers(block)
     except _Refused:
         return False
     return any(
@@ -246,17 +296,84 @@ class BrowserEgressProxy(EgressProxy):
         if not self._allowed(scheme, host, port):
             self._log_refusal(scheme, host, port, f"{scheme} is not an approved destination")
             return
+        if scheme == "http":
+            head, _, after = data.partition(b"\r\n\r\n")
+            if after:
+                self._log_refusal(scheme, host, port, "bytes followed the upgrade request")
+                return
+            if not _upgrade_names(head, host, port):
+                self._log_refusal(scheme, host, port, "the upgrade request names another authority")
+                return
         try:
             upstream = await self._connect(scheme, host, port)
         except _Refused:
             return  # the client already has 200; closing is the only refusal left
         try:
             await upstream.write(data)
+            if scheme == "http" and not await self._upgraded(client, upstream, host, port):
+                return
             await self._relay_counted(client, upstream, (scheme, host, port), both_ways=True)
         except (httpcore2.ReadError, httpcore2.WriteError):
             pass
         finally:
             await upstream.aclose()
+
+    async def _upgraded(
+        self, client: SocketStream, upstream: httpcore2.AsyncNetworkStream, host: str, port: int
+    ) -> bool:
+        """Pass on the upstream's answer to an upgrade; True only if it switched protocols.
+
+        Any other answer is passed on with ``Connection: close`` and its
+        ``Content-Length`` body, and the tunnel then ends, so no further
+        request can follow it on the same connection.
+        """
+        data = await self._answer_head(upstream)
+        head, _, rest = data.partition(b"\r\n\r\n")
+        if not data or len(head) > MAX_HEAD_BYTES:
+            self._log_refusal("http", host, port, "no usable answer to the upgrade request")
+            return False
+        status_line, _, block = head.partition(b"\r\n")
+        if status_line.split(b" ")[1:2] != [b"101"]:
+            await self._declined(client, upstream, status_line, block, rest)
+            return False
+        return await self._deliver(client, data)
+
+    async def _answer_head(self, upstream: httpcore2.AsyncNetworkStream) -> bytes:
+        """The upstream's response head and any bytes after it; empty if it closes, stalls or overruns."""
+        data = b""
+        with anyio.move_on_after(self._idle_timeout):
+            while b"\r\n\r\n" not in data and len(data) <= MAX_HEAD_BYTES:
+                chunk = await upstream.read(READ_BYTES)
+                if not chunk:
+                    return b""
+                data += chunk
+            return data
+        return b""
+
+    async def _declined(
+        self,
+        client: SocketStream,
+        upstream: httpcore2.AsyncNetworkStream,
+        status_line: bytes,
+        block: bytes,
+        rest: bytes,
+    ) -> None:
+        fields = [(line.partition(b":")[0].strip().lower(), line) for line in block.split(b"\r\n") if line]
+        kept = [line for name, line in fields if name not in (b"connection", b"keep-alive")]
+        lengths = {line.partition(b":")[2].strip() for name, line in fields if name == b"content-length"}
+        length = 0  # without one clear Content-Length (or with a coded body) only the head is passed on
+        if len(lengths) == 1 and not any(name == b"transfer-encoding" for name, _ in fields):
+            (value,) = lengths
+            length = int(value) if value.isdigit() else 0
+        reply = b"\r\n".join([status_line, *kept, b"Connection: close"]) + b"\r\n\r\n"
+        if not await self._deliver(client, reply):
+            return
+        body = rest[:length]
+        with anyio.move_on_after(self._idle_timeout):
+            while len(body) < length and (chunk := await upstream.read(min(READ_BYTES, length - len(body)))):
+                body += chunk
+        if body:
+            await self._deliver(client, body)
 
     async def _classify(
         self, client: SocketStream, data: bytes
@@ -290,7 +407,7 @@ class BrowserEgressProxy(EgressProxy):
         if not self._allowed("http", host, port):
             self._log_refusal("http", host, port, "http is not an approved destination")
             raise _Refused(403)
-        fields = _headers([field for field in header_block.split(b"\r\n") if field])
+        fields = _headers(header_block)
         length = self._content_length(fields)
         named = {
             token.strip().lower()
@@ -298,12 +415,12 @@ class BrowserEgressProxy(EgressProxy):
             if name.lower() == "connection"
             for token in value.split(",")
         }
-        dropped = NOT_FORWARDED | named
+        dropped = NOT_FORWARDED | (named - FRAMING) | {"content-length"}
         kept = [(name, value) for name, value in fields if name.lower() not in dropped]
         authority = _bracketed(host) if port == 80 else f"{_bracketed(host)}:{port}"
         request = f"{method} {self._origin_form(target)} {version}\r\nHost: {authority}\r\n"
         request += "".join(f"{name}: {value}\r\n" for name, value in kept)
-        request += "Connection: close\r\n\r\n"
+        request += f"Content-Length: {length}\r\nConnection: close\r\n\r\n"
         upstream = await self._connect("http", host, port)
         try:
             await upstream.write(request.encode("latin-1") + rest[:length])

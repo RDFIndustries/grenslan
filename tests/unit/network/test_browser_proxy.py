@@ -383,10 +383,11 @@ def test_absolute_form_http_is_forwarded_only_to_listed_hosts() -> None:
     assert "proxy-connection" not in headers
 
 
-async def _keep_alive(lab: Lab) -> dict[str, Any]:
-    request_lines: list[str] = []
+@asynccontextmanager
+async def keep_alive_upstream(request_lines: list[str]) -> AsyncIterator[None]:
+    """A plain HTTP upstream on plain.test:80 that answers every request and never closes first."""
 
-    async def keep_alive(connection: SocketStream) -> None:
+    async def serve(connection: SocketStream) -> None:
         buffered = b""
         async with connection:
             try:
@@ -401,19 +402,26 @@ async def _keep_alive(lab: Lab) -> dict[str, Any]:
 
     listener = await anyio.create_tcp_listener(local_host=PLAIN, local_port=80)
     async with anyio.create_task_group() as upstream:
-        upstream.start_soon(listener.serve, keep_alive)
-        async with lab.running(lab.proxy(idle_timeout=0.5)) as path:
-            stream = await anyio.connect_unix(path)
-            await stream.send(
-                b"GET http://plain.test/first HTTP/1.1\r\nHost: plain.test\r\n\r\n"
-                b"GET http://other.test/pipelined HTTP/1.1\r\nHost: other.test\r\n\r\n"
-            )
-            first = await read_head(stream)
-            with suppress(anyio.BrokenResourceError, anyio.ClosedResourceError):
-                await stream.send(b"GET http://other.test/after HTTP/1.1\r\nHost: other.test\r\n\r\n")
-            rest = await read_all(stream)
-        await anyio.sleep(0.2)
-        upstream.cancel_scope.cancel()
+        upstream.start_soon(listener.serve, serve)
+        try:
+            yield
+        finally:
+            await anyio.sleep(0.2)
+            upstream.cancel_scope.cancel()
+
+
+async def _keep_alive(lab: Lab) -> dict[str, Any]:
+    request_lines: list[str] = []
+    async with keep_alive_upstream(request_lines), lab.running(lab.proxy(idle_timeout=0.5)) as path:
+        stream = await anyio.connect_unix(path)
+        await stream.send(
+            b"GET http://plain.test/first HTTP/1.1\r\nHost: plain.test\r\n\r\n"
+            b"GET http://other.test/pipelined HTTP/1.1\r\nHost: other.test\r\n\r\n"
+        )
+        first = await read_head(stream)
+        with suppress(anyio.BrokenResourceError, anyio.ClosedResourceError):
+            await stream.send(b"GET http://other.test/after HTTP/1.1\r\nHost: other.test\r\n\r\n")
+        rest = await read_all(stream)
     return {"response": first + rest, "request_lines": request_lines}
 
 
@@ -466,3 +474,211 @@ def test_refusal_log_names_worker_and_omits_query(caplog: pytest.LogCaptureFixtu
     assert "host=other.test" in message
     assert "port=80" in message
     assert "secret" not in message
+
+
+async def _absolute_form_refusal(lab: Lab, request: bytes) -> dict[str, Any]:
+    with plain_fixture_server(host=PLAIN, port=80) as server, sentinel((OTHER,), port=80) as other:
+        async with lab.running(lab.proxy()) as path:
+            stream = await anyio.connect_unix(path)
+            await stream.send(request)
+            response = await read_all(stream)
+        other.assert_untouched()
+        return {
+            "response": response,
+            "seen": [seen.path for seen in server.routes.seen],
+            "other_contacts": len(other.contacts),
+            "lookups": lab.resolver.lookups,
+        }
+
+
+def assert_refused_untouched(observed: dict[str, Any], status: bytes) -> None:
+    assert observed["response"].startswith(b"HTTP/1.1 " + status)
+    assert observed["seen"] == []
+    assert observed["other_contacts"] == 0
+
+
+async def _connection_names_content_length(lab: Lab) -> dict[str, Any]:
+    with plain_fixture_server(host=PLAIN, port=80) as server:
+        async with lab.running(lab.proxy()) as path:
+            stream = await anyio.connect_unix(path)
+            await stream.send(
+                b"POST http://plain.test/submit HTTP/1.1\r\nHost: plain.test\r\nConnection: content-length\r\n"
+                + f"Content-Length: {len(SMUGGLED)}\r\n\r\n".encode()
+                + SMUGGLED
+            )
+            response = await read_all(stream)
+        return {"response": response, "seen": [(seen.path, seen.body) for seen in server.routes.seen]}
+
+
+SMUGGLED = b"GET /smuggled HTTP/1.1\r\nHost: plain.test\r\n\r\n"
+
+
+def test_connection_header_cannot_drop_content_length() -> None:
+    observed = in_lab(_connection_names_content_length)
+    assert observed["response"].startswith(b"HTTP/1.0 200")
+    assert observed["seen"] == [("/submit", SMUGGLED)]  # one request; the body arrives as its body
+
+
+def test_bare_line_feed_in_a_header_is_refused() -> None:
+    request = (
+        b"POST http://plain.test/ HTTP/1.1\r\nHost: plain.test\r\nX: a\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+    )
+    assert_refused_untouched(in_lab(lambda lab: _absolute_form_refusal(lab, request)), b"400")
+
+
+@pytest.mark.parametrize("name", [b"X(y)", b"X@y", b"X/y", b"X\x00y", b"X\x7fy"])
+def test_header_name_that_is_not_a_token_is_refused(name: bytes) -> None:
+    request = b"GET http://plain.test/ HTTP/1.1\r\nHost: plain.test\r\n" + name + b": 1\r\n\r\n"
+    assert_refused_untouched(in_lab(lambda lab: _absolute_form_refusal(lab, request)), b"400")
+
+
+@pytest.mark.parametrize("value", [b"a\x00b", b"a\rb", b"a\x01b"])
+def test_control_character_in_a_header_value_is_refused(value: bytes) -> None:
+    request = b"GET http://plain.test/ HTTP/1.1\r\nHost: plain.test\r\nX-Note: " + value + b"\r\n\r\n"
+    assert_refused_untouched(in_lab(lambda lab: _absolute_form_refusal(lab, request)), b"400")
+
+
+ABSOLUTE_FORM_REFUSALS = {
+    "userinfo": (b"GET http://allowed@evil.test/ HTTP/1.1\r\nHost: evil.test\r\n\r\n", b"400"),
+    "userinfo-on-a-listed-host": (b"GET http://plain.test@other.test/ HTTP/1.1\r\nHost: other.test\r\n\r\n", b"400"),
+    "backslash": (b"GET http://plain.test\\@other.test/ HTTP/1.1\r\nHost: plain.test\r\n\r\n", b"400"),
+    "transfer-encoding": (
+        b"POST http://plain.test/ HTTP/1.1\r\nHost: plain.test\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        b"400",
+    ),
+    "conflicting-content-length": (
+        b"POST http://plain.test/ HTTP/1.1\r\nHost: plain.test\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n"
+        b"abcdef",
+        b"400",
+    ),
+    "unsupported-method": (b"TRACE http://plain.test/ HTTP/1.1\r\nHost: plain.test\r\n\r\n", b"405"),
+    "unlisted-ipv6-literal": (b"GET http://[2001:db8::1]/ HTTP/1.1\r\nHost: [2001:db8::1]\r\n\r\n", b"403"),
+    "https-target": (b"GET https://plain.test/ HTTP/1.1\r\nHost: plain.test\r\n\r\n", b"400"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("request_bytes", "status"), ABSOLUTE_FORM_REFUSALS.values(), ids=ABSOLUTE_FORM_REFUSALS.keys()
+)
+def test_malformed_or_unlisted_absolute_form_requests_are_refused_untouched(
+    request_bytes: bytes, status: bytes
+) -> None:
+    observed = in_lab(lambda lab: _absolute_form_refusal(lab, request_bytes))
+    assert_refused_untouched(observed, status)
+    assert observed["lookups"] == []
+
+
+async def _stalled_body(lab: Lab) -> dict[str, Any]:
+    with plain_fixture_server(host=PLAIN, port=80) as server:
+        async with lab.running(lab.proxy(idle_timeout=0.5, max_tunnels=1)) as path:
+            stream = await anyio.connect_unix(path)
+            await stream.send(
+                b"POST http://plain.test/stalled HTTP/1.1\r\nHost: plain.test\r\nContent-Length: 10\r\n\r\nabc"
+            )
+            stalled = await read_all(stream)
+            stream = await anyio.connect_unix(path)
+            await stream.send(b"GET http://plain.test/next HTTP/1.1\r\nHost: plain.test\r\n\r\n")
+            following = await read_all(stream)
+        return {"stalled": stalled, "following": following, "seen": [seen.path for seen in server.routes.seen]}
+
+
+def test_a_stalled_request_body_is_timed_out_and_frees_its_slot() -> None:
+    observed = in_lab(_stalled_body)
+    assert observed["stalled"].startswith(b"HTTP/1.1 408")
+    assert observed["following"].startswith(b"HTTP/1.0 200")
+    assert "/next" in observed["seen"]
+
+
+async def _upgrade_refused(lab: Lab, request: bytes) -> dict[str, Any]:
+    with websocket_echo(PLAIN, 80, tls=None) as echo:
+        async with lab.running(lab.proxy(idle_timeout=5)) as path:
+            stream, head = await connect(path, "plain.test:80")
+            await stream.send(request)
+            started = time.monotonic()
+            rest = await read_all(stream)
+            elapsed = time.monotonic() - started
+        return {"head": head, "rest": rest, "elapsed": elapsed, "connections": echo.connections}
+
+
+def upgrade(target: str, *host_lines: str) -> bytes:
+    headers = "".join(f"{line}\r\n" for line in host_lines)
+    return (
+        f"GET {target} HTTP/1.1\r\n{headers}Upgrade: websocket\r\nConnection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {new_key()}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    ).encode()
+
+
+OTHER_HOSTS = {
+    "another-host": upgrade("/echo", "Host: other.test"),
+    "another-port": upgrade("/echo", "Host: plain.test:8080"),
+    "no-host": upgrade("/echo"),
+    "two-hosts": upgrade("/echo", "Host: plain.test", "Host: other.test"),
+    "absolute-target-elsewhere": upgrade("ws://other.test/echo", "Host: plain.test"),
+    "absolute-target-with-userinfo": upgrade("ws://plain.test@other.test/echo", "Host: plain.test"),
+}
+
+
+@pytest.mark.parametrize("request_bytes", OTHER_HOSTS.values(), ids=OTHER_HOSTS.keys())
+def test_websocket_upgrade_with_another_host_is_refused(request_bytes: bytes) -> None:
+    observed = in_lab(lambda lab: _upgrade_refused(lab, request_bytes))
+    assert observed["head"].startswith(b"HTTP/1.1 200")
+    assert observed["rest"] == b""
+    assert observed["elapsed"] < 2
+    assert observed["connections"] == 0
+
+
+SAME_HOST = {
+    "default-port": upgrade("/echo", "Host: plain.test"),
+    "explicit-port-any-case": upgrade("/echo", "Host: Plain.TEST:80"),
+    "absolute-target": upgrade("ws://plain.test/echo", "Host: plain.test:80"),
+}
+
+
+async def _upgrade_accepted(lab: Lab, request: bytes) -> dict[str, Any]:
+    with websocket_echo(PLAIN, 80, tls=None) as echo:
+        async with lab.running(lab.proxy()) as path:
+            stream, _ = await connect(path, "plain.test:80")
+            await stream.send(request)
+            reply = await read_head(stream)
+            await stream.aclose()
+        return {"reply": reply, "connections": echo.connections}
+
+
+@pytest.mark.parametrize("request_bytes", SAME_HOST.values(), ids=SAME_HOST.keys())
+def test_websocket_upgrade_naming_the_tunnel_authority_is_admitted(request_bytes: bytes) -> None:
+    observed = in_lab(lambda lab: _upgrade_accepted(lab, request_bytes))
+    assert observed["reply"].startswith(b"HTTP/1.1 101")
+    assert observed["connections"] == 1
+
+
+def test_bytes_after_the_upgrade_request_are_refused() -> None:
+    request = upgrade_request("plain.test", "/echo", key=new_key()) + text_frame("early")
+    observed = in_lab(lambda lab: _upgrade_refused(lab, request))
+    assert observed["head"].startswith(b"HTTP/1.1 200")
+    assert observed["rest"] == b""
+    assert observed["connections"] == 0
+
+
+async def _declined(lab: Lab) -> dict[str, Any]:
+    request_lines: list[str] = []
+    async with keep_alive_upstream(request_lines), lab.running(lab.proxy(idle_timeout=2)) as path:
+        stream, _ = await connect(path, "plain.test:80")
+        await stream.send(upgrade_request("plain.test", "/echo", key=new_key()))
+        response = await read_head(stream)
+        with suppress(anyio.BrokenResourceError, anyio.ClosedResourceError):
+            await stream.send(b"GET /second HTTP/1.1\r\nHost: plain.test\r\n\r\n")
+        started = time.monotonic()
+        response += await read_all(stream)
+        elapsed = time.monotonic() - started
+    return {"response": response, "elapsed": elapsed, "request_lines": request_lines}
+
+
+def test_declined_upgrade_closes_the_tunnel() -> None:
+    observed = in_lab(_declined)
+    head, _, body = observed["response"].partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.1 200")
+    assert b"\r\nConnection: close" in head
+    assert b"keep-alive" not in head.lower()
+    assert body == b"ok"
+    assert observed["elapsed"] < 1  # closed once the response ends, not at the idle timeout
+    assert observed["request_lines"] == ["GET /echo HTTP/1.1"]
