@@ -100,7 +100,7 @@ title = "Real browser worker script/iframe/image/CSS/fetch/WebSocket/redirect an
 t_refs = ["T-426–428", "T-472"]
 
 [[R-G14.negative]]
-test = "tests/integration/browser/test_browser_egress.py::test_each_forbidden_subresource_channel_is_refused_once"
+test = "tests/integration/browser/test_browser_egress.py::test_each_forbidden_subresource_channel_is_refused"
 asserts = "a forbidden host requested through each page channel is refused by the proxy before any lookup, and the sentinel sees no contact"
 
 [[R-G14.negative]]

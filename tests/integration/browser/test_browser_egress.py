@@ -318,12 +318,12 @@ def test_permitted_page_runs_its_script() -> None:
 
 
 @pytest.mark.parametrize("channel", ["iframe", "image", "stylesheet", "script", "prefetch", "fetch", "xhr", "wss"])
-def test_each_forbidden_subresource_channel_is_refused_once(channel: str) -> None:
+def test_each_forbidden_subresource_channel_is_refused(channel: str) -> None:
     """A page's request to a forbidden host through ``channel`` reaches the proxy and is refused before any lookup."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         host = f"{channel}.forbidden.test"
-        target = lab.forbidden(channel)
+        target = lab.forbidden(channel, "wss" if channel == "wss" else "https")
         url = lab.page("/channel.html", _channel_page(channel, target))
         async with lab.worker() as browser:
             outcome = await page_outcome(browser, url)
@@ -428,31 +428,58 @@ def test_untrusted_certificate_is_rejected() -> None:
 
 
 def test_fetch_to_the_browser_servers_own_port_is_refused() -> None:
-    """A page's ``fetch`` to the browser server's port on loopback goes to the proxy, which refuses it."""
+    """A page's ``fetch`` to the browser server's port on loopback goes to the proxy, which refuses it.
+
+    The port is read from the running worker and must be listening inside the
+    worker's network namespace, so the refusal is not of an empty port.
+    """
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         worker = lab.worker()
-        arguments = worker.confinement_arguments()
-        port = int(arguments[arguments.index("--control-port") + 1])
-        script = f"<script>{ATTEMPT}window.done = attempt('fetch', () => fetch('http://127.0.0.1:{port}/')"
-        script += ".then((r) => 'status ' + r.status));</script>"
-        url = lab.page("/control.html", f"<!doctype html><title>control</title>{script}")
         async with worker as browser:
+            arguments = worker.confinement_arguments()
+            port = int(arguments[arguments.index("--control-port") + 1])
+            assert worker.browser_process_group is not None
+            listening = port in listening_ports(worker.browser_process_group)
+            script = f"<script>{ATTEMPT}window.done = attempt('fetch', () => fetch('http://127.0.0.1:{port}/')"
+            script += ".then((r) => 'status ' + r.status));</script>"
+            url = lab.page("/control.html", f"<!doctype html><title>control</title>{script}")
             outcome = await page_outcome(browser, url)
             refusals = await lab.log.wait_for("127.0.0.1")
-        return {"seen": outcome["results"]["fetch"], "refusals": [(r.scheme, r.port) for r in refusals], "port": port}
+        return {
+            "listening": listening,
+            "seen": outcome["results"]["fetch"],
+            "refusals": [(r.scheme, r.port) for r in refusals],
+            "port": port,
+        }
 
     result = in_lab(scenario)
+    assert result["listening"] is True
     assert not result["seen"].startswith("status 2"), result["seen"]
     assert result["refusals"]
     assert set(result["refusals"]) == {("http", result["port"])}
 
 
+def listening_ports(pid: int) -> set[int]:
+    """TCP ports listening on 127.0.0.1 in the network namespace of ``pid``."""
+    ports = set()
+    for line in Path(f"/proc/{pid}/net/tcp").read_text().splitlines()[1:]:
+        fields = line.split()
+        address, port = fields[1].split(":")
+        if address == "0100007F" and fields[3] == "0A":
+            ports.add(int(port, 16))
+    return ports
+
+
 def test_webrtc_gathers_no_candidates_to_the_sentinel() -> None:
     """WebRTC with a STUN server at the sentinel's UDP port gathers no candidate and sends it no datagram.
 
-    Gathering against an unreachable STUN server may not finish, so the page
-    reports what it gathered when gathering completes or after six seconds.
+    This shows how Chromium behaves in the worker, not the UDP boundary: with
+    only a loopback interface it would gather nothing even unconfined. The
+    boundary itself is shown by
+    ``test_raw_sockets_from_the_confined_namespace_are_unreachable``. Gathering
+    against an unreachable STUN server may not finish, so the page reports
+    what it gathered when gathering completes or after six seconds.
     """
 
     async def scenario(lab: Lab) -> dict[str, Any]:
@@ -502,7 +529,10 @@ def test_raw_sockets_from_the_confined_namespace_are_unreachable() -> None:
 
     The probe runs under the confinement a worker gets, its relay pointed at a
     running worker's egress proxy; a TCP connection to that relay on loopback
-    succeeds, as a control.
+    succeeds, as a control. As a positive control, the same probe run in the
+    test's namespace outside the confinement reaches a second sentinel at the
+    forbidden address by TCP and by UDP, so the failures inside come from the
+    confinement and not from the probe or the fixtures.
     """
 
     async def scenario(lab: Lab) -> dict[str, Any]:
@@ -514,6 +544,13 @@ def test_raw_sockets_from_the_confined_namespace_are_unreachable() -> None:
             targets[f"dns_udp_{label}"] = ("udp", address, 53)
             targets[f"dns_tcp_{label}"] = ("tcp", address, 53)
             targets[f"quic_{label}"] = ("udp", address, 443)
+        with sentinel([FORBIDDEN], udp=True) as control:
+            reachable = {
+                "tcp": ("tcp", FORBIDDEN, control.endpoint(FORBIDDEN)[1]),
+                "udp": ("udp", FORBIDDEN, control.endpoint(FORBIDDEN, "udp")[1]),
+            }
+            unconfined = await run_probe([sys.executable, "-c", PROBE, json.dumps(reachable)])
+            contacted = {transport: len(control.assert_contacted(FORBIDDEN, transport)) for transport in ("tcp", "udp")}
         running = lab.worker()
         async with running:
             probe = lab.worker()
@@ -522,19 +559,27 @@ def test_raw_sockets_from_the_confined_namespace_are_unreachable() -> None:
             try:
                 arguments[arguments.index("--egress-socket") + 1] = str(running.directory / "egress.sock")
                 command = [sys.executable, "-m", "grenslan.workers.confine", *arguments]
-                command += ["--", sys.executable, "-c", PROBE, json.dumps(targets)]
-                completed = await asyncio.to_thread(
-                    subprocess.run, command, capture_output=True, text=True, timeout=60, check=False
-                )
+                confined = await run_probe([*command, "--", sys.executable, "-c", PROBE, json.dumps(targets)])
             finally:
                 shutil.rmtree(probe.directory, ignore_errors=True)
-        assert completed.returncode == 0, completed.stderr
-        return json.loads(completed.stdout.strip().splitlines()[-1])  # type: ignore[no-any-return]
+        return {"unconfined": unconfined, "contacted": contacted, "confined": confined}
 
     result = in_lab(scenario)
-    assert result.pop("relay") == "connected"
-    assert result == dict.fromkeys(result, 101)  # ENETUNREACH
-    assert len(result) == 10
+    assert result["unconfined"] == {"tcp": "connected", "udp": "sent"}
+    assert result["contacted"] == {"tcp": 1, "udp": 1}
+    confined = result["confined"]
+    assert confined.pop("relay") == "connected"
+    assert confined == dict.fromkeys(confined, 101)  # ENETUNREACH
+    assert len(confined) == 10
+
+
+async def run_probe(command: list[str]) -> dict[str, Any]:
+    """Run a socket probe and return the JSON object it prints last."""
+    completed = await asyncio.to_thread(
+        subprocess.run, command, capture_output=True, text=True, timeout=60, check=False
+    )
+    assert completed.returncode == 0, completed.stderr
+    return json.loads(completed.stdout.strip().splitlines()[-1])  # type: ignore[no-any-return]
 
 
 def test_websockets_exchange_messages_only_where_allowed() -> None:
