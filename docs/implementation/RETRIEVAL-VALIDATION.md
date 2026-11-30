@@ -3,11 +3,11 @@
 | Attribute | Value |
 |---|---|
 | Date | 2026-11-29 (UTC) |
-| Scope | PRP-002 §5 R01: foundation checkpoint (gate R-G01), the shared controlled test fixtures, the direct HTTP(S) acquisition preflight and the browser runtime preflight |
+| Scope | PRP-002 §5 R01: foundation checkpoint (gate R-G01), the shared controlled test fixtures, the direct HTTP(S) acquisition preflight and the browser runtime preflight. R02, the direct HTTP(S) retrieval provider, records its results in §6 |
 | Architecture | v0.1, Revision 12, Checkpoint 011 during this preflight; Revision 13, Checkpoint 012 adds AD-434 (§3.8) |
 | PRP-002 | Adopted by the maintainer, 2026-11-28 (§10) |
 | Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2), direct HTTP(S) acquisition (§3; proposals in §3.8 approved) and browser runtime (§5; proposals in §5.9 approved). Deferred by the maintainer until the rest of PRP-002 is complete: alternative browser evaluation (PRP-002 §10) |
-| Runtime acceptance | 12 verified, 58 partial (foundation portion), 54 unverified, of 124: AD-434 added T-504 to T-507, all unverified ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
+| Runtime acceptance | 12 verified, 61 partial, 51 unverified, of 124, after R02 (§6): AD-434 added T-504 to T-507, all unverified ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
 
 ## 1. Foundation checkpoint (R-G01)
 
@@ -444,11 +444,11 @@ All checks held:
 
 | Gap | Found by | Effect | Closes in |
 |---|---|---|---|
-| G1. A malformed redirect `Location` (for example `http://[::1`) raises `ValueError` out of `OutboundClient.request` rather than an `OutboundError`. No second request is sent | `test_malformed_location_fails_as_an_outbound_error` (strict expected failure) | An unclassified failure reaches the caller | R02 |
-| G2. One `OutboundClient` reuses a connection across consumer contexts and credentials | S3 | Connections, and any state bound to them, are shared between contexts | R02 (keyed pools) |
-| G3. Responses are buffered in memory up to 16 MiB; there is no streaming capture to staging with a hash | S1 | Large originals cannot be captured | R02 (`stream_to`) |
-| G4. No `Content-Encoding` handling or expansion limits | S2 | Encoded bodies are stored as received, without bomb protection | R02 |
-| G5. Public plain HTTP for retrieval is not yet expressible | S5 | Maintainer decision not yet implemented | R02, after §3.8 approval |
+| G1. A malformed redirect `Location` (for example `http://[::1`) raises `ValueError` out of `OutboundClient.request` rather than an `OutboundError`. No second request is sent | `test_malformed_location_fails_as_an_outbound_error` (strict expected failure) | An unclassified failure reaches the caller | Closed in R02: the test now passes without the expected-failure marker (§6) |
+| G2. One `OutboundClient` reuses a connection across consumer contexts and credentials | S3 | Connections, and any state bound to them, are shared between contexts | Closed in R02 for retrieval by a fresh client per call rather than keyed pools: `test_each_call_uses_a_fresh_connection` (§6). Search and discovery providers are unchanged |
+| G3. Responses are buffered in memory up to 16 MiB; there is no streaming capture to staging with a hash | S1 | Large originals cannot be captured | Closed in R02: `OutboundClient.stream_to` and request staging, `test_streams_200_mib_with_flat_memory` (§6) |
+| G4. No `Content-Encoding` handling or expansion limits | S2 | Encoded bodies are stored as received, without bomb protection | Closed in R02: `tests/unit/network/test_outbound_stream.py` (§6) |
+| G5. Public plain HTTP for retrieval is not yet expressible | S5 | Maintainer decision not yet implemented | Closed in R02: `tests/unit/network/test_outbound_public_http.py` and the provider-configuration tests (§6) |
 | G6. No configurable resolver: secure DNS and domain routes are absent | S4 | AD-434, if approved, is not yet met | R03, after §3.8 approval |
 | G7. A TLS-upgrade failure on a resolver connection surfaces as a connection error | S4 | Diagnostics say `connect` where `tls` is meant | R03 |
 
@@ -494,7 +494,7 @@ Proposed acceptance criteria:
 
 - **Ubuntu 23.10+ AppArmor.** The maintainer decided on 2026-11-29 to ship and require an explicit `grenslan` AppArmor profile (docker-default plus `abi <abi/4.0>,` and `userns,`; `mqueue,` only if tests show it is used). It is generated and parse-checked in §5.7. No host with AppArmor is available: the reference host and the maintainer's laptop both run stock WSL2 kernels without AppArmor. The profile's AppArmor-dependent behaviour therefore remains unverified, and the release documentation must say so. Seccomp and the Chromium sandbox can be tested on the reference host.
 - **Untested hosts:** arm64, rootless Docker, and Windows and macOS Docker (FOUNDATION-HANDOFF §6).
-- **Retrieval gates R-G02 to R-G25** have no evidence yet and are reported NOT RUN. The direct-acquisition tests in §3.1 are not yet gate-marked (§3.1).
+- **Retrieval gates.** R-G02, R-G12 and R-G13 pass at the direct-provider level (§6). The other retrieval gates have no evidence yet and are reported NOT RUN.
 
 ## 5. Browser runtime
 
@@ -637,3 +637,42 @@ The maintainer approved all seven on 2026-11-29. None adds or changes a decision
 5. **Browser egress proxy for R03.** The scheme-aware `CONNECT`, absolute-form plain HTTP to listed destinations only with every request checked (one request per connection, as in the spike, or each request parsed and checked), one scope and byte budget per worker (§5.5).
 6. **AppArmor.** Ship `grenslan.apparmor` (§5.7) in `docker/apparmor/`, documented as required and unverified.
 7. **Default limits.** B5 showed each mechanism below takes effect; the values are proposed defaults, not measured optima, and R04's worker applies the timeout and screenshot cap itself rather than trusting the caller: navigation timeout 30 s, screenshot cap 1280×16384 pixels, download cap by the per-worker proxy budget, `--js-flags=--max-old-space-size=512` and `RLIMIT_DATA` 2 GiB per browser process. The per-worker total memory budget stays open (G13).
+
+## 6. R02: direct HTTP(S) retrieval provider
+
+| Attribute | Value |
+|---|---|
+| Commits | `2e12b9f`..`df8e669` on branch `r02-direct-http` (`main` was at `2e12b9f`) |
+| Gate report | [`evidence/RETRIEVAL-GATES-2026-11-30-partial.md`](evidence/RETRIEVAL-GATES-2026-11-30-partial.md), at `df8e669`, clean tree |
+| Host | The reference host of §1.1 (WSL2, Linux 5.15.167.4-microsoft-standard-WSL2, x86_64) |
+
+### 6.1 What was built
+
+- **Streaming capture.** `OutboundClient.stream_to` follows redirects under the same per-hop rules as `request`, then hands the final head and the decoded body, chunk by chunk, to a sink. Received bytes are bounded by `max_download_bytes` and charged to the invocation budget per chunk; decoded bytes are bounded by `max_expansion_bytes` and, once 1 MiB has been decoded, by the optional `max_expansion_ratio`. It asks for `gzip, deflate`, or `identity` when decoding is off, decodes whatever coding the response uses, and refuses `br`, stacked and invalid codings. A declared `Content-Length` that is not met, or a connection cut mid-body, fails as `incomplete`; a body without a length, ended by the connection closing, is complete. A failure after the head carries the head.
+- **Plain HTTP for retrieval.** `NetworkPolicy.from_scope(scope, retrieval=True)` admits a listed public `http://` destination and connects it only to public addresses. `public_web` never admits plain HTTP. The configuration loader accepts a public `http` destination only in a network scope used by retrieval providers alone, as the schema note in `PROVIDER_CONFIG_SCHEMA.json` says. The client refuses to send a credential to a public plain-HTTP destination.
+- **Request staging.** `RequestStaging` is the request's `ResourceAccess`: an owner-only directory under the system temporary directory, owner-only files hashed while written, a total bounded by `max_temp_bytes`, and removal of everything when the request's scope closes. A failed or cancelled stage deletes its own file.
+- **The provider.** `grenslan.retrieval.http`, implementation `direct-http`, family `retrieval`, capability `retrieval.http`, registered in `builtin_implementations()`. A fresh client per call. GET only, with `If-None-Match` and `If-Modified-Since` from the request and `Cache-Control: no-cache` for revalidation and independent fresh retrieval. 401, 403 and 429 fail with `unauthorized`, `access_restricted` and `rate_limited` (with `Retry-After`) and no original; a conditional 304 is `not_modified`; any other status is a capture of the body as served. It refuses a `credential_ref` and an `endpoint` at load, `cache_only` and request profiles at call time, and a URL with userinfo before anything is sent. A retry is made only for a connection failure before any response.
+- **The core call.** `grenslan.retrieval.invoke.retrieve` builds the execution context, contains provider exceptions, reports an overrun as timed out and tells the provider, and accepts a result only if it answers the requested URL, a completed result is complete, an unsuccessful one carries no original, and any original still matches its reported size and SHA-256 in this request's staging (`integrity_error` otherwise).
+- **Runtime contract.** `RetrievalRequest`, `RetrievalResult` and `RetrievalProvider` entered `grenslan.providers.contract`, field for field as in `PROVIDER_INTERFACES.py`, with construction checks: an original requires a complete retrieval, and a not-modified result carries no original.
+
+### 6.2 Commands and results
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow` | 2062 passed, 0 skipped (lock, ruff, format and mypy clean) |
+| `scripts/gate-evidence.sh --milestone retrieval --gate R-G02 --gate R-G12 --gate R-G13` | R-G02 PASS (5 tests), R-G12 PASS (59), R-G13 PASS (47) |
+
+The provider-level SSRF, rebinding and redirect tests were also run against a policy temporarily changed to admit every address: 22 of the 28 failed. The six that still passed are the URL, port, listing and private-exception checks, which do not depend on address rules.
+
+### 6.3 Findings while building
+
+- **httpcore2 logs response headers at DEBUG.** Its transport trace records every response header, cookies included. The service logs at INFO, so nothing was recorded by default, but any operator who set a service-wide DEBUG level would have logged `Set-Cookie` values. `grenslan.network.client` now holds the `httpcore2` logger at INFO; an operator who sets that logger explicitly has chosen otherwise. This applies to every outbound client, not only retrieval (`test_transport_tracing_never_logs_headers`).
+- **A malformed URL raised out of the policy.** `parse_origin` let `ValueError` from `urlsplit` escape (for example `https://[::1/`), despite its documented `DestinationDenied`. It now denies the URL as malformed; search and discovery callers see a denial too (`test_malformed_url_is_denied_before_lookup`).
+
+### 6.4 Scope and what is not yet shown
+
+- The evidence is at the provider and core-call level. No public tool exposes retrieval yet: `web_open` and the end-to-end part of R-G04 are R08, and resource publication of originals is R07. Until then originals are request-local.
+- Cache status and `cache_only` retrieval are R05. The resolver of AD-434 is R03 (G6).
+- The provider sends no outbound credentials, by the maintainer's decision; the credential rules are evidenced at the client level.
+- **G16. The direct provider trusts only the system store.** A listed internal HTTPS source signed by a private CA fails as a TLS error, because no private CA can be configured for a retrieval destination. The service's other private-CA paths are unchanged, so T-429's status is not changed here. Closes in: a maintainer decision on how retrieval destinations name an approved CA.
+
