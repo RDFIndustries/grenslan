@@ -6,8 +6,9 @@ them. This module adds construction-time validation of the invariants the
 Provider Contract states for these records, so an invalid provider result
 fails at the boundary instead of reaching public normalization.
 
-Only the common types and the search family are defined here. The remaining
-families are added with the milestones that implement them.
+Only the common types and the search and retrieval families are defined
+here. The remaining families are added with the milestones that implement
+them.
 
 All identifiers are opaque internal handles, never public authorization.
 """
@@ -60,6 +61,7 @@ _ISSUE_CODES = frozenset(get_args(IssueCode))
 _OUTCOMES = frozenset(get_args(Outcome))
 _UNSUCCESSFUL = frozenset({"failed", "cancelled", "timed_out", "interrupted"})
 _DISPOSITIONS = frozenset({"provider_applied", "locally_applied", "partially_applied", "unsupported"})
+_FRESHNESS = frozenset(get_args(Freshness))
 
 
 def _require_tuple_of(value: object, kind: type, field: str) -> None:
@@ -369,3 +371,56 @@ class SearchProvider(Provider, Protocol):
     async def search(
         self, request: SearchRequest, context: ProviderExecutionContext
     ) -> ProviderResult[SearchResult]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievalRequest:
+    url: str
+    freshness: Freshness
+    request_profile: Identifier | None = None
+    conditional_etag: str | None = None
+    conditional_modified_since: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.url:
+            raise ValueError("url must be nonempty")
+        if self.freshness not in _FRESHNESS:
+            raise ValueError("freshness is not in the contract vocabulary")
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievalResult:
+    requested_url: str
+    final_url: str | None
+    observed_at: str
+    http_status: int | None
+    complete: bool
+    redirects: tuple[str, ...] = ()
+    reported_media_type: str | None = None
+    safe_metadata: ScalarFields = ()
+    original: StagedResource | None = None
+    not_modified: bool = False
+    retrieval_conditions: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.observed_at:
+            raise ValueError("observed_at must be nonempty")
+        if self.http_status is not None and not 100 <= self.http_status <= 599:
+            raise ValueError("http_status must be an HTTP status code")
+        _require_tuple_of(self.redirects, str, "redirects")
+        _require_tuple_of(self.retrieval_conditions, str, "retrieval_conditions")
+        names = [name for name, _ in self.safe_metadata]
+        if len(names) != len(set(names)):
+            raise ValueError("safe_metadata names must be unique")
+        # An incomplete body is never presented as a complete original.
+        if self.original is not None and not self.complete:
+            raise ValueError("an original requires a complete retrieval")
+        # Not-modified confirms an earlier capture; it carries no new original.
+        if self.not_modified and self.original is not None:
+            raise ValueError("a not_modified retrieval carries no original")
+
+
+class RetrievalProvider(Provider, Protocol):
+    async def retrieve(
+        self, request: RetrievalRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[RetrievalResult]: ...

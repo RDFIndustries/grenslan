@@ -18,6 +18,7 @@ reports an incomplete, oversized or over-expanded body as a failure.
 
 from __future__ import annotations
 
+import logging
 import ssl
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import aclosing
@@ -45,6 +46,10 @@ __all__ = [
     "StreamedResponse",
     "outbound_ssl_context",
 ]
+
+# httpcore2 traces each response's headers, cookies included, at DEBUG. Its logger is held at INFO so that a
+# service-wide DEBUG level never records them; an operator who sets it explicitly has chosen otherwise.
+logging.getLogger("httpcore2").setLevel(logging.INFO)
 
 T = TypeVar("T")
 R = TypeVar("R")

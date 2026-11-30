@@ -1,0 +1,457 @@
+"""The direct HTTP(S) retrieval provider against controlled fixture origins.
+
+A capture's bytes, digest, URLs, redirects, status, media type and observation
+time must match what the fixture served. A body that is cut short, oversized,
+over-expanded or wrongly encoded is reported as a failed, incomplete retrieval
+with no original, and nothing it partly wrote survives. Access refusals carry
+no original. Diagnostics never reveal URL credentials, query values, headers
+or bodies.
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import logging
+import socket
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
+from pathlib import Path
+from typing import Any
+
+import anyio
+import pytest
+from boundary_fixtures import destination
+from outbound_fixtures import SequencedResolver, StaticResolver, add_redirect, fixture_server, plain_fixture_server
+from retrieval_fixtures import MIB, Cancel, budget, context
+
+from grenslan.network.policy import NetworkPolicy
+from grenslan.providers.contract import ProviderResult, RetrievalRequest, RetrievalResult
+from grenslan.retrieval.http import DirectHttpProvider, redact_url
+from grenslan.retrieval.staging import RequestStaging
+
+from tls_fixtures import TlsMaterial, make_tls_material
+
+LOOPBACK = ["127.0.0.1"]
+
+
+def _made(directory: Path) -> Path:
+    directory.mkdir(exist_ok=True)
+    return directory
+
+
+def _provider(
+    *destinations: dict[str, Any], resolver: Any = None, tls: TlsMaterial | None = None, **options: Any
+) -> DirectHttpProvider:
+    scope = {"destinations": list(destinations), "public_web": False, "allow_outbound_http": True}
+    return DirectHttpProvider(
+        NetworkPolicy.from_scope(scope, retrieval=True),
+        resolver=StaticResolver({"origin.test": LOOPBACK, "other.test": LOOPBACK}) if resolver is None else resolver,
+        ssl_context=None if tls is None else tls.client_context(),
+        **options,
+    )
+
+
+def _plain(port: int, **options: Any) -> DirectHttpProvider:
+    return _provider(destination("origin.test", port, "http", private=True), **options)
+
+
+async def _retrieve(
+    provider: DirectHttpProvider, url: str, tmp_path: Path, *, request: RetrievalRequest | None = None, **settings: Any
+) -> tuple[ProviderResult[RetrievalResult], bytes | None, list[Path]]:
+    """Run one retrieval; returns the result, the staged bytes (if any) and what staging held before closing."""
+    async with RequestStaging(max_temp_bytes=settings.pop("max_temp_bytes", 128 * MIB), root=tmp_path) as staging:
+        with budget() as handle:
+            result = await provider.retrieve(
+                request or RetrievalRequest(url=url, freshness="default"), context(staging, handle, **settings)
+            )
+        content = None
+        if result.value is not None and result.value.original is not None:
+            with staging.open(result.value.original.handle) as stream:
+                content = stream.read()
+        held = sorted(path for path in tmp_path.rglob("*") if path.is_file())
+    return result, content, held
+
+
+def _codes(result: ProviderResult[RetrievalResult]) -> list[str]:
+    return [issue.code for issue in result.issues]
+
+
+@pytest.mark.gate("R-G02")
+async def test_https_fixture_capture_matches(tmp_path: Path) -> None:
+    tls = make_tls_material(_made(tmp_path / "tls"), hostnames=("origin.test",))
+    body = b"<!doctype html><title>fixture</title>" + bytes(range(256)) * 400
+    with fixture_server(tls) as origin:
+        origin.routes.responses["/page"] = (200, [("Content-Type", "text/html; charset=utf-8"), ("ETag", '"e1"')], body)
+        add_redirect(origin.routes, "/start", "/page", status=301)
+        provider = _provider(destination("origin.test", origin.port, private=True), tls=tls)
+        start = f"https://origin.test:{origin.port}/start"
+        before = datetime.now(UTC)
+        result, content, _ = await _retrieve(provider, start, _made(tmp_path / "staging"))
+    assert result.outcome == "completed"
+    value = result.value
+    assert value is not None
+    assert content == body
+    assert value.original is not None
+    assert value.original.sha256 == hashlib.sha256(body).hexdigest()
+    assert value.original.size_bytes == len(body)
+    assert value.original.media_type == "text/html"
+    assert value.complete
+    assert value.requested_url == start
+    assert value.final_url == f"https://origin.test:{origin.port}/page"
+    assert value.redirects == (start,)
+    assert value.http_status == 200
+    assert value.reported_media_type == "text/html; charset=utf-8"
+    observed = datetime.fromisoformat(value.observed_at)
+    assert before - timedelta(seconds=1) <= observed <= datetime.now(UTC)
+    metadata = dict(value.safe_metadata)
+    assert metadata["route"] == "http"
+    assert metadata["etag"] == '"e1"'
+    assert metadata["content_length"] == len(body)
+    assert origin.routes.seen[-1].headers["user-agent"].startswith("grenslan/")
+
+
+@pytest.mark.gate("R-G02")
+async def test_plain_http_listed_local_fixture_capture_matches(tmp_path: Path) -> None:
+    body = gzip.compress(b"plain text " * 5000)
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/doc"] = (200, [("Content-Type", "text/plain"), ("Content-Encoding", "gzip")], body)
+        result, content, _ = await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/doc", tmp_path)
+    assert result.outcome == "completed"
+    assert content == b"plain text " * 5000
+    metadata = dict(result.value.safe_metadata)  # type: ignore[union-attr]
+    assert metadata["content_encoding"] == "gzip"
+    assert metadata["encoding_requested"] is True
+    assert metadata["encoded_bytes"] == len(body)
+    assert metadata["decoded_bytes"] == len(b"plain text " * 5000)
+
+
+@pytest.mark.gate("R-G02")
+@pytest.mark.parametrize("variant", ["untrusted", "expired", "wrong_host"])
+async def test_untrusted_expired_and_wrong_host_certificates_fail_as_tls(tmp_path: Path, variant: str) -> None:
+    tls = make_tls_material(
+        _made(tmp_path / "tls"),
+        hostnames=("other.test",) if variant == "wrong_host" else ("origin.test",),
+        expired=variant == "expired",
+        self_signed=variant == "untrusted",
+    )
+    with fixture_server(tls) as origin:
+        provider = _provider(destination("origin.test", origin.port, private=True), tls=tls)
+        result, _, held = await _retrieve(provider, f"https://origin.test:{origin.port}/", _made(tmp_path / "staging"))
+        seen = len(origin.routes.seen)
+    assert result.outcome == "failed"
+    assert _codes(result) == ["network_error"]
+    assert "TLS" in result.issues[0].message
+    assert not result.issues[0].retryable
+    assert result.value is None
+    assert seen == 0
+    assert held == []
+
+
+async def test_not_modified_with_conditional_request(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/doc"] = (304, [("ETag", '"e1"')], b"")
+        request = RetrievalRequest(
+            url=f"http://origin.test:{origin.port}/doc",
+            freshness="revalidate",
+            conditional_etag='"e1"',
+            conditional_modified_since="Sat, 28 Nov 2026 12:00:00 GMT",
+        )
+        result, content, held = await _retrieve(_plain(origin.port), request.url, tmp_path, request=request)
+        sent = origin.routes.seen[-1].headers
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert result.value.not_modified
+    assert result.value.original is None
+    assert result.value.http_status == 304
+    assert content is None
+    assert held == []
+    assert sent["if-none-match"] == '"e1"'
+    assert sent["if-modified-since"] == "Sat, 28 Nov 2026 12:00:00 GMT"
+    assert sent["cache-control"] == "no-cache"
+
+
+async def test_unconditional_304_is_a_failure(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/doc"] = (304, [], b"")
+        result, _, _ = await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/doc", tmp_path)
+    assert result.outcome == "failed"
+    assert _codes(result) == ["retrieval_failed"]
+    assert result.value is not None
+    assert not result.value.complete
+    assert not result.value.not_modified
+
+
+async def test_empty_body_is_a_complete_empty_original(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/empty"] = (200, [("Content-Type", "text/plain")], b"")
+        result, content, _ = await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/empty", tmp_path)
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert result.value.complete
+    assert result.value.original is not None
+    assert result.value.original.size_bytes == 0
+    assert result.value.original.sha256 == hashlib.sha256(b"").hexdigest()
+    assert content == b""
+
+
+async def test_404_page_is_a_capture(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/missing"] = (404, [("Content-Type", "text/html")], b"<p>not here</p>")
+        result, content, _ = await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/missing", tmp_path)
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert result.value.http_status == 404
+    assert content == b"<p>not here</p>"
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "retry_after", "expected_ms"),
+    [
+        (401, "unauthorized", None, None),
+        (403, "access_restricted", None, None),
+        (429, "rate_limited", "7", 7000),
+        (429, "rate_limited", "date", 30_000),
+    ],
+)
+async def test_401_403_429_are_failures_without_original(
+    tmp_path: Path, status: int, code: str, retry_after: str | None, expected_ms: int | None
+) -> None:
+    headers = [("Content-Type", "text/html")]
+    if retry_after == "date":
+        headers.append(("Retry-After", format_datetime(datetime.now(UTC) + timedelta(seconds=31), usegmt=True)))
+    elif retry_after is not None:
+        headers.append(("Retry-After", retry_after))
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/door"] = (status, headers, b"<p>go away</p>" * 100)
+        result, content, held = await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/door", tmp_path)
+    assert result.outcome == "failed"
+    assert _codes(result) == [code]
+    assert result.value is not None
+    assert result.value.http_status == status
+    assert result.value.original is None
+    assert not result.value.complete
+    assert content is None
+    assert held == []
+    issue = result.issues[0]
+    if expected_ms is None:
+        assert issue.retry_after_ms is None
+    else:
+        assert issue.retryable
+        assert issue.retry_after_ms is not None
+        assert expected_ms - 2000 <= issue.retry_after_ms <= expected_ms + 2000
+
+
+@pytest.mark.parametrize("case", ["truncated", "expanded", "oversized", "bad_encoding"])
+async def test_truncated_expanded_oversized_and_bad_encoding_report_incomplete(tmp_path: Path, case: str) -> None:
+    settings: dict[str, Any] = {}
+    headers: list[tuple[str, str]] = [("Content-Type", "application/pdf")]
+    body = bytes(300_000)
+    if case == "expanded":
+        body = gzip.compress(bytes(8 * MIB))
+        headers.append(("Content-Encoding", "gzip"))
+        settings["max_expansion_bytes"] = 1 * MIB
+    elif case == "oversized":
+        settings["max_download_bytes"] = 100_000
+    elif case == "bad_encoding":
+        body = b"\x1f\x8b\x08\x00" + bytes(1000)
+        headers.append(("Content-Encoding", "gzip"))
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/doc"] = (200, headers, body)
+        if case == "truncated":
+            origin.routes.truncated.add("/doc")
+        result, content, held = await _retrieve(
+            _plain(origin.port), f"http://origin.test:{origin.port}/doc", tmp_path, **settings
+        )
+    assert result.outcome == "failed"
+    assert _codes(result) == ["retrieval_failed"]
+    assert result.value is not None
+    assert not result.value.complete
+    assert result.value.original is None
+    assert result.value.http_status == 200
+    assert content is None
+    assert held == []
+
+
+async def test_temp_limit_is_retrieval_failed(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/doc"] = (200, [], bytes(50_000))
+        result, _, held = await _retrieve(
+            _plain(origin.port), f"http://origin.test:{origin.port}/doc", tmp_path, max_temp_bytes=10_000
+        )
+    assert result.outcome == "failed"
+    assert _codes(result) == ["retrieval_failed"]
+    assert result.value is not None
+    assert result.value.original is None
+    assert held == []
+
+
+async def test_cancellation_leaves_nothing(tmp_path: Path) -> None:
+    cancellation = Cancel()
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/slow"] = (200, [], bytes(200))
+        origin.routes.slow["/slow"] = (0.0, 0.05)
+        async with anyio.create_task_group() as group:
+            group.start_soon(_cancel_after, cancellation, 0.4)
+            result, content, held = await _retrieve(
+                _plain(origin.port), f"http://origin.test:{origin.port}/slow", tmp_path, cancellation=cancellation
+            )
+    assert result.outcome == "cancelled"
+    assert _codes(result) == ["cancelled"]
+    assert content is None
+    assert held == []
+
+
+async def _cancel_after(cancellation: Cancel, seconds: float) -> None:
+    await anyio.sleep(seconds)
+    cancellation.cancel()
+
+
+async def test_deadline_is_timed_out(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/slow"] = (200, [], bytes(200))
+        origin.routes.slow["/slow"] = (0.0, 0.05)
+        result, content, held = await _retrieve(
+            _plain(origin.port), f"http://origin.test:{origin.port}/slow", tmp_path, seconds=0.5
+        )
+    assert result.outcome == "timed_out"
+    assert _codes(result) == ["timeout"]
+    assert content is None
+    assert held == []
+
+
+async def test_retry_only_before_any_response(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/doc"] = (200, [], b"second time lucky")
+        origin.routes.responses["/cut"] = (200, [], bytes(10_000))
+        origin.routes.truncated.add("/cut")
+        # The first lookup answers an address nothing listens on, so the first connection is refused.
+        resolver = SequencedResolver({"origin.test": [["127.0.0.2"], LOOPBACK]})
+        provider = _provider(destination("origin.test", origin.port, "http", private=True), resolver=resolver)
+        retried, content, _ = await _retrieve(
+            provider, f"http://origin.test:{origin.port}/doc", tmp_path, max_retries=2
+        )
+        cut, _, _ = await _retrieve(
+            _plain(origin.port), f"http://origin.test:{origin.port}/cut", tmp_path, max_retries=2
+        )
+        cut_requests = [seen.path for seen in origin.routes.seen if seen.path == "/cut"]
+    assert retried.outcome == "completed"
+    assert content == b"second time lucky"
+    assert cut.outcome == "failed"
+    assert cut_requests == ["/cut"]
+
+
+async def test_userinfo_url_is_refused_and_never_logged(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    with plain_fixture_server() as origin:
+        url = f"http://alice:s3cretpw@origin.test:{origin.port}/doc"
+        result, _, _ = await _retrieve(_plain(origin.port), url, tmp_path)
+        seen = len(origin.routes.seen)
+    assert result.outcome == "failed"
+    assert _codes(result) == ["invalid_request"]
+    assert seen == 0
+    text = caplog.text + " ".join(issue.message for issue in result.issues)
+    assert "alice" not in text
+    assert "s3cretpw" not in text
+
+
+async def test_diagnostics_redact_query_values_and_never_include_headers(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    with plain_fixture_server() as origin:
+        path = "/doc?token=T0KENVALUE&page=2"
+        origin.routes.responses[path] = (200, [("Set-Cookie", "session=C00KIEVALUE")], bytes(10_000))
+        origin.routes.truncated.add(path)
+        url = f"http://origin.test:{origin.port}/doc?token=T0KENVALUE&page=2"
+        result, _, _ = await _retrieve(_plain(origin.port), url, tmp_path)
+    assert result.outcome == "failed"
+    text = caplog.text + " ".join(issue.message for issue in result.issues)
+    assert "token=redacted" in caplog.text
+    for secret in ("T0KENVALUE", "C00KIEVALUE", "session="):
+        assert secret not in text
+    assert all(value != "session=C00KIEVALUE" for _, value in result.value.safe_metadata)  # type: ignore[union-attr]
+
+
+def test_redact_url() -> None:
+    assert (
+        redact_url("https://u:p@example.org:8443/a/b?x=1&y=&z#frag")
+        == "https://example.org:8443/a/b?x=redacted&y=redacted&z"
+    )
+    assert redact_url("not a url at all") == "<invalid URL>"
+    assert redact_url("http://[::1/") == "<invalid URL>"
+
+
+async def test_cache_only_and_request_profile_are_unsupported(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        url = f"http://origin.test:{origin.port}/doc"
+        cached, _, _ = await _retrieve(
+            _plain(origin.port), url, tmp_path, request=RetrievalRequest(url=url, freshness="cache_only")
+        )
+        profiled, _, _ = await _retrieve(
+            _plain(origin.port),
+            url,
+            tmp_path,
+            request=RetrievalRequest(url=url, freshness="default", request_profile="p"),
+        )
+        seen = len(origin.routes.seen)
+    assert (cached.outcome, _codes(cached)) == ("failed", ["unsupported_capability"])
+    assert (profiled.outcome, _codes(profiled)) == ("failed", ["unsupported_capability"])
+    assert seen == 0
+
+
+@contextmanager
+def _keep_alive_origin() -> Iterator[tuple[int, list[int]]]:
+    """An HTTP/1.1 origin that keeps connections open and records one entry per connection accepted."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    connections: list[int] = []
+    stop = threading.Event()
+
+    def handle(connection: socket.socket) -> None:
+        with connection:
+            buffer = b""
+            while not stop.is_set():
+                try:
+                    data = connection.recv(4096)
+                except OSError:
+                    return
+                if not data:
+                    return
+                buffer += data
+                while b"\r\n\r\n" in buffer:
+                    _, buffer = buffer.split(b"\r\n\r\n", 1)
+                    connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+
+    def accept() -> None:
+        listener.settimeout(0.2)
+        while not stop.is_set():
+            try:
+                connection, address = listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            connections.append(address[1])
+            threading.Thread(target=handle, args=(connection,), daemon=True).start()
+
+    thread = threading.Thread(target=accept, daemon=True)
+    thread.start()
+    try:
+        yield listener.getsockname()[1], connections
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+        listener.close()
+
+
+async def test_each_call_uses_a_fresh_connection(tmp_path: Path) -> None:
+    with _keep_alive_origin() as (port, connections):
+        provider = _plain(port)
+        for _ in range(2):
+            result, content, _ = await _retrieve(provider, f"http://origin.test:{port}/", tmp_path)
+            assert result.outcome == "completed"
+            assert content == b"ok"
+    assert len(connections) == 2

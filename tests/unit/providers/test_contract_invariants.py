@@ -11,8 +11,11 @@ from grenslan.providers.contract import (
     Issue,
     Limits,
     ProviderResult,
+    RetrievalRequest,
+    RetrievalResult,
     SearchRequest,
     SearchResult,
+    StagedResource,
 )
 
 ISSUE = Issue("provider_unavailable", "upstream engine did not respond")
@@ -121,3 +124,50 @@ def test_constraint_disposition_status_is_checked() -> None:
 def test_search_result_items_must_be_discoveries() -> None:
     with pytest.raises(TypeError):
         SearchResult(items=({"url": "x"},), constraints=(), observed_at="2026-11-27T00:00:00Z")  # type: ignore[arg-type]
+
+
+def _retrieval(**overrides: object) -> RetrievalResult:
+    fields: dict[str, object] = {
+        "requested_url": "https://example.org/a",
+        "final_url": "https://example.org/a",
+        "observed_at": "2026-11-29T12:00:00.000Z",
+        "http_status": 200,
+        "complete": True,
+    }
+    fields.update(overrides)
+    return RetrievalResult(**fields)  # type: ignore[arg-type]
+
+
+def test_retrieval_request_requires_a_url_and_known_freshness() -> None:
+    RetrievalRequest(url="https://example.org/", freshness="default")
+    with pytest.raises(ValueError, match="url"):
+        RetrievalRequest(url="", freshness="default")
+    with pytest.raises(ValueError, match="freshness"):
+        RetrievalRequest(url="https://example.org/", freshness="sometimes")  # type: ignore[arg-type]
+
+
+def test_an_incomplete_retrieval_carries_no_original() -> None:
+    original = StagedResource(handle="h", media_type="text/html", size_bytes=1, sha256="0" * 64)
+    _retrieval(original=original)
+    with pytest.raises(ValueError, match="complete"):
+        _retrieval(complete=False, original=original)
+
+
+def test_not_modified_carries_no_new_original() -> None:
+    _retrieval(http_status=304, not_modified=True)
+    original = StagedResource(handle="h", media_type="text/html", size_bytes=1, sha256="0" * 64)
+    with pytest.raises(ValueError, match="not_modified"):
+        _retrieval(http_status=304, not_modified=True, original=original)
+
+
+def test_retrieval_result_fields_are_checked() -> None:
+    with pytest.raises(TypeError, match="redirects"):
+        _retrieval(redirects=["https://example.org/b"])
+    with pytest.raises(TypeError, match="retrieval_conditions"):
+        _retrieval(retrieval_conditions=["x"])
+    with pytest.raises(ValueError, match="safe_metadata"):
+        _retrieval(safe_metadata=(("route", "http"), ("route", "http")))
+    with pytest.raises(ValueError, match="http_status"):
+        _retrieval(http_status=99)
+    with pytest.raises(ValueError, match="observed_at"):
+        _retrieval(observed_at="")

@@ -1,0 +1,418 @@
+"""The direct HTTP(S) retrieval provider (PC-019): one URL's original bytes, as served.
+
+Each call uses a fresh ``OutboundClient`` on the instance's retrieval network
+scope, so no connection, cookie or other state passes between requests. The
+body is streamed into the request's staging through ``context.resources``;
+it is never held whole in memory. The original is the decoded entity: gzip
+and deflate are requested (or ``identity`` when decoding is off), whatever
+coding the response actually uses is decoded and recorded, and an
+unsupported or invalid coding fails instead of passing on bytes under a
+false description.
+
+A retrieval is ``complete`` only when the body ended cleanly, matched any
+declared ``Content-Length`` and stayed within the download, expansion and
+temporary-storage limits. Anything else is a failed retrieval with no
+original, and the partly staged bytes are deleted. Authentication
+challenges, access refusals and rate limits carry no original either. A
+retry is made only for a connection that failed before any response, and
+only within the deadline and the instance's ``max_retries``.
+
+The provider sends no credentials. Diagnostics carry the URL with its
+userinfo removed and its query values redacted, and never headers, cookies
+or bodies.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import anyio
+
+from grenslan import __version__
+from grenslan.discovery.api import Reply, retry_seconds
+from grenslan.network.client import OutboundClient, OutboundError, ResponseHead, StreamedResponse
+from grenslan.network.errors import FailureKind
+from grenslan.network.policy import NetworkPolicy
+from grenslan.providers.contract import (
+    CapabilityDeclaration,
+    Health,
+    Issue,
+    IssueCode,
+    LifecycleContext,
+    Outcome,
+    ProviderDescription,
+    ProviderExecutionContext,
+    ProviderResult,
+    RetrievalRequest,
+    RetrievalResult,
+    Scalar,
+    StagedResource,
+)
+from grenslan.providers.registry import ConfigurationProblem, Implementation, InstanceSettings
+from grenslan.retrieval.staging import StagingLimit
+
+__all__ = ["IMPLEMENTATION_ID", "DirectHttpProvider", "create", "implementation", "redact_url"]
+
+IMPLEMENTATION_ID = "direct-http"
+MANIFEST = Path(__file__).with_name("http.manifest.json")
+USER_AGENT = f"grenslan/{__version__}"
+SUPPORTED_PLATFORMS = ("linux-x86_64", "linux-aarch64")
+KNOWN_LIMITATIONS = (
+    "No outbound credentials: sources that require a login are not retrieved.",
+    "Originals are request-local until resource publication is available.",
+)
+
+SETTINGS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "decode_content": {"type": "boolean"},
+        "max_expansion_ratio": {"type": "number", "minimum": 1},
+    },
+}
+
+_logger = logging.getLogger(__name__)
+
+# Statuses whose body is not an original: no content, a confirmation, or a refusal.
+_NO_ORIGINAL = frozenset({204, 304, 401, 403, 429})
+_REFUSALS: dict[int, tuple[IssueCode, str]] = {
+    401: ("unauthorized", "the source requires authentication"),
+    403: ("access_restricted", "the source refused access"),
+    429: ("rate_limited", "the source is limiting the rate of requests"),
+}
+_FAILURES: dict[FailureKind, tuple[IssueCode, str]] = {
+    "denied": ("invalid_request", "the destination is not permitted by the network scope"),
+    "unresolved": ("network_error", "the destination's name could not be resolved"),
+    "connect": ("network_error", "the connection could not be established"),
+    "tls": ("network_error", "TLS verification failed"),
+    "protocol": ("network_error", "the source's response could not be read"),
+    "timeout": ("timeout", "the retrieval did not complete before its deadline"),
+    "redirect_limit": ("retrieval_failed", "the redirect limit was reached"),
+    "too_large": ("retrieval_failed", "the body exceeds the download limit"),
+    "expansion": ("retrieval_failed", "the decoded body exceeds the expansion limit"),
+    "encoding": ("retrieval_failed", "the body's content coding is unsupported or invalid"),
+    "incomplete": ("retrieval_failed", "the body ended before it was complete"),
+    "budget": ("resource_limit", "the request's download budget is exhausted"),
+}
+_RETRIED_BEFORE_A_RESPONSE: frozenset[FailureKind] = frozenset({"connect", "timeout"})
+_METADATA_TEXT_LIMIT = 1024
+_MEDIA_TYPE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def redact_url(url: str) -> str:
+    """``url`` for diagnostics: no userinfo or fragment, and every query value replaced by ``redacted``."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return "<invalid URL>"
+    host = parts.hostname
+    if not parts.scheme or not host:
+        return "<invalid URL>"
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None:
+        netloc += f":{port}"
+    redacted = f"{parts.scheme}://{netloc}{parts.path}"
+    if parts.query:
+        pieces = []
+        for piece in parts.query.split("&"):
+            name, separator, _ = piece.partition("=")
+            pieces.append(f"{name}=redacted" if separator else name)
+        redacted += "?" + "&".join(pieces)
+    return redacted
+
+
+def _has_userinfo(url: str) -> bool:
+    try:
+        return "@" in urlsplit(url).netloc
+    except ValueError:
+        return False
+
+
+def _text(value: str | None) -> str | None:
+    if value is None or len(value) > _METADATA_TEXT_LIMIT or _CONTROL.search(value):
+        return None
+    return value
+
+
+def _declared_length(head: ResponseHead) -> int | None:
+    value = head.header("content-length")
+    if value is None or not value.strip().isdigit():
+        return None
+    return int(value)
+
+
+def _media_type(head: ResponseHead) -> str:
+    value = (head.header("content-type") or "").split(";", 1)[0].strip().lower()
+    return value if _MEDIA_TYPE.fullmatch(value) else "application/octet-stream"
+
+
+def _retry_after_ms(head: ResponseHead) -> int | None:
+    seconds = retry_seconds(Reply(head.status, head.headers, b""))
+    return None if seconds is None else int(seconds * 1000)
+
+
+def _failed(outcome: Outcome, code: IssueCode, message: str, **issue: Any) -> ProviderResult[RetrievalResult]:
+    return ProviderResult(outcome=outcome, value=None, issues=(Issue(code=code, message=message, **issue),))
+
+
+class DirectHttpProvider:
+    """A ``RetrievalProvider`` for ``retrieval.http`` over one retrieval network scope."""
+
+    def __init__(
+        self,
+        policy: NetworkPolicy,
+        *,
+        decode: bool = True,
+        max_ratio: float | None = None,
+        resolver: Any = None,
+        ssl_context: Any = None,
+    ) -> None:
+        if not policy.retrieval:
+            raise ValueError("the direct retrieval provider requires a retrieval network scope")
+        self._policy = policy
+        self._decode = decode
+        self._max_ratio = max_ratio
+        self._client_options: dict[str, Any] = {"ssl_context": ssl_context}
+        if resolver is not None:
+            self._client_options["resolver"] = resolver
+
+    # Lifecycle
+
+    def describe(self) -> ProviderDescription:
+        return ProviderDescription(
+            implementation_id=IMPLEMENTATION_ID,
+            family="retrieval",
+            contract_version="1.0",
+            implementation_version=__version__,
+            capabilities=(CapabilityDeclaration(capability="retrieval.http", limitations=KNOWN_LIMITATIONS),),
+            supported_platforms=SUPPORTED_PLATFORMS,
+            dependency_manifest_id=IMPLEMENTATION_ID,
+        )
+
+    async def initialize(self, context: LifecycleContext) -> ProviderResult[Health]:
+        return ProviderResult(outcome="completed", value=Health(state="ready"))
+
+    async def health(self, context: LifecycleContext) -> Health:
+        return Health(state="ready")
+
+    async def shutdown(self, context: LifecycleContext) -> ProviderResult[None]:
+        return ProviderResult(outcome="completed", value=None)
+
+    # Retrieval
+
+    async def retrieve(
+        self, request: RetrievalRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[RetrievalResult]:
+        refusal = self._refusal(request)
+        if refusal is not None:
+            _logger.info("direct retrieval of %s refused: %s", redact_url(request.url), refusal.issues[0].code)
+            return refusal
+        if context.cancellation.requested():
+            return _failed("cancelled", "cancelled", "the retrieval was cancelled")
+        result: ProviderResult[RetrievalResult] | None = None
+        async with anyio.create_task_group() as group:
+
+            async def watch() -> None:
+                await context.cancellation.wait()
+                group.cancel_scope.cancel()
+
+            group.start_soon(watch)
+            result = await self._attempts(request, context)
+            group.cancel_scope.cancel()
+        if result is None:
+            _logger.info("direct retrieval of %s cancelled", redact_url(request.url))
+            return _failed("cancelled", "cancelled", "the retrieval was cancelled")
+        return result
+
+    def _refusal(self, request: RetrievalRequest) -> ProviderResult[RetrievalResult] | None:
+        if request.freshness == "cache_only":
+            return _failed(
+                "failed", "unsupported_capability", "the direct retrieval provider does not serve cached copies"
+            )
+        if request.request_profile is not None:
+            return _failed("failed", "unsupported_capability", "the direct retrieval provider has no request profiles")
+        if _has_userinfo(request.url):
+            return _failed("failed", "invalid_request", "the URL must not carry user information")
+        for value in (request.conditional_etag, request.conditional_modified_since):
+            if value is not None and _CONTROL.search(value):
+                return _failed("failed", "invalid_request", "a conditional request value contains control characters")
+        return None
+
+    def _headers(self, request: RetrievalRequest) -> list[tuple[str, str]]:
+        headers = [("User-Agent", USER_AGENT)]
+        if request.conditional_etag is not None:
+            headers.append(("If-None-Match", request.conditional_etag))
+        if request.conditional_modified_since is not None:
+            headers.append(("If-Modified-Since", request.conditional_modified_since))
+        if request.freshness in ("revalidate", "fresh_independent"):
+            headers.append(("Cache-Control", "no-cache"))
+        return headers
+
+    async def _attempts(
+        self, request: RetrievalRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[RetrievalResult]:
+        retries = 0
+        while True:
+            remaining = context.deadline_monotonic - time.monotonic()
+            if remaining <= 0:
+                return _failed("timed_out", "timeout", _FAILURES["timeout"][1], retryable=True)
+            result, retry = await self._once(request, context, remaining)
+            if not (retry and retries < context.limits.max_retries):
+                return result
+            retries += 1
+
+    async def _once(
+        self, request: RetrievalRequest, context: ProviderExecutionContext, remaining: float
+    ) -> tuple[ProviderResult[RetrievalResult], bool]:
+        heads: list[ResponseHead] = []
+
+        async def stage(head: ResponseHead, chunks: Any) -> StagedResource | None:
+            heads.append(head)
+            if head.status in _NO_ORIGINAL:
+                return None
+            staged: StagedResource = await context.resources.stage(chunks, _media_type(head))
+            return staged
+
+        limits = context.limits
+        try:
+            async with OutboundClient(
+                self._policy, max_redirects=limits.max_redirects, max_connections=1, **self._client_options
+            ) as client:
+                streamed = await client.stream_to(
+                    "GET",
+                    request.url,
+                    stage,
+                    timeout=remaining,
+                    max_bytes=limits.max_download_bytes,
+                    max_decoded_bytes=limits.max_expansion_bytes,
+                    decode=self._decode,
+                    max_ratio=self._max_ratio,
+                    headers=self._headers(request),
+                    budget_handle=context.budget_handle,
+                )
+        except OutboundError as error:
+            head = error.head or (heads[-1] if heads else None)
+            retry = error.kind in _RETRIED_BEFORE_A_RESPONSE and head is None
+            return self._transfer_failure(request, error.kind, head), retry
+        except StagingLimit:
+            _logger.info("direct retrieval of %s failed: temporary storage limit", redact_url(request.url))
+            issue = Issue(code="retrieval_failed", message="the body exceeds the temporary storage limit")
+            value = self._value(request, heads[-1], complete=False) if heads else None
+            return ProviderResult(outcome="failed", value=value, issues=(issue,)), False
+        return self._answer(request, streamed), False
+
+    def _transfer_failure(
+        self, request: RetrievalRequest, kind: FailureKind, head: ResponseHead | None
+    ) -> ProviderResult[RetrievalResult]:
+        _logger.info("direct retrieval of %s failed: %s", redact_url(request.url), kind)
+        code, message = _FAILURES[kind]
+        retryable = (code == "network_error" and kind != "tls" and head is None) or kind == "timeout"
+        value = None if head is None else self._value(request, head, complete=False)
+        outcome: Outcome = "timed_out" if kind == "timeout" else "failed"
+        return ProviderResult(
+            outcome=outcome, value=value, issues=(Issue(code=code, message=message, retryable=retryable),)
+        )
+
+    def _answer(
+        self, request: RetrievalRequest, streamed: StreamedResponse[StagedResource | None]
+    ) -> ProviderResult[RetrievalResult]:
+        head = streamed.head
+        status = head.status
+        conditional = request.conditional_etag is not None or request.conditional_modified_since is not None
+        _logger.debug("direct retrieval of %s: status %d", redact_url(request.url), status)
+        if status == 304:
+            if conditional:
+                value = self._value(request, head, complete=True, not_modified=True, streamed=streamed)
+                return ProviderResult(outcome="completed", value=value)
+            issue = Issue(
+                code="retrieval_failed", message="the source answered not-modified to an unconditional request"
+            )
+            return ProviderResult(outcome="failed", value=self._value(request, head, complete=False), issues=(issue,))
+        refusal = _REFUSALS.get(status)
+        if refusal is not None:
+            code, message = refusal
+            retry_after = _retry_after_ms(head) if status == 429 else None
+            issue = Issue(code=code, message=message, retryable=status == 429, retry_after_ms=retry_after)
+            return ProviderResult(outcome="failed", value=self._value(request, head, complete=False), issues=(issue,))
+        value = self._value(request, head, complete=True, original=streamed.value, streamed=streamed)
+        return ProviderResult(outcome="completed", value=value)
+
+    def _value(
+        self,
+        request: RetrievalRequest,
+        head: ResponseHead,
+        *,
+        complete: bool,
+        original: StagedResource | None = None,
+        not_modified: bool = False,
+        streamed: StreamedResponse[Any] | None = None,
+    ) -> RetrievalResult:
+        metadata: list[tuple[str, Scalar]] = []
+        length = _declared_length(head)
+        if length is not None:
+            metadata.append(("content_length", length))
+        conditions: tuple[str, ...] = ()
+        if streamed is not None:
+            coding = _text(streamed.content_encoding)
+            if coding is not None:
+                metadata.append(("content_encoding", coding))
+                metadata.append(("encoding_requested", streamed.encoding_requested))
+                if not streamed.encoding_requested:
+                    conditions = ("unrequested_encoding",)
+            if original is not None:
+                metadata.append(("encoded_bytes", streamed.encoded_bytes))
+                metadata.append(("decoded_bytes", streamed.decoded_bytes))
+        for name, header in (("etag", "etag"), ("last_modified", "last-modified")):
+            text = _text(head.header(header))
+            if text is not None:
+                metadata.append((name, text))
+        metadata.append(("route", "http"))
+        return RetrievalResult(
+            requested_url=request.url,
+            final_url=head.url,
+            observed_at=head.observed_at,
+            http_status=head.status,
+            complete=complete,
+            redirects=head.redirects,
+            reported_media_type=_text(head.header("content-type")),
+            safe_metadata=tuple(metadata),
+            original=original,
+            not_modified=not_modified,
+            retrieval_conditions=conditions,
+        )
+
+
+def create(instance: InstanceSettings) -> DirectHttpProvider:
+    if instance.secret is not None or "credential_ref" in instance.settings:
+        raise ConfigurationProblem("/credential_ref", "the direct retrieval provider does not send credentials")
+    if "endpoint" in instance.settings:
+        raise ConfigurationProblem("/endpoint", "the direct retrieval provider has no endpoint")
+    if instance.network_scope is None:
+        raise ConfigurationProblem("/network_scope", "a network scope admitting the sources to retrieve is required")
+    disclosure = instance.disclosure_scope
+    if disclosure is None or not disclosure["allow_external"]:
+        raise ConfigurationProblem("/disclosure_scope", "must allow requests to external destinations")
+    adapter = instance.settings.get("adapter_settings", {})
+    ratio = adapter.get("max_expansion_ratio")
+    return DirectHttpProvider(
+        NetworkPolicy.from_scope(instance.network_scope, retrieval=True),
+        decode=bool(adapter.get("decode_content", True)),
+        max_ratio=None if ratio is None else float(ratio),
+    )
+
+
+def implementation() -> Implementation:
+    return Implementation(
+        implementation_id=IMPLEMENTATION_ID,
+        family="retrieval",
+        factory=create,
+        manifest=MANIFEST,
+        settings_schema=SETTINGS_SCHEMA,
+    )

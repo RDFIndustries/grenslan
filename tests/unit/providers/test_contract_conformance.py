@@ -20,8 +20,9 @@ RECORDS = [
     "Issue", "ProviderResult", "CapabilityDeclaration", "ProviderDescription", "Health", "Limits",
     "InputResource", "StagedResource", "ProviderExecutionContext", "LifecycleContext", "Range", "Region",
     "Locator", "Heading", "Metadata", "SearchRequest", "ConstraintDisposition", "Discovery", "SearchResult",
+    "RetrievalRequest", "RetrievalResult",
 ]  # fmt: skip
-PROTOCOLS = ["Cancellation", "ResourceAccess", "Provider", "SearchProvider"]
+PROTOCOLS = ["Cancellation", "ResourceAccess", "Provider", "SearchProvider", "RetrievalProvider"]
 ALIASES = [
     "Identifier", "Scalar", "ScalarFields", "Family", "ProviderState", "Outcome", "Format", "Category",
     "Freshness", "Method", "Capability", "IssueCode",

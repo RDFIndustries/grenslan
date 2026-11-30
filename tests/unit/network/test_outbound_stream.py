@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import logging
 import random
 import resource
 import socket
@@ -29,7 +30,7 @@ from network_fixtures import sentinel
 from outbound_fixtures import Routes, StaticResolver, add_redirect, plain_fixture_server
 
 from grenslan.network.backend import PolicyBackend, system_resolver
-from grenslan.network.client import OutboundClient, OutboundError
+from grenslan.network.client import Credential, OutboundClient, OutboundError
 from grenslan.network.policy import NetworkPolicy
 from grenslan.network.stream import ResponseHead
 from grenslan.service.execution import LEDGER, InvocationBudget
@@ -392,3 +393,17 @@ async def test_streams_200_mib_with_flat_memory() -> None:
     assert result.value == expected.hexdigest()  # type: ignore[attr-defined]
     assert result.encoded_bytes == size  # type: ignore[attr-defined]
     assert growth_kib < 16 * 1024
+
+
+async def test_transport_tracing_never_logs_headers(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    with plain_fixture_server() as origin:
+        _serve(origin.routes, "/?q=QUERYVALUE", b"ok", ("Set-Cookie", "session=C00KIEVALUE"))
+        credential = Credential(f"http://origin.test:{origin.port}", [("Authorization", "Bearer T0KENVALUE")])
+        async with _client(origin.port) as client:
+            await client.request(
+                "GET", f"http://origin.test:{origin.port}/?q=QUERYVALUE", timeout=5, credential=credential
+            )
+            await _stream(origin.port, "/?q=QUERYVALUE")
+    for secret in ("T0KENVALUE", "C00KIEVALUE", "QUERYVALUE"):
+        assert secret not in caplog.text
