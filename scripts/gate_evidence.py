@@ -21,7 +21,11 @@ Outcomes:
   or a retrieval gate has no evidence yet.
 
 A gate's outcome is the worst of its parts, in the order FAIL, BLOCKED,
-NOT RUN, PASS. The script exits 1 if any gate failed and 0 otherwise; the
+NOT RUN, PASS. ``--import-results`` merges the results of a run in the test
+container (browser tests do not run on the host) with each gate's host run:
+per test, FAIL if either run failed it, else PASS if either passed it, else
+BLOCKED or NOT RUN. A mapped test that neither run executed leaves the gate
+NOT RUN. The script exits 1 if any gate failed and 0 otherwise; the
 report says whether the milestone gate is demonstrated.
 """
 
@@ -257,6 +261,57 @@ def read_results(path: Path) -> list[TestResult]:
         return [TestResult(str(e["node_id"]), Outcome(e["outcome"]), str(e["doc"])) for e in entries]
     except (OSError, ValueError, KeyError, TypeError):
         return [TestResult("<test run>", Outcome.FAIL, "the test run produced no readable results")]
+
+
+def merge_results(host: Sequence[TestResult], imported: Sequence[TestResult]) -> list[TestResult]:
+    """Combine the host run with an imported run, one result per node ID.
+
+    A test fails if either run failed it; otherwise it passes if either run
+    passed it; otherwise it is blocked if either run was blocked, and not run
+    if neither ran it. A test only one run knows keeps that run's result. The
+    description comes from the run that decided the outcome.
+    """
+    merged: dict[str, TestResult] = {result.node_id: result for result in host}
+    for result in imported:
+        current = merged.get(result.node_id)
+        if current is None:
+            merged[result.node_id] = result
+            continue
+        outcome = _merged_outcome(current.outcome, result.outcome)
+        merged[result.node_id] = result if outcome is not current.outcome else current
+    return list(merged.values())
+
+
+_MERGE_ORDER = (Outcome.FAIL, Outcome.PASS, Outcome.BLOCKED, Outcome.NOT_RUN)
+
+
+def _merged_outcome(first: Outcome, second: Outcome) -> Outcome:
+    return min(first, second, key=_MERGE_ORDER.index)
+
+
+def read_imported_gates(path: Path) -> dict[str, frozenset[str]]:
+    """The gates each imported test is marked for; empty when the file records none."""
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+        return {str(e["node_id"]): frozenset(map(str, e["gates"])) for e in entries if "gates" in e}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def read_import_environment(path: Path) -> dict[str, str] | None:
+    """The imported run's image, command and date; ``None`` if the record is missing or unreadable."""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        return {key: str(record[key]) for key in ("image", "command", "date")}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _imported_for_gate(
+    gate_id: str, imported: Sequence[TestResult], gates: Mapping[str, frozenset[str]]
+) -> list[TestResult]:
+    """The imported results that belong to a gate; a result with no recorded gates belongs to every gate."""
+    return [t for t in imported if t.node_id not in gates or gate_id in gates[t.node_id]]
 
 
 def _run(command: Sequence[str], timeout: float = 60) -> str:
@@ -511,7 +566,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="exit 1 unless every selected gate passed (and, with no --gate, the milestone gate is demonstrated)",
     )
+    parser.add_argument("--import-results", type=Path, metavar="PATH", help="results of a test-container run to merge")
+    parser.add_argument(
+        "--import-environment", type=Path, metavar="PATH", help="image, command and date of the imported run"
+    )
     args = parser.parse_args(argv)
+    if (args.import_results is None) != (args.import_environment is None):
+        parser.error("--import-results and --import-environment must be given together")
     milestone = MILESTONES[args.milestone]
     for gate_id in args.gate or ():
         if gate_id not in milestone.gate_ids:
@@ -519,6 +580,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     manifest = load_manifest(milestone.manifest, milestone)
     selected = args.gate or list(milestone.gate_ids)
     environment = environment_record()
+    imported: list[TestResult] = []
+    imported_gates: dict[str, frozenset[str]] = {}
+    if args.import_results is not None:
+        imported = read_results(args.import_results)
+        imported_gates = read_imported_gates(args.import_results)
+        run = read_import_environment(args.import_environment)
+        if run is None:
+            imported.append(TestResult("<imported run>", Outcome.FAIL, "the imported run's environment is unreadable"))
+            run = {"image": "unavailable", "command": "unavailable", "date": "unavailable"}
+        environment.update({f"imported run {key}": value for key, value in run.items()})
     reports: list[GateReport] = []
     with tempfile.TemporaryDirectory(prefix="grenslan-gates-") as scratch:
         directory = Path(scratch)
@@ -527,6 +598,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             spec = manifest[gate_id]
             print(f"{gate_id}: running", file=sys.stderr, flush=True)
             tests, command = _run_gate_tests(gate_id, directory)
+            if args.import_results is not None:
+                tests = merge_results(tests, _imported_for_gate(gate_id, imported, imported_gates))
             portions = [_run_portion(portion, docker, directory) for portion in spec.external]
             report = GateReport(spec, tests, portions, command, require_tests=milestone.require_tests)
             reports.append(report)

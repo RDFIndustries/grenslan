@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from gate_evidence import (
     environment_record,
     gate_outcome,
     load_manifest,
+    merge_results,
     read_results,
     render_report,
     report_path,
@@ -446,7 +448,7 @@ def test_cli_writes_a_new_report_beside_an_existing_one(tmp_path: Path, monkeypa
     fake_run(monkeypatch, lambda name: PASS)
     existing = tmp_path / "RETRIEVAL-GATES-2026-11-29-partial.md"
     existing.write_bytes(b"keep")
-    assert gate_evidence.main(["--milestone", "retrieval", "--gate", "R-G01", "--output", str(tmp_path)]) == 0
+    assert gate_evidence.main(["--milestone", "retrieval", "--gate", "R-G02", "--output", str(tmp_path)]) == 0
     written = tmp_path / "RETRIEVAL-GATES-2026-11-29-partial-2.md"
     assert written.read_text(encoding="utf-8").startswith("# Retrieval milestone gate evidence")
     assert existing.read_bytes() == b"keep"
@@ -476,3 +478,80 @@ def test_report_is_never_overwritten_even_if_the_name_appears_late(
     assert written.name == "RETRIEVAL-GATES-2026-11-29-partial-2.md"
     assert written.read_text(encoding="utf-8") == "new"
     assert existing.read_bytes() == b"concurrent run"
+
+
+def named(outcome: Outcome, node_id: str) -> TestResult:
+    return TestResult(node_id=node_id, outcome=outcome, doc="")
+
+
+def test_merge_passes_a_test_that_only_the_container_ran() -> None:
+    """A test skipped on the host and passed in the container is a pass."""
+    merged = merge_results([named(NOT_RUN, "t::a"), named(PASS, "t::b")], [named(PASS, "t::a")])
+    assert {t.node_id: t.outcome for t in merged} == {"t::a": PASS, "t::b": PASS}
+
+
+def test_merge_uses_the_result_of_a_test_only_one_run_has() -> None:
+    merged = merge_results([named(PASS, "t::a")], [named(BLOCKED, "t::b")])
+    assert {t.node_id: t.outcome for t in merged} == {"t::a": PASS, "t::b": BLOCKED}
+
+
+@pytest.mark.parametrize(("host", "container"), [(FAIL, PASS), (PASS, FAIL), (FAIL, NOT_RUN), (BLOCKED, FAIL)])
+def test_merge_fails_when_either_run_failed(host: Outcome, container: Outcome) -> None:
+    assert [t.outcome for t in merge_results([named(host, "t::a")], [named(container, "t::a")])] == [FAIL]
+
+
+def test_merge_leaves_a_test_skipped_in_both_runs_not_run() -> None:
+    assert [t.outcome for t in merge_results([named(NOT_RUN, "t::a")], [named(NOT_RUN, "t::a")])] == [NOT_RUN]
+    assert [t.outcome for t in merge_results([named(NOT_RUN, "t::a")], [named(BLOCKED, "t::a")])] == [BLOCKED]
+
+
+def test_gate_with_an_unrun_browser_test_is_not_run() -> None:
+    """One passing test and one skipped in both runs leave the gate not run, not passed."""
+    merged = merge_results([named(PASS, "t::host"), named(NOT_RUN, "t::browser")], [named(NOT_RUN, "t::browser")])
+    assert gate_outcome(merged, []) is NOT_RUN
+
+
+def run_files(tmp_path: Path, entries: Sequence[Mapping[str, object]], environment: bool = True) -> list[str]:
+    results = tmp_path / "results.json"
+    results.write_text(json.dumps(entries), encoding="utf-8")
+    argv = ["--milestone", "retrieval", "--gate", "R-G02", "--output", str(tmp_path / "out")]
+    argv += ["--import-results", str(results)]
+    if environment:
+        record = tmp_path / "environment.json"
+        details = {"image": "sha256:abc123", "command": "docker run x", "date": "2026-11-30T01:02:03Z"}
+        record.write_text(json.dumps(details), encoding="utf-8")
+        argv += ["--import-environment", str(record)]
+    return argv
+
+
+def test_import_requires_the_environment_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_run(monkeypatch, lambda name: PASS)
+    with pytest.raises(SystemExit) as raised:
+        gate_evidence.main(run_files(tmp_path, [], environment=False))
+    assert raised.value.code != 0
+    assert not (tmp_path / "out").exists()
+
+
+def test_report_names_the_imported_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_run(monkeypatch, lambda name: PASS)
+    entries = [{"node_id": "t::browser", "outcome": "PASS", "doc": "d", "gates": ["R-G02"]}]
+    assert gate_evidence.main(run_files(tmp_path, entries)) == 0
+    text = next((tmp_path / "out").iterdir()).read_text(encoding="utf-8")
+    assert "sha256:abc123" in text
+    assert "docker run x" in text
+    assert "2026-11-30T01:02:03Z" in text
+    assert "`t::browser`" in text
+
+
+def test_imported_tests_of_other_gates_are_not_added(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_run(monkeypatch, lambda name: PASS)
+    entries = [{"node_id": "t::other", "outcome": "PASS", "doc": "d", "gates": ["R-G14"]}]
+    gate_evidence.main(run_files(tmp_path, entries))
+    assert "t::other" not in next((tmp_path / "out").iterdir()).read_text(encoding="utf-8")
+
+
+def test_an_unreadable_import_fails_the_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_run(monkeypatch, lambda name: PASS)
+    argv = run_files(tmp_path, [])
+    (tmp_path / "results.json").write_text("not json", encoding="utf-8")
+    assert gate_evidence.main(argv) == 1

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the browser-marked gate tests in the browser test image under the
-# worker confinement flags, and record the run in evidence/browser/.
+# worker confinement flags, record the run in evidence/browser/, and merge it
+# into the gate evidence report.
 # The test image contains the headless browser and is for local validation
 # only; it must not be published (gap G11). Needs Docker.
 # Usage: scripts/browser-gates.sh [extra pytest arguments ...]
@@ -59,4 +60,15 @@ with open("evidence/browser/environment.json", "w", encoding="utf-8") as out:
     json.dump(record, out, indent=1)
     out.write("\n")
 '
-exit "$status"
+
+# Merge the container's results with a host run of the same gates and write the
+# gate evidence report; the exit status is the container run's if it failed,
+# else the gate run's.
+gate_status=0
+scripts/gate-evidence.sh --milestone retrieval --gate R-G14 --gate R-G15 --gate R-G25 \
+    --import-results evidence/browser/results.json \
+    --import-environment evidence/browser/environment.json || gate_status=$?
+if [ "$status" -ne 0 ]; then
+    exit "$status"
+fi
+exit "$gate_status"
