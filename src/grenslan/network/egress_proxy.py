@@ -161,8 +161,19 @@ class EgressProxy:
         finally:
             await upstream.aclose()
 
-    async def _relay(self, client: SocketStream, upstream: httpcore2.AsyncNetworkStream) -> None:
-        """Copy both ways until either side closes or the tunnel is idle for ``idle_timeout``."""
+    async def _deliver(self, client: SocketStream, chunk: bytes) -> bool:
+        """Send ``chunk`` from upstream to the client; False ends the tunnel."""
+        await client.send(chunk)
+        return True
+
+    async def _relay(
+        self, client: SocketStream, upstream: httpcore2.AsyncNetworkStream, *, both_ways: bool = True
+    ) -> None:
+        """Copy until either side closes or the tunnel is idle for ``idle_timeout``.
+
+        Without ``both_ways`` only upstream bytes are copied, and nothing more
+        the client sends is read.
+        """
         with anyio.CancelScope(deadline=anyio.current_time() + self._idle_timeout) as idle:
 
             def active() -> None:
@@ -181,12 +192,14 @@ class EgressProxy:
             async def inward() -> None:
                 while chunk := await upstream.read(READ_BYTES):
                     active()
-                    await client.send(chunk)
+                    if not await self._deliver(client, chunk):
+                        break
                 tasks.cancel_scope.cancel()
 
             try:
                 async with anyio.create_task_group() as tasks:
-                    tasks.start_soon(outward)
+                    if both_ways:
+                        tasks.start_soon(outward)
                     tasks.start_soon(inward)
             except* (httpcore2.ReadError, httpcore2.WriteError, anyio.BrokenResourceError, anyio.ClosedResourceError):
                 pass

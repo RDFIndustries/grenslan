@@ -20,6 +20,7 @@ from retrieval_fixtures import context as retrieval_context
 
 from grenslan.discovery import arxiv, crossref, github, openalex, pubmed
 from grenslan.discovery.api import OutboundFetcher
+from grenslan.network.browser_proxy import BrowserEgressProxy
 from grenslan.network.client import OutboundClient
 from grenslan.network.egress_proxy import EgressProxy
 from grenslan.network.policy import NetworkPolicy
@@ -99,6 +100,9 @@ def test_outbound_constructors_require_a_resolver() -> None:
     builders: list[Callable[[], object]] = [
         lambda: OutboundClient(POLICY),  # type: ignore[call-arg]
         lambda: EgressProxy(POLICY, connect_timeout=1, idle_timeout=1, max_tunnels=1),  # type: ignore[call-arg]
+        lambda: BrowserEgressProxy(  # type: ignore[call-arg]
+            POLICY, connect_timeout=1, idle_timeout=1, max_tunnels=1, max_bytes=1, worker_id="worker"
+        ),
         lambda: direct_http.DirectHttpProvider(RETRIEVAL),  # type: ignore[call-arg]
         lambda: OutboundFetcher(POLICY, max_bytes=1),  # type: ignore[call-arg]
     ]
