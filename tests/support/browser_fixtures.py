@@ -4,6 +4,10 @@ The browser exists only in the browser test image (``docker/Dockerfile.browser-t
 built by ``scripts/browser-gates.sh``). A test run is allowed to launch it only
 when Playwright is importable and the executable under ``PLAYWRIGHT_BROWSERS_PATH``
 is byte-for-byte the build the maintainer approved.
+
+``as_test_user`` serves the tests that start a worker inside a namespace from
+``netns_fixtures``: Chromium refuses a sandboxed launch as user 0, so the body
+first moves into a nested user namespace that maps the test's own user back.
 """
 
 from __future__ import annotations
@@ -39,3 +43,11 @@ def browser_runtime_available() -> bool:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest() == CHROMIUM_SHA256
+
+
+def as_test_user(uid: int, gid: int) -> None:
+    """Enter a nested user namespace in which this process is ``uid``:``gid`` again, not user 0."""
+    os.unshare(os.CLONE_NEWUSER)
+    for name, text in (("setgroups", "deny"), ("uid_map", f"{uid} 0 1"), ("gid_map", f"{gid} 0 1")):
+        with open(f"/proc/self/{name}", "w") as handle:
+            handle.write(text)

@@ -48,6 +48,7 @@ from grenslan.browser.worker import (
 )
 from grenslan.network.policy import NetworkPolicy
 
+from browser_fixtures import as_test_user
 from tls_fixtures import TlsMaterial, make_tls_material
 
 pytestmark = pytest.mark.browser
@@ -82,20 +83,12 @@ class Lab:
         return BrowserWorker(settings, POLICY, resolver=self.resolver)
 
 
-def _as_user(uid: int, gid: int) -> None:
-    """Enter a nested user namespace in which this process is ``uid``:``gid`` again, not user 0."""
-    os.unshare(os.CLONE_NEWUSER)
-    for name, text in (("setgroups", "deny"), ("uid_map", f"{uid} 0 1"), ("gid_map", f"{gid} 0 1")):
-        with open(f"/proc/self/{name}", "w") as handle:
-            handle.write(text)
-
-
 def in_lab[T](scenario: Callable[[Lab], Coroutine[Any, Any, T]]) -> T:
     """Run ``scenario`` with a permitted HTTPS fixture, in a private namespace, as the test's own user."""
     uid, gid = os.getuid(), os.getgid()
 
     def body() -> T:
-        _as_user(uid, gid)
+        as_test_user(uid, gid)
         with tempfile.TemporaryDirectory(prefix="grenslan-worker-test-") as work:
             tls = make_tls_material(Path(work), hostnames=("allowed.test",), ip_addresses=())
             with fixture_server(tls, host=ALLOWED, port=PORT) as server:

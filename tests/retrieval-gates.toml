@@ -99,6 +99,22 @@ asserts = "a credential never follows a redirect away from its origin"
 title = "Real browser worker script/iframe/image/CSS/fetch/WebSocket/redirect and alternate direct/DNS network-channel probes; forbidden sentinel not contacted; permitted fixture works; browser interception alone cannot bypass underlying egress boundary"
 t_refs = ["T-426–428", "T-472"]
 
+[[R-G14.negative]]
+test = "tests/integration/browser/test_browser_egress.py::test_each_forbidden_subresource_channel_is_refused_once"
+asserts = "a forbidden host requested through each page channel is refused by the proxy before any lookup, and the sentinel sees no contact"
+
+[[R-G14.negative]]
+test = "tests/integration/browser/test_browser_egress.py::test_raw_sockets_from_the_confined_namespace_are_unreachable"
+asserts = "raw TCP, UDP, DNS and QUIC from inside the confinement fail with ENETUNREACH to the forbidden and a public address"
+
+[[R-G14.negative]]
+test = "tests/integration/browser/test_browser_egress.py::test_redirect_to_a_forbidden_destination_fails"
+asserts = "a redirect from a permitted page to a forbidden host fails the navigation and never reaches the sentinel"
+
+[[R-G14.negative]]
+test = "tests/integration/browser/test_browser_egress.py::test_two_workers_keep_separate_scopes"
+asserts = "each of two concurrent workers is refused the host only the other worker's scope admits"
+
 [R-G15]
 title = "Browser worker filesystem/process probes deny unrelated secrets, files, protected internal SearXNG/inference/DB endpoints and Docker host socket; actual sandbox remains enabled; nonprivileged runtime where applicable"
 t_refs = ["T-425", "T-428", "T-432", "T-448 (portion)", "T-472"]
