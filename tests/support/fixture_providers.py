@@ -1,4 +1,4 @@
-"""Controlled fixture search providers, registered only by tests (PRP-001 F04).
+"""Controlled fixture search and retrieval providers, registered only by tests (PRP-001 F04).
 
 Production code never registers these, so test data can never reach a real
 deployment or stand in for a missing provider.
@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from grenslan.config.provider_config import validate_provider_config
 from grenslan.providers.contract import (
     CapabilityDeclaration,
     Category,
@@ -26,10 +27,12 @@ from grenslan.providers.contract import (
     ProviderExecutionContext,
     ProviderResult,
     ProviderState,
+    RetrievalRequest,
     SearchRequest,
     SearchResult,
 )
-from grenslan.providers.registry import Implementation, InstanceSettings
+from grenslan.providers.registry import Implementation, ImplementationRegistry, InstanceSettings
+from grenslan.providers.runtime import ProviderSet
 from grenslan.service.execution import LEDGER, BudgetExhausted
 
 from config_fixtures import connected_config
@@ -192,3 +195,74 @@ def fixture_config(*provider_ids: str, disabled: tuple[str, ...] = (), timeout_m
     config["routing"] = {family: [] for family in config["routing"]}
     config["routing"]["search"] = list(provider_ids)
     return config
+
+
+# Retrieval
+
+FIXTURE_RETRIEVAL_IMPLEMENTATION = "fixture_retrieval"
+FIXTURE_RETRIEVAL_MANIFEST = Path(__file__).with_name("manifests") / "fixture_retrieval.json"
+RetrievalBehaviour = Callable[[RetrievalRequest, ProviderExecutionContext], Awaitable[Any]]
+
+
+class FixtureRetrievalProvider:
+    """A retrieval provider whose ``retrieve`` is the test's own behaviour."""
+
+    def __init__(self, provider_id: str, behaviour: RetrievalBehaviour) -> None:
+        self.provider_id = provider_id
+        self.behaviour = behaviour
+
+    def describe(self) -> ProviderDescription:
+        return ProviderDescription(
+            implementation_id=FIXTURE_RETRIEVAL_IMPLEMENTATION,
+            family="retrieval",
+            contract_version="1.0",
+            implementation_version="0-test",
+            capabilities=(CapabilityDeclaration(capability="retrieval.http"),),
+            supported_platforms=("any",),
+            dependency_manifest_id="fixture_retrieval",
+        )
+
+    async def initialize(self, context: LifecycleContext) -> ProviderResult[Health]:
+        return ProviderResult(outcome="completed", value=Health(state="ready"))
+
+    async def health(self, context: LifecycleContext) -> Health:
+        return Health(state="ready")
+
+    async def shutdown(self, context: LifecycleContext) -> ProviderResult[None]:
+        return ProviderResult(outcome="completed", value=None)
+
+    async def retrieve(self, request: RetrievalRequest, context: ProviderExecutionContext) -> Any:
+        return await self.behaviour(request, context)
+
+
+async def retrieval_providers(behaviours: Mapping[str, RetrievalBehaviour], *, timeout_ms: int = 2000) -> ProviderSet:
+    """Running fixture retrieval instances, one per behaviour, routed in order."""
+
+    def create(settings: InstanceSettings) -> FixtureRetrievalProvider:
+        return FixtureRetrievalProvider(settings.provider_id, behaviours[settings.provider_id])
+
+    registry = ImplementationRegistry(
+        [
+            Implementation(
+                implementation_id=FIXTURE_RETRIEVAL_IMPLEMENTATION,
+                family="retrieval",
+                factory=create,
+                manifest=FIXTURE_RETRIEVAL_MANIFEST,
+            )
+        ]
+    )
+    config = copy.deepcopy(connected_config())
+    config["providers"] = {
+        provider_id: {
+            "family": "retrieval",
+            "implementation": FIXTURE_RETRIEVAL_IMPLEMENTATION,
+            "enabled": True,
+            "network_scope": "public_web",
+            "disclosure_scope": "search_queries",
+            "limits": {"timeout_ms": timeout_ms},
+        }
+        for provider_id in behaviours
+    }
+    config["routing"] = {family: [] for family in config["routing"]}
+    config["routing"]["retrieval"] = list(behaviours)
+    return await ProviderSet.start(validate_provider_config(config, registry.specs()), registry)
