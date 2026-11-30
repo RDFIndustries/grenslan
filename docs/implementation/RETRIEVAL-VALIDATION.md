@@ -6,7 +6,7 @@
 | Scope | PRP-002 §5 R01: foundation checkpoint (gate R-G01), the shared controlled test fixtures, the direct HTTP(S) acquisition preflight and the browser runtime preflight |
 | Architecture | v0.1, Revision 12, Checkpoint 011 during this preflight; Revision 13, Checkpoint 012 adds AD-434 (§3.8) |
 | PRP-002 | Adopted by the maintainer, 2026-11-28 (§10) |
-| Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2), direct HTTP(S) acquisition (§3; proposals in §3.8 approved) and browser runtime (§5; proposals in §5.9 await approval). Open: alternative browser evaluation |
+| Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2), direct HTTP(S) acquisition (§3; proposals in §3.8 approved) and browser runtime (§5; proposals in §5.9 approved). Open: alternative browser evaluation |
 | Runtime acceptance | 12 verified, 58 partial (foundation portion), 54 unverified, of 124: AD-434 added T-504 to T-507, all unverified ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
 
 ## 1. Foundation checkpoint (R-G01)
@@ -507,7 +507,7 @@ PRP-002 §4 requires a pinned Playwright and a compatible Chromium to be proven 
 | Spikes | `docs/implementation/preflight/browser-runtime/`, driven by `run.sh b0`–`b5` (and `harness`, `b3-trace`, `b4-proxy`, `b5-control`) |
 | Images | Base built from `docker/Dockerfile` at the branch commit (`sha256:7a839ab6d623…`); spike image `Dockerfile.spike` on top (`sha256:6874587c41da…`). The spike layer is the only place Playwright, the browser and their Debian packages are installed |
 | Container flags (every run) | `--network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m --shm-size=256m --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 --security-opt seccomp=<profile under test>`; B5 adds `--memory=4g --memory-swap=4g` as a host safety net only |
-| Evaluated, not adopted | Playwright for Python 1.65.2 and its headless Chromium shell, with Chromium's Debian runtime libraries |
+| Selected | Playwright for Python 1.65.2 and its headless Chromium shell, with Chromium's Debian runtime libraries: selected by the maintainer on 2026-11-29 (§5.9); bundling the browser binary waits on the redistribution review (G11) |
 
 ### 5.1 Design as tested
 
@@ -617,18 +617,18 @@ In every case a sibling process kept running, the fixture server and the worker'
 
 | Gap | Found by | Effect | Closes in |
 |---|---|---|---|
-| G8. The shipped seccomp profile lacks the browser sandbox's five calls | B2, B3 | The browser cannot run in the shipped container | R04, after §5.9 approval |
+| G8. The shipped seccomp profile lacks the browser sandbox's five calls | B2, B3 | The browser cannot run in the shipped container | R04 |
 | G9. The shipped egress proxy accepts only `CONNECT`, checks every tunnel as https and has one scope per process | B4 | Plain-HTTP pages and `ws://` cannot be mediated; workers cannot have their own scopes | R03 |
-| G10. No browser runtime in the image (Playwright, headless shell, Debian libraries, `libatomic1`, `libnss3-tools`) and no notices for the Debian packages | B1 | No browser capability can be built or distributed | R04, after §5.9 approval and the redistribution review |
+| G10. No browser runtime in the image (Playwright, headless shell, Debian libraries, `libatomic1`, `libnss3-tools`) and no notices for the Debian packages | B1 | No browser capability can be built or distributed | R04, after the redistribution review (G11) |
 | G11. The redistribution questions in §5.2 | B1 | The browser binary cannot be bundled until resolved | Maintainer review |
 | G12. No end-to-end WebSocket fixture | B4 | Admitted WebSocket tunnels are proven only at the proxy decision | R03 fixtures |
 | G13. No per-worker total memory budget (cgroup) in an unprivileged container | B5 | Several renderers can together exceed one worker's share; only per-process bounds hold | R09 (R-G20, R-G22) |
 | G14. Chromium's GPU and network-service processes are not in Chromium's sandbox (Linux design) | B2 | They rely on the confined namespace and Docker's filter only | R03 (record in the worker isolation design) |
 | G15. The spike reaches the control socket through an unauthenticated loopback TCP listener outside the namespaces, gated only by the WebSocket path | §5.1 design | Any process in the service's network namespace that learns the path can drive the browser | R04: connect without a TCP hop, or authenticate the control channel |
 
-### 5.9 Proposals awaiting approval
+### 5.9 Proposals approved
 
-None of these is normative until the maintainer approves it.
+The maintainer approved all seven on 2026-11-29. None adds or changes a decision or acceptance criterion. They are implementation rules for R03 and R04, which apply them to `docker/seccomp.py`, `docker/Dockerfile`, `notices.py`, `pyproject.toml` and `uv.lock`, the egress proxy and the browser worker, each with its own tests. Playwright enters `uv.lock` and `DEPENDENCIES.md` with the first code that uses it, after a security advisory review of the pinned version. Proposal 1 was approved as proposed, subject to the redistribution review. Until G11 is resolved, the browser binary is not bundled in a distributed image.
 
 1. **Browser pin (a dependency selection).** Playwright for Python 1.65.2, its driver and Chrome Headless Shell 159.0.8154.6 (revision 1255), installed at image build and pinned by the hashes in §5.2, subject to the redistribution review (G11). The headless shell, not full Chromium: it is what Playwright uses for headless runs, and its sandbox was proven here.
 2. **Seccomp.** Add to `docker/seccomp.py` the five exact rules of §5.3, alongside the existing SearXNG rule, with `docker/seccomp.py --check` guarding the generated file as it does now. The profile applies to the whole container, so every process in it, not only the browser, could then call `chroot` and `unshare(CLONE_NEWUSER)` and make those `clone` calls.
