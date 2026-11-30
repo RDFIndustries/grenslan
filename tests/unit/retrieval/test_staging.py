@@ -1,0 +1,160 @@
+"""Request-local staging of retrieved originals.
+
+Staged files live in one owner-only directory per request, are hashed while
+written, are bounded in total by ``max_temp_bytes``, and are removed when the
+request's staging closes. A failed or cancelled stage leaves nothing behind.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import stat
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import anyio
+import pytest
+
+from grenslan.providers.contract import StagedResource
+from grenslan.retrieval.staging import RequestStaging, StagingIntegrityError, StagingLimit
+
+EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+
+async def chunks(*parts: bytes) -> AsyncIterator[bytes]:
+    for part in parts:
+        yield part
+
+
+async def failing(after: bytes) -> AsyncIterator[bytes]:
+    yield after
+    raise ConnectionResetError("the source went away")
+
+
+def entries(root: Path) -> list[Path]:
+    return sorted(root.rglob("*"))
+
+
+async def test_stage_hashes_and_sizes(tmp_path: Path) -> None:
+    async with RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging:
+        staged = await staging.stage(chunks(b"hello ", b"world"), "text/plain")
+        with staging.open(staged.handle) as stream:
+            content = stream.read()
+    assert staged.media_type == "text/plain"
+    assert staged.size_bytes == 11
+    assert staged.sha256 == hashlib.sha256(b"hello world").hexdigest()
+    assert content == b"hello world"
+
+
+async def test_directory_is_owner_only(tmp_path: Path) -> None:
+    async with RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging:
+        staged = await staging.stage(chunks(b"x"), "text/plain")
+        (directory,) = list(tmp_path.iterdir())
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+        (file,) = list(directory.iterdir())
+        assert stat.S_IMODE(file.stat().st_mode) == 0o600
+        assert staged.handle not in file.name
+
+
+async def test_failed_stage_leaves_no_file(tmp_path: Path) -> None:
+    async with RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging:
+        with pytest.raises(ConnectionResetError):
+            await staging.stage(failing(b"partial"), "text/plain")
+        (directory,) = list(tmp_path.iterdir())
+        assert list(directory.iterdir()) == []
+        kept = await staging.stage(chunks(b"0123456789" * 99), "text/plain")
+    assert kept.size_bytes == 990
+
+
+async def test_cancelled_stage_leaves_no_file(tmp_path: Path) -> None:
+    async def slow() -> AsyncIterator[bytes]:
+        yield b"first"
+        await anyio.sleep(10)
+        yield b"never"
+
+    async with RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging:
+        with anyio.move_on_after(0.2) as scope:
+            await staging.stage(slow(), "text/plain")
+        assert scope.cancelled_caught
+        (directory,) = list(tmp_path.iterdir())
+        assert list(directory.iterdir()) == []
+
+
+async def test_temp_limit_spans_stages(tmp_path: Path) -> None:
+    async with RequestStaging(max_temp_bytes=100, root=tmp_path) as staging:
+        await staging.stage(chunks(bytes(60)), "application/octet-stream")
+        with pytest.raises(StagingLimit):
+            await staging.stage(chunks(bytes(30), bytes(30)), "application/octet-stream")
+        (directory,) = list(tmp_path.iterdir())
+        assert len(list(directory.iterdir())) == 1
+        await staging.stage(chunks(bytes(40)), "application/octet-stream")
+
+
+async def test_exit_removes_everything(tmp_path: Path) -> None:
+    async with RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging:
+        await staging.stage(chunks(b"a"), "text/plain")
+        await staging.stage(chunks(b"b"), "text/plain")
+        assert entries(tmp_path)
+    assert entries(tmp_path) == []
+
+
+async def test_exit_after_an_error_removes_everything(tmp_path: Path) -> None:
+    async def failed_request() -> None:
+        async with RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging:
+            await staging.stage(chunks(b"a"), "text/plain")
+            raise RuntimeError("the request failed")
+
+    with pytest.raises(RuntimeError):
+        await failed_request()
+    assert entries(tmp_path) == []
+
+
+async def test_verify_detects_tampering(tmp_path: Path) -> None:
+    async with RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging:
+        staged = await staging.stage(chunks(b"original"), "text/plain")
+        staging.verify(staged)
+        (file,) = [path for path in entries(tmp_path) if path.is_file()]
+        file.write_bytes(b"origina!")
+        with pytest.raises(StagingIntegrityError):
+            staging.verify(staged)
+        file.write_bytes(b"original")
+        with pytest.raises(StagingIntegrityError):
+            staging.verify(StagedResource(staged.handle, staged.media_type, staged.size_bytes + 1, staged.sha256))
+        with pytest.raises(StagingIntegrityError):
+            staging.verify(StagedResource(staged.handle, staged.media_type, staged.size_bytes, None))
+
+
+async def test_unknown_handle_is_refused(tmp_path: Path) -> None:
+    async with (
+        RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging,
+        RequestStaging(max_temp_bytes=1000, root=tmp_path) as other,
+    ):
+        staged = await other.stage(chunks(b"elsewhere"), "text/plain")
+        with pytest.raises(StagingIntegrityError):
+            staging.verify(staged)
+        with pytest.raises(StagingIntegrityError):
+            staging.open(staged.handle)
+
+
+async def test_empty_stage(tmp_path: Path) -> None:
+    async with RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging:
+        staged = await staging.stage(chunks(), "text/plain")
+        staging.verify(staged)
+    assert staged.size_bytes == 0
+    assert staged.sha256 == EMPTY_SHA256
+
+
+async def test_retrieval_has_no_input_resources(tmp_path: Path) -> None:
+    async with RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging:
+        with pytest.raises(PermissionError):
+            staging.read(object())  # type: ignore[arg-type]
+
+
+async def test_stage_outside_the_open_scope_is_refused(tmp_path: Path) -> None:
+    staging = RequestStaging(max_temp_bytes=1000, root=tmp_path)
+    with pytest.raises(RuntimeError):
+        await staging.stage(chunks(b"x"), "text/plain")
+    async with staging:
+        pass
+    with pytest.raises(RuntimeError):
+        await staging.stage(chunks(b"x"), "text/plain")
