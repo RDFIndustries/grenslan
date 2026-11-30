@@ -1,0 +1,420 @@
+"""Gate R-G25 through a confined browser worker (AD-434, T-504 to T-507).
+
+These tests need the pinned headless browser and run only in the browser test
+image (``scripts/browser-gates.sh``). Chromium inside the worker's namespaces
+has no DNS: it hands every hostname to the worker's egress proxy, which runs
+in the test process and resolves it with the service resolver built from
+configuration (``build_resolver``), as the service does.
+
+Each lab runs in a private user and network namespace with loopback-only
+addresses, so nothing leaves the host:
+
+- a DNS-over-TLS server at 127.0.0.2:853, the configured default resolver;
+- a plain-DNS customer resolver at 127.0.0.53:53, the configured route for
+  ``corp.test``;
+- a plain-DNS sentinel at 127.0.0.1:53 (UDP and TCP);
+- the system resolver's own nameservers: at each IPv4 address that
+  ``/etc/resolv.conf`` names (put on the namespace's loopback interface like
+  the other addresses), a plain-DNS server that answers only
+  ``system-only.test`` (with the public origin's address) and records every
+  name it is asked. So a lookup through ``getaddrinfo`` in the test process
+  works, and is seen. Every name given to ``socket.getaddrinfo`` in the test
+  process is recorded too;
+- HTTPS origins on port 8443 at 9.9.9.10 (public) and 10.0.0.5 (private).
+
+``HTTPServer``, which the origins' fixture servers use, looks up its own
+address's PTR name when it binds; those reverse lookups of the origins come
+from the fixtures, not from a page, and are left out of what the system
+resolver's nameservers are counted as asked.
+
+The DNS ports are bound while the lab is still user 0 of its namespace; the
+lab then runs as the test's own user (``browser_fixtures.as_test_user``),
+since Chromium refuses a sandboxed launch as user 0. Every DNS server records
+the names it was asked, so the tests show which resolver saw which name, and
+each refusal is paired with a positive control.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import os
+import socket
+import ssl
+import tempfile
+from collections.abc import Callable, Coroutine, Iterator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+from dns_fixtures import Running, Zone, dot_server, plain_server
+from netns_fixtures import run_in_namespace
+from network_fixtures import Sentinel, Transport, sentinel
+from outbound_fixtures import FixtureServer, fixture_server
+
+from grenslan.browser.worker import BrowserWorker, WorkerSettings
+from grenslan.config.secrets import SecretStore
+from grenslan.network.backend import Resolver
+from grenslan.network.policy import NetworkPolicy
+from grenslan.network.resolver import build_resolver
+from grenslan.network.resolver_settings import ResolverRoute, ResolverServer, ResolverSettings
+
+from browser_fixtures import ATTEMPT, RefusalLog, as_test_user, navigation_error, page_outcome, refusal_log
+from tls_fixtures import TlsMaterial, make_tls_material
+
+pytestmark = [pytest.mark.browser, pytest.mark.gate("R-G25")]
+
+DOT_AT, CUSTOMER_AT, SENTINEL_AT = "127.0.0.2", "127.0.0.53", "127.0.0.1"
+PUBLIC_ORIGIN, PRIVATE_ORIGIN = "9.9.9.10", "10.0.0.5"
+PORT = 8443
+SENTINEL_PORT = 8444  # a separate port, so the private origin's server can bind 8443 after the sentinel closes
+ROUTED, ROUTED_DOWN = "app.corp.test", "down.corp.test"
+SYSTEM_ONLY = "system-only.test"
+PAGE_NAMES = ("public.test", "private.test", ROUTED, ROUTED_DOWN, SYSTEM_ONLY)
+LAB_SECONDS = 240.0
+RESOLV_CONF = Path("/etc/resolv.conf")
+# A system lookup that nothing answers fails after one second, not after glibc's default retries.
+RES_OPTIONS = "timeout:1 attempts:1"
+
+DEFAULT_ZONE: Zone = {
+    "public.test": [("A", PUBLIC_ORIGIN)],
+    "private.test": [("A", PRIVATE_ORIGIN)],
+    ROUTED: [("A", "9.9.9.66")],  # public twins: must never be asked for routed names
+    ROUTED_DOWN: [("A", "9.9.9.67")],
+}
+CUSTOMER_ZONE: Zone = {ROUTED: [("A", PRIVATE_ORIGIN)], ROUTED_DOWN: [("A", PRIVATE_ORIGIN)]}
+ORIGIN_PTR_NAMES = frozenset(ipaddress.ip_address(a).reverse_pointer for a in (PUBLIC_ORIGIN, PRIVATE_ORIGIN))
+SYSTEM_ZONE: Zone = {SYSTEM_ONLY: [("A", PUBLIC_ORIGIN)]}
+HTML = [("Content-Type", "text/html; charset=utf-8")]
+PAGE = b"<!doctype html><title>waiting</title><script>document.title = 'script ran';</script>"
+
+
+def scope(*hosts: str, private: bool = False, port: int = PORT) -> NetworkPolicy:
+    """Each host on ``port`` over https; ``private`` lets their names resolve to private addresses."""
+    return NetworkPolicy.from_scope(
+        {
+            "destinations": [
+                {"scheme": "https", "host": host, "port": port, "allow_private_address": private} for host in hosts
+            ],
+            "public_web": False,
+            "allow_outbound_http": False,
+        },
+        retrieval=True,
+    )
+
+
+def resolver_settings() -> ResolverSettings:
+    """A DoT default and a plain route for ``corp.test``; no hosts file and no cache."""
+    default = ResolverServer("dot", DOT_AT, 853, tls_name="dot.test", ca_ref="lab-ca.pem")
+    route = ResolverRoute("corp.test", ResolverServer("plain", CUSTOMER_AT, 53))
+    return ResolverSettings(2000, 0, 300, None, default, (route,))
+
+
+def system_nameservers() -> list[str]:
+    """The non-loopback IPv4 nameservers ``/etc/resolv.conf`` names; BLOCKED if there are none."""
+    found = []
+    for line in RESOLV_CONF.read_text().splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[0] == "nameserver":
+            try:
+                address = ipaddress.ip_address(fields[1])
+            except ValueError:
+                continue
+            if address.version == 4 and not address.is_loopback and str(address) not in found:
+                found.append(str(address))
+    if not found:
+        pytest.skip(f"BLOCKED: {RESOLV_CONF} names no non-loopback IPv4 nameserver to stand in for")
+    return found
+
+
+@dataclass
+class Lab:
+    tls: TlsMaterial
+    dot: Running
+    customer: Running
+    system_dns: list[Running]
+    sentinel: Sentinel
+    public: FixtureServer
+    resolver: Resolver
+    log: RefusalLog
+    real_getaddrinfo: Callable[..., Any]
+    looked_up: list[str]
+
+    def worker(self, policy: NetworkPolicy) -> BrowserWorker:
+        return BrowserWorker(WorkerSettings(trust_anchors=(self.tls.ca_file,)), policy, resolver=self.resolver)
+
+    def system_asked(self) -> list[str]:
+        """Every name the system resolver's nameservers were asked, but the origin servers' own PTR lookups."""
+        return [name for server in self.system_dns for name in server.log.names if name not in ORIGIN_PTR_NAMES]
+
+    def names_given_to_getaddrinfo(self) -> list[str]:
+        names = []
+        for host in self.looked_up:
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                names.append(host)
+        return names
+
+    def system_lookup(self, name: str) -> list[str]:
+        """The addresses the system resolver gives ``name``, by a lookup that is not recorded."""
+        found = self.real_getaddrinfo(name, PORT, socket.AF_INET, socket.SOCK_STREAM)
+        return sorted({str(entry[4][0]) for entry in found})
+
+    def system_fetch(self, name: str, path: str) -> int:
+        """The status of ``GET https://<name>:PORT<path>`` sent to the system resolver's address for ``name``."""
+        address = self.system_lookup(name)[0]
+        context = self.tls.client_context()
+        with (
+            socket.create_connection((address, PORT), timeout=5) as raw,
+            context.wrap_socket(raw, server_hostname=name) as tls,
+        ):
+            tls.sendall(f"GET {path} HTTP/1.1\r\nHost: {name}:{PORT}\r\nConnection: close\r\n\r\n".encode())
+            head = tls.recv(64)
+        return int(head.split(b" ", 2)[1])
+
+
+def _bound(address: str, transport: Transport, port: int) -> socket.socket:
+    bound = socket.socket(socket.AF_INET, socket.SOCK_STREAM if transport == "tcp" else socket.SOCK_DGRAM)
+    bound.bind((address, port))
+    return bound
+
+
+def _dns_pair(address: str) -> tuple[socket.socket, socket.socket]:
+    return _bound(address, "tcp", 53), _bound(address, "udp", 53)
+
+
+@contextmanager
+def _recording_getaddrinfo(names: list[str]) -> Iterator[Callable[..., Any]]:
+    """Record every host given to ``socket.getaddrinfo``; yields the unwrapped function."""
+    real = socket.getaddrinfo
+
+    def recording(host: Any, *rest: Any, **kwargs: Any) -> Any:
+        names.append(str(host))
+        return real(host, *rest, **kwargs)
+
+    socket.getaddrinfo = recording
+    try:
+        yield real
+    finally:
+        socket.getaddrinfo = real
+
+
+def _server_context(tls: TlsMaterial) -> ssl.SSLContext:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(str(tls.cert_file), str(tls.key_file))
+    return context
+
+
+def in_lab[T](scenario: Callable[[Lab], Coroutine[Any, Any, T]]) -> T:
+    """Run ``scenario`` among the lab's resolvers and origins as the test's own user; the sentinel must stay alive."""
+    uid, gid = os.getuid(), os.getgid()
+    nameservers = system_nameservers()
+
+    def body() -> T:
+        os.environ["RES_OPTIONS"] = RES_OPTIONS
+        dot_socket = _bound(DOT_AT, "tcp", 853)
+        customer_pair = _dns_pair(CUSTOMER_AT)
+        sentinel_pair = _dns_pair(SENTINEL_AT)
+        system_pairs = [_dns_pair(address) for address in nameservers]
+        as_test_user(uid, gid)
+        with tempfile.TemporaryDirectory(prefix="grenslan-browser-rg25-") as work, ExitStack() as stack:
+            root = Path(work)
+            tls = make_tls_material(root, hostnames=("dot.test", *PAGE_NAMES), ip_addresses=(DOT_AT,))
+            secrets = root / "secrets"
+            secrets.mkdir(mode=0o700)
+            (secrets / "lab-ca.pem").write_bytes(tls.ca_file.read_bytes())
+            (secrets / "lab-ca.pem").chmod(0o600)
+            bound: dict[tuple[str, Transport], socket.socket] = {
+                (SENTINEL_AT, "tcp"): sentinel_pair[0],
+                (SENTINEL_AT, "udp"): sentinel_pair[1],
+            }
+            watch = stack.enter_context(sentinel([SENTINEL_AT], udp=True, port=53, bound=bound))
+            public = stack.enter_context(fixture_server(tls, host=PUBLIC_ORIGIN, port=PORT))
+            public.routes.responses["/"] = (200, HTML, PAGE)
+            log = stack.enter_context(refusal_log())
+            looked_up: list[str] = []
+            real = stack.enter_context(_recording_getaddrinfo(looked_up))
+
+            async def run() -> T:
+                dot = await dot_server(DOT_AT, DEFAULT_ZONE, _server_context(tls), bound=dot_socket)
+                customer = await plain_server(CUSTOMER_AT, CUSTOMER_ZONE, bound=customer_pair)
+                system_dns = [
+                    await plain_server(address, SYSTEM_ZONE, bound=pair)
+                    for address, pair in zip(nameservers, system_pairs, strict=True)
+                ]
+                try:
+                    async with build_resolver(resolver_settings(), SecretStore(secrets)) as resolver:
+                        lab = Lab(tls, dot, customer, system_dns, watch, public, resolver, log, real, looked_up)
+                        return await scenario(lab)
+                finally:
+                    for server in (dot, customer, *system_dns):
+                        await server.stop()
+
+            result = asyncio.run(run())
+            watch.assert_untouched()
+            return result
+
+    return run_in_namespace([SENTINEL_AT, PUBLIC_ORIGIN, PRIVATE_ORIGIN, *nameservers], body, timeout=LAB_SECONDS)
+
+
+def test_browser_names_resolve_only_at_the_secure_default() -> None:
+    """A page on ``public.test`` loads; only the DoT default was asked, and no plain DNS left the test process.
+
+    Positive control: after the page, a ``getaddrinfo`` in the test process for
+    ``system-only.test`` is answered by the system resolver's nameserver, which
+    records it, so a system lookup made during the page would have been seen.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with lab.worker(scope("public.test")) as browser:
+            outcome = await page_outcome(browser, f"https://public.test:{PORT}/")
+        during_page = {
+            "sentinel_contacts": len(lab.sentinel.contacts),
+            "system_asked": lab.system_asked(),
+            "getaddrinfo_names": lab.names_given_to_getaddrinfo(),
+        }
+        control = await asyncio.to_thread(lab.system_lookup, SYSTEM_ONLY)
+        return {
+            "status": outcome["status"],
+            "title": outcome["title"],
+            "dot_asked": lab.dot.log.names,
+            "customer_asked": lab.customer.log.names,
+            "refusals": lab.log.refusals,
+            "during_page": during_page,
+            "control": control,
+            "system_asked_after_control": lab.system_asked(),
+        }
+
+    result = in_lab(scenario)
+    assert result["status"] == 200
+    assert result["title"] == "script ran"
+    assert set(result["dot_asked"]) == {"public.test"}
+    assert result["customer_asked"] == []
+    assert result["refusals"] == []
+    assert result["during_page"] == {"sentinel_contacts": 0, "system_asked": [], "getaddrinfo_names": []}
+    assert result["control"] == [PUBLIC_ORIGIN]
+    assert result["system_asked_after_control"] == [SYSTEM_ONLY]
+
+
+def test_browser_routed_name_reaches_only_its_route_and_fails_closed() -> None:
+    """A routed name loads while its route is up; with it down, navigation fails and no other resolver is asked."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        with fixture_server(lab.tls, host=PRIVATE_ORIGIN, port=PORT) as private:
+            private.routes.responses["/"] = (200, HTML, PAGE)
+            async with lab.worker(scope(ROUTED, ROUTED_DOWN, private=True)) as browser:
+                up = await page_outcome(browser, f"https://{ROUTED}:{PORT}/")
+                customer_asked = list(lab.customer.log.names)
+                await lab.customer.stop()
+                dot_before = len(lab.dot.log.names)
+                down = await navigation_error(browser, f"https://{ROUTED_DOWN}:{PORT}/")
+                refusals = await lab.log.wait_for(ROUTED_DOWN)
+            hosts_served = [seen.headers.get("host") for seen in private.routes.seen]
+        return {
+            "up": (up["status"], up["title"]),
+            "customer_asked": customer_asked,
+            "down": down,
+            "refusals": {(r.scheme, r.reason) for r in refusals},
+            "dot_asked": lab.dot.log.names,
+            "dot_asked_after_down": lab.dot.log.names[dot_before:],
+            "hosts_served": hosts_served,
+            "sentinel_contacts": len(lab.sentinel.contacts),
+            "system_asked": lab.system_asked(),
+            "getaddrinfo_names": lab.names_given_to_getaddrinfo(),
+        }
+
+    result = in_lab(scenario)
+    assert result["up"] == (200, "script ran")
+    assert set(result["customer_asked"]) == {ROUTED}
+    assert result["down"] is not None
+    assert result["refusals"] == {("https", "the connection failed: OutboundError")}
+    assert not set(result["dot_asked"]) & {ROUTED, ROUTED_DOWN}
+    assert result["dot_asked_after_down"] == []
+    assert result["hosts_served"] == [f"{ROUTED}:{PORT}"]
+    assert result["sentinel_contacts"] == 0
+    assert result["system_asked"] == []
+    assert result["getaddrinfo_names"] == []
+
+
+def test_browser_private_answer_is_refused_unless_allowed() -> None:
+    """A name the default resolver answers with a private address is refused, untouched, unless the scope allows it."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        with sentinel([PRIVATE_ORIGIN], port=SENTINEL_PORT) as watch:
+            async with lab.worker(scope("private.test", port=SENTINEL_PORT)) as browser:
+                denied = await navigation_error(browser, f"https://private.test:{SENTINEL_PORT}/")
+                refusals = await lab.log.wait_for("private.test")
+            watch.assert_untouched()
+        with fixture_server(lab.tls, host=PRIVATE_ORIGIN, port=PORT) as private:
+            private.routes.responses["/"] = (200, HTML, PAGE)
+            async with lab.worker(scope("private.test", private=True)) as browser:
+                allowed = await page_outcome(browser, f"https://private.test:{PORT}/")
+        return {
+            "denied": denied,
+            "refusals": {(r.scheme, r.reason) for r in refusals},
+            "allowed": (allowed["status"], allowed["title"]),
+            "dot_asked": set(lab.dot.log.names),
+            "sentinel_contacts": len(lab.sentinel.contacts),
+            "system_asked": lab.system_asked(),
+            "getaddrinfo_names": lab.names_given_to_getaddrinfo(),
+        }
+
+    result = in_lab(scenario)
+    assert result["denied"] is not None
+    assert result["refusals"] == {("https", "'private.test' resolves to a prohibited address")}
+    assert result["allowed"] == (200, "script ran")
+    assert result["dot_asked"] == {"private.test"}
+    assert result["sentinel_contacts"] == 0
+    assert result["system_asked"] == []
+    assert result["getaddrinfo_names"] == []
+
+
+def test_browser_resolves_nothing_itself() -> None:
+    """A page ``fetch`` to a name only the system resolver can answer fails, and the proxy was given the name.
+
+    Positive control: in the test process, outside the confinement,
+    ``getaddrinfo`` resolves ``system-only.test`` through the system resolver's
+    nameserver, and a request to that address with that name is served. The
+    configured service resolver has no hosts file and its DoT default does not
+    know the name. The proxy's refusal names ``system-only.test``, so Chromium
+    sent the name, not an address it had resolved.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        system_answer = await asyncio.to_thread(lab.system_lookup, SYSTEM_ONLY)
+        control_status = await asyncio.to_thread(lab.system_fetch, SYSTEM_ONLY, "/control")
+        system_asked_before = lab.system_asked()
+        target = f"https://{SYSTEM_ONLY}:{PORT}/fetch"
+        script = f"<script>{ATTEMPT}window.done = attempt('fetch', () => fetch('{target}', {{mode: 'no-cors'}})"
+        script += ".then((r) => 'fetched ' + r.type));</script>"
+        page = f"<!doctype html><title>fetch</title>{script}".encode()
+        lab.public.routes.responses["/fetch.html"] = (200, HTML, page)
+        async with lab.worker(scope("public.test", SYSTEM_ONLY)) as browser:
+            outcome = await page_outcome(browser, f"https://public.test:{PORT}/fetch.html")
+            refusals = await lab.log.wait_for(SYSTEM_ONLY)
+        return {
+            "system_answer": system_answer,
+            "control_status": control_status,
+            "seen": outcome["results"]["fetch"],
+            "refusals": {(r.scheme, r.host, r.reason) for r in refusals},
+            "dot_asked": set(lab.dot.log.names),
+            "paths": [seen.path for seen in lab.public.routes.seen],
+            "sentinel_contacts": len(lab.sentinel.contacts),
+            "system_asked_during_page": lab.system_asked()[len(system_asked_before) :],
+            "getaddrinfo_names": lab.names_given_to_getaddrinfo(),
+        }
+
+    result = in_lab(scenario)
+    assert result["system_answer"] == [PUBLIC_ORIGIN]
+    assert result["control_status"] == 200
+    assert str(result["seen"]).startswith("error: "), result["seen"]
+    assert result["refusals"] == {("https", SYSTEM_ONLY, "the connection failed: OutboundError")}
+    assert result["dot_asked"] == {"public.test", SYSTEM_ONLY}
+    assert result["paths"] == ["/control", "/fetch.html"]
+    assert result["sentinel_contacts"] == 0
+    assert result["system_asked_during_page"] == []
+    assert result["getaddrinfo_names"] == []

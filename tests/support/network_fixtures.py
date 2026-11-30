@@ -11,6 +11,10 @@ connections one at a time, in order, so when the probe is answered, every
 earlier contact on that listener has been recorded. A listener that does not
 answer, or that hit an error while accepting or receiving, fails the
 assertion: a dead or faulty sentinel cannot produce a false pass.
+
+A listener normally binds its own socket. ``bound`` hands the sentinel sockets
+bound earlier instead, for a test that binds a privileged port while it still
+may and then drops to an unprivileged user before the listeners start.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ import select
 import socket
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Literal
@@ -68,12 +72,17 @@ def _sockaddr(address: str, port: int) -> tuple[str, int] | tuple[str, int, int,
 
 
 class _Listener:
-    def __init__(self, sentinel: Sentinel, address: str, transport: Transport, port: int) -> None:
+    def __init__(
+        self, sentinel: Sentinel, address: str, transport: Transport, port: int, bound: socket.socket | None = None
+    ) -> None:
         self.address = address
         self.transport = transport
-        kind = socket.SOCK_STREAM if transport == "tcp" else socket.SOCK_DGRAM
-        self.socket = socket.socket(_family(address), kind)
-        self.socket.bind(_sockaddr(address, port))
+        if bound is None:
+            kind = socket.SOCK_STREAM if transport == "tcp" else socket.SOCK_DGRAM
+            self.socket = socket.socket(_family(address), kind)
+            self.socket.bind(_sockaddr(address, port))
+        else:
+            self.socket = bound
         if transport == "tcp":
             self.socket.listen(16)
         self.port: int = self.socket.getsockname()[1]
@@ -150,15 +159,24 @@ class _Listener:
 class Sentinel:
     """Listeners on loopback addresses that record every contact."""
 
-    def __init__(self, addresses: Sequence[str], *, udp: bool, port: int = 0) -> None:
+    def __init__(
+        self,
+        addresses: Sequence[str],
+        *,
+        udp: bool,
+        port: int = 0,
+        bound: Mapping[tuple[str, Transport], socket.socket] | None = None,
+    ) -> None:
         self._lock = threading.Lock()
         self._contacts: list[Contact] = []
         self._listeners: dict[tuple[str, Transport], _Listener] = {}
+        given = bound or {}
         try:
             for address in addresses:
-                self._listeners[(address, "tcp")] = _Listener(self, address, "tcp", port)
+                self._listeners[(address, "tcp")] = _Listener(self, address, "tcp", port, given.get((address, "tcp")))
                 if udp:
-                    self._listeners[(address, "udp")] = _Listener(self, address, "udp", port)
+                    udp_socket = given.get((address, "udp"))
+                    self._listeners[(address, "udp")] = _Listener(self, address, "udp", port, udp_socket)
         except BaseException:
             self.close()
             raise
@@ -216,8 +234,16 @@ class Sentinel:
 
 
 @contextmanager
-def sentinel(addresses: Sequence[str] = ("127.0.0.1",), *, udp: bool = False, port: int = 0) -> Iterator[Sentinel]:
+def sentinel(
+    addresses: Sequence[str] = ("127.0.0.1",),
+    *,
+    udp: bool = False,
+    port: int = 0,
+    bound: Mapping[tuple[str, Transport], socket.socket] | None = None,
+) -> Iterator[Sentinel]:
     """Listen on loopback ``addresses`` (TCP, and UDP if ``udp``) and record every contact.
+
+    ``bound`` maps an (address, transport) pair to a socket already bound there, used in place of a new one.
 
     ``port`` 0 picks a free port per listener. A non-loopback address is
     refused, except inside a private network namespace set up by
@@ -232,7 +258,7 @@ def sentinel(addresses: Sequence[str] = ("127.0.0.1",), *, udp: bool = False, po
             raise ValueError(f"a sentinel listens on loopback addresses only, not {address}")
         if ipaddress.ip_address(address).version == 6 and not ipv6_loopback_available():
             pytest.skip("BLOCKED: no IPv6 loopback on this host")
-    watch = Sentinel(addresses, udp=udp, port=port)
+    watch = Sentinel(addresses, udp=udp, port=port, bound=bound)
     try:
         yield watch
     finally:

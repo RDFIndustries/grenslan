@@ -5,11 +5,16 @@ A zone maps a name to its records, ``(rdtype, value)`` or
 recursive resolver does, so one response can carry a whole alias chain. Every
 fixture records the names it was asked, so tests can show which resolver saw
 which query.
+
+A server normally binds its own socket. ``bound`` hands it sockets bound
+earlier instead, for a test that binds a privileged port while it still may and
+then drops to an unprivileged user before starting the server.
 """
 
 from __future__ import annotations
 
 import asyncio
+import socket
 import ssl
 import struct
 from collections.abc import Callable
@@ -144,23 +149,49 @@ async def _framed(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, zo
         writer.close()
 
 
-async def plain_server(host: str, zone: Zone, *, port: int = 0, truncate_udp: bool = False) -> Running:
-    """Plain DNS over TCP and UDP on one port; ``truncate_udp`` answers every UDP query truncated."""
+async def plain_server(
+    host: str,
+    zone: Zone,
+    *,
+    port: int = 0,
+    truncate_udp: bool = False,
+    bound: tuple[socket.socket, socket.socket] | None = None,
+) -> Running:
+    """Plain DNS over TCP and UDP on one port; ``truncate_udp`` answers every UDP query truncated.
+
+    ``bound`` is a bound (TCP, UDP) socket pair to serve on in place of ``host`` and ``port``.
+    """
     running = Running(Log(), 0)
-    tcp = await asyncio.start_server(lambda r, w: _framed(r, w, zone, running), host, port)
+    handler = lambda r, w: _framed(r, w, zone, running)  # noqa: E731 - one handler for either way of binding
+    if bound is None:
+        tcp = await asyncio.start_server(handler, host, port)
+    else:
+        tcp = await asyncio.start_server(handler, sock=bound[0])
     running.port = tcp.sockets[0].getsockname()[1]
     loop = asyncio.get_running_loop()
-    udp, _ = await loop.create_datagram_endpoint(
-        lambda: _Udp(zone, running.log, truncate_udp), local_addr=(host, running.port)
-    )
+    if bound is None:
+        udp, _ = await loop.create_datagram_endpoint(
+            lambda: _Udp(zone, running.log, truncate_udp), local_addr=(host, running.port)
+        )
+    else:
+        udp, _ = await loop.create_datagram_endpoint(lambda: _Udp(zone, running.log, truncate_udp), sock=bound[1])
     running.closers += [tcp, udp]
     return running
 
 
-async def dot_server(host: str, zone: Zone, context: ssl.SSLContext, *, port: int = 0) -> Running:
-    """DNS-over-TLS (RFC 7858): length-framed messages over TLS, many per connection."""
+async def dot_server(
+    host: str, zone: Zone, context: ssl.SSLContext, *, port: int = 0, bound: socket.socket | None = None
+) -> Running:
+    """DNS-over-TLS (RFC 7858): length-framed messages over TLS, many per connection.
+
+    ``bound`` is a bound TCP socket to serve on in place of ``host`` and ``port``.
+    """
     running = Running(Log(), 0)
-    server = await asyncio.start_server(lambda r, w: _framed(r, w, zone, running), host, port, ssl=context)
+    handler = lambda r, w: _framed(r, w, zone, running)  # noqa: E731 - one handler for either way of binding
+    if bound is None:
+        server = await asyncio.start_server(handler, host, port, ssl=context)
+    else:
+        server = await asyncio.start_server(handler, sock=bound, ssl=context)
     running.port = server.sockets[0].getsockname()[1]
     running.closers.append(server)
     return running

@@ -202,3 +202,19 @@ asserts = "a resolver identity failure fails the lookup without any query to ano
 [[R-G25.negative]]
 test = "tests/unit/network/test_resolver_boundaries.py::test_private_answer_is_denied_unless_the_destination_allows_it"
 asserts = "a private answer reaches no private address unless the destination allows private addresses"
+
+[[R-G25.negative]]
+test = "tests/integration/browser/test_browser_resolver.py::test_browser_names_resolve_only_at_the_secure_default"
+asserts = "a browser page's names are asked only of the DoT default: no plain-DNS query reaches the system-resolver sentinel and getaddrinfo is never given a name, while a system lookup does reach that sentinel"
+
+[[R-G25.negative]]
+test = "tests/integration/browser/test_browser_resolver.py::test_browser_routed_name_reaches_only_its_route_and_fails_closed"
+asserts = "a browser's routed name loads through its route and, with the route's resolver down, fails without any query to the default resolver or the system-resolver sentinel"
+
+[[R-G25.negative]]
+test = "tests/integration/browser/test_browser_resolver.py::test_browser_private_answer_is_refused_unless_allowed"
+asserts = "a browser navigation to a name answered with a private address is refused without contact to that address unless the destination allows private addresses, when it loads"
+
+[[R-G25.negative]]
+test = "tests/integration/browser/test_browser_resolver.py::test_browser_resolves_nothing_itself"
+asserts = "a browser page's fetch to a name only the system resolver can answer fails: the proxy is given the name, not an address, and the service resolver, which cannot answer it, refuses it"
