@@ -183,6 +183,15 @@ def test_child_shares_the_launchers_process_group(tmp_path: Path) -> None:
     assert result.stdout.strip() == "True", result.stderr
 
 
+def _is_running(pid: int) -> bool:
+    """False once the process is gone or is a zombie, which an orphan stays under a PID 1 that never reaps."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
 @pytest.mark.gate("R-G15")
 def test_killing_the_launchers_group_stops_grandchildren(tmp_path: Path) -> None:
     pid_file = tmp_path / "grandchild.pid"
@@ -205,9 +214,7 @@ def test_killing_the_launchers_group_stops_grandchildren(tmp_path: Path) -> None
         launcher.wait(timeout=10)
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
-            try:
-                os.kill(grandchild, 0)
-            except ProcessLookupError:
+            if not _is_running(grandchild):
                 return
             time.sleep(0.1)
         os.kill(grandchild, signal.SIGKILL)

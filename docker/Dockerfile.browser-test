@@ -40,7 +40,7 @@ RUN cd /tmp/lock \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libatomic1 \
     && /opt/grenslan/venv/bin/playwright install --with-deps --only-shell chromium \
-    && apt-get install -y --no-install-recommends libnss3-tools \
+    && apt-get install -y --no-install-recommends libnss3-tools iproute2 \
     && rm -rf /var/lib/apt/lists/* \
     && echo "${CHROMIUM_SHA256}  ${CHROMIUM_EXECUTABLE}" | sha256sum --check - \
     && chmod -R a-w /opt/ms-playwright

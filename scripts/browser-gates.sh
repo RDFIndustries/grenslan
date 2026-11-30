@@ -16,17 +16,24 @@ mkdir -p evidence/browser
 chmod 0777 evidence/browser
 
 # Only tests, scripts and pyproject.toml are mounted, so modules that read other
-# repository files at import time cannot be collected here; none is gate evidence for these gates.
+# repository files at import time cannot be collected here. They carry the
+# gates F-G01, F-G02, F-G16, F-G19 and F-G20, which scripts/check.sh runs.
 IGNORED=(
     --ignore=tests/integration/gates/test_independent_client.py
     --ignore=tests/unit/contracts
     --ignore=tests/unit/packaging
 )
 
+# /run is a small writable tmpfs for HOME and decoy files: the worker's private
+# root replaces /tmp and /dev/shm, so tests need a writable place outside them.
+# It adds no privilege.
+STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
 RUN=(
     docker run --rm
     --network none --read-only
     --tmpfs /tmp:rw,nosuid,nodev,size=512m --shm-size=256m
+    --tmpfs /run:rw,nosuid,nodev,size=16m,mode=1777 -e HOME=/run
     --cap-drop ALL --security-opt no-new-privileges
     --user 10001:10001 --security-opt seccomp=docker/seccomp.json
     -v "$ROOT/pyproject.toml:/src/pyproject.toml:ro"
@@ -44,7 +51,7 @@ status=0
 
 IMAGE_ID="$(docker image inspect --format '{{.Id}}' grenslan:browser-test)" \
 COMMAND="${RUN[*]}" \
-DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+DATE="$STARTED" \
 python3 -c '
 import json, os
 record = {"image": os.environ["IMAGE_ID"], "command": os.environ["COMMAND"], "date": os.environ["DATE"]}

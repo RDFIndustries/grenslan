@@ -100,6 +100,8 @@ Playwright is an optional extra until the redistribution review (G11) is resolve
 | playwright | 1.65.2 | Apache-2.0 | direct, optional extra `browser`; its wheel bundles a Node.js driver |
 | greenlet | 3.5.6 | MIT AND PSF-2.0 | transitive, via playwright; compiled C extension |
 
+The test image also installs Debian `iproute2` (for the network-namespace tests), `libatomic1`, `libnss3-tools` and Chromium's runtime libraries; these are not in the release image.
+
 Playwright 1.65.2 depends only on greenlet; `pyee` is not required by this version and is not in `uv.lock`.
 
 Advisory review on 2026-11-30: each exact version was queried against OSV (`https://api.osv.dev/v1/query`, ecosystem PyPI) with `playwright` 1.65.2 and `greenlet` 3.5.6. Both queries returned no vulnerabilities. This reviews the Python packages only; advisories for the Chromium build and the Debian packages in the test image are not covered.
