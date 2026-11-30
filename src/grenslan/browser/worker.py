@@ -9,10 +9,11 @@ server:
 - A ``BrowserEgressProxy`` with the worker's own scope, tunnel limit and byte
   budget listens on ``egress.sock``. It is the browser's only way out.
 - ``python -m grenslan.workers.confine`` runs Playwright's Node with
-  ``launch_server.js`` in new user, network and mount namespaces with a
-  private, mostly read-only root. Inside, ``127.0.0.1:3128`` relays to the
-  proxy; the launcher's owner-only ``control.sock`` relays to the browser
-  server's port inside, and nothing else is accepted inbound.
+  ``launch_server.js`` in new user, network, mount and PID namespaces with a
+  private, mostly read-only root whose ``/proc`` lists only the worker's own
+  processes. Inside, ``127.0.0.1:3128`` relays to the proxy; the launcher's
+  owner-only ``control.sock`` relays to the browser server's port inside, and
+  nothing else is accepted inbound.
 - The launch options travel on standard input, so the server's random
   WebSocket path appears in no command line or environment. Playwright
   connects to ``ws+unix://<control.sock>:<path>``; a client without the path
@@ -23,9 +24,11 @@ the server reports a launch error, or a sandboxed renderer cannot be seen in
 ``/proc`` within the startup timeout, the worker is stopped and
 ``BrowserWorkerUnavailable`` is raised; there is no unconfined or unsandboxed
 fallback. Stopping closes the connection, signals the launcher's process
-group and the browser's (Playwright starts Chromium in a group of its own,
-and its processes would otherwise outlive the launcher), stops the proxy and
-removes the directory.
+group and the browser's (Playwright starts Chromium in a group of its own),
+waits until no process is left in the worker's PID namespace, stops the
+proxy and removes the directory. The launcher's group holds the namespace's
+init, and when the init dies the kernel kills every process in the
+namespace, so a process that left both groups ends too.
 
 The navigation timeout and screenshot cap are carried in ``WorkerSettings``
 for the code that drives pages to apply; the worker itself enforces the
@@ -142,6 +145,31 @@ def _worker_group_alive(group: int) -> bool:
     return False
 
 
+def _namespace_alive(namespace: str) -> bool:
+    """Whether a running (not zombie) process is in PID namespace ``namespace``, a ``pid:[inode]`` link."""
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if os.readlink(entry / "ns" / "pid") != namespace:
+                continue
+            if (entry / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
+                return True
+        except (OSError, IndexError):
+            continue
+    return False
+
+
+def _children_pid_namespace(launcher: int) -> str | None:
+    """The PID namespace the launcher's init runs in, or None if it cannot be read or is not yet a new one."""
+    try:
+        namespace = os.readlink(f"/proc/{launcher}/ns/pid_for_children")
+        own = os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return None
+    return namespace if namespace != own else None
+
+
 def _signal_group(group: int, number: signal.Signals) -> None:
     """Send ``number`` to ``group`` if it still belongs to a worker; a refused or late signal is logged, not raised."""
     if not _worker_group_alive(group):
@@ -164,6 +192,7 @@ class BrowserWorker:
         self.directory = parent / f"grenslan-browser-{self.worker_id}"
         self.process_group: int | None = None
         self.browser_process_group: int | None = None
+        self.pid_namespace: str | None = None
         self._proxy = BrowserEgressProxy(
             policy,
             resolver=resolver,
@@ -308,6 +337,9 @@ class BrowserWorker:
         except (BrokenPipeError, ConnectionResetError):
             pass  # the launcher exited before reading; its status is reported below
         await self._await_server(process, process.stdout, deadline)
+        self.pid_namespace = _children_pid_namespace(process.pid)
+        if self.pid_namespace is None:
+            raise BrowserWorkerUnavailable("the browser server reported ready but its PID namespace was not found")
         self.browser_process_group = browser_group(process.pid)
         if self.browser_process_group is None:
             raise BrowserWorkerUnavailable("the browser server reported ready but no browser process was found")
@@ -454,6 +486,7 @@ class BrowserWorker:
         finally:
             self.process_group = None
             self.browser_process_group = None
+            self.pid_namespace = None
             tasks, self._tasks = self._tasks, []
             for task in tasks:
                 task.cancel()
@@ -488,11 +521,14 @@ class BrowserWorker:
     async def _end_processes(self, process: asyncio.subprocess.Process) -> None:
         """SIGTERM the launcher's and the browser's process groups, then SIGKILL whatever outlives the grace period.
 
-        Playwright starts Chromium in a process group of its own, so both groups
-        are signalled. The browser's group is taken from start, or looked up now
-        if start ended before it was recorded. A group is signalled only while
-        it still holds one of the worker's processes (``_worker_group_alive``).
+        Killing the launcher's group kills the PID namespace's init, which ends
+        every process in the namespace. Playwright starts Chromium in a process
+        group of its own, and that group is signalled as well. The browser's
+        group and the namespace are taken from start, or looked up now if start
+        ended before they were recorded. A group is signalled only while it
+        still holds one of the worker's processes (``_worker_group_alive``).
         """
+        namespace = self.pid_namespace or _children_pid_namespace(process.pid)
         groups = {process.pid}
         browser = self.browser_process_group or browser_group(process.pid)
         if browser is not None:
@@ -510,8 +546,12 @@ class BrowserWorker:
                 process.kill()
         await process.wait()
         give_up = time.monotonic() + STOP_GRACE_SECONDS
-        while any(map(_worker_group_alive, groups)) and time.monotonic() < give_up:
+        while time.monotonic() < give_up and (
+            any(map(_worker_group_alive, groups)) or (namespace is not None and _namespace_alive(namespace))
+        ):
             await asyncio.sleep(0.1)
         for group in groups:
             if _worker_group_alive(group):
                 logger.warning("browser worker %s: processes of group %d survived SIGKILL", self.worker_id, group)
+        if namespace is not None and _namespace_alive(namespace):
+            logger.warning("browser worker %s: processes of its PID namespace survived SIGKILL", self.worker_id)

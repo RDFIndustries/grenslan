@@ -16,26 +16,38 @@ Two options serve workers that need more than an outbound route.
 owner-only Unix socket, created in the caller's filesystem view, each of whose
 connections is relayed to ``127.0.0.1:<control port>`` inside the namespaces
 and to nothing else. ``--rlimit-data`` sets the data-segment limit in the
-launcher, so the child inherits it. The child stays in the launcher's process
-group, so a caller that signals the launcher's group reaches every descendant
-that stays in it. A descendant that starts a process group of its own (Playwright
-starts Chromium detached) must be stopped through that group, which the browser
-worker does.
+process that starts the command, so the command inherits it. The command
+stays in the launcher's process group, so a caller that signals the
+launcher's group reaches every descendant that stays in it. Without
+``--private-root``, a descendant that starts a process group of its own must
+be stopped through that group.
 The child also inherits standard input, so options can be passed without appearing in
 a command line.
 
-``--private-root`` gives the command a private filesystem view. The launcher
-also enters a mount namespace and, before the relays or the command start,
-pivots into a fresh read-only root that holds only: the host's top-level
-``/bin``, ``/sbin`` and ``/lib*`` entries (recreated as symlinks where the host
-has symlinks, bound read-only otherwise), each ``--bind-ro`` path (read-only) and
-``--bind-rw`` path (read-write) at its own absolute path, the ``--etc`` names
-from ``ETC_ALLOWLIST``, a recursive bind of ``/proc``, private ``/tmp`` and
-``/dev/shm`` tmpfs mounts and the ``/dev`` nodes ``null``, ``zero``,
-``random`` and ``urandom``. Nothing else of the host's filesystem is
-reachable, including other Unix sockets. The egress and control sockets are
-opened after the pivot, so they must lie under a bound path. A bind of a
-missing path, or any failed mount, stops the launcher before the command runs.
+``--private-root`` gives the command a private filesystem view and a PID
+namespace of its own. The launcher enters user, network, mount and PID
+namespaces in one call and forks; the child is process 1 (the init) of the new
+PID namespace. The init has the kernel kill it when the launcher exits, brings
+up loopback and, before the relays or the command start, pivots into a fresh
+read-only root that holds only: the host's top-level ``/bin``, ``/sbin`` and
+``/lib*`` entries (recreated as symlinks where the host has symlinks, bound
+read-only otherwise), each ``--bind-ro`` path (read-only) and ``--bind-rw``
+path (read-write) at its own absolute path, the ``--etc`` names from
+``ETC_ALLOWLIST``, a fresh procfs that lists only the namespace's processes,
+private ``/tmp`` and ``/dev/shm`` tmpfs mounts and the ``/dev`` nodes
+``null``, ``zero``, ``random`` and ``urandom``. Nothing else of the host's
+filesystem is reachable, including other Unix sockets. The egress and control
+sockets are opened after the pivot, so they must lie under a bound path. A
+bind of a missing path, or any failed namespace step or mount, exits with
+status 70 before the command runs.
+
+The init then runs the relays and the command, reaps every process that ends
+in the namespace, and exits with the command's status when the command
+exits. The launcher passes SIGTERM and SIGINT to the init, which passes them
+to the command, and exits with the init's status. When the init exits, or is
+killed with the launcher's process group, the kernel kills every process left
+in the namespace, including any that started a process group or session of
+its own.
 
 Standard library only. The namespaces are created first, before any thread
 exists, because a multithreaded process cannot create a user namespace.
@@ -51,10 +63,12 @@ import errno
 import fcntl
 import os
 import resource
+import select
 import signal
 import socket
 import struct
 import sys
+import traceback
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -77,6 +91,7 @@ MS_REC = 0x4000
 MS_PRIVATE = 0x40000
 MS_RELATIME = 0x200000
 MNT_DETACH = 0x2
+PR_SET_PDEATHSIG = 1
 PIVOT_ROOT_SYSCALL = {"x86_64": 155, "aarch64": 41}
 # A user namespace refuses a remount that would clear one of these on a mount
 # inherited from the host, so a read-only remount repeats the source's own.
@@ -105,13 +120,19 @@ class ConfinementError(Exception):
     pass
 
 
-def enter_namespaces(*, new_mount: bool = False) -> None:
+def enter_namespaces(*, private: bool = False) -> None:
+    """Enter new user and network namespaces, and with ``private`` new mount and PID namespaces too.
+
+    The PID namespace holds this process's next child, not this process.
+    """
     uid, gid = os.getuid(), os.getgid()
-    flags = os.CLONE_NEWUSER | os.CLONE_NEWNET | (os.CLONE_NEWNS if new_mount else 0)
+    flags = os.CLONE_NEWUSER | os.CLONE_NEWNET
+    if private:
+        flags |= os.CLONE_NEWNS | os.CLONE_NEWPID
     try:
         os.unshare(flags)
     except OSError as error:
-        kinds = "user, network and mount" if new_mount else "user and network"
+        kinds = "user, network, mount and PID" if private else "user and network"
         raise ConfinementError(f"cannot create {kinds} namespaces: {error.strerror}") from error
     with open("/proc/self/setgroups", "w") as setgroups:
         setgroups.write("deny")
@@ -196,7 +217,8 @@ def _mount_point(target: Path, source: Path) -> None:
 def build_private_root(ro: Sequence[str], rw: Sequence[str], etc: Sequence[str]) -> None:
     """Pivot into a new read-only root holding only the given paths (see the module description).
 
-    Must run inside a new user and mount namespace. Bound paths keep their own
+    Must run as the init of a new PID namespace, inside new user and mount
+    namespaces, so that the fresh procfs can be mounted. Bound paths keep their own
     absolute paths; a parent is bound before anything beneath it.
     """
     binds = [(os.path.normpath(path), True) for path in ro] + [(os.path.normpath(path), False) for path in rw]
@@ -228,8 +250,8 @@ def build_private_root(ro: Sequence[str], rw: Sequence[str], etc: Sequence[str])
             _mount_point(new / "etc" / name, host)
             mounts.bind(str(host), new / "etc" / name, read_only=True)
     (new / "proc").mkdir()
-    # A fresh procfs needs a PID namespace of its own; the host's is bound instead.
-    mounts.mount("/proc", str(new / "proc"), None, MS_BIND | MS_REC)
+    # This process is the PID namespace's init, so the fresh procfs shows only the namespace's processes.
+    mounts.mount("proc", str(new / "proc"), "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)
     for place, size in TMPFS_SIZES:
         (new / place).mkdir(parents=True)
         mounts.mount("tmpfs", str(new / place), "tmpfs", MS_NOSUID | MS_NODEV, f"mode=1777,size={size}")
@@ -294,9 +316,16 @@ async def _start_control_server(path: str, port: int) -> asyncio.Server:
     return server
 
 
+async def _start_servers(relay_port: int, egress: str, control: tuple[str, int] | None) -> list[asyncio.Server]:
+    relay = await asyncio.start_server(lambda r, w: _relay_connection(egress, r, w), host="127.0.0.1", port=relay_port)
+    servers = [relay]
+    if control:
+        servers.append(await _start_control_server(*control))
+    return servers
+
+
 async def _run(command: Sequence[str], relay_port: int, egress: str, control: tuple[str, int] | None = None) -> int:
-    server = await asyncio.start_server(lambda r, w: _relay_connection(egress, r, w), host="127.0.0.1", port=relay_port)
-    control_server = await _start_control_server(*control) if control else None
+    servers = await _start_servers(relay_port, egress, control)
     child = await asyncio.create_subprocess_exec(*command)
     loop = asyncio.get_running_loop()
     for number in (signal.SIGTERM, signal.SIGINT):
@@ -304,9 +333,141 @@ async def _run(command: Sequence[str], relay_port: int, egress: str, control: tu
     try:
         return await child.wait()
     finally:
-        server.close()
-        if control_server is not None:
-            control_server.close()
+        for server in servers:
+            server.close()
+
+
+async def _run_as_init(
+    command: Sequence[str], relay_port: int, egress: str, control: tuple[str, int] | None = None
+) -> int:
+    """Serve the relays and run the command as the PID namespace's init; return the command's status.
+
+    Every orphan in the namespace becomes this process's child, so it reaps
+    every child that exits, not only the command. When the command exits this
+    returns; once this process exits the kernel kills whatever is left in the
+    namespace. SIGTERM and SIGINT are passed to the command (an init receives
+    only the signals it handles, apart from SIGKILL and SIGSTOP sent from
+    outside the namespace).
+    """
+    servers = await _start_servers(relay_port, egress, control)
+    loop = asyncio.get_running_loop()
+    exited: asyncio.Future[int] = loop.create_future()
+    child = 0
+
+    def reap() -> None:
+        while True:
+            try:
+                pid, status = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                return
+            if pid == 0:
+                return
+            if pid == child and not exited.done():
+                exited.set_result(os.waitstatus_to_exitcode(status))
+
+    def forward(number: signal.Signals) -> None:
+        # Once the command is reaped its PID may belong to another process.
+        if not exited.done():
+            os.kill(child, number)
+
+    loop.add_signal_handler(signal.SIGCHLD, reap)
+    # Python ignores SIGPIPE and SIGXFSZ; the command gets the default actions back, as subprocess gives them.
+    child = os.posix_spawnp(command[0], list(command), os.environ, setsigdef=(signal.SIGPIPE, signal.SIGXFSZ))
+    for number in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(number, forward, number)
+    try:
+        return await exited
+    finally:
+        for server in servers:
+            server.close()
+
+
+def _exit_status(status: int) -> int:
+    """A wait status from ``waitstatus_to_exitcode`` as an exit status: a signal N becomes 128 + N."""
+    return status if status >= 0 else 128 - status
+
+
+def _exit_if_parent_gone(parent_alive: int) -> None:
+    """Have the kernel SIGKILL this process when its parent exits, and stop now if the parent already has.
+
+    ``getppid()`` is 0 for a PID namespace's init, so the parent's liveness
+    is read from a pipe whose write end only the parent holds: once the
+    parent has exited, the read end is at end of file.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0:
+        raise ConfinementError(f"prctl PR_SET_PDEATHSIG: {os.strerror(ctypes.get_errno())}")
+    readable, _, _ = select.select([parent_alive], [], [], 0)
+    if readable:
+        raise ConfinementError("the launcher exited before the namespace was set up")
+
+
+def _namespace_init(arguments: argparse.Namespace, parent_alive: int) -> int:
+    """The PID namespace's init: finish the confinement, then serve the relays and run the command."""
+    try:
+        _exit_if_parent_gone(parent_alive)
+        bring_up_loopback()
+        require_loopback_only()
+        build_private_root(arguments.bind_ro, arguments.bind_rw, arguments.etc)
+    except (ConfinementError, OSError) as error:
+        print(f"confinement failed: {error}", file=sys.stderr)
+        return NAMESPACE_UNAVAILABLE
+    finally:
+        os.close(parent_alive)
+    if arguments.probe:
+        return 0
+    if arguments.rlimit_data is not None:
+        resource.setrlimit(resource.RLIMIT_DATA, (arguments.rlimit_data, arguments.rlimit_data))
+    control = (arguments.control_socket, arguments.control_port) if arguments.control_socket else None
+    return _exit_status(
+        asyncio.run(_run_as_init(arguments.command, arguments.relay_port, arguments.egress_socket, control))
+    )
+
+
+def _wait_for_init(init: int) -> int:
+    """Pass SIGTERM and SIGINT to the namespace's init until it exits, then return its exit status."""
+
+    def forward(number: int, _frame: object) -> None:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(init, number)
+
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, forward)
+    # Wait without reaping, so the PID cannot be reused while signals are still passed to it.
+    os.waitid(os.P_PID, init, os.WEXITED | os.WNOWAIT)
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, signal.SIG_DFL)
+    _, status = os.waitpid(init, 0)
+    return _exit_status(os.waitstatus_to_exitcode(status))
+
+
+def _run_private(arguments: argparse.Namespace) -> int:
+    """Enter all four namespaces, start the PID namespace's init and wait for it.
+
+    The init (the PID namespace's process 1) does the rest of the work. When it
+    exits, the kernel kills every process left in the namespace, including any
+    that left the launcher's process group. It dies with this process.
+    """
+    try:
+        enter_namespaces(private=True)
+        parent_alive, keep_alive = os.pipe()
+        init = os.fork()
+    except (ConfinementError, OSError) as error:
+        print(f"confinement failed: {error}", file=sys.stderr)
+        return NAMESPACE_UNAVAILABLE
+    if init == 0:
+        status = 1
+        try:
+            os.close(keep_alive)
+            status = _namespace_init(arguments, parent_alive)
+        except BaseException:  # noqa: BLE001 - nothing may unwind past the fork into the caller's code
+            traceback.print_exc()
+        finally:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(status)
+    os.close(parent_alive)
+    return _wait_for_init(init)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -316,7 +477,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--control-socket", help="owner-only Unix socket relayed to --control-port inside")
     parser.add_argument("--control-port", type=int, help="loopback port inside the namespaces for --control-socket")
     parser.add_argument("--rlimit-data", type=int, help="data-segment limit in bytes, inherited by the command")
-    parser.add_argument("--private-root", action="store_true", help="run the command in a private filesystem view")
+    parser.add_argument(
+        "--private-root", action="store_true", help="run the command in a private filesystem view and PID namespace"
+    )
     parser.add_argument("--bind-ro", action="append", default=[], metavar="PATH", help="bind PATH read-only")
     parser.add_argument("--bind-rw", action="append", default=[], metavar="PATH", help="bind PATH read-write")
     parser.add_argument("--etc", action="append", default=[], choices=ETC_ALLOWLIST, help="include /etc/ETC")
@@ -325,15 +488,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     if not arguments.private_root and (arguments.bind_ro or arguments.bind_rw or arguments.etc):
         parser.error("--bind-ro, --bind-rw and --etc require --private-root")
+    if arguments.private_root:
+        if not arguments.probe and not arguments.command:
+            parser.error("a command is required")
+        if (arguments.control_socket is None) != (arguments.control_port is None):
+            parser.error("--control-socket and --control-port go together")
+        return _run_private(arguments)
     try:
-        if arguments.private_root:
-            enter_namespaces(new_mount=True)
-        else:
-            enter_namespaces()
+        enter_namespaces()
         bring_up_loopback()
         require_loopback_only()
-        if arguments.private_root:
-            build_private_root(arguments.bind_ro, arguments.bind_rw, arguments.etc)
     except (ConfinementError, OSError) as error:
         print(f"confinement failed: {error}", file=sys.stderr)
         return NAMESPACE_UNAVAILABLE
@@ -346,8 +510,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments.rlimit_data is not None:
         resource.setrlimit(resource.RLIMIT_DATA, (arguments.rlimit_data, arguments.rlimit_data))
     control = (arguments.control_socket, arguments.control_port) if arguments.control_socket else None
-    status = asyncio.run(_run(arguments.command, arguments.relay_port, arguments.egress_socket, control))
-    return status if status >= 0 else 128 - status
+    return _exit_status(asyncio.run(_run(arguments.command, arguments.relay_port, arguments.egress_socket, control)))
 
 
 if __name__ == "__main__":

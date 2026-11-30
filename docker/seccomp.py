@@ -17,10 +17,10 @@ Bundled SearXNG (SEARXNG-EGRESS.md S1, S2):
 
 Private worker root (``grenslan.workers.confine --private-root``):
 
-- ``unshare(CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS)``: the launcher's user,
-  network and mount namespaces in one call.
-- ``mount``, ``umount2``, ``pivot_root``: the launcher builds a private root
-  in its own mount namespace and enters it.
+- ``unshare(CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID)``: the
+  launcher's user, network, mount and PID namespaces in one call.
+- ``mount``, ``umount2``, ``pivot_root``: the PID namespace's init builds a
+  private root, with a fresh procfs, in its own mount namespace and enters it.
 
 Chromium's own sandbox (RETRIEVAL-VALIDATION.md S5.3 lists the calls
 measured from Chrome Headless Shell):
@@ -94,8 +94,8 @@ CONFINEMENT_RULES: list[dict[str, Any]] = [
     ),
     _flags(
         "unshare",
-        CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS,
-        "Grenslan: worker launcher's user, network and mount namespaces",
+        CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID,
+        "Grenslan: worker launcher's user, network, mount and PID namespaces",
     ),
     _flags("clone", CLONE_NEWUSER | SIGCHLD, "Grenslan: Chromium sandbox probe for user namespace support"),
     _flags(

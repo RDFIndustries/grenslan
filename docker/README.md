@@ -49,7 +49,7 @@ Grenslan starts SearXNG in a new user and network namespace that contains only l
 
 `seccomp.json` is Docker's default plus these rules (the explanation of each is in `seccomp.py`):
 - `unshare` with flags exactly `CLONE_NEWUSER | CLONE_NEWNET`, for SearXNG's confinement.
-- `unshare` with flags exactly `CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS`, and `mount`, `umount2` and `pivot_root`, for the private root that browser and parser workers are given.
+- `unshare` with flags exactly `CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID`, and `mount`, `umount2` and `pivot_root`, for the private root and PID namespace that browser and parser workers are given. The PID namespace lets the private root mount a fresh `/proc` that lists only the worker's own processes, and when its first process dies the kernel ends every process in it.
 - `clone` with flags exactly `CLONE_NEWUSER | SIGCHLD`, `CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET | SIGCHLD` or `CLONE_NEWPID | SIGCHLD`, `unshare` with exactly `CLONE_NEWUSER`, and `chroot`, for Chromium's own sandbox (measured in RETRIEVAL-VALIDATION.md §5.3).
 
 Every other flag combination is still refused, including either flag alone or with extra namespaces. `mount`, `umount2`, `pivot_root` and `chroot` take pointer arguments, which seccomp cannot filter, so they are allowed unconditionally. The kernel still refuses them to a process without `CAP_SYS_ADMIN` (`CAP_SYS_CHROOT` for `chroot`) in the user namespace that owns its mount namespace, so in the container's own namespaces they remain refused. They work only inside a user namespace the process created itself.

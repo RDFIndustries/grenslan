@@ -1,9 +1,10 @@
 """The launcher's private filesystem view (RETRIEVAL-VALIDATION §5.9, gate R-G15).
 
-With ``--private-root`` the launcher also enters a mount namespace and pivots
-into a root that holds only the paths it was told to bind. These tests start
-real namespaces; a host that refuses mount namespaces to an unprivileged user
-reports them as blocked rather than passing them.
+With ``--private-root`` the launcher also enters mount and PID namespaces and
+pivots into a root that holds only the paths it was told to bind, with a fresh
+procfs that shows only the namespace's own processes. These tests start real
+namespaces; a host that refuses them to an unprivileged user reports them as
+blocked rather than passing them.
 """
 
 from __future__ import annotations
@@ -11,11 +12,14 @@ from __future__ import annotations
 import errno
 import json
 import os
+import secrets
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator, Sequence
+import time
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 import pytest
@@ -46,7 +50,7 @@ def runtime_binds() -> list[str]:
 @pytest.fixture(autouse=True)
 def mount_namespaces_available(tmp_path: Path) -> None:
     if launch(tmp_path, probe=True).returncode == NAMESPACE_UNAVAILABLE:
-        pytest.skip("BLOCKED: mount namespaces unavailable here")
+        pytest.skip("BLOCKED: mount and PID namespaces unavailable here")
 
 
 @pytest.fixture
@@ -160,13 +164,13 @@ def test_a_bind_of_a_missing_path_fails_closed(tmp_path: Path, worker: Path) -> 
 PROC = """
 import json, os, sys
 results = []
-for path in sys.argv[1:] + [f"/proc/{os.getppid()}/root", f"/proc/{os.getppid()}/cwd"]:
+for path in sys.argv[1:]:
     for attempt in (os.listdir, os.readlink, os.stat):
         try:
             attempt(path)
             results.append(f"{attempt.__name__} {path}: allowed")
-        except PermissionError:
-            results.append("denied")
+        except (PermissionError, FileNotFoundError):
+            results.append("unreachable")
         except OSError as error:
             results.append(f"{attempt.__name__} {path}: {type(error).__name__}")
 print(json.dumps(results))
@@ -185,8 +189,146 @@ def test_outside_processes_roots_are_unreachable_through_proc(tmp_path: Path, wo
         result = launch(tmp_path, sys.executable, "-c", PROC, root, cwd, through_root, extra=extra)
         assert result.returncode == 0, result.stderr
         outcomes = json.loads(result.stdout)
-        assert outcomes == ["denied"] * len(outcomes)
-        assert len(outcomes) == 15
+        assert outcomes == ["unreachable"] * len(outcomes)
+        assert len(outcomes) == 9
     finally:
         sibling.kill()
         sibling.wait()
+
+
+def _is_running(pid: int) -> bool:
+    """False once the process is gone or is a zombie (an orphan can stay one under a PID 1 that never reaps)."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+def _running_with(marker: bytes) -> list[int]:
+    """PIDs of running processes, as seen here, whose command line contains ``marker``."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        try:
+            if entry.name.isdigit() and marker in (entry / "cmdline").read_bytes() and _is_running(int(entry.name)):
+                found.append(int(entry.name))
+        except OSError:
+            continue
+    return found
+
+
+def _wait_until(condition: Callable[[], object], seconds: float = 10) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _kill_all(marker: bytes) -> None:
+    for pid in _running_with(marker):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            continue
+
+
+NAMESPACE_VIEW = """
+import json, os
+pids = sorted(int(name) for name in os.listdir("/proc") if name.isdigit())
+lines = {}
+for pid in pids:
+    try:
+        lines[pid] = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\\0", b" ").decode(errors="replace")
+    except OSError:
+        lines[pid] = None
+print(json.dumps({"pid": os.getpid(), "ppid": os.getppid(), "pids": pids, "lines": lines,
+                  "namespace": os.readlink("/proc/self/ns/pid")}))
+"""
+
+
+def test_private_root_runs_the_command_in_its_own_pid_namespace(tmp_path: Path, worker: Path) -> None:
+    marker = f"grenslan-outside-{secrets.token_hex(8)}"
+    outside = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", marker])  # noqa: S603
+    try:
+        assert _wait_until(lambda: _running_with(marker.encode()))
+        extra = [*runtime_binds(), "--bind-rw", str(worker)]
+        result = launch(tmp_path, sys.executable, "-c", NAMESPACE_VIEW, extra=extra)
+    finally:
+        outside.kill()
+        outside.wait()
+    assert result.returncode == 0, result.stderr
+    view = json.loads(result.stdout)
+    assert view["namespace"] != os.readlink("/proc/self/ns/pid")
+    assert view["ppid"] == 1
+    assert view["pids"] == sorted({1, view["pid"]})
+    assert "grenslan.workers.confine" in view["lines"]["1"]
+    assert not any(marker in (line or "") for line in view["lines"].values())
+
+
+DETACHED = """
+import os, subprocess, sys, time
+marker, ready = sys.argv[1], sys.argv[2]
+subprocess.Popen([sys.executable, "-c", "import os, time; os.setsid(); time.sleep(60)", marker + "-detached"])
+open(ready, "w").write("started")
+time.sleep(60)
+"""
+
+
+def _start_launcher(tmp_path: Path, worker: Path, child: str, *arguments: str) -> subprocess.Popen[bytes]:
+    command = [sys.executable, "-m", "grenslan.workers.confine", "--relay-port", "3128"]
+    command += ["--egress-socket", str(tmp_path / "none"), "--private-root", *runtime_binds()]
+    command += ["--bind-rw", str(worker), "--", sys.executable, "-c", child, *arguments]
+    return subprocess.Popen(command, start_new_session=True)  # noqa: S603
+
+
+def test_killing_the_launcher_kills_a_process_that_left_its_group(tmp_path: Path, worker: Path) -> None:
+    marker = f"grenslan-{secrets.token_hex(8)}"
+    detached_marker = f"{marker}-detached".encode()
+    ready = worker / "ready"
+    launcher = _start_launcher(tmp_path, worker, DETACHED, marker, str(ready))
+    try:
+        assert _wait_until(lambda: ready.exists() and len(_running_with(detached_marker)) == 1), "never started"
+        (detached,) = _running_with(detached_marker)
+        assert _wait_until(lambda: os.getpgid(detached) != launcher.pid), "the process never left the group"
+        os.killpg(launcher.pid, signal.SIGKILL)
+        launcher.wait(timeout=10)
+        assert _wait_until(lambda: not _is_running(detached), 5), "a process that left the group survived"
+    finally:
+        if launcher.poll() is None:
+            os.killpg(launcher.pid, signal.SIGKILL)
+            launcher.wait()
+        _kill_all(marker.encode())
+
+
+def _children(parent: int) -> list[int]:
+    found = []
+    for entry in Path("/proc").iterdir():
+        try:
+            if entry.name.isdigit() and (entry / "stat").read_text().rsplit(")", 1)[1].split()[1] == str(parent):
+                found.append(int(entry.name))
+        except (OSError, IndexError):
+            continue
+    return found
+
+
+def test_namespace_init_dies_with_the_launcher(tmp_path: Path, worker: Path) -> None:
+    marker = f"grenslan-command-{secrets.token_hex(8)}"
+    ready = worker / "ready"
+    child = "import sys, time; open(sys.argv[2], 'w').write('started'); time.sleep(60)"
+    launcher = _start_launcher(tmp_path, worker, child, marker, str(ready))
+    try:
+        assert _wait_until(ready.exists), "the command never started"
+        (init,) = _children(launcher.pid)
+        (command,) = _children(init)
+        os.kill(launcher.pid, signal.SIGKILL)
+        launcher.wait(timeout=10)
+        assert _wait_until(lambda: not _is_running(init) and not _is_running(command), 5), (
+            "the namespace outlived its launcher"
+        )
+    finally:
+        if launcher.poll() is None:
+            os.killpg(launcher.pid, signal.SIGKILL)
+            launcher.wait()
+        _kill_all(marker.encode())

@@ -20,8 +20,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
+import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Coroutine
@@ -530,3 +533,120 @@ def test_rlimit_and_heap_flag_reach_the_browser() -> None:
         return {"data": data.split()[3:5], "heap_flag": b"--js-flags=--max-old-space-size=512" in arguments}
 
     assert in_lab(scenario) == {"data": ["2147483648", "2147483648"], "heap_flag": True}
+
+
+def running_with(marker: bytes) -> list[int]:
+    """PIDs of running (not zombie) processes whose command line contains ``marker``."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        try:
+            if not entry.name.isdigit() or marker not in (entry / "cmdline").read_bytes():
+                continue
+            if (entry / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
+                found.append(int(entry.name))
+        except OSError:
+            continue
+    return found
+
+
+def namespace_members(namespace: str) -> list[int]:
+    """PIDs of running processes whose PID namespace is ``namespace`` (a ``pid:[inode]`` link)."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        try:
+            if not entry.name.isdigit() or os.readlink(entry / "ns" / "pid") != namespace:
+                continue
+            if (entry / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
+                found.append(int(entry.name))
+        except OSError:
+            continue
+    return found
+
+
+VIEW = """
+import json, os
+pids = sorted(int(name) for name in os.listdir("/proc") if name.isdigit())
+lines = []
+for pid in pids:
+    try:
+        lines.append(open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\\0", b" ").decode(errors="replace"))
+    except OSError:
+        pass
+print(json.dumps({"pid": os.getpid(), "pids": pids, "lines": lines}))
+"""
+
+
+@pytest.mark.gate("R-G15")
+def test_worker_view_has_no_outside_processes() -> None:
+    """Inside a worker's view, /proc shows neither the service's processes nor another worker's."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with lab.worker() as browser:
+            page = await browser.new_page()
+            await page.goto(PAGE_URL)
+            other_browsers = live_browsers()
+            probe = lab.worker()
+            probe.directory.mkdir(mode=0o700)
+            try:
+                command = [sys.executable, "-m", "grenslan.workers.confine", *probe.confinement_arguments()]
+                command += ["--", sys.executable, "-c", VIEW]
+                completed = await asyncio.to_thread(
+                    subprocess.run, command, capture_output=True, text=True, timeout=60, check=False
+                )
+            finally:
+                shutil.rmtree(probe.directory, ignore_errors=True)
+            await page.close()
+        assert completed.returncode == 0, completed.stderr
+        view = json.loads(completed.stdout)
+        outside = [BROWSER_EXECUTABLE, LAUNCH_SERVER.name, "pytest"]
+        return {
+            "other_browsers": bool(other_browsers),
+            "pids": view["pids"] == sorted({1, view["pid"]}),
+            "seen": [line for line in view["lines"] if any(name in line for name in outside)],
+        }
+
+    assert in_lab(scenario) == {"other_browsers": True, "pids": True, "seen": []}
+
+
+DETACHING_SERVER = """
+'use strict';
+// Starts a process in a session of its own, outside every group the worker signals, then the real server.
+const {{ spawn }} = require('child_process');
+const options = {{ detached: true, stdio: 'ignore' }};
+spawn(process.execPath, ['-e', 'setTimeout(() => {{}}, 600000)', {marker}], options).unref();
+require({server});
+"""
+
+
+@pytest.mark.gate("R-G15")
+def test_stop_kills_a_browser_descendant_that_left_its_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A process inside the worker that left every signalled process group still ends with stop()."""
+    marker = f"grenslan-detached-{secrets.token_hex(8)}"
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        wrapper = lab.work / "detaching" / LAUNCH_SERVER.name
+        wrapper.parent.mkdir()
+        wrapper.write_text(DETACHING_SERVER.format(marker=json.dumps(marker), server=json.dumps(str(LAUNCH_SERVER))))
+        monkeypatch.setattr(worker_module, "LAUNCH_SERVER", wrapper)
+        worker = lab.worker()
+        async with worker:
+            groups = worker_groups(worker)
+            namespace = os.readlink(f"/proc/{groups[0]}/ns/pid_for_children")
+            deadline = time.monotonic() + 10
+            while not (detached := running_with(marker.encode())) and time.monotonic() < deadline:
+                await asyncio.sleep(0.1)
+            assert len(detached) == 1, detached
+            left_groups = os.getpgid(detached[0]) not in groups
+        try:
+            return {
+                "left_groups": left_groups,
+                "own_namespace": namespace != os.readlink("/proc/self/ns/pid"),
+                "detached_running": running_with(marker.encode()),
+                "in_namespace": namespace_members(namespace),
+            }
+        finally:
+            for pid in running_with(marker.encode()):
+                os.kill(pid, signal.SIGKILL)
+
+    result = in_lab(scenario)
+    assert result == {"left_groups": True, "own_namespace": True, "detached_running": [], "in_namespace": []}

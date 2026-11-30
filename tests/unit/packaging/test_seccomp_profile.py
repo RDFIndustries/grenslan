@@ -24,7 +24,7 @@ def flag_rule(name: str, flags: int) -> tuple[list[str], list[dict[str, Any]] | 
 
 EXPECTED_RULES = [
     flag_rule("unshare", NEWUSER | NEWNET),
-    flag_rule("unshare", NEWUSER | NEWNET | NEWNS),
+    flag_rule("unshare", NEWUSER | NEWNET | NEWNS | NEWPID),
     flag_rule("clone", NEWUSER | SIGCHLD),
     flag_rule("clone", NEWUSER | NEWPID | NEWNET | SIGCHLD),
     flag_rule("clone", NEWPID | SIGCHLD),

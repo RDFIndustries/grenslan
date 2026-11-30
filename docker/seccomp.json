@@ -893,11 +893,11 @@
 			"args": [
 				{
 					"index": 0,
-					"value": 1342308352,
+					"value": 1879179264,
 					"op": "SCMP_CMP_EQ"
 				}
 			],
-			"comment": "Grenslan: worker launcher's user, network and mount namespaces"
+			"comment": "Grenslan: worker launcher's user, network, mount and PID namespaces"
 		},
 		{
 			"names": [
