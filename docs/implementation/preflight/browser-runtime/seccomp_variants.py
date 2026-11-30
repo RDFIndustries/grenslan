@@ -11,6 +11,9 @@ plus exact-flag confinement of bundled SearXNG):
   proposed.
 - candidate.json: shipped plus CANDIDATE_RULES.
 - without-<id>.json: candidate minus one rule, for each rule.
+- private-root.json: candidate plus PRIVATE_ROOT_RULES, for a launcher that
+  also gives the worker its own mount namespace and a pivoted root
+  (private_root_spike.py).
 
 Usage: python3 seccomp_variants.py OUT_DIR
 """
@@ -33,6 +36,7 @@ _spec.loader.exec_module(shipped)
 CLONE_NEWUSER = 0x10000000
 CLONE_NEWPID = 0x20000000
 CLONE_NEWNET = 0x40000000
+CLONE_NEWNS = 0x00020000
 SIGCHLD = 17
 
 
@@ -55,6 +59,18 @@ CANDIDATE_RULES: list[dict[str, Any]] = [
      "comment": "Grenslan browser sandbox: chroot into an empty directory (/proc/self/fdinfo/)"},
 ]
 
+# The private-root launcher's calls: one unshare for its user, network and
+# mount namespaces together, then mount, umount2 and pivot_root to build and
+# enter the worker's root. Docker's default allows these three only with
+# CAP_SYS_ADMIN, which the container does not have; inside the new user
+# namespace the kernel checks them against that namespace instead.
+PRIVATE_ROOT_RULES: list[dict[str, Any]] = [
+    _exact("unshare", CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS, "unshare-private-root",
+           "worker launcher's user, network and mount namespaces"),
+    {"id": "private-root-mounts", "names": ["mount", "umount2", "pivot_root"], "action": "SCMP_ACT_ALLOW",
+     "comment": "Grenslan browser worker: build and enter a private root in the worker's own mount namespace"},
+]
+
 DIAGNOSTIC_RULES: list[dict[str, Any]] = [
     {"names": ["clone", "unshare", "chroot"], "action": "SCMP_ACT_ALLOW", "comment": "diagnostic only"},
 ]
@@ -70,7 +86,8 @@ def profiles() -> dict[str, dict[str, Any]]:
     default = json.loads(shipped.DEFAULT.read_text(encoding="utf-8"))
     base = shipped.profile(default)
     result = {"shipped": base, "no-userns": default, "diagnostic": _with(base, DIAGNOSTIC_RULES),
-              "candidate": _with(base, CANDIDATE_RULES)}
+              "candidate": _with(base, CANDIDATE_RULES),
+              "private-root": _with(base, [*CANDIDATE_RULES, *PRIVATE_ROOT_RULES])}
     for rule in CANDIDATE_RULES:
         result[f"without-{rule['id']}"] = _with(base, [r for r in CANDIDATE_RULES if r is not rule])
     return result

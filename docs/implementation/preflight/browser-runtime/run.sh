@@ -7,11 +7,13 @@
 #
 # b0 control relay (harness check)   b1 pin and integrity   b2 sandbox
 # b3 seccomp rules   b4 confined egress   b5 limits
+# b6-control  connect over the control socket's ws+unix:// URL
+# b7-root     the worker in a private mount namespace and pivoted root
 #
 # Building the image downloads Playwright, its headless Chromium shell and
 # Debian packages once; nothing is downloaded when a spike runs.
 #
-# Usage: run.sh b0|b1|b2|b3|b4|b5|all   (from any directory)
+# Usage: run.sh b0|b1|b2|b3|b4|b5|b6-control|b7-root|all   (from any directory)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../../.." && pwd)
@@ -63,8 +65,13 @@ run() {
     b5) EXTRA_DOCKER_ARGS="--memory=4g --memory-swap=4g" in_container "$PROFILES/candidate.json" python limits_spike.py ;;
     b5-control) EXTRA_DOCKER_ARGS="--memory=4g --memory-swap=4g" in_container "$PROFILES/candidate.json" \
           python limits_spike.py --memory-control ;;
+    b6-control) in_container "$PROFILES/candidate.json" python control_spike.py ;;
+    b7-root) for p in private-root candidate; do
+          EXTRA_DOCKER_ARGS="--tmpfs /run:rw,nosuid,nodev,mode=1777,size=1m" \
+            in_container "$PROFILES/$p.json" python private_root_spike.py
+        done ;;
     all) for spike in harness b0 b1 b3 b2 b4-proxy b4 b5; do echo "=== $spike"; run $spike; done ;;
-    *) echo "usage: run.sh b0|b1|b2|b3|b4|b5|all" >&2; exit 2 ;;
+    *) echo "usage: run.sh b0|b1|b2|b3|b4|b5|b6-control|b7-root|all" >&2; exit 2 ;;
   esac
 }
 
@@ -73,5 +80,5 @@ run() {
   trap 'rm -rf "$PROFILES"' EXIT
   build_image
   make_profiles
-  run "${1:?usage: run.sh b0|b1|b2|b3|b4|b5|all}"
+  run "${1:?usage: run.sh b0|b1|b2|b3|b4|b5|b6-control|b7-root|all}"
 )
