@@ -25,12 +25,15 @@ never the name or its answers.
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import logging
 import ssl
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
+from pathlib import Path
 from typing import Protocol
 
 import anyio
@@ -42,7 +45,9 @@ import dns.rdataclass
 import dns.rdatatype
 import httpcore2
 
-from grenslan.network.backend import Resolver
+from grenslan.config.secrets import SecretStore
+from grenslan.network.backend import Resolver, system_resolver
+from grenslan.network.dns_transports import transport_for
 from grenslan.network.errors import OutboundError
 from grenslan.network.resolver_settings import ResolverSettings
 
@@ -51,7 +56,9 @@ __all__ = [
     "MAX_HOSTS_BYTES",
     "ServiceResolver",
     "Transport",
+    "build_resolver",
     "parse_hosts",
+    "read_resolver_cas",
 ]
 
 MAX_CNAME_STEPS = 8
@@ -90,8 +97,8 @@ def _category(error: BaseException) -> str:
         return "tls"
     for candidate in chain:
         if isinstance(candidate, OutboundError):
-            return candidate.kind
-    if isinstance(error, (TimeoutError, httpcore2.TimeoutException)):
+            return candidate.kind if candidate.kind in ("connect", "timeout") else "protocol"
+    if isinstance(error, (TimeoutError, httpcore2.TimeoutException, dns.exception.Timeout)):
         return "timeout"
     if isinstance(error, (httpcore2.ConnectError, OSError, EOFError, anyio.EndOfStream, anyio.BrokenResourceError)):
         return "connect"
@@ -316,3 +323,53 @@ class ServiceResolver:
         transports = ([self._default] if self._default is not None else []) + [t for _, t in self._routes]
         for transport in transports:
             await transport.aclose()
+
+
+def read_resolver_cas(settings: ResolverSettings, secrets: SecretStore) -> dict[str, str]:
+    """Each configured ``ca_ref`` and its checked PEM bundle; raises ``SecretUnavailable``."""
+    servers = ([settings.default] if settings.default is not None else []) + [r.server for r in settings.routes]
+    return {s.ca_ref: secrets.ca_bundle(s.ca_ref) for s in servers if s.ca_ref is not None}
+
+
+def read_hosts(path: Path | None) -> dict[str, list[str]]:
+    """The hosts file's entries; a missing file has none. Raises ``ValueError`` naming the setting only."""
+    if path is None:
+        return {}
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_HOSTS_BYTES + 1)
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        raise ValueError("resolver.hosts_file cannot be read") from None
+    if len(raw) > MAX_HOSTS_BYTES:
+        raise ValueError(f"resolver.hosts_file exceeds {MAX_HOSTS_BYTES} bytes")
+    return parse_hosts(raw.decode("utf-8", errors="replace"))
+
+
+def build_resolver(settings: ResolverSettings | None, secrets: SecretStore) -> AbstractAsyncContextManager[Resolver]:
+    """The service resolver while the context is open: ``system_resolver`` when nothing is configured."""
+    return _opened(settings, secrets)
+
+
+@contextlib.asynccontextmanager
+async def _opened(settings: ResolverSettings | None, secrets: SecretStore) -> AsyncIterator[Resolver]:
+    if settings is None:
+        yield system_resolver
+        return
+    cas = read_resolver_cas(settings, secrets)
+    hosts = read_hosts(settings.hosts_file)
+    timeout = settings.timeout_ms / 1000
+    default = None
+    if settings.default is not None:
+        default = transport_for(settings.default, ca_bundle=cas.get(settings.default.ca_ref or ""), timeout=timeout)
+    routes = [
+        (r.domain, transport_for(r.server, ca_bundle=cas.get(r.server.ca_ref or ""), timeout=timeout))
+        for r in settings.routes
+    ]
+    resolver = ServiceResolver(settings, default=default, routes=routes, hosts=hosts, system=system_resolver)
+    try:
+        yield resolver
+    finally:
+        with anyio.CancelScope(shield=True):
+            await resolver.aclose()
