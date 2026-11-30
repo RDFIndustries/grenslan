@@ -642,8 +642,8 @@ The maintainer approved all seven on 2026-11-29. None adds or changes a decision
 
 | Attribute | Value |
 |---|---|
-| Commits | `2e12b9f`..`df8e669` on branch `r02-direct-http` (`main` was at `2e12b9f`) |
-| Gate report | [`evidence/RETRIEVAL-GATES-2026-11-30-partial.md`](evidence/RETRIEVAL-GATES-2026-11-30-partial.md), at `df8e669`, clean tree |
+| Commits | `2e12b9f`..`c1957da` on branch `r02-direct-http` (`main` was at `2e12b9f`) |
+| Gate report | [`evidence/RETRIEVAL-GATES-2026-11-30-partial-2.md`](evidence/RETRIEVAL-GATES-2026-11-30-partial-2.md), at `c1957da`, clean tree. The earlier [`RETRIEVAL-GATES-2026-11-30-partial.md`](evidence/RETRIEVAL-GATES-2026-11-30-partial.md), at `df8e669`, preceded the review fixes in §6.3 |
 | Host | The reference host of §1.1 (WSL2, Linux 5.15.167.4-microsoft-standard-WSL2, x86_64) |
 
 ### 6.1 What was built
@@ -659,7 +659,7 @@ The maintainer approved all seven on 2026-11-29. None adds or changes a decision
 
 | Command | Result |
 |---|---|
-| `scripts/check.sh --run-slow` | 2062 passed, 0 skipped (lock, ruff, format and mypy clean) |
+| `scripts/check.sh --run-slow` | 2070 passed, 0 skipped (lock, ruff, format and mypy clean), at `c1957da` |
 | `scripts/gate-evidence.sh --milestone retrieval --gate R-G02 --gate R-G12 --gate R-G13` | R-G02 PASS (5 tests), R-G12 PASS (59), R-G13 PASS (47) |
 
 The provider-level SSRF, rebinding and redirect tests were also run against a policy temporarily changed to admit every address: 22 of the 28 failed. The six that still passed are the URL, port, listing and private-exception checks, which do not depend on address rules.
@@ -667,6 +667,12 @@ The provider-level SSRF, rebinding and redirect tests were also run against a po
 ### 6.3 Findings while building
 
 - **httpcore2 logs response headers at DEBUG.** Its transport trace records every response header, cookies included. The service logs at INFO, so nothing was recorded by default, but any operator who set a service-wide DEBUG level would have logged `Set-Cookie` values. `grenslan.network.client` now holds the `httpcore2` logger at INFO; an operator who sets that logger explicitly has chosen otherwise. This applies to every outbound client, not only retrieval (`test_transport_tracing_never_logs_headers`).
+- **Found by the whole-branch review, and fixed with tests that failed first.**
+  - A gzip or deflate body with more input after the end of its stream, in the same chunk, was cut short and reported complete. Every gzip member is now decoded (RFC 1952), and other data after an encoded stream is refused as an encoding failure (`test_every_gzip_member_is_decoded`, `test_data_after_the_encoded_stream_is_refused`).
+  - Repeated `Content-Encoding` header lines were read only from the first; they are now one list, so a stacked coding is refused however it is sent (`test_repeated_content_encoding_lines_are_one_list`).
+  - An exhausted download allowance raised an error from the core call; it is now a `resource_limit` answer before the provider runs (`test_an_exhausted_allowance_is_a_resource_limit`).
+  - A staging write error, such as a full temporary file system, escaped the provider; it is now `resource_limit` or `retrieval_failed` (`test_a_full_disk_is_a_resource_limit`).
+  - No failure path leaks a descriptor (`test_failures_leak_no_descriptor`).
 - **A malformed URL raised out of the policy.** `parse_origin` let `ValueError` from `urlsplit` escape (for example `https://[::1/`), despite its documented `DestinationDenied`. It now denies the URL as malformed; search and discovery callers see a denial too (`test_malformed_url_is_denied_before_lookup`).
 
 ### 6.4 Scope and what is not yet shown
