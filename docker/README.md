@@ -5,7 +5,7 @@ The development and reference image runs Grenslan's service with bundled SearXNG
 | File | Purpose |
 |---|---|
 | `Dockerfile` | The image. The base and uv images are pinned by digest. Dependencies are installed from hash-verified locks. |
-| `seccomp.json` | Grenslan's seccomp profile: Docker's default, plus one rule for SearXNG's confinement. |
+| `seccomp.json` | Grenslan's seccomp profile: Docker's default, plus the namespace and mount rules that SearXNG's confinement, browser workers and their private roots need. |
 | `seccomp-docker-default.json` | Docker's default profile (moby/profiles `seccomp/v0.2.3`, Apache-2.0), which `seccomp.json` is derived from. |
 | `seccomp.py` | Regenerates `seccomp.json`. Run with `--check` to verify it is current. |
 | `NOTICE.md` | Installed as `/usr/share/doc/grenslan/NOTICE.md`, with all third-party notices. |
@@ -47,7 +47,14 @@ Notes:
 
 Grenslan starts SearXNG in a new user and network namespace that contains only loopback. Its only way out is Grenslan's egress proxy, which enforces the configured destinations. Docker's default seccomp profile allows creating namespaces only with `CAP_SYS_ADMIN`.
 
-`seccomp.json` is Docker's default plus one rule. It allows `unshare` only when its flags are exactly `CLONE_NEWUSER | CLONE_NEWNET`. Every other combination is still refused, including either flag alone, or with mount or PID namespaces added. The container needs no added capability and stays non-root.
+`seccomp.json` is Docker's default plus these rules (the explanation of each is in `seccomp.py`):
+- `unshare` with flags exactly `CLONE_NEWUSER | CLONE_NEWNET`, for SearXNG's confinement.
+- `unshare` with flags exactly `CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS`, and `mount`, `umount2` and `pivot_root`, for the private root that browser and parser workers are given.
+- `clone` with flags exactly `CLONE_NEWUSER | SIGCHLD`, `CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET | SIGCHLD` or `CLONE_NEWPID | SIGCHLD`, `unshare` with exactly `CLONE_NEWUSER`, and `chroot`, for Chromium's own sandbox (measured in RETRIEVAL-VALIDATION.md §5.3).
+
+Every other flag combination is still refused, including either flag alone or with extra namespaces. `mount`, `umount2`, `pivot_root` and `chroot` take pointer arguments, which seccomp cannot filter, so they are allowed unconditionally. The kernel still refuses them to a process without `CAP_SYS_ADMIN` (`CAP_SYS_CHROOT` for `chroot`) in the user namespace that owns its mount namespace, so in the container's own namespaces they remain refused. They work only inside a user namespace the process created itself.
+
+The profile allows these calls for every process in the container, not only workers. That is a wider kernel surface than Docker's default, accepted so that workers can have a private root. The container still needs no added capability and stays non-root.
 
 Without the profile, Grenslan still starts, but bundled SearXNG is `unavailable`. It never runs unconfined. The log says why:
 

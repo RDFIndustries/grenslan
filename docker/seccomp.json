@@ -884,6 +884,92 @@
 				}
 			],
 			"comment": "Grenslan: confinement of bundled SearXNG (new user and network namespace only)"
+		},
+		{
+			"names": [
+				"unshare"
+			],
+			"action": "SCMP_ACT_ALLOW",
+			"args": [
+				{
+					"index": 0,
+					"value": 1342308352,
+					"op": "SCMP_CMP_EQ"
+				}
+			],
+			"comment": "Grenslan: worker launcher's user, network and mount namespaces"
+		},
+		{
+			"names": [
+				"clone"
+			],
+			"action": "SCMP_ACT_ALLOW",
+			"args": [
+				{
+					"index": 0,
+					"value": 268435473,
+					"op": "SCMP_CMP_EQ"
+				}
+			],
+			"comment": "Grenslan: Chromium sandbox probe for user namespace support"
+		},
+		{
+			"names": [
+				"clone"
+			],
+			"action": "SCMP_ACT_ALLOW",
+			"args": [
+				{
+					"index": 0,
+					"value": 1879048209,
+					"op": "SCMP_CMP_EQ"
+				}
+			],
+			"comment": "Grenslan: Chromium sandbox zygote in new user, PID and network namespaces"
+		},
+		{
+			"names": [
+				"clone"
+			],
+			"action": "SCMP_ACT_ALLOW",
+			"args": [
+				{
+					"index": 0,
+					"value": 536870929,
+					"op": "SCMP_CMP_EQ"
+				}
+			],
+			"comment": "Grenslan: Chromium sandbox nested PID namespace"
+		},
+		{
+			"names": [
+				"unshare"
+			],
+			"action": "SCMP_ACT_ALLOW",
+			"args": [
+				{
+					"index": 0,
+					"value": 268435456,
+					"op": "SCMP_CMP_EQ"
+				}
+			],
+			"comment": "Grenslan: Chromium sandbox new user namespace"
+		},
+		{
+			"names": [
+				"chroot"
+			],
+			"action": "SCMP_ACT_ALLOW",
+			"comment": "Grenslan: Chromium sandbox chroot into an empty directory"
+		},
+		{
+			"names": [
+				"mount",
+				"umount2",
+				"pivot_root"
+			],
+			"action": "SCMP_ACT_ALLOW",
+			"comment": "Grenslan: worker launcher builds and enters a private root; refused without CAP_SYS_ADMIN in the owning user namespace"
 		}
 	]
 }

@@ -1,4 +1,4 @@
-"""docker/seccomp.json is Docker's default profile plus exactly one confinement rule."""
+"""docker/seccomp.json is Docker's default profile plus exactly the confinement rules."""
 
 from __future__ import annotations
 
@@ -15,23 +15,60 @@ def load(name: str) -> dict[str, Any]:
     return data
 
 
-def test_the_profile_is_dockers_default_plus_one_rule() -> None:
+NEWUSER, NEWNET, NEWNS, NEWPID, SIGCHLD = 0x10000000, 0x40000000, 0x00020000, 0x20000000, 17
+
+
+def flag_rule(name: str, flags: int) -> tuple[list[str], list[dict[str, Any]] | None]:
+    return [name], [{"index": 0, "value": flags, "op": "SCMP_CMP_EQ"}]
+
+
+EXPECTED_RULES = [
+    flag_rule("unshare", NEWUSER | NEWNET),
+    flag_rule("unshare", NEWUSER | NEWNET | NEWNS),
+    flag_rule("clone", NEWUSER | SIGCHLD),
+    flag_rule("clone", NEWUSER | NEWPID | NEWNET | SIGCHLD),
+    flag_rule("clone", NEWPID | SIGCHLD),
+    flag_rule("unshare", NEWUSER),
+    (["chroot"], None),
+    (["mount", "umount2", "pivot_root"], None),
+]
+
+
+def added_rules() -> list[dict[str, Any]]:
+    default, grenslan = load("seccomp-docker-default.json"), load("seccomp.json")
+    assert grenslan["syscalls"][: len(default["syscalls"])] == default["syscalls"]
+    added: list[dict[str, Any]] = grenslan["syscalls"][len(default["syscalls"]) :]
+    return added
+
+
+def test_the_profile_is_dockers_default_plus_the_confinement_rules() -> None:
     default, grenslan = load("seccomp-docker-default.json"), load("seccomp.json")
     assert {k: v for k, v in grenslan.items() if k != "syscalls"} == {
         k: v for k, v in default.items() if k != "syscalls"
     }
-    assert grenslan["syscalls"][: len(default["syscalls"])] == default["syscalls"]
-    added = grenslan["syscalls"][len(default["syscalls"]) :]
-    assert len(added) == 1
-    assert added[0]["names"] == ["unshare"]
-    assert added[0]["action"] == "SCMP_ACT_ALLOW"
-    assert "includes" not in added[0]
-    assert "excludes" not in added[0]
+    added = added_rules()
+    assert [(r["names"], r.get("args")) for r in added] == EXPECTED_RULES
+    for rule in added:
+        assert rule["action"] == "SCMP_ACT_ALLOW"
+        assert rule["comment"]
+        assert "includes" not in rule
+        assert "excludes" not in rule
 
 
-def test_the_rule_allows_only_a_new_user_and_network_namespace() -> None:
-    (rule,) = load("seccomp.json")["syscalls"][-1:]
-    assert rule["args"] == [{"index": 0, "value": os.CLONE_NEWUSER | os.CLONE_NEWNET, "op": "SCMP_CMP_EQ"}]
+def test_no_flag_rule_accepts_other_flags() -> None:
+    for rule in added_rules():
+        for arg in rule.get("args", []):
+            assert arg["op"] == "SCMP_CMP_EQ"
+            assert arg["index"] == 0
+
+
+def test_the_namespace_flag_values_match_the_kernel() -> None:
+    assert (NEWUSER, NEWNET, NEWNS, NEWPID) == (
+        os.CLONE_NEWUSER,
+        os.CLONE_NEWNET,
+        os.CLONE_NEWNS,
+        os.CLONE_NEWPID,
+    )
 
 
 def test_the_default_still_denies_everything_unlisted() -> None:
@@ -43,7 +80,8 @@ def test_the_default_still_denies_everything_unlisted() -> None:
         if rule["action"] == "SCMP_ACT_ALLOW" and not rule.get("args") and not rule.get("includes")
         for name in rule["names"]
     }
-    assert not unconditional & {"unshare", "setns", "mount", "clone3", "bpf", "ptrace"}
+    assert not unconditional & {"unshare", "clone", "setns", "clone3", "bpf", "ptrace"}
+    assert {"chroot", "mount", "umount2", "pivot_root"} <= unconditional
 
 
 def test_the_committed_profile_is_current() -> None:
