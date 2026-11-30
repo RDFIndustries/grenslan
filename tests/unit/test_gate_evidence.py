@@ -555,3 +555,38 @@ def test_an_unreadable_import_fails_the_gate(tmp_path: Path, monkeypatch: pytest
     argv = run_files(tmp_path, [])
     (tmp_path / "results.json").write_text("not json", encoding="utf-8")
     assert gate_evidence.main(argv) == 1
+
+
+def report_text(tmp_path: Path) -> str:
+    return next((tmp_path / "out").iterdir()).read_text(encoding="utf-8")
+
+
+def test_imported_entry_without_gates_is_not_counted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_run(monkeypatch, lambda name: PASS)
+    gate_evidence.main(run_files(tmp_path, [{"node_id": "t::loose", "outcome": "PASS", "doc": "d"}]))
+    assert "t::loose" not in report_text(tmp_path)
+
+
+def test_malformed_gates_fail_every_imported_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_run(monkeypatch, lambda name: PASS)
+    entries: list[Mapping[str, object]] = [
+        {"node_id": "t::ok", "outcome": "PASS", "doc": "d", "gates": ["R-G02"]},
+        {"node_id": "t::bad", "outcome": "PASS", "doc": "d", "gates": 7},
+    ]
+    assert gate_evidence.main(run_files(tmp_path, entries)) == 1
+    assert "`<imported run>`" in report_text(tmp_path)
+
+
+def test_imported_pass_for_another_gate_does_not_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_run(monkeypatch, lambda name: PASS)
+    entries = [{"node_id": "t::other", "outcome": "PASS", "doc": "d", "gates": ["R-G14"]}]
+    gate_evidence.main(run_files(tmp_path, entries))
+    assert "t::other" not in report_text(tmp_path)
+
+
+def test_require_demonstrated_exits_1_for_a_gate_left_not_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_run(monkeypatch, lambda name: PASS)
+    entries = [{"node_id": "t::browser", "outcome": "NOT RUN", "doc": "d", "gates": ["R-G02"]}]
+    argv = run_files(tmp_path, entries)
+    assert gate_evidence.main(argv) == 0
+    assert gate_evidence.main([*argv, "--require-demonstrated"]) == 1
