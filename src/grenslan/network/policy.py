@@ -79,12 +79,22 @@ def parse_origin(url: str) -> tuple[str, str, int]:
 
 @dataclass(frozen=True, slots=True)
 class NetworkPolicy:
+    """The destinations one network scope admits.
+
+    ``retrieval`` marks the scope of a retrieval provider. Only such a scope
+    may reach a listed ``http`` destination that is not a local network
+    destination, and it then connects only to public addresses. ``public_web``
+    never admits plain HTTP, and no other scope reaches a public ``http``
+    destination.
+    """
+
     destinations: frozenset[tuple[str, str, int, bool]]
     public_web: bool
     allow_outbound_http: bool
+    retrieval: bool = False
 
     @classmethod
-    def from_scope(cls, scope: Mapping[str, Any]) -> NetworkPolicy:
+    def from_scope(cls, scope: Mapping[str, Any], *, retrieval: bool = False) -> NetworkPolicy:
         return cls(
             frozenset(
                 (
@@ -97,6 +107,7 @@ class NetworkPolicy:
             ),
             bool(scope["public_web"]),
             bool(scope["allow_outbound_http"]),
+            retrieval,
         )
 
     def check_url(self, url: str) -> Target:
@@ -106,9 +117,11 @@ class NetworkPolicy:
             raise DestinationDenied("plain http is not permitted by the network scope")
         listed = [private for (s, h, p, private) in self.destinations if (s, h, p) == (scheme, host, port)]
         if scheme == "http":
-            if not any(listed):
-                raise DestinationDenied("plain http is permitted only to listed local network destinations")
-            return Target(scheme, host, port, True)
+            if any(listed):
+                return Target(scheme, host, port, True)
+            if listed and self.retrieval:
+                return Target(scheme, host, port, False)
+            raise DestinationDenied("plain http is permitted only to listed local network destinations")
         if listed:
             return Target(scheme, host, port, any(listed))
         if self.public_web and port == DEFAULT_PORTS["https"]:
@@ -126,9 +139,13 @@ class NetworkPolicy:
         host = normalize_host(host)
         listed = [(s, private) for (s, h, p, private) in self.destinations if (h, p) == (host, port)]
         if any(scheme == "http" for scheme, _ in listed):
-            if not (self.allow_outbound_http and any(private for scheme, private in listed if scheme == "http")):
+            if not self.allow_outbound_http:
                 raise DestinationDenied(f"{host}:{port} is not an approved destination")
-            return "local"
+            if any(private for scheme, private in listed if scheme == "http"):
+                return "local"
+            if self.retrieval:
+                return "public"
+            raise DestinationDenied(f"{host}:{port} is not an approved destination")
         if listed:
             return "any" if any(private for _, private in listed) else "public"
         if self.public_web and port == DEFAULT_PORTS["https"]:

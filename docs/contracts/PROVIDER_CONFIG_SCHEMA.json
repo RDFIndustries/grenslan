@@ -186,7 +186,8 @@
                 "maximum": 65535
               },
               "allow_private_address": {
-                "type": "boolean"
+                "type": "boolean",
+                "description": "Permits connections to local network addresses. A plain http destination must set it, except that a public plain http destination is accepted in a network scope used by retrieval providers alone."
               }
             },
             "required": [

@@ -266,6 +266,37 @@ def test_plain_http_destinations_must_be_local_network_destinations() -> None:
     validate_provider_config(config, IMPLEMENTATIONS)
 
 
+def _retrieval_plain_scope(config: dict[str, Any]) -> dict[str, Any]:
+    scope = {
+        "public_web": False,
+        "allow_outbound_http": True,
+        "destinations": [{"scheme": "http", "host": "plain.example.org", "port": 80, "allow_private_address": False}],
+    }
+    config["network_scopes"]["plain_sources"] = scope
+    config["providers"]["http_direct"]["network_scope"] = "plain_sources"
+    return scope
+
+
+def test_public_http_destination_accepted_in_a_retrieval_only_scope() -> None:
+    config = connected_config()
+    _retrieval_plain_scope(config)
+    validate_provider_config(config, IMPLEMENTATIONS)
+
+
+def test_public_http_destination_rejected_when_a_non_retrieval_provider_shares_the_scope() -> None:
+    config = connected_config()
+    _retrieval_plain_scope(config)
+    add_external_provider(config, network_scope="plain_sources", endpoint={"url": "https://api.example.org/v1/"})
+    assert_problem(config, "/network_scopes/plain_sources/destinations/0", "retrieval")
+
+
+def test_public_http_destination_rejected_in_an_unreferenced_scope() -> None:
+    config = connected_config()
+    _retrieval_plain_scope(config)
+    config["providers"]["http_direct"]["network_scope"] = "public_web"
+    assert_problem(config, "/network_scopes/plain_sources/destinations/0", "local network")
+
+
 @pytest.mark.parametrize("mode", ["offline", "internal_only"])
 def test_isolated_modes_deny_public_web_scopes(mode: str) -> None:
     config = connected_config()

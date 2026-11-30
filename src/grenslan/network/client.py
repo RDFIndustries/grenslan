@@ -177,6 +177,8 @@ class OutboundClient:
                 at_credential_origin = False
             sent = list(headers)
             if at_credential_origin and credential is not None:
+                if target.scheme == "http" and not target.allow_private:
+                    raise DestinationDenied("credentials are not sent to public plain-http destinations")
                 sent.extend(credential.headers)
             status, response_headers, content = await self._send(method, url, sent, body, budget_handle)
             location = next((value for key, value in response_headers if key.lower() == "location"), None)

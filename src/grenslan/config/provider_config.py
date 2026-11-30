@@ -117,11 +117,25 @@ class _Checker:
 
     def run(self) -> list[ConfigProblem]:
         for scope_id, scope in self.data["network_scopes"].items():
+            families = {
+                provider["family"]
+                for provider in self.data["providers"].values()
+                if provider.get("network_scope") == scope_id
+            }
             for index, destination in enumerate(scope["destinations"]):
-                if destination["scheme"] == "http" and not destination.get("allow_private_address", False):
+                if destination["scheme"] != "http" or destination.get("allow_private_address", False):
+                    continue
+                location = f"/network_scopes/{scope_id}/destinations/{index}"
+                if not families:
                     self.problem(
-                        f"/network_scopes/{scope_id}/destinations/{index}",
+                        location,
                         "plain http is permitted only to local network destinations; set allow_private_address",
+                    )
+                elif families != {"retrieval"}:
+                    self.problem(
+                        location,
+                        "a public plain http destination is permitted only in a scope used by retrieval providers"
+                        " alone",
                     )
         for provider_id, provider in self.data["providers"].items():
             self.provider(f"/providers/{provider_id}", provider)
