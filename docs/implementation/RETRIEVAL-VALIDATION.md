@@ -642,8 +642,8 @@ The maintainer approved all seven on 2026-11-29. None adds or changes a decision
 
 | Attribute | Value |
 |---|---|
-| Commits | `2e12b9f`..`c1957da` on branch `r02-direct-http` (`main` was at `2e12b9f`) |
-| Gate report | [`evidence/RETRIEVAL-GATES-2026-11-30-partial-2.md`](evidence/RETRIEVAL-GATES-2026-11-30-partial-2.md), at `c1957da`, clean tree. The earlier [`RETRIEVAL-GATES-2026-11-30-partial.md`](evidence/RETRIEVAL-GATES-2026-11-30-partial.md), at `df8e669`, preceded the review fixes in §6.3 |
+| Commits | `2e12b9f`..`d9587e6` (branch `r02-direct-http`, merged to `main`), then `6118ffb` (edge cases, §6.3) |
+| Gate report | [`evidence/RETRIEVAL-GATES-2026-11-30-partial-3.md`](evidence/RETRIEVAL-GATES-2026-11-30-partial-3.md), at `6118ffb`, clean tree. The earlier reports, [`-partial.md`](evidence/RETRIEVAL-GATES-2026-11-30-partial.md) at `df8e669` and [`-partial-2.md`](evidence/RETRIEVAL-GATES-2026-11-30-partial-2.md) at `c1957da`, preceded the fixes in §6.3 |
 | Host | The reference host of §1.1 (WSL2, Linux 5.15.167.4-microsoft-standard-WSL2, x86_64) |
 
 ### 6.1 What was built
@@ -659,7 +659,7 @@ The maintainer approved all seven on 2026-11-29. None adds or changes a decision
 
 | Command | Result |
 |---|---|
-| `scripts/check.sh --run-slow` | 2070 passed, 0 skipped (lock, ruff, format and mypy clean), at `c1957da` |
+| `scripts/check.sh --run-slow` | 2081 passed, 0 skipped (lock, ruff, format and mypy clean), at `6118ffb` |
 | `scripts/gate-evidence.sh --milestone retrieval --gate R-G02 --gate R-G12 --gate R-G13` | R-G02 PASS (5 tests), R-G12 PASS (59), R-G13 PASS (47) |
 
 The provider-level SSRF, rebinding and redirect tests were also run against a policy temporarily changed to admit every address: 22 of the 28 failed. The six that still passed are the URL, port, listing and private-exception checks, which do not depend on address rules.
@@ -673,6 +673,13 @@ The provider-level SSRF, rebinding and redirect tests were also run against a po
   - An exhausted download allowance raised an error from the core call; it is now a `resource_limit` answer before the provider runs (`test_an_exhausted_allowance_is_a_resource_limit`).
   - A staging write error, such as a full temporary file system, escaped the provider; it is now `resource_limit` or `retrieval_failed` (`test_a_full_disk_is_a_resource_limit`).
   - No failure path leaks a descriptor (`test_failures_leak_no_descriptor`).
+- **Edge cases from the same review**, each with a test that failed first (`6118ffb`):
+  - A zlib-wrapped `deflate` body whose first chunk was a single byte was taken for raw deflate and failed; the wrapper check now waits for two bytes.
+  - The `httpcore2` logger is held at INFO only when it has no level of its own, so a level an operator set before `grenslan.network.client` loads is kept.
+  - A redirect's body is read only up to 64 KiB (`REDIRECT_BODY_BYTES`) and then abandoned, so a hostile redirect cannot spend the download budget or limit.
+  - A redirect to a destination the scope forbids is reported as `retrieval_failed`, with the redirect's status, URL and history, rather than as the consumer's `invalid_request`. Nothing is sent to the forbidden destination, as before. A destination denied directly is still `invalid_request`.
+  - An answer with no stored body (a 204 or 304) records no content coding.
+  - Staging writes run in a worker thread, and the core deletes what a refused or unverifiable answer staged, freeing its share of `max_temp_bytes`.
 - **A malformed URL raised out of the policy.** `parse_origin` let `ValueError` from `urlsplit` escape (for example `https://[::1/`), despite its documented `DestinationDenied`. It now denies the URL as malformed; search and discovery callers see a denial too (`test_malformed_url_is_denied_before_lookup`).
 
 ### 6.4 Scope and what is not yet shown
