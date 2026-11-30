@@ -38,3 +38,6 @@ Thumbs.db
 # Local agent planning workspaces and plans; never published.
 .superpowers/
 docs/superpowers/
+
+# Raw output of scripts/browser-gates.sh; the gate report is the durable record.
+/evidence/

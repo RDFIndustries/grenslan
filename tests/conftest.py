@@ -10,6 +10,10 @@ it to run each gate's evidence.
 ``@pytest.mark.slow`` tests are skipped unless ``--run-slow`` is given, so the
 everyday check stays fast. A skipped slow test is reported as not run.
 
+``@pytest.mark.browser`` tests need the pinned headless browser, which only the
+browser test image (``scripts/browser-gates.sh``) contains. Elsewhere they are
+skipped, which is reported as not run.
+
 ``--gate-results PATH`` writes one entry per test (node ID, outcome, the
 first line of its docstring and the gates it is marked for) as JSON for the gate evidence report. A failure
 or error in any phase, or a collection error, is ``FAIL``; a skip or expected
@@ -27,9 +31,11 @@ from typing import Any
 
 import pytest
 
+from browser_fixtures import browser_runtime_available
 from gate_ids import GATE_IDS
 
 _KNOWN = frozenset(GATE_IDS)
+BROWSER_SKIP_REASON = "browser runtime not installed (run scripts/browser-gates.sh)"
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -116,6 +122,11 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         for item in items:
             if item.get_closest_marker("slow") is not None:
                 item.add_marker(skip)
+    if any(item.get_closest_marker("browser") is not None for item in items) and not browser_runtime_available():
+        skip_browser = pytest.mark.skip(reason=BROWSER_SKIP_REASON)
+        for item in items:
+            if item.get_closest_marker("browser") is not None:
+                item.add_marker(skip_browser)
 
 
 def _skip_reason(report: pytest.TestReport) -> str:

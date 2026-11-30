@@ -91,6 +91,19 @@ Identified on 2026-11-27 from the runtime environment `uv export --no-dev` insta
 
 No LGPL or GPL code is compiled into Grenslan's environment.
 
+## Optional extra: browser (Playwright)
+
+Playwright is an optional extra until the redistribution review (G11) is resolved, then a base dependency with the browser stage in the release image. Until then `pip install grenslan[browser]` and `uv sync --extra browser` install it, `uv export --no-dev` without the extra does not, and the release image contains neither Playwright nor a browser. The browser binary and its Debian packages exist only in `docker/Dockerfile.browser-test`, a test image that must not be published.
+
+| Package | Version | Declared licence | Role |
+|---|---|---|---|
+| playwright | 1.65.2 | Apache-2.0 | direct, optional extra `browser`; its wheel bundles a Node.js driver |
+| greenlet | 3.5.6 | MIT AND PSF-2.0 | transitive, via playwright; compiled C extension |
+
+Playwright 1.65.2 depends only on greenlet; `pyee` is not required by this version and is not in `uv.lock`.
+
+Advisory review on 2026-11-30: each exact version was queried against OSV (`https://api.osv.dev/v1/query`, ecosystem PyPI) with `playwright` 1.65.2 and `greenlet` 3.5.6. Both queries returned no vulnerabilities. This reviews the Python packages only; advisories for the Chromium build and the Debian packages in the test image are not covered.
+
 ## Bundled data: ClearURLs rules
 
 Decided by the maintainer on 2026-11-28 (SEARXNG-EGRESS.md T1): Grenslan ships a pinned, unmodified copy of the ClearURLs rules database and uses it to remove tracking parameters from search result URLs.
