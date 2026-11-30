@@ -8,14 +8,33 @@ is byte-for-byte the build the maintainer approved.
 ``as_test_user`` serves the tests that start a worker inside a namespace from
 ``netns_fixtures``: Chromium refuses a sandboxed launch as user 0, so the body
 first moves into a nested user namespace that maps the test's own user back.
+
+The rest serves those tests too: ``refusal_log`` collects the browser egress
+proxy's refusals, ``page_outcome`` and ``navigation_error`` drive a page with
+the ``ATTEMPT`` script helpers, ``run_probe`` runs a command that prints a JSON
+result and ``live_browsers`` lists running browser processes.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import importlib.util
+import json
+import logging
 import os
+import re
+import subprocess
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+from playwright.async_api import Browser, Error
+
+from grenslan.browser.sandbox import BROWSER_EXECUTABLE
 
 # Playwright 1.65.2 pins Chromium revision 1255; the headless shell is the only
 # browser the image installs.
@@ -51,3 +70,125 @@ def as_test_user(uid: int, gid: int) -> None:
     for name, text in (("setgroups", "deny"), ("uid_map", f"{uid} 0 1"), ("gid_map", f"{gid} 0 1")):
         with open(f"/proc/self/{name}", "w") as handle:
             handle.write(text)
+
+
+REFUSAL_WAIT_SECONDS = 10.0
+PAGE_SECONDS = 8.0
+PROXY_LOGGER = "grenslan.network.browser_proxy"
+REFUSAL = re.compile(
+    r"browser egress refused worker=(?P<worker>\S+) scheme=(?P<scheme>\S+) host=(?P<host>\S+) "
+    r"port=(?P<port>\d+) reason=(?P<reason>.*)"
+)
+
+
+@dataclass(frozen=True)
+class Refusal:
+    worker: str
+    scheme: str
+    host: str
+    port: int
+    reason: str
+
+
+class RefusalLog(logging.Handler):
+    """Collects the browser proxy's refusal lines."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.refusals: list[Refusal] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        found = REFUSAL.fullmatch(record.getMessage())
+        if found is not None:
+            worker, scheme, host, port, reason = found.group("worker", "scheme", "host", "port", "reason")
+            self.refusals.append(Refusal(worker, scheme, host, int(port), reason))
+
+    def for_host(self, host: str) -> list[Refusal]:
+        return [refusal for refusal in self.refusals if refusal.host == host]
+
+    async def wait_for(self, host: str, seconds: float = REFUSAL_WAIT_SECONDS) -> list[Refusal]:
+        deadline = time.monotonic() + seconds
+        while not (found := self.for_host(host)) and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+        return found
+
+
+@contextmanager
+def refusal_log() -> Iterator[RefusalLog]:
+    """Collect the browser proxy's refusals while the block runs."""
+    handler = RefusalLog()
+    logger = logging.getLogger(PROXY_LOGGER)
+    logger.addHandler(handler)
+    try:
+        yield handler
+    finally:
+        logger.removeHandler(handler)
+
+
+async def page_outcome(browser: Browser, url: str) -> dict[str, Any]:
+    """Open ``url`` and return its status, title and ``window.results`` once ``window.done`` settles."""
+    page = await browser.new_page()
+    try:
+        response = await page.goto(url)
+        await page.evaluate("window.done || null")
+        return {
+            "status": response.status if response is not None else None,
+            "title": await page.title(),
+            "results": await page.evaluate("window.results || null"),
+        }
+    finally:
+        await page.close()
+
+
+async def navigation_error(browser: Browser, url: str) -> str | None:
+    """The first line of the error a navigation to ``url`` fails with, or None if it loads."""
+    page = await browser.new_page()
+    try:
+        await page.goto(url)
+    except Error as error:
+        return str(error).splitlines()[0]
+    finally:
+        await page.close()
+    return None
+
+
+ATTEMPT = f"""
+window.results = {{}};
+function attempt(name, run) {{
+  const limit = new Promise((_, fail) => setTimeout(() => fail(new Error('timeout')), {int(PAGE_SECONDS * 1000)}));
+  return Promise.race([run(), limit]).then(
+    (value) => {{ window.results[name] = value; }},
+    (error) => {{ window.results[name] = 'error: ' + error.message; }});
+}}
+function socket(url) {{
+  return new Promise((done, fail) => {{
+    const ws = new WebSocket(url);
+    ws.onopen = () => ws.send('hello ' + url);
+    ws.onmessage = (event) => {{ done('echoed: ' + event.data); ws.close(); }};
+    ws.onerror = () => fail(new Error('websocket error'));
+  }});
+}}
+"""
+
+
+async def run_probe(command: list[str]) -> dict[str, Any]:
+    """Run a probe command and return the JSON object it prints last."""
+    completed = await asyncio.to_thread(
+        subprocess.run, command, capture_output=True, text=True, timeout=60, check=False
+    )
+    assert completed.returncode == 0, completed.stderr
+    return json.loads(completed.stdout.strip().splitlines()[-1])  # type: ignore[no-any-return]
+
+
+def live_browsers() -> list[int]:
+    """PIDs of running (not zombie) processes of the headless browser executable, anywhere."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        try:
+            if not entry.name.isdigit() or BROWSER_EXECUTABLE.encode() not in (entry / "cmdline").read_bytes():
+                continue
+            if (entry / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
+                found.append(int(entry.name))
+        except OSError:
+            continue
+    return found

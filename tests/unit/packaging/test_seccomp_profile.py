@@ -90,3 +90,25 @@ def test_the_committed_profile_is_current() -> None:
 
     result = subprocess.run([sys.executable, str(ROOT / "docker" / "seccomp.py"), "--check"], capture_output=True)  # noqa: S603
     assert result.returncode == 0, result.stderr
+
+
+def test_the_no_browser_sandbox_variant_keeps_only_the_launcher_rules(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    output = tmp_path / "variant.json"
+    command = [sys.executable, str(ROOT / "docker" / "seccomp.py"), "--variant", "no-browser-sandbox"]
+    result = subprocess.run([*command, "--output", str(output)], capture_output=True)  # noqa: S603
+    assert result.returncode == 0, result.stderr
+    default, variant = load("seccomp-docker-default.json"), json.loads(output.read_text(encoding="utf-8"))
+    assert {k: v for k, v in variant.items() if k != "syscalls"} == {
+        k: v for k, v in default.items() if k != "syscalls"
+    }
+    assert variant["syscalls"][: len(default["syscalls"])] == default["syscalls"]
+    added = variant["syscalls"][len(default["syscalls"]) :]
+    assert [(r["names"], r.get("args")) for r in added] == [
+        flag_rule("unshare", NEWUSER | NEWNET),
+        flag_rule("unshare", NEWUSER | NEWNET | NEWNS | NEWPID),
+        (["mount", "umount2", "pivot_root"], None),
+    ]
+    assert added == [rule for rule in added_rules() if rule in added]

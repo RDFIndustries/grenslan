@@ -590,3 +590,47 @@ def test_require_demonstrated_exits_1_for_a_gate_left_not_run(tmp_path: Path, mo
     argv = run_files(tmp_path, entries)
     assert gate_evidence.main(argv) == 0
     assert gate_evidence.main([*argv, "--require-demonstrated"]) == 1
+
+
+def second_run(tmp_path: Path, entries: Sequence[Mapping[str, object]]) -> list[str]:
+    results = tmp_path / "results-2.json"
+    results.write_text(json.dumps(entries), encoding="utf-8")
+    record = tmp_path / "environment-2.json"
+    details = {
+        "image": "sha256:abc123",
+        "command": "docker run variant",
+        "date": "2026-11-30T04:05:06Z",
+        "seccomp profile": "sha256:def456",
+    }
+    record.write_text(json.dumps(details), encoding="utf-8")
+    return ["--import-results", str(results), "--import-environment", str(record)]
+
+
+def test_a_test_skipped_in_one_imported_run_passes_from_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_run(monkeypatch, lambda name: PASS)
+    first = [{"node_id": "t::variant", "outcome": "NOT RUN", "doc": "d", "gates": ["R-G02"]}]
+    second = [{"node_id": "t::variant", "outcome": "PASS", "doc": "d", "gates": ["R-G02"]}]
+    argv = [*run_files(tmp_path, first), *second_run(tmp_path, second), "--require-demonstrated"]
+    assert gate_evidence.main(argv) == 0
+    text = report_text(tmp_path)
+    assert "docker run x" in text
+    assert "docker run variant" in text
+    assert "| imported run 2 seccomp profile | sha256:def456 |" in text
+    assert "| `t::variant` | PASS |" in text
+
+
+def test_a_failure_in_any_imported_run_fails_the_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_run(monkeypatch, lambda name: PASS)
+    first = [{"node_id": "t::variant", "outcome": "PASS", "doc": "d", "gates": ["R-G02"]}]
+    second = [{"node_id": "t::variant", "outcome": "FAIL", "doc": "d", "gates": ["R-G02"]}]
+    assert gate_evidence.main(run_files(tmp_path, first) + second_run(tmp_path, second)) == 1
+
+
+def test_each_import_needs_its_own_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_run(monkeypatch, lambda name: PASS)
+    argv = [*run_files(tmp_path, []), "--import-results", str(tmp_path / "results.json")]
+    with pytest.raises(SystemExit) as raised:
+        gate_evidence.main(argv)
+    assert raised.value.code != 0

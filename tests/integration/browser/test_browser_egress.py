@@ -31,17 +31,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import logging
 import os
-import re
 import shutil
 import ssl
-import subprocess
 import sys
 import tempfile
-import time
-from collections.abc import Callable, Coroutine, Iterator
-from contextlib import ExitStack, contextmanager
+from collections.abc import Callable, Coroutine
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -50,12 +46,20 @@ import pytest
 from netns_fixtures import run_in_namespace
 from network_fixtures import Sentinel, sentinel
 from outbound_fixtures import FixtureServer, StaticResolver, add_redirect, fixture_server, plain_fixture_server
-from playwright.async_api import Browser, Error
+from playwright.async_api import Error
 
 from grenslan.browser.worker import RELAY_PORT, BrowserWorker, WorkerSettings
 from grenslan.network.policy import NetworkPolicy
 
-from browser_fixtures import as_test_user
+from browser_fixtures import (
+    ATTEMPT,
+    RefusalLog,
+    as_test_user,
+    navigation_error,
+    page_outcome,
+    refusal_log,
+    run_probe,
+)
 from tls_fixtures import TlsMaterial, make_tls_material
 from websocket_fixtures import Echo, websocket_echo
 
@@ -76,13 +80,6 @@ HTTPS, WSS, WSS_ONLY, HTTP, WS = 8443, 8444, 8445, 8080, 8081
 ALLOWED_URL = f"https://allowed.test:{HTTPS}"
 PLAIN_URL = f"http://plain.test:{HTTP}"
 LAB_SECONDS = 240.0
-REFUSAL_WAIT_SECONDS = 10.0
-PAGE_SECONDS = 8.0
-PROXY_LOGGER = "grenslan.network.browser_proxy"
-REFUSAL = re.compile(
-    r"browser egress refused worker=(?P<worker>\S+) scheme=(?P<scheme>\S+) host=(?P<host>\S+) "
-    r"port=(?P<port>\d+) reason=(?P<reason>.*)"
-)
 HTML = [("Content-Type", "text/html; charset=utf-8")]
 PERMITTED_PAGE = b"<!doctype html><title>waiting</title><script>document.title = 'script ran';</script>"
 
@@ -106,38 +103,6 @@ POLICY = scope(
     ("http", "plain.test", WS),
     ("https", "untrusted.test", HTTPS),
 )
-
-
-@dataclass(frozen=True)
-class Refusal:
-    worker: str
-    scheme: str
-    host: str
-    port: int
-    reason: str
-
-
-class RefusalLog(logging.Handler):
-    """Collects the browser proxy's refusal lines."""
-
-    def __init__(self) -> None:
-        super().__init__(logging.WARNING)
-        self.refusals: list[Refusal] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        found = REFUSAL.fullmatch(record.getMessage())
-        if found is not None:
-            worker, scheme, host, port, reason = found.group("worker", "scheme", "host", "port", "reason")
-            self.refusals.append(Refusal(worker, scheme, host, int(port), reason))
-
-    def for_host(self, host: str) -> list[Refusal]:
-        return [refusal for refusal in self.refusals if refusal.host == host]
-
-    async def wait_for(self, host: str, seconds: float = REFUSAL_WAIT_SECONDS) -> list[Refusal]:
-        deadline = time.monotonic() + seconds
-        while not (found := self.for_host(host)) and time.monotonic() < deadline:
-            await asyncio.sleep(0.1)
-        return found
 
 
 class LabResolver(StaticResolver):
@@ -181,17 +146,6 @@ def _server_context(tls: TlsMaterial) -> ssl.SSLContext:
     return context
 
 
-@contextmanager
-def _refusal_log() -> Iterator[RefusalLog]:
-    handler = RefusalLog()
-    logger = logging.getLogger(PROXY_LOGGER)
-    logger.addHandler(handler)
-    try:
-        yield handler
-    finally:
-        logger.removeHandler(handler)
-
-
 def in_lab[T](scenario: Callable[[Lab], Coroutine[Any, Any, T]]) -> T:
     """Run ``scenario`` among the fixtures, as the test's own user, then require an untouched sentinel."""
     uid, gid = os.getuid(), os.getgid()
@@ -219,7 +173,7 @@ def in_lab[T](scenario: Callable[[Lab], Coroutine[Any, Any, T]]) -> T:
                 "wss": stack.enter_context(websocket_echo(HOSTS["allowed.test"], WSS, tls=context)),
                 "wss_only": stack.enter_context(websocket_echo(HOSTS["allowed.test"], WSS_ONLY, tls=context)),
             }
-            log = stack.enter_context(_refusal_log())
+            log = stack.enter_context(refusal_log())
             resolver = LabResolver({name: [address] for name, address in HOSTS.items()})
             lab = Lab(root, tls, watch, servers, echoes, resolver, log)
             result = asyncio.run(scenario(lab))
@@ -227,52 +181,6 @@ def in_lab[T](scenario: Callable[[Lab], Coroutine[Any, Any, T]]) -> T:
             return result
 
     return run_in_namespace(ADDRESSES, body, timeout=LAB_SECONDS)
-
-
-async def page_outcome(browser: Browser, url: str) -> dict[str, Any]:
-    """Open ``url`` and return its status, title and ``window.results`` once ``window.done`` settles."""
-    page = await browser.new_page()
-    try:
-        response = await page.goto(url)
-        await page.evaluate("window.done || null")
-        return {
-            "status": response.status if response is not None else None,
-            "title": await page.title(),
-            "results": await page.evaluate("window.results || null"),
-        }
-    finally:
-        await page.close()
-
-
-async def navigation_error(browser: Browser, url: str) -> str | None:
-    """The first line of the error a navigation to ``url`` fails with, or None if it loads."""
-    page = await browser.new_page()
-    try:
-        await page.goto(url)
-    except Error as error:
-        return str(error).splitlines()[0]
-    finally:
-        await page.close()
-    return None
-
-
-ATTEMPT = f"""
-window.results = {{}};
-function attempt(name, run) {{
-  const limit = new Promise((_, fail) => setTimeout(() => fail(new Error('timeout')), {int(PAGE_SECONDS * 1000)}));
-  return Promise.race([run(), limit]).then(
-    (value) => {{ window.results[name] = value; }},
-    (error) => {{ window.results[name] = 'error: ' + error.message; }});
-}}
-function socket(url) {{
-  return new Promise((done, fail) => {{
-    const ws = new WebSocket(url);
-    ws.onopen = () => ws.send('hello ' + url);
-    ws.onmessage = (event) => {{ done('echoed: ' + event.data); ws.close(); }};
-    ws.onerror = () => fail(new Error('websocket error'));
-  }});
-}}
-"""
 
 
 def _channel_page(channel: str, target: str) -> str:
@@ -571,15 +479,6 @@ def test_raw_sockets_from_the_confined_namespace_are_unreachable() -> None:
     assert confined.pop("relay") == "connected"
     assert confined == dict.fromkeys(confined, 101)  # ENETUNREACH
     assert len(confined) == 10
-
-
-async def run_probe(command: list[str]) -> dict[str, Any]:
-    """Run a socket probe and return the JSON object it prints last."""
-    completed = await asyncio.to_thread(
-        subprocess.run, command, capture_output=True, text=True, timeout=60, check=False
-    )
-    assert completed.returncode == 0, completed.stderr
-    return json.loads(completed.stdout.strip().splitlines()[-1])  # type: ignore[no-any-return]
 
 
 def test_websockets_exchange_messages_only_where_allowed() -> None:

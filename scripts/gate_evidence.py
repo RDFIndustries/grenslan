@@ -22,10 +22,10 @@ Outcomes:
 
 A gate's outcome is the worst of its parts, in the order FAIL, BLOCKED,
 NOT RUN, PASS. ``--import-results`` merges the results of a run in the test
-container (browser tests do not run on the host) with each gate's host run:
-per test, FAIL if either run failed it, else PASS if either passed it, else
-BLOCKED or NOT RUN. A mapped test that neither run executed leaves the gate
-NOT RUN. The script exits 1 if any gate failed and 0 otherwise; the
+container (browser tests do not run on the host) with each gate's host run,
+and given more than once merges each such run in turn. Per test: FAIL if any
+run failed it, else PASS if any run passed it, else BLOCKED or NOT RUN. A
+mapped test that no run executed leaves the gate NOT RUN. The script exits 1 if any gate failed and 0 otherwise; the
 report says whether the milestone gate is demonstrated.
 """
 
@@ -315,11 +315,17 @@ def read_imported(path: Path) -> list[tuple[TestResult, frozenset[str] | None]]:
 
 
 def read_import_environment(path: Path) -> dict[str, str] | None:
-    """The imported run's image, command and date; ``None`` if the record is missing or unreadable."""
+    """The imported run's image, command, date and, if recorded, seccomp profile digest.
+
+    ``None`` if the record is missing or unreadable, or lacks the image, command or date.
+    """
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
-        return {key: str(record[key]) for key in ("image", "command", "date")}
-    except (OSError, ValueError, KeyError, TypeError):
+        found = {key: str(record[key]) for key in ("image", "command", "date")}
+        if "seccomp profile" in record:
+            found["seccomp profile"] = str(record["seccomp profile"])
+        return found
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
@@ -584,13 +590,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="exit 1 unless every selected gate passed (and, with no --gate, the milestone gate is demonstrated)",
     )
-    parser.add_argument("--import-results", type=Path, metavar="PATH", help="results of a test-container run to merge")
     parser.add_argument(
-        "--import-environment", type=Path, metavar="PATH", help="image, command and date of the imported run"
+        "--import-results",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="results of a test-container run to merge (repeatable, one per --import-environment)",
+    )
+    parser.add_argument(
+        "--import-environment",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="image, command and date of the imported run given by the --import-results in the same position",
     )
     args = parser.parse_args(argv)
-    if (args.import_results is None) != (args.import_environment is None):
-        parser.error("--import-results and --import-environment must be given together")
+    if len(args.import_results) != len(args.import_environment):
+        parser.error("each --import-results needs its own --import-environment, in the same order")
     milestone = MILESTONES[args.milestone]
     for gate_id in args.gate or ():
         if gate_id not in milestone.gate_ids:
@@ -598,15 +616,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     manifest = load_manifest(milestone.manifest, milestone)
     selected = args.gate or list(milestone.gate_ids)
     environment = environment_record()
-    imported: list[tuple[TestResult, frozenset[str] | None]] = []
-    if args.import_results is not None:
-        imported = read_imported(args.import_results)
-        run = read_import_environment(args.import_environment)
+    runs: list[list[tuple[TestResult, frozenset[str] | None]]] = []
+    for number, (results, record) in enumerate(zip(args.import_results, args.import_environment, strict=True), 1):
+        imported = read_imported(results)
+        run = read_import_environment(record)
         if run is None:
             unreadable = TestResult("<imported run>", Outcome.FAIL, "the imported run's environment is unreadable")
             imported.append((unreadable, None))
             run = {"image": "unavailable", "command": "unavailable", "date": "unavailable"}
-        environment.update({f"imported run {key}": value for key, value in run.items()})
+        label = "imported run" if number == 1 else f"imported run {number}"
+        environment.update({f"{label} {key}": value for key, value in run.items()})
+        runs.append(imported)
     reports: list[GateReport] = []
     with tempfile.TemporaryDirectory(prefix="grenslan-gates-") as scratch:
         directory = Path(scratch)
@@ -615,7 +635,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             spec = manifest[gate_id]
             print(f"{gate_id}: running", file=sys.stderr, flush=True)
             tests, command = _run_gate_tests(gate_id, directory)
-            if args.import_results is not None:
+            for imported in runs:
                 tests = merge_results(tests, _imported_for_gate(gate_id, imported))
             portions = [_run_portion(portion, docker, directory) for portion in spec.external]
             report = GateReport(spec, tests, portions, command, require_tests=milestone.require_tests)

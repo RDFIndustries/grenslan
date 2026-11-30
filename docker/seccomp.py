@@ -52,8 +52,15 @@ That wider kernel surface is accepted so that workers can have a private root.
 github.com/moby/profiles tag ``seccomp/v0.2.3`` (Apache-2.0), as vendored
 in Docker Engine 29.8.2.
 
+The ``no-browser-sandbox`` variant is the same profile without Chromium's
+sandbox rules: Docker's default plus only the launcher's rules (the two
+``unshare`` rules and ``mount``, ``umount2``, ``pivot_root``). It is never
+deployed. ``scripts/browser-gates.sh`` generates it at run time to show that
+a worker which cannot build Chromium's sandbox fails closed.
+
     python3 docker/seccomp.py          # write seccomp.json
     python3 docker/seccomp.py --check  # fail if seccomp.json is out of date
+    python3 docker/seccomp.py --variant no-browser-sandbox --output PATH
 """
 
 from __future__ import annotations
@@ -86,17 +93,22 @@ def _unconditional(names: list[str], comment: str) -> dict[str, Any]:
     return {"names": names, "action": "SCMP_ACT_ALLOW", "comment": comment}
 
 
-CONFINEMENT_RULES: list[dict[str, Any]] = [
-    _flags(
-        "unshare",
-        CLONE_NEWUSER | CLONE_NEWNET,
-        "Grenslan: confinement of bundled SearXNG (new user and network namespace only)",
-    ),
-    _flags(
-        "unshare",
-        CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID,
-        "Grenslan: worker launcher's user, network, mount and PID namespaces",
-    ),
+SEARXNG_UNSHARE = _flags(
+    "unshare",
+    CLONE_NEWUSER | CLONE_NEWNET,
+    "Grenslan: confinement of bundled SearXNG (new user and network namespace only)",
+)
+LAUNCHER_UNSHARE = _flags(
+    "unshare",
+    CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID,
+    "Grenslan: worker launcher's user, network, mount and PID namespaces",
+)
+LAUNCHER_MOUNTS = _unconditional(
+    ["mount", "umount2", "pivot_root"],
+    "Grenslan: worker launcher builds and enters a private root; refused without CAP_SYS_ADMIN "
+    "in the owning user namespace",
+)
+BROWSER_SANDBOX_RULES: list[dict[str, Any]] = [
     _flags("clone", CLONE_NEWUSER | SIGCHLD, "Grenslan: Chromium sandbox probe for user namespace support"),
     _flags(
         "clone",
@@ -106,25 +118,27 @@ CONFINEMENT_RULES: list[dict[str, Any]] = [
     _flags("clone", CLONE_NEWPID | SIGCHLD, "Grenslan: Chromium sandbox nested PID namespace"),
     _flags("unshare", CLONE_NEWUSER, "Grenslan: Chromium sandbox new user namespace"),
     _unconditional(["chroot"], "Grenslan: Chromium sandbox chroot into an empty directory"),
-    _unconditional(
-        ["mount", "umount2", "pivot_root"],
-        "Grenslan: worker launcher builds and enters a private root; refused without CAP_SYS_ADMIN "
-        "in the owning user namespace",
-    ),
 ]
+CONFINEMENT_RULES: list[dict[str, Any]] = [SEARXNG_UNSHARE, LAUNCHER_UNSHARE, *BROWSER_SANDBOX_RULES, LAUNCHER_MOUNTS]
+VARIANTS: dict[str, list[dict[str, Any]]] = {
+    "no-browser-sandbox": [rule for rule in CONFINEMENT_RULES if rule not in BROWSER_SANDBOX_RULES],
+}
 
 
-def profile(default: dict[str, Any]) -> dict[str, Any]:
+def profile(default: dict[str, Any], rules: list[dict[str, Any]] = CONFINEMENT_RULES) -> dict[str, Any]:
     derived = dict(default)
-    derived["syscalls"] = [*default["syscalls"], *CONFINEMENT_RULES]
+    derived["syscalls"] = [*default["syscalls"], *rules]
     return derived
 
 
-def render() -> str:
-    return json.dumps(profile(json.loads(DEFAULT.read_text(encoding="utf-8"))), indent="\t") + "\n"
+def render(rules: list[dict[str, Any]] = CONFINEMENT_RULES) -> str:
+    return json.dumps(profile(json.loads(DEFAULT.read_text(encoding="utf-8")), rules), indent="\t") + "\n"
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) == 4 and argv[0] == "--variant" and argv[2] == "--output" and argv[1] in VARIANTS:
+        Path(argv[3]).write_text(render(VARIANTS[argv[1]]), encoding="utf-8")
+        return 0
     expected = render()
     if argv == ["--check"]:
         if not PROFILE.exists() or PROFILE.read_text(encoding="utf-8") != expected:
@@ -132,7 +146,7 @@ def main(argv: list[str]) -> int:
             return 1
         return 0
     if argv:
-        print("usage: seccomp.py [--check]", file=sys.stderr)
+        print(f"usage: seccomp.py [--check | --variant {{{','.join(VARIANTS)}}} --output PATH]", file=sys.stderr)
         return 2
     PROFILE.write_text(expected, encoding="utf-8")
     return 0

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Run the browser-marked gate tests in the browser test image under the
 # worker confinement flags, record the run in evidence/browser/, and merge it
-# into the gate evidence report.
+# into the gate evidence report. A second run repeats the fail-closed test of
+# gate R-G15 under the no-browser-sandbox seccomp variant (docker/seccomp.py),
+# which lacks Chromium's sandbox rules; the first run skips that test.
 # The test image contains the headless browser and is for local validation
 # only; it must not be published (gap G11). Needs Docker.
 # Usage: scripts/browser-gates.sh [extra pytest arguments ...]
@@ -17,7 +19,11 @@ mkdir -p evidence/browser
 chmod 0777 evidence/browser
 # A run that fails before pytest starts must not leave an earlier run's results
 # to be reported under this run's environment record.
-rm -f evidence/browser/results.json evidence/browser/environment.json
+rm -f evidence/browser/results.json evidence/browser/environment.json \
+    evidence/browser/results-no-browser-sandbox.json evidence/browser/environment-no-browser-sandbox.json \
+    evidence/browser/seccomp-no-browser-sandbox.json
+VARIANT_PROFILE=evidence/browser/seccomp-no-browser-sandbox.json
+python3 docker/seccomp.py --variant no-browser-sandbox --output "$VARIANT_PROFILE"
 
 # Only tests, scripts and pyproject.toml are mounted, so modules that read other
 # repository files at import time cannot be collected here. They carry the
@@ -52,33 +58,74 @@ RUN=(
 
 status=0
 "${RUN[@]}" || status=$?
+IMAGE_ID="$(docker image inspect --format '{{.Id}}' grenslan:browser-test)"
 
-IMAGE_ID="$(docker image inspect --format '{{.Id}}' grenslan:browser-test)" \
-COMMAND="${RUN[*]}" \
-DATE="$STARTED" \
-python3 -c '
+# record OUTPUT PROFILE DATE COMMAND...: write a run's environment record.
+record() {
+    local output="$1" profile="$2" date="$3"
+    shift 3
+    IMAGE_ID="$IMAGE_ID" COMMAND="$*" DATE="$date" OUTPUT="$output" \
+    PROFILE_DIGEST="sha256:$(sha256sum "$profile" | cut -d' ' -f1) ($profile)" \
+    python3 -c '
 import json, os
-record = {"image": os.environ["IMAGE_ID"], "command": os.environ["COMMAND"], "date": os.environ["DATE"]}
-with open("evidence/browser/environment.json", "w", encoding="utf-8") as out:
+record = {
+    "image": os.environ["IMAGE_ID"],
+    "command": os.environ["COMMAND"],
+    "date": os.environ["DATE"],
+    "seccomp profile": os.environ["PROFILE_DIGEST"],
+}
+with open(os.environ["OUTPUT"], "w", encoding="utf-8") as out:
     json.dump(record, out, indent=1)
     out.write("\n")
 '
+}
+record evidence/browser/environment.json docker/seccomp.json "$STARTED" "${RUN[@]}"
 
-if [ ! -f evidence/browser/results.json ]; then
-    echo "browser-gates: the container run wrote no results; no gate evidence was produced" >&2
-    rm -f evidence/browser/environment.json
-    exit "$((status != 0 ? status : 1))"
-fi
+VARIANT_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+VARIANT_RUN=(
+    docker run --rm
+    --network none --read-only
+    --tmpfs /tmp:rw,nosuid,nodev,size=512m --shm-size=256m
+    --tmpfs /run:rw,nosuid,nodev,size=16m,mode=1777 -e HOME=/run
+    -e GRENSLAN_SECCOMP_VARIANT=no-browser-sandbox
+    --cap-drop ALL --security-opt no-new-privileges
+    --user 10001:10001 --security-opt "seccomp=$VARIANT_PROFILE"
+    -v "$ROOT/pyproject.toml:/src/pyproject.toml:ro"
+    -v "$ROOT/tests:/src/tests:ro"
+    -v "$ROOT/scripts:/src/scripts:ro"
+    -v "$ROOT/evidence/browser:/results"
+    -w /src
+    grenslan:browser-test
+    pytest -p no:cacheprovider --gate=R-G15 -q
+    --gate-results=/results/results-no-browser-sandbox.json
+    tests/integration/browser/test_browser_isolation.py::test_without_the_sandbox_rules_the_worker_fails_closed
+)
+variant_status=0
+"${VARIANT_RUN[@]}" || variant_status=$?
+record evidence/browser/environment-no-browser-sandbox.json "$VARIANT_PROFILE" "$VARIANT_STARTED" "${VARIANT_RUN[@]}"
 
-# Merge the container's results with a host run of the same gates and write the
-# gate evidence report. The exit status is non-zero unless the container run
-# passed and every gate was demonstrated (a gate left NOT RUN or BLOCKED is not).
+for run in results results-no-browser-sandbox; do
+    if [ ! -f "evidence/browser/$run.json" ]; then
+        echo "browser-gates: the container run for $run.json wrote no results; no gate evidence was produced" >&2
+        rm -f evidence/browser/environment.json evidence/browser/environment-no-browser-sandbox.json
+        exit 1
+    fi
+done
+
+# Merge both container runs' results with a host run of the same gates and write
+# the gate evidence report. The exit status is non-zero unless both container
+# runs passed and every gate was demonstrated (a gate left NOT RUN or BLOCKED is not).
 gate_status=0
 scripts/gate-evidence.sh --milestone retrieval --gate R-G14 --gate R-G15 --gate R-G25 \
     --require-demonstrated \
     --import-results evidence/browser/results.json \
-    --import-environment evidence/browser/environment.json || gate_status=$?
+    --import-environment evidence/browser/environment.json \
+    --import-results evidence/browser/results-no-browser-sandbox.json \
+    --import-environment evidence/browser/environment-no-browser-sandbox.json || gate_status=$?
 if [ "$status" -ne 0 ]; then
     exit "$status"
+fi
+if [ "$variant_status" -ne 0 ]; then
+    exit "$variant_status"
 fi
 exit "$gate_status"

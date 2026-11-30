@@ -48,7 +48,7 @@ from grenslan.browser.worker import (
 )
 from grenslan.network.policy import NetworkPolicy
 
-from browser_fixtures import as_test_user
+from browser_fixtures import as_test_user, live_browsers
 from tls_fixtures import TlsMaterial, make_tls_material
 
 pytestmark = pytest.mark.browser
@@ -125,20 +125,6 @@ def wait_until_gone(group: int, seconds: float = 10) -> list[int]:
     while (members := live_members(group)) and time.monotonic() < deadline:
         time.sleep(0.1)
     return members
-
-
-def live_browsers() -> list[int]:
-    """PIDs of running (not zombie) processes of the browser executable, anywhere."""
-    found = []
-    for entry in Path("/proc").iterdir():
-        try:
-            if not entry.name.isdigit() or BROWSER_EXECUTABLE.encode() not in (entry / "cmdline").read_bytes():
-                continue
-            if (entry / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
-                found.append(int(entry.name))
-        except OSError:
-            continue
-    return found
 
 
 def cleanliness(groups: list[int], directory: Path, baseline: frozenset[str]) -> dict[str, Any]:

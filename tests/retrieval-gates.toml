@@ -119,6 +119,34 @@ asserts = "each of two concurrent workers is refused the host only the other wor
 title = "Browser worker filesystem/process probes deny unrelated secrets, files, protected internal SearXNG/inference/DB endpoints and Docker host socket; actual sandbox remains enabled; nonprivileged runtime where applicable"
 t_refs = ["T-425", "T-428", "T-432", "T-448 (portion)", "T-472"]
 
+[[R-G15.negative]]
+test = "tests/integration/browser/test_browser_isolation.py::test_page_cannot_read_local_files"
+asserts = "a page's fetch, iframe and navigation to file:///etc/passwd and to the service's secret fail, and the secret, which the test process reads, does not exist in the browser's view"
+
+[[R-G15.negative]]
+test = "tests/integration/browser/test_browser_isolation.py::test_browser_process_view_has_no_secrets_or_foreign_sockets"
+asserts = "under the worker's own launcher options no secret, SearXNG socket, other worker's control or egress socket, Docker socket or /etc/hostname exists, and its only Unix socket is its own, while the test process reaches each of them"
+
+[[R-G15.negative]]
+test = "tests/integration/browser/test_browser_isolation.py::test_internal_service_ports_are_unreachable_from_the_page_and_namespace"
+asserts = "the inference and database ports are refused by the egress proxy from a page and get ECONNREFUSED inside the confinement, and their listeners, which accept the test process, record no other contact"
+
+[[R-G15.negative]]
+test = "tests/integration/browser/test_browser_isolation.py::test_without_the_sandbox_rules_the_worker_fails_closed"
+asserts = "under a seccomp profile without Chromium's sandbox rules the launcher still confines but the worker fails to start with the browser's no-usable-sandbox report and leaves no browser process"
+
+[[R-G15.negative]]
+test = "tests/integration/browser/test_worker.py::test_worker_view_has_no_outside_processes"
+asserts = "a worker's /proc shows neither the service's processes nor a running second worker's, which the test process sees"
+
+[[R-G15.negative]]
+test = "tests/integration/browser/test_worker.py::test_stop_kills_a_browser_descendant_that_left_its_group"
+asserts = "a worker process that left every signalled process group is still running before stop and gone after it"
+
+[[R-G15.negative]]
+test = "tests/unit/workers/test_private_root.py::test_private_proc_masks_the_paths_docker_masks"
+asserts = "the worker's procfs masks or makes read-only every path Docker masks or makes read-only in a container's /proc"
+
 [R-G16]
 title = "Cyclic/repeated link fixture, redirects, cross-domain candidates, max_depth=0 and bounded depth/page limits; stable ordering, visited count, partial coverage and per-item failure; discovered link is not authority"
 t_refs = ["T-396", "T-444"]

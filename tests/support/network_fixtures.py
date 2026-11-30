@@ -177,6 +177,14 @@ class Sentinel:
 
     def assert_untouched(self) -> None:
         """Fail if any listener is not answering, or if anything has contacted the sentinel."""
+        self.assert_listening()
+        contacts = self.contacts
+        if contacts:
+            seen = ", ".join(f"{c.transport} {c.local[0]}:{c.local[1]} from {c.peer[0]}" for c in contacts)
+            raise AssertionError(f"sentinel was contacted: {seen}")
+
+    def assert_listening(self) -> None:
+        """Fail if any listener is not answering or hit an error, so its record of contacts is complete."""
         dead = [f"{address} ({transport})" for (address, transport), lis in self._listeners.items() if not lis.probe()]
         if dead:
             raise AssertionError(f"sentinel not listening on {', '.join(dead)}")
@@ -185,10 +193,6 @@ class Sentinel:
         ]
         if errors:
             raise AssertionError(f"sentinel hit an error and may have missed a contact: {'; '.join(errors)}")
-        contacts = self.contacts
-        if contacts:
-            seen = ", ".join(f"{c.transport} {c.local[0]}:{c.local[1]} from {c.peer[0]}" for c in contacts)
-            raise AssertionError(f"sentinel was contacted: {seen}")
 
     def assert_contacted(self, address: str, transport: Transport = "tcp") -> list[Contact]:
         """The contacts on one listener, waiting briefly for them; fails if there are none."""
