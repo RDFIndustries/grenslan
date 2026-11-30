@@ -23,6 +23,10 @@ timeout_seconds = 7200
 title = "Controlled static HTTP and HTTPS source via direct RetrievalProvider; actual captured bytes, requested/final URLs, media type, time, method and hash match fixture; TLS certificate trust/identity failures explicit"
 t_refs = ["T-392", "T-411–413", "T-429", "T-453"]
 
+[[R-G02.negative]]
+test = "tests/unit/retrieval/test_http_provider.py::test_untrusted_expired_and_wrong_host_certificates_fail_as_tls"
+asserts = "an untrusted, expired or wrong-host certificate yields no capture and is reported as a TLS failure"
+
 [R-G03]
 title = "JS-dependent fixture: direct route differs from rendered DOM; authorized Chromium/Playwright browser rendering produces actual observed script-generated elements; auto selects route transparently, explicit HTTP/browser respected; no challenge bypass"
 t_refs = ["T-392", "T-396–397", "T-453"]
@@ -63,9 +67,33 @@ t_refs = ["T-420", "T-424–425", "T-432"]
 title = "Direct acquisition SSRF negative probes for loopback/private/link-local/metadata/management, alternate IPv4/IPv6 forms, malformed URL and unauthorized port; actual connection sentinel remains untouched; approved scoped exception succeeds"
 t_refs = ["T-426"]
 
+[[R-G12.negative]]
+test = "tests/unit/retrieval/test_http_boundaries.py::test_provider_refuses_prohibited_addresses"
+asserts = "the retrieval provider never contacts a loopback, private, shared, link-local or metadata address"
+
+[[R-G12.negative]]
+test = "tests/unit/retrieval/test_http_boundaries.py::test_provider_refuses_alternate_address_forms"
+asserts = "alternate IPv4 spellings and IPv6 forms of loopback are refused without contact"
+
 [R-G13]
 title = "DNS rebinding/change, redirects to prohibited targets, HTTPS downgrade policy, certificate error and credential-cross-origin tests; connector binds checked actual destination and no secret reaches unauthorized sentinel"
 t_refs = ["T-423", "T-427", "T-429–430", "T-458"]
+
+[[R-G13.negative]]
+test = "tests/unit/retrieval/test_http_boundaries.py::test_provider_rebinding_binds_the_checked_address"
+asserts = "a name rebound to loopback after its check is never connected"
+
+[[R-G13.negative]]
+test = "tests/unit/retrieval/test_http_boundaries.py::test_provider_redirects_to_prohibited_targets_are_refused"
+asserts = "no redirect status leads the provider to a prohibited address"
+
+[[R-G13.negative]]
+test = "tests/unit/network/test_outbound_public_http.py::test_credential_refused_for_public_plain_http"
+asserts = "no credential is sent to a public plain-http destination"
+
+[[R-G13.negative]]
+test = "tests/unit/network/test_outbound.py::test_credentials_are_sent_only_to_their_origin_and_never_after_leaving_it"
+asserts = "a credential never follows a redirect away from its origin"
 
 [R-G14]
 title = "Real browser worker script/iframe/image/CSS/fetch/WebSocket/redirect and alternate direct/DNS network-channel probes; forbidden sentinel not contacted; permitted fixture works; browser interception alone cannot bypass underlying egress boundary"
