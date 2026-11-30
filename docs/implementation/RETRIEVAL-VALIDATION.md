@@ -694,8 +694,8 @@ The provider-level SSRF, rebinding and redirect tests were also run against a po
 
 | Attribute | Value |
 |---|---|
-| Commits | `f8ea609`..`d9293bd` (branch `r03-1-resolver`) |
-| Gate report | [`evidence/RETRIEVAL-GATES-2026-11-30-partial-4.md`](evidence/RETRIEVAL-GATES-2026-11-30-partial-4.md), at `d9293bd`, clean tree |
+| Commits | `f8ea609`..`eef7ac2` (branch `r03-1-resolver`) |
+| Gate report | [`evidence/RETRIEVAL-GATES-2026-11-30-partial-5.md`](evidence/RETRIEVAL-GATES-2026-11-30-partial-5.md), at `eef7ac2`, clean tree. The earlier [`-partial-4.md`](evidence/RETRIEVAL-GATES-2026-11-30-partial-4.md), at `d9293bd`, preceded the fixes in §7.3 |
 | Dependency | dnspython 2.9.2 (ISC), selected by the maintainer on 2026-11-29 (§3.8). Advisory review on 2026-11-29 recorded in `DEPENDENCIES.md`: the three known advisories are fixed in or before 2.9.2 |
 | Host | The reference host of §1.1 (WSL2, Linux 5.15.167.4-microsoft-standard-WSL2, x86_64) |
 
@@ -710,16 +710,24 @@ The provider-level SSRF, rebinding and redirect tests were also run against a po
 
 | Command | Result |
 |---|---|
-| `scripts/check.sh --run-slow` | 2201 passed, 0 skipped (lock, ruff, format and mypy clean), at `d9293bd`, 2026-11-30 06:35–06:40 UTC |
-| `scripts/gate-evidence.sh --milestone retrieval --gate R-G25` | R-G25 PASS (17 tests), at `d9293bd`, clean tree |
+| `scripts/check.sh --run-slow` | 2211 passed, 0 skipped (lock, ruff, format and mypy clean), at `eef7ac2` |
+| `scripts/gate-evidence.sh --milestone retrieval --gate R-G25` | R-G25 PASS (17 tests), at `eef7ac2`, clean tree |
 
 The gate tests run in a private network namespace with DoT, DoH and plain-DNS fixtures that record every name they are asked. A plain-DNS sentinel at 127.0.0.1:53 stands in for the system resolver, and every name passed to `getaddrinfo` is counted. Each assertion is made through the direct client and through a CONNECT on the egress proxy that bundled SearXNG uses. The sentinel was never contacted, and `getaddrinfo` was never given a name. Before the gate tests were registered, they were run against three deliberate faults:
 - the resolver replaced by the system resolver: 13 of 17 failed;
 - the alias route boundary removed: the chain test failed;
 - TLS failures classified as connection failures: the identity tests failed.
 
-### 7.3 Scope and what is not yet shown
+### 7.3 Findings from the whole-branch review
 
+Each was fixed with a test that failed first (`eef7ac2`):
+- A name with an empty label, such as `localhost..`, was accepted after one trailing dot was stripped, then failed the hosts lookup with an exception that escaped the resolver and stopped the egress proxy. Routing, the hosts step and the cache key now all use the text of the parsed DNS name, and such a name is unresolved (`test_names_with_empty_labels_are_unresolved`, `test_a_name_with_an_empty_label_is_refused_and_the_proxy_keeps_serving`). A name written with other label separators now routes as it is queried (`test_a_name_is_routed_as_it_is_queried`).
+- A route whose domain was `default`, `system` or `hosts` was confused with the resolver's own labels for those steps, so its names reached the default or system resolver. Those steps now have labels no domain can equal (`test_a_route_named_like_an_internal_label_is_still_its_own_route`).
+- An alias that the route's server named without its addresses ended the lookup empty. The target is now looked up as a new step in the same route (`test_same_route_cname_ending_without_addresses_starts_a_new_step`).
+
+### 7.4 Scope and what is not yet shown
+
+- The hosts-file step, single-label plain routes and the system path for unrouted names without a default are shown by unit tests with in-memory transports (`tests/unit/network/test_resolver.py`), not in the namespace gate.
 - **R-G25 is reported PASS by the gate tooling, but covers only two of its three paths.** The browser worker portion runs once the worker exists (the R03 worker boundary, then R04). T-504 to T-507 are therefore partial, not verified.
 - DNSSEC validation is out of scope by the maintainer's decision.
 - The answer cache is shared by all consumers. That gives the same timing signal as a caching host resolver, and `max_entries: 0` removes it (SERVICE-CONFIGURATION.md D9).
