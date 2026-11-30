@@ -8,14 +8,23 @@ redirect leaves that origin it is never sent again in the same request. Proxy
 environment variables are not consulted. TLS verification cannot be turned
 off. The response body, the number of redirects and the total time are
 bounded.
+
+``request`` returns a whole, bounded body. ``stream_to`` hands the final
+response head and its decoded body, chunk by chunk, to a sink, so a large
+original is never held in memory; it asks for ``gzip, deflate`` (or
+``identity``), decodes whatever coding the response actually uses, and
+reports an incomplete, oversized or over-expanded body as a failure.
 """
 
 from __future__ import annotations
 
 import ssl
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from types import TracebackType
+from typing import TypeVar
 from urllib.parse import urljoin, urlsplit
 
 import anyio
@@ -24,9 +33,24 @@ import httpcore2
 from grenslan.network.backend import PolicyBackend, Resolver, system_resolver
 from grenslan.network.errors import DestinationDenied, OutboundError
 from grenslan.network.policy import NetworkPolicy, parse_origin
+from grenslan.network.stream import Decoder, ResponseHead, StreamedResponse, content_coding
 from grenslan.service.execution import LEDGER, BudgetExhausted
 
-__all__ = ["Credential", "OutboundClient", "OutboundError", "OutboundResponse", "outbound_ssl_context"]
+__all__ = [
+    "Credential",
+    "OutboundClient",
+    "OutboundError",
+    "OutboundResponse",
+    "ResponseHead",
+    "StreamedResponse",
+    "outbound_ssl_context",
+]
+
+T = TypeVar("T")
+R = TypeVar("R")
+Sink = Callable[[ResponseHead, AsyncIterator[bytes]], Awaitable[T]]
+_Final = Callable[[httpcore2.Response, ResponseHead], Awaitable[R]]
+_TRANSPORT_ERRORS = (httpcore2.NetworkError, httpcore2.ProtocolError, httpcore2.TimeoutException, ssl.SSLError)
 
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 # Header names that carry credentials. They may only be supplied as a Credential.
@@ -78,6 +102,28 @@ class OutboundResponse:
         return next((value for key, value in self.headers if key.lower() == name), None)
 
 
+def _observed_now() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _charge(budget_handle: str | None, n: int) -> None:
+    if budget_handle is not None:
+        try:
+            LEDGER.charge(budget_handle, n)
+        except BudgetExhausted:
+            raise OutboundError("budget", "the request's download budget is exhausted") from None
+
+
+def _declared_length(head: ResponseHead) -> int | None:
+    value = head.header("content-length")
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
 def _classify(error: BaseException) -> OutboundError:
     chain: list[BaseException] = []
     current: BaseException | None = error
@@ -106,7 +152,14 @@ class OutboundClient:
         max_redirects: int = 5,
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
         max_connections: int = 10,
+        backend: PolicyBackend | None = None,
     ) -> None:
+        """``backend`` replaces the default ``PolicyBackend(policy, resolver)``; it must enforce ``policy``."""
+        if backend is not None:
+            if not isinstance(backend, PolicyBackend):
+                raise TypeError("the network backend must be a PolicyBackend")
+            if backend.policy != policy:
+                raise ValueError("the network backend must enforce the client's own policy")
         context = outbound_ssl_context() if ssl_context is None else ssl_context
         if context.verify_mode != ssl.CERT_REQUIRED or not context.check_hostname:
             raise ValueError("outbound TLS verification must be enabled")
@@ -117,7 +170,7 @@ class OutboundClient:
         self._max_response_bytes = max_response_bytes
         self._pool = httpcore2.AsyncConnectionPool(
             ssl_context=context,
-            network_backend=PolicyBackend(policy, resolver),
+            network_backend=PolicyBackend(policy, resolver) if backend is None else backend,
             max_connections=max_connections,
             http1=True,
             http2=False,
@@ -152,13 +205,100 @@ class OutboundClient:
         is charged to that invocation budget, and the transfer stops as soon as
         the budget would be exceeded.
         """
-        if any(name.lower() in CREDENTIAL_HEADERS for name, _ in headers):
-            raise ValueError("credential headers must be supplied as a Credential")
+        _check_headers(headers)
+        limit = self._max_response_bytes
+
+        async def whole(response: httpcore2.Response, head: ResponseHead) -> OutboundResponse:
+            content = await _read(response, limit, budget_handle)
+            return OutboundResponse(head.status, head.headers, content, head.url, head.redirects)
+
         try:
             with anyio.fail_after(timeout):
-                return await self._follow(method.upper(), url, list(headers), body, credential, budget_handle)
+                return await self._follow(
+                    method.upper(), url, list(headers), body, credential, budget_handle, limit, whole
+                )
         except TimeoutError as error:
             raise OutboundError("timeout", "the request did not complete in time") from error
+
+    async def stream_to(
+        self,
+        method: str,
+        url: str,
+        sink: Sink[T],
+        *,
+        timeout: float,
+        max_bytes: int,
+        max_decoded_bytes: int,
+        decode: bool = True,
+        max_ratio: float | None = None,
+        headers: Sequence[tuple[str, str]] = (),
+        credential: Credential | None = None,
+        budget_handle: str | None = None,
+    ) -> StreamedResponse[T]:
+        """Send a request and hand the final response's decoded body to ``sink``, within ``timeout`` seconds.
+
+        Redirects follow the same rules as ``request``. ``sink`` is called once,
+        with the final head and an iterator of decoded chunks; whatever it
+        returns becomes ``value``. A sink that does not read the iterator ends
+        the transfer. Reading raises ``OutboundError``, carrying the head, when
+        the received bytes exceed ``max_bytes`` (``too_large``), the decoded
+        bytes exceed ``max_decoded_bytes`` or, past 1 MiB, ``max_ratio`` times
+        the received bytes (``expansion``), the coding is unsupported or
+        invalid (``encoding``), or the body stops short of its declared
+        ``Content-Length`` or is cut off (``incomplete``).
+        """
+        _check_headers(headers)
+        if any(name.lower() == "accept-encoding" for name, _ in headers):
+            raise ValueError("Accept-Encoding is chosen by stream_to from decode")
+        sent = [*headers, ("Accept-Encoding", "gzip, deflate" if decode else "identity")]
+        heads: list[ResponseHead] = []
+
+        async def stream(response: httpcore2.Response, head: ResponseHead) -> StreamedResponse[T]:
+            heads.append(head)
+            raw_coding = head.header("content-encoding")
+            try:
+                coding, coding_error = content_coding(raw_coding), None
+            except OutboundError as error:
+                coding, coding_error = None, error
+            decoder = Decoder(coding, max_decoded_bytes=max_decoded_bytes, max_ratio=max_ratio)
+
+            async def chunks() -> AsyncGenerator[bytes]:
+                try:
+                    if coding_error is not None:
+                        raise coding_error
+                    declared = _declared_length(head)
+                    if declared is not None and declared > max_bytes:
+                        raise OutboundError("too_large", f"the response exceeds {max_bytes} bytes")
+                    async for chunk in response.aiter_stream():
+                        if decoder.encoded + len(chunk) > max_bytes:
+                            raise OutboundError("too_large", f"the response exceeds {max_bytes} bytes")
+                        _charge(budget_handle, len(chunk))
+                        for out in decoder.feed(chunk):
+                            yield out
+                    if declared is not None and decoder.encoded != declared:
+                        raise OutboundError("incomplete", "the body is shorter than its declared length")
+                    for out in decoder.finish():
+                        yield out
+                except OutboundError as error:
+                    if error.head is None:
+                        error.head = head
+                    raise
+                except httpcore2.TimeoutException as error:
+                    raise OutboundError("timeout", "the body did not arrive in time", head=head) from error
+                except _TRANSPORT_ERRORS as error:
+                    raise OutboundError("incomplete", "the body was cut off before it ended", head=head) from error
+
+            async with aclosing(chunks()) as body_chunks:
+                value = await sink(head, body_chunks)
+            used = coding if coding_error is None else (raw_coding or "").strip().lower()
+            return StreamedResponse(head, value, used, coding is not None and decode, decoder.encoded, decoder.decoded)
+
+        try:
+            with anyio.fail_after(timeout):
+                return await self._follow(method.upper(), url, sent, None, credential, budget_handle, max_bytes, stream)
+        except TimeoutError as error:
+            head = heads[-1] if heads else None
+            raise OutboundError("timeout", "the request did not complete in time", head=head) from error
 
     async def _follow(
         self,
@@ -168,7 +308,9 @@ class OutboundClient:
         body: bytes | None,
         credential: Credential | None,
         budget_handle: str | None,
-    ) -> OutboundResponse:
+        limit: int,
+        final: _Final[R],
+    ) -> R:
         visited: list[str] = []
         at_credential_origin = credential is not None
         while True:
@@ -180,10 +322,21 @@ class OutboundClient:
                 if target.scheme == "http" and not target.allow_private:
                     raise DestinationDenied("credentials are not sent to public plain-http destinations")
                 sent.extend(credential.headers)
-            status, response_headers, content = await self._send(method, url, sent, body, budget_handle)
-            location = next((value for key, value in response_headers if key.lower() == "location"), None)
-            if status not in REDIRECT_STATUSES or location is None:
-                return OutboundResponse(status, tuple(response_headers), content, url, tuple(visited))
+            encoded = [(name.encode("latin-1"), value.encode("latin-1")) for name, value in sent]
+            try:
+                async with self._pool.stream(method, url, headers=encoded, content=body) as response:
+                    response_headers = tuple(
+                        (key.decode("latin-1"), value.decode("latin-1")) for key, value in response.headers
+                    )
+                    location = next((value for key, value in response_headers if key.lower() == "location"), None)
+                    if response.status not in REDIRECT_STATUSES or location is None:
+                        head = ResponseHead(response.status, response_headers, url, tuple(visited), _observed_now())
+                        return await final(response, head)
+                    await _read(response, limit, budget_handle)
+            except OutboundError:
+                raise
+            except _TRANSPORT_ERRORS as error:
+                raise _classify(error) from error
             if len(visited) >= self._max_redirects:
                 raise OutboundError("redirect_limit", f"more than {self._max_redirects} redirects")
             visited.append(url)
@@ -194,35 +347,24 @@ class OutboundClient:
                 pass  # refused at the top of the next hop, before anything is sent
             except ValueError as error:
                 raise OutboundError("protocol", "the redirect location is not a valid URL") from error
-            if status == 303 or (status in (301, 302) and method == "POST"):
+            if response.status == 303 or (response.status in (301, 302) and method == "POST"):
                 method = "GET" if method != "HEAD" else method
                 body = None
                 headers = [(name, value) for name, value in headers if name.lower() not in BODY_HEADERS]
 
-    async def _send(
-        self, method: str, url: str, headers: list[tuple[str, str]], body: bytes | None, budget_handle: str | None
-    ) -> tuple[int, list[tuple[str, str]], bytes]:
-        encoded = [(name.encode("latin-1"), value.encode("latin-1")) for name, value in headers]
-        try:
-            async with self._pool.stream(method, url, headers=encoded, content=body) as response:
-                chunks: list[bytes] = []
-                size = 0
-                async for chunk in response.aiter_stream():
-                    size += len(chunk)
-                    if size > self._max_response_bytes:
-                        raise OutboundError("too_large", f"the response exceeds {self._max_response_bytes} bytes")
-                    if budget_handle is not None:
-                        try:
-                            LEDGER.charge(budget_handle, len(chunk))
-                        except BudgetExhausted:
-                            raise OutboundError("budget", "the request's download budget is exhausted") from None
-                    chunks.append(chunk)
-                return (
-                    response.status,
-                    [(key.decode("latin-1"), value.decode("latin-1")) for key, value in response.headers],
-                    b"".join(chunks),
-                )
-        except OutboundError:
-            raise
-        except (httpcore2.NetworkError, httpcore2.ProtocolError, httpcore2.TimeoutException, ssl.SSLError) as error:
-            raise _classify(error) from error
+
+def _check_headers(headers: Sequence[tuple[str, str]]) -> None:
+    if any(name.lower() in CREDENTIAL_HEADERS for name, _ in headers):
+        raise ValueError("credential headers must be supplied as a Credential")
+
+
+async def _read(response: httpcore2.Response, limit: int, budget_handle: str | None) -> bytes:
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in response.aiter_stream():
+        size += len(chunk)
+        if size > limit:
+            raise OutboundError("too_large", f"the response exceeds {limit} bytes")
+        _charge(budget_handle, len(chunk))
+        chunks.append(chunk)
+    return b"".join(chunks)

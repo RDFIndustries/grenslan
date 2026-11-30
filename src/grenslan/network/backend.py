@@ -46,6 +46,10 @@ class PolicyBackend(httpcore2.AsyncNetworkBackend):
         self._policy = policy
         self._resolver = resolver
 
+    @property
+    def policy(self) -> NetworkPolicy:
+        return self._policy
+
     async def _answers(self, host: str, port: int) -> list[IPAddress]:
         literal = _literal(host)
         if literal is not None:

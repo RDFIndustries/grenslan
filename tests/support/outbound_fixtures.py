@@ -35,14 +35,17 @@ class Routes:
 
     ``slow`` delays a path: (seconds before the headers, seconds between body
     bytes). A path in ``unsized`` is sent without ``Content-Length``, its end
-    marked only by closing the connection. ``closed`` records each path whose
-    client went away before the body was fully written.
+    marked only by closing the connection. A path in ``truncated`` declares
+    its full ``Content-Length`` but sends only the first half of the body
+    before closing. ``closed`` records each path whose client went away
+    before the body was fully written.
     """
 
     responses: dict[str, tuple[int, list[tuple[str, str]], bytes]] = field(default_factory=dict)
     seen: list[SeenRequest] = field(default_factory=list)
     slow: dict[str, tuple[float, float]] = field(default_factory=dict)
     unsized: set[str] = field(default_factory=set)
+    truncated: set[str] = field(default_factory=set)
     closed: list[str] = field(default_factory=list)
 
 
@@ -64,6 +67,9 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path not in self.routes.unsized:
             self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
+        if self.path in self.routes.truncated:
+            payload = payload[: len(payload) // 2]
+            self.close_connection = True
         try:
             if between_bytes:
                 for index in range(len(payload)):
