@@ -451,6 +451,72 @@ def test_confinement_failure_fails_closed(monkeypatch: pytest.MonkeyPatch) -> No
     assert result["cleanliness"] == CLEAN
 
 
+@pytest.mark.gate("R-G15")
+def test_cancelled_worker_still_cleans_up() -> None:
+    """Cancelling the task that holds a worker, even twice while it stops, leaves no process and no files."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        baseline = scratch_entries()
+        worker = lab.worker()
+        started = asyncio.Event()
+
+        async def hold() -> None:
+            async with worker:
+                started.set()
+                await asyncio.sleep(3600)
+
+        holder = asyncio.ensure_future(hold())
+        await asyncio.wait_for(started.wait(), 60)
+        groups = worker_groups(worker)
+        holder.cancel()
+        await asyncio.sleep(0.05)
+        holder.cancel()  # a second cancellation arrives while the worker is stopping
+        cancelled = False
+        try:
+            await asyncio.wait_for(holder, 60)
+        except asyncio.CancelledError:
+            cancelled = True
+        return {"cancelled": cancelled, "cleanliness": cleanliness(groups, worker.directory, baseline)}
+
+    result = in_lab(scenario)
+    assert result["cancelled"] is True
+    assert result["cleanliness"] == CLEAN
+
+
+@pytest.mark.gate("R-G15")
+def test_page_that_never_opens_fails_within_the_startup_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If the self-test's page never opens, start fails once the startup timeout passes and leaves nothing."""
+
+    async def never(self: Browser, **_: Any) -> Any:
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(Browser, "new_page", never)
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        baseline = scratch_entries()
+        worker = lab.worker(startup_timeout_s=15)
+        failure: str | None = None
+        began = time.monotonic()
+        try:
+            await asyncio.wait_for(worker.start(), 60)
+        except BrowserWorkerUnavailable as error:
+            failure = str(error)
+        except TimeoutError:
+            failure = None
+            await worker.stop()
+        return {
+            "failure": failure,
+            "seconds": time.monotonic() - began,
+            "cleanliness": cleanliness([], worker.directory, baseline),
+        }
+
+    result = in_lab(scenario)
+    assert result["failure"] is not None, "start() did not give up on a page that never opened"
+    assert result["seconds"] < 15 + 10
+    assert result["cleanliness"] == CLEAN
+
+
+@pytest.mark.gate("R-G15")
 def test_rlimit_and_heap_flag_reach_the_browser() -> None:
     """The browser process runs with the 2 GiB data-segment limit and the 512 MiB JavaScript heap flag."""
 

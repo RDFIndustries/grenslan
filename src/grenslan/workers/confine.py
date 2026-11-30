@@ -17,8 +17,11 @@ owner-only Unix socket, created in the caller's filesystem view, each of whose
 connections is relayed to ``127.0.0.1:<control port>`` inside the namespaces
 and to nothing else. ``--rlimit-data`` sets the data-segment limit in the
 launcher, so the child inherits it. The child stays in the launcher's process
-group, so a caller that signals the launcher's group reaches every descendant.
-It also inherits standard input, so options can be passed without appearing in
+group, so a caller that signals the launcher's group reaches every descendant
+that stays in it. A descendant that starts a process group of its own (Playwright
+starts Chromium detached) must be stopped through that group, which the browser
+worker does.
+The child also inherits standard input, so options can be passed without appearing in
 a command line.
 
 ``--private-root`` gives the command a private filesystem view. The launcher

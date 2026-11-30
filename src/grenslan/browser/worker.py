@@ -53,7 +53,7 @@ from types import TracebackType
 import anyio
 from playwright.async_api import Browser, Playwright, async_playwright
 
-from grenslan.browser.sandbox import browser_group, read_processes, sandbox_problems
+from grenslan.browser.sandbox import BROWSER_EXECUTABLE, browser_group, read_processes, sandbox_problems
 from grenslan.network.backend import Resolver
 from grenslan.network.browser_proxy import BrowserEgressProxy
 from grenslan.network.policy import NetworkPolicy
@@ -62,10 +62,14 @@ from grenslan.workers.confine import ETC_ALLOWLIST, NAMESPACE_UNAVAILABLE
 logger = logging.getLogger(__name__)
 
 LAUNCH_SERVER = Path(__file__).with_name("launch_server.js")
+# Command-line fragments of the processes a worker starts: the launcher, the browser server and the browser.
+_WORKER_MARKERS = (b"grenslan.workers.confine", LAUNCH_SERVER.name.encode(), BROWSER_EXECUTABLE.encode())
 RELAY_PORT = 3128
 CONTROL_PORT_RANGE = (20000, 60000)
 STOP_GRACE_SECONDS = 5.0
 CLOSE_SECONDS = 5.0
+# Upper bound for a whole stop(): two closes, two grace periods and the task cleanup.
+STOP_SECONDS = 2 * CLOSE_SECONDS + 2 * STOP_GRACE_SECONDS + 10
 SANDBOX_POLL_SECONDS = 0.2
 DIAGNOSTIC_BYTES = 2000
 
@@ -113,18 +117,41 @@ def _tail(data: bytes | bytearray) -> str:
     return bytes(data[-DIAGNOSTIC_BYTES:]).decode("utf-8", "replace").strip()
 
 
-def _live_group_members(group: int) -> bool:
-    """Whether any process of ``group`` is still running (zombies do not count)."""
+def _worker_group_alive(group: int) -> bool:
+    """Whether ``group`` still has a running member that is one of a browser worker's processes.
+
+    A member counts if it is not a zombie, runs as this user, and runs the
+    confinement launcher, the browser server script or the browser. Once a
+    group's last member is reaped its ID may be reused by an unrelated
+    process, which this check keeps from being signalled.
+    """
+    uid = str(os.getuid())
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
             continue
         try:
             state, _, pgrp = (entry / "stat").read_text().rsplit(")", 1)[1].split()[:3]
+            if pgrp != str(group) or state == "Z":
+                continue
+            fields = dict(line.split(":", 1) for line in (entry / "status").read_text().splitlines() if ":" in line)
+            command = (entry / "cmdline").read_bytes()
         except (OSError, IndexError, ValueError):
             continue
-        if pgrp == str(group) and state != "Z":
+        if fields.get("Uid", "").split()[:1] == [uid] and any(marker in command for marker in _WORKER_MARKERS):
             return True
     return False
+
+
+def _signal_group(group: int, number: signal.Signals) -> None:
+    """Send ``number`` to ``group`` if it still belongs to a worker; a refused or late signal is logged, not raised."""
+    if not _worker_group_alive(group):
+        return
+    try:
+        os.killpg(group, number)
+    except ProcessLookupError:
+        pass
+    except OSError as error:
+        logger.warning("could not send %s to process group %d: %s", number.name, group, error.strerror)
 
 
 class BrowserWorker:
@@ -163,7 +190,7 @@ class BrowserWorker:
     async def __aexit__(
         self, kind: type[BaseException] | None, error: BaseException | None, traceback: TracebackType | None
     ) -> None:
-        await self.stop()
+        await self._stop_shielded()
 
     def confinement_arguments(self) -> list[str]:
         """The ``grenslan.workers.confine`` options for this worker, everything before ``--``."""
@@ -226,13 +253,13 @@ class BrowserWorker:
         try:
             return await self._start(deadline)
         except BrowserWorkerUnavailable:
-            await self.stop()
+            await self._stop_shielded()
             raise
         except Exception as error:
-            await self.stop()
+            await self._stop_shielded()
             raise BrowserWorkerUnavailable(f"the browser worker failed to start: {error!r}") from error
         except BaseException:
-            await self.stop()
+            await self._stop_shielded()
             raise
 
     def _remaining(self, deadline: float) -> float:
@@ -385,7 +412,12 @@ class BrowserWorker:
         """Open a blank page so a renderer exists, then require /proc to show it sandboxed (fail closed)."""
         group = self.browser_process_group
         assert group is not None  # noqa: S101 - set once the server reported ready
-        page = await browser.new_page()
+        try:
+            page = await asyncio.wait_for(browser.new_page(), self._remaining(deadline))
+        except TimeoutError:
+            raise BrowserWorkerUnavailable(
+                f"the self-test page did not open within {self._settings.startup_timeout_s} seconds"
+            ) from None
         try:
             while True:
                 problems = sandbox_problems(read_processes(group))
@@ -404,59 +436,82 @@ class BrowserWorker:
     async def stop(self) -> None:
         """Close the connection, end every process of the worker, stop the proxy and remove the directory.
 
-        Safe to call more than once, and after the browser has died.
+        Safe to call more than once, and after the browser has died. The proxy
+        and the directory are cleaned up even if an earlier step fails.
         """
-        browser, self._browser = self._browser, None
-        if browser is not None:
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(browser.close(), CLOSE_SECONDS)
-        playwright, self._playwright = self._playwright, None
-        if playwright is not None:
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(playwright.stop(), CLOSE_SECONDS)
-        process, self._process = self._process, None
-        if process is not None:
-            await self._end_processes(process)
-        self.process_group = None
-        self.browser_process_group = None
-        for task in self._tasks:
-            task.cancel()
-        for task in self._tasks:
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
-        self._tasks.clear()
-        if self._created:
-            self._created = False
-            shutil.rmtree(self.directory, ignore_errors=True)
-            if self.directory.exists():
-                logger.warning("browser worker %s left its directory %s", self.worker_id, self.directory)
+        try:
+            browser, self._browser = self._browser, None
+            if browser is not None:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(browser.close(), CLOSE_SECONDS)
+            playwright, self._playwright = self._playwright, None
+            if playwright is not None:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(playwright.stop(), CLOSE_SECONDS)
+            process, self._process = self._process, None
+            if process is not None:
+                await self._end_processes(process)
+        finally:
+            self.process_group = None
+            self.browser_process_group = None
+            tasks, self._tasks = self._tasks, []
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+            if self._created:
+                self._created = False
+                shutil.rmtree(self.directory, ignore_errors=True)
+                if self.directory.exists():
+                    logger.warning("browser worker %s left its directory %s", self.worker_id, self.directory)
+
+    async def _stop_shielded(self) -> None:
+        """Run ``stop()`` to completion, within ``STOP_SECONDS``, even if this task is cancelled meanwhile.
+
+        A cancellation that arrives during the stop is re-raised once the stop has finished.
+        """
+        stopping = asyncio.ensure_future(asyncio.wait_for(self.stop(), STOP_SECONDS))
+        cancelled = False
+        while not stopping.done():
+            try:
+                await asyncio.shield(stopping)
+            except asyncio.CancelledError:
+                cancelled = True
+            except Exception:  # noqa: BLE001 - stop() logs its own problems; a timeout here is reported below
+                break
+        if not stopping.cancelled() and isinstance(stopping.exception(), TimeoutError):
+            logger.warning("browser worker %s did not stop within %s seconds", self.worker_id, STOP_SECONDS)
+        if cancelled:
+            raise asyncio.CancelledError
 
     async def _end_processes(self, process: asyncio.subprocess.Process) -> None:
         """SIGTERM the launcher's and the browser's process groups, then SIGKILL whatever outlives the grace period.
 
         Playwright starts Chromium in a process group of its own, so both groups
         are signalled. The browser's group is taken from start, or looked up now
-        if start ended before it was recorded.
+        if start ended before it was recorded. A group is signalled only while
+        it still holds one of the worker's processes (``_worker_group_alive``).
         """
         groups = {process.pid}
         browser = self.browser_process_group or browser_group(process.pid)
         if browser is not None:
             groups.add(browser)
         for group in groups:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(group, signal.SIGTERM)
+            _signal_group(group, signal.SIGTERM)
         grace = time.monotonic() + STOP_GRACE_SECONDS
-        while time.monotonic() < grace and (process.returncode is None or any(map(_live_group_members, groups))):
+        while time.monotonic() < grace and (process.returncode is None or any(map(_worker_group_alive, groups))):
             await asyncio.sleep(0.1)
         for group in groups:
-            # A live member keeps the group ID reserved, so this cannot reach an unrelated process.
-            if _live_group_members(group) or (group == process.pid and process.returncode is None):
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(group, signal.SIGKILL)
+            _signal_group(group, signal.SIGKILL)
+        if process.returncode is None:
+            # The launcher is this process's unreaped child, so its PID cannot have been reused.
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
         await process.wait()
         give_up = time.monotonic() + STOP_GRACE_SECONDS
-        while any(map(_live_group_members, groups)) and time.monotonic() < give_up:
+        while any(map(_worker_group_alive, groups)) and time.monotonic() < give_up:
             await asyncio.sleep(0.1)
         for group in groups:
-            if _live_group_members(group):
+            if _worker_group_alive(group):
                 logger.warning("browser worker %s: processes of group %d survived SIGKILL", self.worker_id, group)
