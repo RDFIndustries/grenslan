@@ -37,7 +37,10 @@ class OutboundError(Exception):
 
 
 class DestinationDenied(OutboundError):
-    """The network scope does not permit the destination; nothing was sent to it."""
+    """The network scope does not permit the destination; nothing was sent to it.
 
-    def __init__(self, message: str) -> None:
-        super().__init__("denied", message)
+    ``head`` is set when the destination came from a redirect: it is the head of the redirect that pointed there.
+    """
+
+    def __init__(self, message: str, *, head: ResponseHead | None = None) -> None:
+        super().__init__("denied", message, head=head)

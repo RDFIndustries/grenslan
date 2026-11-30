@@ -91,6 +91,7 @@ class Decoder:
         self._max_decoded = max_decoded_bytes
         self._max_ratio = max_ratio
         self._zlib: zlib._Decompress | None = zlib.decompressobj(_GZIP_WBITS) if coding == "gzip" else None
+        self._prefix = b""
 
     def feed(self, chunk: bytes) -> Iterator[bytes]:
         self.encoded += len(chunk)
@@ -98,8 +99,13 @@ class Decoder:
             yield self._count(chunk)
             return
         if self._zlib is None:
-            # deflate is zlib-wrapped by definition, but raw deflate is common in practice.
-            wrapped = len(chunk) >= 2 and (chunk[0] & 0x0F) == 8 and ((chunk[0] << 8) | chunk[1]) % 31 == 0
+            # deflate is zlib-wrapped by definition, but raw deflate is common in practice. The two-byte
+            # zlib header decides which, so a body whose first chunk is one byte waits for the next.
+            chunk, self._prefix = self._prefix + chunk, b""
+            if len(chunk) < 2:
+                self._prefix = chunk
+                return
+            wrapped = (chunk[0] & 0x0F) == 8 and ((chunk[0] << 8) | chunk[1]) % 31 == 0
             self._zlib = zlib.decompressobj(zlib.MAX_WBITS if wrapped else -zlib.MAX_WBITS)
         data = chunk
         try:
@@ -126,8 +132,10 @@ class Decoder:
 
         An empty body is accepted under any coding: there is nothing to decode.
         """
-        if self._zlib is None or self.encoded == 0:
+        if self.coding is None or self.encoded == 0:
             return
+        if self._zlib is None:
+            raise OutboundError("encoding", f"the {self.coding} data is invalid")
         try:
             out = self._zlib.flush()
         except zlib.error as error:

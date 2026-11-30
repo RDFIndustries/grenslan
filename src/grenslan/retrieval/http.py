@@ -322,6 +322,9 @@ class DirectHttpProvider:
     ) -> ProviderResult[RetrievalResult]:
         _logger.info("direct retrieval of %s failed: %s", redact_url(request.url), kind)
         code, message = _FAILURES[kind]
+        if kind == "denied" and head is not None:
+            # The request was permitted; the source redirected it somewhere the scope forbids.
+            code, message = "retrieval_failed", "the source redirected to a destination the network scope forbids"
         retryable = (code == "network_error" and kind != "tls" and head is None) or kind == "timeout"
         value = None if head is None else self._value(request, head, complete=False)
         outcome: Outcome = "timed_out" if kind == "timeout" else "failed"
@@ -368,16 +371,16 @@ class DirectHttpProvider:
         if length is not None:
             metadata.append(("content_length", length))
         conditions: tuple[str, ...] = ()
-        if streamed is not None:
+        if streamed is not None and original is not None:
+            # The coding describes a body; an answer with no stored body has none to describe.
             coding = _text(streamed.content_encoding)
             if coding is not None:
                 metadata.append(("content_encoding", coding))
                 metadata.append(("encoding_requested", streamed.encoding_requested))
                 if not streamed.encoding_requested:
                     conditions = ("unrequested_encoding",)
-            if original is not None:
-                metadata.append(("encoded_bytes", streamed.encoded_bytes))
-                metadata.append(("decoded_bytes", streamed.decoded_bytes))
+            metadata.append(("encoded_bytes", streamed.encoded_bytes))
+            metadata.append(("decoded_bytes", streamed.decoded_bytes))
         for name, header in (("etag", "etag"), ("last_modified", "last-modified")):
             text = _text(head.header(header))
             if text is not None:

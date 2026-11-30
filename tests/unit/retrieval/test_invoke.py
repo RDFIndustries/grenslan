@@ -269,3 +269,32 @@ async def test_an_exhausted_allowance_is_a_resource_limit(tmp_path: Path) -> Non
     assert answer.outcome == "failed"
     assert _codes(answer) == ["resource_limit"]
     assert calls == []
+
+
+async def test_a_refused_answer_releases_what_it_staged(tmp_path: Path) -> None:
+    async def misaddressed(request: RetrievalRequest, context: ProviderExecutionContext) -> Any:
+        original = await context.resources.stage(_chunks(b"x" * 600), "text/plain")
+        return ProviderResult(
+            outcome="completed", value=_result(request, requested_url="https://elsewhere.test/", original=original)
+        )
+
+    providers = await retrieval_providers({"direct": misaddressed})
+    budget = InvocationBudget(deadline=time.monotonic() + 60, download_bytes=10_000, output_bytes=1000)
+    handle = LEDGER.open(budget)
+    invocation = Invocation(request_id="req_1", tool="web_open", arguments={}, context=CALLER)
+    try:
+        async with RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging:
+            for _ in range(2):  # the second fits only if the first was released
+                answer = await retrieve(
+                    providers,
+                    "direct",
+                    RetrievalRequest(url=URL, freshness="default"),
+                    invocation,
+                    timeout=5,
+                    budget=(handle, budget),
+                    staging=staging,
+                )
+                assert _codes(answer) == ["internal_error"]
+                assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
+    finally:
+        LEDGER.close(handle)

@@ -47,9 +47,16 @@ __all__ = [
     "outbound_ssl_context",
 ]
 
-# httpcore2 traces each response's headers, cookies included, at DEBUG. Its logger is held at INFO so that a
-# service-wide DEBUG level never records them; an operator who sets it explicitly has chosen otherwise.
-logging.getLogger("httpcore2").setLevel(logging.INFO)
+# httpcore2 traces each response's headers, cookies included, at DEBUG. Unless its logger already has a level of
+# its own, it is held at INFO so that a service-wide DEBUG level never records them; an operator who sets that
+# logger's level, before or after this module loads, has chosen otherwise.
+_TRANSPORT_LOGGER = logging.getLogger("httpcore2")
+if _TRANSPORT_LOGGER.level == logging.NOTSET:
+    _TRANSPORT_LOGGER.setLevel(logging.INFO)
+
+REDIRECT_BODY_BYTES = 64 * 1024
+"""At most this much of a redirect's body is read, so that its connection can be reused. A longer body is
+abandoned unread and its connection closed; a redirect's body is never returned."""
 
 T = TypeVar("T")
 R = TypeVar("R")
@@ -319,16 +326,22 @@ class OutboundClient:
         final: _Final[R],
     ) -> R:
         visited: list[str] = []
+        redirected: ResponseHead | None = None
         at_credential_origin = credential is not None
         while True:
-            target = self._policy.check_url(url)
-            if credential is not None and target.origin != credential.origin:
-                at_credential_origin = False
-            sent = list(headers)
-            if at_credential_origin and credential is not None:
-                if target.scheme == "http" and not target.allow_private:
-                    raise DestinationDenied("credentials are not sent to public plain-http destinations")
-                sent.extend(credential.headers)
+            try:
+                target = self._policy.check_url(url)
+                if credential is not None and target.origin != credential.origin:
+                    at_credential_origin = False
+                sent = list(headers)
+                if at_credential_origin and credential is not None:
+                    if target.scheme == "http" and not target.allow_private:
+                        raise DestinationDenied("credentials are not sent to public plain-http destinations")
+                    sent.extend(credential.headers)
+            except DestinationDenied as error:
+                if redirected is None or error.head is not None:
+                    raise
+                raise _redirect_denied(redirected, error) from error
             encoded = [(name.encode("latin-1"), value.encode("latin-1")) for name, value in sent]
             try:
                 async with self._pool.stream(method, url, headers=encoded, content=body) as response:
@@ -339,13 +352,18 @@ class OutboundClient:
                     if response.status not in REDIRECT_STATUSES or location is None:
                         head = ResponseHead(response.status, response_headers, url, tuple(visited), _observed_now())
                         return await final(response, head)
-                    await _read(response, limit, budget_handle)
+                    await _drain(response, budget_handle)
+            except DestinationDenied as error:
+                if redirected is None or error.head is not None:
+                    raise
+                raise _redirect_denied(redirected, error) from error
             except OutboundError:
                 raise
             except _TRANSPORT_ERRORS as error:
                 raise _classify(error) from error
             if len(visited) >= self._max_redirects:
                 raise OutboundError("redirect_limit", f"more than {self._max_redirects} redirects")
+            redirected = ResponseHead(response.status, response_headers, url, tuple(visited), _observed_now())
             visited.append(url)
             try:
                 url = urljoin(url, location)
@@ -358,6 +376,22 @@ class OutboundClient:
                 method = "GET" if method != "HEAD" else method
                 body = None
                 headers = [(name, value) for name, value in headers if name.lower() not in BODY_HEADERS]
+
+
+def _redirect_denied(redirected: ResponseHead, error: DestinationDenied) -> DestinationDenied:
+    """A denial reached by following a redirect, carrying the head of the redirect that pointed there."""
+    return DestinationDenied(f"the redirect target is not permitted: {error}", head=redirected)
+
+
+async def _drain(response: httpcore2.Response, budget_handle: str | None) -> None:
+    """Read up to ``REDIRECT_BODY_BYTES`` of a redirect's body, charging what arrives, and discard it."""
+    size = 0
+    async with aclosing(response.aiter_stream()) as body:
+        async for chunk in body:
+            _charge(budget_handle, len(chunk))
+            size += len(chunk)
+            if size >= REDIRECT_BODY_BYTES:
+                return
 
 
 def _check_headers(headers: Sequence[tuple[str, str]]) -> None:

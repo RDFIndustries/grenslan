@@ -506,3 +506,30 @@ async def test_failures_leak_no_descriptor(tmp_path: Path) -> None:
         await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/slow", tmp_path, seconds=0.3)
     server.__exit__(None, None, None)  # joins the fixture's handler threads and closes their sockets
     assert _descriptors() <= before
+
+
+async def test_a_redirect_to_a_denied_destination_keeps_its_history(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        add_redirect(origin.routes, "/go", "https://forbidden.test/")
+        url = f"http://origin.test:{origin.port}/go"
+        result, original, _ = await _retrieve(_plain(origin.port), url, tmp_path)
+    assert result.outcome == "failed"
+    assert _codes(result) == ["retrieval_failed"]
+    assert "redirected" in result.issues[0].message
+    assert result.value is not None
+    assert (result.value.final_url, result.value.http_status, result.value.complete) == (url, 302, False)
+    assert original is None
+
+
+async def test_a_bodyless_answer_records_no_content_coding(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/same"] = (304, [("Content-Encoding", "br"), ("ETag", '"v1"')], b"")
+        request = RetrievalRequest(
+            url=f"http://origin.test:{origin.port}/same", freshness="revalidate", conditional_etag='"v1"'
+        )
+        result, _, _ = await _retrieve(_plain(origin.port), request.url, tmp_path, request=request)
+    assert result.outcome == "completed"
+    assert result.value is not None
+    names = [name for name, _ in result.value.safe_metadata]
+    assert "content_encoding" not in names
+    assert result.value.retrieval_conditions == ()

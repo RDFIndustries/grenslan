@@ -158,3 +158,41 @@ async def test_stage_outside_the_open_scope_is_refused(tmp_path: Path) -> None:
         pass
     with pytest.raises(RuntimeError):
         await staging.stage(chunks(b"x"), "text/plain")
+
+
+async def test_discard_removes_the_file_and_frees_its_allowance(tmp_path: Path) -> None:
+    async with RequestStaging(max_temp_bytes=10, root=tmp_path) as staging:
+        first = await staging.stage(chunks(b"0123456789"), "text/plain")
+        staging.discard(first)
+        staging.discard(first)  # already gone: nothing to do
+        assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
+        with pytest.raises(StagingIntegrityError):
+            staging.open(first.handle)
+        second = await staging.stage(chunks(b"abcdefghij"), "text/plain")
+        staging.verify(second)
+
+
+async def test_staging_does_not_block_the_event_loop(tmp_path: Path) -> None:
+    ticks = 0
+
+    async def ticker() -> None:
+        nonlocal ticks
+        while True:
+            ticks += 1
+            await anyio.sleep(0)
+
+    async def eager() -> AsyncIterator[bytes]:
+        for _ in range(64):  # never awaits: only staging's own writes can yield
+            yield bytes(64 * 1024)
+
+    async with (
+        RequestStaging(max_temp_bytes=8 * 1024 * 1024, root=tmp_path) as staging,
+        anyio.create_task_group() as group,
+    ):
+        group.start_soon(ticker)
+        await anyio.sleep(0)
+        before = ticks
+        await staging.stage(eager(), "application/octet-stream")
+        during = ticks - before
+        group.cancel_scope.cancel()
+    assert during >= 32

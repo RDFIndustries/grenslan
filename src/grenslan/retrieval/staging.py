@@ -22,6 +22,8 @@ from pathlib import Path
 from types import TracebackType
 from typing import BinaryIO
 
+import anyio
+
 from grenslan.providers.contract import InputResource, StagedResource
 
 __all__ = ["RequestStaging", "StagingIntegrityError", "StagingLimit"]
@@ -90,7 +92,8 @@ class RequestStaging:
                 async for chunk in chunks:
                     if self._used + size + len(chunk) > self._max_temp_bytes:
                         raise StagingLimit(f"staging exceeds the request's {self._max_temp_bytes}-byte limit")
-                    stream.write(chunk)
+                    # The write runs in a worker thread so a large original never stalls the event loop.
+                    await anyio.to_thread.run_sync(stream.write, chunk)
                     digest.update(chunk)
                     size += len(chunk)
         except BaseException:
@@ -114,6 +117,17 @@ class RequestStaging:
                 size += len(piece)
         if (size, digest.hexdigest()) != (entry.size, entry.sha256):
             raise StagingIntegrityError("the staged file changed after it was staged")
+
+    def discard(self, resource: StagedResource) -> None:
+        """Delete a staged file the request will not use and free its share of ``max_temp_bytes``.
+
+        A handle this staging does not hold, or no longer holds, is ignored.
+        """
+        entry = self._entries.pop(resource.handle, None)
+        if entry is None:
+            return
+        self._used -= entry.size
+        entry.path.unlink(missing_ok=True)
 
     def open(self, handle: str) -> BinaryIO:
         """The staged file for reading."""

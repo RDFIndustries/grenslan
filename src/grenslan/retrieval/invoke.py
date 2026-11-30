@@ -146,6 +146,7 @@ def _accept(provider_id: str, request: pc.RetrievalRequest, result: object, stag
     problem = _problem(request, result) if isinstance(result, pc.ProviderResult) else "not a provider result"
     if problem is not None or not isinstance(result, pc.ProviderResult):
         _LOGGER.warning("provider %s: retrieval returned an invalid result (%s)", provider_id, problem)
+        _release(result, staging)
         return _refused(provider_id, "internal_error", "the provider returned an invalid result")
     value = result.value
     if value is not None and value.original is not None:
@@ -153,9 +154,17 @@ def _accept(provider_id: str, request: pc.RetrievalRequest, result: object, stag
             staging.verify(value.original)
         except StagingIntegrityError:
             _LOGGER.warning("provider %s: the staged original does not match what was reported", provider_id)
+            staging.discard(value.original)
             return _refused(provider_id, "integrity_error", "the retrieved original failed verification")
     issues = [_public(issue, provider_id) for issue in result.issues]
     return RetrievalAnswer(provider_id, result.outcome, value, issues)
+
+
+def _release(result: object, staging: RequestStaging) -> None:
+    """Delete what a refused result staged, so it no longer counts against the request's temporary storage."""
+    original = getattr(getattr(result, "value", None), "original", None)
+    if isinstance(original, pc.StagedResource):
+        staging.discard(original)
 
 
 def _problem(request: pc.RetrievalRequest, result: pc.ProviderResult[object]) -> str | None:

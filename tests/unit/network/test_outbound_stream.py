@@ -16,6 +16,8 @@ import logging
 import random
 import resource
 import socket
+import subprocess
+import sys
 import threading
 import time
 import zlib
@@ -32,7 +34,7 @@ from outbound_fixtures import Routes, StaticResolver, add_redirect, plain_fixtur
 from grenslan.network.backend import PolicyBackend, system_resolver
 from grenslan.network.client import Credential, OutboundClient, OutboundError
 from grenslan.network.policy import NetworkPolicy
-from grenslan.network.stream import ResponseHead
+from grenslan.network.stream import Decoder, ResponseHead
 from grenslan.service.execution import LEDGER, InvocationBudget
 
 LOOPBACK = {"origin.test": ["127.0.0.1"]}
@@ -444,3 +446,46 @@ async def test_repeated_content_encoding_lines_are_one_list() -> None:
             with pytest.raises(OutboundError) as error:
                 await _stream(origin.port, path)
             assert _kind(error) == "encoding", path
+
+
+@pytest.mark.parametrize("first", [0, 1, 2], ids=["whole", "one-byte-first", "two-byte-first"])
+def test_wrapped_deflate_split_anywhere_is_decoded(first: int) -> None:
+    body = zlib.compress(b"wrapped deflate body" * 50)
+    decoder = Decoder("deflate", max_decoded_bytes=MIB, max_ratio=None)
+    pieces = [body] if first == 0 else [body[:first], body[first:]]
+    out = b"".join(b"".join(decoder.feed(piece)) for piece in pieces) + b"".join(decoder.finish())
+    assert out == b"wrapped deflate body" * 50
+
+
+def test_a_single_byte_deflate_body_is_invalid() -> None:
+    decoder = Decoder("deflate", max_decoded_bytes=MIB, max_ratio=None)
+    assert list(decoder.feed(b"x")) == []
+    with pytest.raises(OutboundError) as error:
+        list(decoder.finish())
+    assert _kind(error) == "encoding"
+
+
+async def test_redirect_bodies_are_not_read_in_full() -> None:
+    budget = InvocationBudget(deadline=time.monotonic() + 60, download_bytes=10 * MIB, output_bytes=1)
+    handle = LEDGER.open(budget)
+    try:
+        with plain_fixture_server() as origin:
+            origin.routes.responses["/big-redirect"] = (302, [("Location", "/final")], _noise(3, 4 * MIB))
+            _serve(origin.routes, "/final", b"landed")
+            result = await _stream(origin.port, "/big-redirect", max_bytes=1 * MIB, budget_handle=handle)
+    finally:
+        LEDGER.close(handle)
+    assert bytes(result.value.body) == b"landed"  # type: ignore[attr-defined]
+    assert budget.remaining_download > 10 * MIB - 256 * 1024
+
+
+def test_an_explicit_transport_log_level_is_kept() -> None:
+    script = (
+        "import logging; logging.getLogger('httpcore2').setLevel(logging.DEBUG); "
+        "import grenslan.network.client; print(logging.getLogger('httpcore2').level)"
+    )
+    out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)  # noqa: S603
+    assert out.stdout.strip() == str(logging.DEBUG)
+    script = "import logging, grenslan.network.client; print(logging.getLogger('httpcore2').level)"
+    out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)  # noqa: S603
+    assert out.stdout.strip() == str(logging.INFO)

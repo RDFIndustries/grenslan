@@ -68,6 +68,7 @@ def _denied_without_contact(url: str, scope: NetworkPolicy, resolver: Any, watch
 
 
 DENIED = "failed:invalid_request"
+REDIRECTED_TO_DENIED = "failed:retrieval_failed"
 
 
 @pytest.mark.gate("R-G12")
@@ -154,7 +155,7 @@ def test_provider_redirects_to_prohibited_targets_are_refused(status: int) -> No
             watch.assert_untouched()
             return outcome, len(origin.routes.seen)
 
-    assert run_in_namespace(["10.0.0.5"], body) == (DENIED, 1)
+    assert run_in_namespace(["10.0.0.5"], body) == (REDIRECTED_TO_DENIED, 1)
 
 
 @pytest.mark.gate("R-G13")
@@ -181,4 +182,4 @@ def test_provider_https_to_unlisted_http_redirect_is_refused(tmp_path: Path) -> 
             unlisted = anyio.run(_outcome, provider, "https://secure.test/unlisted")
             return listed, unlisted, [seen.path for seen in plain.routes.seen]
 
-    assert run_in_namespace([PUBLIC_ADDRESS], body) == ("completed:200", DENIED, ["/landed"])
+    assert run_in_namespace([PUBLIC_ADDRESS], body) == ("completed:200", REDIRECTED_TO_DENIED, ["/landed"])
