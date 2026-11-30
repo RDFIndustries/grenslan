@@ -13,6 +13,7 @@ Runtime packages are those `uv export --no-dev` includes. Dev packages are neede
 | cffi | 2.1.1 | MIT-0 | runtime | transitive |
 | click | 8.5.1 | BSD-3-Clause | runtime | transitive |
 | cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause | runtime | direct |
+| dnspython | 2.9.2 | ISC | runtime | direct |
 | fqdn | 1.6.0 | MPL-2.0 | runtime | transitive |
 | h11 | 0.16.0 | MIT License | runtime | transitive |
 | httpcore2 | 2.16.2 | BSD-3-Clause | runtime | direct |
@@ -266,3 +267,7 @@ Verification on 2026-11-27:
   - an unknown directory;
   - a malformed hash;
   - an `http` URL.
+
+## Security advisory reviews
+
+- dnspython 2.9.2, checked 2026-11-29 against the GitHub Advisory Database (`gh api "/advisories?ecosystem=pip&affects=dnspython"`). Three advisories are known, and 2.9.2 is outside each affected range: GHSA-vvf4-9x63-8xvv (excessive memory and CPU use, fixed in 2.9.2), GHSA-45c3-73f7-pv4m (`dns.name.from_wire_parser()` CPU use, fixed in 2.9.0) and GHSA-3rq5-2g8h-59hc (TuDoor, fixed in 2.6.1). 2.9.2 was the latest release on PyPI that day. It is installed without extras, so it brings no further dependency.

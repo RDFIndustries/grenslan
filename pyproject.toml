@@ -30,6 +30,8 @@ dependencies = [
     "pyjwt[crypto]==2.15.1",
     # Issues a private CA and server certificate for "grenslan tls new".
     "cryptography==50.0.2",
+    # DNS messages for the AD-434 resolver; ISC, no dependencies. No extras: DoH runs over Grenslan's own client.
+    "dnspython==2.9.2",
 ]
 
 [project.scripts]

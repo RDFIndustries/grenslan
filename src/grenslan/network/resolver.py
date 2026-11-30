@@ -1,0 +1,318 @@
+"""The service-wide resolver (AD-434).
+
+Without a ``resolver`` section in the service configuration, every outbound
+name is resolved by the host's system resolver, as before. With one, a
+``ServiceResolver`` answers instead:
+
+1. A name in the configured hosts file is answered from it, and no resolver
+   is asked.
+2. Otherwise the name goes to the route whose domain is the longest whole-label
+   suffix of it, else to the default resolver, else (when no default is
+   configured) to the system resolver as an absolute name, so the host's
+   search list cannot expand it into a routed name.
+3. An alias chain inside one response is followed only while it stays in the
+   queried name's route. A name in another route is looked up afresh through
+   that route, so an internal name's addresses only ever come from its own
+   resolver.
+
+There is no fallback. When the chosen resolver cannot answer, the lookup is
+unresolved, and the name is never sent anywhere else. Answers grant no
+access: ``PolicyBackend`` checks every address when it connects.
+
+Diagnostics record the route, the protocol and the outcome of each lookup,
+never the name or its answers.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import logging
+import ssl
+import time
+from collections import OrderedDict
+from collections.abc import Callable, Mapping, Sequence
+from typing import Protocol
+
+import anyio
+import dns.exception
+import dns.message
+import dns.name
+import dns.rcode
+import dns.rdataclass
+import dns.rdatatype
+import httpcore2
+
+from grenslan.network.backend import Resolver
+from grenslan.network.errors import OutboundError
+from grenslan.network.resolver_settings import ResolverSettings
+
+__all__ = [
+    "MAX_CNAME_STEPS",
+    "MAX_HOSTS_BYTES",
+    "ServiceResolver",
+    "Transport",
+    "parse_hosts",
+]
+
+MAX_CNAME_STEPS = 8
+MAX_HOSTS_BYTES = 1_048_576
+
+_LOGGER = logging.getLogger("grenslan.resolver")
+_QUERY_TYPES = (dns.rdatatype.A, dns.rdatatype.AAAA)
+_ACCEPTED_RCODES = (dns.rcode.NOERROR, dns.rcode.NXDOMAIN)
+
+
+class Transport(Protocol):
+    """One configured resolver server: sends a DNS query in wire format and returns the reply."""
+
+    async def exchange(self, wire: bytes) -> bytes: ...
+
+    async def aclose(self) -> None: ...
+
+
+class _Failed(Exception):
+    """A lookup step through ``route`` failed; ``category`` is connect, tls, timeout or protocol."""
+
+    def __init__(self, route: str, category: str) -> None:
+        super().__init__(category)
+        self.route = route
+        self.category = category
+
+
+def _category(error: BaseException) -> str:
+    chain: list[BaseException] = []
+    current: BaseException | None = error
+    while current is not None and current not in chain:
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    # A failed TLS upgrade reaches here as a connection error; the certificate failure underneath is what matters.
+    if any(isinstance(candidate, ssl.SSLError) for candidate in chain):
+        return "tls"
+    for candidate in chain:
+        if isinstance(candidate, OutboundError):
+            return candidate.kind
+    if isinstance(error, (TimeoutError, httpcore2.TimeoutException)):
+        return "timeout"
+    if isinstance(error, (httpcore2.ConnectError, OSError, EOFError, anyio.EndOfStream, anyio.BrokenResourceError)):
+        return "connect"
+    return "protocol"
+
+
+def _normalize(name: str) -> str:
+    name = name.lower()
+    return name[:-1] if name.endswith(".") else name
+
+
+def parse_hosts(text: str) -> dict[str, list[str]]:
+    """Names to addresses from hosts-file text. Malformed and zone-scoped entries are skipped."""
+    hosts: dict[str, list[str]] = {}
+    for line in text.splitlines():
+        fields = line.split("#", 1)[0].split()
+        if len(fields) < 2:  # an address and at least one name
+            continue
+        if "%" in fields[0]:
+            continue
+        try:
+            address = str(ipaddress.ip_address(fields[0]))
+        except ValueError:
+            continue
+        for name in fields[1:]:
+            addresses = hosts.setdefault(_normalize(name), [])
+            if address not in addresses:
+                addresses.append(address)
+    return hosts
+
+
+class ServiceResolver:
+    """A ``Resolver`` that applies the configured hosts file, routes, default and cache."""
+
+    def __init__(
+        self,
+        settings: ResolverSettings,
+        *,
+        default: Transport | None,
+        routes: Sequence[tuple[str, Transport]],
+        hosts: Mapping[str, list[str]],
+        system: Resolver,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._settings = settings
+        self._default = default
+        self._routes = sorted(
+            ((_normalize(domain), transport) for domain, transport in routes), key=lambda r: -len(r[0])
+        )
+        self._protocols = {route.domain: route.server.protocol for route in settings.routes}
+        self._hosts = {_normalize(name): list(addresses) for name, addresses in hosts.items()}
+        self._system = system
+        self._clock = clock
+        self._cache: OrderedDict[str, tuple[float, list[str]]] = OrderedDict()
+
+    def route_for(self, name: str) -> str:
+        """``hosts``, the matching route's domain, ``default`` or ``system``."""
+        name = _normalize(name)
+        if name in self._hosts:
+            return "hosts"
+        for domain, _ in self._routes:
+            if name == domain or name.endswith("." + domain):
+                return domain
+        return "default" if self._default is not None else "system"
+
+    def _transport(self, route: str) -> Transport | None:
+        if route == "default":
+            return self._default
+        for domain, transport in self._routes:
+            if domain == route:
+                return transport
+        return None
+
+    def _protocol(self, route: str) -> str:
+        if route == "default":
+            return self._settings.default.protocol if self._settings.default is not None else "system"
+        return self._protocols.get(route, route)
+
+    async def __call__(self, host: str, port: int) -> list[str]:
+        started = time.monotonic()
+        name = _normalize(host)
+        route = self.route_for(name)
+        steps = 0
+        try:
+            dns.name.from_text(name)
+        except dns.exception.DNSException:
+            self._log(route, "invalid", 0, cached=False, started=started)
+            raise OutboundError("unresolved", "the name is not a valid DNS name") from None
+        cached = self._cached(name)
+        if cached is not None:
+            self._log(route, "answered", 0, cached=True, started=started)
+            return cached
+        try:
+            with anyio.fail_after(self._settings.timeout_ms / 1000):
+                addresses, ttl, steps = await self._resolve(name, port)
+        except _Failed as failure:
+            self._log(failure.route, failure.category, steps, cached=False, started=started)
+            raise self._unresolved(failure.route, failure.category) from None
+        except TimeoutError:
+            self._log(route, "timeout", steps, cached=False, started=started)
+            raise self._unresolved(route, "timeout") from None
+        if addresses and ttl is not None:
+            self._store(name, addresses, ttl)
+        self._log(route, "answered" if addresses else "empty", steps, cached=False, started=started)
+        return addresses
+
+    @staticmethod
+    def _unresolved(route: str, category: str) -> OutboundError:
+        if route == "default":
+            return OutboundError("unresolved", f"the default resolver failed: {category}")
+        return OutboundError("unresolved", f"the resolver for route {route} failed: {category}")
+
+    async def _resolve(self, name: str, port: int) -> tuple[list[str], int | None, int]:
+        """Addresses for ``name``, the smallest TTL seen (None if not cacheable) and the steps taken."""
+        seen: set[str] = set()
+        ttl: int | None = None
+        step_name = name
+        route = self.route_for(name)
+        for step in range(MAX_CNAME_STEPS + 1):
+            if step_name in seen:
+                raise _Failed(route, "protocol")
+            seen.add(step_name)
+            route = self.route_for(step_name)
+            if route == "hosts":
+                return list(self._hosts[step_name]), None, step + 1
+            if route == "system":
+                return await self._system(step_name + ".", port), None, step + 1
+            transport = self._transport(route)
+            assert transport is not None  # noqa: S101 - route_for only names configured routes
+            addresses, step_ttl, next_name = await self._step(route, transport, step_name)
+            if step_ttl is not None:
+                ttl = step_ttl if ttl is None else min(ttl, step_ttl)
+            if addresses or next_name is None:
+                return addresses, ttl, step + 1
+            step_name = next_name
+        raise _Failed(route, "protocol")
+
+    async def _step(self, route: str, transport: Transport, name: str) -> tuple[list[str], int | None, str | None]:
+        addresses: list[str] = []
+        ttl: int | None = None
+        next_name: str | None = None
+        for rdtype in _QUERY_TYPES:
+            query = dns.message.make_query(name, rdtype)
+            try:
+                reply = await transport.exchange(query.to_wire())
+            except Exception as error:  # noqa: BLE001 - every transport failure fails the lookup closed
+                raise _Failed(route, _category(error)) from None
+            try:
+                response = dns.message.from_wire(reply)
+            except Exception:  # noqa: BLE001 - an unparseable reply is untrusted input, not a crash
+                raise _Failed(route, "protocol") from None
+            if not query.is_response(response) or response.rcode() not in _ACCEPTED_RCODES:
+                raise _Failed(route, "protocol")
+            found, found_ttl, target = self._chain(route, response, name, rdtype)
+            addresses.extend(address for address in found if address not in addresses)
+            if found_ttl is not None:
+                ttl = found_ttl if ttl is None else min(ttl, found_ttl)
+            next_name = next_name or target
+        return addresses, ttl, next_name
+
+    def _chain(
+        self, route: str, response: dns.message.Message, name: str, rdtype: dns.rdatatype.RdataType
+    ) -> tuple[list[str], int | None, str | None]:
+        """Follow the alias chain from ``name`` while it stays in ``route``: addresses, TTL and the next name."""
+        owner = dns.name.from_text(name)
+        ttl: int | None = None
+        for _ in range(MAX_CNAME_STEPS + 1):
+            addresses = response.get_rrset(response.answer, owner, dns.rdataclass.IN, rdtype)
+            if addresses is not None:
+                ttl = addresses.ttl if ttl is None else min(ttl, addresses.ttl)
+                return [rdata.to_text() for rdata in addresses], ttl, None
+            alias = response.get_rrset(response.answer, owner, dns.rdataclass.IN, dns.rdatatype.CNAME)
+            if alias is None:
+                return [], ttl, None
+            ttl = alias.ttl if ttl is None else min(ttl, alias.ttl)
+            target = alias[0].target
+            target_name = _normalize(target.to_text())
+            if self.route_for(target_name) != route:
+                return [], ttl, target_name
+            owner = target
+        return [], ttl, None
+
+    def _cached(self, name: str) -> list[str] | None:
+        entry = self._cache.get(name)
+        if entry is None:
+            return None
+        expiry, addresses = entry
+        if self._clock() >= expiry:
+            del self._cache[name]
+            return None
+        self._cache.move_to_end(name)
+        return list(addresses)
+
+    def _store(self, name: str, addresses: list[str], ttl: int) -> None:
+        limit = self._settings.cache_max_entries
+        if limit == 0:
+            return
+        self._cache[name] = (self._clock() + min(ttl, self._settings.cache_max_ttl_seconds), list(addresses))
+        self._cache.move_to_end(name)
+        while len(self._cache) > limit:
+            self._cache.popitem(last=False)
+
+    def _log(self, route: str, outcome: str, steps: int, *, cached: bool, started: float) -> None:
+        failed = outcome not in ("answered", "empty")
+        _LOGGER.log(
+            logging.WARNING if failed else logging.DEBUG,
+            "lookup via %s (%s): %s",
+            route,
+            self._protocol(route),
+            outcome,
+            extra={
+                "resolver_route": route,
+                "resolver_protocol": self._protocol(route),
+                "resolver_outcome": outcome,
+                "resolver_steps": steps,
+                "resolver_cached": cached,
+                "resolver_duration_ms": round((time.monotonic() - started) * 1000, 2),
+            },
+        )
+
+    async def aclose(self) -> None:
+        transports = ([self._default] if self._default is not None else []) + [t for _, t in self._routes]
+        for transport in transports:
+            await transport.aclose()
