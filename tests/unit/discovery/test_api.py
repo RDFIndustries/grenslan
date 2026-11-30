@@ -29,6 +29,7 @@ from grenslan.discovery.api import (
     take_page,
     text,
 )
+from grenslan.network.backend import system_resolver
 from grenslan.network.errors import OutboundError
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import Category
@@ -431,7 +432,7 @@ async def get(fetcher: OutboundFetcher, url: str) -> Reply:
 @pytest.mark.gate("F-G14")
 async def test_redirects_are_not_followed(server: FixtureServer) -> None:
     server.routes.responses["/moved"] = (302, [("Location", "/elsewhere")], b"")
-    fetcher = OutboundFetcher(NetworkPolicy.from_scope(local_scope(server)), max_bytes=1000)
+    fetcher = OutboundFetcher(NetworkPolicy.from_scope(local_scope(server)), max_bytes=1000, resolver=system_resolver)
     await fetcher.start()
     try:
         with pytest.raises(ApiFailure, match="redirect, which is not followed") as raised:
@@ -445,7 +446,7 @@ async def test_redirects_are_not_followed(server: FixtureServer) -> None:
 @pytest.mark.gate("F-G13")
 async def test_oversized_answers_and_unapproved_destinations_are_refused(server: FixtureServer) -> None:
     server.routes.responses["/big"] = (200, [], b"x" * 2000)
-    fetcher = OutboundFetcher(NetworkPolicy.from_scope(local_scope(server)), max_bytes=1000)
+    fetcher = OutboundFetcher(NetworkPolicy.from_scope(local_scope(server)), max_bytes=1000, resolver=system_resolver)
     await fetcher.start()
     try:
         with pytest.raises(ApiFailure) as big:

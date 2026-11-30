@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from grenslan.config.provider_config import ConfigValidationError, ProviderConfig, validate_provider_config
+from grenslan.network.backend import system_resolver
 from grenslan.providers.contract import CapabilityDeclaration, Provider
 from grenslan.providers.registry import (
     ConfigurationProblem,
@@ -42,7 +43,9 @@ def config(*provider_ids: str, registry: ImplementationRegistry, **kwargs: objec
 
 async def started(fixtures: FixtureSet, *provider_ids: str, **kwargs: object) -> ProviderSet:
     registry = ImplementationRegistry([fixtures.implementation()])
-    return await ProviderSet.start(config(*provider_ids, registry=registry, **kwargs), registry)
+    return await ProviderSet.start(
+        config(*provider_ids, registry=registry, **kwargs), registry, resolver=system_resolver
+    )
 
 
 async def bounded[T](call: Awaitable[T]) -> T:
@@ -182,7 +185,7 @@ async def test_factory_failure_stops_startup_without_its_message() -> None:
         [Implementation(FIXTURE_IMPLEMENTATION, "search", broken, FIXTURE_MANIFEST)]  # type: ignore[arg-type]
     )
     with pytest.raises(ProviderRegistrationError) as excinfo:
-        await ProviderSet.start(config("primary", registry=registry), registry)
+        await ProviderSet.start(config("primary", registry=registry), registry, resolver=system_resolver)
     assert FAILURE_DETAIL_TEXT not in str(excinfo.value)
 
 
@@ -233,7 +236,9 @@ async def test_global_timeout_applies_without_an_instance_override() -> None:
     fixtures = FixtureSet(behaviours={"slow": FixtureBehaviour(initialize="hang")})
     registry = ImplementationRegistry([fixtures.implementation()])
     begin = time.monotonic()
-    providers = await bounded(ProviderSet.start(validate_provider_config(raw, registry.specs()), registry))
+    providers = await bounded(
+        ProviderSet.start(validate_provider_config(raw, registry.specs()), registry, resolver=system_resolver)
+    )
     assert time.monotonic() - begin < 2
     assert providers.state("slow") == "unavailable"
 

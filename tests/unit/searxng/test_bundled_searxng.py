@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from grenslan.network.backend import system_resolver
 from grenslan.network.policy import NetworkPolicy
 from grenslan.searxng.bundled import BundledSearxng, BundledSettings, SearxngUnavailable
 
@@ -37,7 +38,7 @@ def fake_install(prefix: Path) -> Path:
 async def test_a_missing_installation_is_unavailable(tmp_path: Path) -> None:
     (tmp_path / "run").mkdir()
     with pytest.raises(SearxngUnavailable, match="not installed"):
-        await BundledSearxng(settings(tmp_path / "absent", tmp_path / "run"), POLICY).start()
+        await BundledSearxng(settings(tmp_path / "absent", tmp_path / "run"), POLICY, resolver=system_resolver).start()
     assert list((tmp_path / "run").iterdir()) == []
 
 
@@ -46,7 +47,9 @@ async def test_without_confinement_searxng_is_not_started(tmp_path: Path, monkey
     started = tmp_path / "started"
     failing_probe = [sys.executable, "-c", "import sys; sys.stderr.write('confinement failed: refused'); sys.exit(70)"]
     monkeypatch.setattr(BundledSearxng, "_confine", lambda self, runtime, *extra: failing_probe)
-    bundled = BundledSearxng(settings(fake_install(tmp_path / "install"), tmp_path / "run"), POLICY)
+    bundled = BundledSearxng(
+        settings(fake_install(tmp_path / "install"), tmp_path / "run"), POLICY, resolver=system_resolver
+    )
     expected = "cannot be confined on this host: confinement failed: refused"
     with pytest.raises(SearxngUnavailable, match=expected) as raised:
         await bundled.start()
@@ -64,7 +67,9 @@ async def test_a_process_that_exits_during_startup_is_reported(tmp_path: Path, m
         return [sys.executable, "-c", "print('startup problem'); raise SystemExit(3)"]
 
     monkeypatch.setattr(BundledSearxng, "_confine", command)
-    bundled = BundledSearxng(settings(fake_install(tmp_path / "install"), tmp_path / "run"), POLICY)
+    bundled = BundledSearxng(
+        settings(fake_install(tmp_path / "install"), tmp_path / "run"), POLICY, resolver=system_resolver
+    )
     with pytest.raises(SearxngUnavailable, match="status 3: startup problem"):
         await bundled.start()
     assert list((tmp_path / "run").iterdir()) == []
@@ -81,7 +86,9 @@ async def test_the_child_receives_only_a_minimal_environment(tmp_path: Path, mon
 
     monkeypatch.setattr(BundledSearxng, "_confine", command)
     with pytest.raises(SearxngUnavailable):
-        await BundledSearxng(settings(fake_install(tmp_path / "install"), tmp_path / "run"), POLICY).start()
+        await BundledSearxng(
+            settings(fake_install(tmp_path / "install"), tmp_path / "run"), POLICY, resolver=system_resolver
+        ).start()
     environment = json.loads(seen.read_text())
     environment.pop("LC_CTYPE", None)  # may be added by the interpreter itself
     assert sorted(environment) == ["HOME", "LANG", "PATH", "PYTHONDONTWRITEBYTECODE", "SEARXNG_SETTINGS_PATH", "TMPDIR"]
@@ -100,7 +107,7 @@ async def test_an_installation_of_another_build_is_refused(tmp_path: Path, recor
         (prefix / "SOURCE").write_text(recorded)
     expected = dataclasses.replace(settings(prefix, tmp_path / "run"), expected_commit="df67eb6c" + "0" * 32)
     with pytest.raises(SearxngUnavailable, match="not the expected build"):
-        await BundledSearxng(expected, POLICY).start()
+        await BundledSearxng(expected, POLICY, resolver=system_resolver).start()
     assert list((tmp_path / "run").iterdir()) == []
 
 
@@ -126,7 +133,9 @@ async def test_output_after_startup_is_discarded(tmp_path: Path, monkeypatch: py
 
     monkeypatch.setattr(BundledSearxng, "_confine", command)
     monkeypatch.setattr(BundledSearxng, "healthy", healthy)
-    bundled = BundledSearxng(settings(fake_install(tmp_path / "install"), tmp_path / "run"), POLICY)
+    bundled = BundledSearxng(
+        settings(fake_install(tmp_path / "install"), tmp_path / "run"), POLICY, resolver=system_resolver
+    )
     await bundled.start()
     try:
         await asyncio.sleep(1.5)

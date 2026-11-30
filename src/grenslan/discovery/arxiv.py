@@ -186,7 +186,9 @@ def create(instance: InstanceSettings) -> ArxivProvider:
     return ArxivProvider(
         base=base,
         categories=("academic", "technical"),
-        fetcher=OutboundFetcher(policy, max_bytes=int(instance.limits["max_download_bytes"])),
+        fetcher=OutboundFetcher(
+            policy, max_bytes=int(instance.limits["max_download_bytes"]), resolver=instance.resolver
+        ),
         pacer=Pacer(interval_seconds(adapter, MIN_INTERVAL_MS)),
     )
 

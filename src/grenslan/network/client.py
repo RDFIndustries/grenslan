@@ -31,7 +31,7 @@ from urllib.parse import urljoin, urlsplit
 import anyio
 import httpcore2
 
-from grenslan.network.backend import PolicyBackend, Resolver, system_resolver
+from grenslan.network.backend import PolicyBackend, Resolver
 from grenslan.network.errors import DestinationDenied, OutboundError
 from grenslan.network.policy import NetworkPolicy, parse_origin
 from grenslan.network.stream import Decoder, ResponseHead, StreamedResponse, content_coding
@@ -159,8 +159,8 @@ class OutboundClient:
         self,
         policy: NetworkPolicy,
         *,
+        resolver: Resolver,
         ssl_context: ssl.SSLContext | None = None,
-        resolver: Resolver = system_resolver,
         max_redirects: int = 5,
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
         max_connections: int = 10,

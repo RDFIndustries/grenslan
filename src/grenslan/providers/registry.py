@@ -26,6 +26,7 @@ from typing import Any
 
 from grenslan.config.provider_config import ImplementationSpec, ProviderConfig
 from grenslan.config.secrets import SecretStore, SecretUnavailable
+from grenslan.network.backend import Resolver, system_resolver
 from grenslan.providers.contract import Family, Provider, ProviderDescription
 from grenslan.providers.manifest import ManifestError, load_manifest, running_platform, verify_manifest
 
@@ -102,6 +103,7 @@ class InstanceSettings:
     limits: Mapping[str, Any] = field(default_factory=dict)
     secret: Callable[[], str] | None = None
     private_ca: Callable[[], str] | None = None
+    resolver: Resolver = field(kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,7 +132,7 @@ class ImplementationRegistry:
         return {implementation_id: impl.spec() for implementation_id, impl in self._by_id.items()}
 
     def create(
-        self, provider_id: str, config: ProviderConfig, secrets: SecretStore | None = None
+        self, provider_id: str, config: ProviderConfig, secrets: SecretStore | None = None, *, resolver: Resolver
     ) -> tuple[Provider, ProviderDescription]:
         """Create a configured instance and check its declaration; raises ProviderRegistrationError.
 
@@ -149,6 +151,7 @@ class ImplementationRegistry:
             limits={**config.data["limits"], **settings["limits"]},
             secret=_secret_reader(config, settings, secrets),
             private_ca=_ca_reader(settings, secrets),
+            resolver=resolver,
         )
         try:
             provider = implementation.factory(instance)
@@ -171,7 +174,7 @@ class ImplementationRegistry:
         """Register every enabled instance without initializing it, as ``check-config`` does."""
         for provider_id, settings in config.providers.items():
             if settings["enabled"]:
-                self.create(provider_id, config)
+                self.create(provider_id, config, resolver=system_resolver)
 
 
 def _secret_reader(

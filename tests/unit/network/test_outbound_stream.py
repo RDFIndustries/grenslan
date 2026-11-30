@@ -327,10 +327,10 @@ async def test_caller_may_not_choose_the_accept_encoding() -> None:
 def test_backend_hook_requires_a_policy_backend() -> None:
     scope = _policy(80)
     with pytest.raises(TypeError):
-        OutboundClient(scope, backend=object())  # type: ignore[arg-type]
+        OutboundClient(scope, backend=object(), resolver=system_resolver)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="policy"):
-        OutboundClient(scope, backend=PolicyBackend(_policy(81), system_resolver))
-    OutboundClient(scope, backend=PolicyBackend(scope, system_resolver))
+        OutboundClient(scope, backend=PolicyBackend(_policy(81), system_resolver), resolver=system_resolver)
+    OutboundClient(scope, backend=PolicyBackend(scope, system_resolver), resolver=system_resolver)
 
 
 async def test_environment_proxy_variables_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:

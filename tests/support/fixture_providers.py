@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from grenslan.config.provider_config import validate_provider_config
+from grenslan.network.backend import system_resolver
 from grenslan.providers.contract import (
     CapabilityDeclaration,
     Category,
@@ -265,4 +266,6 @@ async def retrieval_providers(behaviours: Mapping[str, RetrievalBehaviour], *, t
     }
     config["routing"] = {family: [] for family in config["routing"]}
     config["routing"]["retrieval"] = list(behaviours)
-    return await ProviderSet.start(validate_provider_config(config, registry.specs()), registry)
+    return await ProviderSet.start(
+        validate_provider_config(config, registry.specs()), registry, resolver=system_resolver
+    )

@@ -30,6 +30,7 @@ import uvicorn
 
 from grenslan.config.loader import ConfigLoadError, LoadProblem, load_provider_config_file
 from grenslan.config.provider_config import ProviderConfig
+from grenslan.config.secrets import SecretStore, SecretUnavailable
 from grenslan.config.service_config import (
     PROVIDER_CONFIG_VARIABLE,
     SERVICE_CONFIG_VARIABLE,
@@ -37,9 +38,12 @@ from grenslan.config.service_config import (
     ServiceConfig,
     execution_problems,
     load_service_config_file,
+    resolver_settings,
     secret_store,
 )
 from grenslan.contracts.registry import ToolRegistry
+from grenslan.network.resolver import build_resolver, read_hosts
+from grenslan.network.resolver_settings import ResolverSettings
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.registry import ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
@@ -107,6 +111,7 @@ class ValidatedConfiguration:
     authenticator: Authenticator
     tls: ssl.SSLContext
     tracker_rules: RuleSet
+    resolver: ResolverSettings | None
 
 
 def validate_configuration(
@@ -120,6 +125,11 @@ def validate_configuration(
         service = load_service_config_file(paths.service, environ, tool_names=frozenset(tools.tool_names))
         authenticator = build_authenticator(service, load_issuers(service))
         tracker_rules = load_tracker_rules(service)
+        resolver = resolver_settings(service)
+        if resolver is not None:
+            problems = resolver_problems(resolver, secret_store(service))
+            if problems:
+                raise ConfigLoadError(problems)
     tls_files = service.data["tls"]
     tls = server_ssl_context(Path(tls_files["certificate_file"]), Path(tls_files["private_key_file"]))
     with _located(paths.providers):
@@ -127,7 +137,25 @@ def validate_configuration(
     crossed = execution_problems(ExecutionSettings.from_config(service), provider_limits=providers.data["limits"])
     if crossed:
         raise ConfigLoadError([LoadProblem(f"{paths.service}: {p.location}", p.message) for p in crossed])
-    return ValidatedConfiguration(service, providers, authenticator, tls, tracker_rules)
+    return ValidatedConfiguration(service, providers, authenticator, tls, tracker_rules, resolver)
+
+
+def resolver_problems(settings: ResolverSettings, secrets: SecretStore) -> list[LoadProblem]:
+    """Problems with the files the resolver reads at startup: private CA bundles and the hosts file."""
+    problems: list[LoadProblem] = []
+    servers = [("/resolver/default", settings.default)] if settings.default is not None else []
+    servers += [(f"/resolver/routes/{index}", route.server) for index, route in enumerate(settings.routes)]
+    for base, server in servers:
+        if server is not None and server.ca_ref is not None:
+            try:
+                secrets.ca_bundle(server.ca_ref)
+            except SecretUnavailable as error:
+                problems.append(LoadProblem(f"{base}/ca_ref", str(error)))
+    try:
+        read_hosts(settings.hosts_file)
+    except ValueError as error:
+        problems.append(LoadProblem("/resolver/hosts_file", str(error)))
+    return problems
 
 
 @contextlib.contextmanager
@@ -151,96 +179,100 @@ async def run_service(
     tools = ToolRegistry.load()
     validated = validate_configuration(paths, environ, tools, implementations)
     service = validated.service
-    providers = await ProviderSet.start(validated.providers, implementations, secret_store(service))
-    try:
-        profile = exposure_profile(service)
-        execution = ExecutionSettings.from_config(service)
-        cleaner = TrackerCleaner(validated.tracker_rules)
-        capabilities = CapabilitiesHandler(
-            registry=tools,
-            providers=providers,
-            requirements=TOOL_REQUIREMENTS,
-            profile_name=service.data["tools"]["profile"],
-            profile=profile,
-            limits=public_limits(validated.providers),
-            notes={"web_search": cleaner.statement, "image_search": cleaner.statement},
-            asynchronous=ASYNC_TOOLS,
+    # The resolver outlives the providers, which use it until they have stopped.
+    async with build_resolver(validated.resolver, secret_store(service)) as resolver:
+        providers = await ProviderSet.start(
+            validated.providers, implementations, secret_store(service), resolver=resolver
         )
-        search_settings = {
-            "providers": providers,
-            "limits": validated.providers.data["limits"],
-            "cache": validated.providers.data["cache"],
-            "cleaner": cleaner,
-        }
-        web_search = WebSearchHandler(**search_settings)
-        image_search = ImageSearchHandler(**search_settings)
-        limits = validated.providers.data["limits"]
-        admission = Admission(
-            max_concurrent=int(limits["max_concurrency"]),
-            max_per_application=execution.max_concurrent_per_application,
-            max_waiting=execution.max_waiting,
-        )
-        policy = GrantedPermissions()
-        operations = OperationStore(
-            execution,
-            admission,
-            policy=policy,
-            work_timeout_seconds=int(limits["timeout_ms"]) / 1000,
-            max_output_bytes=int(limits["max_output_bytes"]),
-            reach=validated.authenticator,
-        )
-        handlers: dict[str, ToolHandler] = {
-            "capabilities_get": capabilities,
-            "web_search": web_search,
-            "image_search": image_search,
-            "operation_status": OperationStatusHandler(operations),
-            "operation_results": OperationResultsHandler(operations),
-            "operation_cancel": OperationCancelHandler(operations),
-        }
-        if set(handlers) != set(TOOL_REQUIREMENTS):
-            raise RuntimeError("every implemented tool must declare its provider requirements")
-        dispatcher = ToolDispatcher(
-            tools,
-            handlers=handlers,
-            policy=policy,
-            profile=profile,
-            max_request_bytes=service.data["ingress"]["max_request_bytes"],
-            argument_limits=argument_limits(service),
-            cancel_grace_seconds=execution.cancel_grace_ms / 1000,
-            admission=admission,
-            max_wait_seconds=execution.max_wait_ms / 1000,
-            operations=operations,
-            work_timeout_seconds=int(limits["timeout_ms"]) / 1000,
-        )
-        app = create_app(
-            registry=tools,
-            dispatcher=dispatcher,
-            authenticator=validated.authenticator,
-            settings=ingress_settings(service),
-            security=security_log(service),
-            operations=operations,
-        )
-        loop = asyncio.get_running_loop()
-        server = _DrainingServer(
-            _uvicorn_config(app, service, validated.tls, execution),
-            loop,
-            drain=lambda: dispatcher.drain(execution.shutdown_grace_ms / 1000),
-        )
-        reloader = AccessReloader(
-            paths.service, environ, frozenset(tools.tool_names), service, validated.authenticator, cleaner
-        )
-        loop.add_signal_handler(signal.SIGHUP, reloader.reload)
         try:
-            serving = asyncio.create_task(server.serve())
-            while not server.started and not serving.done():
-                await asyncio.sleep(0.01)
-            if server.started and started is not None:
-                started(server)
-            await serving
+            profile = exposure_profile(service)
+            execution = ExecutionSettings.from_config(service)
+            cleaner = TrackerCleaner(validated.tracker_rules)
+            capabilities = CapabilitiesHandler(
+                registry=tools,
+                providers=providers,
+                requirements=TOOL_REQUIREMENTS,
+                profile_name=service.data["tools"]["profile"],
+                profile=profile,
+                limits=public_limits(validated.providers),
+                notes={"web_search": cleaner.statement, "image_search": cleaner.statement},
+                asynchronous=ASYNC_TOOLS,
+            )
+            search_settings = {
+                "providers": providers,
+                "limits": validated.providers.data["limits"],
+                "cache": validated.providers.data["cache"],
+                "cleaner": cleaner,
+            }
+            web_search = WebSearchHandler(**search_settings)
+            image_search = ImageSearchHandler(**search_settings)
+            limits = validated.providers.data["limits"]
+            admission = Admission(
+                max_concurrent=int(limits["max_concurrency"]),
+                max_per_application=execution.max_concurrent_per_application,
+                max_waiting=execution.max_waiting,
+            )
+            policy = GrantedPermissions()
+            operations = OperationStore(
+                execution,
+                admission,
+                policy=policy,
+                work_timeout_seconds=int(limits["timeout_ms"]) / 1000,
+                max_output_bytes=int(limits["max_output_bytes"]),
+                reach=validated.authenticator,
+            )
+            handlers: dict[str, ToolHandler] = {
+                "capabilities_get": capabilities,
+                "web_search": web_search,
+                "image_search": image_search,
+                "operation_status": OperationStatusHandler(operations),
+                "operation_results": OperationResultsHandler(operations),
+                "operation_cancel": OperationCancelHandler(operations),
+            }
+            if set(handlers) != set(TOOL_REQUIREMENTS):
+                raise RuntimeError("every implemented tool must declare its provider requirements")
+            dispatcher = ToolDispatcher(
+                tools,
+                handlers=handlers,
+                policy=policy,
+                profile=profile,
+                max_request_bytes=service.data["ingress"]["max_request_bytes"],
+                argument_limits=argument_limits(service),
+                cancel_grace_seconds=execution.cancel_grace_ms / 1000,
+                admission=admission,
+                max_wait_seconds=execution.max_wait_ms / 1000,
+                operations=operations,
+                work_timeout_seconds=int(limits["timeout_ms"]) / 1000,
+            )
+            app = create_app(
+                registry=tools,
+                dispatcher=dispatcher,
+                authenticator=validated.authenticator,
+                settings=ingress_settings(service),
+                security=security_log(service),
+                operations=operations,
+            )
+            loop = asyncio.get_running_loop()
+            server = _DrainingServer(
+                _uvicorn_config(app, service, validated.tls, execution),
+                loop,
+                drain=lambda: dispatcher.drain(execution.shutdown_grace_ms / 1000),
+            )
+            reloader = AccessReloader(
+                paths.service, environ, frozenset(tools.tool_names), service, validated.authenticator, cleaner
+            )
+            loop.add_signal_handler(signal.SIGHUP, reloader.reload)
+            try:
+                serving = asyncio.create_task(server.serve())
+                while not server.started and not serving.done():
+                    await asyncio.sleep(0.01)
+                if server.started and started is not None:
+                    started(server)
+                await serving
+            finally:
+                loop.remove_signal_handler(signal.SIGHUP)
         finally:
-            loop.remove_signal_handler(signal.SIGHUP)
-    finally:
-        await providers.shutdown()
+            await providers.shutdown()
 
 
 class _DrainingServer(uvicorn.Server):

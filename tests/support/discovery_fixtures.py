@@ -17,6 +17,7 @@ from urllib.parse import parse_qsl, urlsplit
 import anyio
 
 from grenslan.discovery.api import ApiSearchProvider, Reply
+from grenslan.network.backend import Resolver, system_resolver
 from grenslan.network.client import Credential
 from grenslan.providers.contract import (
     Category,
@@ -56,6 +57,7 @@ def instance(
     scope: Mapping[str, Any] | None = None,
     disclosure: Mapping[str, Any] | None = None,
     extra: Mapping[str, Any] | None = None,
+    resolver: Resolver = system_resolver,
 ) -> InstanceSettings:
     settings: dict[str, Any] = {"family": "search", "enabled": True, "limits": {}}
     if adapter is not None:
@@ -70,6 +72,7 @@ def instance(
         disclosure_scope=DISCLOSURE if disclosure is None else disclosure,
         limits=LIMITS,
         secret=secret,
+        resolver=resolver,
     )
 
 

@@ -6,10 +6,14 @@ import hashlib
 import io
 import json
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
+import yaml
 
 from grenslan import cli
+from grenslan.network.backend import system_resolver
 from grenslan.search import tracker_update
 from grenslan.search.tracker_update import UpdateFailed, outbound_fetch, update_rules
 
@@ -71,12 +75,14 @@ async def test_the_output_directory_must_exist(tmp_path: Path) -> None:
 )
 def test_only_https_sources_without_user_information_are_accepted(url: str) -> None:
     with pytest.raises(UpdateFailed, match="only https URLs"):
-        outbound_fetch(url, HASH)
+        outbound_fetch(url, HASH, resolver=system_resolver)
 
 
 def test_the_command_reports_failure_without_writing(tmp_path: Path) -> None:
     out, err = io.StringIO(), io.StringIO()
-    status = cli.tracker_rules_update(tmp_path / "r.json", "http://rules.test/x", HASH, out, err)
+    status = cli.tracker_rules_update(
+        tmp_path / "r.json", "http://rules.test/x", HASH, out, err, environ=unconfigured(tmp_path)
+    )
     assert status == 1
     assert "only https URLs" in err.getvalue()
     assert not (tmp_path / "r.json").exists()
@@ -85,9 +91,75 @@ def test_the_command_reports_failure_without_writing(tmp_path: Path) -> None:
 def test_the_command_writes_and_tells_the_operator_how_to_apply_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli, "outbound_fetch", lambda *_urls: serving({SOURCE: RULES, HASH: digest(RULES)}))
+    monkeypatch.setattr(cli, "outbound_fetch", lambda *_urls, **_: serving({SOURCE: RULES, HASH: digest(RULES)}))
     out, err = io.StringIO(), io.StringIO()
-    assert cli.tracker_rules_update(tmp_path / "r.json", SOURCE, HASH, out, err) == 0
+    assert cli.tracker_rules_update(tmp_path / "r.json", SOURCE, HASH, out, err, environ=unconfigured(tmp_path)) == 0
     assert hashlib.sha256(RULES).hexdigest() in out.getvalue()
     assert "SIGHUP" in err.getvalue()
     assert (tmp_path / "r.json").read_bytes() == RULES
+
+
+# The resolver the command uses (AD-434)
+
+
+def unconfigured(tmp_path: Path) -> dict[str, str]:
+    """An environment whose service configuration file does not exist, as in the offline preparation workflow."""
+    return {"GRENSLAN_SERVICE_CONFIG": str(tmp_path / "absent-service.yaml")}
+
+
+class ResolvingFetch:
+    """Stands in for outbound_fetch: records the resolver it was given and resolves the rules host with it."""
+
+    def __init__(self) -> None:
+        self.resolver: Any = None
+        self.answers: list[str] = []
+
+    def __call__(self, *urls: str, resolver: Any) -> Any:
+        self.resolver = resolver
+        served = serving({SOURCE: RULES, HASH: digest(RULES)})
+
+        async def fetch(url: str) -> bytes:
+            self.answers = await resolver(urlsplit(SOURCE).hostname, 443)
+            return await served(url)
+
+        return fetch
+
+
+def test_tracker_update_without_a_service_file_uses_the_system_resolver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fetch = ResolvingFetch()
+    monkeypatch.setattr(cli, "outbound_fetch", fetch)
+    out, err = io.StringIO(), io.StringIO()
+    assert cli.tracker_rules_update(tmp_path / "r.json", SOURCE, HASH, out, err, environ=unconfigured(tmp_path)) == 0
+    assert fetch.resolver is system_resolver
+
+
+def test_tracker_update_uses_the_configured_resolver(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hosts = tmp_path / "hosts"
+    hosts.write_text(f"10.20.30.40 {urlsplit(SOURCE).hostname}\n", encoding="utf-8")
+    service = tmp_path / "service.yaml"
+    resolver = {"timeout_ms": 2000, "cache": {"max_entries": 0, "max_ttl_seconds": 0}, "hosts_file": str(hosts)}
+    service.write_text(yaml.safe_dump({"resolver": resolver}), encoding="utf-8")
+    fetch = ResolvingFetch()
+    monkeypatch.setattr(cli, "outbound_fetch", fetch)
+    out, err = io.StringIO(), io.StringIO()
+    environ = {"GRENSLAN_SERVICE_CONFIG": str(service)}
+    assert cli.tracker_rules_update(tmp_path / "r.json", SOURCE, HASH, out, err, environ=environ) == 0
+    assert fetch.resolver is not system_resolver
+    assert fetch.answers == ["10.20.30.40"]
+
+
+def test_tracker_update_fails_on_an_invalid_resolver_section(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    service = tmp_path / "service.yaml"
+    route = {"domain": "corp.example.com", "protocol": "plain", "address": "9.9.9.9", "port": 53}
+    resolver = {"timeout_ms": 2000, "cache": {"max_entries": 0, "max_ttl_seconds": 0}, "routes": [route]}
+    service.write_text(yaml.safe_dump({"resolver": resolver}), encoding="utf-8")
+    fetch = ResolvingFetch()
+    monkeypatch.setattr(cli, "outbound_fetch", fetch)
+    out, err = io.StringIO(), io.StringIO()
+    environ = {"GRENSLAN_SERVICE_CONFIG": str(service)}
+    assert cli.tracker_rules_update(tmp_path / "r.json", SOURCE, HASH, out, err, environ=environ) == 1
+    assert "/resolver/routes/0/address" in err.getvalue()
+    assert fetch.resolver is None
+    assert not (tmp_path / "r.json").exists()

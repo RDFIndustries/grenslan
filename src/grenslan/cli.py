@@ -22,10 +22,15 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TextIO
 
-from grenslan.config.loader import ConfigLoadError
+from grenslan.config.loader import ConfigLoadError, LoadProblem
+from grenslan.config.secrets import SecretStore, SecretUnavailable
+from grenslan.config.service_config import load_resolver_section
 from grenslan.contracts.registry import ToolRegistry
+from grenslan.network.resolver import build_resolver
+from grenslan.network.resolver_settings import ResolverSettings
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.registry import Implementation, ImplementationRegistry, ProviderRegistrationError
+from grenslan.search.tracker_rules import RuleSet
 from grenslan.search.tracker_update import (
     DEFAULT_HASH_SOURCE,
     DEFAULT_SOURCE,
@@ -143,17 +148,31 @@ def tls_new(argv: Sequence[str], out: TextIO, err: TextIO) -> int:
     return 0
 
 
-def tracker_rules_update(output: Path, source: str, hash_source: str, out: TextIO, err: TextIO) -> int:
+def tracker_rules_update(
+    output: Path, source: str, hash_source: str, out: TextIO, err: TextIO, *, environ: Mapping[str, str]
+) -> int:
+    """Fetch the rules through the service configuration's resolver, or the system resolver without a service file."""
+    service_path = ConfigPaths.from_environment(environ).service
     try:
-        rules = asyncio.run(
-            update_rules(output, outbound_fetch(source, hash_source), source=source, hash_source=hash_source)
-        )
-    except UpdateFailed as error:
+        settings, store = load_resolver_section(service_path, environ)
+        rules = asyncio.run(_update_rules(output, source, hash_source, settings, store))
+    except ConfigLoadError as error:
+        _report(ConfigLoadError([LoadProblem(f"{service_path}: {p.location}", p.message) for p in error.problems]), err)
+        return 1
+    except (UpdateFailed, SecretUnavailable, ValueError) as error:
         _report(error, err)
         return 1
     print(f"tracker rules written: {output} ({len(rules.providers)} providers, SHA-256 {rules.sha256})", file=out)
     print("Set tracker_rules_file to this path, then send SIGHUP or restart Grenslan to use it.", file=err)
     return 0
+
+
+async def _update_rules(
+    output: Path, source: str, hash_source: str, settings: ResolverSettings | None, store: SecretStore
+) -> RuleSet:
+    async with build_resolver(settings, store) as resolver:
+        fetch = outbound_fetch(source, hash_source, resolver=resolver)
+        return await update_rules(output, fetch, source=source, hash_source=hash_source)
 
 
 def serve(environ: Mapping[str, str], err: TextIO, implementations: ImplementationRegistry | None = None) -> int:
@@ -178,7 +197,12 @@ def main(argv: Sequence[str] | None = None, *, implementations: Iterable[Impleme
         return check_config(environ, sys.stdout, sys.stderr, registry)
     if arguments.command == "tracker-rules":
         return tracker_rules_update(
-            arguments.output.absolute(), arguments.source, arguments.hash_source, sys.stdout, sys.stderr
+            arguments.output.absolute(),
+            arguments.source,
+            arguments.hash_source,
+            sys.stdout,
+            sys.stderr,
+            environ=environ,
         )
     if arguments.command == "credential":
         return credential_new(sys.stdout, sys.stderr)

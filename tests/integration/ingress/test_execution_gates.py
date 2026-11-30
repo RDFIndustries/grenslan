@@ -10,6 +10,7 @@ from outbound_fixtures import fixture_server
 
 from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import validate_provider_config
+from grenslan.network.backend import system_resolver
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.runtime import ProviderSet
 from grenslan.search.web_search import WebSearchHandler
@@ -65,7 +66,7 @@ async def test_shared_provider_rate_limit_across_applications() -> None:
         server.routes.responses = EveryPath((429, [("Retry-After", "2")], b'{"reason": "requests_per_second"}'))
         registry = builtin_registry()
         config = validate_provider_config(openalex_at(server.port), registry.specs())
-        providers = await ProviderSet.start(config, registry)
+        providers = await ProviderSet.start(config, registry, resolver=system_resolver)
         try:
             search = WebSearchHandler(providers=providers, limits=config.data["limits"], cache=config.data["cache"])
             outcomes = []

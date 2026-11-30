@@ -10,6 +10,7 @@ import pytest
 from grenslan import __version__
 from grenslan.config.provider_config import validate_provider_config
 from grenslan.contracts.registry import ToolRegistry
+from grenslan.network.backend import system_resolver
 from grenslan.providers.contract import CapabilityDeclaration
 from grenslan.providers.registry import ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
@@ -41,7 +42,7 @@ def context(permissions: frozenset[str] = EVERYTHING, profile: str | None = None
 async def providers_for(fixtures: FixtureSet, *ids: str, disabled: tuple[str, ...] = ()) -> tuple[ProviderSet, Any]:
     registry = ImplementationRegistry([fixtures.implementation()])
     config = validate_provider_config(fixture_config(*ids, disabled=disabled), registry.specs())
-    return await ProviderSet.start(config, registry), config
+    return await ProviderSet.start(config, registry, resolver=system_resolver), config
 
 
 async def capabilities(

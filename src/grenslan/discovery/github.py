@@ -178,7 +178,9 @@ def create(instance: InstanceSettings) -> GithubProvider:
     return GithubProvider(
         base=base,
         categories=("software", "technical") if token else ("software",),
-        fetcher=OutboundFetcher(policy, max_bytes=int(instance.limits["max_download_bytes"])),
+        fetcher=OutboundFetcher(
+            policy, max_bytes=int(instance.limits["max_download_bytes"]), resolver=instance.resolver
+        ),
         pacer=Pacer(interval_seconds(adapter, TOKEN_INTERVAL_MS if token else ANONYMOUS_INTERVAL_MS)),
         secret=instance.secret,
     )

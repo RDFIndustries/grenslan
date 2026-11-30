@@ -208,7 +208,9 @@ def create(instance: InstanceSettings) -> OpenalexProvider:
     return OpenalexProvider(
         base=base,
         categories=("academic",),
-        fetcher=OutboundFetcher(policy, max_bytes=int(instance.limits["max_download_bytes"])),
+        fetcher=OutboundFetcher(
+            policy, max_bytes=int(instance.limits["max_download_bytes"]), resolver=instance.resolver
+        ),
         pacer=Pacer(interval_seconds(adapter, MIN_INTERVAL_MS)),
         secret=instance.secret,
     )

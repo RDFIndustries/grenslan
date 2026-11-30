@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from grenslan.cli import check_config, credential_new, main
+from grenslan.network.resolver import MAX_HOSTS_BYTES
 
 from fixture_providers import fixture_config
 from service_fixtures import QOR_TOKEN, service_data, write_service_file
@@ -125,3 +126,35 @@ def test_check_config_verifies_the_extension_manifest(tmp_path: Path) -> None:
     registry = ImplementationRegistry([FixtureSet(manifest=manifest).implementation()])
     assert check_config(environ, io.StringIO(), err, registry) == 1
     assert "provider 'primary'" in err.getvalue()
+
+
+def _resolver_section(**fields: object) -> dict[str, object]:
+    return {"timeout_ms": 2000, "cache": {"max_entries": 0, "max_ttl_seconds": 0}, **fields}
+
+
+def test_check_config_reports_an_unreadable_resolver_ca(tmp_path: Path) -> None:
+    secrets = tmp_path / "secrets"
+    secrets.mkdir(mode=0o700)
+    default = {"protocol": "dot", "address": "9.9.9.9", "port": 853, "ca_ref": "dns-ca.pem"}
+    data = service_data(resolver=_resolver_section(default=default), secrets={"directory": str(secrets)})
+    out, err = io.StringIO(), io.StringIO()
+    assert check_config(environment(tmp_path, data), out, err) == 1
+    assert "/resolver/default/ca_ref" in err.getvalue()
+
+
+def test_oversize_hosts_file_prevents_admission(tmp_path: Path) -> None:
+    hosts = tmp_path / "hosts"
+    hosts.write_bytes(b"#" * (MAX_HOSTS_BYTES + 1))
+    data = service_data(resolver=_resolver_section(hosts_file=str(hosts)))
+    out, err = io.StringIO(), io.StringIO()
+    assert check_config(environment(tmp_path, data), out, err) == 1
+    assert "/resolver/hosts_file" in err.getvalue()
+
+
+def test_check_config_accepts_a_resolver_section(tmp_path: Path) -> None:
+    hosts = tmp_path / "hosts"
+    hosts.write_text("10.9.9.9 build.lan\n", encoding="utf-8")
+    routes = [{"domain": "searxng", "protocol": "plain", "address": "127.0.0.11", "port": 53}]
+    data = service_data(resolver=_resolver_section(hosts_file=str(hosts), routes=routes))
+    out, err = io.StringIO(), io.StringIO()
+    assert check_config(environment(tmp_path, data), out, err) == 0, err.getvalue()

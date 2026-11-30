@@ -14,6 +14,7 @@ from grenslan.config.provider_config import validate_provider_config
 from grenslan.config.secrets import SecretStore
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.discovery import arxiv, pubmed
+from grenslan.network.backend import system_resolver
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.registry import ProviderRegistrationError
 from grenslan.providers.runtime import ProviderSet
@@ -100,7 +101,7 @@ async def test_a_token_from_the_secrets_directory_reaches_the_api(tmp_path: Path
         data["providers"] = {"github": data["providers"]["github"]}
         registry = builtin_registry()
         providers = await ProviderSet.start(
-            validate_provider_config(data, registry.specs()), registry, SecretStore(secrets)
+            validate_provider_config(data, registry.specs()), registry, SecretStore(secrets), resolver=system_resolver
         )
         try:
             assert providers.state("github") == "ready"
@@ -118,7 +119,7 @@ async def test_without_a_readable_secret_the_provider_is_unavailable(tmp_path: P
     data["routing"]["search"] = ["github"]
     registry = builtin_registry()
     providers = await ProviderSet.start(
-        validate_provider_config(data, registry.specs()), registry, SecretStore(tmp_path)
+        validate_provider_config(data, registry.specs()), registry, SecretStore(tmp_path), resolver=system_resolver
     )
     try:
         assert providers.state("github") == "unavailable"
@@ -133,7 +134,9 @@ async def test_capability_discovery_shows_the_provider_notices() -> None:
     data = sample()
     data["providers"] = {name: {**data["providers"][name], "enabled": True} for name in ("arxiv", "pubmed")}
     data["routing"]["search"] = ["arxiv", "pubmed"]
-    providers = await ProviderSet.start(validate_provider_config(data, registry.specs()), registry)
+    providers = await ProviderSet.start(
+        validate_provider_config(data, registry.specs()), registry, resolver=system_resolver
+    )
     try:
         handler = CapabilitiesHandler(
             registry=ToolRegistry.load(),

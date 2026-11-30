@@ -10,6 +10,7 @@ import pytest
 
 from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import ConfigValidationError, validate_provider_config
+from grenslan.network.backend import system_resolver
 from grenslan.providers.builtin import builtin_implementations, builtin_registry
 from grenslan.providers.registry import ProviderRegistrationError
 from grenslan.retrieval import http
@@ -56,7 +57,7 @@ def test_manifest_validates() -> None:
 def test_the_provider_declares_retrieval_http() -> None:
     registry = builtin_registry()
     config = validate_provider_config(with_direct(), registry.specs())
-    provider, description = registry.create("direct", config)
+    provider, description = registry.create("direct", config, resolver=system_resolver)
     assert [item.capability for item in description.capabilities] == ["retrieval.http"]
     assert description.capabilities[0].limitations == http.KNOWN_LIMITATIONS
     assert callable(provider.retrieve)  # type: ignore[attr-defined]

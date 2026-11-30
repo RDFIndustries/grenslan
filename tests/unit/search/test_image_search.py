@@ -8,6 +8,7 @@ import pytest
 
 from grenslan.config.provider_config import validate_provider_config
 from grenslan.contracts.registry import ToolRegistry
+from grenslan.network.backend import system_resolver
 from grenslan.providers.contract import Category, ConstraintDisposition, Discovery, Metadata
 from grenslan.providers.registry import ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
@@ -252,7 +253,7 @@ async def capability_status(behaviours: dict[str, FixtureBehaviour]) -> str:
     fixtures = FixtureSet(behaviours=dict(behaviours))
     registry = ImplementationRegistry([fixtures.implementation()])
     config = validate_provider_config(fixture_config(*behaviours), registry.specs())
-    providers = await ProviderSet.start(config, registry)
+    providers = await ProviderSet.start(config, registry, resolver=system_resolver)
     handler = CapabilitiesHandler(
         registry=ToolRegistry.load(),
         providers=providers,

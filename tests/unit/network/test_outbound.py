@@ -20,7 +20,7 @@ import pytest
 from outbound_fixtures import FixtureServer, StaticResolver, fixture_server
 
 from grenslan.network.addresses import address_permitted
-from grenslan.network.backend import PolicyBackend
+from grenslan.network.backend import PolicyBackend, system_resolver
 from grenslan.network.client import Credential, OutboundClient, OutboundError, outbound_ssl_context
 from grenslan.network.policy import DestinationDenied, NetworkPolicy
 from grenslan.service.execution import LEDGER, InvocationBudget
@@ -394,7 +394,7 @@ def test_a_context_without_verification_is_refused() -> None:
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     with pytest.raises(ValueError, match="verif"):
-        OutboundClient(scope(public_web=True), ssl_context=context)
+        OutboundClient(scope(public_web=True), ssl_context=context, resolver=system_resolver)
 
 
 @pytest.mark.gate("F-G03")
@@ -402,7 +402,7 @@ def test_a_context_accepting_tls_below_1_2_is_refused() -> None:
     context = outbound_ssl_context()
     context.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
     with pytest.raises(ValueError, match=r"1\.2"):
-        OutboundClient(scope(public_web=True), ssl_context=context)
+        OutboundClient(scope(public_web=True), ssl_context=context, resolver=system_resolver)
 
 
 # Bounds

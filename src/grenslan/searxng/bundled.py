@@ -37,7 +37,7 @@ from pathlib import Path
 import anyio
 import httpcore2
 
-from grenslan.network.backend import Resolver, system_resolver
+from grenslan.network.backend import Resolver
 from grenslan.network.egress_proxy import EgressProxy
 from grenslan.network.policy import NetworkPolicy
 from grenslan.searxng.settings import render_settings
@@ -79,7 +79,7 @@ def _recorded_commit(source: Path) -> str | None:
 
 
 class BundledSearxng:
-    def __init__(self, settings: BundledSettings, policy: NetworkPolicy, *, resolver: Resolver = system_resolver):
+    def __init__(self, settings: BundledSettings, policy: NetworkPolicy, *, resolver: Resolver):
         self._settings = settings
         self._proxy = EgressProxy(
             policy,

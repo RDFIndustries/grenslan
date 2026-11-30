@@ -27,6 +27,7 @@ import anyio
 
 from grenslan.config.provider_config import ProviderConfig
 from grenslan.config.secrets import SecretStore
+from grenslan.network.backend import Resolver
 from grenslan.providers.contract import (
     Family,
     Health,
@@ -104,7 +105,12 @@ class ProviderSet:
 
     @classmethod
     async def start(
-        cls, config: ProviderConfig, registry: ImplementationRegistry, secrets: SecretStore | None = None
+        cls,
+        config: ProviderConfig,
+        registry: ImplementationRegistry,
+        secrets: SecretStore | None = None,
+        *,
+        resolver: Resolver,
     ) -> ProviderSet:
         global_timeout = int(config.data["limits"]["timeout_ms"])
         instances: dict[str, _Instance] = {}
@@ -113,7 +119,9 @@ class ProviderSet:
             limits = {**config.data["limits"], **settings["limits"]}
             instance = _Instance(provider_id, settings["family"], timeout_ms / 1000, limits)
             if settings["enabled"]:
-                instance.provider, instance.description = registry.create(provider_id, config, secrets)
+                instance.provider, instance.description = registry.create(
+                    provider_id, config, secrets, resolver=resolver
+                )
             else:
                 instance.health = Health(state="disabled")
             instances[provider_id] = instance

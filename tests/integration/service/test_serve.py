@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 import signal
@@ -16,7 +17,7 @@ from deployment_fixtures import Deployment
 
 from grenslan.config.loader import ConfigLoadError
 from grenslan.providers.contract import Discovery
-from grenslan.providers.registry import ProviderRegistrationError
+from grenslan.providers.registry import ImplementationRegistry, ProviderRegistrationError
 from grenslan.search.urls import source_id
 from grenslan.server.runner import run_service
 
@@ -203,3 +204,23 @@ async def test_an_image_search_runs_end_to_end(tmp_path: Path) -> None:
         }
     ]
     assert {entry["name"]: entry["status"] for entry in capabilities_now["capabilities"]}["image_search"] == "enabled"
+
+
+async def test_providers_are_given_the_configured_resolver(tmp_path: Path) -> None:
+    hosts = tmp_path / "hosts"
+    hosts.write_text("10.9.9.9 build.lan\n", encoding="utf-8")
+    deployment = Deployment(tmp_path, FixtureSet(), ("fixture_a", "fixture_b"))
+    given: list[Any] = []
+    implementation = deployment.fixtures.implementation()
+
+    def recording(instance: Any) -> Any:
+        given.append(instance.resolver)
+        return implementation.factory(instance)
+
+    deployment.registry = ImplementationRegistry([dataclasses.replace(implementation, factory=recording)])
+    resolver = {"timeout_ms": 2000, "cache": {"max_entries": 16, "max_ttl_seconds": 60}, "hosts_file": str(hosts)}
+    deployment.write(service_data(resolver=resolver))
+    async with deployment.running():
+        assert len(given) == 2  # both configured instances
+        assert all(resolver is given[0] for resolver in given)
+        assert await given[0]("build.lan", 443) == ["10.9.9.9"]

@@ -11,6 +11,7 @@ from typing import Any
 
 from grenslan.config.provider_config import validate_provider_config
 from grenslan.contracts.registry import ToolRegistry
+from grenslan.network.backend import system_resolver
 from grenslan.providers.contract import Discovery
 from grenslan.providers.registry import ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
@@ -111,7 +112,7 @@ async def searcher(
     config = validate_provider_config(
         fixture_config(*behaviours, disabled=disabled, timeout_ms=timeout_ms), registry.specs()
     )
-    providers = await ProviderSet.start(config, registry)
+    providers = await ProviderSet.start(config, registry, resolver=system_resolver)
     limits = {**config.data["limits"], **limits}
     return Search(providers, fixtures, limits, {**config.data["cache"], **(cache or {})}, tool, cleaner)
 

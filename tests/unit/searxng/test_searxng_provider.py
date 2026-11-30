@@ -12,6 +12,7 @@ import anyio
 import pytest
 from outbound_fixtures import FixtureServer, fixture_server
 
+from grenslan.network.backend import system_resolver
 from grenslan.network.errors import OutboundError
 from grenslan.providers.contract import (
     LifecycleContext,
@@ -63,7 +64,7 @@ def instance(
         "adapter_settings": dict(adapter),
         **(extra or {}),
     }
-    return InstanceSettings("searx", settings, network_scope, disclosure, LIMITS)
+    return InstanceSettings("searx", settings, network_scope, disclosure, LIMITS, resolver=system_resolver)
 
 
 # Configuration

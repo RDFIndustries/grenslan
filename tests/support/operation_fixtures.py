@@ -11,6 +11,7 @@ import anyio
 
 from grenslan.config.provider_config import validate_provider_config
 from grenslan.config.service_config import ExecutionSettings
+from grenslan.network.backend import system_resolver
 from grenslan.providers.registry import ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
 from grenslan.search.web_search import WebSearchHandler
@@ -118,7 +119,7 @@ async def harness(
     fixtures = FixtureSet(behaviours=dict(behaviours))
     registry = ImplementationRegistry([fixtures.implementation()])
     config = validate_provider_config(fixture_config(*behaviours, timeout_ms=timeout_ms), registry.specs())
-    providers = await ProviderSet.start(config, registry)
+    providers = await ProviderSet.start(config, registry, resolver=system_resolver)
     clock, wall = Clock(), Clock()
     settings = ExecutionSettings(**{**EXECUTION, **execution})
     admission = Admission(

@@ -206,7 +206,9 @@ def create(instance: InstanceSettings) -> PubmedProvider:
     return PubmedProvider(
         base=base,
         categories=("academic",),
-        fetcher=OutboundFetcher(policy, max_bytes=int(instance.limits["max_download_bytes"])),
+        fetcher=OutboundFetcher(
+            policy, max_bytes=int(instance.limits["max_download_bytes"]), resolver=instance.resolver
+        ),
         pacer=Pacer(interval_seconds(adapter, KEYED_INTERVAL_MS if keyed else KEYLESS_INTERVAL_MS)),
         secret=instance.secret,
         tool=adapter.get("tool"),

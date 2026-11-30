@@ -183,7 +183,9 @@ def create(instance: InstanceSettings) -> CrossrefProvider:
     return CrossrefProvider(
         base=base,
         categories=("academic",),
-        fetcher=OutboundFetcher(policy, max_bytes=int(instance.limits["max_download_bytes"])),
+        fetcher=OutboundFetcher(
+            policy, max_bytes=int(instance.limits["max_download_bytes"]), resolver=instance.resolver
+        ),
         pacer=Pacer(interval_seconds(adapter, POLITE_INTERVAL_MS if mailto else PUBLIC_INTERVAL_MS)),
         mailto=mailto,
     )

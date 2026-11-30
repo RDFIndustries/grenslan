@@ -25,6 +25,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from grenslan.network.backend import Resolver
 from grenslan.network.client import OutboundClient, outbound_ssl_context
 from grenslan.network.errors import OutboundError
 from grenslan.network.policy import NetworkPolicy
@@ -48,14 +49,18 @@ def _https_target(url: str) -> tuple[str, int]:
     return parts.hostname, parts.port or 443
 
 
-def outbound_fetch(*urls: str) -> Fetch:
-    """A fetch limited to the hosts of ``urls``, with verified TLS and no redirects."""
+def outbound_fetch(*urls: str, resolver: Resolver) -> Fetch:
+    """A fetch limited to the hosts of ``urls``, resolved by ``resolver``, with verified TLS and no redirects."""
     destinations = [{"scheme": "https", "host": host, "port": port} for host, port in map(_https_target, urls)]
     policy = NetworkPolicy.from_scope({"public_web": False, "allow_outbound_http": False, "destinations": destinations})
 
     async def fetch(url: str) -> bytes:
         async with OutboundClient(
-            policy, ssl_context=outbound_ssl_context(), max_redirects=0, max_response_bytes=MAX_RULES_BYTES
+            policy,
+            resolver=resolver,
+            ssl_context=outbound_ssl_context(),
+            max_redirects=0,
+            max_response_bytes=MAX_RULES_BYTES,
         ) as client:
             try:
                 response = await client.request("GET", url, timeout=TIMEOUT_SECONDS, headers=(("Accept", "*/*"),))

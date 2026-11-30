@@ -49,6 +49,7 @@ import anyio
 
 from grenslan import __version__
 from grenslan.config.secrets import SecretUnavailable
+from grenslan.network.backend import Resolver
 from grenslan.network.client import Credential, OutboundClient, outbound_ssl_context
 from grenslan.network.errors import OutboundError
 from grenslan.network.policy import NetworkPolicy
@@ -141,14 +142,16 @@ class Fetcher(Protocol):
 class OutboundFetcher:
     """Requests through outbound enforcement for one instance's network scope."""
 
-    def __init__(self, policy: NetworkPolicy, *, max_bytes: int) -> None:
+    def __init__(self, policy: NetworkPolicy, *, max_bytes: int, resolver: Resolver) -> None:
         self._policy = policy
+        self._resolver = resolver
         self._max_bytes = max_bytes
         self._client: OutboundClient | None = None
 
     async def start(self) -> None:
         self._client = OutboundClient(
             self._policy,
+            resolver=self._resolver,
             ssl_context=outbound_ssl_context(),
             max_redirects=0,
             max_response_bytes=self._max_bytes,

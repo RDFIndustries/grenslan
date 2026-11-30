@@ -19,6 +19,7 @@ import anyio
 import pytest
 
 from grenslan.config.provider_config import validate_provider_config
+from grenslan.network.backend import system_resolver
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.contract import Limits, ProviderExecutionContext, SearchRequest
 from grenslan.providers.runtime import ProviderSet
@@ -75,7 +76,7 @@ async def test_the_configured_provider_starts_searches_and_reports_unreachable_e
     registry = builtin_registry()
     config = validate_provider_config(configuration(prefix), registry.specs())
     registry.check(config)
-    providers = await ProviderSet.start(config, registry)
+    providers = await ProviderSet.start(config, registry, resolver=system_resolver)
     try:
         assert providers.state("searx") == "ready", providers.health("searx")
         assert providers.eligible("search", "search.query") == ("searx",)

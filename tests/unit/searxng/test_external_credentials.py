@@ -22,6 +22,7 @@ from outbound_fixtures import FixtureServer, fixture_server
 from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import validate_provider_config
 from grenslan.config.secrets import SecretStore, SecretUnavailable
+from grenslan.network.backend import system_resolver
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.contract import LifecycleContext, Limits, ProviderExecutionContext, SearchRequest
 from grenslan.providers.registry import ConfigurationProblem, InstanceSettings
@@ -105,7 +106,14 @@ def provider(
     if private_ca is not None:
         endpoint["private_ca_ref"] = "searx_ca"
     instance = InstanceSettings(
-        "searx", settings, scope(server), disclosure, LIMITS, secret=secret, private_ca=private_ca
+        "searx",
+        settings,
+        scope(server),
+        disclosure,
+        LIMITS,
+        secret=secret,
+        private_ca=private_ca,
+        resolver=system_resolver,
     )
     return searxng.create(instance)
 
@@ -256,7 +264,10 @@ async def test_the_configured_secrets_directory_supplies_both(
         (secrets / name).chmod(0o400)
     registry = builtin_registry()
     providers = await ProviderSet.start(
-        validate_provider_config(configured(server), registry.specs()), registry, SecretStore(secrets)
+        validate_provider_config(configured(server), registry.specs()),
+        registry,
+        SecretStore(secrets),
+        resolver=system_resolver,
     )
     try:
         assert providers.state("searxng_external") == "ready"
@@ -269,7 +280,9 @@ async def test_the_configured_secrets_directory_supplies_both(
 
 async def test_without_a_secrets_directory_the_provider_is_unavailable(server: FixtureServer) -> None:
     registry = builtin_registry()
-    providers = await ProviderSet.start(validate_provider_config(configured(server), registry.specs()), registry)
+    providers = await ProviderSet.start(
+        validate_provider_config(configured(server), registry.specs()), registry, resolver=system_resolver
+    )
     try:
         assert providers.state("searxng_external") == "unavailable"
     finally:

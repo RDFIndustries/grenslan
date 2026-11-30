@@ -122,6 +122,8 @@ docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
   -v "$PWD/out:/out" grenslan:dev tracker-rules update --output /out/rules.json
 ```
 
+With no service configuration, as here, the update resolves the rules host with the system resolver. When a service configuration is mounted, the update uses its `resolver` section (SERVICE-CONFIGURATION.md D9), and fails if that section or a resolver CA it names cannot be read.
+
 Then copy `out/rules.json` into `/srv/grenslan/tracker-rules/` on the restricted host and send `SIGHUP`. Copy it under a temporary name in that directory and rename it into place, so the service never reads a partial file. The service validates the file again when it loads it.
 
 ### Kubernetes CronJob

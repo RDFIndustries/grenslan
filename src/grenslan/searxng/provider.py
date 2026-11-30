@@ -43,6 +43,7 @@ import httpcore2
 
 from grenslan import __version__
 from grenslan.config.secrets import SecretUnavailable
+from grenslan.network.backend import Resolver
 from grenslan.network.client import Credential, OutboundClient, outbound_ssl_context
 from grenslan.network.errors import OutboundError
 from grenslan.network.policy import NetworkPolicy
@@ -219,6 +220,7 @@ class ExternalTransport:
         policy: NetworkPolicy,
         *,
         timeout: float,
+        resolver: Resolver,
         credential: Callable[[], str] | None = None,
         private_ca: Callable[[], str] | None = None,
     ) -> None:
@@ -227,6 +229,7 @@ class ExternalTransport:
         self._timeout = timeout
         self._read_credential = credential
         self._read_ca = private_ca
+        self._resolver = resolver
         self._credential: Credential | None = None
         self._client: OutboundClient | None = None
 
@@ -238,7 +241,9 @@ class ExternalTransport:
             raise SearxngUnavailable(f"the provider's credential: {error}") from None
         if token is not None:
             self._credential = Credential(_origin(self._base), (("Authorization", f"Bearer {token}"),))
-        self._client = OutboundClient(self._policy, ssl_context=outbound_ssl_context(ca_data=ca), max_redirects=0)
+        self._client = OutboundClient(
+            self._policy, resolver=self._resolver, ssl_context=outbound_ssl_context(ca_data=ca), max_redirects=0
+        )
 
     async def stop(self) -> None:
         if self._client is not None:
@@ -628,7 +633,7 @@ def _bundled_transport(
         max_tunnels=concurrency * len(engines),
         expected_commit=SEARXNG_COMMIT,
     )
-    return BundledTransport(BundledSearxng(settings, NetworkPolicy.from_scope(scope)))
+    return BundledTransport(BundledSearxng(settings, NetworkPolicy.from_scope(scope), resolver=instance.resolver))
 
 
 def _external_transport(instance: InstanceSettings, adapter: Mapping[str, Any], timeout_ms: int) -> ExternalTransport:
@@ -646,6 +651,7 @@ def _external_transport(instance: InstanceSettings, adapter: Mapping[str, Any], 
         endpoint["url"],
         NetworkPolicy.from_scope(instance.network_scope),
         timeout=timeout_ms / 1000,
+        resolver=instance.resolver,
         credential=instance.secret,
         private_ca=instance.private_ca,
     )

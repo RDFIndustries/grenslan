@@ -24,7 +24,7 @@ import anyio
 import httpcore2
 from anyio.abc import SocketStream, TaskStatus
 
-from grenslan.network.backend import PolicyBackend, Resolver, system_resolver
+from grenslan.network.backend import PolicyBackend, Resolver
 from grenslan.network.errors import DestinationDenied, OutboundError
 from grenslan.network.policy import NetworkPolicy
 
@@ -75,7 +75,7 @@ class EgressProxy:
         self,
         policy: NetworkPolicy,
         *,
-        resolver: Resolver = system_resolver,
+        resolver: Resolver,
         connect_timeout: float,
         idle_timeout: float,
         max_tunnels: int,

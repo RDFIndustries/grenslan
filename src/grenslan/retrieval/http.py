@@ -27,6 +27,7 @@ from __future__ import annotations
 import errno
 import logging
 import re
+import ssl
 import time
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,7 @@ import anyio
 
 from grenslan import __version__
 from grenslan.discovery.api import Reply, retry_seconds
+from grenslan.network.backend import Resolver
 from grenslan.network.client import OutboundClient, OutboundError, ResponseHead, StreamedResponse
 from grenslan.network.errors import FailureKind
 from grenslan.network.policy import NetworkPolicy
@@ -172,17 +174,16 @@ class DirectHttpProvider:
         *,
         decode: bool = True,
         max_ratio: float | None = None,
-        resolver: Any = None,
-        ssl_context: Any = None,
+        resolver: Resolver,
+        ssl_context: ssl.SSLContext | None = None,
     ) -> None:
         if not policy.retrieval:
             raise ValueError("the direct retrieval provider requires a retrieval network scope")
         self._policy = policy
         self._decode = decode
         self._max_ratio = max_ratio
-        self._client_options: dict[str, Any] = {"ssl_context": ssl_context}
-        if resolver is not None:
-            self._client_options["resolver"] = resolver
+        self._resolver = resolver
+        self._ssl_context = ssl_context
 
     # Lifecycle
 
@@ -284,7 +285,11 @@ class DirectHttpProvider:
         limits = context.limits
         try:
             async with OutboundClient(
-                self._policy, max_redirects=limits.max_redirects, max_connections=1, **self._client_options
+                self._policy,
+                resolver=self._resolver,
+                ssl_context=self._ssl_context,
+                max_redirects=limits.max_redirects,
+                max_connections=1,
             ) as client:
                 streamed = await client.stream_to(
                     "GET",
@@ -417,6 +422,7 @@ def create(instance: InstanceSettings) -> DirectHttpProvider:
         NetworkPolicy.from_scope(instance.network_scope, retrieval=True),
         decode=bool(adapter.get("decode_content", True)),
         max_ratio=None if ratio is None else float(ratio),
+        resolver=instance.resolver,
     )
 
 
