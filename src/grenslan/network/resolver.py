@@ -1,7 +1,7 @@
 """The service-wide resolver (AD-434).
 
 Without a ``resolver`` section in the service configuration, every outbound
-name is resolved by the host's system resolver, as before. With one, a
+name is resolved by the host's system resolver. With one, a
 ``ServiceResolver`` answers instead:
 
 1. A name in the configured hosts file is answered from it, and no resolver
@@ -105,9 +105,37 @@ def _category(error: BaseException) -> str:
     return "protocol"
 
 
-def _normalize(name: str) -> str:
-    name = name.lower()
-    return name[:-1] if name.endswith(".") else name
+HOSTS_ROUTE = "(hosts)"
+DEFAULT_ROUTE = "(default)"
+SYSTEM_ROUTE = "(system)"
+INVALID_ROUTE = "(invalid)"
+"""Labels for the hosts step, the default, the system resolver and a name that is not a DNS name.
+
+``route_for`` gives the first three; no configured domain can equal any of them.
+"""
+
+
+def canonical_name(name: str) -> str:
+    """``name`` as it is queried: lower case, without the final dot. Raises ``ValueError`` if it is not a DNS name.
+
+    The text is taken from the parsed name, so routing, the hosts step and the
+    cache key always agree with the query, whatever separators, escapes or
+    trailing dot the caller used.
+    """
+    try:
+        parsed = dns.name.from_text(name)
+    except (dns.exception.DNSException, UnicodeError):
+        raise ValueError("the name is not a valid DNS name") from None
+    if len(parsed.labels) == 0 or parsed == dns.name.root:
+        raise ValueError("the name is not a valid DNS name")
+    return parsed.to_text(omit_final_dot=True).lower()
+
+
+def _canonical_or_none(name: str) -> str | None:
+    try:
+        return canonical_name(name)
+    except ValueError:
+        return None
 
 
 def parse_hosts(text: str) -> dict[str, list[str]]:
@@ -124,7 +152,10 @@ def parse_hosts(text: str) -> dict[str, list[str]]:
         except ValueError:
             continue
         for name in fields[1:]:
-            addresses = hosts.setdefault(_normalize(name), [])
+            canonical = _canonical_or_none(name)
+            if canonical is None:
+                continue
+            addresses = hosts.setdefault(canonical, [])
             if address not in addresses:
                 addresses.append(address)
     return hosts
@@ -146,26 +177,32 @@ class ServiceResolver:
         self._settings = settings
         self._default = default
         self._routes = sorted(
-            ((_normalize(domain), transport) for domain, transport in routes), key=lambda r: -len(r[0])
+            ((canonical_name(domain), transport) for domain, transport in routes), key=lambda r: -len(r[0])
         )
-        self._protocols = {route.domain: route.server.protocol for route in settings.routes}
-        self._hosts = {_normalize(name): list(addresses) for name, addresses in hosts.items()}
+        self._protocols = {canonical_name(route.domain): route.server.protocol for route in settings.routes}
+        self._hosts = {
+            canonical: list(addresses)
+            for name, addresses in hosts.items()
+            if (canonical := _canonical_or_none(name)) is not None
+        }
         self._system = system
         self._clock = clock
         self._cache: OrderedDict[str, tuple[float, list[str]]] = OrderedDict()
 
     def route_for(self, name: str) -> str:
-        """``hosts``, the matching route's domain, ``default`` or ``system``."""
-        name = _normalize(name)
+        """``HOSTS_ROUTE``, the matching route's domain, ``DEFAULT_ROUTE`` or ``SYSTEM_ROUTE``.
+
+        ``name`` is canonical (``canonical_name``).
+        """
         if name in self._hosts:
-            return "hosts"
+            return HOSTS_ROUTE
         for domain, _ in self._routes:
             if name == domain or name.endswith("." + domain):
                 return domain
-        return "default" if self._default is not None else "system"
+        return DEFAULT_ROUTE if self._default is not None else SYSTEM_ROUTE
 
     def _transport(self, route: str) -> Transport | None:
-        if route == "default":
+        if route == DEFAULT_ROUTE:
             return self._default
         for domain, transport in self._routes:
             if domain == route:
@@ -173,20 +210,25 @@ class ServiceResolver:
         return None
 
     def _protocol(self, route: str) -> str:
-        if route == "default":
+        if route == DEFAULT_ROUTE:
             return self._settings.default.protocol if self._settings.default is not None else "system"
-        return self._protocols.get(route, route)
+        if route == HOSTS_ROUTE:
+            return "hosts"
+        if route == SYSTEM_ROUTE:
+            return "system"
+        if route == INVALID_ROUTE:
+            return "none"
+        return self._protocols[route]
 
     async def __call__(self, host: str, port: int) -> list[str]:
         started = time.monotonic()
-        name = _normalize(host)
-        route = self.route_for(name)
         steps = 0
         try:
-            dns.name.from_text(name)
-        except dns.exception.DNSException:
-            self._log(route, "invalid", 0, cached=False, started=started)
-            raise OutboundError("unresolved", "the name is not a valid DNS name") from None
+            name = canonical_name(host)
+        except ValueError as error:
+            self._log(INVALID_ROUTE, "invalid", 0, cached=False, started=started)
+            raise OutboundError("unresolved", str(error)) from None
+        route = self.route_for(name)
         cached = self._cached(name)
         if cached is not None:
             self._log(route, "answered", 0, cached=True, started=started)
@@ -207,7 +249,7 @@ class ServiceResolver:
 
     @staticmethod
     def _unresolved(route: str, category: str) -> OutboundError:
-        if route == "default":
+        if route == DEFAULT_ROUTE:
             return OutboundError("unresolved", f"the default resolver failed: {category}")
         return OutboundError("unresolved", f"the resolver for route {route} failed: {category}")
 
@@ -222,9 +264,9 @@ class ServiceResolver:
                 raise _Failed(route, "protocol")
             seen.add(step_name)
             route = self.route_for(step_name)
-            if route == "hosts":
+            if route == HOSTS_ROUTE:
                 return list(self._hosts[step_name]), None, step + 1
-            if route == "system":
+            if route == SYSTEM_ROUTE:
                 return await self._system(step_name + ".", port), None, step + 1
             transport = self._transport(route)
             assert transport is not None  # noqa: S101 - route_for only names configured routes
@@ -262,9 +304,14 @@ class ServiceResolver:
     def _chain(
         self, route: str, response: dns.message.Message, name: str, rdtype: dns.rdatatype.RdataType
     ) -> tuple[list[str], int | None, str | None]:
-        """Follow the alias chain from ``name`` while it stays in ``route``: addresses, TTL and the next name."""
+        """Follow the alias chain from ``name`` while it stays in ``route``: addresses, TTL and the next name.
+
+        The next name is the alias target to look up as a new step: one in another
+        route, or one the response names without giving its addresses.
+        """
         owner = dns.name.from_text(name)
         ttl: int | None = None
+        target_name: str | None = None
         for _ in range(MAX_CNAME_STEPS + 1):
             addresses = response.get_rrset(response.answer, owner, dns.rdataclass.IN, rdtype)
             if addresses is not None:
@@ -272,10 +319,10 @@ class ServiceResolver:
                 return [rdata.to_text() for rdata in addresses], ttl, None
             alias = response.get_rrset(response.answer, owner, dns.rdataclass.IN, dns.rdatatype.CNAME)
             if alias is None:
-                return [], ttl, None
+                return [], ttl, target_name
             ttl = alias.ttl if ttl is None else min(ttl, alias.ttl)
             target = alias[0].target
-            target_name = _normalize(target.to_text())
+            target_name = canonical_name(target.to_text())
             if self.route_for(target_name) != route:
                 return [], ttl, target_name
             owner = target

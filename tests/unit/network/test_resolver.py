@@ -20,7 +20,14 @@ import pytest
 from dns_fixtures import Log, Zone, ZoneTransport, answer
 
 from grenslan.network.errors import OutboundError
-from grenslan.network.resolver import MAX_CNAME_STEPS, ServiceResolver, parse_hosts
+from grenslan.network.resolver import (
+    DEFAULT_ROUTE,
+    HOSTS_ROUTE,
+    MAX_CNAME_STEPS,
+    SYSTEM_ROUTE,
+    ServiceResolver,
+    parse_hosts,
+)
 from grenslan.network.resolver_settings import ResolverRoute, ResolverServer, ResolverSettings
 
 DOT = ResolverServer("dot", "9.9.9.9", 853)
@@ -125,9 +132,9 @@ async def test_routes_by_longest_whole_label_suffix() -> None:
     )
     assert service.route_for("b.a.corp.example.com") == "a.corp.example.com"
     assert service.route_for("corp.example.com") == "corp.example.com"
-    assert service.route_for("notcorp.example.com") == "default"
-    assert service.route_for("A.Corp.Example.COM.") == "a.corp.example.com"
-    assert service.route_for("example.com") == "default"
+    assert service.route_for("notcorp.example.com") == DEFAULT_ROUTE
+    assert service.route_for("a.corp.example.com") == "a.corp.example.com"
+    assert service.route_for("example.com") == DEFAULT_ROUTE
 
 
 async def test_names_resolve_through_the_default() -> None:
@@ -257,7 +264,7 @@ async def test_hosts_entry_is_answered_without_any_resolver() -> None:
     service, default, corp = corp_resolver(hosts={"build.lan": ["10.9.9.9"], "a.corp.example.com": ["10.9.9.8"]})
     assert await service("Build.LAN.", 443) == ["10.9.9.9"]
     assert await service("a.corp.example.com", 443) == ["10.9.9.8"]
-    assert service.route_for("build.lan") == "hosts"
+    assert service.route_for("build.lan") == HOSTS_ROUTE
     assert default.log.names == []
     assert corp.log.names == []
     assert system.lookups == []
@@ -289,7 +296,7 @@ async def test_without_a_default_unrouted_names_reach_the_system_resolver_as_abs
     assert await service("intranet", 443) == ["10.1.1.1"]
     assert await service("www.example.com.", 443) == []
     assert system.lookups == ["intranet.", "www.example.com."]
-    assert service.route_for("intranet") == "system"
+    assert service.route_for("intranet") == SYSTEM_ROUTE
 
 
 async def test_answers_are_cached_for_their_ttl() -> None:
@@ -415,3 +422,49 @@ async def test_diagnostics_never_contain_the_name(caplog: pytest.LogCaptureFixtu
     for name in ("a.corp.example.com", "notcorp.example.com", "x.example.org", "build.lan", "10.0.0.6"):
         assert name not in text
     assert [record.levelno for record in records].count(logging.WARNING) == 1
+
+
+@pytest.mark.parametrize("name", ["localhost..", "a.corp.example.com..", ".", ""])
+async def test_names_with_empty_labels_are_unresolved(name: str) -> None:
+    service, default, corp = corp_resolver(hosts={"localhost": ["127.0.0.1"]})
+    error = await unresolved(service, name)
+    assert str(error) == "the name is not a valid DNS name"
+    assert default.log.names == corp.log.names == []
+
+
+async def test_a_name_is_routed_as_it_is_queried() -> None:
+    corp = ZoneTransport(CORP_ZONE)
+    default = ZoneTransport(DEFAULT_ZONE)
+    service = resolver(default=default, routes=[("corp.example.com", corp)])
+    assert await service("a.corp。example.com", 443) == ["10.0.0.6"]
+    assert default.log.names == []
+
+
+async def test_same_route_cname_ending_without_addresses_starts_a_new_step() -> None:
+    asked = Log()
+
+    def authoritative_only(wire: bytes) -> bytes:
+        # The alias for a.corp, not followed into b.dev.corp's zone on the same server.
+        name = dns.message.from_wire(wire).question[0].name.to_text(omit_final_dot=True)
+        zone: Zone = {
+            "a.corp.example.com": [("CNAME", "b.dev.corp.example.com.")],
+            "b.dev.corp.example.com": [("A", "10.0.0.8")],
+        }
+        return answer(wire, {name: zone.get(name, [])}, asked)
+
+    corp = ZoneTransport({}, reply=authoritative_only)
+    service = resolver(default=ZoneTransport(DEFAULT_ZONE), routes=[("corp.example.com", corp)])
+    assert await service("a.corp.example.com", 443) == ["10.0.0.8"]
+    assert "b.dev.corp.example.com" in asked.names
+
+
+@pytest.mark.parametrize("label", ["default", "system", "hosts"])
+async def test_a_route_named_like_an_internal_label_is_still_its_own_route(label: str) -> None:
+    default = ZoneTransport({f"x.{label}": [("A", "9.9.9.99")]})
+    routed = ZoneTransport({f"x.{label}": [("A", "10.0.0.99")]})
+    system = RecordingSystem({f"x.{label}.": ["9.9.9.98"]})
+    service = resolver(default=default, routes=[(label, routed)], system=system)
+    assert await service(f"x.{label}", 443) == ["10.0.0.99"]
+    assert await service(f"x.{label}.", 443) == ["10.0.0.99"]
+    assert default.log.names == []
+    assert system.lookups == []

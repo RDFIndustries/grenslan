@@ -20,6 +20,8 @@ from outbound_fixtures import FixtureServer, StaticResolver, fixture_server
 
 from grenslan.network.egress_proxy import EgressProxy
 from grenslan.network.policy import NetworkPolicy
+from grenslan.network.resolver import ServiceResolver
+from grenslan.network.resolver_settings import ResolverSettings
 
 pytestmark = pytest.mark.gate("F-G13", "F-G17")
 
@@ -294,3 +296,22 @@ async def test_a_tunnel_sending_data_outlives_the_idle_timeout(tmp_path: Path) -
         with anyio.fail_after(3):
             await done.wait()
     assert bytes(received) == b"x" * 6
+
+
+async def test_a_name_with_an_empty_label_is_refused_and_the_proxy_keeps_serving(
+    tmp_path: Path, server: FixtureServer
+) -> None:
+    settings = ResolverSettings(2000, 0, 0, None, None, ())
+    hosts = {"localhost": LOOPBACK, "fixture.test": LOOPBACK}
+    service = ServiceResolver(settings, default=None, routes=[], hosts=hosts, system=StaticResolver({}))
+    destinations = (("localhost", server.port, True), ("fixture.test", server.port, True))
+    proxy = EgressProxy(policy(*destinations), resolver=service, connect_timeout=2, idle_timeout=2, max_tunnels=4)
+    async with running_proxy(tmp_path, proxy) as path:
+        stream = await anyio.connect_unix(path)
+        await stream.send(f"CONNECT localhost..:{server.port} HTTP/1.1\r\n\r\n".encode())
+        assert not (await read_head(stream)).startswith(b"HTTP/1.1 200")
+        await stream.aclose()
+        stream = await anyio.connect_unix(path)
+        await stream.send(f"CONNECT fixture.test:{server.port} HTTP/1.1\r\n\r\n".encode())
+        assert (await read_head(stream)).startswith(b"HTTP/1.1 200")
+        await stream.aclose()
