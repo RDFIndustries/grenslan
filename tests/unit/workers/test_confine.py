@@ -7,6 +7,8 @@ unavailable, which test_bundled_searxng covers.
 
 from __future__ import annotations
 
+import os
+import signal
 import socket
 import subprocess
 import sys
@@ -69,8 +71,6 @@ def test_the_child_sees_only_loopback_and_cannot_connect_out(tmp_path: Path) -> 
 
 
 def test_the_child_keeps_the_callers_user_and_group(tmp_path: Path) -> None:
-    import os
-
     result = launch(tmp_path / "none", sys.executable, "-c", "import os; print(os.getuid(), os.getgid())")
     assert result.stdout.split() == [str(os.getuid()), str(os.getgid())]
 
@@ -177,9 +177,44 @@ def test_rlimit_data_is_applied_to_the_child(tmp_path: Path) -> None:
 
 
 @pytest.mark.gate("R-G15")
-def test_child_runs_in_its_own_process_group(tmp_path: Path) -> None:
-    result = launch(tmp_path / "none", sys.executable, "-c", "import os; print(os.getpgid(0) == os.getpid())")
+def test_child_shares_the_launchers_process_group(tmp_path: Path) -> None:
+    child = "import os; print(os.getpgid(0) == os.getpgid(os.getppid()))"
+    result = launch(tmp_path / "none", sys.executable, "-c", child)
     assert result.stdout.strip() == "True", result.stderr
+
+
+@pytest.mark.gate("R-G15")
+def test_killing_the_launchers_group_stops_grandchildren(tmp_path: Path) -> None:
+    pid_file = tmp_path / "grandchild.pid"
+    child = (
+        "import subprocess, sys, time\n"
+        f"grandchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(grandchild.pid))\n"
+        "time.sleep(60)"
+    )
+    arguments = [sys.executable, "-m", "grenslan.workers.confine", "--relay-port", "3128"]
+    arguments += ["--egress-socket", str(tmp_path / "none"), "--", sys.executable, "-c", child]
+    launcher = subprocess.Popen(arguments, start_new_session=True)  # noqa: S603
+    try:
+        deadline = time.monotonic() + 10
+        while not pid_file.exists() or not pid_file.read_text():
+            assert time.monotonic() < deadline, "the grandchild never started"
+            time.sleep(0.05)
+        grandchild = int(pid_file.read_text())
+        os.killpg(launcher.pid, signal.SIGKILL)
+        launcher.wait(timeout=10)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(grandchild, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        os.kill(grandchild, signal.SIGKILL)
+        raise AssertionError("the grandchild outlived its launcher's process group")
+    finally:
+        if launcher.poll() is None:
+            launcher.kill()
 
 
 @pytest.mark.gate("R-G15")

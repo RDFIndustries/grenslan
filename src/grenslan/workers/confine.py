@@ -16,9 +16,10 @@ Two options serve workers that need more than an outbound route.
 owner-only Unix socket, created in the caller's filesystem view, each of whose
 connections is relayed to ``127.0.0.1:<control port>`` inside the namespaces
 and to nothing else. ``--rlimit-data`` sets the data-segment limit in the
-launcher, so the child inherits it. The child runs in its own process group
-and inherits standard input, so options can be passed without appearing in a
-command line.
+launcher, so the child inherits it. The child stays in the launcher's process
+group, so a caller that signals the launcher's group reaches every descendant.
+It also inherits standard input, so options can be passed without appearing in
+a command line.
 
 Standard library only. The namespaces are created first, before any thread
 exists, because a multithreaded process cannot create a user namespace.
@@ -123,7 +124,7 @@ async def _start_control_server(path: str, port: int) -> asyncio.Server:
 async def _run(command: Sequence[str], relay_port: int, egress: str, control: tuple[str, int] | None = None) -> int:
     server = await asyncio.start_server(lambda r, w: _relay_connection(egress, r, w), host="127.0.0.1", port=relay_port)
     control_server = await _start_control_server(*control) if control else None
-    child = await asyncio.create_subprocess_exec(*command, process_group=0)
+    child = await asyncio.create_subprocess_exec(*command)
     loop = asyncio.get_running_loop()
     for number in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(number, child.send_signal, number)
