@@ -142,3 +142,19 @@ t_refs = ["T-385 (portion)", "T-386", "T-450 (portion)", "T-481–484", "T-494�
 [R-G25]
 title = "One service-wide resolver configuration applies on the direct client, the bundled SearXNG egress proxy and a browser worker: a DNS-over-HTTPS or DNS-over-TLS default leaves a plain-DNS sentinel untouched; routed internal names reach only their route's resolver and fail closed when it is down, with no query to any other resolver; a plain-DNS route to a public address is refused at configuration load; a resolver identity failure fails the lookup; a private answer is denied unless the destination allows private addresses; without configuration the system resolver is used"
 t_refs = ["T-504–507"]
+
+[[R-G25.negative]]
+test = "tests/unit/network/test_resolver_boundaries.py::test_secure_default_leaves_the_plain_dns_sentinel_untouched"
+asserts = "with a DoT or DoH default, no plain-DNS query reaches the system-resolver sentinel and getaddrinfo is never given a name"
+
+[[R-G25.negative]]
+test = "tests/unit/network/test_resolver_boundaries.py::test_routed_names_reach_only_their_route_and_fail_closed"
+asserts = "a routed name never reaches another resolver, even when its route's resolver is down"
+
+[[R-G25.negative]]
+test = "tests/unit/network/test_resolver_boundaries.py::test_resolver_identity_failure_fails_the_lookup"
+asserts = "a resolver identity failure fails the lookup without any query to another resolver"
+
+[[R-G25.negative]]
+test = "tests/unit/network/test_resolver_boundaries.py::test_private_answer_is_denied_unless_the_destination_allows_it"
+asserts = "a private answer reaches no private address unless the destination allows private addresses"
