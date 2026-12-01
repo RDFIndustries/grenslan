@@ -181,3 +181,29 @@ async def test_stop_signals_a_browser_group_inside_the_worker_s_pid_namespace(
     finally:
         member.kill()
         await member.wait()
+
+
+async def test_stop_after_a_failed_start_never_looks_up_a_reaped_launcher_s_reused_pid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Start failed before the namespace and the browser's group were recorded, and the launcher has
+    # been reaped. Its PID now belongs to another worker's launcher, whose namespace and browser group
+    # a lookup by that PID would return.
+    signals: list[tuple[int, int]] = []
+    monkeypatch.setattr(os, "killpg", lambda group, number: signals.append((group, number)))
+    monkeypatch.setattr(worker_module, "STOP_GRACE_SECONDS", 0.3)
+    other = await foreign_worker_process()
+    try:
+        other_namespace = os.readlink(f"/proc/{other.pid}/ns/pid")
+        monkeypatch.setattr(
+            worker_module, "_children_pid_namespace", lambda pid: other_namespace if pid == other.pid else None
+        )
+        monkeypatch.setattr(worker_module, "browser_group", lambda pid: other.pid if pid == other.pid else None)
+        worker = stopped_worker(tmp_path)
+        worker._process = ReapedLauncher(other.pid)  # type: ignore[assignment]
+        await worker.stop()
+        assert signals == []
+        assert other.returncode is None
+    finally:
+        other.kill()
+        await other.wait()

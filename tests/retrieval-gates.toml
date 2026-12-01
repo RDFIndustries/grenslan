@@ -175,6 +175,10 @@ asserts = "a live process with a worker's command-line markers, outside the work
 test = "tests/unit/browser/test_worker_stop.py::test_stop_never_signals_a_reaped_launcher_s_reused_pid"
 asserts = "once the launcher has been reaped, a process that now holds its PID is never signalled"
 
+[[R-G15.negative]]
+test = "tests/unit/browser/test_worker_stop.py::test_stop_after_a_failed_start_never_looks_up_a_reaped_launcher_s_reused_pid"
+asserts = "after a start that ended before the namespace and browser group were recorded, a reaped launcher's PID now held by another worker's launcher is not used to find a group, and nothing is signalled"
+
 [R-G16]
 title = "Cyclic/repeated link fixture, redirects, cross-domain candidates, max_depth=0 and bounded depth/page limits; stable ordering, visited count, partial coverage and per-item failure; discovered link is not authority"
 t_refs = ["T-396", "T-444"]

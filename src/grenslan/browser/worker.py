@@ -594,11 +594,13 @@ class BrowserWorker:
         process group of its own, which is signalled as well, but only while
         one of its running members is in the worker's PID namespace
         (``_group_in_namespace``). The browser's group and the namespace are
-        taken from start, or looked up now if start ended before they were
-        recorded.
+        taken from start, or, if start ended before they were recorded, looked
+        up now by the launcher's PID, but only while the launcher is unreaped:
+        a reaped launcher's PID may already belong to another worker's.
         """
-        namespace = self.pid_namespace or _children_pid_namespace(process.pid)
-        browser = self.browser_process_group or browser_group(process.pid)
+        unreaped = process.returncode is None
+        namespace = self.pid_namespace or (_children_pid_namespace(process.pid) if unreaped else None)
+        browser = self.browser_process_group or (browser_group(process.pid) if unreaped else None)
 
         def owned() -> list[int]:
             groups = [process.pid] if process.returncode is None else []
