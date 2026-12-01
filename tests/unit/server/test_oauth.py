@@ -11,7 +11,7 @@ import pytest
 
 from grenslan.server.oauth import AccessTokenValidator, InvalidAccessToken, TokenPolicy, TrustedIssuer
 
-from jwt_fixtures import ISSUER, RESOURCE, SigningKey, claims, ec_key, rsa_key
+from jwt_fixtures import ISSUER, RESOURCE, FromNow, SigningKey, claims, ec_key, rsa_key
 
 pytestmark = pytest.mark.gate("F-G04")
 
@@ -88,11 +88,11 @@ def test_expiry_is_reported(key: SigningKey) -> None:
         pytest.param({"aud": None}, id="no-audience"),
         pytest.param({"iss": "https://evil.example"}, id="unknown-issuer"),
         pytest.param({"iss": None}, id="no-issuer"),
-        pytest.param({"exp": int(time.time()) - 120}, id="expired"),
+        pytest.param({"exp": FromNow(-120)}, id="expired"),
         pytest.param({"exp": None}, id="no-expiry"),
         pytest.param({"iat": None}, id="no-issued-at"),
-        pytest.param({"nbf": int(time.time()) + 600}, id="not-yet-valid"),
-        pytest.param({"exp": int(time.time()) + 7200, "iat": int(time.time())}, id="lifetime-too-long"),
+        pytest.param({"nbf": FromNow(600)}, id="not-yet-valid"),
+        pytest.param({"exp": FromNow(7200), "iat": FromNow(0)}, id="lifetime-too-long"),
         pytest.param({"sub": "bad user!"}, id="invalid-user-identity"),
         pytest.param({"sub": None}, id="missing-user-claim"),
         pytest.param({"scope": ["grenslan.search"]}, id="non-string-scope"),
@@ -274,12 +274,12 @@ def test_issuer_settings_are_copied_at_configuration(key: SigningKey) -> None:
 @pytest.mark.parametrize(
     ("overrides", "header", "reason"),
     [
-        pytest.param({"exp": int(time.time()) - 120}, {}, "expired", id="expired"),
+        pytest.param({"exp": FromNow(-120)}, {}, "expired", id="expired"),
         pytest.param({"aud": "https://other.example/mcp"}, {}, "audience", id="audience"),
         pytest.param({"iss": "https://x.example"}, {}, "unknown_issuer", id="issuer"),
-        pytest.param({"nbf": int(time.time()) + 600}, {}, "not_yet_valid", id="not-yet-valid"),
+        pytest.param({"nbf": FromNow(600)}, {}, "not_yet_valid", id="not-yet-valid"),
         pytest.param({"iat": None}, {}, "missing_claim", id="missing-claim"),
-        pytest.param({"exp": int(time.time()) + 7200}, {}, "lifetime", id="lifetime"),
+        pytest.param({"exp": FromNow(7200)}, {}, "lifetime", id="lifetime"),
         pytest.param({}, {"jku": "https://evil.example"}, "header", id="header"),
         pytest.param({}, {"kid": "nope"}, "unknown_key", id="unknown-key"),
         pytest.param({"sub": "bad user!"}, {}, "user_claim", id="user-claim"),

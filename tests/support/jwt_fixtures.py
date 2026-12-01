@@ -41,8 +41,18 @@ def ec_key(kid: str = "ec-1") -> SigningKey:
     return SigningKey(ec.generate_private_key(ec.SECP256R1()), "ES256", kid)
 
 
+@dataclass(frozen=True)
+class FromNow:
+    """A time claim ``seconds`` from when the token is built, so a test parameter never goes stale before it runs."""
+
+    seconds: int
+
+
 def claims(**overrides: Any) -> dict[str, Any]:
     now = int(time.time())
+    overrides = {
+        name: now + value.seconds if isinstance(value, FromNow) else value for name, value in overrides.items()
+    }
     base: dict[str, Any] = {
         "iss": ISSUER,
         "aud": RESOURCE,
