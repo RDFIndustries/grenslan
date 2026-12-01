@@ -387,3 +387,40 @@ def test_private_proc_masks_the_paths_docker_masks(tmp_path: Path, worker: Path)
     assert report["read_only"]["sys"] is True
     assert report["writes"]["/proc/sys/kernel/hostname"] == "EROFS"
     assert report["writes"]["/proc/sysrq-trigger"] in (None, "EROFS")
+
+
+# Runs the launcher from a mount namespace of its own in which a tmpfs is mounted at argv[1], so the
+# launcher inherits that mount as a submount of a path it binds.
+WITH_SUBMOUNT = """
+import os, sys
+from grenslan.workers.confine import MS_NODEV, MS_NOSUID, MS_PRIVATE, MS_REC, _Mounts
+uid, gid = os.getuid(), os.getgid()
+os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS)
+for name, text in (("setgroups", "deny"), ("uid_map", f"{uid} {uid} 1"), ("gid_map", f"{gid} {gid} 1")):
+    with open(f"/proc/self/{name}", "w") as handle:
+        handle.write(text)
+mounts = _Mounts()
+mounts.mount(None, "/", None, MS_REC | MS_PRIVATE)
+mounts.mount("tmpfs", sys.argv[1], "tmpfs", MS_NOSUID | MS_NODEV, "size=1m")
+os.execv(sys.executable, [sys.executable, "-m", "grenslan.workers.confine", *sys.argv[2:]])
+"""
+
+
+def test_a_submount_of_a_read_only_bind_is_read_only_too(tmp_path: Path, worker: Path) -> None:
+    read_only = tmp_path / "read-only"
+    submount = read_only / "nested"
+    submount.mkdir(parents=True)
+    inside = worker / "written.txt"
+    arguments = ["--relay-port", "3128", "--egress-socket", str(tmp_path / "none"), "--private-root"]
+    arguments += [*runtime_binds(), "--bind-ro", str(read_only), "--bind-rw", str(worker)]
+    arguments += ["--", sys.executable, "-c", WRITE, str(submount / "x"), str(inside)]
+    result = subprocess.run(  # noqa: S603 - fixed arguments
+        [sys.executable, "-c", WITH_SUBMOUNT, str(submount), *arguments],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == errno.errorcode[errno.EROFS]
+    assert inside.read_text() == "from inside"

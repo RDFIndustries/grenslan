@@ -32,8 +32,8 @@ PID namespace. The init has the kernel kill it when the launcher exits, brings
 up loopback and, before the relays or the command start, pivots into a fresh
 read-only root that holds only: the host's top-level ``/bin``, ``/sbin`` and
 ``/lib*`` entries (recreated as symlinks where the host has symlinks, bound
-read-only otherwise), each ``--bind-ro`` path (read-only) and ``--bind-rw``
-path (read-write) at its own absolute path, the ``--etc`` names from
+read-only otherwise), each ``--bind-ro`` path (read-only, with everything mounted beneath it) and
+``--bind-rw`` path (read-write) at its own absolute path, the ``--etc`` names from
 ``ETC_ALLOWLIST``, a fresh procfs that lists only the namespace's processes
 (with the paths Docker masks or makes read-only in a container's ``/proc``
 masked or read-only too),
@@ -65,6 +65,7 @@ import ctypes
 import errno
 import fcntl
 import os
+import re
 import resource
 import select
 import signal
@@ -199,14 +200,44 @@ class _Mounts:
         self._check(status, "pivot_root", new_root)
 
     def bind(self, source: str, target: Path, *, read_only: bool) -> None:
+        """Bind ``source`` and everything mounted beneath it at ``target``; with ``read_only``, all of it read-only.
+
+        A read-only remount changes only the mount it names, so each submount
+        that the recursive bind brought along is remounted read-only as well,
+        repeating its own locked flags.
+        """
         self.mount(source, str(target), None, MS_BIND | MS_REC)
         if read_only:
-            source_flags = os.statvfs(source).f_flag
-            locked = 0
-            for statvfs_flag, mount_flag in LOCKED_FLAGS:
-                if source_flags & statvfs_flag:
-                    locked |= mount_flag
-            self.mount(None, str(target), None, MS_REMOUNT | MS_BIND | MS_RDONLY | locked)
+            self.mount(None, str(target), None, MS_REMOUNT | MS_BIND | MS_RDONLY | _locked_flags(source))
+            for submount in _mount_points_beneath(target):
+                self.mount(None, submount, None, MS_REMOUNT | MS_BIND | MS_RDONLY | _locked_flags(submount))
+
+
+def _locked_flags(path: str) -> int:
+    """The mount flags of the mount at ``path`` that a user namespace keeps a remount from clearing."""
+    flags = os.statvfs(path).f_flag
+    locked = 0
+    for statvfs_flag, mount_flag in LOCKED_FLAGS:
+        if flags & statvfs_flag:
+            locked |= mount_flag
+    return locked
+
+
+def _unescape_mount_point(field: bytes) -> str:
+    """A mount point from /proc/self/mountinfo, where space, tab, newline and backslash are octal escapes."""
+    return os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda escape: bytes([int(escape.group(1), 8)]), field))
+
+
+def _mount_points_beneath(target: Path) -> list[str]:
+    """Mount points strictly beneath ``target`` in this mount namespace, parents first."""
+    prefix = str(target).rstrip("/") + "/"
+    found = set()
+    with open("/proc/self/mountinfo", "rb") as mountinfo:
+        for line in mountinfo:
+            point = _unescape_mount_point(line.split()[4])
+            if point.startswith(prefix):
+                found.add(point)
+    return sorted(found, key=lambda point: len(Path(point).parts))
 
 
 def _mask_proc(mounts: _Mounts, proc: Path) -> None:
