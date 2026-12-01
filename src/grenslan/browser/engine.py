@@ -238,11 +238,21 @@ class ChromiumEngine:
         launches = list(self._starting.values())
         for starting in launches:
             starting.terminate.set()
-        for starting in launches:
-            await starting.ended.wait()
         sessions, self._sessions = self._sessions, {}
-        # Cancelling the gather still waits for every shielded stop to finish.
-        await asyncio.gather(*(_stop_shielded(session.worker) for session in sessions.values()))
+        # Every stop and every launch's end is started before anything is awaited, and the wait outlasts the
+        # caller's cancellation, so a cancelled terminate_all still stops every worker before it re-raises.
+        waits: list[asyncio.Future[Any]] = [
+            asyncio.ensure_future(_stop_shielded(session.worker)) for session in sessions.values()
+        ]
+        waits += [asyncio.ensure_future(starting.ended.wait()) for starting in launches]
+        cancelled = False
+        while not all(wait.done() for wait in waits):
+            try:
+                await asyncio.shield(asyncio.gather(*waits, return_exceptions=True))
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
 
     def browser(self, handle: str) -> Browser:
         """The connected browser of a launched handle; ``KeyError`` for an unknown or terminated one."""

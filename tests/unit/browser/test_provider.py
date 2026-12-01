@@ -149,6 +149,10 @@ class FakeController:
         self.attached: dict[str, BrowserProfile] = {}
         self.attaches: list[str] = []
         self.detached: list[str] = []
+        self.attach_gate: asyncio.Event | None = None
+        self.attaching = asyncio.Event()
+        self.detach_release: asyncio.Event | None = None
+        self.detaching = asyncio.Event()
 
     async def attach(
         self, engine: EngineHandle, request: BrowserSessionRequest, context: ProviderExecutionContext | None
@@ -158,6 +162,9 @@ class FakeController:
             raise self.attach_error
         if self.attach_result is not None:
             return self.attach_result
+        if self.attach_gate is not None:
+            self.attaching.set()
+            await self.attach_gate.wait()
         self.attached[engine.handle] = request.profile
         return ProviderResult("completed", BrowserSession(engine.handle, "open", request.profile.profile_id))
 
@@ -166,6 +173,9 @@ class FakeController:
 
     async def detach(self, session: str, context: ProviderExecutionContext | None) -> ProviderResult[None]:
         self.detached.append(session)
+        if self.detach_release is not None:
+            self.detaching.set()
+            await self.detach_release.wait()
         self.attached.pop(session, None)
         return ProviderResult("completed", None)
 
@@ -434,6 +444,116 @@ async def test_shutdown_terminates_open_and_launching_sessions_and_refuses_new_o
     assert refused.outcome == "failed"
     assert refused.issues[0].code == "provider_unavailable"
     assert (await provider.close_session(opened, execution())).value == BrowserSession(opened, "closed", "default")
+
+
+async def test_browser_lost_during_attach_interrupts_the_create_and_cleans_up() -> None:
+    provider, engine, controller = await ready(max_sessions=1)
+    controller.attach_gate = asyncio.Event()
+    creating = asyncio.ensure_future(provider.create_session(request(), execution()))
+    await controller.attaching.wait()
+    handle = engine.launches[-1].worker_handle
+    engine.lose(handle)
+    await asyncio.sleep(0)
+    controller.attach_gate.set()
+    result = await asyncio.wait_for(creating, 5)
+    assert result.outcome == "interrupted"
+    assert result.issues[0].code == "interrupted"
+    # Once by the loss's cleanup, and again for the context the attach created after it.
+    assert controller.detached.count(handle) == 2
+    assert handle not in controller.attached
+    assert handle in engine.terminated
+    assert handle not in engine.running
+    # The session never opened, so no final state is kept for it.
+    assert (await provider.close_session(handle, execution())).issues[0].code == "not_found"
+    controller.attach_gate = None
+    await open_session(provider)  # the slot was released
+
+
+async def test_shutdown_cut_off_by_its_deadline_still_stops_every_worker() -> None:
+    provider, engine, controller = await ready()
+    handle = await open_session(provider)
+    controller.detach_release = asyncio.Event()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(provider.shutdown(lifecycle()), 0.2)
+    assert controller.detaching.is_set()
+    assert engine.closed
+    assert handle not in engine.running
+    controller.detach_release.set()
+    await asyncio.wait_for(provider.shutdown(lifecycle()), 5)
+    assert handle in engine.terminated
+
+
+class StubPage:
+    """A page that reports the engine's own headless identity."""
+
+    async def route(self, url: str, handler: Any) -> None:
+        pass
+
+    async def goto(self, url: str) -> None:
+        pass
+
+    async def evaluate(self, script: str) -> object:
+        brands = [{"brand": "Chromium", "version": "141"}, {"brand": "HeadlessChrome", "version": "141"}]
+        return {"ua": HEADLESS_UA, "data": {"brands": brands, "platform": "Linux", "mobile": False}}
+
+    async def close(self) -> None:
+        pass
+
+
+class StubContext:
+    def __init__(self, hang: asyncio.Event) -> None:
+        self.hang = hang
+
+    async def new_page(self) -> StubPage:
+        return StubPage()
+
+    async def close(self) -> None:
+        if self.hang.is_set():
+            await asyncio.Event().wait()
+
+
+class StubBrowser:
+    def __init__(self, hang: asyncio.Event) -> None:
+        self.hang = hang
+
+    async def new_context(self, **options: Any) -> StubContext:
+        return StubContext(self.hang)
+
+
+class BrowsingEngine(FakeEngine):
+    """A stand-in engine that also hands out browsers, for the real ``PlaywrightController``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hang = asyncio.Event()
+
+    def browser(self, handle: str) -> StubBrowser:
+        assert handle in self.running
+        return StubBrowser(self.hang)
+
+
+async def test_a_close_whose_context_close_hangs_ends_within_the_bound_and_terminates_the_worker() -> None:
+    engine = BrowsingEngine()
+    controller = PlaywrightController(cast(ChromiumEngine, engine))
+    controller.close_seconds = 0.1
+    provider = BrowserProvider(
+        settings=settings(allowed_profiles=["default"], max_sessions=1),
+        profiles=PROFILES,
+        engine=cast(ChromiumEngine, engine),
+        controller=controller,
+    )
+    assert (await provider.initialize(lifecycle())).outcome == "completed"
+    handle = await open_session(provider)
+    engine.hang.set()
+    started = time.monotonic()
+    closed = await asyncio.wait_for(provider.close_session(handle, execution()), 5)
+    assert time.monotonic() - started < 2
+    assert closed == ProviderResult("completed", BrowserSession(handle, "closed", "default"))
+    assert handle in engine.terminated
+    assert handle not in engine.running
+    engine.hang.clear()
+    await open_session(provider)  # the slot was released
+    await provider.shutdown(lifecycle())
 
 
 # Probe and health

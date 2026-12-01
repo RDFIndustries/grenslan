@@ -12,6 +12,8 @@ without the optional ``browser`` extra.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import TYPE_CHECKING, Any, cast
 
 from grenslan.browser.profiles import ObservedIdentity
@@ -50,6 +52,8 @@ SUPPORTED_PROFILE_PROPERTIES = ("viewport", "screen", "device_scale_factor", "us
 # on an https page under a reserved name (RFC 6761) that the browser serves to itself, so no request leaves it.
 IDENTITY_URL = "https://identity.invalid/"
 _IDENTITY_PAGE = "<!doctype html><title>identity</title>"
+
+logger = logging.getLogger(__name__)
 
 _IDENTITY_SCRIPT = (
     "({ua: navigator.userAgent, data: navigator.userAgentData ? "
@@ -92,10 +96,24 @@ async def _serve_identity_page(route: Route) -> None:
 class PlaywrightController:
     """Holds one Playwright context per attached engine handle."""
 
-    def __init__(self, engine: ChromiumEngine) -> None:
+    def __init__(self, engine: ChromiumEngine, *, close_seconds: float | None = None) -> None:
         self._engine = engine
+        self._close_seconds = close_seconds
         self._contexts: dict[str, BrowserContext] = {}
         self._attaching: set[str] = set()
+
+    @property
+    def close_seconds(self) -> float:
+        """How long ``detach`` waits for a context to close; by default the worker's own close bound."""
+        if self._close_seconds is None:
+            from grenslan.browser.worker import CLOSE_SECONDS
+
+            return CLOSE_SECONDS
+        return self._close_seconds
+
+    @close_seconds.setter
+    def close_seconds(self, seconds: float) -> None:
+        self._close_seconds = seconds
 
     async def attach(
         self, engine: EngineHandle, request: BrowserSessionRequest, context: ProviderExecutionContext | None
@@ -141,11 +159,16 @@ class PlaywrightController:
     async def detach(self, session: Identifier, context: ProviderExecutionContext | None) -> ProviderResult[None]:
         """Close the handle's context. An unknown or already detached handle completes as well.
 
+        A wedged browser can leave the close hanging, so it is given ``close_seconds``; past that the
+        context is dropped anyway, and terminating the handle's worker ends the browser that holds it.
         ``context`` is not used, so a lifecycle call or a background cleanup passes ``None``.
         """
         created = self._contexts.pop(session, None)
         if created is not None:
-            await created.close()
+            try:
+                await asyncio.wait_for(created.close(), self.close_seconds)
+            except TimeoutError:
+                logger.warning("a browser context did not close within %.1f s; it was dropped", self.close_seconds)
         return ProviderResult("completed", None)
 
     async def navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]:

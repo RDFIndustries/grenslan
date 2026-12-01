@@ -199,8 +199,12 @@ class BrowserProvider:
     async def shutdown(self, context: LifecycleContext) -> ProviderResult[None]:
         self._closed = True
         endings = [self._end(session, "closed") for session in list(self._sessions.values())]
-        await asyncio.gather(*endings)
-        await self._engine.terminate_all()
+        try:
+            # Shielded: a shutdown cut off at its deadline leaves each ending running rather than cancelling
+            # it between detach and terminate.
+            await asyncio.gather(*(asyncio.shield(ending) for ending in endings))
+        finally:
+            await self._engine.terminate_all()
         while self._tasks:
             await asyncio.gather(*list(self._tasks))
         return ProviderResult("completed", None)
@@ -302,8 +306,10 @@ class BrowserProvider:
             session.backstop.cancel()
         final = BrowserSession(session.handle, state, session.profile_id)
         try:
-            await _quietly("detach", self._controller.detach(session.handle, None))
-            await _quietly("terminate", self._engine.terminate(EngineHandle(session.handle), None))
+            try:
+                await _quietly("detach", self._controller.detach(session.handle, None))
+            finally:
+                await _quietly("terminate", self._engine.terminate(EngineHandle(session.handle), None))
         finally:
             del self._sessions[session.handle]
             if session.opened:

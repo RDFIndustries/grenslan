@@ -6,8 +6,10 @@ that records the options it creates contexts with.
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import sys
+import time
 from typing import Any, cast
 
 import pytest
@@ -206,6 +208,34 @@ async def test_detach_closes_the_context_and_is_idempotent() -> None:
     assert browser.contexts[0].closed == ["context"]
     with pytest.raises(KeyError):
         controller.context("h1")
+
+
+async def test_detach_gives_up_on_a_context_close_that_hangs_and_drops_the_context() -> None:
+    browser = FakeBrowser()
+    controller = controller_for(h1=browser)
+    controller.close_seconds = 0.05
+    await controller.attach(EngineHandle("h1"), request(), CONTEXT)
+    hung = asyncio.Event()
+
+    async def hang() -> None:
+        hung.set()
+        await asyncio.Event().wait()
+
+    browser.contexts[0].close = hang  # type: ignore[method-assign]
+    started = time.monotonic()
+    result = await asyncio.wait_for(controller.detach("h1", CONTEXT), 5)
+
+    assert result.outcome == "completed"
+    assert hung.is_set()
+    assert time.monotonic() - started < 1
+    with pytest.raises(KeyError):
+        controller.context("h1")
+
+
+def test_the_context_close_bound_is_the_worker_close_bound() -> None:
+    from grenslan.browser.worker import CLOSE_SECONDS
+
+    assert controller_for().close_seconds == CLOSE_SECONDS
 
 
 async def test_identity_reads_the_client_hints_of_a_real_page_and_closes_it() -> None:

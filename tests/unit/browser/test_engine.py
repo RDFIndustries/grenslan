@@ -404,6 +404,30 @@ async def test_terminate_all_stops_launches_in_progress_and_refuses_new_ones() -
     assert len(factory.workers) == 2
 
 
+async def test_a_cancelled_terminate_all_still_stops_running_sessions() -> None:
+    factory = Factory()
+    chromium = engine(factory)
+    await chromium.launch_within(launch("running"), time.monotonic() + 10, Cancel())
+    release = asyncio.Event()
+    factory.worker_options["release"] = release
+    launching = await started_launch(chromium, factory, "starting")
+    shutting_down = asyncio.create_task(chromium.terminate_all())
+    await asyncio.sleep(0.05)
+    shutting_down.cancel()
+    await asyncio.sleep(0.05)
+    running_stops = factory.workers[0].stops
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(shutting_down, 5)
+    result = await asyncio.wait_for(launching, 5)
+    assert running_stops == 1, "a cancelled terminate_all left a running worker unstopped"
+    assert result.outcome == "cancelled"
+    assert factory.workers[1].stops >= 1
+    for handle in ("running", "starting"):
+        with pytest.raises(KeyError):
+            chromium.browser(handle)
+
+
 def test_importing_the_engine_needs_no_playwright() -> None:
     code = (
         "import sys\n"
