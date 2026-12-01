@@ -10,7 +10,7 @@ Configuration is fixture configuration only; no secrets are recorded.
 
 | Fact | Value |
 |---|---|
-| timestamp_utc | 2026-12-01T00:57:34Z |
+| timestamp_utc | 2026-12-01T06:01:33Z |
 | os | Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39 |
 | kernel | 5.15.167.4-microsoft-standard-WSL2 |
 | python | 3.12.3 |
@@ -22,7 +22,7 @@ Configuration is fixture configuration only; no secrets are recorded.
 | httpx2 | 2.16.2 |
 | mcp_protocol_revision | 2026-07-28 |
 | searxng_build | 2026.9.21+df67eb6c2 |
-| git_commit | 773bf3c1e1fe4db5bbc3a4dd4dbf5a5a6290c448 |
+| git_commit | 12ee9bedd6260a98bf67a4c415c5d257c8d1e5eb |
 | git_tree_clean | yes |
 
 ## Summary

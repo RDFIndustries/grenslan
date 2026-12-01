@@ -10,7 +10,7 @@ Configuration is fixture configuration only; no secrets are recorded.
 
 | Fact | Value |
 |---|---|
-| timestamp_utc | 2026-12-01T01:32:46Z |
+| timestamp_utc | 2026-12-01T05:59:23Z |
 | os | Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39 |
 | kernel | 5.15.167.4-microsoft-standard-WSL2 |
 | python | 3.12.3 |
@@ -22,23 +22,23 @@ Configuration is fixture configuration only; no secrets are recorded.
 | httpx2 | 2.16.2 |
 | mcp_protocol_revision | 2026-07-28 |
 | searxng_build | 2026.9.21+df67eb6c2 |
-| git_commit | c906d64da0291a2dac713573d59b5dfe4ded38b5 |
+| git_commit | 12ee9bedd6260a98bf67a4c415c5d257c8d1e5eb |
 | git_tree_clean | yes |
-| imported run image | sha256:59920a60c6365df86fa7cc9246bcf35b8f2da60a1a33ff91770d0db988edf125 |
+| imported run image | sha256:faf9131e0f957b7f71bd7e6d982b129fb15399b7706fabce96fd3599e26700cf |
 | imported run command | docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m --shm-size=256m --tmpfs /run:rw,nosuid,nodev,size=16m,mode=1777 -e HOME=/run --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 --security-opt seccomp=docker/seccomp.json -v /home/sage/grenslan/pyproject.toml:/src/pyproject.toml:ro -v /home/sage/grenslan/tests:/src/tests:ro -v /home/sage/grenslan/scripts:/src/scripts:ro -v /home/sage/grenslan/evidence/browser:/results -w /src grenslan:browser-test pytest -p no:cacheprovider --gate=R-G14 --gate=R-G15 --gate=R-G25 --run-slow -q --gate-results=/results/results.json --ignore=tests/integration/gates/test_independent_client.py --ignore=tests/unit/contracts --ignore=tests/unit/packaging |
-| imported run date | 2026-12-01T01:27:16Z |
+| imported run date | 2026-12-01T05:53:27Z |
 | imported run seccomp profile | sha256:92879e126996f1fcae3f2d3c8246ac44125c76abc70187c34758194a599487c0 (docker/seccomp.json) |
-| imported run 2 image | sha256:59920a60c6365df86fa7cc9246bcf35b8f2da60a1a33ff91770d0db988edf125 |
+| imported run 2 image | sha256:faf9131e0f957b7f71bd7e6d982b129fb15399b7706fabce96fd3599e26700cf |
 | imported run 2 command | docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m --shm-size=256m --tmpfs /run:rw,nosuid,nodev,size=16m,mode=1777 -e HOME=/run -e GRENSLAN_SECCOMP_VARIANT=no-browser-sandbox --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 --security-opt seccomp=evidence/browser/seccomp-no-browser-sandbox.json -v /home/sage/grenslan/pyproject.toml:/src/pyproject.toml:ro -v /home/sage/grenslan/tests:/src/tests:ro -v /home/sage/grenslan/scripts:/src/scripts:ro -v /home/sage/grenslan/evidence/browser:/results -w /src grenslan:browser-test pytest -p no:cacheprovider --gate=R-G15 -q --gate-results=/results/results-no-browser-sandbox.json tests/integration/browser/test_browser_isolation.py::test_without_the_sandbox_rules_the_worker_fails_closed |
-| imported run 2 date | 2026-12-01T01:32:35Z |
+| imported run 2 date | 2026-12-01T05:59:09Z |
 | imported run 2 seccomp profile | sha256:20049527bccd65135b3fdcab7292ceb0dca328f52ea194ee435f6cc8b1a4e82a (evidence/browser/seccomp-no-browser-sandbox.json) |
 
 ## Summary
 
 | Gate | Outcome | Tests (pass / fail / not run) | Portions |
 |---|---|---|---|
-| R-G14 | PASS | 64 / 0 / 0 | none |
-| R-G15 | PASS | 48 / 0 / 0 | none |
+| R-G14 | PASS | 72 / 0 / 0 | none |
+| R-G15 | PASS | 69 / 0 / 0 | none |
 | R-G25 | PASS | 23 / 0 / 0 | none |
 
 ## R-G14: PASS
@@ -118,6 +118,14 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/network/test_browser_proxy.py::test_bytes_after_the_upgrade_request_are_refused` | PASS | — |
 | `tests/unit/network/test_browser_proxy.py::test_declined_upgrade_closes_the_tunnel` | PASS | — |
 | `tests/unit/network/test_browser_proxy.py::test_declined_upgrade_body_is_streamed_within_the_budget` | PASS | — |
+| `tests/unit/network/test_browser_proxy.py::test_a_client_outside_the_worker_s_pid_namespace_is_refused_without_contact[no-namespace-yet]` | PASS | — |
+| `tests/unit/network/test_browser_proxy.py::test_a_client_outside_the_worker_s_pid_namespace_is_refused_without_contact[another-namespace]` | PASS | — |
+| `tests/unit/network/test_browser_proxy.py::test_an_upload_beyond_the_byte_budget_is_cut_off_and_logged` | PASS | — |
+| `tests/unit/network/test_browser_proxy.py::test_a_plain_http_request_body_beyond_the_byte_budget_is_refused` | PASS | — |
+| `tests/unit/network/test_browser_proxy.py::test_a_tunnel_admitted_before_the_budget_ran_out_opens_no_upstream_connection` | PASS | — |
+| `tests/unit/network/test_browser_proxy.py::test_websocket_upgrade_split_across_writes_is_classified_once` | PASS | — |
+| `tests/unit/network/test_browser_proxy.py::test_a_dribbling_client_is_refused_within_the_idle_timeout_without_upstream` | PASS | — |
+| `tests/unit/network/test_browser_proxy.py::test_connect_head_and_first_tunnel_bytes_in_one_write_are_both_handled` | PASS | — |
 
 Negative assertions (tests asserting that something must not happen):
 
@@ -142,6 +150,7 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/integration/browser/test_browser_isolation.py::test_page_cannot_read_local_files` | PASS | A page's fetch, iframe and navigation to file:///etc/passwd and to the service's secret all fail. |
 | `tests/integration/browser/test_browser_isolation.py::test_browser_process_view_has_no_secrets_or_foreign_sockets` | PASS | Under a worker's confinement, no service secret, foreign socket, Docker socket or host identity exists. |
 | `tests/integration/browser/test_browser_isolation.py::test_internal_service_ports_are_unreachable_from_the_page_and_namespace` | PASS | The inference and database ports are refused by the proxy from a page and unreachable from the namespace. |
+| `tests/integration/browser/test_browser_isolation.py::test_a_process_outside_the_worker_cannot_use_its_egress_socket` | PASS | Another process of the service's user, like bundled SearXNG, is refused on a worker's egress socket. |
 | `tests/integration/browser/test_browser_isolation.py::test_container_runs_without_capabilities_or_new_privileges` | PASS | The service's container process holds no capability, cannot gain privileges and runs as user 10001. |
 | `tests/integration/browser/test_browser_isolation.py::test_without_the_sandbox_rules_the_worker_fails_closed` | PASS | Under a seccomp profile without Chromium's sandbox rules, start fails at the sandbox and leaves no browser. |
 | `tests/integration/browser/test_worker.py::test_worker_is_sandboxed_and_has_no_no_sandbox_flag` | PASS | Every renderer has Chromium's own seccomp filter and PID namespace, and no process has --no-sandbox. |
@@ -159,6 +168,7 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/integration/browser/test_worker.py::test_rlimit_and_heap_flag_reach_the_browser` | PASS | The browser process runs with the 2 GiB data-segment limit and the 512 MiB JavaScript heap flag. |
 | `tests/integration/browser/test_worker.py::test_worker_view_has_no_outside_processes` | PASS | Inside a worker's view, /proc shows neither the service's processes nor another worker's. |
 | `tests/integration/browser/test_worker.py::test_stop_kills_a_browser_descendant_that_left_its_group` | PASS | A process inside the worker that left every signalled process group still ends with stop(). |
+| `tests/integration/browser/test_worker.py::test_page_data_stays_in_the_worker_s_sized_memory_directories` | PASS | A page's IndexedDB data and a download four times the downloads cap never grow the worker's directory. |
 | `tests/unit/browser/test_sandbox.py::test_renderer_with_more_filters_and_deeper_pid_namespace_is_sandboxed` | PASS | — |
 | `tests/unit/browser/test_sandbox.py::test_no_renderer_is_a_problem` | PASS | — |
 | `tests/unit/browser/test_sandbox.py::test_no_browser_process_is_a_problem` | PASS | — |
@@ -170,8 +180,19 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/browser/test_sandbox.py::test_read_processes_finds_the_groups_browser_processes` | PASS | — |
 | `tests/unit/browser/test_sandbox.py::test_read_processes_skips_unreadable_and_vanished_processes` | PASS | — |
 | `tests/unit/browser/test_sandbox.py::test_browser_group_follows_the_launchers_descendants` | PASS | — |
+| `tests/unit/browser/test_worker_settings.py::test_local_data_directories_are_sized_tmpfs_mounts` | PASS | — |
+| `tests/unit/browser/test_worker_settings.py::test_local_data_sizes_add_up_to_the_setting` | PASS | — |
+| `tests/unit/browser/test_worker_settings.py::test_a_local_data_cap_too_small_to_split_is_refused` | PASS | — |
+| `tests/unit/browser/test_worker_settings.py::test_create_directory_makes_the_mount_points_and_nss_store` | PASS | — |
+| `tests/unit/browser/test_worker_startup.py::test_a_hanging_certutil_fails_the_start_within_the_startup_timeout` | PASS | — |
+| `tests/unit/browser/test_worker_startup.py::test_a_hanging_playwright_start_fails_within_the_remaining_time` | PASS | — |
 | `tests/unit/browser/test_worker_stop.py::test_stop_does_not_signal_a_group_that_left_the_worker` | PASS | — |
 | `tests/unit/browser/test_worker_stop.py::test_stop_finishes_cleanup_when_a_signal_is_refused` | PASS | — |
+| `tests/unit/browser/test_worker_stop.py::test_stop_never_signals_a_reaped_launcher_s_reused_pid` | PASS | — |
+| `tests/unit/browser/test_worker_stop.py::test_stop_never_signals_a_browser_group_outside_the_worker_s_pid_namespace` | PASS | — |
+| `tests/unit/browser/test_worker_stop.py::test_stop_signals_a_browser_group_inside_the_worker_s_pid_namespace` | PASS | — |
+| `tests/unit/network/test_browser_proxy.py::test_a_client_outside_the_worker_s_pid_namespace_is_refused_without_contact[no-namespace-yet]` | PASS | — |
+| `tests/unit/network/test_browser_proxy.py::test_a_client_outside_the_worker_s_pid_namespace_is_refused_without_contact[another-namespace]` | PASS | — |
 | `tests/unit/workers/test_confine.py::test_control_socket_reaches_only_the_control_port` | PASS | — |
 | `tests/unit/workers/test_confine.py::test_control_socket_is_refused_when_the_port_is_closed` | PASS | — |
 | `tests/unit/workers/test_confine.py::test_rlimit_data_is_applied_to_the_child` | PASS | — |
@@ -187,6 +208,14 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/workers/test_private_root.py::test_killing_the_launcher_kills_a_process_that_left_its_group` | PASS | — |
 | `tests/unit/workers/test_private_root.py::test_namespace_init_dies_with_the_launcher` | PASS | — |
 | `tests/unit/workers/test_private_root.py::test_private_proc_masks_the_paths_docker_masks` | PASS | — |
+| `tests/unit/workers/test_private_root.py::test_a_submount_of_a_read_only_bind_is_read_only_too` | PASS | — |
+| `tests/unit/workers/test_private_root.py::test_a_sized_tmpfs_stops_writes_at_its_cap_and_leaves_the_bound_directory_unchanged` | PASS | — |
+| `tests/unit/workers/test_private_root.py::test_a_sized_tmpfs_is_not_executable` | PASS | — |
+| `tests/unit/workers/test_private_root.py::test_a_malformed_tmpfs_option_is_refused[relative/path:1024]` | PASS | — |
+| `tests/unit/workers/test_private_root.py::test_a_malformed_tmpfs_option_is_refused[/absolute:0]` | PASS | — |
+| `tests/unit/workers/test_private_root.py::test_a_malformed_tmpfs_option_is_refused[/absolute:-1]` | PASS | — |
+| `tests/unit/workers/test_private_root.py::test_a_malformed_tmpfs_option_is_refused[/absolute:big]` | PASS | — |
+| `tests/unit/workers/test_private_root.py::test_a_malformed_tmpfs_option_is_refused[/absolute]` | PASS | — |
 
 Negative assertions (tests asserting that something must not happen):
 
@@ -197,6 +226,13 @@ Negative assertions (tests asserting that something must not happen):
 - `tests/integration/browser/test_worker.py::test_worker_view_has_no_outside_processes`: a worker's /proc shows neither the service's processes nor a running second worker's, which the test process sees (PASS)
 - `tests/integration/browser/test_worker.py::test_stop_kills_a_browser_descendant_that_left_its_group`: a worker process that left every signalled process group is still running before stop and gone after it (PASS)
 - `tests/unit/workers/test_private_root.py::test_private_proc_masks_the_paths_docker_masks`: the worker's procfs masks or makes read-only every path Docker masks or makes read-only in a container's /proc (PASS)
+- `tests/integration/browser/test_browser_isolation.py::test_a_process_outside_the_worker_cannot_use_its_egress_socket`: a process of the service's user outside the worker's PID namespace is closed on the worker's egress socket with no answer and its PID logged, and the permitted destination receives no request from it, while the worker's browser loads that destination (PASS)
+- `tests/unit/network/test_browser_proxy.py::test_a_client_outside_the_worker_s_pid_namespace_is_refused_without_contact`: before the worker's PID namespace is known, and from another namespace, a client is closed with no answer, no lookup and no upstream contact (PASS)
+- `tests/integration/browser/test_worker.py::test_page_data_stays_in_the_worker_s_sized_memory_directories`: a page's IndexedDB data and a download four times the downloads cap never grow the worker's directory on disk; the download fails and the worker still loads a page (PASS)
+- `tests/unit/workers/test_private_root.py::test_a_sized_tmpfs_stops_writes_at_its_cap_and_leaves_the_bound_directory_unchanged`: a write past a --tmpfs cap fails with ENOSPC inside the view and nothing reaches the directory beneath (PASS)
+- `tests/unit/workers/test_private_root.py::test_a_submount_of_a_read_only_bind_is_read_only_too`: a write inside a mount beneath a --bind-ro path fails with EROFS inside the view (PASS)
+- `tests/unit/browser/test_worker_stop.py::test_stop_never_signals_a_browser_group_outside_the_worker_s_pid_namespace`: a live process with a worker's command-line markers, outside the worker's PID namespace, holding the recorded browser group is never signalled (PASS)
+- `tests/unit/browser/test_worker_stop.py::test_stop_never_signals_a_reaped_launcher_s_reused_pid`: once the launcher has been reaped, a process that now holds its PID is never signalled (PASS)
 
 ## R-G25: PASS
 
