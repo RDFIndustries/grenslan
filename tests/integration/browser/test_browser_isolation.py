@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -52,6 +53,7 @@ from grenslan.network.policy import NetworkPolicy
 
 from browser_fixtures import (
     ATTEMPT,
+    PROXY_LOGGER,
     RefusalLog,
     as_test_user,
     live_browsers,
@@ -248,7 +250,7 @@ print(json.dumps({
 async def confined_probe(lab: Lab, paths: list[Path], ports: list[int]) -> dict[str, Any]:
     """Run ``PROBE`` under the confinement a worker gets, its directory beside the running workers'."""
     probe = lab.worker(runtime_parent=lab.decoys.workers)
-    probe.directory.mkdir(mode=0o700)
+    probe.create_directory()
     try:
         command = [sys.executable, "-m", "grenslan.workers.confine", *probe.confinement_arguments()]
         request = json.dumps({"paths": [str(path) for path in paths], "ports": ports})
@@ -451,6 +453,94 @@ def test_internal_service_ports_are_unreachable_from_the_page_and_namespace() ->
     assert result["contacts"] == {"inference": 1, "database": 1}
 
 
+OUTSIDE_CLIENT = """
+import json, socket, sys
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+    client.settimeout(10)
+    client.connect(sys.argv[1])
+    client.sendall(f"CONNECT {sys.argv[2]} HTTP/1.1\\r\\nHost: {sys.argv[2]}\\r\\n\\r\\n".encode())
+    reply, ending = b"", "end of file"
+    try:
+        while chunk := client.recv(65536):
+            reply += chunk
+    except OSError as error:
+        ending = type(error).__name__
+print(json.dumps({"reply": reply.decode("latin-1"), "ending": ending}))
+"""
+
+
+class PeerRefusals(logging.Handler):
+    """The browser proxy's refusals of a client outside the worker's PID namespace."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        message = record.getMessage()
+        if "peer_pid=" in message:
+            self.messages.append(message)
+
+
+def test_a_process_outside_the_worker_cannot_use_its_egress_socket() -> None:
+    """Another process of the service's user, like bundled SearXNG, is refused on a worker's egress socket.
+
+    It connects to ``egress.sock`` and asks for the worker's permitted
+    destination: the proxy closes the connection without an answer, logs the
+    refusal with that process's PID, and the destination sees no request.
+    The worker's own browser then loads the same destination through the
+    same socket.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        refusals = PeerRefusals()
+        logger = logging.getLogger(PROXY_LOGGER)
+        logger.addHandler(refusals)
+        try:
+            worker = lab.worker()
+            async with worker as browser:
+                seen_before = len(lab.server.routes.seen)
+                outside = await asyncio.to_thread(
+                    subprocess.Popen,
+                    [
+                        sys.executable,
+                        "-c",
+                        OUTSIDE_CLIENT,
+                        str(worker.directory / "egress.sock"),
+                        f"allowed.test:{PORT}",
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                stdout, stderr = await asyncio.to_thread(outside.communicate, timeout=60)
+                assert outside.returncode == 0, stderr
+                seen_after_outside = len(lab.server.routes.seen)
+                outcome = await page_outcome(browser, lab.page("/own.html", "<!doctype html><title>own</title>"))
+        finally:
+            logger.removeHandler(refusals)
+        return {
+            "client": json.loads(stdout),
+            "outside_pid": outside.pid,
+            "own_namespace": os.readlink("/proc/self/ns/pid") != worker.pid_namespace,
+            "requests_from_outside": seen_after_outside - seen_before,
+            "refusals": refusals.messages,
+            "worker_status": outcome["status"],
+        }
+
+    result = in_lab(scenario)
+    # Closed without an answer, so no 200 and no tunnel; closing with the request unread may reset the connection.
+    assert result["client"]["reply"] == ""
+    assert result["client"]["ending"] in ("end of file", "ConnectionResetError")
+    assert result["requests_from_outside"] == 0
+    assert result["own_namespace"] is True
+    assert any(
+        f"peer_pid={result['outside_pid']}" in message and "not in the worker's PID namespace" in message
+        for message in result["refusals"]
+    ), result["refusals"]
+    assert result["worker_status"] == 200
+
+
 def test_container_runs_without_capabilities_or_new_privileges() -> None:
     """The service's container process holds no capability, cannot gain privileges and runs as user 10001."""
     fields = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines() if ":" in line)
@@ -492,7 +582,7 @@ def test_without_the_sandbox_rules_the_worker_fails_closed() -> None:
         settings = WorkerSettings(trust_anchors=(tls.ca_file,), startup_timeout_s=30)
         worker = BrowserWorker(settings, POLICY, resolver=StaticResolver({}))
         probe_arguments = worker.confinement_arguments()
-        worker.directory.mkdir(mode=0o700)
+        worker.create_directory()
         try:
             probe = subprocess.run(  # noqa: S603 - the worker's own launcher options
                 [sys.executable, "-m", "grenslan.workers.confine", *probe_arguments, "--probe"],

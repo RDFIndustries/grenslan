@@ -463,7 +463,7 @@ def test_raw_sockets_from_the_confined_namespace_are_unreachable() -> None:
         async with running:
             probe = lab.worker()
             arguments = probe.confinement_arguments()
-            probe.directory.mkdir(mode=0o700)
+            probe.create_directory()
             try:
                 arguments[arguments.index("--egress-socket") + 1] = str(running.directory / "egress.sock")
                 command = [sys.executable, "-m", "grenslan.workers.confine", *arguments]

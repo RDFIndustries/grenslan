@@ -4,10 +4,22 @@ A worker owns a private directory, an egress proxy and one Chromium browser
 server:
 
 - The directory (``grenslan-browser-<worker id>``, mode 0700) holds the
-  browser's ``home/`` with a fresh NSS store trusting only the configured
-  anchors, ``downloads/``, ``tmp/`` and the egress and control sockets.
+  egress and control sockets, a fresh NSS store under ``home/.pki/nssdb``
+  to which the configured anchors are added as trusted CAs, and the mount
+  points ``home/``, ``tmp/`` and ``downloads/``. Inside the confinement
+  those three are owner-only ``noexec`` tmpfs mounts sized from
+  ``WorkerSettings.local_data_bytes``, so the browser's profile, caches,
+  page storage and downloads stay in memory within that cap; only the NSS
+  store is bound into ``home/`` (read-write: Chromium does not use an NSS
+  store it cannot open for writing). Chromium verifies certificates
+  against its built-in Chrome Root Store as well as the anchors in this NSS
+  store, so the anchors add trust and do not replace the public roots; the
+  network scope, not the trust store, decides which destinations are
+  reachable (RETRIEVAL-VALIDATION §7.9).
 - A ``BrowserEgressProxy`` with the worker's own scope, tunnel limit and byte
-  budget listens on ``egress.sock``. It is the browser's only way out.
+  budget listens on ``egress.sock``. It is the browser's only way out, and
+  it serves only processes in the worker's PID namespace (the init's relay),
+  so another process of the service's user cannot use it.
 - ``python -m grenslan.workers.confine`` runs Playwright's Node with
   ``launch_server.js`` in new user, network, mount and PID namespaces with a
   private, mostly read-only root whose ``/proc`` lists only the worker's own
@@ -19,16 +31,21 @@ server:
   connects to ``ws+unix://<control.sock>:<path>``; a client without the path
   is refused. No TCP listener exists outside the namespaces.
 
-Starting fails closed. If the launcher cannot confine the process (status 70),
-the server reports a launch error, or a sandboxed renderer cannot be seen in
+Starting fails closed, and every step, from building the trust store to
+connecting Playwright, is bounded by the startup timeout. If the launcher
+cannot confine the process (status 70), the server reports a launch error,
+a step does not finish in time, or a sandboxed renderer cannot be seen in
 ``/proc`` within the startup timeout, the worker is stopped and
 ``BrowserWorkerUnavailable`` is raised; there is no unconfined or unsandboxed
 fallback. Stopping closes the connection, signals the launcher's process
-group and the browser's (Playwright starts Chromium in a group of its own),
-waits until no process is left in the worker's PID namespace, stops the
-proxy and removes the directory. The launcher's group holds the namespace's
-init, and when the init dies the kernel kills every process in the
-namespace, so a process that left both groups ends too.
+group while the launcher is still unreaped, and the browser's (Playwright
+starts Chromium in a group of its own) while a running member of it is in
+the worker's PID namespace, waits until no process is left in that
+namespace, stops the proxy and removes the directory. A group ID that a
+process outside the worker may have reused is never signalled. The
+launcher's group holds the namespace's init, and when the init dies the
+kernel kills every process in the namespace, so a process that left both
+groups ends too.
 
 The navigation timeout and screenshot cap are carried in ``WorkerSettings``
 for the code that drives pages to apply; the worker itself enforces the
@@ -49,14 +66,16 @@ import signal
 import sys
 import tempfile
 import time
+from collections.abc import Coroutine
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
+from typing import Any
 
 import anyio
 from playwright.async_api import Browser, Playwright, async_playwright
 
-from grenslan.browser.sandbox import BROWSER_EXECUTABLE, browser_group, read_processes, sandbox_problems
+from grenslan.browser.sandbox import browser_group, read_processes, sandbox_problems
 from grenslan.network.backend import Resolver
 from grenslan.network.browser_proxy import BrowserEgressProxy
 from grenslan.network.policy import NetworkPolicy
@@ -65,8 +84,6 @@ from grenslan.workers.confine import ETC_ALLOWLIST, NAMESPACE_UNAVAILABLE
 logger = logging.getLogger(__name__)
 
 LAUNCH_SERVER = Path(__file__).with_name("launch_server.js")
-# Command-line fragments of the processes a worker starts: the launcher, the browser server and the browser.
-_WORKER_MARKERS = (b"grenslan.workers.confine", LAUNCH_SERVER.name.encode(), BROWSER_EXECUTABLE.encode())
 RELAY_PORT = 3128
 CONTROL_PORT_RANGE = (20000, 60000)
 STOP_GRACE_SECONDS = 5.0
@@ -74,6 +91,10 @@ CLOSE_SECONDS = 5.0
 # Upper bound for a whole stop(): two closes, two grace periods and the task cleanup.
 STOP_SECONDS = 2 * CLOSE_SECONDS + 2 * STOP_GRACE_SECONDS + 10
 SANDBOX_POLL_SECONDS = 0.2
+# The directories that hold what the browser and its pages write, each a sized tmpfs inside the confinement.
+LOCAL_DATA = ("home", "tmp", "downloads")
+# The browser's NSS store, built outside and bound into the home tmpfs; Chromium needs it writable.
+NSS_DATABASE = Path("home") / ".pki" / "nssdb"
 DIAGNOSTIC_BYTES = 2000
 
 
@@ -83,7 +104,13 @@ class BrowserWorkerUnavailable(Exception):
 
 @dataclass(frozen=True)
 class WorkerSettings:
-    """Limits and trust for one worker. ``runtime_parent`` defaults to the system temporary directory."""
+    """Limits and trust for one worker. ``runtime_parent`` defaults to the system temporary directory.
+
+    ``local_data_bytes`` caps, in total, the worker's ``home``, ``tmp`` and
+    ``downloads`` directories, which inside the confinement are tmpfs mounts
+    (``local_data_sizes``), so what the browser and its pages store there is
+    held in memory and never reaches the service's disk.
+    """
 
     trust_anchors: tuple[Path, ...]
     navigation_timeout_s: float = 30
@@ -95,7 +122,16 @@ class WorkerSettings:
     idle_timeout_s: float = 60
     max_tunnels: int = 64
     max_bytes: int = 256 * 1024**2
+    local_data_bytes: int = 256 * 1024**2
     runtime_parent: Path | None = None
+
+    def local_data_sizes(self) -> dict[str, int]:
+        """Each in-memory directory's cap in bytes: half of ``local_data_bytes`` for ``tmp``, a quarter each else."""
+        if self.local_data_bytes < len(LOCAL_DATA):
+            raise ValueError(f"local_data_bytes must be at least {len(LOCAL_DATA)}")
+        tmp = self.local_data_bytes // 2
+        home = self.local_data_bytes // 4
+        return {"tmp": tmp, "home": home, "downloads": self.local_data_bytes - tmp - home}
 
 
 def playwright_driver() -> Path:
@@ -120,15 +156,17 @@ def _tail(data: bytes | bytearray) -> str:
     return bytes(data[-DIAGNOSTIC_BYTES:]).decode("utf-8", "replace").strip()
 
 
-def _worker_group_alive(group: int) -> bool:
-    """Whether ``group`` still has a running member that is one of a browser worker's processes.
+def _group_in_namespace(group: int, namespace: str | None) -> bool:
+    """Whether ``group`` has a running (not zombie) member in PID namespace ``namespace``, a ``pid:[inode]`` link.
 
-    A member counts if it is not a zombie, runs as this user, and runs the
-    confinement launcher, the browser server script or the browser. Once a
-    group's last member is reaped its ID may be reused by an unrelated
-    process, which this check keeps from being signalled.
+    Only the worker's own processes run in its PID namespace, so such a group
+    is the worker's. Once a group's last member is reaped its ID may be
+    reused by an unrelated process, even one whose command line looks like a
+    worker's; this check keeps it from being signalled. With no namespace
+    known, no group qualifies.
     """
-    uid = str(os.getuid())
+    if namespace is None:
+        return False
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
             continue
@@ -136,12 +174,10 @@ def _worker_group_alive(group: int) -> bool:
             state, _, pgrp = (entry / "stat").read_text().rsplit(")", 1)[1].split()[:3]
             if pgrp != str(group) or state == "Z":
                 continue
-            fields = dict(line.split(":", 1) for line in (entry / "status").read_text().splitlines() if ":" in line)
-            command = (entry / "cmdline").read_bytes()
+            if os.readlink(entry / "ns" / "pid") == namespace:
+                return True
         except (OSError, IndexError, ValueError):
             continue
-        if fields.get("Uid", "").split()[:1] == [uid] and any(marker in command for marker in _WORKER_MARKERS):
-            return True
     return False
 
 
@@ -171,9 +207,7 @@ def _children_pid_namespace(launcher: int) -> str | None:
 
 
 def _signal_group(group: int, number: signal.Signals) -> None:
-    """Send ``number`` to ``group`` if it still belongs to a worker; a refused or late signal is logged, not raised."""
-    if not _worker_group_alive(group):
-        return
+    """Send ``number`` to ``group``, which the caller has shown to be the worker's; a refusal is logged, not raised."""
     try:
         os.killpg(group, number)
     except ProcessLookupError:
@@ -251,6 +285,9 @@ class BrowserWorker:
         for path in read_only:
             arguments += ["--bind-ro", path]
         arguments += ["--bind-rw", str(self.directory)]
+        for name, size in self._settings.local_data_sizes().items():
+            arguments += ["--tmpfs", f"{self.directory / name}:{size}"]
+        arguments += ["--bind-rw", str(self.directory / NSS_DATABASE)]
         for name in ETC_ALLOWLIST:
             arguments += ["--etc", name]
         return arguments
@@ -299,15 +336,20 @@ class BrowserWorker:
             )
         return remaining
 
+    def create_directory(self) -> None:
+        """Create the worker's private directory, its in-memory directories' mount points and an empty NSS store."""
+        self.directory.mkdir(mode=0o700)
+        self._created = True
+        for name in LOCAL_DATA:
+            (self.directory / name).mkdir(mode=0o700)
+        (self.directory / NSS_DATABASE).mkdir(mode=0o700, parents=True)
+
     async def _start(self, deadline: float) -> Browser:
         driver = playwright_driver()
         browsers = _browsers_path()
         arguments = self.confinement_arguments()
-        self.directory.mkdir(mode=0o700)
-        self._created = True
-        for name in ("home", "downloads", "tmp"):
-            (self.directory / name).mkdir(mode=0o700)
-        await self._build_trust_store(self.directory / "home" / ".pki" / "nssdb")
+        self.create_directory()
+        await self._before_deadline(deadline, self._build_trust_store(self.directory / NSS_DATABASE), "trust store")
         await self._start_proxy(self.directory / "egress.sock")
         process = await asyncio.create_subprocess_exec(
             sys.executable,
@@ -340,16 +382,32 @@ class BrowserWorker:
         self.pid_namespace = _children_pid_namespace(process.pid)
         if self.pid_namespace is None:
             raise BrowserWorkerUnavailable("the browser server reported ready but its PID namespace was not found")
+        # The namespace's init relays the browser's connections, so the proxy now serves it and nothing else.
+        self._proxy.admit_pid_namespace(self.pid_namespace)
         self.browser_process_group = browser_group(process.pid)
         if self.browser_process_group is None:
             raise BrowserWorkerUnavailable("the browser server reported ready but no browser process was found")
         self._tasks.append(asyncio.create_task(self._collect(process.stdout, keep=False)))
-        self._playwright = await async_playwright().start()
+        playwright = await self._start_playwright(deadline)
         endpoint = f"ws+unix://{self.directory / 'control.sock'}:{self._ws_path}"
-        browser = await self._playwright.chromium.connect(endpoint, timeout=self._remaining(deadline) * 1000)
+        browser = await playwright.chromium.connect(endpoint, timeout=self._remaining(deadline) * 1000)
         self._browser = browser
         await self._check_sandbox(browser, deadline)
         return browser
+
+    async def _before_deadline[T](self, deadline: float, step: Coroutine[Any, Any, T], name: str) -> T:
+        """Run ``step`` within what is left of the startup timeout; on timeout it is cancelled and start fails."""
+        try:
+            return await asyncio.wait_for(step, self._remaining(deadline))
+        except TimeoutError:
+            raise BrowserWorkerUnavailable(
+                f"the browser worker's {name} was not ready within {self._settings.startup_timeout_s} seconds"
+            ) from None
+
+    async def _start_playwright(self, deadline: float) -> Playwright:
+        """Start Playwright's client within what is left of the startup timeout."""
+        self._playwright = await self._before_deadline(deadline, async_playwright().start(), "Playwright client")
+        return self._playwright
 
     def _launch_options(self, deadline: float) -> dict[str, object]:
         return {
@@ -367,7 +425,6 @@ class BrowserWorker:
         }
 
     async def _build_trust_store(self, database: Path) -> None:
-        database.mkdir(mode=0o700, parents=True)
         commands = [["certutil", "-N", "--empty-password", "-d", f"sql:{database}"]]
         for number, anchor in enumerate(self._settings.trust_anchors):
             commands.append(
@@ -383,7 +440,13 @@ class BrowserWorker:
                 )
             except FileNotFoundError:
                 raise BrowserWorkerUnavailable("certutil (libnss3-tools) is not installed") from None
-            _, error = await run.communicate()
+            try:
+                _, error = await run.communicate()
+            except BaseException:
+                # Cancelled at the startup deadline, or with the start: certutil must not outlive it.
+                with contextlib.suppress(ProcessLookupError):
+                    run.kill()
+                raise
             if run.returncode != 0:
                 raise BrowserWorkerUnavailable(f"the browser trust store could not be built: {_tail(error)}")
 
@@ -522,23 +585,31 @@ class BrowserWorker:
         """SIGTERM the launcher's and the browser's process groups, then SIGKILL whatever outlives the grace period.
 
         Killing the launcher's group kills the PID namespace's init, which ends
-        every process in the namespace. Playwright starts Chromium in a process
-        group of its own, and that group is signalled as well. The browser's
-        group and the namespace are taken from start, or looked up now if start
-        ended before they were recorded. A group is signalled only while it
-        still holds one of the worker's processes (``_worker_group_alive``).
+        every process in the namespace. The launcher's group is signalled only
+        while the launcher has not been reaped, so its ID cannot have been
+        reused; once it has exited, the init and the namespace died with it
+        (the init's parent-death signal). Playwright starts Chromium in a
+        process group of its own, which is signalled as well, but only while
+        one of its running members is in the worker's PID namespace
+        (``_group_in_namespace``). The browser's group and the namespace are
+        taken from start, or looked up now if start ended before they were
+        recorded.
         """
         namespace = self.pid_namespace or _children_pid_namespace(process.pid)
-        groups = {process.pid}
         browser = self.browser_process_group or browser_group(process.pid)
-        if browser is not None:
-            groups.add(browser)
-        for group in groups:
+
+        def owned() -> list[int]:
+            groups = [process.pid] if process.returncode is None else []
+            if browser is not None and _group_in_namespace(browser, namespace):
+                groups.append(browser)
+            return groups
+
+        for group in owned():
             _signal_group(group, signal.SIGTERM)
         grace = time.monotonic() + STOP_GRACE_SECONDS
-        while time.monotonic() < grace and (process.returncode is None or any(map(_worker_group_alive, groups))):
+        while time.monotonic() < grace and owned():
             await asyncio.sleep(0.1)
-        for group in groups:
+        for group in owned():
             _signal_group(group, signal.SIGKILL)
         if process.returncode is None:
             # The launcher is this process's unreaped child, so its PID cannot have been reused.
@@ -546,12 +617,7 @@ class BrowserWorker:
                 process.kill()
         await process.wait()
         give_up = time.monotonic() + STOP_GRACE_SECONDS
-        while time.monotonic() < give_up and (
-            any(map(_worker_group_alive, groups)) or (namespace is not None and _namespace_alive(namespace))
-        ):
+        while time.monotonic() < give_up and namespace is not None and _namespace_alive(namespace):
             await asyncio.sleep(0.1)
-        for group in groups:
-            if _worker_group_alive(group):
-                logger.warning("browser worker %s: processes of group %d survived SIGKILL", self.worker_id, group)
         if namespace is not None and _namespace_alive(namespace):
             logger.warning("browser worker %s: processes of its PID namespace survived SIGKILL", self.worker_id)

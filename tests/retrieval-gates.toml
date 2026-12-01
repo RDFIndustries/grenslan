@@ -147,6 +147,34 @@ asserts = "a worker process that left every signalled process group is still run
 test = "tests/unit/workers/test_private_root.py::test_private_proc_masks_the_paths_docker_masks"
 asserts = "the worker's procfs masks or makes read-only every path Docker masks or makes read-only in a container's /proc"
 
+[[R-G15.negative]]
+test = "tests/integration/browser/test_browser_isolation.py::test_a_process_outside_the_worker_cannot_use_its_egress_socket"
+asserts = "a process of the service's user outside the worker's PID namespace is closed on the worker's egress socket with no answer and its PID logged, and the permitted destination receives no request from it, while the worker's browser loads that destination"
+
+[[R-G15.negative]]
+test = "tests/unit/network/test_browser_proxy.py::test_a_client_outside_the_worker_s_pid_namespace_is_refused_without_contact"
+asserts = "before the worker's PID namespace is known, and from another namespace, a client is closed with no answer, no lookup and no upstream contact"
+
+[[R-G15.negative]]
+test = "tests/integration/browser/test_worker.py::test_page_data_stays_in_the_worker_s_sized_memory_directories"
+asserts = "a page's IndexedDB data and a download four times the downloads cap never grow the worker's directory on disk; the download fails and the worker still loads a page"
+
+[[R-G15.negative]]
+test = "tests/unit/workers/test_private_root.py::test_a_sized_tmpfs_stops_writes_at_its_cap_and_leaves_the_bound_directory_unchanged"
+asserts = "a write past a --tmpfs cap fails with ENOSPC inside the view and nothing reaches the directory beneath"
+
+[[R-G15.negative]]
+test = "tests/unit/workers/test_private_root.py::test_a_submount_of_a_read_only_bind_is_read_only_too"
+asserts = "a write inside a mount beneath a --bind-ro path fails with EROFS inside the view"
+
+[[R-G15.negative]]
+test = "tests/unit/browser/test_worker_stop.py::test_stop_never_signals_a_browser_group_outside_the_worker_s_pid_namespace"
+asserts = "a live process with a worker's command-line markers, outside the worker's PID namespace, holding the recorded browser group is never signalled"
+
+[[R-G15.negative]]
+test = "tests/unit/browser/test_worker_stop.py::test_stop_never_signals_a_reaped_launcher_s_reused_pid"
+asserts = "once the launcher has been reaped, a process that now holds its PID is never signalled"
+
 [R-G16]
 title = "Cyclic/repeated link fixture, redirects, cross-domain candidates, max_depth=0 and bounded depth/page limits; stable ordering, visited count, partial coverage and per-item failure; discovered link is not authority"
 t_refs = ["T-396", "T-444"]

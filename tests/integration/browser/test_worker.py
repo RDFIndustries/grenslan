@@ -18,11 +18,13 @@ worker runs as an ordinary user, as in the service.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -565,7 +567,7 @@ def test_worker_view_has_no_outside_processes() -> None:
             await page.goto(PAGE_URL)
             other_browsers = live_browsers()
             probe = lab.worker()
-            probe.directory.mkdir(mode=0o700)
+            probe.create_directory()
             try:
                 command = [sys.executable, "-m", "grenslan.workers.confine", *probe.confinement_arguments()]
                 command += ["--", sys.executable, "-c", VIEW]
@@ -629,3 +631,104 @@ def test_stop_kills_a_browser_descendant_that_left_its_group(monkeypatch: pytest
 
     result = in_lab(scenario)
     assert result == {"left_groups": True, "own_namespace": True, "detached_running": [], "in_namespace": []}
+
+
+FILL_PAGE = b"""<!doctype html><title>fill</title><a id="save" download="large.bin">save</a><script>
+function randomBlob(mebibytes) {
+  const piece = new Uint8Array(65536);
+  const parts = [];
+  for (let i = 0; i < mebibytes * 16; i++) { crypto.getRandomValues(piece); parts.push(new Uint8Array(piece)); }
+  return new Blob(parts);
+}
+window.fill = async (chunks) => {
+  const db = await new Promise((done, fail) => {
+    const request = indexedDB.open('fill', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('chunks');
+    request.onsuccess = () => done(request.result);
+    request.onerror = () => fail(request.error);
+  });
+  let written = 0;
+  try {
+    for (let i = 0; i < chunks; i++) {
+      await new Promise((done, fail) => {
+        const transaction = db.transaction('chunks', 'readwrite');
+        transaction.objectStore('chunks').put(randomBlob(1), i);
+        transaction.oncomplete = done;
+        transaction.onerror = () => fail(transaction.error);
+        transaction.onabort = () => fail(transaction.error);
+      });
+      written++;
+    }
+    return {written, error: null};
+  } catch (error) {
+    return {written, error: String(error && error.name)};
+  }
+};
+window.save = (mebibytes) => {
+  const link = document.getElementById('save');
+  link.href = URL.createObjectURL(randomBlob(mebibytes));
+  link.click();
+};
+</script>"""
+
+
+def outer_bytes(directory: Path) -> int:
+    """Bytes in regular files under ``directory`` as the service sees it, outside the worker's mounts."""
+    total = 0
+    for root, _, files in os.walk(directory):
+        for name in files:
+            with contextlib.suppress(OSError):
+                status = os.lstat(Path(root) / name)
+                if stat.S_ISREG(status.st_mode):
+                    total += status.st_size
+    return total
+
+
+def outer_entries(directory: Path) -> dict[str, list[str]]:
+    """What the service sees under the worker's home, tmp and downloads directories."""
+    return {
+        name: sorted(str(path.relative_to(directory)) for path in (directory / name).rglob("*"))
+        for name in ("home", "tmp", "downloads")
+    }
+
+
+@pytest.mark.gate("R-G15")
+def test_page_data_stays_in_the_worker_s_sized_memory_directories() -> None:
+    """A page's IndexedDB data and a download four times the downloads cap never grow the worker's directory.
+
+    The download fails at the cap; the worker then still loads a page.
+    """
+    cap = 32 * 1024**2
+    download_mebibytes = 4 * WorkerSettings(trust_anchors=(), local_data_bytes=cap).local_data_sizes()["downloads"]
+    download_mebibytes //= 1024**2
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        lab.server.routes.responses["/fill"] = (200, [("Content-Type", "text/html")], FILL_PAGE)
+        worker = lab.worker(local_data_bytes=cap)
+        async with worker as browser:
+            before = outer_bytes(worker.directory)
+            page = await browser.new_page(accept_downloads=True)
+            await page.goto(f"https://allowed.test:{PORT}/fill")
+            stored = await asyncio.wait_for(page.evaluate("window.fill(64)"), 120)
+            async with page.expect_download(timeout=60_000) as started:
+                await page.evaluate(f"window.save({download_mebibytes})")
+            download = await started.value
+            failure = await asyncio.wait_for(download.failure(), 120)
+            entries = outer_entries(worker.directory)
+            grown = outer_bytes(worker.directory) - before
+            await page.close()
+            page = await browser.new_page()
+            await page.goto(PAGE_URL)
+            usable = await page.title() == "script ran"
+            await page.close()
+        return {"stored": stored, "failure": failure, "grown": grown, "entries": entries, "usable": usable}
+
+    result = in_lab(scenario)
+    assert result["stored"]["written"] >= 1, result["stored"]
+    assert result["failure"] is not None, "a download larger than the downloads cap completed"
+    assert result["grown"] <= 64 * 1024, result
+    home = result["entries"]["home"]
+    assert home[:2] == ["home/.pki", "home/.pki/nssdb"], home
+    assert all(entry.startswith("home/.pki/nssdb/") for entry in home[2:]), home
+    assert (result["entries"]["tmp"], result["entries"]["downloads"]) == ([], [])
+    assert result["usable"] is True
