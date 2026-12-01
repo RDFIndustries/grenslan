@@ -23,7 +23,11 @@ addresses, so nothing leaves the host:
 - HTTPS origins on port 8443 at 9.9.9.10 (public) and 10.0.0.5 (private).
 
 The origins' own PTR lookups when their fixture servers bind are left out of
-what the stand-ins are counted as asked (see ``system_dns``).
+what the stand-ins are counted as asked. The loopback addresses above are
+the preferred ones: ``system_dns.plan_lab`` moves a server whose address a
+system nameserver holds (such as 127.0.0.53 under systemd-resolved) to a
+spare loopback address, and when 127.0.0.1 is a nameserver its stand-in is
+also the sentinel.
 
 The DNS ports are bound while the lab is still user 0 of its namespace; the
 lab then runs as the test's own user (``browser_fixtures.as_test_user``),
@@ -54,12 +58,15 @@ from network_fixtures import Sentinel, Transport, sentinel
 from outbound_fixtures import FixtureServer, fixture_server
 from system_dns import (
     RES_OPTIONS,
+    SENTINEL_ADDRESS,
     SYSTEM_ONLY,
     DnsPair,
+    LabAddresses,
     asked,
     bind_pair,
-    require_distinct,
+    plan_lab,
     reverse_names,
+    stand_in_at,
     start_stand_ins,
     system_nameservers,
 )
@@ -76,20 +83,14 @@ from tls_fixtures import TlsMaterial, make_tls_material
 
 pytestmark = [pytest.mark.browser, pytest.mark.gate("R-G25")]
 
-DOT_AT, CUSTOMER_AT, SENTINEL_AT = "127.0.0.2", "127.0.0.53", "127.0.0.1"
+PREFERRED = {"dot": "127.0.0.2", "customer": "127.0.0.53"}
 PUBLIC_ORIGIN, PRIVATE_ORIGIN = "9.9.9.10", "10.0.0.5"
 PORT = 8443
 SENTINEL_PORT = 8444  # a separate port, so the private origin's server can bind 8443 after the sentinel closes
 ROUTED, ROUTED_DOWN = "app.corp.test", "down.corp.test"
 PAGE_NAMES = ("public.test", "private.test", ROUTED, ROUTED_DOWN, SYSTEM_ONLY)
 LAB_SECONDS = 240.0
-LAB_ROLES = {
-    DOT_AT: "DoT default",
-    CUSTOMER_AT: "customer resolver",
-    SENTINEL_AT: "plain-DNS sentinel",
-    PUBLIC_ORIGIN: "public origin",
-    PRIVATE_ORIGIN: "private origin",
-}
+ORIGINS = {PUBLIC_ORIGIN: "public origin", PRIVATE_ORIGIN: "private origin"}
 RESOLVER_LOGGER = "grenslan.resolver"
 
 DEFAULT_ZONE: Zone = {
@@ -118,10 +119,10 @@ def scope(*hosts: str, private: bool = False, port: int = PORT) -> NetworkPolicy
     )
 
 
-def resolver_settings() -> ResolverSettings:
+def resolver_settings(at: LabAddresses) -> ResolverSettings:
     """A DoT default and a plain route for ``corp.test``; no hosts file and no cache."""
-    default = ResolverServer("dot", DOT_AT, 853, tls_name="dot.test", ca_ref="lab-ca.pem")
-    route = ResolverRoute("corp.test", ResolverServer("plain", CUSTOMER_AT, 53))
+    default = ResolverServer("dot", at["dot"], 853, tls_name="dot.test", ca_ref="lab-ca.pem")
+    route = ResolverRoute("corp.test", ResolverServer("plain", at["customer"], 53))
     return ResolverSettings(2000, 0, 300, None, default, (route,))
 
 
@@ -154,6 +155,7 @@ def _resolver_log() -> Iterator[ResolverLog]:
 
 @dataclass
 class Lab:
+    at: LabAddresses
     tls: TlsMaterial
     dot: Running
     customer: Running
@@ -168,6 +170,11 @@ class Lab:
 
     def worker(self, policy: NetworkPolicy) -> BrowserWorker:
         return BrowserWorker(WorkerSettings(trust_anchors=(self.tls.ca_file,)), policy, resolver=self.resolver)
+
+    def sentinel_contacts(self) -> int:
+        """Contacts with the plain-DNS sentinel, or with the stand-in at 127.0.0.1 when it is the sentinel."""
+        merged = stand_in_at(self.system_dns, self.at.nameservers, SENTINEL_ADDRESS)
+        return len(self.sentinel.contacts) + (merged.connections if merged is not None else 0)
 
     def system_asked(self) -> list[str]:
         """Every name the system resolver's stand-ins were asked, but the origin servers' own PTR lookups."""
@@ -226,29 +233,27 @@ def _server_context(tls: TlsMaterial) -> ssl.SSLContext:
 def in_lab[T](scenario: Callable[[Lab], Coroutine[Any, Any, T]]) -> T:
     """Run ``scenario`` among the lab's resolvers and origins as the test's own user; the sentinel must stay alive."""
     uid, gid = os.getuid(), os.getgid()
-    nameservers = system_nameservers()
-    require_distinct(nameservers, LAB_ROLES)
+    at = plan_lab(PREFERRED, ORIGINS, system_nameservers())
 
     def body() -> T:
         os.environ["RES_OPTIONS"] = RES_OPTIONS
         dot_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        dot_socket.bind((DOT_AT, 853))
-        customer_pair = bind_pair(CUSTOMER_AT)
-        sentinel_pair = bind_pair(SENTINEL_AT)
-        system_pairs: list[DnsPair] = [bind_pair(address) for address in nameservers]
+        dot_socket.bind((at["dot"], 853))
+        customer_pair = bind_pair(at["customer"])
+        sentinel_pairs = {address: bind_pair(address) for address in at.sentinel_addresses}
+        system_pairs: list[DnsPair] = [bind_pair(address) for address in at.nameservers]
         as_test_user(uid, gid)
         with tempfile.TemporaryDirectory(prefix="grenslan-browser-rg25-") as work, ExitStack() as stack:
             root = Path(work)
-            tls = make_tls_material(root, hostnames=("dot.test", *PAGE_NAMES), ip_addresses=(DOT_AT,))
+            tls = make_tls_material(root, hostnames=("dot.test", *PAGE_NAMES), ip_addresses=(at["dot"],))
             secrets = root / "secrets"
             secrets.mkdir(mode=0o700)
             (secrets / "lab-ca.pem").write_bytes(tls.ca_file.read_bytes())
             (secrets / "lab-ca.pem").chmod(0o600)
-            bound: dict[tuple[str, Transport], socket.socket] = {
-                (SENTINEL_AT, "tcp"): sentinel_pair[0],
-                (SENTINEL_AT, "udp"): sentinel_pair[1],
-            }
-            watch = stack.enter_context(sentinel([SENTINEL_AT], udp=True, port=53, bound=bound))
+            bound: dict[tuple[str, Transport], socket.socket] = {}
+            for address, (tcp, udp) in sentinel_pairs.items():
+                bound[(address, "tcp")], bound[(address, "udp")] = tcp, udp
+            watch = stack.enter_context(sentinel(at.sentinel_addresses, udp=True, port=53, bound=bound))
             public = stack.enter_context(fixture_server(tls, host=PUBLIC_ORIGIN, port=PORT))
             public.routes.responses["/"] = (200, HTML, PAGE)
             log = stack.enter_context(refusal_log())
@@ -257,13 +262,13 @@ def in_lab[T](scenario: Callable[[Lab], Coroutine[Any, Any, T]]) -> T:
             real = stack.enter_context(_recording_getaddrinfo(looked_up))
 
             async def run() -> T:
-                dot = await dot_server(DOT_AT, DEFAULT_ZONE, _server_context(tls), bound=dot_socket)
-                customer = await plain_server(CUSTOMER_AT, CUSTOMER_ZONE, bound=customer_pair)
-                system_dns = await start_stand_ins(nameservers, PUBLIC_ORIGIN, bound=system_pairs)
+                dot = await dot_server(at["dot"], DEFAULT_ZONE, _server_context(tls), bound=dot_socket)
+                customer = await plain_server(at["customer"], CUSTOMER_ZONE, bound=customer_pair)
+                system_dns = await start_stand_ins(at.nameservers, PUBLIC_ORIGIN, bound=system_pairs)
                 try:
-                    async with build_resolver(resolver_settings(), SecretStore(secrets)) as resolver:
+                    async with build_resolver(resolver_settings(at), SecretStore(secrets)) as resolver:
                         lab = Lab(
-                            tls, dot, customer, system_dns, watch, public, resolver, log, lookups, real, looked_up
+                            at, tls, dot, customer, system_dns, watch, public, resolver, log, lookups, real, looked_up
                         )
                         return await scenario(lab)
                 finally:
@@ -274,7 +279,7 @@ def in_lab[T](scenario: Callable[[Lab], Coroutine[Any, Any, T]]) -> T:
             watch.assert_untouched()
             return result
 
-    return run_in_namespace([*LAB_ROLES, *nameservers], body, timeout=LAB_SECONDS)
+    return run_in_namespace([*ORIGINS, *at.nameservers], body, timeout=LAB_SECONDS)
 
 
 def test_browser_names_resolve_only_at_the_secure_default() -> None:
@@ -289,7 +294,7 @@ def test_browser_names_resolve_only_at_the_secure_default() -> None:
         async with lab.worker(scope("public.test")) as browser:
             outcome = await page_outcome(browser, f"https://public.test:{PORT}/")
         during_page = {
-            "sentinel_contacts": len(lab.sentinel.contacts),
+            "sentinel_contacts": lab.sentinel_contacts(),
             "system_asked": lab.system_asked(),
             "getaddrinfo_names": lab.names_given_to_getaddrinfo(),
         }
@@ -340,7 +345,7 @@ def test_browser_routed_name_reaches_only_its_route_and_fails_closed() -> None:
             "dot_asked_after_down": lab.dot.log.names[dot_before:],
             "lookups_after_down": set(lab.lookups.lookups[lookups_before:]),
             "hosts_served": hosts_served,
-            "sentinel_contacts": len(lab.sentinel.contacts),
+            "sentinel_contacts": lab.sentinel_contacts(),
             "system_asked": lab.system_asked(),
             "getaddrinfo_names": lab.names_given_to_getaddrinfo(),
         }
@@ -378,7 +383,7 @@ def test_browser_private_answer_is_refused_unless_allowed() -> None:
             "refusals": {(r.scheme, r.reason) for r in refusals},
             "allowed": (allowed["status"], allowed["title"]),
             "dot_asked": set(lab.dot.log.names),
-            "sentinel_contacts": len(lab.sentinel.contacts),
+            "sentinel_contacts": lab.sentinel_contacts(),
             "system_asked": lab.system_asked(),
             "getaddrinfo_names": lab.names_given_to_getaddrinfo(),
         }
@@ -425,7 +430,7 @@ def test_browser_resolves_nothing_itself() -> None:
             "dot_asked": set(lab.dot.log.names),
             "lookups": set(lab.lookups.lookups),
             "paths": [seen.path for seen in lab.public.routes.seen],
-            "sentinel_contacts": len(lab.sentinel.contacts),
+            "sentinel_contacts": lab.sentinel_contacts(),
             "system_asked_during_page": lab.system_asked()[len(system_asked_before) :],
             "getaddrinfo_names": lab.names_given_to_getaddrinfo(),
         }

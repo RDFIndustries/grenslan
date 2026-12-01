@@ -15,6 +15,11 @@ addresses, so nothing leaves the host:
   own PTR lookups when their fixture servers bind are not counted;
 - HTTPS origins at 9.9.9.10 (public) and 10.0.0.5 (private).
 
+The loopback addresses above are the preferred ones. ``system_dns.plan_lab``
+moves a server whose address a system nameserver holds (such as 127.0.0.53
+under systemd-resolved) to a spare loopback address, and when 127.0.0.1 is a
+nameserver its stand-in is also the sentinel.
+
 Every assertion is made through ``OutboundClient`` and through a CONNECT on
 ``EgressProxy``, the path bundled SearXNG uses. Every DNS server records the
 names it was asked, so the tests show which resolver saw which name.
@@ -36,14 +41,17 @@ import anyio
 import pytest
 from dns_fixtures import Running, Zone, doh_server, dot_server, plain_server
 from netns_fixtures import run_in_namespace
-from network_fixtures import sentinel
+from network_fixtures import Sentinel, sentinel
 from outbound_fixtures import fixture_server
 from system_dns import (
     RES_OPTIONS,
+    SENTINEL_ADDRESS,
     SYSTEM_ONLY,
+    LabAddresses,
     asked,
-    require_distinct,
+    plan_lab,
     reverse_names,
+    stand_in_at,
     start_stand_ins,
     system_nameservers,
 )
@@ -65,18 +73,9 @@ from tls_fixtures import TlsMaterial, make_tls_material
 
 pytestmark = pytest.mark.gate("R-G25")
 
-DOT_AT, DOH_AT, CUSTOMER_AT, WRONG_AT = "127.0.0.2", "127.0.0.3", "127.0.0.53", "127.0.0.4"
+PREFERRED = {"dot": "127.0.0.2", "doh": "127.0.0.3", "customer": "127.0.0.53", "wrong": "127.0.0.4"}
 PUBLIC_ORIGIN, PRIVATE_ORIGIN = "9.9.9.10", "10.0.0.5"
-ADDRESSES = ["127.0.0.1", PUBLIC_ORIGIN, PRIVATE_ORIGIN]
-LAB_ROLES = {
-    "127.0.0.1": "plain-DNS sentinel",
-    DOT_AT: "DoT default",
-    DOH_AT: "DoH default",
-    CUSTOMER_AT: "customer resolver",
-    WRONG_AT: "wrong-identity resolver",
-    PUBLIC_ORIGIN: "public origin",
-    PRIVATE_ORIGIN: "private origin",
-}
+ORIGINS = {PUBLIC_ORIGIN: "public origin", PRIVATE_ORIGIN: "private origin"}
 ORIGIN_PTR_NAMES = reverse_names(PUBLIC_ORIGIN, PRIVATE_ORIGIN)
 ROUTED_NAMES = ("corp.example.com", "a.corp.example.com", "alias.corp.example.com")
 
@@ -108,12 +107,14 @@ PRIVATE_ALLOWED = NetworkPolicy.from_scope(
 class Lab:
     """The namespace's DNS servers, sentinel, certificates and secrets, and the two outbound paths."""
 
-    def __init__(self, work: Path, nameservers: list[str]) -> None:
-        self.nameservers = nameservers
+    def __init__(self, work: Path, at: LabAddresses) -> None:
+        self.at = at
         (work / "good").mkdir()
         (work / "wrong").mkdir()
         self.work = work
-        self.good: TlsMaterial = make_tls_material(work / "good", hostnames=CERTIFIED, ip_addresses=(DOT_AT, DOH_AT))
+        self.good: TlsMaterial = make_tls_material(
+            work / "good", hostnames=CERTIFIED, ip_addresses=(at["dot"], at["doh"])
+        )
         self.wrong: TlsMaterial = make_tls_material(work / "wrong", hostnames=("other.test",), ip_addresses=())
         secrets = work / "secrets"
         secrets.mkdir(mode=0o700)
@@ -129,12 +130,13 @@ class Lab:
         return context
 
     async def start(self) -> None:
-        self.dot = await dot_server(DOT_AT, DEFAULT_ZONE, self.context(self.good), port=853)
-        self.doh = await doh_server(DOH_AT, DEFAULT_ZONE, self.context(self.good), port=443)
-        self.customer = await plain_server(CUSTOMER_AT, CUSTOMER_ZONE, port=53)
-        self.wrong_dot = await dot_server(WRONG_AT, DEFAULT_ZONE, self.context(self.wrong), port=853)
-        self.wrong_doh = await doh_server(WRONG_AT, DEFAULT_ZONE, self.context(self.wrong), port=443)
-        self.system_dns = await start_stand_ins(self.nameservers, PUBLIC_ORIGIN)
+        at = self.at
+        self.dot = await dot_server(at["dot"], DEFAULT_ZONE, self.context(self.good), port=853)
+        self.doh = await doh_server(at["doh"], DEFAULT_ZONE, self.context(self.good), port=443)
+        self.customer = await plain_server(at["customer"], CUSTOMER_ZONE, port=53)
+        self.wrong_dot = await dot_server(at["wrong"], DEFAULT_ZONE, self.context(self.wrong), port=853)
+        self.wrong_doh = await doh_server(at["wrong"], DEFAULT_ZONE, self.context(self.wrong), port=443)
+        self.system_dns = await start_stand_ins(at.nameservers, PUBLIC_ORIGIN)
 
     async def stop(self) -> None:
         for server in (self.dot, self.doh, self.customer, self.wrong_dot, self.wrong_doh, *self.system_dns):
@@ -144,6 +146,11 @@ class Lab:
         """Every name the system resolver's stand-ins were asked, but the origin servers' own PTR lookups."""
         return asked(self.system_dns, ORIGIN_PTR_NAMES)
 
+    def sentinel_contacts(self, system: Sentinel) -> int:
+        """Contacts with the plain-DNS sentinel, or with the stand-in at 127.0.0.1 when it is the sentinel."""
+        merged = stand_in_at(self.system_dns, self.at.nameservers, SENTINEL_ADDRESS)
+        return len(system.contacts) + (merged.connections if merged is not None else 0)
+
     def defaults(self) -> list[Running]:
         return [self.dot, self.doh, self.wrong_dot, self.wrong_doh]
 
@@ -151,7 +158,7 @@ class Lab:
         return [name for server in self.defaults() for name in server.log.names]
 
     def settings(self, protocol: str, *, wrong: bool = False) -> ResolverSettings:
-        address = WRONG_AT if wrong else (DOT_AT if protocol == "dot" else DOH_AT)
+        address = self.at["wrong"] if wrong else self.at[protocol]
         default = ResolverServer(
             protocol,  # type: ignore[arg-type]
             address,
@@ -160,7 +167,7 @@ class Lab:
             path="/dns-query" if protocol == "doh" else None,
             ca_ref="wrong-ca.pem" if wrong else "good-ca.pem",
         )
-        customer = ResolverRoute("corp.example.com", ResolverServer("plain", CUSTOMER_AT, 53))
+        customer = ResolverRoute("corp.example.com", ResolverServer("plain", self.at["customer"], 53))
         return ResolverSettings(2000, 0, 300, None, default, (customer,))
 
     def names_given_to_getaddrinfo(self) -> list[str]:
@@ -204,13 +211,12 @@ Scenario = Callable[..., Awaitable[dict[str, Any]]]
 
 def in_lab(scenario: Scenario, *args: Any) -> dict[str, Any]:
     """Run ``scenario(lab, *args)`` in a private network namespace and return what it observed."""
-    nameservers = system_nameservers()
-    require_distinct(nameservers, LAB_ROLES)
+    at = plan_lab(PREFERRED, ORIGINS, system_nameservers())
 
     def body() -> dict[str, Any]:
         os.environ["RES_OPTIONS"] = RES_OPTIONS
         work = Path(tempfile.mkdtemp(prefix="grenslan-rg25-"))
-        lab = Lab(work, nameservers)
+        lab = Lab(work, at)
         real = socket.getaddrinfo
 
         def counting(host: Any, *rest: Any, **kwargs: Any) -> Any:
@@ -220,13 +226,13 @@ def in_lab(scenario: Scenario, *args: Any) -> dict[str, Any]:
         socket.getaddrinfo = counting
 
         async def run() -> dict[str, Any]:
-            with sentinel(("127.0.0.1",), udp=True, port=53) as system:
+            with sentinel(at.sentinel_addresses, udp=True, port=53) as system:
                 await lab.start()
                 try:
                     observed = await scenario(lab, *args)
                 finally:
                     await lab.stop()
-                observed["system_resolver_contacts"] = len(system.contacts)
+                observed["system_resolver_contacts"] = lab.sentinel_contacts(system)
                 observed["system_asked"] = lab.system_asked()
             observed["getaddrinfo_names"] = lab.names_given_to_getaddrinfo()
             return observed
@@ -237,7 +243,7 @@ def in_lab(scenario: Scenario, *args: Any) -> dict[str, Any]:
             socket.getaddrinfo = real
             shutil.rmtree(work)
 
-    return run_in_namespace([*ADDRESSES, *nameservers], body)
+    return run_in_namespace([*ORIGINS, *at.nameservers], body)
 
 
 PATHS = ["client", "egress_proxy"]
@@ -382,7 +388,6 @@ def test_a_system_lookup_reaches_the_stand_ins() -> None:
     assert observed["answer"] == [PUBLIC_ORIGIN]
     assert set(observed["system_asked"]) == {SYSTEM_ONLY}
     assert observed["getaddrinfo_names"] == [SYSTEM_ONLY]
-    assert observed["system_resolver_contacts"] == 0
 
 
 async def test_without_configuration_the_system_resolver_is_used(tmp_path: Path) -> None:
