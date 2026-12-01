@@ -2,7 +2,7 @@
 
 This file records the status of every active acceptance criterion in `docs/ARCHITECTURE.md` (T-384 to T-507). The criterion text is copied from there unchanged; a test checks that it stays identical. `ARCHITECTURE.md` itself is not edited to record status.
 
-Verified: 12 · Partial: 71 · Unverified: 41 (of 124)
+Verified: 12 · Partial: 70 · Unverified: 42 (of 124)
 
 Statuses:
 
@@ -84,7 +84,7 @@ Evidence names the foundation gates (PRP-001 §8), the retrieval gates (PRP-002 
 | T-451 | An additional compatible search provider can be integrated without modifying public research contracts. | verified | F-G06, F-G09: `tests/unit/search/test_web_search.py`, `tests/integration/gates/test_operator_extension.py` |  |
 | T-452 | Provider capability declarations identify supported and unsupported requested operations. | partial | F-G07, F-G09: `tests/unit/search/test_web_search.py`, `tests/unit/service/test_capabilities.py` | Search and discovery providers only; later provider families add their own declarations. |
 | T-453 | Direct HTTP and browser retrieval can be selected through consistent interfaces. | unverified |  | The direct HTTP provider exists (R02); the browser provider (R04) and route selection through consistent interfaces (R08) are later. |
-| T-454 | Standard Chromium and an approved alternative browser can use the common browser contract. | partial | R-G23: `tests/integration/browser/test_browser_provider.py` | Standard Chromium through the engine and controller contracts, registered as the `browser` provider (`RETRIEVAL-GATES-2026-12-01-partial-3.md`; R-G23 reports NOT RUN because of this criterion). The alternative browser evaluation is deferred by the maintainer, 2026-11-29 (PRP-002 §10). |
+| T-454 | Standard Chromium and an approved alternative browser can use the common browser contract. | unverified |  | Reference Chromium integration is shown through the common browser contract (R-G23 reference half, `RETRIEVAL-GATES-2026-12-01-partial-3.md`); the alternative browser evaluation is deferred by the maintainer, 2026-11-29 (PRP-002 §10), so the criterion is reported unverified. |
 | T-455 | A selected PDF page or region can be processed without unnecessarily processing the entire document where supported. | unverified |  | Later milestone; no test yet. |
 | T-456 | Complex document-processing failures preserve available original artifacts and report extraction limitations. | unverified |  | Later milestone; no test yet. |
 | T-457 | Optional host inference can be disabled without disabling deterministic retrieval and processing. | unverified |  | Later milestone; no test yet. |

@@ -7,7 +7,7 @@
 | Architecture | v0.1, Revision 12, Checkpoint 011 during this preflight; Revision 13, Checkpoint 012 adds AD-434 (§3.8) |
 | PRP-002 | Adopted by the maintainer, 2026-11-28 (§10) |
 | Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2), direct HTTP(S) acquisition (§3; proposals in §3.8 approved) and browser runtime (§5; proposals in §5.9 approved). Deferred by the maintainer until the rest of PRP-002 is complete: alternative browser evaluation (PRP-002 §10) |
-| Runtime acceptance | 12 verified, 71 partial, 41 unverified, of 124, after the R04 browser provider (§8.6): T-504 to T-507 stay partial until the browser provider (R04) and the inference endpoints (PRP-005) use the resolver; T-425, T-428 and T-432 are partial ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
+| Runtime acceptance | 12 verified, 70 partial, 42 unverified, of 124, after the R04 browser provider (§8.6): T-504 to T-507 stay partial until the browser provider (R04) and the inference endpoints (PRP-005) use the resolver; T-425, T-428 and T-432 are partial ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
 
 ## 1. Foundation checkpoint (R-G01)
 
@@ -898,8 +898,8 @@ The probe's launch at startup took 1.06 s. Summed VmRSS counts shared pages (lib
 | Command | Result |
 |---|---|
 | `scripts/browser-gates.sh --gate=R-G05 --gate=R-G23 -k "browser_provider or worker or isolation or egress or resolver"` | In `grenslan:browser-test` under the worker confinement flags recorded in `evidence/browser/environment.json`: 112 passed, 1 skipped (the fail-closed test that the second run executes and passes), 326.6 s. The script always selects R-G14, R-G15 and R-G25, and `--gate` keeps only marked tests, so R-G05 and R-G23 must be named as shown |
-| `uv run pytest -q` and `scripts/check.sh` | See §8.7 |
-| `scripts/gate-evidence.sh --milestone retrieval --gate R-G05 --gate R-G14 --gate R-G15 --gate R-G23 --gate R-G25 --import-results evidence/browser/results.json --import-environment evidence/browser/environment.json --import-results evidence/browser/results-no-browser-sandbox.json --import-environment evidence/browser/environment-no-browser-sandbox.json` | `docs/implementation/evidence/RETRIEVAL-GATES-2026-12-01-partial-3.md`: R-G05 PASS, R-G14 PASS, R-G15 PASS, **R-G23 NOT RUN**, R-G25 PASS |
+| `uv run pytest -q` and `scripts/check.sh`, on `79b8d27` with only the documentation changes of this section uncommitted | `uv run pytest -q`: 2495 passed, 60 skipped (the browser-marked tests skip on the host). `scripts/check.sh`: exit 0, 2495 passed, 60 skipped |
+| `scripts/gate-evidence.sh --milestone retrieval --gate R-G05 --gate R-G14 --gate R-G15 --gate R-G23 --gate R-G25 --import-results evidence/browser/results.json --import-environment evidence/browser/environment.json --import-results evidence/browser/results-no-browser-sandbox.json --import-environment evidence/browser/environment-no-browser-sandbox.json` | `docs/implementation/evidence/RETRIEVAL-GATES-2026-12-01-partial-3.md` (the tool wrote it as `-partial.md`; it was renamed to continue the existing numbering): R-G05 PASS, R-G14 PASS, R-G15 PASS, **R-G23 NOT RUN**, R-G25 PASS |
 
 **R-G05** passes with these tests and negatives: `test_fixed_profile_identity_is_consistent_across_navigations` (profile identity equal at the first navigation and after three more, as seen by the page and by the headers the fixture server recorded), `test_randomized_profile_stays_the_one_selected_for_the_session_lifetime`, `test_independent_sessions_share_no_cookies_storage_or_cache` (negative) and `test_probe_rejects_a_user_agent_that_chromium_does_not_present_consistently` (negative). Unsupported options are shown by unit tests (`tests/unit/browser/test_browser_profiles.py`).
 
