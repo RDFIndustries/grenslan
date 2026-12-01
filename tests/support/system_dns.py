@@ -113,6 +113,7 @@ def plan_lab(loopback: Mapping[str, str], fixed: Mapping[str, str], nameservers:
 
 
 def stand_in_at(stand_ins: Sequence[Running], nameservers: Sequence[str], address: str) -> Running | None:
+    """The stand-in serving ``address``, or None if no nameserver is there."""
     for server_address, server in zip(nameservers, stand_ins, strict=True):
         if server_address == address:
             return server

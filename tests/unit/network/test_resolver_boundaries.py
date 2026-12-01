@@ -233,6 +233,7 @@ def in_lab(scenario: Scenario, *args: Any) -> dict[str, Any]:
                 finally:
                     await lab.stop()
                 observed["system_resolver_contacts"] = lab.sentinel_contacts(system)
+                observed["sentinel_is_stand_in"] = at.sentinel_is_stand_in
                 observed["system_asked"] = lab.system_asked()
             observed["getaddrinfo_names"] = lab.names_given_to_getaddrinfo()
             return observed
@@ -388,6 +389,9 @@ def test_a_system_lookup_reaches_the_stand_ins() -> None:
     assert observed["answer"] == [PUBLIC_ORIGIN]
     assert set(observed["system_asked"]) == {SYSTEM_ONLY}
     assert observed["getaddrinfo_names"] == [SYSTEM_ONLY]
+    if not observed["sentinel_is_stand_in"]:
+        assert observed["system_resolver_contacts"] == 0
+    # Otherwise the stand-in at 127.0.0.1 is the sentinel too, and this lookup is meant to reach it.
 
 
 async def test_without_configuration_the_system_resolver_is_used(tmp_path: Path) -> None:
