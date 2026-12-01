@@ -21,7 +21,9 @@ daemon profile ``unconfined``), with these changes:
 
   - ``rprivate`` on ``/``, so nothing propagates to or from the container;
   - ``tmpfs`` read-write with ``nosuid, nodev`` (the new root, ``/tmp`` and
-    ``/dev/shm``), and read-only with ``nosuid, nodev, noexec`` (the
+    ``/dev/shm``), read-write with ``nosuid, nodev, noexec`` (the sized
+    ``--tmpfs`` mounts, such as a browser worker's home, temporary and
+    downloads directories), and read-only with ``nosuid, nodev, noexec`` (the
     directories Docker masks in ``/proc``);
   - a fresh ``proc`` with ``nosuid, nodev, noexec``;
   - recursive binds (bound paths, and ``/proc`` paths Docker makes read-only,
@@ -67,6 +69,7 @@ LAUNCHER_RULES = [
     "# a worker's private root, inside a user namespace the worker created.",
     "mount options=(rprivate) -> /,",
     "mount fstype=tmpfs options=(rw, nosuid, nodev) tmpfs,",
+    "mount fstype=tmpfs options=(rw, nosuid, nodev, noexec) tmpfs,",
     "mount fstype=tmpfs options=(ro, nosuid, nodev, noexec) tmpfs,",
     "mount fstype=proc options=(rw, nosuid, nodev, noexec) proc,",
     "mount options=(rw, rbind),",

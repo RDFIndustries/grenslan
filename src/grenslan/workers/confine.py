@@ -33,7 +33,10 @@ up loopback and, before the relays or the command start, pivots into a fresh
 read-only root that holds only: the host's top-level ``/bin``, ``/sbin`` and
 ``/lib*`` entries (recreated as symlinks where the host has symlinks, bound
 read-only otherwise), each ``--bind-ro`` path (read-only, with everything mounted beneath it) and
-``--bind-rw`` path (read-write) at its own absolute path, the ``--etc`` names from
+``--bind-rw`` path (read-write) at its own absolute path, each ``--tmpfs
+PATH:SIZE`` (an owner-only ``nosuid``, ``nodev``, ``noexec`` tmpfs of at
+most SIZE bytes at PATH, so what the command writes there stays in memory,
+within that cap, and never reaches the directory beneath), the ``--etc`` names from
 ``ETC_ALLOWLIST``, a fresh procfs that lists only the namespace's processes
 (with the paths Docker masks or makes read-only in a container's ``/proc``
 masked or read-only too),
@@ -274,12 +277,23 @@ def _mount_point(target: Path, source: Path) -> None:
             target.touch()
 
 
-def build_private_root(ro: Sequence[str], rw: Sequence[str], etc: Sequence[str]) -> None:
+def tmpfs_option(value: str) -> tuple[str, int]:
+    """``PATH:SIZE`` from ``--tmpfs``: an absolute path and a positive size in bytes."""
+    path, separator, size = value.rpartition(":")
+    if not separator or not os.path.isabs(path) or not size.isdigit() or int(size) <= 0:
+        raise argparse.ArgumentTypeError(f"{value!r} is not PATH:SIZE with an absolute PATH and SIZE in bytes")
+    return os.path.normpath(path), int(size)
+
+
+def build_private_root(
+    ro: Sequence[str], rw: Sequence[str], etc: Sequence[str], tmpfs: Sequence[tuple[str, int]] = ()
+) -> None:
     """Pivot into a new read-only root holding only the given paths (see the module description).
 
     Must run as the init of a new PID namespace, inside new user and mount
-    namespaces, so that the fresh procfs can be mounted. Bound paths keep their own
-    absolute paths; a parent is bound before anything beneath it.
+    namespaces, so that the fresh procfs can be mounted. Bound paths and sized
+    tmpfs mounts keep their own absolute paths; a parent is mounted before
+    anything beneath it.
     """
     binds = [(os.path.normpath(path), True) for path in ro] + [(os.path.normpath(path), False) for path in rw]
     for path, _ in binds:
@@ -287,6 +301,9 @@ def build_private_root(ro: Sequence[str], rw: Sequence[str], etc: Sequence[str])
             raise ConfinementError(f"bind {path}: not an absolute path")
         if not os.path.exists(path):
             raise ConfinementError(f"bind {path}: {os.strerror(errno.ENOENT)}")
+    for path, cap in tmpfs:
+        if not os.path.isabs(path) or cap <= 0:
+            raise ConfinementError(f"tmpfs {path}: needs an absolute path and a positive size")
     for name in etc:
         if name not in ETC_ALLOWLIST:
             raise ConfinementError(f"/etc/{name} is not in the /etc allowlist")
@@ -322,10 +339,16 @@ def build_private_root(ro: Sequence[str], rw: Sequence[str], etc: Sequence[str])
     for name, link in DEVICE_LINKS:
         os.symlink(link, new / "dev" / name)
     # After the tmpfs mounts, which would otherwise hide a bound path beneath them.
-    for path, read_only in sorted(binds, key=lambda bind: len(Path(bind[0]).parts)):
+    placed: list[tuple[str, bool | int]] = [*binds, *tmpfs]
+    for path, kind in sorted(placed, key=lambda entry: len(Path(entry[0]).parts)):
         target = _inside(new, path)
-        _mount_point(target, Path(path))
-        mounts.bind(path, target, read_only=read_only)
+        if isinstance(kind, bool):
+            _mount_point(target, Path(path))
+            mounts.bind(path, target, read_only=kind)
+        else:
+            target.mkdir(parents=True, exist_ok=True)
+            flags = MS_NOSUID | MS_NODEV | MS_NOEXEC
+            mounts.mount("tmpfs", str(target), "tmpfs", flags, f"mode=0700,size={kind}")
     os.chdir(new)
     mounts.pivot_root(".", ".")
     mounts.umount2(".", MNT_DETACH)
@@ -469,7 +492,7 @@ def _namespace_init(arguments: argparse.Namespace, parent_alive: int) -> int:
         _exit_if_parent_gone(parent_alive)
         bring_up_loopback()
         require_loopback_only()
-        build_private_root(arguments.bind_ro, arguments.bind_rw, arguments.etc)
+        build_private_root(arguments.bind_ro, arguments.bind_rw, arguments.etc, arguments.tmpfs)
     except (ConfinementError, OSError) as error:
         print(f"confinement failed: {error}", file=sys.stderr)
         return NAMESPACE_UNAVAILABLE
@@ -543,12 +566,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--bind-ro", action="append", default=[], metavar="PATH", help="bind PATH read-only")
     parser.add_argument("--bind-rw", action="append", default=[], metavar="PATH", help="bind PATH read-write")
+    parser.add_argument(
+        "--tmpfs",
+        action="append",
+        default=[],
+        type=tmpfs_option,
+        metavar="PATH:SIZE",
+        help="mount a tmpfs of SIZE bytes at PATH (nosuid, nodev, noexec, owner-only)",
+    )
     parser.add_argument("--etc", action="append", default=[], choices=ETC_ALLOWLIST, help="include /etc/ETC")
     parser.add_argument("--probe", action="store_true", help="check that confinement works, then exit")
     parser.add_argument("command", nargs="*")
     arguments = parser.parse_args(argv)
-    if not arguments.private_root and (arguments.bind_ro or arguments.bind_rw or arguments.etc):
-        parser.error("--bind-ro, --bind-rw and --etc require --private-root")
+    if not arguments.private_root and (arguments.bind_ro or arguments.bind_rw or arguments.etc or arguments.tmpfs):
+        parser.error("--bind-ro, --bind-rw, --tmpfs and --etc require --private-root")
     if arguments.private_root:
         if not arguments.probe and not arguments.command:
             parser.error("a command is required")

@@ -424,3 +424,56 @@ def test_a_submount_of_a_read_only_bind_is_read_only_too(tmp_path: Path, worker:
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == errno.errorcode[errno.EROFS]
     assert inside.read_text() == "from inside"
+
+
+FILL = """
+import errno, sys
+try:
+    with open(sys.argv[1], "wb") as handle:
+        for _ in range(int(sys.argv[2])):
+            handle.write(b"x" * 65536)
+            handle.flush()
+    print("written")
+except OSError as error:
+    print(errno.errorcode[error.errno])
+"""
+
+
+def test_a_sized_tmpfs_stops_writes_at_its_cap_and_leaves_the_bound_directory_unchanged(
+    tmp_path: Path, worker: Path
+) -> None:
+    data = worker / "data"
+    extra = [*runtime_binds(), "--bind-rw", str(worker), "--tmpfs", f"{data}:{1024 * 1024}"]
+    # 32 chunks of 64 KiB is 2 MiB, twice the cap.
+    result = launch(tmp_path, sys.executable, "-c", FILL, str(data / "fill"), "32", extra=extra)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == errno.errorcode[errno.ENOSPC]
+    assert data.is_dir()
+    assert list(data.iterdir()) == []
+
+
+def test_a_sized_tmpfs_is_not_executable(tmp_path: Path, worker: Path) -> None:
+    data = worker / "data"
+    child = (
+        "import errno, os, shutil, subprocess, sys\n"
+        "target = os.path.join(sys.argv[1], 'true')\n"
+        "shutil.copy('/usr/bin/true', target)\n"
+        "try:\n"
+        "    subprocess.run([target], check=True)\n"
+        "    print('ran')\n"
+        "except OSError as error:\n"
+        "    print(errno.errorcode[error.errno])\n"
+    )
+    extra = [*runtime_binds(), "--bind-rw", str(worker), "--tmpfs", f"{data}:{1024 * 1024}"]
+    result = launch(tmp_path, sys.executable, "-c", child, str(data), extra=extra)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == errno.errorcode[errno.EACCES]
+
+
+@pytest.mark.parametrize("value", ["relative/path:1024", "/absolute:0", "/absolute:-1", "/absolute:big", "/absolute"])
+def test_a_malformed_tmpfs_option_is_refused(tmp_path: Path, worker: Path, value: str) -> None:
+    marker = worker / "ran"
+    extra = [*runtime_binds(), "--bind-rw", str(worker), "--tmpfs", value]
+    result = launch(tmp_path, sys.executable, "-c", f"open({str(marker)!r}, 'w')", extra=extra)
+    assert result.returncode != 0
+    assert not marker.exists()

@@ -15,6 +15,7 @@ LAUNCHER_RULES = [
     "userns,",
     "mount options=(rprivate) -> /,",
     "mount fstype=tmpfs options=(rw, nosuid, nodev) tmpfs,",
+    "mount fstype=tmpfs options=(rw, nosuid, nodev, noexec) tmpfs,",
     "mount fstype=tmpfs options=(ro, nosuid, nodev, noexec) tmpfs,",
     "mount fstype=proc options=(rw, nosuid, nodev, noexec) proc,",
     "mount options=(rw, rbind),",
