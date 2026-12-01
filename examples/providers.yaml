@@ -125,7 +125,7 @@ providers:
   #     max_pages: 10
   #     max_screenshot_pixels: 10000000
   #     profile_selection: default
-  #     allowed_profiles: [default, desktop_chrome]
+  #     allowed_profiles: [default, desktop_wide]
   #     default_profile: default
   # (and add it to routing.browser)
 routing:
@@ -193,17 +193,19 @@ credential_refs: {}
 #  github_token: {secret_ref: github_token, network_scope: github_api, purpose: search}
 browser_profiles: {}
 # Profiles for the browser provider above. Without user_agent the engine's own
-# user agent (HeadlessChrome) is kept; a user_agent must be Chromium's reduced
-# Linux x86_64 form with the engine's major version, which is checked when the
-# provider starts.
+# user agent (HeadlessChrome) is kept. Leave user_agent unset: the provider checks
+# every allowed profile when it starts, and Chromium does not make its client-hint
+# brands follow a Chrome/<major> override, so such a profile is rejected and the
+# whole browser provider becomes unavailable (RETRIEVAL-VALIDATION §8.3). In
+# practice only the engine's own HeadlessChrome identity passes. A timezone must
+# be a known IANA zone name.
 #  default:
 #    engine: chromium
 #    viewport: {width: 1280, height: 800}
-#  desktop_chrome:
+#  desktop_wide:
 #    engine: chromium
 #    viewport: {width: 1366, height: 768}
 #    screen: {width: 1920, height: 1080}
-#    user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
 #    locale: en-US
 #    timezone: America/New_York
 optional_intelligence_enabled: false
