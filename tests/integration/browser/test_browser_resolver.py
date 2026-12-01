@@ -92,6 +92,7 @@ PAGE_NAMES = ("public.test", "private.test", ROUTED, ROUTED_DOWN, SYSTEM_ONLY)
 LAB_SECONDS = 240.0
 ORIGINS = {PUBLIC_ORIGIN: "public origin", PRIVATE_ORIGIN: "private origin"}
 RESOLVER_LOGGER = "grenslan.resolver"
+MISMATCHED_TLS_NAME = "mismatch.test"  # a name the lab's certificate does not carry
 
 DEFAULT_ZONE: Zone = {
     "public.test": [("A", PUBLIC_ORIGIN)],
@@ -119,9 +120,9 @@ def scope(*hosts: str, private: bool = False, port: int = PORT) -> NetworkPolicy
     )
 
 
-def resolver_settings(at: LabAddresses) -> ResolverSettings:
-    """A DoT default and a plain route for ``corp.test``; no hosts file and no cache."""
-    default = ResolverServer("dot", at["dot"], 853, tls_name="dot.test", ca_ref="lab-ca.pem")
+def resolver_settings(at: LabAddresses, *, tls_name: str = "dot.test") -> ResolverSettings:
+    """A DoT default expecting ``tls_name`` and a plain route for ``corp.test``; no hosts file and no cache."""
+    default = ResolverServer("dot", at["dot"], 853, tls_name=tls_name, ca_ref="lab-ca.pem")
     route = ResolverRoute("corp.test", ResolverServer("plain", at["customer"], 53))
     return ResolverSettings(2000, 0, 300, None, default, (route,))
 
@@ -167,9 +168,11 @@ class Lab:
     lookups: ResolverLog
     real_getaddrinfo: Callable[..., Any]
     looked_up: list[str]
+    secrets: SecretStore
 
-    def worker(self, policy: NetworkPolicy) -> BrowserWorker:
-        return BrowserWorker(WorkerSettings(trust_anchors=(self.tls.ca_file,)), policy, resolver=self.resolver)
+    def worker(self, policy: NetworkPolicy, resolver: Resolver | None = None) -> BrowserWorker:
+        settings = WorkerSettings(trust_anchors=(self.tls.ca_file,))
+        return BrowserWorker(settings, policy, resolver=resolver if resolver is not None else self.resolver)
 
     def sentinel_contacts(self) -> int:
         """Contacts with the plain-DNS sentinel, or with the stand-in at 127.0.0.1 when it is the sentinel."""
@@ -266,9 +269,22 @@ def in_lab[T](scenario: Callable[[Lab], Coroutine[Any, Any, T]]) -> T:
                 customer = await plain_server(at["customer"], CUSTOMER_ZONE, bound=customer_pair)
                 system_dns = await start_stand_ins(at.nameservers, PUBLIC_ORIGIN, bound=system_pairs)
                 try:
-                    async with build_resolver(resolver_settings(at), SecretStore(secrets)) as resolver:
+                    store = SecretStore(secrets)
+                    async with build_resolver(resolver_settings(at), store) as resolver:
                         lab = Lab(
-                            at, tls, dot, customer, system_dns, watch, public, resolver, log, lookups, real, looked_up
+                            at,
+                            tls,
+                            dot,
+                            customer,
+                            system_dns,
+                            watch,
+                            public,
+                            resolver,
+                            log,
+                            lookups,
+                            real,
+                            looked_up,
+                            store,
                         )
                         return await scenario(lab)
                 finally:
@@ -363,6 +379,59 @@ def test_browser_routed_name_reaches_only_its_route_and_fails_closed() -> None:
     assert result["sentinel_contacts"] == 0
     assert result["system_asked"] == []
     assert result["getaddrinfo_names"] == []
+
+
+def test_browser_resolver_identity_failure_fails_the_navigation() -> None:
+    """With a DoT default whose certificate does not name the configured server name, the navigation fails.
+
+    The lab's DoT server presents a certificate from the trusted lab CA for
+    ``dot.test``; a resolver configured to expect ``mismatch.test`` at the same
+    address fails the handshake, so the server is asked nothing, the service
+    resolver logs a ``tls`` failure at the default, the proxy refuses the
+    connection, and no other resolver sees the name. Positive control: the
+    same page then loads through the lab's resolver, which expects ``dot.test``.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        mismatched = resolver_settings(lab.at, tls_name=MISMATCHED_TLS_NAME)
+        async with (
+            build_resolver(mismatched, lab.secrets) as resolver,
+            lab.worker(scope("public.test"), resolver) as browser,
+        ):
+            failed = await navigation_error(browser, f"https://public.test:{PORT}/")
+            refusals = await lab.log.wait_for("public.test")
+        failure = {
+            "navigation": failed,
+            "refusals": {(r.scheme, r.host, r.reason) for r in refusals},
+            "lookups": set(lab.lookups.lookups),
+            "dot_asked": list(lab.dot.log.names),
+            "customer_asked": list(lab.customer.log.names),
+            "sentinel_contacts": lab.sentinel_contacts(),
+            "system_asked": lab.system_asked(),
+            "getaddrinfo_names": lab.names_given_to_getaddrinfo(),
+            "served": [seen.path for seen in lab.public.routes.seen],
+        }
+        async with lab.worker(scope("public.test")) as browser:
+            control = await page_outcome(browser, f"https://public.test:{PORT}/")
+        return {
+            "failure": failure,
+            "control": (control["status"], control["title"]),
+            "dot_asked_in_control": set(lab.dot.log.names),
+        }
+
+    result = in_lab(scenario)
+    failure = result["failure"]
+    assert failure["navigation"] is not None
+    assert failure["refusals"] == {("https", "public.test", "the connection failed: OutboundError")}
+    assert failure["lookups"] == {("(default)", "dot", "tls")}
+    assert failure["dot_asked"] == []  # the handshake failed before any query was sent
+    assert failure["customer_asked"] == []
+    assert failure["sentinel_contacts"] == 0
+    assert failure["system_asked"] == []
+    assert failure["getaddrinfo_names"] == []
+    assert failure["served"] == []
+    assert result["control"] == (200, "script ran")
+    assert result["dot_asked_in_control"] == {"public.test"}
 
 
 def test_browser_private_answer_is_refused_unless_allowed() -> None:

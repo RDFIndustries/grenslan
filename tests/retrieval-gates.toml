@@ -212,6 +212,10 @@ test = "tests/integration/browser/test_browser_resolver.py::test_browser_routed_
 asserts = "a browser's routed name loads through its route and, with the route's resolver down, fails at that route without any query to the default resolver, the plain-DNS sentinel or the system resolver's stand-ins"
 
 [[R-G25.negative]]
+test = "tests/integration/browser/test_browser_resolver.py::test_browser_resolver_identity_failure_fails_the_navigation"
+asserts = "with a DoT default whose certificate does not carry the configured server name, a browser navigation fails: the service resolver logs a tls failure at the default, the DoT server is asked nothing, nothing is served, and the customer resolver, the plain-DNS sentinel, the system resolver's stand-ins and getaddrinfo see no name, while the same page loads through the resolver that expects the certificate's name"
+
+[[R-G25.negative]]
 test = "tests/integration/browser/test_browser_resolver.py::test_browser_private_answer_is_refused_unless_allowed"
 asserts = "a browser navigation to a name answered with a private address is refused without contact to that address unless the destination allows private addresses, when it loads"
 
