@@ -14,9 +14,11 @@ from gate_evidence import (
     ExternalPortion,
     GateReport,
     GateSpec,
+    NegativeAssertion,
     Outcome,
     Portion,
     TestResult,
+    UnverifiedCriterion,
     environment_record,
     gate_outcome,
     load_manifest,
@@ -634,3 +636,64 @@ def test_each_import_needs_its_own_environment(tmp_path: Path, monkeypatch: pyte
     with pytest.raises(SystemExit) as raised:
         gate_evidence.main(argv)
     assert raised.value.code != 0
+
+
+UNVERIFIED = '[[R-G23.unverified]]\nref = "T-454"\nreason = "alternative engine evaluation deferred"\n'
+
+
+def unverified_report(outcome: Outcome) -> GateReport:
+    spec = GateSpec(
+        "R-G23",
+        "Reference browser",
+        ("T-393", "T-454"),
+        negative=(NegativeAssertion("tests/x.py::test_a", "nothing forbidden is reached"),),
+        unverified=(UnverifiedCriterion("T-454", "alternative engine evaluation deferred"),),
+    )
+    return GateReport(spec, [result(outcome, "tests/x.py::test_a")], [], "c", require_tests=False)
+
+
+def test_a_gate_with_an_unverified_criterion_is_not_run_although_its_tests_pass() -> None:
+    report = unverified_report(PASS)
+    assert report.outcome is NOT_RUN
+    text = render_report({}, [report], MILESTONES["retrieval"])
+    assert "## R-G23: NOT RUN" in text
+    assert "| `tests/x.py::test_a` | PASS |" in text
+    assert "T-454" in text
+    assert "alternative engine evaluation deferred" in text
+    assert "Milestone gate demonstrated: no" in text
+
+
+def test_a_gate_with_an_unverified_criterion_still_fails_when_a_test_fails() -> None:
+    assert unverified_report(FAIL).outcome is FAIL
+
+
+def test_unverified_entries_are_read_from_the_manifest(tmp_path: Path) -> None:
+    path = tmp_path / "retrieval-gates.toml"
+    path.write_text(retrieval_manifest_text(UNVERIFIED))
+    loaded = load_manifest(path, MILESTONES["retrieval"])["R-G23"].unverified
+    assert loaded == (UnverifiedCriterion("T-454", "alternative engine evaluation deferred"),)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        '[[R-G23.unverified]]\nref = "T-454"\n',
+        '[[R-G23.unverified]]\nreason = "deferred"\n',
+        '[[R-G23.unverified]]\nref = ""\nreason = "deferred"\n',
+        '[[R-G23.unverified]]\nref = "T-454"\nreason = ""\n',
+        '[[R-G23.unverified]]\nref = "T-454"\nreason = 3\n',
+        '[[R-G23.unverified]]\nref = "T-454"\nreason = "two\\nlines"\n',
+        '[[R-G23.unverified]]\nref = "T-454"\nreason = "deferred"\nwhy = "extra"\n',
+    ],
+)
+def test_a_malformed_unverified_entry_is_rejected(tmp_path: Path, entry: str) -> None:
+    path = tmp_path / "retrieval-gates.toml"
+    path.write_text(retrieval_manifest_text(entry))
+    with pytest.raises(ValueError, match="R-G23: an unverified entry"):
+        load_manifest(path, MILESTONES["retrieval"])
+
+
+def test_r_g23_records_its_deferred_criteria_as_unverified() -> None:
+    manifest = load_manifest(gate_evidence.RETRIEVAL_MANIFEST, MILESTONES["retrieval"])
+    assert manifest["R-G23"].t_refs == ("T-393", "T-454", "T-460", "T-462")
+    assert [item.ref for item in manifest["R-G23"].unverified] == ["T-454", "T-460", "T-462"]

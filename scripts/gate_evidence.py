@@ -18,7 +18,10 @@ Outcomes:
 - BLOCKED: the environment prevented a portion, such as an image that does
   not build.
 - NOT RUN: a test or portion was deliberately not executed, such as a skip,
-  or a retrieval gate has no evidence yet.
+  or a retrieval gate has no evidence yet, or the gate lists a criterion it
+  cannot verify yet (an ``unverified`` entry with its reference and reason).
+  Such an entry is reported as a NOT RUN part beside the gate's own tests,
+  which still run and keep their results; a failing test still fails the gate.
 
 A gate's outcome is the worst of its parts, in the order FAIL, BLOCKED,
 NOT RUN, PASS. ``--import-results`` merges the results of a run in the test
@@ -138,12 +141,21 @@ class NegativeAssertion:
 
 
 @dataclass(frozen=True)
+class UnverifiedCriterion:
+    """A criterion a gate references but cannot verify yet, and the one-line reason why."""
+
+    ref: str
+    reason: str
+
+
+@dataclass(frozen=True)
 class GateSpec:
     gate_id: str
     title: str
     t_refs: tuple[str, ...]
     external: tuple[ExternalPortion, ...] = ()
     negative: tuple[NegativeAssertion, ...] = ()
+    unverified: tuple[UnverifiedCriterion, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -176,7 +188,10 @@ class GateReport:
     def outcome(self) -> Outcome:
         if self.missing_negative() or self.unlisted_negative():
             return Outcome.FAIL
-        return gate_outcome(self.tests, self.portions, require_tests=self.require_tests)
+        outcome = gate_outcome(self.tests, self.portions, require_tests=self.require_tests)
+        if self.spec.unverified:
+            return min(outcome, Outcome.NOT_RUN, key=_SEVERITY.index)
+        return outcome
 
     def unlisted_negative(self) -> bool:
         """A gate that need not have tests, has some, and names no negative assertion."""
@@ -207,7 +222,8 @@ def load_manifest(path: Path, milestone: Milestone = MILESTONES["foundation"]) -
         negative = tuple(_negative(gate_id, raw) for raw in entry.get("negative", []))
         if milestone.require_tests and not negative:
             raise ValueError(f"{gate_id}: at least one negative assertion is required")
-        specs[gate_id] = GateSpec(gate_id, title, tuple(str(ref) for ref in refs), portions, negative)
+        unverified = tuple(_unverified(gate_id, raw) for raw in entry.get("unverified", []))
+        specs[gate_id] = GateSpec(gate_id, title, tuple(str(ref) for ref in refs), portions, negative, unverified)
     return specs
 
 
@@ -216,6 +232,20 @@ def _negative(gate_id: str, raw: Mapping[str, object]) -> NegativeAssertion:
     if not isinstance(test, str) or "::" not in test or not isinstance(asserts, str) or not asserts:
         raise ValueError(f"{gate_id}: a negative assertion needs a test node ID and what it asserts")
     return NegativeAssertion(test, asserts)
+
+
+def _unverified(gate_id: str, raw: Mapping[str, object]) -> UnverifiedCriterion:
+    ref, reason = raw.get("ref"), raw.get("reason")
+    if (
+        set(raw) != {"ref", "reason"}
+        or not isinstance(ref, str)
+        or not ref
+        or not isinstance(reason, str)
+        or not reason
+        or "\n" in reason
+    ):
+        raise ValueError(f"{gate_id}: an unverified entry needs exactly a ref and a one-line reason")
+    return UnverifiedCriterion(ref, reason)
 
 
 def _portion(gate_id: str, raw: Mapping[str, object], citable: frozenset[str]) -> ExternalPortion:
@@ -530,7 +560,13 @@ def render_report(
     ]
     for gate in gates:
         counts = [sum(1 for t in gate.tests if t.outcome is o) for o in (Outcome.PASS, Outcome.FAIL, Outcome.NOT_RUN)]
-        parts = ", ".join(f"{p.name}: {p.outcome}{' (cited)' if p.cited else ''}" for p in gate.portions) or "none"
+        parts = (
+            ", ".join(
+                [f"{p.name}: {p.outcome}{' (cited)' if p.cited else ''}" for p in gate.portions]
+                + [f"{item.ref}: {Outcome.NOT_RUN} (unverified)" for item in gate.spec.unverified]
+            )
+            or "none"
+        )
         lines.append(f"| {gate.spec.gate_id} | {gate.outcome} | {' / '.join(map(str, counts))} | {_cell(parts)} |")
     for gate in gates:
         lines += _gate_section(gate, milestone)
@@ -568,8 +604,18 @@ def _gate_section(gate: GateReport, milestone: Milestone) -> list[str]:
             command = f"`{_cell(part.command)}`" if part.command else "—"
             detail = f"cited: {part.cited}" if part.cited else part.detail
             lines.append(f"| {_cell(part.name)} | {part.outcome} | {command} | {_cell(detail)} |")
+    if gate.spec.unverified:
+        lines += [
+            "",
+            "Criteria this gate does not verify yet:",
+            "",
+            "| Criterion | Outcome | Reason |",
+            "|---|---|---|",
+        ]
+        lines += [f"| {_cell(item.ref)} | {Outcome.NOT_RUN} | {_cell(item.reason)} |" for item in gate.spec.unverified]
     open_items = [t.node_id for t in gate.tests if t.outcome is not Outcome.PASS]
     open_items += [f"{p.name} ({p.outcome}: {p.detail})" for p in gate.portions if p.outcome is not Outcome.PASS]
+    open_items += [f"{item.ref} unverified: {item.reason}" for item in gate.spec.unverified]
     if not gate.tests:
         open_items.append("no test is marked for this gate")
     if gate.unlisted_negative():

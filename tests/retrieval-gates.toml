@@ -7,6 +7,10 @@
 #   precondition "none": the command runs directly.
 # A gate with neither tests nor portions is reported NOT RUN. Once a gate has
 # marked tests, it must list at least one [[R-Gnn.negative]] assertion or it fails.
+# A gate lists each referenced criterion it cannot verify yet as an
+# [[R-Gnn.unverified]] entry with its ref and a one-line reason; the report shows
+# it as NOT RUN, so the gate is at best NOT RUN while its tests still run and a
+# failing test still fails it.
 # No retrieval gate may cite earlier evidence instead of running it.
 
 [R-G01]
@@ -217,18 +221,23 @@ t_refs = ["T-424", "T-436", "T-439–440", "T-445"]
 
 [R-G23]
 title = "Actual configured reference Chromium/Playwright integration and approved alternative target evaluation via shared controller/engine contracts, observed platform/licensing/sandbox/egress results; unavailable alternatives disabled and blocked/unverified criteria recorded"
-# The marked tests cover the reference Chromium only, so a PASS of this gate is not
-# a pass of T-454, T-460 or T-462; those stay unverified, as the references say.
-t_refs = [
-    "T-393",
-    "T-454 (unverified: alternative browser evaluation deferred by the maintainer, PRP-002 §10)",
-    "T-460 (unverified: browser licence and integrity records for distribution await the redistribution review, G11)",
-    "T-462 (unverified: alternative browser evaluation deferred by the maintainer, PRP-002 §10)",
-]
+t_refs = ["T-393", "T-454", "T-460", "T-462"]
 
 [[R-G23.negative]]
 test = "tests/integration/browser/test_browser_provider.py::test_registered_provider_session_cannot_reach_a_forbidden_destination"
 asserts = "a session of the provider registered from configuration cannot load a private address although its scope admits the public web: the egress proxy refuses it and the sentinel there is never contacted"
+
+[[R-G23.unverified]]
+ref = "T-454"
+reason = "alternative engines (Clearcote Open, Brave Origin) are deferred as R01.4; only the reference Chromium is assessed"
+
+[[R-G23.unverified]]
+ref = "T-460"
+reason = "not demonstrated by this gate: browser distribution licence and integrity records await the redistribution review (G11)"
+
+[[R-G23.unverified]]
+ref = "T-462"
+reason = "alternative engines (Clearcote Open, Brave Origin) are deferred as R01.4; Brave Origin is not evaluated"
 
 [R-G24]
 title = "Independent authorized MCP and REST consumers retrieve equivalent controlled fixture evidence (both HTTPS); only actually supported/configured tools advertised; no reliance on QOR, GPU/LLM or permanent archive; invalid TLS and legacy MCP still denied"
