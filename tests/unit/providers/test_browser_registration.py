@@ -1,0 +1,176 @@
+"""Registration of the browser provider (PC-004, PROVIDER-REGISTRATION R3).
+
+The pinned browser binary exists only in the browser test image, so on other
+hosts the registration that should succeed verifies the manifest with its
+pinned files left out; everything else in it is still checked.
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from grenslan.browser import provider as browser_provider
+from grenslan.browser.provider import BrowserProvider
+from grenslan.config.loader import read_config_data
+from grenslan.config.provider_config import validate_provider_config
+from grenslan.network.backend import system_resolver
+from grenslan.providers import registry as registry_module
+from grenslan.providers.builtin import builtin_implementations, builtin_registry
+from grenslan.providers.manifest import Manifest, load_manifest, verify_manifest
+from grenslan.providers.registry import ConfigurationProblem, InstanceSettings, ProviderRegistrationError
+
+SAMPLE = Path(__file__).parents[3] / "examples" / "providers.yaml"
+BINARY = load_manifest(browser_provider.MANIFEST).data["files"][0]["path"]
+
+
+def with_browser(**browser: Any) -> dict[str, Any]:
+    data = copy.deepcopy(read_config_data(SAMPLE))
+    data["network_scopes"]["browser_web"] = {
+        "public_web": True,
+        "allow_outbound_http": False,
+        "destinations": [],
+    }
+    data["disclosure_scopes"]["browser_pages"] = {
+        "allow_query": False,
+        "allow_document_content": False,
+        "allow_images": False,
+        "allow_credentials": False,
+        "allow_external": True,
+    }
+    data["browser_profiles"] = {
+        "desktop": {"engine": "chromium", "viewport": {"width": 1280, "height": 800}},
+    }
+    data["providers"]["browser"] = {
+        "family": "browser",
+        "implementation": "browser",
+        "enabled": True,
+        "network_scope": "browser_web",
+        "disclosure_scope": "browser_pages",
+        "limits": {"max_temp_bytes": 64 * 1024 * 1024},
+        "browser": {
+            "engine": "chromium",
+            "controller": "playwright",
+            "max_sessions": 2,
+            "session_lifetime_ms": 300_000,
+            "max_interactions": 50,
+            "max_pages": 10,
+            "max_screenshot_pixels": 10_000_000,
+            "profile_selection": "default",
+            "allowed_profiles": ["desktop"],
+            "default_profile": "desktop",
+            **browser,
+        },
+    }
+    data["routing"]["browser"] = ["browser"]
+    return data
+
+
+def create(data: dict[str, Any]) -> tuple[Any, Any]:
+    registry = builtin_registry()
+    return registry.create("browser", validate_provider_config(data, registry.specs()), resolver=system_resolver)
+
+
+@pytest.fixture
+def pinned_files_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    if Path(BINARY).is_file():
+        return
+
+    def verify(manifest: Manifest, description: Any, *, platform: str) -> None:
+        without_files = dataclasses.replace(manifest, data={**manifest.data, "files": []})
+        verify_manifest(without_files, description, platform=platform)
+
+    monkeypatch.setattr(registry_module, "verify_manifest", verify)
+
+
+def test_listed_in_builtin_implementations() -> None:
+    listed = {item.implementation_id: item for item in builtin_implementations()}
+    assert listed["browser"].family == "browser"
+
+
+@pytest.mark.usefixtures("pinned_files_left_out")
+def test_builtin_registry_registers_the_browser_provider_from_config() -> None:
+    provider, description = create(with_browser())
+    assert isinstance(provider, BrowserProvider)
+    assert [item.capability for item in description.capabilities] == ["browser.session"]
+    assert provider.profile_selection(None).profile_id == "desktop"
+    manifest = load_manifest(browser_provider.MANIFEST).data
+    assert tuple(manifest["known_limitations"]) == description.capabilities[0].limitations
+
+
+@pytest.mark.usefixtures("pinned_files_left_out")
+@pytest.mark.parametrize(
+    ("browser", "location"),
+    [
+        ({"engine": "webkit"}, "/browser/engine"),
+        ({"controller": "puppeteer"}, "/browser/controller"),
+    ],
+)
+def test_unknown_engine_or_incompatible_controller_is_a_registration_error(
+    browser: dict[str, Any], location: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = with_browser(**browser)
+    data["browser_profiles"]["desktop"]["engine"] = data["providers"]["browser"]["browser"]["engine"]
+    with pytest.raises(ProviderRegistrationError, match=location):
+        create(data)
+    monkeypatch.setattr(browser_provider, "_CONTROLLERS", {"playwright": frozenset({"webkit"})})
+    with pytest.raises(ProviderRegistrationError, match="cannot drive"):
+        create(with_browser())
+
+
+@pytest.mark.parametrize(
+    ("overrides", "location"),
+    [
+        ({"network_scope": None}, "/network_scope"),
+        ({"settings": {"endpoint": {"url": "https://browser.example.org"}}}, "/endpoint"),
+        ({"settings": {"credential_ref": "browser_login"}}, "/credential_ref"),
+    ],
+)
+def test_the_factory_needs_a_network_scope_and_takes_no_endpoint_or_credential(
+    overrides: dict[str, Any], location: str
+) -> None:
+    provider = with_browser()["providers"]["browser"]
+    instance = InstanceSettings(
+        "browser",
+        {**provider, **overrides.pop("settings", {})},
+        network_scope=overrides.pop(
+            "network_scope", {"public_web": True, "allow_outbound_http": False, "destinations": []}
+        ),
+        limits={"max_temp_bytes": 1024 * 1024},
+        resolver=system_resolver,
+    )
+    with pytest.raises(ConfigurationProblem, match=location):
+        browser_provider.create(instance)
+
+
+@pytest.mark.skipif(Path(BINARY).is_file(), reason="the pinned browser binary is installed on this host")
+def test_enabled_browser_provider_without_the_binary_fails_registration_naming_the_file() -> None:
+    with pytest.raises(ProviderRegistrationError, match=f"pinned file {BINARY} cannot be read"):
+        create(with_browser())
+
+
+def test_a_disabled_browser_provider_is_not_verified() -> None:
+    data = with_browser()
+    data["providers"]["browser"]["enabled"] = False
+    registry = builtin_registry()
+    registry.check(validate_provider_config(data, registry.specs()))
+
+
+def test_importing_the_builtin_registry_needs_no_playwright() -> None:
+    code = (
+        "import sys\n"
+        "sys.modules['playwright'] = None\n"
+        "from grenslan.providers.builtin import builtin_registry\n"
+        "builtin_registry()\n"
+        "assert 'grenslan.browser.worker' not in sys.modules\n"
+    )
+    completed = subprocess.run(  # noqa: S603 - fixed arguments
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False
+    )
+    assert completed.returncode == 0, completed.stderr

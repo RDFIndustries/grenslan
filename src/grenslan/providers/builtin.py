@@ -9,6 +9,7 @@ this list, to ``grenslan.cli.main`` from a launcher in a derived image
 
 from __future__ import annotations
 
+from grenslan.browser import provider as browser
 from grenslan.discovery import arxiv, crossref, github, openalex, pubmed
 from grenslan.providers.registry import Implementation, ImplementationRegistry
 from grenslan.retrieval import http as direct_http
@@ -24,6 +25,7 @@ def builtin_implementations() -> list[Implementation]:
         openalex.implementation(),
         github.implementation(),
         direct_http.implementation(),
+        browser.implementation(),
     ]
 
 

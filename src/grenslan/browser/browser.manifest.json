@@ -1,0 +1,34 @@
+{
+  "manifest_version": "1.0",
+  "manifest_id": "browser",
+  "implementation_id": "browser",
+  "implementation_version": "0.1.0.dev0",
+  "family": "browser",
+  "contract_version": "1.0",
+  "supported_platforms": [
+    "linux-x86_64"
+  ],
+  "distributions": [
+    {
+      "name": "playwright",
+      "version": "1.65.2",
+      "license": "Apache-2.0"
+    }
+  ],
+  "files": [
+    {
+      "path": "/opt/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell",
+      "sha256": "24eb0a14de64ab0c9c2e283a5512ca817db64af8fd853cdb4d818f19a8e23b9b",
+      "license": "BSD-3-Clause",
+      "role": "binary"
+    }
+  ],
+  "license_notices": [],
+  "known_limitations": [
+    "Profiles may set only these properties: viewport, screen, device_scale_factor, user_agent, locale, timezone.",
+    "A profile without user_agent keeps the engine's own user agent, which names HeadlessChrome.",
+    "Destinations whose certificates chain to a private CA are not trusted; browsers trust only Chromium's built-in public roots.",
+    "max_memory_bytes is not enforced for browser workers (G13); each browser process is limited to a 2 GiB data segment and a 512 MB JavaScript heap.",
+    "A session whose browser is lost ends interrupted and is never relaunched."
+  ]
+}

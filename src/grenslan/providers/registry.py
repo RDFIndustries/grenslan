@@ -94,6 +94,9 @@ class InstanceSettings:
 
     ``private_ca`` is set likewise when the endpoint has a ``private_ca_ref``;
     calling it returns the checked PEM bundle that alone verifies the endpoint.
+
+    ``browser_profiles`` is the configuration's validated ``browser_profiles``
+    map, from which a browser instance takes its allowed profiles.
     """
 
     provider_id: str
@@ -103,6 +106,7 @@ class InstanceSettings:
     limits: Mapping[str, Any] = field(default_factory=dict)
     secret: Callable[[], str] | None = None
     private_ca: Callable[[], str] | None = None
+    browser_profiles: Mapping[str, Any] = field(default_factory=dict)
     resolver: Resolver = field(kw_only=True)
 
 
@@ -151,6 +155,7 @@ class ImplementationRegistry:
             limits={**config.data["limits"], **settings["limits"]},
             secret=_secret_reader(config, settings, secrets),
             private_ca=_ca_reader(settings, secrets),
+            browser_profiles=config.data["browser_profiles"],
             resolver=resolver,
         )
         try:

@@ -102,6 +102,32 @@ providers:
     # the secrets directory; credentials need a scope that allows them:
     # credential_ref: github_token
     # disclosure_scope: search_queries_with_credentials
+  # A browser provider: one confined Chromium worker per session. It needs the
+  # optional "browser" extra (Playwright) and the pinned Chrome Headless Shell
+  # binary listed in src/grenslan/browser/browser.manifest.json, which is not
+  # distributed with Grenslan (G11); without them, enabling it fails
+  # registration. Its network scope admits the pages it may load, and its
+  # profiles are defined under browser_profiles below.
+  #
+  # browser:
+  #   family: browser
+  #   implementation: browser
+  #   enabled: true
+  #   network_scope: browser_web
+  #   disclosure_scope: browser_pages
+  #   limits: {timeout_ms: 30000, max_temp_bytes: 268435456}
+  #   browser:
+  #     engine: chromium
+  #     controller: playwright
+  #     max_sessions: 4
+  #     session_lifetime_ms: 300000
+  #     max_interactions: 50
+  #     max_pages: 10
+  #     max_screenshot_pixels: 10000000
+  #     profile_selection: default
+  #     allowed_profiles: [default, desktop_chrome]
+  #     default_profile: default
+  # (and add it to routing.browser)
 routing:
   search: [searxng_bundled, arxiv, crossref, pubmed, openalex, github]
   retrieval: []
@@ -139,6 +165,9 @@ network_scopes:
     public_web: false
     allow_outbound_http: false
     destinations: [{scheme: https, host: api.github.com, port: 443}]
+  # For the browser provider: the public web over HTTPS. Private and internal
+  # addresses stay denied unless a destination explicitly allows them.
+  # browser_web: {public_web: true, allow_outbound_http: false, destinations: []}
 disclosure_scopes:
   search_queries:
     allow_query: true
@@ -152,11 +181,31 @@ disclosure_scopes:
     allow_images: false
     allow_credentials: true
     allow_external: true
+  # browser_pages:
+  #   allow_query: false
+  #   allow_document_content: false
+  #   allow_images: false
+  #   allow_credentials: false
+  #   allow_external: true
 # A secret_ref names a file in the secrets directory (service configuration
 # secrets.directory, by default /run/secrets).
 credential_refs: {}
 #  github_token: {secret_ref: github_token, network_scope: github_api, purpose: search}
 browser_profiles: {}
+# Profiles for the browser provider above. Without user_agent the engine's own
+# user agent (HeadlessChrome) is kept; a user_agent must be Chromium's reduced
+# Linux x86_64 form with the engine's major version, which is checked when the
+# provider starts.
+#  default:
+#    engine: chromium
+#    viewport: {width: 1280, height: 800}
+#  desktop_chrome:
+#    engine: chromium
+#    viewport: {width: 1366, height: 768}
+#    screen: {width: 1920, height: 1080}
+#    user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+#    locale: en-US
+#    timezone: America/New_York
 optional_intelligence_enabled: false
 cache:
   max_bytes: 1073741824

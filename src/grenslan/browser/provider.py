@@ -1,0 +1,419 @@
+"""The browser provider (PC-026, PC-027, PC-029, PC-037): one confined worker per session, probed at startup.
+
+Each session gets its own engine handle, a fresh ``secrets.token_hex(16)``
+that is also the session handle, so no worker, context, proxy or byte budget
+is ever shared between sessions. A session is refused, not queued, when
+``max_sessions`` workers are already reserved; the slot is taken before the
+first ``await`` so racing creates cannot overshoot it. A session ends
+``closed`` when closed or shut down, ``expired`` when its lifetime backstop
+fires and ``interrupted`` when its browser is lost; it is never relaunched.
+Ending detaches its context and terminates its worker before the slot is
+released, and the final state of the most recent sessions is kept so a
+repeated close returns it.
+
+``initialize`` runs one probe: it launches the default profile's worker and,
+for every allowed profile, opens a context and compares what a real page
+reports with the profile's user agent and the engine's version. Any failure
+leaves the provider unavailable with one issue naming the step or every
+rejected profile. The probe's worker is stopped in the background, and
+``shutdown`` waits for that stop.
+
+Engine and controller are chosen from a fixed table; nothing is loaded by
+name. Playwright and the worker module are imported only when an instance is
+created, so this module imports without the optional ``browser`` extra.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+import time
+from collections import OrderedDict
+from collections.abc import Awaitable, Coroutine, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from grenslan import __version__
+from grenslan.browser.controller import (
+    CONTROLLER_ID,
+    SUPPORTED_ENGINES,
+    SUPPORTED_PROFILE_PROPERTIES,
+    PlaywrightController,
+)
+from grenslan.browser.engine import ENGINE_ID, ChromiumEngine
+from grenslan.browser.profiles import (
+    identity_problem,
+    profile_from_config,
+    select_profile,
+    user_agent_problem,
+)
+from grenslan.network.policy import NetworkPolicy
+from grenslan.providers.contract import (
+    MAX_ISSUE_MESSAGE_CHARS,
+    BrowserProfile,
+    BrowserSession,
+    BrowserSessionRequest,
+    CapabilityDeclaration,
+    EngineHandle,
+    EngineLaunch,
+    Health,
+    Issue,
+    IssueCode,
+    LifecycleContext,
+    Outcome,
+    ProviderDescription,
+    ProviderExecutionContext,
+    ProviderResult,
+)
+from grenslan.providers.registry import ConfigurationProblem, Implementation, InstanceSettings
+
+__all__ = ["IMPLEMENTATION_ID", "BrowserProvider", "create", "implementation"]
+
+IMPLEMENTATION_ID = "browser"
+MANIFEST = Path(__file__).with_name("browser.manifest.json")
+SUPPORTED_PLATFORMS = ("linux-x86_64",)
+KNOWN_LIMITATIONS = (
+    "Profiles may set only these properties: " + ", ".join(SUPPORTED_PROFILE_PROPERTIES) + ".",
+    "A profile without user_agent keeps the engine's own user agent, which names HeadlessChrome.",
+    "Destinations whose certificates chain to a private CA are not trusted; "
+    "browsers trust only Chromium's built-in public roots.",
+    "max_memory_bytes is not enforced for browser workers (G13); each browser process is limited to "
+    "a 2 GiB data segment and a 512 MB JavaScript heap.",
+    "A session whose browser is lost ends interrupted and is never relaunched.",
+)
+SETTINGS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": False, "properties": {}}
+
+# Time kept back from the lifecycle deadline for stopping the probe's worker.
+PROBE_STOP_RESERVE_S = 1.0
+# How many ended sessions' final states are kept for repeated closes.
+FINAL_STATES_KEPT = 1024
+
+_ENGINES = {ENGINE_ID: ChromiumEngine}
+_CONTROLLERS = {CONTROLLER_ID: SUPPORTED_ENGINES}
+
+logger = logging.getLogger(__name__)
+
+FinalState = Literal["closed", "expired", "interrupted"]
+
+
+def _issue(code: IssueCode, message: str, *, retryable: bool = False) -> Issue:
+    return Issue(code, message[:MAX_ISSUE_MESSAGE_CHARS] or code, retryable=retryable)
+
+
+def _failed(code: IssueCode, message: str, outcome: Outcome = "failed", **options: Any) -> ProviderResult[Any]:
+    return ProviderResult(outcome, None, (_issue(code, message, **options),))
+
+
+def _unavailable(code: IssueCode, message: str) -> Health:
+    return Health(state="unavailable", unavailable_capabilities=("browser.session",), issues=(_issue(code, message),))
+
+
+def _unsuccessful(result: ProviderResult[Any]) -> ProviderResult[Any]:
+    """An engine or controller failure as this provider's result, with its outcome and issues."""
+    return ProviderResult(result.outcome, None, result.issues)
+
+
+async def _wait_out(future: asyncio.Future[BrowserSession]) -> BrowserSession:
+    """Wait for ``future`` even if this task is cancelled meanwhile; then re-raise that cancellation."""
+    cancelled = False
+    while not future.done():
+        try:
+            await asyncio.shield(future)
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+    return future.result()
+
+
+async def _quietly(step: str, call: Awaitable[Any]) -> None:
+    """Run a cleanup step; a failure is logged by type only, since its text may carry page or system details."""
+    try:
+        await call
+    except Exception as error:  # noqa: BLE001 - cleanup continues past a failing step
+        logger.warning("browser cleanup: %s failed (%s)", step, type(error).__name__)
+
+
+@dataclass(eq=False)
+class _Session:
+    """A reserved slot: launching until ``opened``, ending once ``ending`` is set."""
+
+    handle: str
+    profile_id: str
+    transient: bool
+    opened: bool = False
+    backstop: asyncio.TimerHandle | None = None
+    ending: asyncio.Task[BrowserSession] | None = None
+
+
+class BrowserProvider:
+    """A ``BrowserProvider`` offering ``browser.session`` over one engine and controller pair."""
+
+    def __init__(
+        self,
+        *,
+        settings: Mapping[str, Any],
+        profiles: Mapping[str, BrowserProfile],
+        engine: ChromiumEngine,
+        controller: PlaywrightController,
+    ) -> None:
+        self._settings = settings
+        self._profiles = profiles
+        self._engine = engine
+        self._controller = controller
+        engine.on_lost = self._lost
+        self._sessions: dict[str, _Session] = {}
+        self._final: OrderedDict[str, BrowserSession] = OrderedDict()
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._health = Health(state="uninitialized")
+        self._closed = False
+        self.probe_startup_seconds: float | None = None
+
+    # Lifecycle
+
+    def describe(self) -> ProviderDescription:
+        return ProviderDescription(
+            implementation_id=IMPLEMENTATION_ID,
+            family="browser",
+            contract_version="1.0",
+            implementation_version=__version__,
+            capabilities=(CapabilityDeclaration(capability="browser.session", limitations=KNOWN_LIMITATIONS),),
+            supported_platforms=SUPPORTED_PLATFORMS,
+            dependency_manifest_id=IMPLEMENTATION_ID,
+        )
+
+    async def initialize(self, context: LifecycleContext) -> ProviderResult[Health]:
+        self._health = await self._probe(context)
+        if self._health.state != "ready":
+            return ProviderResult("failed", self._health, self._health.issues)
+        return ProviderResult("completed", self._health)
+
+    async def health(self, context: LifecycleContext) -> Health:
+        if self._health.state == "ready" and len(self._sessions) >= self._settings["max_sessions"]:
+            issue = _issue("resource_limit", "every browser session slot is in use", retryable=True)
+            return Health(state="degraded", issues=(issue,))
+        return self._health
+
+    async def shutdown(self, context: LifecycleContext) -> ProviderResult[None]:
+        self._closed = True
+        endings = [self._end(session, "closed") for session in list(self._sessions.values())]
+        await asyncio.gather(*endings)
+        await self._engine.terminate_all()
+        while self._tasks:
+            await asyncio.gather(*list(self._tasks))
+        return ProviderResult("completed", None)
+
+    def profile_selection(self, requested: str | None) -> BrowserProfile:
+        """The profile for a new session; raises ``ProfileNotAllowed`` for a request outside the allowed set."""
+        return select_profile(
+            allowed=list(self._settings["allowed_profiles"]),
+            default=self._settings["default_profile"],
+            selection=self._settings["profile_selection"],
+            profiles=self._profiles,
+            requested=requested,
+        )
+
+    # Sessions
+
+    async def create_session(
+        self, request: BrowserSessionRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[BrowserSession]:
+        refusal = self._refusal(request)
+        if refusal is not None:
+            return refusal
+        session = _Session(secrets.token_hex(16), request.profile.profile_id, request.transient)
+        self._sessions[session.handle] = session
+        try:
+            result = await self._open(session, request, context)
+        except asyncio.CancelledError:
+            await _wait_out(self._end(session, "closed"))
+            raise
+        except Exception as error:  # noqa: BLE001 - engine and controller failures are contained
+            logger.warning("browser session creation failed (%s)", type(error).__name__)
+            result = _failed("internal_error", f"the browser session could not be created ({type(error).__name__})")
+        if result.outcome != "completed":
+            await _wait_out(self._end(session, "closed"))
+        return result
+
+    async def close_session(self, session: str, context: ProviderExecutionContext) -> ProviderResult[BrowserSession]:
+        final = self._final.get(session)
+        if final is not None:
+            return ProviderResult("completed", final)
+        record = self._sessions.get(session)
+        if record is None or not record.opened:
+            return _failed("not_found", "no browser session has this handle")
+        return ProviderResult("completed", await _wait_out(self._end(record, "closed")))
+
+    def _refusal(self, request: BrowserSessionRequest) -> ProviderResult[BrowserSession] | None:
+        if self._closed:
+            return _failed("provider_unavailable", "the browser provider has been shut down")
+        if self._health.state != "ready":
+            return _failed("provider_unavailable", "the browser provider is not ready")
+        profile = request.profile
+        if (
+            profile.profile_id not in self._settings["allowed_profiles"]
+            or self._profiles.get(profile.profile_id) != profile
+        ):
+            return _failed("invalid_request", "the browser profile is not one of this provider's allowed profiles")
+        if len(self._sessions) >= self._settings["max_sessions"]:
+            return _failed("resource_limit", "every browser session slot is in use", retryable=True)
+        return None
+
+    async def _open(
+        self, session: _Session, request: BrowserSessionRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[BrowserSession]:
+        engine_handle = EngineHandle(session.handle)
+        launch = EngineLaunch(self._settings["engine"], session.handle, request.profile)
+        launched = await self._engine.launch(launch, context)
+        if launched.outcome != "completed":
+            return _unsuccessful(launched)
+        if session.ending is None:
+            attached = await self._controller.attach(engine_handle, request, context)
+            if attached.outcome != "completed":
+                return _unsuccessful(attached)
+        if session.ending is not None:
+            # Lost or shut down while starting: the context may have been created after the cleanup detached.
+            await _quietly("detach", self._controller.detach(session.handle, None))
+            return _failed("interrupted", "the browser session ended while it was being created", "interrupted")
+        session.opened = True
+        loop = asyncio.get_running_loop()
+        session.backstop = loop.call_later(request.lifetime_ms / 1000, self._end, session, "expired")
+        return ProviderResult("completed", BrowserSession(session.handle, "open", session.profile_id))
+
+    def _lost(self, handle: str) -> None:
+        """The engine's report that a handle's browser disconnected; it must not raise into the engine."""
+        try:
+            session = self._sessions.get(handle)
+            if session is not None:
+                self._end(session, "interrupted")
+        except Exception as error:  # noqa: BLE001 - a callback failure must not reach the engine
+            logger.warning("browser loss handling failed (%s)", type(error).__name__)
+
+    def _end(self, session: _Session, state: FinalState) -> asyncio.Task[BrowserSession]:
+        """Start ending ``session`` once; later calls return the same ending."""
+        if session.ending is None:
+            session.ending = self._track(self._teardown(session, state))
+        return session.ending
+
+    async def _teardown(self, session: _Session, state: FinalState) -> BrowserSession:
+        if session.backstop is not None:
+            session.backstop.cancel()
+        final = BrowserSession(session.handle, state, session.profile_id)
+        try:
+            await _quietly("detach", self._controller.detach(session.handle, None))
+            await _quietly("terminate", self._engine.terminate(EngineHandle(session.handle), None))
+        finally:
+            del self._sessions[session.handle]
+            if session.opened:
+                self._final[session.handle] = final
+                while len(self._final) > FINAL_STATES_KEPT:
+                    self._final.popitem(last=False)
+        return final
+
+    def _track(self, coroutine: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
+        task = asyncio.ensure_future(coroutine)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    # Probe
+
+    async def _probe(self, context: LifecycleContext) -> Health:
+        deadline = context.deadline_monotonic - PROBE_STOP_RESERVE_S
+        if deadline <= time.monotonic():
+            return _unavailable("timeout", "the lifecycle deadline leaves no time to start and stop the probe browser")
+        handle = secrets.token_hex(16)
+        default = self._profiles[self._settings["default_profile"]]
+        step = "launch"
+        try:
+            started = time.monotonic()
+            launched = await self._engine.launch_within(
+                EngineLaunch(self._settings["engine"], handle, default), deadline, context.cancellation
+            )
+            if launched.outcome != "completed":
+                return _unavailable(
+                    launched.issues[0].code, f"the probe browser did not launch: {launched.issues[0].message}"
+                )
+            self.probe_startup_seconds = time.monotonic() - started
+            step = "reading the engine version"
+            version = self._engine.version(handle)
+            rejected: list[str] = []
+            for profile_id in self._settings["allowed_profiles"]:
+                step = f"checking profile {profile_id}"
+                problem = await self._profile_problem(handle, self._profiles[profile_id], version)
+                if problem is not None:
+                    rejected.append(f"{profile_id}: {problem}")
+            if rejected:
+                return _unavailable(
+                    "provider_unavailable", "the probe rejected browser profiles: " + "; ".join(rejected)
+                )
+            return Health(state="ready")
+        except Exception as error:  # noqa: BLE001 - a probe failure leaves the provider unavailable
+            logger.warning("browser probe failed at %s (%s)", step, type(error).__name__)
+            return _unavailable("internal_error", f"the browser probe failed at {step} ({type(error).__name__})")
+        finally:
+            self._track(_quietly("stop the probe browser", self._engine.terminate(EngineHandle(handle), None)))
+
+    async def _profile_problem(self, handle: str, profile: BrowserProfile, version: str) -> str | None:
+        if profile.user_agent is not None:
+            problem = user_agent_problem(profile.user_agent, version)
+            if problem is not None:
+                return problem
+        request = BrowserSessionRequest(profile, int(self._settings["session_lifetime_ms"]), transient=True)
+        attached = await self._controller.attach(EngineHandle(handle), request, None)
+        if attached.outcome != "completed":
+            return f"no browser context could be created ({attached.issues[0].message})"
+        try:
+            observed = await self._controller.identity(handle)
+        finally:
+            await self._controller.detach(handle, None)
+        if profile.user_agent is None:
+            problem = user_agent_problem(observed.user_agent, version)
+            if problem is not None:
+                return f"the engine's own user agent is unusable: {problem}"
+        return identity_problem(profile.user_agent or observed.user_agent, observed)
+
+
+def create(instance: InstanceSettings) -> BrowserProvider:
+    if instance.secret is not None or "credential_ref" in instance.settings:
+        raise ConfigurationProblem("/credential_ref", "the browser provider does not send credentials")
+    if "endpoint" in instance.settings:
+        raise ConfigurationProblem("/endpoint", "the browser provider has no endpoint")
+    if instance.network_scope is None:
+        raise ConfigurationProblem("/network_scope", "a network scope admitting the pages to browse is required")
+    settings = instance.settings["browser"]
+    engine_class = _ENGINES.get(settings["engine"])
+    if engine_class is None:
+        raise ConfigurationProblem("/browser/engine", "unknown browser engine")
+    engines = _CONTROLLERS.get(settings["controller"])
+    if engines is None:
+        raise ConfigurationProblem("/browser/controller", "unknown browser controller")
+    if settings["engine"] not in engines:
+        raise ConfigurationProblem("/browser/controller", "the controller cannot drive the configured engine")
+    try:
+        from grenslan.browser.worker import WorkerSettings
+    except ImportError:
+        raise ConfigurationProblem(
+            "/implementation", "the browser provider needs the optional 'browser' extra, which is not installed"
+        ) from None
+    profiles = {
+        name: profile_from_config(name, instance.browser_profiles[name]) for name in settings["allowed_profiles"]
+    }
+    engine = engine_class(
+        WorkerSettings(trust_anchors=(), local_data_bytes=int(instance.limits["max_temp_bytes"])),
+        NetworkPolicy.from_scope(instance.network_scope, retrieval=True),
+        resolver=instance.resolver,
+    )
+    return BrowserProvider(settings=settings, profiles=profiles, engine=engine, controller=PlaywrightController(engine))
+
+
+def implementation() -> Implementation:
+    return Implementation(
+        implementation_id=IMPLEMENTATION_ID,
+        family="browser",
+        factory=create,
+        manifest=MANIFEST,
+        settings_schema=SETTINGS_SCHEMA,
+    )

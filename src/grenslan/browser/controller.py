@@ -89,8 +89,9 @@ class PlaywrightController:
         self._attaching: set[str] = set()
 
     async def attach(
-        self, engine: EngineHandle, request: BrowserSessionRequest, context: ProviderExecutionContext
+        self, engine: EngineHandle, request: BrowserSessionRequest, context: ProviderExecutionContext | None
     ) -> ProviderResult[BrowserSession]:
+        """Create the handle's one context. ``context`` is not used, so a lifecycle call passes ``None``."""
         handle = engine.handle
         if handle in self._contexts or handle in self._attaching:
             return _failed("conflict", "the engine handle already has a browser context")
@@ -127,8 +128,11 @@ class PlaywrightController:
         brands = tuple((entry["brand"], entry["version"]) for entry in data["brands"])
         return ObservedIdentity(observed["ua"], brands, data["platform"], bool(data["mobile"]))
 
-    async def detach(self, session: Identifier, context: ProviderExecutionContext) -> ProviderResult[None]:
-        """Close the handle's context. An unknown or already detached handle completes as well."""
+    async def detach(self, session: Identifier, context: ProviderExecutionContext | None) -> ProviderResult[None]:
+        """Close the handle's context. An unknown or already detached handle completes as well.
+
+        ``context`` is not used, so a lifecycle call or a background cleanup passes ``None``.
+        """
         created = self._contexts.pop(session, None)
         if created is not None:
             await created.close()
