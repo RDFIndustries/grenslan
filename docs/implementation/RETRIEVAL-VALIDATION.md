@@ -7,7 +7,7 @@
 | Architecture | v0.1, Revision 12, Checkpoint 011 during this preflight; Revision 13, Checkpoint 012 adds AD-434 (§3.8) |
 | PRP-002 | Adopted by the maintainer, 2026-11-28 (§10) |
 | Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2), direct HTTP(S) acquisition (§3; proposals in §3.8 approved) and browser runtime (§5; proposals in §5.9 approved). Deferred by the maintainer until the rest of PRP-002 is complete: alternative browser evaluation (PRP-002 §10) |
-| Runtime acceptance | 16 verified, 64 partial, 44 unverified, of 124, after the R03 browser worker (§7.7): T-504 to T-507 verified, T-425, T-428 and T-432 partial ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
+| Runtime acceptance | 12 verified, 68 partial, 44 unverified, of 124, after the R03 browser worker (§7.7): T-504 to T-507 stay partial until the browser provider (R04) and the inference endpoints (PRP-005) use the resolver; T-425, T-428 and T-432 are partial ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
 
 ## 1. Foundation checkpoint (R-G01)
 
@@ -741,7 +741,7 @@ Each was fixed with a test that failed first (`eef7ac2`):
 
 - The hosts-file step, single-label plain routes and the system path for unrouted names without a default are shown by unit tests with in-memory transports (`tests/unit/network/test_resolver.py`), not in the namespace gate.
 - **R-G25 is reported PASS by the gate tooling, but covers only two of its three paths.** The browser worker portion runs once the worker exists (the R03 worker boundary, then R04). T-504 to T-507 are therefore partial, not verified.
-  - *2026-11-30:* the browser worker portion now runs, and R-G25 passes on all three paths (§7.7).
+  - *2026-11-30:* the browser worker portion now runs, and R-G25 passes on all three paths (§7.7). T-504 to T-507 remain partial: the browser provider (R04) and the inference endpoints (PRP-005) add outbound paths that the resolver must also govern.
 - DNSSEC validation is out of scope by the maintainer's decision.
 - The answer cache is shared by all consumers. That gives the same timing signal as a caching host resolver, and `max_entries: 0` removes it (SERVICE-CONFIGURATION.md D9).
 
@@ -749,8 +749,8 @@ Each was fixed with a test that failed first (`eef7ac2`):
 
 | Attribute | Value |
 |---|---|
-| Commits | `792a0c3`..`773bf3c` (branch `r03-2-browser-worker`, from `5ab23a3`) |
-| Gate reports | [`evidence/RETRIEVAL-GATES-2026-12-01-partial.md`](evidence/RETRIEVAL-GATES-2026-12-01-partial.md) (R-G14, R-G15, R-G25) and [`evidence/FOUNDATION-GATES-2026-12-01-partial.md`](evidence/FOUNDATION-GATES-2026-12-01-partial.md) (F-G17), both at `773bf3c`, clean tree |
+| Commits | `792a0c3`..`c906d64` (branch `r03-2-browser-worker`, from `5ab23a3`) |
+| Gate reports | [`evidence/RETRIEVAL-GATES-2026-12-01-partial-2.md`](evidence/RETRIEVAL-GATES-2026-12-01-partial-2.md) (R-G14, R-G15, R-G25), at `c906d64`, clean tree, and [`evidence/FOUNDATION-GATES-2026-12-01-partial.md`](evidence/FOUNDATION-GATES-2026-12-01-partial.md) (F-G17), at `773bf3c`, clean tree; `c906d64` changes only tests and records, not the launcher |
 | Host | The reference host of §1.1 (WSL2, Linux 5.15.167.4-microsoft-standard-WSL2, x86_64, Docker Engine 29.8.2). No AppArmor in this kernel |
 | Browser | Playwright for Python 1.65.2 and Chrome Headless Shell 159.0.8154.6 (§5.2), in the test image only (below) |
 
@@ -778,21 +778,21 @@ B7 found two things the worker design then changed:
 
 ### 7.7 Commands and results
 
-All on the host of §7.5. The gates ran at `773bf3c`, clean tree; `scripts/check.sh` ran with these records uncommitted.
+All on the host of §7.5. The retrieval gates ran at `c906d64` and F-G17 at `773bf3c`, each on a clean tree; `scripts/check.sh` ran with these records uncommitted.
 
 | Command | Result |
 |---|---|
-| `scripts/browser-gates.sh` | Builds `grenslan:gate` (`sha256:424b21b666b8…`) and the test image `grenslan:browser-test` (`sha256:31ef5d6c4012a9a4e4c728b864767d97a2179411a9d47a080e09ed27d5cd83f3`). Run 1, under `docker/seccomp.json` (`sha256:92879e126996…`) with `--network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 10001:10001`, small `/tmp`, `/dev/shm` and `/run` tmpfs mounts and nothing else: 133 passed, 1 skipped (the fail-closed test, which runs only in run 2), in 298 s. Run 2, the same flags under the generated `no-browser-sandbox` variant (`sha256:20049527bccd…`): `test_without_the_sandbox_rules_the_worker_fails_closed` passed. Both runs merged with a host run into the gate report: **R-G14 PASS (64 tests), R-G15 PASS (48), R-G25 PASS (22)**, exit 0 |
+| `scripts/browser-gates.sh` | Builds `grenslan:gate` (`sha256:51305c969ced…`) and the test image `grenslan:browser-test` (`sha256:59920a60c6365df86fa7cc9246bcf35b8f2da60a1a33ff91770d0db988edf125`). Run 1, under `docker/seccomp.json` (`sha256:92879e126996…`) with `--network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 10001:10001`, small `/tmp`, `/dev/shm` and `/run` tmpfs mounts and nothing else: 134 passed, 1 skipped (the fail-closed test, which runs only in run 2), in 306 s. Run 2, the same flags under the generated `no-browser-sandbox` variant (`sha256:20049527bccd…`): `test_without_the_sandbox_rules_the_worker_fails_closed` passed. Both runs merged with a host run into the gate report: **R-G14 PASS (64 tests), R-G15 PASS (48), R-G25 PASS (23)**, exit 0 |
 | `scripts/gate-evidence.sh --milestone foundation --gate F-G17` | **F-G17 PASS** (45 tests and the container smoke test against `grenslan:gate`), for the launcher at its new module path |
 | `python3 docker/apparmor.py --check`, `apparmor_parser -Q -K` | Current; compiles (§7.8) |
-| `scripts/check.sh --run-slow` | 2322 passed, 44 skipped (lock, ruff, format, mypy and the AppArmor `--check` clean). The 44 skips are the browser tests, which need the browser runtime and run only in the test image (`scripts/browser-gates.sh`, above) |
+| `scripts/check.sh --run-slow` | 2322 passed, 45 skipped (lock, ruff, format, mypy and the AppArmor `--check` clean). The 45 skips are the browser tests, which need the browser runtime and run only in the test image (`scripts/browser-gates.sh`, above) |
 
 The `/run` tmpfs (`mode=1777`) gives the tests a writable `HOME` and decoy files outside `/tmp` and `/dev/shm`, which the worker's private root replaces; decoys under `/tmp` would be hidden by the private `/tmp` alone and prove nothing. It adds no privilege or capability. The test image adds `iproute2` for the network-namespace fixtures.
 
 What the gates show, through a real sandboxed Chromium in the worker:
 - **R-G14.** Script, iframe, image, stylesheet, prefetch, `fetch`, XHR, WebSocket and redirect requests to a forbidden destination are each refused by the worker's proxy under their own name, and an IP-literal `fetch` too; the forbidden sentinel is never contacted; the permitted page loads and runs its script. Raw TCP, UDP, DNS and QUIC sockets from inside the worker's namespaces are unreachable, with a positive control: the same probe run outside the confinement reaches the sentinel by UDP and TCP (`test_raw_sockets_from_the_confined_namespace_are_unreachable`). That test, not the WebRTC one, is the evidence that UDP and STUN are denied at the kernel; `test_webrtc_gathers_no_candidates_to_the_sentinel` checks the browser's behaviour only. Plain HTTP, WebSocket and per-worker scopes are as in §5.5, now with end-to-end WebSocket fixtures.
 - **R-G15.** The renderer is sandboxed and no process carries `--no-sandbox`; without the sandbox rules the worker fails closed, and the failure names the sandbox self-test, so the launcher itself started. A page cannot read local files. The browser's view holds no `/run` secrets, no Docker-socket stand-in and no other worker's or the service's sockets; internal service ports are unreachable from the page and from the namespace. The worker sees no outside process, its `/proc` carries Docker's masks, the container runs with no capabilities and `NoNewPrivs`, the data-segment limit and heap flag reach the browser, and a stop ends every process, including one that left its process group.
-- **R-G25.** All three paths, now including the browser worker: names resolve only at the secure default, a routed name reaches only its route and fails closed when the route is down, a private answer is refused unless the scope allows it, and the browser resolves nothing itself. The stand-ins for the system resolver's nameservers, and the plain-DNS sentinel, received nothing, and the positive control shows a system lookup reaches the stand-ins (§7.2, correction).
+- **R-G25.** All three paths, now including the browser worker: names resolve only at the secure default, a routed name reaches only its route and fails closed when the route is down, a private answer is refused unless the scope allows it, a DoT default whose certificate does not carry the configured server name fails the navigation with a `tls` failure logged and nothing asked of any resolver (`test_browser_resolver_identity_failure_fails_the_navigation`, whose positive control loads the same page through the resolver expecting the certificate's name), and the browser resolves nothing itself. The identity test fails when the configured name is set to the certificate's own name, so it depends on the identity check. The stand-ins for the system resolver's nameservers, and the plain-DNS sentinel, received nothing, and the positive control shows a system lookup reaches the stand-ins (§7.2, correction).
 
 ### 7.8 AppArmor profile
 

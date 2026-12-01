@@ -36,8 +36,7 @@ def test_statuses_and_summary_agree() -> None:
     assert set(statuses) <= set(STATUSES)
     counts = {status: statuses.count(status) for status in STATUSES}
     summary = (
-        f"Verified: {counts['verified']} · Partial: {counts['partial']} · "
-        f"Unverified: {counts['unverified']} (of 124)"
+        f"Verified: {counts['verified']} · Partial: {counts['partial']} · Unverified: {counts['unverified']} (of 124)"
     )
     assert summary in STATUS.read_text(encoding="utf-8")
     assert sum(counts.values()) == 124

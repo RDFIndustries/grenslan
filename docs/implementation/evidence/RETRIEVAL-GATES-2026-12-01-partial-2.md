@@ -10,7 +10,7 @@ Configuration is fixture configuration only; no secrets are recorded.
 
 | Fact | Value |
 |---|---|
-| timestamp_utc | 2026-12-01T00:55:31Z |
+| timestamp_utc | 2026-12-01T01:32:46Z |
 | os | Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39 |
 | kernel | 5.15.167.4-microsoft-standard-WSL2 |
 | python | 3.12.3 |
@@ -22,15 +22,15 @@ Configuration is fixture configuration only; no secrets are recorded.
 | httpx2 | 2.16.2 |
 | mcp_protocol_revision | 2026-07-28 |
 | searxng_build | 2026.9.21+df67eb6c2 |
-| git_commit | 773bf3c1e1fe4db5bbc3a4dd4dbf5a5a6290c448 |
+| git_commit | c906d64da0291a2dac713573d59b5dfe4ded38b5 |
 | git_tree_clean | yes |
-| imported run image | sha256:31ef5d6c4012a9a4e4c728b864767d97a2179411a9d47a080e09ed27d5cd83f3 |
+| imported run image | sha256:59920a60c6365df86fa7cc9246bcf35b8f2da60a1a33ff91770d0db988edf125 |
 | imported run command | docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m --shm-size=256m --tmpfs /run:rw,nosuid,nodev,size=16m,mode=1777 -e HOME=/run --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 --security-opt seccomp=docker/seccomp.json -v /home/sage/grenslan/pyproject.toml:/src/pyproject.toml:ro -v /home/sage/grenslan/tests:/src/tests:ro -v /home/sage/grenslan/scripts:/src/scripts:ro -v /home/sage/grenslan/evidence/browser:/results -w /src grenslan:browser-test pytest -p no:cacheprovider --gate=R-G14 --gate=R-G15 --gate=R-G25 --run-slow -q --gate-results=/results/results.json --ignore=tests/integration/gates/test_independent_client.py --ignore=tests/unit/contracts --ignore=tests/unit/packaging |
-| imported run date | 2026-12-01T00:50:07Z |
+| imported run date | 2026-12-01T01:27:16Z |
 | imported run seccomp profile | sha256:92879e126996f1fcae3f2d3c8246ac44125c76abc70187c34758194a599487c0 (docker/seccomp.json) |
-| imported run 2 image | sha256:31ef5d6c4012a9a4e4c728b864767d97a2179411a9d47a080e09ed27d5cd83f3 |
+| imported run 2 image | sha256:59920a60c6365df86fa7cc9246bcf35b8f2da60a1a33ff91770d0db988edf125 |
 | imported run 2 command | docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m --shm-size=256m --tmpfs /run:rw,nosuid,nodev,size=16m,mode=1777 -e HOME=/run -e GRENSLAN_SECCOMP_VARIANT=no-browser-sandbox --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 --security-opt seccomp=evidence/browser/seccomp-no-browser-sandbox.json -v /home/sage/grenslan/pyproject.toml:/src/pyproject.toml:ro -v /home/sage/grenslan/tests:/src/tests:ro -v /home/sage/grenslan/scripts:/src/scripts:ro -v /home/sage/grenslan/evidence/browser:/results -w /src grenslan:browser-test pytest -p no:cacheprovider --gate=R-G15 -q --gate-results=/results/results-no-browser-sandbox.json tests/integration/browser/test_browser_isolation.py::test_without_the_sandbox_rules_the_worker_fails_closed |
-| imported run 2 date | 2026-12-01T00:55:19Z |
+| imported run 2 date | 2026-12-01T01:32:35Z |
 | imported run 2 seccomp profile | sha256:20049527bccd65135b3fdcab7292ceb0dca328f52ea194ee435f6cc8b1a4e82a (evidence/browser/seccomp-no-browser-sandbox.json) |
 
 ## Summary
@@ -39,7 +39,7 @@ Configuration is fixture configuration only; no secrets are recorded.
 |---|---|---|---|
 | R-G14 | PASS | 64 / 0 / 0 | none |
 | R-G15 | PASS | 48 / 0 / 0 | none |
-| R-G25 | PASS | 22 / 0 / 0 | none |
+| R-G25 | PASS | 23 / 0 / 0 | none |
 
 ## R-G14: PASS
 
@@ -213,6 +213,7 @@ Tests (the description states what each asserts, including what must not happen)
 |---|---|---|
 | `tests/integration/browser/test_browser_resolver.py::test_browser_names_resolve_only_at_the_secure_default` | PASS | A page on ``public.test`` loads; only the DoT default was asked, and no plain DNS left the test process. |
 | `tests/integration/browser/test_browser_resolver.py::test_browser_routed_name_reaches_only_its_route_and_fails_closed` | PASS | A routed name loads while its route is up; with it down, navigation fails and no other resolver is asked. |
+| `tests/integration/browser/test_browser_resolver.py::test_browser_resolver_identity_failure_fails_the_navigation` | PASS | With a DoT default whose certificate does not name the configured server name, the navigation fails. |
 | `tests/integration/browser/test_browser_resolver.py::test_browser_private_answer_is_refused_unless_allowed` | PASS | A name the default resolver answers with a private address is refused, untouched, unless the scope allows it. |
 | `tests/integration/browser/test_browser_resolver.py::test_browser_resolves_nothing_itself` | PASS | A page ``fetch`` to a name only the system resolver can answer fails; the proxy was given the name. |
 | `tests/unit/network/test_resolver_boundaries.py::test_secure_default_leaves_the_plain_dns_sentinel_untouched[client-dot]` | PASS | — |
@@ -242,5 +243,6 @@ Negative assertions (tests asserting that something must not happen):
 - `tests/unit/network/test_resolver_boundaries.py::test_private_answer_is_denied_unless_the_destination_allows_it`: a private answer reaches no private address unless the destination allows private addresses (PASS)
 - `tests/integration/browser/test_browser_resolver.py::test_browser_names_resolve_only_at_the_secure_default`: a browser page's names are asked only of the DoT default: the plain-DNS sentinel and the stand-ins for the system resolver's nameservers are asked nothing and getaddrinfo is never given a name, while a system lookup made afterwards does reach a stand-in (PASS)
 - `tests/integration/browser/test_browser_resolver.py::test_browser_routed_name_reaches_only_its_route_and_fails_closed`: a browser's routed name loads through its route and, with the route's resolver down, fails at that route without any query to the default resolver, the plain-DNS sentinel or the system resolver's stand-ins (PASS)
+- `tests/integration/browser/test_browser_resolver.py::test_browser_resolver_identity_failure_fails_the_navigation`: with a DoT default whose certificate does not carry the configured server name, a browser navigation fails: the service resolver logs a tls failure at the default, the DoT server is asked nothing, nothing is served, and the customer resolver, the plain-DNS sentinel, the system resolver's stand-ins and getaddrinfo see no name, while the same page loads through the resolver that expects the certificate's name (PASS)
 - `tests/integration/browser/test_browser_resolver.py::test_browser_private_answer_is_refused_unless_allowed`: a browser navigation to a name answered with a private address is refused without contact to that address unless the destination allows private addresses, when it loads (PASS)
 - `tests/integration/browser/test_browser_resolver.py::test_browser_resolves_nothing_itself`: a browser page's fetch to a name only the system resolver can answer fails: the proxy is given the name, not an address, the service resolver's DoT default returns no address for it, the proxy refuses the connection, and the system resolver's stand-ins are not asked (PASS)
