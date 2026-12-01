@@ -333,7 +333,8 @@ def test_page_cannot_read_local_files() -> None:
                 script = f"<script>setTimeout(() => {{ location.href = '{target}'; }}, 100);</script>"
                 page_url = lab.page(f"/navigate-{number}.html", f"<!doctype html><title>navigate</title>{script}")
                 navigations[target] = (page_url, *(await navigated_to(browser, page_url)))
-            own = worker.directory / "tmp" / "own.txt"
+            # The worker directory itself is bound into the view; its tmp/ is a tmpfs only the browser sees.
+            own = worker.directory / "own.txt"
             own.write_text("own file", encoding="ascii")
             own_error = await navigation_error(browser, f"file://{own}")
             secret_error = await navigation_error(browser, f"file://{secret}")

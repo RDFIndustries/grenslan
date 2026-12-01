@@ -9,7 +9,6 @@ browser: stand-ins hang in place of the real steps.
 from __future__ import annotations
 
 import asyncio
-import os
 import secrets
 import sys
 import time
@@ -47,14 +46,10 @@ async def test_a_hanging_certutil_fails_the_start_within_the_startup_timeout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     marker = f"grenslan-hanging-certutil-{secrets.token_hex(8)}"
-    stand_ins = tmp_path / "bin"
-    stand_ins.mkdir()
-    certutil = stand_ins / "certutil"
-    certutil.write_text(f"#!/bin/sh\nexec {sys.executable} -c 'import time; time.sleep(3600)' {marker}\n")
-    certutil.chmod(0o755)
+    # Extra arguments after ``-c`` code only reach its sys.argv, so this stand-in takes certutil's and hangs.
+    monkeypatch.setattr(worker_module, "CERTUTIL", (sys.executable, "-c", "import time; time.sleep(3600)", marker))
     browsers = tmp_path / "browsers"
     browsers.mkdir()
-    monkeypatch.setenv("PATH", f"{stand_ins}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(browsers))
     worker = BrowserWorker(
         WorkerSettings(trust_anchors=(), runtime_parent=tmp_path, startup_timeout_s=1),

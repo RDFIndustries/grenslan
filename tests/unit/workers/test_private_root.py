@@ -390,19 +390,24 @@ def test_private_proc_masks_the_paths_docker_masks(tmp_path: Path, worker: Path)
 
 
 # Runs the launcher from a mount namespace of its own in which a tmpfs is mounted at argv[1], so the
-# launcher inherits that mount as a submount of a path it binds.
+# launcher inherits that mount as a submount of a path it binds. The namespaces are entered with the one
+# flag combination the container's seccomp profile admits for this (the launcher's own).
 WITH_SUBMOUNT = """
 import os, sys
 from grenslan.workers.confine import MS_NODEV, MS_NOSUID, MS_PRIVATE, MS_REC, _Mounts
 uid, gid = os.getuid(), os.getgid()
-os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS)
+os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNET | os.CLONE_NEWNS | os.CLONE_NEWPID)
 for name, text in (("setgroups", "deny"), ("uid_map", f"{uid} {uid} 1"), ("gid_map", f"{gid} {gid} 1")):
     with open(f"/proc/self/{name}", "w") as handle:
         handle.write(text)
 mounts = _Mounts()
 mounts.mount(None, "/", None, MS_REC | MS_PRIVATE)
 mounts.mount("tmpfs", sys.argv[1], "tmpfs", MS_NOSUID | MS_NODEV, "size=1m")
-os.execv(sys.executable, [sys.executable, "-m", "grenslan.workers.confine", *sys.argv[2:]])
+# The new PID namespace holds the next child, so the launcher runs as that child.
+child = os.fork()
+if child == 0:
+    os.execv(sys.executable, [sys.executable, "-m", "grenslan.workers.confine", *sys.argv[2:]])
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
 """
 
 

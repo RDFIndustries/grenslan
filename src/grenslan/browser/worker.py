@@ -84,6 +84,8 @@ from grenslan.workers.confine import ETC_ALLOWLIST, NAMESPACE_UNAVAILABLE
 logger = logging.getLogger(__name__)
 
 LAUNCH_SERVER = Path(__file__).with_name("launch_server.js")
+# The NSS tool that builds the browser's trust store (Debian's libnss3-tools).
+CERTUTIL: tuple[str, ...] = ("certutil",)
 RELAY_PORT = 3128
 CONTROL_PORT_RANGE = (20000, 60000)
 STOP_GRACE_SECONDS = 5.0
@@ -425,10 +427,10 @@ class BrowserWorker:
         }
 
     async def _build_trust_store(self, database: Path) -> None:
-        commands = [["certutil", "-N", "--empty-password", "-d", f"sql:{database}"]]
+        commands = [[*CERTUTIL, "-N", "--empty-password", "-d", f"sql:{database}"]]
         for number, anchor in enumerate(self._settings.trust_anchors):
             commands.append(
-                ["certutil", "-A", "-t", "C,,", "-n", f"anchor-{number}", "-i", str(anchor), "-d", f"sql:{database}"]
+                [*CERTUTIL, "-A", "-t", "C,,", "-n", f"anchor-{number}", "-i", str(anchor), "-d", f"sql:{database}"]
             )
         for command in commands:
             try:
