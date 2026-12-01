@@ -166,6 +166,11 @@ class EgressProxy:
         await client.send(chunk)
         return True
 
+    async def _send_upstream(self, upstream: httpcore2.AsyncNetworkStream, chunk: bytes) -> bool:
+        """Send ``chunk`` from the client upstream; False ends the tunnel."""
+        await upstream.write(chunk)
+        return True
+
     async def _relay(
         self, client: SocketStream, upstream: httpcore2.AsyncNetworkStream, *, both_ways: bool = True
     ) -> None:
@@ -186,7 +191,8 @@ class EgressProxy:
                     except (anyio.EndOfStream, anyio.BrokenResourceError):
                         break
                     active()
-                    await upstream.write(chunk)
+                    if not await self._send_upstream(upstream, chunk):
+                        break
                 tasks.cancel_scope.cancel()
 
             async def inward() -> None:

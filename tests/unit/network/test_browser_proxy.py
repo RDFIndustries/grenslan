@@ -17,6 +17,7 @@ carries public-looking fixture addresses, so nothing leaves the host:
 from __future__ import annotations
 
 import logging
+import os
 import ssl
 import tempfile
 import time
@@ -43,6 +44,8 @@ pytestmark = pytest.mark.gate("R-G14")
 ALLOWED, PLAIN, OTHER = "9.9.9.10", "9.9.9.11", "9.9.9.12"
 ADDRESSES = [ALLOWED, PLAIN, OTHER]
 WORKER = "worker-7"
+# The PID namespace this test runs in, which its clients of the proxy share.
+OWN_NAMESPACE = os.readlink("/proc/self/ns/pid")
 
 POLICY = NetworkPolicy.from_scope(
     {
@@ -70,7 +73,8 @@ class Lab:
         context.load_cert_chain(str(self.tls.cert_file), str(self.tls.key_file))
         return context
 
-    def proxy(self, **overrides: Any) -> BrowserEgressProxy:
+    def proxy(self, *, namespace: str | None = OWN_NAMESPACE, **overrides: Any) -> BrowserEgressProxy:
+        """A proxy that admits clients in PID namespace ``namespace``: by default this test's own, None for none."""
         settings: dict[str, Any] = {
             "connect_timeout": 3,
             "idle_timeout": 2,
@@ -78,7 +82,10 @@ class Lab:
             "max_bytes": 1_000_000,
             "worker_id": WORKER,
         } | overrides
-        return BrowserEgressProxy(POLICY, resolver=self.resolver, **settings)
+        proxy = BrowserEgressProxy(POLICY, resolver=self.resolver, **settings)
+        if namespace is not None:
+            proxy.admit_pid_namespace(namespace)
+        return proxy
 
     @asynccontextmanager
     async def running(self, proxy: BrowserEgressProxy) -> AsyncIterator[Path]:
@@ -130,11 +137,18 @@ async def connect(path: Path, authority: str) -> tuple[SocketStream, bytes]:
 
 
 async def tls_exchange(
-    stream: SocketStream, context: ssl.SSLContext, hostname: str, request: bytes, *, byte_at_a_time: bool = False
+    stream: SocketStream,
+    context: ssl.SSLContext,
+    hostname: str,
+    request: bytes,
+    *,
+    byte_at_a_time: bool = False,
+    prefix: bytes = b"",
 ) -> bytes:
     """Run TLS over ``stream``, send ``request`` and return the decrypted response.
 
-    With ``byte_at_a_time`` the ClientHello is sent one byte per write.
+    With ``byte_at_a_time`` the ClientHello is sent one byte per write. A
+    ``prefix`` is sent in the same write as the ClientHello, before it.
     """
     incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
     tls = context.wrap_bio(incoming, outgoing, server_hostname=hostname)
@@ -143,7 +157,9 @@ async def tls_exchange(
     async def flush() -> None:
         nonlocal first
         data = outgoing.read()
-        if data and first and byte_at_a_time:
+        if data and first and prefix:
+            await stream.send(prefix + data)
+        elif data and first and byte_at_a_time:
             for byte in data:
                 await stream.send(bytes([byte]))
                 await anyio.sleep(0.001)
@@ -151,12 +167,23 @@ async def tls_exchange(
             await stream.send(data)
         first = first and not data
 
+    reply = bytearray()  # with a prefix, the proxy's answer to it, which precedes the TLS records
+
     async def fill() -> bool:
         try:
-            incoming.write(await stream.receive())
+            data = await stream.receive()
         except (anyio.EndOfStream, anyio.BrokenResourceError):
             incoming.write_eof()
             return False
+        if prefix and b"\r\n\r\n" not in reply:
+            reply.extend(data)
+            if b"\r\n\r\n" not in reply:
+                return True
+            head, _, data = bytes(reply).partition(b"\r\n\r\n")
+            reply[:] = head + b"\r\n\r\n"
+            if not head.startswith(b"HTTP/1.1 200"):
+                raise AssertionError(f"the proxy answered {head!r}")
+        incoming.write(data)
         return True
 
     with anyio.fail_after(10):
@@ -715,7 +742,8 @@ async def _declined_huge(lab: Lab, monkeypatch: pytest.MonkeyPatch) -> dict[str,
         upstream.start_soon(listener.serve, streaming)
         async with lab.running(proxy) as path:
             stream, _ = await connect(path, "plain.test:80")
-            await stream.send(upgrade_request("plain.test", "/echo", key=new_key()))
+            request = upgrade_request("plain.test", "/echo", key=new_key())
+            await stream.send(request)
             started = time.monotonic()
             received = await read_all(stream)
             elapsed = time.monotonic() - started
@@ -725,14 +753,254 @@ async def _declined_huge(lab: Lab, monkeypatch: pytest.MonkeyPatch) -> dict[str,
         "elapsed": elapsed,
         "delivered": delivered,
         "returned": proxy.bytes_returned,
-        "sent": sent,
+        "sent": proxy.bytes_sent,
+        "request": request,
+        "streamed": sent,
     }
 
 
 def test_declined_upgrade_body_is_streamed_within_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     observed = in_lab(lambda lab: _declined_huge(lab, monkeypatch))
     assert observed["received"].startswith(b"HTTP/1.1 200")
-    assert len(observed["received"]) == 1000  # the body is streamed until the budget is spent
+    # The upgrade request sent upstream and the body streamed back share the budget until it is spent.
+    assert observed["sent"] == len(observed["request"])
+    assert len(observed["received"]) == 1000 - observed["sent"]
     assert observed["returned"] == len(observed["received"])
     assert observed["elapsed"] < 1.5  # closed when the budget ran out, not at the idle timeout
     assert max(observed["delivered"]) <= 65536  # never more than one read chunk held at a time
+
+
+async def _outside_peer(lab: Lab, caplog: pytest.LogCaptureFixture, namespace: str | None) -> dict[str, Any]:
+    with sentinel((ALLOWED,), port=443) as upstream:
+        async with lab.running(lab.proxy(namespace=namespace)) as path:
+            stream = await anyio.connect_unix(path)
+            await stream.send(b"CONNECT allowed.test:443 HTTP/1.1\r\nHost: allowed.test:443\r\n\r\n")
+            reply = await read_all(stream)
+        upstream.assert_untouched()
+    messages = [record.getMessage() for record in caplog.records if record.name.startswith("grenslan.network")]
+    return {
+        "reply": reply,
+        "contacts": len(upstream.contacts),
+        "lookups": lab.resolver.lookups,
+        "messages": messages,
+        "pid": os.getpid(),
+    }
+
+
+@pytest.mark.parametrize("namespace", [None, "pid:[1]"], ids=["no-namespace-yet", "another-namespace"])
+def test_a_client_outside_the_worker_s_pid_namespace_is_refused_without_contact(
+    caplog: pytest.LogCaptureFixture, namespace: str | None
+) -> None:
+    caplog.set_level(logging.WARNING, logger="grenslan.network")
+    observed = in_lab(lambda lab: _outside_peer(lab, caplog, namespace))
+    assert observed["reply"] == b""  # closed without any answer, so never a 200
+    assert observed["contacts"] == 0
+    assert observed["lookups"] == []
+    [message] = observed["messages"]
+    assert f"worker={WORKER}" in message
+    assert f"peer_pid={observed['pid']}" in message
+    assert "PID namespace" in message
+
+
+@asynccontextmanager
+async def sink(host: str, port: int, received: list[int]) -> AsyncIterator[None]:
+    """A TCP upstream that reads and counts everything it is sent and never answers."""
+
+    async def serve(connection: SocketStream) -> None:
+        async with connection:
+            with suppress(anyio.EndOfStream, anyio.BrokenResourceError, anyio.ClosedResourceError):
+                while True:
+                    received[0] += len(await connection.receive())
+
+    listener = await anyio.create_tcp_listener(local_host=host, local_port=port)
+    async with anyio.create_task_group() as upstream:
+        upstream.start_soon(listener.serve, serve)
+        try:
+            yield
+        finally:
+            await anyio.sleep(0.2)
+            upstream.cancel_scope.cancel()
+
+
+UPLOAD_BUDGET = 20_000
+
+
+async def _upload(lab: Lab, caplog: pytest.LogCaptureFixture) -> dict[str, Any]:
+    received = [0]
+    proxy = lab.proxy(max_bytes=UPLOAD_BUDGET, idle_timeout=5)
+    async with sink(ALLOWED, 443, received), lab.running(proxy) as path:
+        stream, head = await connect(path, "allowed.test:443")
+        started = time.monotonic()
+        with suppress(anyio.BrokenResourceError, anyio.ClosedResourceError):
+            # A TLS record header, then far more than the budget, in several writes.
+            await stream.send(b"\x16\x03\x01")
+            for _ in range(10):
+                await stream.send(b"u" * 10_000)
+                await anyio.sleep(0.01)
+        rest = await read_all(stream)
+        elapsed = time.monotonic() - started
+    messages = [record.getMessage() for record in caplog.records if record.name.startswith("grenslan.network")]
+    return {
+        "head": head,
+        "rest": rest,
+        "elapsed": elapsed,
+        "received": received[0],
+        "sent": proxy.bytes_sent,
+        "messages": messages,
+    }
+
+
+def test_an_upload_beyond_the_byte_budget_is_cut_off_and_logged(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING, logger="grenslan.network")
+    observed = in_lab(lambda lab: _upload(lab, caplog))
+    assert observed["head"].startswith(b"HTTP/1.1 200")
+    assert observed["rest"] == b""
+    assert 0 < observed["received"] <= UPLOAD_BUDGET
+    assert observed["sent"] == observed["received"]
+    assert observed["elapsed"] < 4  # closed when the budget ran out, not at the idle timeout
+    assert any(
+        "byte budget is exhausted" in message and "host=allowed.test" in message for message in observed["messages"]
+    )
+
+
+async def _large_body(lab: Lab, caplog: pytest.LogCaptureFixture) -> dict[str, Any]:
+    with plain_fixture_server(host=PLAIN, port=80) as server:
+        proxy = lab.proxy(max_bytes=UPLOAD_BUDGET)
+        async with lab.running(proxy) as path:
+            stream = await anyio.connect_unix(path)
+            body = b"b" * (UPLOAD_BUDGET * 2)
+            with suppress(anyio.BrokenResourceError, anyio.ClosedResourceError):
+                await stream.send(
+                    b"POST http://plain.test/upload HTTP/1.1\r\nHost: plain.test\r\n"
+                    + f"Content-Length: {len(body)}\r\n\r\n".encode()
+                    + body
+                )
+            response = await read_all(stream)
+        messages = [record.getMessage() for record in caplog.records if record.name.startswith("grenslan.network")]
+        return {
+            "response": response,
+            "seen": [seen.path for seen in server.routes.seen],
+            "sent": proxy.bytes_sent,
+            "messages": messages,
+        }
+
+
+def test_a_plain_http_request_body_beyond_the_byte_budget_is_refused(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING, logger="grenslan.network")
+    observed = in_lab(lambda lab: _large_body(lab, caplog))
+    assert observed["response"].startswith(b"HTTP/1.1 403")
+    assert observed["seen"] == []
+    assert observed["sent"] == 0
+    assert any(
+        "byte budget is exhausted" in message and "host=plain.test" in message for message in observed["messages"]
+    )
+
+
+async def _spent_before_connect(lab: Lab) -> dict[str, Any]:
+    received = [0]
+    proxy = lab.proxy(max_bytes=UPLOAD_BUDGET, idle_timeout=5)
+    async with sink(ALLOWED, 443, received), lab.running(proxy) as path:
+        first, _ = await connect(path, "allowed.test:443")
+        second, second_head = await connect(path, "allowed.test:443")
+        # The first tunnel spends the whole budget after the second was admitted.
+        with suppress(anyio.BrokenResourceError, anyio.ClosedResourceError):
+            await first.send(b"\x16\x03\x01" + b"u" * (UPLOAD_BUDGET * 2))
+        await read_all(first)
+        connections_before = received[0]
+        with suppress(anyio.BrokenResourceError, anyio.ClosedResourceError):
+            await second.send(b"\x16\x03\x01hello")
+        rest = await read_all(second)
+    return {"second_head": second_head, "rest": rest, "before": connections_before, "after": received[0]}
+
+
+def test_a_tunnel_admitted_before_the_budget_ran_out_opens_no_upstream_connection() -> None:
+    observed = in_lab(_spent_before_connect)
+    assert observed["second_head"].startswith(b"HTTP/1.1 200")
+    assert observed["rest"] == b""
+    assert observed["after"] == observed["before"]  # nothing of the second tunnel reached upstream
+
+
+async def _split_upgrade(lab: Lab) -> dict[str, Any]:
+    with websocket_echo(PLAIN, 80, tls=None) as echo:
+        async with lab.running(lab.proxy(idle_timeout=5)) as path:
+            stream, head = await connect(path, "plain.test:80")
+            request = upgrade_request("plain.test", "/echo", key=new_key())
+            for piece in (request[:3], request[3:20], request[20:-2], request[-2:]):
+                await stream.send(piece)
+                await anyio.sleep(0.05)
+            reply = await read_head(stream)
+            await stream.send(text_frame("split"))
+            data = reply.partition(b"\r\n\r\n")[2]
+            with anyio.fail_after(5):
+                while (parsed := parse_frame(data)) is None:
+                    data += await stream.receive()
+            await stream.aclose()
+        return {"head": head, "reply": reply, "echoed": parsed[1].decode(), "connections": echo.connections}
+
+
+def test_websocket_upgrade_split_across_writes_is_classified_once() -> None:
+    observed = in_lab(_split_upgrade)
+    assert observed["head"].startswith(b"HTTP/1.1 200")
+    assert observed["reply"].startswith(b"HTTP/1.1 101")
+    assert observed["echoed"] == "split"
+    assert observed["connections"] == 1
+
+
+async def _dribble(lab: Lab) -> dict[str, Any]:
+    with websocket_echo(PLAIN, 80, tls=None) as echo:
+        async with lab.running(lab.proxy(idle_timeout=1)) as path:
+            stream, head = await connect(path, "plain.test:80")
+            started = time.monotonic()
+            closed_after: float | None = None
+            request = upgrade_request("plain.test", "/echo", key=new_key())
+            try:
+                # Each byte arrives well within the idle timeout, but the head never completes.
+                for byte in request[:-4]:
+                    await stream.send(bytes([byte]))
+                    await anyio.sleep(0.05)
+                    if time.monotonic() - started > 4:
+                        break
+                rest = await read_all(stream)
+            except (anyio.BrokenResourceError, anyio.ClosedResourceError):
+                rest = b""
+            closed_after = time.monotonic() - started
+        return {"head": head, "rest": rest, "closed_after": closed_after, "connections": echo.connections}
+
+
+def test_a_dribbling_client_is_refused_within_the_idle_timeout_without_upstream() -> None:
+    observed = in_lab(_dribble)
+    assert observed["head"].startswith(b"HTTP/1.1 200")
+    assert observed["rest"] == b""
+    assert observed["closed_after"] < 2.5  # the classification deadline is not reset by each byte
+    assert observed["connections"] == 0
+
+
+async def _connect_with_first_bytes(lab: Lab) -> dict[str, Any]:
+    with fixture_server(lab.tls, host=ALLOWED, port=443) as server, websocket_echo(PLAIN, 80, tls=None) as echo:
+        async with lab.running(lab.proxy()) as path:
+            stream = await anyio.connect_unix(path)
+            connect_head = b"CONNECT allowed.test:443 HTTP/1.1\r\nHost: allowed.test:443\r\n\r\n"
+            raw = await tls_exchange(stream, lab.tls.client_context(), "allowed.test", GET_SECURE, prefix=connect_head)
+            stream = await anyio.connect_unix(path)
+            await stream.send(
+                b"CONNECT plain.test:80 HTTP/1.1\r\nHost: plain.test:80\r\n\r\n"
+                + upgrade_request("plain.test", "/echo", key=new_key())
+            )
+            upgrade_reply = await read_head(stream)
+            if b"HTTP/1.1 101" not in upgrade_reply:
+                upgrade_reply += await read_head(stream)
+            await stream.aclose()
+        return {
+            "tls": raw,
+            "seen": [seen.path for seen in server.routes.seen],
+            "upgrade": upgrade_reply,
+            "connections": echo.connections,
+        }
+
+
+def test_connect_head_and_first_tunnel_bytes_in_one_write_are_both_handled() -> None:
+    observed = in_lab(_connect_with_first_bytes)
+    assert observed["tls"].endswith(b"\r\n\r\nok")
+    assert observed["seen"] == ["/secure"]
+    assert observed["upgrade"].startswith(b"HTTP/1.1 200 Connection established\r\n\r\nHTTP/1.1 101")
+    assert observed["connections"] == 1
