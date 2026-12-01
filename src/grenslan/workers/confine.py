@@ -13,9 +13,10 @@ it.
 
 Two options serve workers that need more than an outbound route.
 ``--control-socket`` with ``--control-port`` adds one inbound channel: an
-owner-only Unix socket, created in the caller's filesystem view, each of whose
-connections is relayed to ``127.0.0.1:<control port>`` inside the namespaces
-and to nothing else. ``--rlimit-data`` sets the data-segment limit in the
+owner-only Unix socket, created in the caller's filesystem view (under
+``--private-root``, after the pivot, at a bound path the caller also sees),
+each of whose connections is relayed to ``127.0.0.1:<control port>`` inside
+the namespaces and to nothing else. ``--rlimit-data`` sets the data-segment limit in the
 process that starts the command, so the command inherits it. The command
 stays in the launcher's process group, so a caller that signals the
 launcher's group reaches every descendant that stays in it. Without
