@@ -3,11 +3,11 @@
 | Attribute | Value |
 |---|---|
 | Date | 2026-11-29 (UTC) |
-| Scope | PRP-002 §5 R01: foundation checkpoint (gate R-G01), the shared controlled test fixtures, the direct HTTP(S) acquisition preflight and the browser runtime preflight. R02, the direct HTTP(S) retrieval provider, records its results in §6; the service-wide resolver of R03 (AD-434) in §7 |
+| Scope | PRP-002 §5 R01: foundation checkpoint (gate R-G01), the shared controlled test fixtures, the direct HTTP(S) acquisition preflight and the browser runtime preflight. R02, the direct HTTP(S) retrieval provider, records its results in §6; R03, the service-wide resolver (AD-434) and the confined browser worker, in §7 |
 | Architecture | v0.1, Revision 12, Checkpoint 011 during this preflight; Revision 13, Checkpoint 012 adds AD-434 (§3.8) |
 | PRP-002 | Adopted by the maintainer, 2026-11-28 (§10) |
 | Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2), direct HTTP(S) acquisition (§3; proposals in §3.8 approved) and browser runtime (§5; proposals in §5.9 approved). Deferred by the maintainer until the rest of PRP-002 is complete: alternative browser evaluation (PRP-002 §10) |
-| Runtime acceptance | 12 verified, 65 partial, 47 unverified, of 124, after the R03 resolver (§7): T-504 to T-507 are partial, pending the browser worker portion ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
+| Runtime acceptance | 16 verified, 64 partial, 44 unverified, of 124, after the R03 browser worker (§7.7): T-504 to T-507 verified, T-425, T-428 and T-432 partial ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
 
 ## 1. Foundation checkpoint (R-G01)
 
@@ -492,7 +492,7 @@ Proposed acceptance criteria:
 
 ## 4. Open items carried into retrieval
 
-- **Ubuntu 23.10+ AppArmor.** The maintainer decided on 2026-11-29 to ship and require an explicit `grenslan` AppArmor profile (docker-default plus `abi <abi/4.0>,` and `userns,`; `mqueue,` only if tests show it is used). It is generated and parse-checked in §5.7. No host with AppArmor is available: the reference host and the maintainer's laptop both run stock WSL2 kernels without AppArmor. The profile's AppArmor-dependent behaviour therefore remains unverified, and the release documentation must say so. Seccomp and the Chromium sandbox can be tested on the reference host.
+- **Ubuntu 23.10+ AppArmor.** The maintainer decided on 2026-11-29 to ship and require an explicit `grenslan` AppArmor profile (docker-default plus `abi <abi/4.0>,` and `userns,`; `mqueue,` only if tests show it is used). It is generated and parse-checked in §5.7. No host with AppArmor is available: the reference host and the maintainer's laptop both run stock WSL2 kernels without AppArmor. The profile's AppArmor-dependent behaviour therefore remains unverified, and the release documentation must say so. Seccomp and the Chromium sandbox can be tested on the reference host. Since 2026-11-30 the profile is shipped as `docker/grenslan.apparmor`, with the mount rules the worker's private root needs (§7.8); it remains unverified.
 - **Untested hosts:** arm64, rootless Docker, and Windows and macOS Docker (FOUNDATION-HANDOFF §6).
 - **Retrieval gates.** R-G02, R-G12 and R-G13 pass at the direct-provider level (§6). The other retrieval gates have no evidence yet and are reported NOT RUN.
 
@@ -611,7 +611,7 @@ In every case a sibling process kept running, the fixture server and the worker'
 
 `apparmor_profile.py` renders `grenslan.apparmor` from Docker's default container profile: `baseTemplate` in `github.com/moby/profiles` `apparmor/template.go` at `apparmor/v0.2.2`, the version Docker Engine 29.8.2 vendors (Apache-2.0; SHA-256 `cce1c730656ad73cb04b19bf25caa2351732a00e04a06eeaf3010105e1ba6a57`, vendored unchanged). It uses Docker's own values for the template fields, names the profile `grenslan`, declares `abi <abi/4.0>,` (the comment above `baseTemplate` in the same file, at that tag, says that ABIs above 4.0 drop Unix sockets from `network,`) and adds `userns,`. `mqueue,` is not added: nothing observed uses POSIX message queues.
 
-`apparmor_parser` 4.1.0-1 (Debian trixie, the base image's release, in a throwaway container) compiles the profile with `-Q -K` (exit 0) and rejects a control with an unknown ABI (exit 1). The profile cannot be loaded or exercised on this host, so its enforcement, and whether it lets SearXNG and the browser create their namespaces under Ubuntu 23.10+, are **unverified**, as the maintainer decided on 2026-11-29.
+`apparmor_parser` 4.1.0-1 (Debian trixie, the base image's release, in a throwaway container) compiles the profile with `-Q -K` (exit 0) and rejects a control with an unknown ABI (exit 1). The profile cannot be loaded or exercised on this host, so its enforcement, and whether it lets SearXNG and the browser create their namespaces under Ubuntu 23.10+, are **unverified**, as the maintainer decided on 2026-11-29. The shipped profile, `docker/grenslan.apparmor`, adds the private-root mount rules to this one (§7.8).
 
 ### 5.8 Gaps
 
@@ -625,6 +625,14 @@ In every case a sibling process kept running, the fixture server and the worker'
 | G13. No per-worker total memory budget (cgroup) in an unprivileged container | B5 | Several renderers can together exceed one worker's share; only per-process bounds hold | R09 (R-G20, R-G22) |
 | G14. Chromium's GPU and network-service processes are not in Chromium's sandbox (Linux design) | B2 | They rely on the confined namespace and Docker's filter only | R03 (record in the worker isolation design) |
 | G15. The spike reaches the control socket through an unauthenticated loopback TCP listener outside the namespaces, gated only by the WebSocket path | §5.1 design | Any process in the service's network namespace that learns the path can drive the browser | R04: connect without a TCP hop, or authenticate the control channel |
+
+Status on 2026-11-30, after the R03 browser worker (§7.5 to §7.9):
+- **G8 closed.** `docker/seccomp.json` carries the five rules (`test_the_profile_is_dockers_default_plus_the_confinement_rules`); the worker runs sandboxed in the shipped profile (`test_worker_is_sandboxed_and_has_no_no_sandbox_flag`) and fails closed without the rules (`test_without_the_sandbox_rules_the_worker_fails_closed`).
+- **G9 closed.** `BrowserEgressProxy` checks each tunnel's real scheme and forwards listed plain HTTP, one scope and budget per worker (`tests/unit/network/test_browser_proxy.py`, e.g. `test_websocket_upgrade_in_a_tunnel_is_checked_as_http`, `test_absolute_form_http_is_forwarded_only_to_listed_hosts`; `test_two_workers_keep_separate_scopes`).
+- **G12 closed.** WebSocket fixtures echo end to end: `test_websockets_exchange_messages_only_where_allowed`.
+- **G15 closed.** Playwright connects over `ws+unix://` on the owner-only control socket; there is no TCP listener outside the namespaces, and a client without the WebSocket path is refused (`test_control_channel_refuses_a_client_without_the_credential`).
+- **G14 recorded** (§7.9): residual risk accepted in the worker design, not removed.
+- G10 and G11 stay open: the browser exists only in the test image. G13 stays open.
 
 ### 5.9 Proposals approved
 
@@ -690,7 +698,9 @@ The provider-level SSRF, rebinding and redirect tests were also run against a po
 - **G16. The direct provider trusts only the system store.** A listed internal HTTPS source signed by a private CA fails as a TLS error, because no private CA can be configured for a retrieval destination. The service's other private-CA paths are unchanged, so T-429's status is not changed here. Closes in: a maintainer decision on how retrieval destinations name an approved CA. The maintainer is looking into whether internal sources can instead carry publicly trusted certificates from Let's Encrypt (for example through the DNS-01 challenge, which needs a public DNS name but no inbound access); such a source already verifies against the system store. A source that keeps a private CA still needs the decision. Noted 2026-11-30.
 
 
-## 7. R03: service-wide resolver (AD-434)
+## 7. R03: service-wide resolver (AD-434) and confined browser worker
+
+§7.1 to §7.4 record the resolver; §7.5 to §7.9 the confined browser worker and the browser part of R-G25.
 
 | Attribute | Value |
 |---|---|
@@ -718,6 +728,8 @@ The gate tests run in a private network namespace with DoT, DoH and plain-DNS fi
 - the alias route boundary removed: the chain test failed;
 - TLS failures classified as connection failures: the identity tests failed.
 
+**Correction, 2026-11-30.** The sentinel at 127.0.0.1:53 was not a valid stand-in for the system resolver on this host. glibc sends system lookups to the nameservers that `/etc/resolv.conf` names, here `8.8.8.8` and `1.1.1.1`, so the sentinel would not have received a system lookup even if one had been made, and "the sentinel was never contacted" showed nothing. The R-G25 result above therefore rested on the `getaddrinfo` count alone, which does hold. The R-G25 labs now run a logging stand-in at each nameserver `resolv.conf` names, inside the lab's namespace, assert that the stand-ins were asked nothing, and show with a positive control that a system lookup does reach them (`test_a_system_lookup_reaches_the_stand_ins`). Lab server addresses are chosen clear of those nameservers; a clash with an origin address is reported BLOCKED. The rerun with these labs is recorded in §7.7. The result above is kept as it was recorded.
+
 ### 7.3 Findings from the whole-branch review
 
 Each was fixed with a test that failed first (`eef7ac2`):
@@ -729,5 +741,82 @@ Each was fixed with a test that failed first (`eef7ac2`):
 
 - The hosts-file step, single-label plain routes and the system path for unrouted names without a default are shown by unit tests with in-memory transports (`tests/unit/network/test_resolver.py`), not in the namespace gate.
 - **R-G25 is reported PASS by the gate tooling, but covers only two of its three paths.** The browser worker portion runs once the worker exists (the R03 worker boundary, then R04). T-504 to T-507 are therefore partial, not verified.
+  - *2026-11-30:* the browser worker portion now runs, and R-G25 passes on all three paths (§7.7).
 - DNSSEC validation is out of scope by the maintainer's decision.
 - The answer cache is shared by all consumers. That gives the same timing signal as a caching host resolver, and `max_entries: 0` removes it (SERVICE-CONFIGURATION.md D9).
+
+### 7.5 Confined browser worker: what was built
+
+| Attribute | Value |
+|---|---|
+| Commits | `792a0c3`..`773bf3c` (branch `r03-2-browser-worker`, from `5ab23a3`) |
+| Gate reports | [`evidence/RETRIEVAL-GATES-2026-12-01-partial.md`](evidence/RETRIEVAL-GATES-2026-12-01-partial.md) (R-G14, R-G15, R-G25) and [`evidence/FOUNDATION-GATES-2026-12-01-partial.md`](evidence/FOUNDATION-GATES-2026-12-01-partial.md) (F-G17), both at `773bf3c`, clean tree |
+| Host | The reference host of §1.1 (WSL2, Linux 5.15.167.4-microsoft-standard-WSL2, x86_64, Docker Engine 29.8.2). No AppArmor in this kernel |
+| Browser | Playwright for Python 1.65.2 and Chrome Headless Shell 159.0.8154.6 (§5.2), in the test image only (below) |
+
+- **Shared launcher.** The SearXNG launcher moved from `grenslan.searxng.confine` to `grenslan.workers.confine`, unchanged for SearXNG, and gained what workers need: one inbound control channel (an owner-only Unix socket relayed only to one port inside the namespaces), `--rlimit-data`, standard input passed to the command, and `--private-root`. FOUNDATION-VALIDATION's rows keep the module name that ran then. The disposable §5 spike scripts still import `grenslan.searxng.confine`; they ran at their recorded commits and are not maintained against the move.
+- **Private root and PID namespace.** With `--private-root` the launcher enters new user, network, mount and PID namespaces in one `unshare` (`CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID`, `0x70020000`) and forks the namespace's init as PID 1. The init has the kernel kill it when the launcher dies (`PR_SET_PDEATHSIG`), and also checks a pipe from the launcher so that a launcher which died before the request is noticed. It builds a tmpfs root holding only the host's `/bin`, `/sbin` and `/lib*` (read-only), the `/etc` allowlist (`ld.so.cache`, `fonts`, `passwd`, `group`, `nsswitch.conf`, `localtime`), the bound paths, private `/tmp` and `/dev/shm`, four `/dev` nodes and a fresh procfs, and enters it with `pivot_root(".", ".")` followed by `umount2(".", MNT_DETACH)`, leaving no old-root directory. The fresh procfs lists only the namespace's processes. Docker's `/proc` masks (moby `oci/defaults.go`, `MaskedPaths` and `ReadonlyPaths`) are applied again inside it: `/dev/null` is bound over each masked file, a read-only tmpfs mounted over each masked directory, and each read-only path bound onto itself and remounted read-only. Any failed step exits with status 70 before the command runs.
+- **Seccomp.** `docker/seccomp.py` adds to Docker's default the exact `unshare(CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID)` rule, unconditional `mount`, `umount2` and `pivot_root` (pointer arguments cannot be filtered; the kernel refuses them outside a user namespace the process created), and Chromium's five sandbox rules of §5.3. A `no-browser-sandbox` variant, Docker's default plus only the launcher's rules, is generated at run time for the fail-closed test and never deployed. On s390 and s390x the `clone` flags are argument 1, not 0, so the `clone` rules never match there and Chromium's sandbox fails closed; those architectures are untested.
+- **Browser egress proxy** (`grenslan.network.browser_proxy`). One per worker, with the worker's own scope, tunnel limit and byte budget. `CONNECT` is admitted only where https or http is allowed for the target; the tunnel's first bytes decide its real scheme (a TLS ClientHello as https, a WebSocket upgrade as http, anything else refused before any upstream connection). An upgrade must name the `CONNECT` authority in `Host`, may carry no bytes after its head, and is relayed only if the upstream answers 101. Absolute-form `http://` is forwarded only to listed plain-HTTP destinations, one request per client connection. Every upstream connection goes through `PolicyBackend` and the service resolver.
+- **The worker** (`grenslan.browser.worker`). Playwright's `launchServer()` inside the confinement with `chromiumSandbox: true`; launch options, including the random WebSocket path, on standard input; Playwright connects with `ws+unix://<control.sock>:<path>`, so no TCP listener exists outside the namespaces (G15). A per-worker NSS store from the configured anchors, `--proxy-bypass-list=<-loopback>`, no local resolution, `RLIMIT_DATA` and `--js-flags=--max-old-space-size`. Start fails closed: launcher status 70, a launch error, or no sandboxed renderer (the §5.4 filter count and PID namespace depth, read from `/proc`) within the startup timeout raises `BrowserWorkerUnavailable`; there is no unsandboxed fallback.
+- **Stop.** The worker signals the launcher's process group, which holds the namespace's init; `SIGKILL` to the init ends every process in the PID namespace, including any that started a process group or session of its own. As defence in depth it also signals Chromium's own process group, because Playwright starts Chromium detached in a group of its own. A group is signalled only while it still holds one of the worker's processes, so a reused group ID is never signalled. The worker then waits until the namespace is empty, stops the proxy and removes its directory. The §5 spikes had no PID namespace, which is why §5.1 stops them through the launcher's process group alone.
+- **Test image.** `docker/Dockerfile.browser-test` layers Playwright, the headless shell (executable SHA-256 checked at build), Chromium's Debian libraries and the test packages onto the gate image. It must not be published (G11). Playwright stays the optional extra `browser` until G11 is resolved (DEPENDENCIES.md).
+
+### 7.6 Spikes B6 and B7
+
+Run in the §5 spike image (`sha256:8f27ba2cb7cb…`) at `792a0c3`, under the §5 container flags; B7 adds `--tmpfs /run` for its `/run/secrets` decoy.
+
+| Spike | Result |
+|---|---|
+| B6: control channel (`control_spike.py`) | Playwright connects with `ws+unix://<control.sock>:<path>` in 0.03 s, with no TCP hop, loads a page and finds the renderer sandboxed; the WebSocket path is in no command line; a wrong path is refused with `400 Bad Request`; clean after stop |
+| B7: private root (`private_root_spike.py`, profile `private-root.json`) | Under user, network and mount namespaces and `pivot_root`, the root holds only `bin dev etc lib lib64 opt proc sbin tmp usr`. The `/run/secrets` decoy, a Docker-socket stand-in, another worker's control socket, `/etc/shadow`, `/etc/hosts`, `/sys`, `/home` and `/root` are absent (`ENOENT`); `/usr` and `/` refuse writes (`EROFS`). The browser launches sandboxed (renderer with three filters, two PID namespaces deeper), loads a page through the proxy and leaves nothing behind. Under the §5 candidate profile, which lacks the private-root rules, the launcher cannot create its namespaces and exits with status 70 |
+| B7 `/etc` minimisation | The browser launches sandboxed and loads the page with any one of the six allowlist entries removed, and with an empty `/etc`. The allowlist keeps the six for name service, fonts and time zone behaviour that the fixture page does not exercise |
+
+B7 found two things the worker design then changed:
+- A fresh procfs could not be mounted from a mount namespace alone (`EPERM`), so the spike bound the container's `/proc`. Through that bind other processes' `/proc/<pid>/environ` and `root` were refused (`EACCES`), but their `/proc/<pid>/cmdline` was readable, so a compromised browser process could read the command lines of other processes in the container. The worker now has a PID namespace of its own, whose init mounts a fresh procfs listing only the worker's own processes, with Docker's masks applied again (§7.5). `test_worker_view_has_no_outside_processes`, `test_outside_processes_roots_are_unreachable_through_proc` and `test_private_proc_masks_the_paths_docker_masks` show it. Secrets are never passed in command lines in any case.
+- The worker directory must be bound after the private `/tmp` tmpfs is mounted, or the tmpfs hides it.
+
+### 7.7 Commands and results
+
+All on the host of §7.5. The gates ran at `773bf3c`, clean tree; `scripts/check.sh` ran with these records uncommitted.
+
+| Command | Result |
+|---|---|
+| `scripts/browser-gates.sh` | Builds `grenslan:gate` (`sha256:424b21b666b8…`) and the test image `grenslan:browser-test` (`sha256:31ef5d6c4012a9a4e4c728b864767d97a2179411a9d47a080e09ed27d5cd83f3`). Run 1, under `docker/seccomp.json` (`sha256:92879e126996…`) with `--network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 10001:10001`, small `/tmp`, `/dev/shm` and `/run` tmpfs mounts and nothing else: 133 passed, 1 skipped (the fail-closed test, which runs only in run 2), in 298 s. Run 2, the same flags under the generated `no-browser-sandbox` variant (`sha256:20049527bccd…`): `test_without_the_sandbox_rules_the_worker_fails_closed` passed. Both runs merged with a host run into the gate report: **R-G14 PASS (64 tests), R-G15 PASS (48), R-G25 PASS (22)**, exit 0 |
+| `scripts/gate-evidence.sh --milestone foundation --gate F-G17` | **F-G17 PASS** (45 tests and the container smoke test against `grenslan:gate`), for the launcher at its new module path |
+| `python3 docker/apparmor.py --check`, `apparmor_parser -Q -K` | Current; compiles (§7.8) |
+| `scripts/check.sh --run-slow` | 2322 passed, 44 skipped (lock, ruff, format, mypy and the AppArmor `--check` clean). The 44 skips are the browser tests, which need the browser runtime and run only in the test image (`scripts/browser-gates.sh`, above) |
+
+The `/run` tmpfs (`mode=1777`) gives the tests a writable `HOME` and decoy files outside `/tmp` and `/dev/shm`, which the worker's private root replaces; decoys under `/tmp` would be hidden by the private `/tmp` alone and prove nothing. It adds no privilege or capability. The test image adds `iproute2` for the network-namespace fixtures.
+
+What the gates show, through a real sandboxed Chromium in the worker:
+- **R-G14.** Script, iframe, image, stylesheet, prefetch, `fetch`, XHR, WebSocket and redirect requests to a forbidden destination are each refused by the worker's proxy under their own name, and an IP-literal `fetch` too; the forbidden sentinel is never contacted; the permitted page loads and runs its script. Raw TCP, UDP, DNS and QUIC sockets from inside the worker's namespaces are unreachable, with a positive control: the same probe run outside the confinement reaches the sentinel by UDP and TCP (`test_raw_sockets_from_the_confined_namespace_are_unreachable`). That test, not the WebRTC one, is the evidence that UDP and STUN are denied at the kernel; `test_webrtc_gathers_no_candidates_to_the_sentinel` checks the browser's behaviour only. Plain HTTP, WebSocket and per-worker scopes are as in §5.5, now with end-to-end WebSocket fixtures.
+- **R-G15.** The renderer is sandboxed and no process carries `--no-sandbox`; without the sandbox rules the worker fails closed, and the failure names the sandbox self-test, so the launcher itself started. A page cannot read local files. The browser's view holds no `/run` secrets, no Docker-socket stand-in and no other worker's or the service's sockets; internal service ports are unreachable from the page and from the namespace. The worker sees no outside process, its `/proc` carries Docker's masks, the container runs with no capabilities and `NoNewPrivs`, the data-segment limit and heap flag reach the browser, and a stop ends every process, including one that left its process group.
+- **R-G25.** All three paths, now including the browser worker: names resolve only at the secure default, a routed name reaches only its route and fails closed when the route is down, a private answer is refused unless the scope allows it, and the browser resolves nothing itself. The stand-ins for the system resolver's nameservers, and the plain-DNS sentinel, received nothing, and the positive control shows a system lookup reaches the stand-ins (§7.2, correction).
+
+### 7.8 AppArmor profile
+
+The profile of proposal 6 (§5.9) is shipped next to the seccomp profile, as `docker/grenslan.apparmor`, rather than in a `docker/apparmor/` directory. `docker/apparmor.py` renders it from `docker/apparmor-template.go`, moby/profiles `apparmor/template.go` at `apparmor/v0.2.2` vendored unchanged and refused if its SHA-256 is not `cce1c730656ad73cb04b19bf25caa2351732a00e04a06eeaf3010105e1ba6a57`. As in §5.7 it names the profile `grenslan`, declares `abi <abi/4.0>,` and adds `userns,`. It also replaces the template's `deny mount,`, which would override any allow rule, with rules for exactly the mounts the launcher makes for a private root, derived from its `mount(2)` calls:
+
+| Rule | Launcher call |
+|---|---|
+| `mount options=(rprivate) -> /,` | make the namespace's mounts private |
+| `mount fstype=tmpfs options=(rw, nosuid, nodev) tmpfs,` | the new root, `/tmp` and `/dev/shm` |
+| `mount fstype=tmpfs options=(ro, nosuid, nodev, noexec) tmpfs,` | the `/proc` directories Docker masks |
+| `mount fstype=proc options=(rw, nosuid, nodev, noexec) proc,` | the fresh procfs |
+| `mount options=(rw, rbind),` | bound paths, and the `/proc` paths Docker makes read-only, bound onto themselves |
+| `mount options=(rw, bind),` | `/dev/null` over the `/proc` files Docker masks, and the four `/dev` nodes |
+| `mount options=(ro, remount, bind) options in (nosuid, nodev, noexec, noatime, nodiratime, relatime),` | read-only remounts, repeating the source mount's locked flags |
+| `pivot_root,` | entering the new root; the template's `umount,` already allows detaching the old one |
+
+`python3 docker/apparmor.py --check` runs in `scripts/check.sh`, and `tests/unit/packaging/test_apparmor_profile.py` checks the template hash and the exact rule set. `apparmor_parser` 4.1.0 (Debian `apparmor` 4.1.0-1, installed in a throwaway `debian:trixie` container, image `sha256:28c78786d96a…`, not added to the repository) compiles the profile with `-Q -K` (exit 0), and refuses a control copy with an invalid `pivot_root` conditional (exit 1). This host has no AppArmor, so the profile has not been loaded or enforced: whether its mount rules match the launcher's calls as the kernel mediates them, and whether it lets SearXNG, the worker and Chromium's sandbox create their namespaces under Ubuntu 23.10 and later, remain **unverified**.
+
+### 7.9 Residual risks and what is not shown
+
+- **G14.** Chromium's GPU and network-service processes are not inside Chromium's own sandbox (its Linux design). They share the browser process's user, network, mount and PID namespaces and its private root, and rely on those and on the container's seccomp filter. A compromise of either process is contained by the worker's confinement, not by Chromium's.
+- **Fresh procfs on other kernels.** Mounting a fresh procfs from inside the container requires that the kernel find it no more revealing than the `/proc` the container already has (`mount_too_revealing`). Docker's own masks over `/proc` can make a stock kernel refuse it. On the validation host (WSL2 5.15.167.4) it succeeds; elsewhere it is **unverified**. Where it is refused, the launcher exits with status 70 and the worker fails closed.
+- **AppArmor** is shipped and unverified (§7.8).
+- **Wider seccomp surface.** `mount`, `umount2`, `pivot_root` and `chroot`, and the namespace flag combinations of §7.5, are allowed to every process in the container, not only workers (`docker/seccomp.py`).
+- **Per-worker memory.** `RLIMIT_DATA` bounds each process, not a worker; G13 stays open.
+- **Distribution.** The browser exists only in the never-published test image, and Playwright stays the optional extra `browser`, until the redistribution review (G11) is resolved. G10 stays open with it.
+- **Scope.** This is the R03 worker boundary. No public tool drives the browser yet: the browser provider is R04 and browser sessions are R05.

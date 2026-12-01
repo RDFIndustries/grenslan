@@ -106,6 +106,17 @@ Playwright 1.65.2 depends only on greenlet; `pyee` is not required by this versi
 
 Advisory review on 2026-11-30: each exact version was queried against OSV (`https://api.osv.dev/v1/query`, ecosystem PyPI) with `playwright` 1.65.2 and `greenlet` 3.5.6. Both queries returned no vulnerabilities. This reviews the Python packages only; advisories for the Chromium build and the Debian packages in the test image are not covered.
 
+## Container security profiles
+
+Two files in `docker/` are copied unchanged from Docker's profiles (github.com/moby/profiles, Apache-2.0, Copyright The Moby Authors) and used to generate Grenslan's own profiles. Operators pass the generated profiles to `docker run`; neither is installed in the image.
+
+| File | Source | Generates |
+|---|---|---|
+| `seccomp-docker-default.json` | `seccomp/v0.2.3`, as vendored in Docker Engine 29.8.2 | `seccomp.json` (`seccomp.py`) |
+| `apparmor-template.go` | `apparmor/template.go` at `apparmor/v0.2.2`, SHA-256 `cce1c730656ad73cb04b19bf25caa2351732a00e04a06eeaf3010105e1ba6a57` | `grenslan.apparmor` (`apparmor.py`) |
+
+`apparmor_parser` was used only to compile-check `grenslan.apparmor`, in a throwaway `debian:trixie` container (RETRIEVAL-VALIDATION §7.8). It is not a dependency of Grenslan or of its image.
+
 ## Bundled data: ClearURLs rules
 
 Decided by the maintainer on 2026-11-28 (SEARXNG-EGRESS.md T1): Grenslan ships a pinned, unmodified copy of the ClearURLs rules database and uses it to remove tracking parameters from search result URLs.

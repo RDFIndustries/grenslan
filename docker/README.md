@@ -7,7 +7,11 @@ The development and reference image runs Grenslan's service with bundled SearXNG
 | `Dockerfile` | The image. The base and uv images are pinned by digest. Dependencies are installed from hash-verified locks. |
 | `seccomp.json` | Grenslan's seccomp profile: Docker's default, plus the namespace and mount rules that SearXNG's confinement, browser workers and their private roots need. |
 | `seccomp-docker-default.json` | Docker's default profile (moby/profiles `seccomp/v0.2.3`, Apache-2.0), which `seccomp.json` is derived from. |
-| `seccomp.py` | Regenerates `seccomp.json`. Run with `--check` to verify it is current. |
+| `seccomp.py` | Regenerates `seccomp.json`. Run with `--check` to verify it is current, or with `--variant no-browser-sandbox --output PATH` to write the test-only variant. |
+| `grenslan.apparmor` | Grenslan's AppArmor profile, for hosts that enforce AppArmor. Shipped and **unverified** (below). |
+| `apparmor-template.go` | Docker's default AppArmor template (moby/profiles `apparmor/v0.2.2`, Apache-2.0), vendored unchanged; `grenslan.apparmor` is derived from it. |
+| `apparmor.py` | Regenerates `grenslan.apparmor`, refusing a template whose SHA-256 has changed. Run with `--check` to verify it is current (`scripts/check.sh` does). |
+| `Dockerfile.browser-test` | Test-only image with Playwright and the headless browser, used by `scripts/browser-gates.sh`. It must not be published (gap G11 in `docs/implementation/RETRIEVAL-VALIDATION.md`). |
 | `NOTICE.md` | Installed as `/usr/share/doc/grenslan/NOTICE.md`, with all third-party notices. |
 | `smoke-test.sh` | Isolation smoke test for a built image. |
 | `certificate-restart-test.sh` | Replaces the mounted certificate and restarts the container, without rebuilding the image. |
@@ -49,12 +53,16 @@ Grenslan starts SearXNG in a new user and network namespace that contains only l
 
 `seccomp.json` is Docker's default plus these rules (the explanation of each is in `seccomp.py`):
 - `unshare` with flags exactly `CLONE_NEWUSER | CLONE_NEWNET`, for SearXNG's confinement.
-- `unshare` with flags exactly `CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID`, and `mount`, `umount2` and `pivot_root`, for the private root and PID namespace that browser and parser workers are given. The PID namespace lets the private root mount a fresh `/proc` that lists only the worker's own processes, and when its first process dies the kernel ends every process in it.
+- `unshare` with flags exactly `CLONE_NEWUSER | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWPID`, and `mount`, `umount2` and `pivot_root`, for the private root and PID namespace that the worker launcher (`grenslan.workers.confine --private-root`) gives browser workers. The PID namespace lets the private root mount a fresh `/proc` that lists only the worker's own processes, with the paths Docker masks in a container's `/proc` masked again, and when its first process dies the kernel ends every process in it.
 - `clone` with flags exactly `CLONE_NEWUSER | SIGCHLD`, `CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET | SIGCHLD` or `CLONE_NEWPID | SIGCHLD`, `unshare` with exactly `CLONE_NEWUSER`, and `chroot`, for Chromium's own sandbox (measured in RETRIEVAL-VALIDATION.md §5.3).
 
-Every other flag combination is still refused, including either flag alone or with extra namespaces. `mount`, `umount2`, `pivot_root` and `chroot` take pointer arguments, which seccomp cannot filter, so they are allowed unconditionally. The kernel still refuses them to a process without `CAP_SYS_ADMIN` (`CAP_SYS_CHROOT` for `chroot`) in the user namespace that owns its mount namespace, so in the container's own namespaces they remain refused. They work only inside a user namespace the process created itself.
+Every other flag combination is still refused, including either flag alone or with extra namespaces. The `clone` rules compare argument 0, where x86-64 and arm64 pass the flags; on s390 and s390x the flags are argument 1, so the rules never match there and Chromium's sandbox fails closed. `mount`, `umount2`, `pivot_root` and `chroot` take pointer arguments, which seccomp cannot filter, so they are allowed unconditionally. The kernel still refuses them to a process without `CAP_SYS_ADMIN` (`CAP_SYS_CHROOT` for `chroot`) in the user namespace that owns its mount namespace, so in the container's own namespaces they remain refused. They work only inside a user namespace the process created itself.
 
 The profile allows these calls for every process in the container, not only workers. That is a wider kernel surface than Docker's default, accepted so that workers can have a private root. The container still needs no added capability and stays non-root.
+
+`seccomp.py --variant no-browser-sandbox` writes the same profile without Chromium's sandbox rules: Docker's default plus only the two `unshare` rules and `mount`, `umount2` and `pivot_root`. It is never deployed. `scripts/browser-gates.sh` generates it at run time to show that a browser worker that cannot build Chromium's sandbox fails closed while the launcher itself still starts.
+
+On kernels other than the validation host's (WSL2 5.15), mounting the worker's fresh `/proc` under Docker's `/proc` masks may be refused. The worker then fails closed; it has not been tried elsewhere.
 
 Without the profile, Grenslan still starts, but bundled SearXNG is `unavailable`. It never runs unconfined. The log says why:
 
@@ -62,7 +70,18 @@ Without the profile, Grenslan still starts, but bundled SearXNG is `unavailable`
 provider searxng_bundled: initializing -> unavailable (provider_unavailable: SearXNG cannot be confined on this host: ... Operation not permitted. In a container, run it with Grenslan's seccomp profile (docker/README.md).)
 ```
 
-**Known limitation: Ubuntu 23.10 and later.** These hosts set `kernel.apparmor_restrict_unprivileged_userns=1` by default. Docker's default AppArmor profile does not permit user namespaces, so bundled SearXNG is expected to be `unavailable` there even with the seccomp profile. It fails closed. A supported workaround is still being worked on; the most likely candidate is a Grenslan AppArmor profile that adds the permission. Until then, these options remain:
+### AppArmor profile (shipped, unverified)
+
+On hosts that enforce AppArmor, Docker applies its `docker-default` profile, which does not permit creating user namespaces where the kernel restricts them (Ubuntu 23.10 and later set `kernel.apparmor_restrict_unprivileged_userns=1`) and denies every `mount`. `grenslan.apparmor` is Grenslan's profile for those hosts: Docker's default container profile (moby/profiles `apparmor/v0.2.2`, vendored unchanged as `apparmor-template.go`), with ABI 4.0, `userns,`, and in place of `deny mount,` only the mounts and `pivot_root` that a worker's private root needs (the list and reasons are in `apparmor.py`). The kernel still refuses those mounts outside a user namespace the process created itself. Load it and run the container with it:
+
+```sh
+sudo apparmor_parser -r -W docker/grenslan.apparmor
+docker run ... --security-opt apparmor=grenslan ...
+```
+
+**It is unverified.** The validation host has no AppArmor. The profile compiles with `apparmor_parser` 4.1.0 (`-Q -K`), but it has never been loaded or enforced, so whether it lets SearXNG, browser workers and Chromium's sandbox start under Ubuntu 23.10 and later is not known (RETRIEVAL-VALIDATION.md §7.8). If it does not, they fail closed. Never run the container with `apparmor=unconfined` to make them start.
+
+Until it is verified, these options remain on such hosts:
 - an external SearXNG instance (`examples/`, external mode);
 - a host where the restriction is off. Turning it off host-wide is not recommended.
 
