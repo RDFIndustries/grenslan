@@ -787,6 +787,7 @@ async def _outside_peer(lab: Lab, caplog: pytest.LogCaptureFixture, namespace: s
     }
 
 
+@pytest.mark.gate("R-G15")  # no process outside the worker uses its egress
 @pytest.mark.parametrize("namespace", [None, "pid:[1]"], ids=["no-namespace-yet", "another-namespace"])
 def test_a_client_outside_the_worker_s_pid_namespace_is_refused_without_contact(
     caplog: pytest.LogCaptureFixture, namespace: str | None
