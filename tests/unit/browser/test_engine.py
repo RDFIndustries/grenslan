@@ -7,6 +7,7 @@ that records its ``disconnected`` listeners and can fire them.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import subprocess
 import sys
 import time
@@ -55,7 +56,7 @@ class FakeBrowser:
 
 
 class FakeWorker:
-    """A worker whose start succeeds, fails, or never finishes."""
+    """A worker whose start succeeds, fails, never finishes, or finishes only once released."""
 
     def __init__(
         self,
@@ -65,6 +66,7 @@ class FakeWorker:
         hang: bool = False,
         block_s: float = 0,
         disconnected: bool = False,
+        release: asyncio.Event | None = None,
     ) -> None:
         self.settings = settings
         self.browser = FakeBrowser()
@@ -72,6 +74,7 @@ class FakeWorker:
         self.hang = hang
         self.block_s = block_s
         self.browser.connected = not disconnected
+        self.release = release
         self.started = asyncio.Event()
         self.stops = 0
         self.on_stop: Callable[[], None] | None = None
@@ -81,6 +84,10 @@ class FakeWorker:
         time.sleep(self.block_s)
         if self.hang:
             await asyncio.Event().wait()
+        while self.release is not None and not self.release.is_set():
+            # A start that cannot be interrupted: it finishes only once released.
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.release.wait()
         if self.error is not None:
             raise self.error
         return self.browser
@@ -323,6 +330,78 @@ async def test_terminate_all_stops_every_worker() -> None:
     assert lost == []
     with pytest.raises(KeyError):
         chromium.browser("h2")
+
+
+async def started_launch(chromium: ChromiumEngine, factory: Factory, handle: str) -> asyncio.Task[Any]:
+    count = len(factory.workers)
+    launching = asyncio.create_task(chromium.launch_within(launch(handle), time.monotonic() + 10, Cancel()))
+    while len(factory.workers) <= count or not factory.workers[-1].started.is_set():
+        await asyncio.sleep(0)
+    return launching
+
+
+async def test_terminate_during_an_uninterruptible_start_stops_the_worker_once_it_starts() -> None:
+    release = asyncio.Event()
+    factory = Factory(release=release)
+    chromium = engine(factory)
+    launching = await started_launch(chromium, factory, "h1")
+    terminating = asyncio.create_task(chromium.terminate(EngineHandle("h1"), None))
+    await asyncio.sleep(0.05)
+    finished_early = terminating.done()
+    release.set()
+    assert not finished_early, "terminate completed while the worker was still starting"
+    terminated = await asyncio.wait_for(terminating, 5)
+    result = await asyncio.wait_for(launching, 5)
+    assert terminated.outcome == "completed"
+    assert result.outcome == "cancelled"
+    assert result.issues[0].code == "cancelled"
+    assert factory.workers[0].stops >= 1
+    with pytest.raises(KeyError):
+        chromium.browser("h1")
+
+
+async def test_terminate_interrupts_a_start_in_progress() -> None:
+    factory = Factory(hang=True)
+    chromium = engine(factory)
+    launching = await started_launch(chromium, factory, "h1")
+    terminated = await asyncio.wait_for(chromium.terminate(EngineHandle("h1"), None), 5)
+    finished = launching.done()
+    if not finished:
+        launching.cancel()
+        await asyncio.gather(launching, return_exceptions=True)
+    assert terminated.outcome == "completed"
+    assert finished, "terminate completed while the worker was still starting"
+    result = launching.result()
+    assert result.outcome == "cancelled"
+    assert factory.workers[0].stops >= 1
+    with pytest.raises(KeyError):
+        chromium.browser("h1")
+
+
+async def test_terminate_all_stops_launches_in_progress_and_refuses_new_ones() -> None:
+    factory = Factory()
+    chromium = engine(factory)
+    await chromium.launch_within(launch("running"), time.monotonic() + 10, Cancel())
+    release = asyncio.Event()
+    factory.worker_options["release"] = release
+    launching = await started_launch(chromium, factory, "starting")
+    shutting_down = asyncio.create_task(chromium.terminate_all())
+    await asyncio.sleep(0.05)
+    finished_early = shutting_down.done()
+    release.set()
+    assert not finished_early, "terminate_all completed while a worker was still starting"
+    await asyncio.wait_for(shutting_down, 5)
+    result = await asyncio.wait_for(launching, 5)
+    assert result.outcome == "cancelled"
+    assert [worker.stops >= 1 for worker in factory.workers] == [True, True]
+    for handle in ("running", "starting"):
+        with pytest.raises(KeyError):
+            chromium.browser(handle)
+
+    refused = await chromium.launch_within(launch("late"), time.monotonic() + 10, Cancel())
+    assert refused.outcome == "failed"
+    assert refused.issues[0].code == "provider_unavailable"
+    assert len(factory.workers) == 2
 
 
 def test_importing_the_engine_needs_no_playwright() -> None:

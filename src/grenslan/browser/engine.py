@@ -82,6 +82,14 @@ async def _stop_shielded(worker: WorkerLike) -> None:
 
 
 @dataclass(eq=False)
+class _Launch:
+    """A start in progress: ``terminate`` asks it to stop and waits until it has ended."""
+
+    terminate: asyncio.Event = dataclasses.field(default_factory=asyncio.Event)
+    ended: asyncio.Event = dataclasses.field(default_factory=asyncio.Event)
+
+
+@dataclass(eq=False)
 class _Session:
     worker: WorkerLike
     browser: Browser
@@ -111,7 +119,8 @@ class ChromiumEngine:
         self.on_lost = on_lost
         self._worker_factory: WorkerFactory = worker_factory or _browser_worker
         self._sessions: dict[str, _Session] = {}
-        self._starting: set[str] = set()
+        self._starting: dict[str, _Launch] = {}
+        self._closed = False
 
     async def launch(self, request: EngineLaunch, context: ProviderExecutionContext) -> ProviderResult[EngineHandle]:
         return await self.launch_within(request, context.deadline_monotonic, context.cancellation)
@@ -121,6 +130,8 @@ class ChromiumEngine:
     ) -> ProviderResult[EngineHandle]:
         """Start a worker for ``request.worker_handle`` before the deadline, unless cancelled first."""
         handle = request.worker_handle
+        if self._closed:
+            return _issue_result("failed", "provider_unavailable", "the browser engine has been shut down")
         if handle in self._sessions or handle in self._starting:
             return _issue_result("failed", "conflict", "the engine handle is already in use")
         if cancellation.requested():
@@ -132,33 +143,47 @@ class ChromiumEngine:
             self._settings, startup_timeout_s=min(self._settings.startup_timeout_s, remaining)
         )
         worker = self._worker_factory(settings, self._policy, self._resolver)
-        self._starting.add(handle)
+        starting = self._starting[handle] = _Launch()
         try:
-            return await self._start(handle, worker, deadline_monotonic, cancellation)
+            return await self._start(handle, worker, deadline_monotonic, cancellation, starting.terminate)
         except BaseException:
             await _stop_shielded(worker)
             raise
         finally:
-            self._starting.discard(handle)
+            del self._starting[handle]
+            starting.ended.set()
 
     async def _start(
-        self, handle: str, worker: WorkerLike, deadline: float, cancellation: Cancellation
+        self,
+        handle: str,
+        worker: WorkerLike,
+        deadline: float,
+        cancellation: Cancellation,
+        terminate: asyncio.Event,
     ) -> ProviderResult[EngineHandle]:
         from grenslan.browser.worker import BrowserWorkerUnavailable
 
         starting = asyncio.ensure_future(worker.start())
         cancelled = asyncio.ensure_future(cancellation.wait())
+        terminated = asyncio.ensure_future(terminate.wait())
         try:
             await asyncio.wait(
-                {starting, cancelled}, timeout=deadline - time.monotonic(), return_when=asyncio.FIRST_COMPLETED
+                {starting, cancelled, terminated},
+                timeout=deadline - time.monotonic(),
+                return_when=asyncio.FIRST_COMPLETED,
             )
         finally:
             cancelled.cancel()
+            terminated.cancel()
             interrupted = not starting.done()
             if interrupted:
                 starting.cancel()
-            await asyncio.gather(starting, cancelled, return_exceptions=True)
+            await asyncio.gather(starting, cancelled, terminated, return_exceptions=True)
 
+        # A terminate request wins over everything else: the caller has already been promised the stop.
+        if terminate.is_set():
+            await _stop_shielded(worker)
+            return _issue_result("cancelled", "cancelled", "the browser launch was terminated")
         if interrupted:
             await _stop_shielded(worker)
             if cancellation.requested():
@@ -193,14 +218,28 @@ class ChromiumEngine:
             self.on_lost(handle)
 
     async def terminate(self, handle: EngineHandle, context: ProviderExecutionContext | None) -> ProviderResult[None]:
-        """Stop the handle's worker. An unknown or already terminated handle completes as well."""
+        """Stop the handle's worker. An unknown or already terminated handle completes as well.
+
+        A handle whose worker is still starting has that start stopped, and
+        ``terminate`` returns only once the launch has ended without a session.
+        """
+        starting = self._starting.get(handle.handle)
+        if starting is not None:
+            starting.terminate.set()
+            await starting.ended.wait()
         session = self._sessions.pop(handle.handle, None)
         if session is not None:
             await _stop_shielded(session.worker)
         return ProviderResult("completed", None)
 
     async def terminate_all(self) -> None:
-        """Stop every worker the engine holds."""
+        """Refuse further launches, stop every start in progress and every worker the engine holds."""
+        self._closed = True
+        launches = list(self._starting.values())
+        for starting in launches:
+            starting.terminate.set()
+        for starting in launches:
+            await starting.ended.wait()
         sessions, self._sessions = self._sessions, {}
         # Cancelling the gather still waits for every shielded stop to finish.
         await asyncio.gather(*(_stop_shielded(session.worker) for session in sessions.values()))
