@@ -3,11 +3,11 @@
 | Attribute | Value |
 |---|---|
 | Date | 2026-11-29 (UTC) |
-| Scope | PRP-002 §5 R01: foundation checkpoint (gate R-G01), the shared controlled test fixtures, the direct HTTP(S) acquisition preflight and the browser runtime preflight. R02, the direct HTTP(S) retrieval provider, records its results in §6; R03, the service-wide resolver (AD-434) and the confined browser worker, in §7 |
+| Scope | PRP-002 §5 R01: foundation checkpoint (gate R-G01), the shared controlled test fixtures, the direct HTTP(S) acquisition preflight and the browser runtime preflight. R02, the direct HTTP(S) retrieval provider, records its results in §6; R03, the service-wide resolver (AD-434) and the confined browser worker, in §7; R04, the browser provider, in §8 |
 | Architecture | v0.1, Revision 12, Checkpoint 011 during this preflight; Revision 13, Checkpoint 012 adds AD-434 (§3.8) |
 | PRP-002 | Adopted by the maintainer, 2026-11-28 (§10) |
 | Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2), direct HTTP(S) acquisition (§3; proposals in §3.8 approved) and browser runtime (§5; proposals in §5.9 approved). Deferred by the maintainer until the rest of PRP-002 is complete: alternative browser evaluation (PRP-002 §10) |
-| Runtime acceptance | 12 verified, 68 partial, 44 unverified, of 124, after the R03 browser worker (§7.7): T-504 to T-507 stay partial until the browser provider (R04) and the inference endpoints (PRP-005) use the resolver; T-425, T-428 and T-432 are partial ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
+| Runtime acceptance | 12 verified, 71 partial, 41 unverified, of 124, after the R04 browser provider (§8.6): T-504 to T-507 stay partial until the browser provider (R04) and the inference endpoints (PRP-005) use the resolver; T-425, T-428 and T-432 are partial ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
 
 ## 1. Foundation checkpoint (R-G01)
 
@@ -118,6 +118,7 @@ PRP-002 §7 requires probing real network targets with instrumented sentinels: a
 | Gate IDs for both milestones: `F-G01`–`F-G20` (PRP-001 §8) and `R-G01`–`R-G25` (PRP-002 §7; R-G25 added with AD-434). Markers with any other ID fail collection | `tests/support/gate_ids.py`, `tests/conftest.py` | `tests/unit/test_gate_markers.py` |
 | Retrieval manifest. Titles and T references are copied from the PRP-002 §7 table, and R-G01 runs the full foundation gate run | `tests/retrieval-gates.toml` | `tests/unit/test_gate_evidence.py` |
 | `--milestone foundation\|retrieval`, and `--require-demonstrated` (exit 1 unless every selected gate passed) | `scripts/gate_evidence.py`, `scripts/gate-evidence.sh` | `tests/unit/test_gate_evidence.py` |
+| A gate that lists criteria it cannot verify (`[[R-Gnn.unverified]]` entries, each with a `ref` and a one-line `reason`) reports NOT RUN even when its tests and negatives pass; the report names each criterion and its reason under "Criteria this gate does not verify yet". FAIL and BLOCKED still take precedence | `scripts/gate_evidence.py` (`UnverifiedCriterion`, `load_manifest`), `tests/retrieval-gates.toml` | `tests/unit/test_gate_evidence.py` |
 | No overwrite: a report name in use gets the next free `-2`, `-3`, ... suffix, and the report is created exclusively, so a concurrent run cannot replace it. A portion that runs a nested gate run records the nested report's path | `scripts/gate_evidence.py` (`report_path`, `write_report`) | `test_report_path_never_reuses_an_existing_name`, `test_cli_writes_a_new_report_beside_an_existing_one`, `test_report_is_never_overwritten_even_if_the_name_appears_late`, `test_portion_detail_names_the_report_a_nested_run_wrote` |
 | Retrieval gates: a gate with no evidence yet is NOT RUN; a gate with tests but no listed negative assertion fails; no cited evidence | `scripts/gate_evidence.py` | `test_empty_retrieval_gate_is_not_run`, `test_retrieval_gate_with_tests_but_no_negative_fails`, `test_retrieval_milestone_allows_no_cited_portion` |
 
@@ -841,3 +842,73 @@ Made after the first gate run (`c906d64`), each with a test that failed first un
 | Proxy cases without a defect, which passed when added: a WebSocket upgrade split across writes, a client dribbling bytes past the classification deadline, a `CONNECT` head arriving with the first tunnel bytes. | `test_websocket_upgrade_split_across_writes_is_classified_once`, `test_a_dribbling_client_is_refused_within_the_idle_timeout_without_upstream`, `test_connect_head_and_first_tunnel_bytes_in_one_write_are_both_handled` |
 
 With the downloads directory in memory, `test_download_beyond_the_byte_budget_is_cancelled`'s check that no file is left in the outer `downloads/` always holds; its evidence is the cancelled download and the logged refusal.
+
+## 8. R04: the browser provider
+
+### 8.1 What was built
+
+| Part | Module | Role |
+|---|---|---|
+| Profiles | `src/grenslan/browser/profiles.py` | Operator-configured fixed and randomized-approved browser profiles; the user-agent and identity rules (§8.3); unsupported options are rejected by name |
+| Engine | `src/grenslan/browser/engine.py` | `chromium`: launches one confined worker (§7.5) per session and reports a lost worker |
+| Controller | `src/grenslan/browser/controller.py` | `playwright`: drives one Playwright context per worker with the session's profile and reads the page identity |
+| Provider | `src/grenslan/browser/provider.py` | Registered as implementation `browser`: session creation and close, the startup probe, session expiry and interruption |
+| Manifest | `src/grenslan/browser/browser.manifest.json` | Pins `playwright` 1.65.2 and the headless shell binary with its SHA-256 digest |
+
+The modules import without Playwright installed; `playwright` and `grenslan.browser.worker` are imported inside functions.
+
+### 8.2 Sessions and workers
+
+Every session has its own confined worker, its own Playwright context, its own egress proxy and its own byte budget (PC-030). Two sessions never share any of them, so cookies, storage and cache do not cross sessions. A session whose worker is lost or whose lifetime expires ends as interrupted or expired and is never relaunched. The session handle the provider returns is an unguessable random token; it is not authorization. `close_session` does no per-namespace authorization in the provider: the core does, which arrives with R05. The provider offers session creation and close only; navigation, observation, interaction and screenshots are not implemented until R05 and R06.
+
+### 8.3 User-agent and identity rules
+
+A profile's `user_agent` must be the reduced Chromium form `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) <HeadlessChrome|Chrome>/<major>.0.0.0 Safari/537.36` for the engine's own major version, or the engine's exact full-version user agent. The headless shell in the test image reports `HeadlessChrome/159.0.8154.6`, not a reduced version, so a profile without a `user_agent` uses that full-version string.
+
+At startup the provider launches a probe worker and reads the identity of a real context. The page it reads is `https://identity.invalid/`, a fixed document that the browser itself serves to the probe page; no request leaves the browser (the registered-provider test asserts that the egress proxy logged no refusal during the probe). A page on `about:blank` is not a secure context, so `navigator.userAgentData` is hidden there. A profile is accepted only if:
+
+- `navigator.userAgent` equals the expected user agent (the profile's, or the engine's own);
+- `userAgentData.platform` is `Linux` and `mobile` is false;
+- some brand carries the user agent's major version;
+- a `HeadlessChrome` brand is present exactly when the user agent's product token is `HeadlessChrome`.
+
+A profile that fails is rejected at startup, and the provider reports itself unavailable naming the profile. Client hints are never rewritten.
+
+**Measured outcome.** Chromium 159.0.8154.6 does not make its `userAgentData` brands or `Sec-CH-UA` follow a `Chrome/<major>` user-agent override: `navigator.userAgent` and the `User-Agent` header follow, but the brands stay `HeadlessChrome;159`, `Not/A)Brand;8`, `Chromium;159`. A profile with a `Chrome/159.0.0.0` user agent is therefore rejected at startup (`the HeadlessChrome brand disagrees with the user agent's product token`), while a profile that restates the engine's own identity is accepted. In practice a profile's `user_agent` can only restate the engine's own identity. Locale, timezone, viewport, screen and device scale factor follow the profile; `Accept-Language` equals the profile locale exactly.
+
+### 8.4 Trust anchors, limits and registration
+
+- **Trust anchors.** No trust anchor is added in production: Chromium's built-in public roots apply. Browsing a destination that needs a private CA is unsupported.
+- **Limits.** The instance `max_temp_bytes` becomes the worker's `local_data_bytes`. `max_memory_bytes` is not enforced for browser workers until per-worker memory is built (G13). The worker keeps the approved `RLIMIT_DATA` of 2 GiB per process and the 512 MB JavaScript heap (§7.7).
+- **Registration.** An enabled browser provider needs the `browser` extra and the pinned binary listed in the manifest (PROVIDER-REGISTRATION R1 and R3). Without them startup fails and names what is missing. The only platform is `linux-x86_64`. The browser binary is not distributed with Grenslan (G11); it exists only in `docker/Dockerfile.browser-test`.
+
+### 8.5 Measurements
+
+From `evidence/browser/provider-measurements.json` (not committed), in the test image `grenslan:browser-test` (`sha256:193c42efab60a328a80ad7c7b005d48c606467eb21ee1a5bad4493ba2297a64f`, browser 159.0.8154.6) on the validation host of §7.5, by `test_measure_session_startup_and_memory` in the `browser_provider or worker or isolation or egress or resolver` run of §8.6.
+
+| | `create_session` wall time | summed VmRSS (launcher and every process in the worker's PID namespace, one `about:blank` page) |
+|---|---|---|
+| Five sequential sessions | 1.022, 0.992, 0.995, 0.999, 1.097 s | 572.6, 571.8, 575.1, 578.0, 575.4 MB (10 processes each) |
+| Median / maximum | 1.00 s / 1.10 s | about 575 MB / 578 MB |
+
+The probe's launch at startup took 1.06 s. Summed VmRSS counts shared pages (libraries, shared memory) once per process, so it overstates the memory a session adds; PSS would be nearer. The egress proxy runs in the service process and is not included.
+
+### 8.6 Commands, results and gates
+
+| Command | Result |
+|---|---|
+| `scripts/browser-gates.sh --gate=R-G05 --gate=R-G23 -k "browser_provider or worker or isolation or egress or resolver"` | In `grenslan:browser-test` under the worker confinement flags recorded in `evidence/browser/environment.json`: 112 passed, 1 skipped (the fail-closed test that the second run executes and passes), 326.6 s. The script always selects R-G14, R-G15 and R-G25, and `--gate` keeps only marked tests, so R-G05 and R-G23 must be named as shown |
+| `uv run pytest -q` and `scripts/check.sh` | See §8.7 |
+| `scripts/gate-evidence.sh --milestone retrieval --gate R-G05 --gate R-G14 --gate R-G15 --gate R-G23 --gate R-G25 --import-results evidence/browser/results.json --import-environment evidence/browser/environment.json --import-results evidence/browser/results-no-browser-sandbox.json --import-environment evidence/browser/environment-no-browser-sandbox.json` | `docs/implementation/evidence/RETRIEVAL-GATES-2026-12-01-partial-3.md`: R-G05 PASS, R-G14 PASS, R-G15 PASS, **R-G23 NOT RUN**, R-G25 PASS |
+
+**R-G05** passes with these tests and negatives: `test_fixed_profile_identity_is_consistent_across_navigations` (profile identity equal at the first navigation and after three more, as seen by the page and by the headers the fixture server recorded), `test_randomized_profile_stays_the_one_selected_for_the_session_lifetime`, `test_independent_sessions_share_no_cookies_storage_or_cache` (negative) and `test_probe_rejects_a_user_agent_that_chromium_does_not_present_consistently` (negative). Unsupported options are shown by unit tests (`tests/unit/browser/test_browser_profiles.py`).
+
+**R-G23** reports NOT RUN by design. The reference half is evidenced: `test_registered_provider_starts_sandboxed_chromium_via_registry` and `test_registered_provider_session_cannot_reach_a_forbidden_destination` (negative) run Chromium through the provider registered from configuration, with the sandbox and egress results observed. The criteria the gate cannot verify are recorded as `[[R-G23.unverified]]` entries, which keep it NOT RUN: T-454 and T-462 (alternative engines, deferred as R01.4, PRP-002 §10) and T-460 (browser distribution licence and integrity records, G11).
+
+### 8.7 Known limitations
+
+- The brand check settles that only the engine's own `HeadlessChrome` user agent is usable (§8.3); no other presentation is offered.
+- Browser memory per session is not limited by `max_memory_bytes` until G13.
+- Private-CA destinations cannot be browsed.
+- The browser is available only on `linux-x86_64`, and only where the extra and the binary are installed.
+- AppArmor behaviour stays unverified (§5.7).
