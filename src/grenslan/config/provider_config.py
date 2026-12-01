@@ -24,6 +24,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from jsonschema import Draft202012Validator, FormatChecker
 
+from grenslan.browser.profiles import LOCALE_PATTERN
 from grenslan.contracts.registry import describe_validation_error
 from grenslan.providers.contract import Family
 
@@ -116,6 +117,8 @@ class _Checker:
         self.problems.append(ConfigProblem(location, message))
 
     def run(self) -> list[ConfigProblem]:
+        for name, profile in self.data["browser_profiles"].items():
+            self.browser_profile(f"/browser_profiles/{name}", profile)
         for scope_id, scope in self.data["network_scopes"].items():
             families = {
                 provider["family"]
@@ -257,6 +260,16 @@ class _Checker:
                 self.problem(
                     f"{base}/allowed_profiles/{index}", "browser profile engine does not match the provider engine"
                 )
+
+    def browser_profile(self, base: str, profile: Mapping[str, Any]) -> None:
+        screen = profile.get("screen")
+        if screen is not None and (
+            profile["viewport"]["width"] > screen["width"] or profile["viewport"]["height"] > screen["height"]
+        ):
+            self.problem(f"{base}/viewport", "the viewport must fit within the screen")
+        locale = profile.get("locale")
+        if locale is not None and LOCALE_PATTERN.match(locale) is None:
+            self.problem(f"{base}/locale", "the locale must be a well-formed BCP 47 language tag")
 
 
 def validate_provider_config(

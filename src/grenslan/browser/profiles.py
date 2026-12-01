@@ -1,0 +1,112 @@
+"""Browser profiles: conversion from configuration, selection and identity rules.
+
+Pure logic with no browser dependency, so it imports without Playwright installed.
+"""
+
+from __future__ import annotations
+
+import random
+import re
+import secrets
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from grenslan.providers.contract import BrowserProfile
+
+# Chromium's reduced user agent always uses this platform token and a ``.0.0.0`` version tail.
+USER_AGENT_PATTERN = re.compile(
+    r"^Mozilla/5\.0 \(X11; Linux x86_64\) AppleWebKit/537\.36 \(KHTML, like Gecko\) "
+    r"(HeadlessChrome|Chrome)/(\d+)\.0\.0\.0 Safari/537\.36$"
+)
+
+# A well-formed BCP 47 language tag: language, optional script, optional region, variants.
+LOCALE_PATTERN = re.compile(
+    r"^[A-Za-z]{2,3}(-[A-Za-z]{4})?(-([A-Za-z]{2}|[0-9]{3}))?(-([A-Za-z0-9]{5,8}|[0-9][A-Za-z0-9]{3}))*$"
+)
+
+
+class ProfileNotAllowed(Exception):
+    """A requested browser profile is not in the provider's allowed list."""
+
+
+def _size(value: Mapping[str, Any]) -> tuple[int, int]:
+    return (int(value["width"]), int(value["height"]))
+
+
+def profile_from_config(profile_id: str, data: Mapping[str, Any]) -> BrowserProfile:
+    """Build a profile from its validated configuration entry."""
+    screen = data.get("screen")
+    return BrowserProfile(
+        profile_id=profile_id,
+        engine=data["engine"],
+        viewport=_size(data["viewport"]),
+        screen=None if screen is None else _size(screen),
+        user_agent=data.get("user_agent"),
+        locale=data.get("locale"),
+        timezone=data.get("timezone"),
+        device_scale_factor=data.get("device_scale_factor"),
+    )
+
+
+def select_profile(
+    *,
+    allowed: Sequence[str],
+    default: str,
+    selection: Literal["default", "randomized"],
+    profiles: Mapping[str, BrowserProfile],
+    requested: str | None,
+    rng: random.Random | None = None,
+) -> BrowserProfile:
+    """Pick the profile for a session from the allowed set, never from outside it."""
+    if requested is not None:
+        if requested not in allowed:
+            raise ProfileNotAllowed(f"browser profile {requested!r} is not allowed")
+        return profiles[requested]
+    if selection == "default":
+        return profiles[default]
+    return profiles[(rng or secrets.SystemRandom()).choice(list(allowed))]
+
+
+def _major(version: str) -> str:
+    return version.split(".", 1)[0]
+
+
+def user_agent_problem(user_agent: str, engine_version: str) -> str | None:
+    """Explain why a user agent cannot be this engine's, or return None when it can."""
+    match = USER_AGENT_PATTERN.match(user_agent)
+    if match is None:
+        return "the user agent is not a Chromium reduced user agent for Linux x86_64"
+    if match.group(2) != _major(engine_version):
+        return f"the user agent claims Chrome {match.group(2)} but the engine is {_major(engine_version)}"
+    return None
+
+
+@dataclass(frozen=True)
+class ObservedIdentity:
+    """What a real browsing context reports about itself."""
+
+    user_agent: str
+    brands: tuple[tuple[str, str], ...]
+    platform: str
+    mobile: bool
+
+
+def identity_problem(expected_user_agent: str, observed: ObservedIdentity) -> str | None:
+    """Explain how the observed identity contradicts the expected user agent, or return None."""
+    match = USER_AGENT_PATTERN.match(expected_user_agent)
+    if match is None:
+        return "the expected user agent has no establishable Chromium major version"
+    if observed.user_agent != expected_user_agent:
+        return "navigator.userAgent differs from the expected user agent"
+    if observed.platform != "Linux":
+        return f"userAgentData.platform is {observed.platform!r}, not 'Linux'"
+    if observed.mobile:
+        return "userAgentData.mobile is true"
+    major = match.group(2)
+    if not any(version.split(".", 1)[0] == major for _, version in observed.brands):
+        return f"no userAgentData brand carries major version {major}"
+    headless_brand = any(name == "HeadlessChrome" for name, _ in observed.brands)
+    if headless_brand != (match.group(1) == "HeadlessChrome"):
+        return "the HeadlessChrome brand disagrees with the user agent's product token"
+    return None

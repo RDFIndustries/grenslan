@@ -384,3 +384,34 @@ def test_all_problems_are_reported_together() -> None:
     config["routing"]["search"].append("missing")
     config["providers"]["searxng_local"]["limits"]["timeout_ms"] = 60_000
     assert len(problems(config)) == 2
+
+
+def test_browser_profile_viewport_must_fit_screen() -> None:
+    config = connected_config()
+    config["browser_profiles"]["tiny"] = {
+        "engine": "chromium",
+        "viewport": {"width": 1280, "height": 800},
+        "screen": {"width": 1024, "height": 800},
+    }
+    assert_problem(config, "/browser_profiles/tiny/viewport", "screen")
+
+
+def test_browser_profile_locale_must_be_well_formed() -> None:
+    config = connected_config()
+    config["browser_profiles"]["odd"] = {
+        "engine": "chromium",
+        "viewport": {"width": 800, "height": 600},
+        "locale": "en_US",
+    }
+    assert_problem(config, "/browser_profiles/odd/locale", "BCP 47")
+
+
+def test_valid_browser_profile_with_screen_and_locale_is_accepted() -> None:
+    config = connected_config()
+    config["browser_profiles"]["ok"] = {
+        "engine": "chromium",
+        "viewport": {"width": 800, "height": 600},
+        "screen": {"width": 800, "height": 600},
+        "locale": "en-US",
+    }
+    validate_provider_config(config, IMPLEMENTATIONS)
