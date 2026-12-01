@@ -24,6 +24,18 @@ def test_user_agent_matching_engine_major_is_accepted() -> None:
     assert user_agent_problem(CHROME_141.replace("Chrome/", "HeadlessChrome/"), "141.0.7390.37") is None
 
 
+def test_user_agent_naming_the_engine_s_full_version_is_accepted() -> None:
+    """The headless shell's own user agent carries its full version rather than the reduced ``.0.0.0``."""
+    full = CHROME_141.replace("Chrome/141.0.0.0", "HeadlessChrome/141.0.7390.37")
+    assert user_agent_problem(full, "141.0.7390.37") is None
+    assert identity_problem(full, ObservedIdentity(full, (("HeadlessChrome", "141"),), "Linux", False)) is None
+
+
+def test_user_agent_naming_another_full_version_of_the_same_major_is_rejected() -> None:
+    other = CHROME_141.replace("Chrome/141.0.0.0", "Chrome/141.0.7390.38")
+    assert user_agent_problem(other, "141.0.7390.37") is not None
+
+
 @pytest.mark.parametrize(
     "agent",
     [

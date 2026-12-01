@@ -14,6 +14,7 @@ import pytest
 
 from grenslan.browser.controller import (
     CONTROLLER_ID,
+    IDENTITY_URL,
     SUPPORTED_ENGINES,
     SUPPORTED_PROFILE_PROPERTIES,
     PlaywrightController,
@@ -57,6 +58,12 @@ class FakePage:
         self.closed = closed
         self.visited: list[str] = []
         self.scripts: list[str] = []
+        self.routes: list[str] = []
+        self.handlers: list[Any] = []
+
+    async def route(self, url: str, handler: Any) -> None:
+        self.routes.append(url)
+        self.handlers.append(handler)
 
     async def goto(self, url: str) -> None:
         self.visited.append(url)
@@ -69,6 +76,14 @@ class FakePage:
 
     async def close(self) -> None:
         self.closed.append("page")
+
+
+class FakeRoute:
+    def __init__(self) -> None:
+        self.fulfilled: list[dict[str, Any]] = []
+
+    async def fulfill(self, **response: Any) -> None:
+        self.fulfilled.append(response)
 
 
 class FakeContext:
@@ -215,7 +230,15 @@ async def test_identity_reads_the_client_hints_of_a_real_page_and_closes_it() ->
         mobile=False,
     )
     page = browser.contexts[0].pages[0]
-    assert page.visited == ["about:blank"]
+    # navigator.userAgentData exists only in a secure context, so the page is an https one served by the browser.
+    assert page.routes == [IDENTITY_URL]
+    assert page.visited == [IDENTITY_URL]
+    assert IDENTITY_URL.startswith("https://")
+    assert IDENTITY_URL.split("/")[2].endswith(".invalid")
+    fulfilled = FakeRoute()
+    await page.handlers[0](fulfilled)
+    assert fulfilled.fulfilled[0]["status"] == 200
+    assert fulfilled.fulfilled[0]["content_type"] == "text/html"
     assert page.closed == ["page"]
 
 

@@ -14,10 +14,11 @@ from typing import Any, Literal
 
 from grenslan.providers.contract import BrowserProfile
 
-# Chromium's reduced user agent always uses this platform token and a ``.0.0.0`` version tail.
+# A Chromium user agent for Linux x86_64. Its version is either the reduced ``<major>.0.0.0`` or the
+# engine's full version, which the headless shell reports in its own user agent.
 USER_AGENT_PATTERN = re.compile(
     r"^Mozilla/5\.0 \(X11; Linux x86_64\) AppleWebKit/537\.36 \(KHTML, like Gecko\) "
-    r"(HeadlessChrome|Chrome)/(\d+)\.0\.0\.0 Safari/537\.36$"
+    r"(HeadlessChrome|Chrome)/((\d+)\.\d+\.\d+\.\d+) Safari/537\.36$"
 )
 
 # A well-formed BCP 47 language tag: language, optional script, optional region, variants.
@@ -76,9 +77,12 @@ def user_agent_problem(user_agent: str, engine_version: str) -> str | None:
     """Explain why a user agent cannot be this engine's, or return None when it can."""
     match = USER_AGENT_PATTERN.match(user_agent)
     if match is None:
-        return "the user agent is not a Chromium reduced user agent for Linux x86_64"
-    if match.group(2) != _major(engine_version):
-        return f"the user agent claims Chrome {match.group(2)} but the engine is {_major(engine_version)}"
+        return "the user agent is not a Chromium user agent for Linux x86_64"
+    major = _major(engine_version)
+    if match.group(3) != major:
+        return f"the user agent claims Chrome {match.group(3)} but the engine is {major}"
+    if match.group(2) not in (f"{major}.0.0.0", engine_version):
+        return f"the user agent's version is neither {major}.0.0.0 nor the engine's {engine_version}"
     return None
 
 
@@ -103,7 +107,7 @@ def identity_problem(expected_user_agent: str, observed: ObservedIdentity) -> st
         return f"userAgentData.platform is {observed.platform!r}, not 'Linux'"
     if observed.mobile:
         return "userAgentData.mobile is true"
-    major = match.group(2)
+    major = match.group(3)
     if not any(version.split(".", 1)[0] == major for _, version in observed.brands):
         return f"no userAgentData brand carries major version {major}"
     headless_brand = any(name == "HeadlessChrome" for name, _ in observed.brands)

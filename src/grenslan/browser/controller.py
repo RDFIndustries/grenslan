@@ -38,13 +38,18 @@ from grenslan.providers.contract import (
 )
 
 if TYPE_CHECKING:
-    from playwright.async_api import BrowserContext
+    from playwright.async_api import BrowserContext, Route
 
     from grenslan.browser.engine import ChromiumEngine
 
 CONTROLLER_ID = "playwright"
 SUPPORTED_ENGINES = frozenset({"chromium"})
 SUPPORTED_PROFILE_PROPERTIES = ("viewport", "screen", "device_scale_factor", "user_agent", "locale", "timezone")
+
+# navigator.userAgentData exists only in a secure context, which about:blank is not. Identity is therefore read
+# on an https page under a reserved name (RFC 6761) that the browser serves to itself, so no request leaves it.
+IDENTITY_URL = "https://identity.invalid/"
+_IDENTITY_PAGE = "<!doctype html><title>identity</title>"
 
 _IDENTITY_SCRIPT = (
     "({ua: navigator.userAgent, data: navigator.userAgentData ? "
@@ -78,6 +83,10 @@ def _failed(code: IssueCode, message: str, outcome: Outcome = "failed") -> Provi
 
 def _unsupported(operation: str) -> ProviderResult[Any]:
     return _failed("unsupported_capability", f"{operation} is not implemented by this controller")
+
+
+async def _serve_identity_page(route: Route) -> None:
+    await route.fulfill(status=200, content_type="text/html", body=_IDENTITY_PAGE)
 
 
 class PlaywrightController:
@@ -115,10 +124,11 @@ class PlaywrightController:
         return self._contexts[handle]
 
     async def identity(self, handle: str) -> ObservedIdentity:
-        """What a fresh page of the handle's context reports about the browser, unmodified."""
+        """What a fresh secure page of the handle's context reports about the browser, unmodified."""
         page = await self.context(handle).new_page()
         try:
-            await page.goto("about:blank")
+            await page.route(IDENTITY_URL, _serve_identity_page)
+            await page.goto(IDENTITY_URL)
             observed = await page.evaluate(_IDENTITY_SCRIPT)
         finally:
             await page.close()
