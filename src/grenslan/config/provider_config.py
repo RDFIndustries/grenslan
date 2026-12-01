@@ -21,6 +21,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, get_args
 from urllib.parse import parse_qsl, urlsplit
+from zoneinfo import available_timezones
 
 from jsonschema import Draft202012Validator, FormatChecker
 
@@ -270,6 +271,12 @@ class _Checker:
         locale = profile.get("locale")
         if locale is not None and LOCALE_PATTERN.match(locale) is None:
             self.problem(f"{base}/locale", "the locale must be a well-formed BCP 47 language tag")
+        timezone = profile.get("timezone")
+        if timezone is not None:
+            # Without any time zone data every zone would look unknown, so the check is skipped.
+            zones = available_timezones()
+            if zones and timezone not in zones:
+                self.problem(f"{base}/timezone", "the time zone must be a known IANA time zone name")
 
 
 def validate_provider_config(

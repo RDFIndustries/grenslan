@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from grenslan.config import provider_config
 from grenslan.config.provider_config import ConfigValidationError, validate_provider_config
 
 from config_fixtures import IMPLEMENTATIONS, connected_config
@@ -413,5 +414,39 @@ def test_valid_browser_profile_with_screen_and_locale_is_accepted() -> None:
         "viewport": {"width": 800, "height": 600},
         "screen": {"width": 800, "height": 600},
         "locale": "en-US",
+    }
+    validate_provider_config(config, IMPLEMENTATIONS)
+
+
+@pytest.mark.gate("R-G05")
+def test_browser_profile_unsupported_option_is_rejected() -> None:
+    config = connected_config()
+    config["browser_profiles"]["located"] = {
+        "engine": "chromium",
+        "viewport": {"width": 800, "height": 600},
+        "geolocation": {"latitude": 0, "longitude": 0},
+    }
+    assert_problem(config, "/browser_profiles/located", "unknown property")
+
+
+def test_browser_profile_timezone_must_be_a_known_iana_zone() -> None:
+    config = connected_config()
+    config["browser_profiles"]["elsewhere"] = {
+        "engine": "chromium",
+        "viewport": {"width": 800, "height": 600},
+        "timezone": "Mars/Olympus_Mons",
+    }
+    assert_problem(config, "/browser_profiles/elsewhere/timezone", "IANA")
+    config["browser_profiles"]["elsewhere"]["timezone"] = "Europe/Berlin"
+    validate_provider_config(config, IMPLEMENTATIONS)
+
+
+def test_browser_profile_timezone_is_not_checked_without_time_zone_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(provider_config, "available_timezones", set)
+    config = connected_config()
+    config["browser_profiles"]["elsewhere"] = {
+        "engine": "chromium",
+        "viewport": {"width": 800, "height": 600},
+        "timezone": "Mars/Olympus_Mons",
     }
     validate_provider_config(config, IMPLEMENTATIONS)
