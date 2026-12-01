@@ -6,9 +6,9 @@ them. This module adds construction-time validation of the invariants the
 Provider Contract states for these records, so an invalid provider result
 fails at the boundary instead of reaching public normalization.
 
-Only the common types and the search and retrieval families are defined
-here. The remaining families are added with the milestones that implement
-them.
+Only the common types and the search, retrieval and browser families are
+defined here. The remaining families are added with the milestones that
+implement them.
 
 All identifiers are opaque internal handles, never public authorization.
 """
@@ -273,6 +273,15 @@ class Heading:
 
 
 @dataclass(frozen=True, slots=True)
+class Link:
+    original_url: str
+    resolved_url: str | None
+    relation: Literal["internal", "external", "unknown"]
+    anchor_text: str | None = None
+    locator: Locator | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Metadata:
     title: str | None = None
     authors: tuple[str, ...] = ()
@@ -424,3 +433,221 @@ class RetrievalProvider(Provider, Protocol):
     async def retrieve(
         self, request: RetrievalRequest, context: ProviderExecutionContext
     ) -> ProviderResult[RetrievalResult]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserProfile:
+    profile_id: Identifier
+    engine: Identifier
+    viewport: tuple[int, int]
+    screen: tuple[int, int] | None = None
+    user_agent: str | None = None
+    locale: str | None = None
+    timezone: str | None = None
+    device_scale_factor: float | None = None
+
+    def __post_init__(self) -> None:
+        if min(self.viewport) < 1:
+            raise ValueError("viewport dimensions must be at least 1")
+        if self.screen is not None and min(self.screen) < 1:
+            raise ValueError("screen dimensions must be at least 1")
+        if self.device_scale_factor is not None and not self.device_scale_factor > 0:
+            raise ValueError("device_scale_factor must be positive")
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserSessionRequest:
+    profile: BrowserProfile
+    lifetime_ms: int
+    transient: bool
+
+    def __post_init__(self) -> None:
+        if self.lifetime_ms < 1:
+            raise ValueError("lifetime_ms must be at least 1")
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserSession:
+    handle: Identifier
+    state: Literal["open", "closed", "expired", "interrupted"]
+    profile_id: Identifier
+
+
+@dataclass(frozen=True, slots=True)
+class Navigation:
+    session: Identifier
+    url: str
+    wait_until: Literal["dom_ready", "load", "selector"]
+    selector: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserDownload:
+    requested_url: str
+    final_url: str | None
+    observed_at: str
+    original: StagedResource
+    complete: bool
+    safe_metadata: ScalarFields = ()
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserPage:
+    session: Identifier
+    page_state: Identifier
+    url: str
+    observed_at: str
+    complete: bool
+    title: str | None = None
+    downloads: tuple[BrowserDownload, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ObservationRequest:
+    session: Identifier
+    include: tuple[Literal["text", "headings", "links", "elements", "dom", "screenshot"], ...]
+    max_chars: int
+    continuation: Identifier | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Element:
+    handle: Identifier
+    role: str | None = None
+    name: str | None = None
+    text: str | None = None
+    actions: tuple[Literal["click", "fill", "select", "press"], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserRepresentation:
+    representation: Literal["html", "text", "image"]
+    staged: StagedResource
+
+
+@dataclass(frozen=True, slots=True)
+class Observation:
+    page: BrowserPage
+    text: str | None = None
+    headings: tuple[Heading, ...] = ()
+    links: tuple[Link, ...] = ()
+    elements: tuple[Element, ...] = ()
+    staged: tuple[BrowserRepresentation, ...] = ()
+    continuation: Identifier | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Scroll:
+    direction: Literal["up", "down", "left", "right"]
+    pixels: int
+
+
+@dataclass(frozen=True, slots=True)
+class Click:
+    element: Identifier
+
+
+@dataclass(frozen=True, slots=True)
+class Fill:
+    element: Identifier
+    value: str
+
+
+@dataclass(frozen=True, slots=True)
+class Select:
+    element: Identifier
+    value: str
+
+
+@dataclass(frozen=True, slots=True)
+class Press:
+    key: str
+    element: Identifier | None = None
+
+
+Action: TypeAlias = Scroll | Click | Fill | Select | Press
+
+
+@dataclass(frozen=True, slots=True)
+class InteractionRequest:
+    session: Identifier
+    page_state: Identifier
+    action: Action
+    authorized_effect_handle: Identifier
+
+
+@dataclass(frozen=True, slots=True)
+class InteractionResult:
+    page: BrowserPage
+    effect: Literal["observed", "uncertain", "none"]
+    irreversible: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ScreenshotRequest:
+    session: Identifier
+    page_state: Identifier
+    target: Literal["viewport", "full_page", "region", "element"]
+    region: Region | None = None
+    element: Identifier | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Screenshot:
+    page: BrowserPage
+    image: StagedResource
+
+
+class BrowserProvider(Provider, Protocol):
+    async def create_session(
+        self, request: BrowserSessionRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[BrowserSession]: ...
+    async def navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]: ...
+    async def observe(
+        self, request: ObservationRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[Observation]: ...
+    async def interact(
+        self, request: InteractionRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[InteractionResult]: ...
+    async def screenshot(
+        self, request: ScreenshotRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[Screenshot]: ...
+    async def close_session(
+        self, session: Identifier, context: ProviderExecutionContext
+    ) -> ProviderResult[BrowserSession]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class EngineLaunch:
+    engine_id: Identifier
+    worker_handle: Identifier
+    validated_profile: BrowserProfile
+
+
+@dataclass(frozen=True, slots=True)
+class EngineHandle:
+    handle: Identifier
+
+
+class BrowserEngine(Protocol):
+    async def launch(
+        self, request: EngineLaunch, context: ProviderExecutionContext
+    ) -> ProviderResult[EngineHandle]: ...
+    async def terminate(self, handle: EngineHandle, context: ProviderExecutionContext) -> ProviderResult[None]: ...
+
+
+class BrowserController(Protocol):
+    async def attach(
+        self, engine: EngineHandle, request: BrowserSessionRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[BrowserSession]: ...
+    async def navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]: ...
+    async def observe(
+        self, request: ObservationRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[Observation]: ...
+    async def interact(
+        self, request: InteractionRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[InteractionResult]: ...
+    async def screenshot(
+        self, request: ScreenshotRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[Screenshot]: ...
+    async def detach(self, session: Identifier, context: ProviderExecutionContext) -> ProviderResult[None]: ...

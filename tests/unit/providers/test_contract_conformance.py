@@ -20,12 +20,18 @@ RECORDS = [
     "Issue", "ProviderResult", "CapabilityDeclaration", "ProviderDescription", "Health", "Limits",
     "InputResource", "StagedResource", "ProviderExecutionContext", "LifecycleContext", "Range", "Region",
     "Locator", "Heading", "Metadata", "SearchRequest", "ConstraintDisposition", "Discovery", "SearchResult",
-    "RetrievalRequest", "RetrievalResult",
+    "RetrievalRequest", "RetrievalResult", "Link", "BrowserProfile", "BrowserSessionRequest", "BrowserSession",
+    "Navigation", "BrowserDownload", "BrowserPage", "ObservationRequest", "Element", "BrowserRepresentation",
+    "Observation", "Scroll", "Click", "Fill", "Select", "Press", "InteractionRequest", "InteractionResult",
+    "ScreenshotRequest", "Screenshot", "EngineLaunch", "EngineHandle",
 ]  # fmt: skip
-PROTOCOLS = ["Cancellation", "ResourceAccess", "Provider", "SearchProvider", "RetrievalProvider"]
+PROTOCOLS = [
+    "Cancellation", "ResourceAccess", "Provider", "SearchProvider", "RetrievalProvider", "BrowserProvider",
+    "BrowserEngine", "BrowserController",
+]  # fmt: skip
 ALIASES = [
     "Identifier", "Scalar", "ScalarFields", "Family", "ProviderState", "Outcome", "Format", "Category",
-    "Freshness", "Method", "Capability", "IssueCode",
+    "Freshness", "Method", "Capability", "IssueCode", "Action",
 ]  # fmt: skip
 
 
@@ -80,8 +86,14 @@ def test_protocol_methods_match_declaration(spec: ModuleType, name: str) -> None
 def test_type_aliases_match_declaration(spec: ModuleType, name: str) -> None:
     ours, theirs = getattr(contract, name), getattr(spec, name)
     assert typing.get_origin(ours) == typing.get_origin(theirs)
-    assert typing.get_args(ours) == typing.get_args(theirs)
-    assert ours == theirs
+
+    def comparable(alias: object) -> tuple[object, ...]:
+        # A union of record classes names the same records in each module.
+        return tuple(arg.__name__ if isinstance(arg, type) else arg for arg in typing.get_args(alias))
+
+    assert comparable(ours) == comparable(theirs)
+    if not any(isinstance(arg, type) for arg in typing.get_args(ours)):
+        assert ours == theirs
 
 
 def test_contract_version() -> None:
