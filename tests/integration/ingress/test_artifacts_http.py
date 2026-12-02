@@ -339,6 +339,51 @@ async def test_revocation_during_a_get_aborts_the_transfer(tmp_path: Path) -> No
     assert again.content == data
 
 
+async def reload(
+    service: Deployment, http: httpx2.AsyncClient, credentials: dict[str, Any], ready: str, generation: int = 0
+) -> None:
+    """Replace the credentials on disk, signal a reload and wait until credential ``ready``'s token is accepted."""
+    service.write(service_data(credentials=credentials))
+    os.kill(os.getpid(), signal.SIGHUP)
+    for _ in range(250):
+        answer = await http.post("/api/v1/tools/capabilities_get", json={}, headers=headers(ready, generation))
+        if answer.status_code == 200:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("the credential reload was not applied")
+
+
+@pytest.mark.gate("R-G22")
+async def test_an_artifact_is_deleted_when_no_credential_of_its_application_reaches_its_owner(
+    tmp_path: Path,
+) -> None:
+    service = deployment(tmp_path)
+    twin = credential("app-x", name="twin")
+    async with service.running() as http:
+        await reload(service, http, {**CREDENTIALS, "twin": twin}, "twin")
+        kept = await publish(service, "owner", b"kept while a twin reaches the owner")
+        removed = await publish(service, "owner", PDF)
+
+        # The publishing credential goes, but another credential of the application still reaches the owner.
+        await reload(service, http, {"twin": twin}, "twin")
+        still = await http.get(f"/api/v1/artifacts/{kept}", headers=headers("twin"))
+
+        # Now no current credential of the application reaches the owner for artifact_get.
+        without_get = credential("app-x", name="twin", permissions=("capabilities_get",), generation=1)
+        await reload(service, http, {"twin": without_get}, "twin", generation=1)
+        stored = list(Path(tempfile.gettempdir()).glob(f"grenslan-artifacts-{os.getpid()}-*/*"))
+
+        # Restoring the permission does not bring the artifacts back: they were deleted, not hidden.
+        await reload(service, http, {"twin": twin}, "twin")
+        answers = [await http.get(f"/api/v1/artifacts/{a}", headers=headers("twin")) for a in (kept, removed)]
+    assert still.status_code == 200
+    assert still.content == b"kept while a twin reaches the owner"
+    assert stored == []
+    assert [answer.status_code for answer in answers] == [404, 404]
+    for answer in answers:
+        assert [(i["code"], i["message"]) for i in answer.json()["issues"]] == [("not_found", NOT_FOUND)]
+
+
 @pytest.mark.gate("R-G19")
 async def test_a_stalled_get_is_aborted_but_a_slow_one_has_no_total_deadline(tmp_path: Path) -> None:
     service = deployment(tmp_path, limits={"timeout_ms": 1000})
