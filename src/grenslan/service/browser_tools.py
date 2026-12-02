@@ -91,7 +91,8 @@ class BrowserSessionCreateHandler:
             )
 
         # The store caps the lifetime at the provider's configured session lifetime.
-        lifetime_ms = int(arguments.get("lifetime_ms") or settings["session_lifetime_ms"])
+        requested = arguments.get("lifetime_ms")
+        lifetime_ms = int(settings["session_lifetime_ms"] if requested is None else requested)
         request = pc.BrowserSessionRequest(profile, lifetime_ms, transient=False)
         return _outcome(await self._store.create(invocation, provider_id, request))
 

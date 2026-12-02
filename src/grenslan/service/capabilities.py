@@ -174,8 +174,9 @@ class CapabilitiesHandler:
             if formats:
                 entry["formats"] = sorted(formats, key=_FORMAT_ORDER.__getitem__)
             note = self._notes.get(tool)
-            if note is not None:
-                limitations.append(note())
+            text = None if note is None else note()
+            if text:
+                limitations.append(text)
             if tool in self._asynchronous:
                 limitations.append(ASYNC_SUPPORTED)
             if limitations:

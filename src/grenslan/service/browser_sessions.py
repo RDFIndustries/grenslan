@@ -28,10 +28,12 @@ its own backstop. At expiry the core closes the provider session and the
 session reads as ``expired``. Close, expiry, revocation and shutdown share one
 ending per session, so a session is closed at the provider at most once.
 
-Ended records. The final state of the most recent ``ENDED_KEPT`` ended
-sessions is kept so a repeated close answers correctly. Each is forgotten at
-the latest one session lifetime cap after it ended; it then reads as
-``not_found``.
+Ended records. The final state of up to ``ENDED_KEPT`` ended sessions is
+kept so a repeated close answers correctly. When the bound is reached, the
+oldest record of the application holding the most is forgotten, so one
+application ending many sessions cannot evict another's. Each record is
+forgotten at the latest one session lifetime cap after it ended; it then reads
+as ``not_found``.
 
 Revocation. With a ``Reach``, every credential or token replacement re-checks
 each session for ``browser_session_create``. A session no current authority
@@ -57,7 +59,7 @@ import asyncio
 import logging
 import secrets
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Mapping
 from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime
@@ -87,7 +89,7 @@ __all__ = [
 _LOGGER = logging.getLogger(__name__)
 
 ENDED_KEPT = 1024
-"""Ended sessions whose final state is kept for repeated closes; the oldest is forgotten first."""
+"""Ended sessions whose final state is kept for repeated closes, across all applications."""
 
 SESSION_TOOL = "browser_session_create"
 """The tool whose reach keeps a session alive across credential replacements."""
@@ -144,14 +146,20 @@ def _limits_statement(limits: BrowserLimits) -> str:
         (limits.max_sessions_per_application, "per application"),
         (limits.max_sessions, "in all"),
     )
-    counts = [f"{count} {scope}" for count, scope in bounds if count is not None]
-    counts[0] = counts[0].replace(" ", " open sessions ", 1)
-    return f"sessions last at most {limits.session_lifetime_ms} ms; at most {', '.join(counts)}"
+    clauses: list[str] = []
+    for count, scope in bounds:
+        if count is None:
+            continue
+        # The first clause names what is counted: "at most 4 open sessions per context, 8 per application".
+        clauses.append(f"{count} open sessions {scope}" if not clauses else f"{count} {scope}")
+    return f"sessions last at most {limits.session_lifetime_ms} ms; at most {', '.join(clauses)}"
 
 
 def limits_statement(limits: Iterable[BrowserLimits]) -> str:
-    """The lifetime cap and session limits as text, without naming any provider instance."""
+    """The lifetime cap and session limits as text, without naming any provider instance; empty for none."""
     statements = list(dict.fromkeys(_limits_statement(item) for item in limits))
+    if not statements:
+        return ""
     if len(statements) == 1:
         return statements[0]
     return "depending on the browser provider: " + "; or ".join(statements)
@@ -270,6 +278,19 @@ async def _outlast(
             if on_cancel is not None:
                 on_cancel()
     return cancelled
+
+
+def _report_ending(task: asyncio.Task[None], provider_id: str) -> None:
+    """Log an ending that raised unexpectedly; retrieving its exception here means it is never reported unretrieved.
+
+    Expiry, revocation and shutdown start endings that nobody awaits. Only the
+    exception's type is logged: its text may carry provider details.
+    """
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        _LOGGER.warning("provider %s: ending a browser session failed (%s)", provider_id, type(error).__name__)
 
 
 def _public(issue: pc.Issue, provider_id: str) -> Issue:
@@ -527,6 +548,7 @@ class BrowserSessionStore:
                 session.timer.cancel()
                 session.timer = None
             session.ending = self._track(self._finish(session, state, request_id or "req_" + secrets.token_hex(16)))
+            session.ending.add_done_callback(lambda task: _report_ending(task, session.provider_id))
         return session.ending
 
     async def _finish(self, session: _Session, state: Literal["closed", "expired"], request_id: str) -> None:
@@ -540,7 +562,19 @@ class BrowserSessionStore:
                 session.forget_at = self._clock() + session.keep_seconds
                 self._ended[session.session_id] = session
                 while len(self._ended) > ENDED_KEPT:
-                    self._ended.popitem(last=False)
+                    self._forget_one_ended()
+
+    def _forget_one_ended(self) -> None:
+        """Forget the oldest ended record of the application holding the most, so no application evicts another's.
+
+        Between applications holding equally many, the one with the oldest record loses it.
+        """
+        held = Counter(session.owner[0] for session in self._ended.values())
+        application = max(held, key=held.__getitem__)
+        for session_id, session in self._ended.items():
+            if session.owner[0] == application:
+                del self._ended[session_id]
+                return
 
     async def _close_at_provider(self, session: _Session, state: str, request_id: str) -> str:
         """Close the provider session; returns the final public state and records a lost browser."""

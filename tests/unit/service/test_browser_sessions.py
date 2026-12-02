@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import logging
 import secrets
 import time
 from collections.abc import AsyncIterator
@@ -36,6 +38,7 @@ from grenslan.service.browser_sessions import (
     BrowserSessionStore,
     SessionAnswer,
     browser_limits,
+    limits_statement,
 )
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
@@ -446,6 +449,90 @@ async def test_ended_records_are_bounded_and_forgotten_after_the_lifetime_cap(pr
     h.clock.now += LIFETIME_MS / 1000 + 1
     assert (await h.close(ended[-1])).issues == unknown
     assert len(h.fake.closed) == ENDED_KEPT + 1
+
+
+async def test_one_application_closing_many_sessions_keeps_another_applications_ended_record(
+    providers_and_fake: Any,
+) -> None:
+    h = build(providers_and_fake, limits(max_sessions=2000))
+    other = caller(application="app-b")
+    theirs = await h.open(other)
+    await h.close(theirs, other)
+    mine = []
+    for _ in range(ENDED_KEPT + 1):
+        session_id = await h.open()
+        await h.close(session_id)
+        mine.append(session_id)
+    assert len(h.store._ended) == ENDED_KEPT
+    again = await h.close(theirs, other)
+    assert again.outcome == "completed"
+    assert again.session is not None
+    assert again.session.state == "closed"
+    # The application holding the most ended records loses its oldest ones first.
+    unknown = await not_found_issues(h)
+    assert (await h.close(mine[0])).issues == unknown
+    assert (await h.close(mine[1])).issues == unknown
+    kept = await h.close(mine[2])
+    assert kept.session is not None
+    assert kept.session.state == "closed"
+
+
+class UnexpectedEndingError(Exception):
+    pass
+
+
+async def test_an_unexpected_failure_while_ending_is_logged_and_retrieved(
+    providers_and_fake: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = build(providers_and_fake, limits(per_context=1))
+    session_id = await h.open()
+    unretrieved: list[dict[str, Any]] = []
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda _, context: unretrieved.append(context))
+    try:
+
+        async def broken(*args: Any) -> str:
+            raise UnexpectedEndingError("secret detail " + h.fake.handles[0])
+
+        monkeypatch.setattr(h.store, "_close_at_provider", broken)
+        h.clock.now += LIFETIME_MS / 1000
+        with caplog.at_level(logging.WARNING, logger="grenslan.service.browser_sessions"):
+            h.store.expire()
+            await until(lambda: session_id not in h.store._live)
+            await asyncio.sleep(0)
+        records = [record for record in caplog.records if "UnexpectedEndingError" in record.getMessage()]
+        assert len(records) == 1
+        assert records[0].levelno == logging.WARNING
+        assert "secret detail" not in caplog.text
+        assert h.fake.handles[0] not in caplog.text
+        assert records[0].exc_info is None
+        assert h.store._ended[session_id].state == "expired"
+        h.store._ended.clear()
+        gc.collect()
+        await asyncio.sleep(0)
+        assert unretrieved == []
+    finally:
+        loop.set_exception_handler(None)
+    await h.open()
+
+
+def test_limits_statement_builds_each_clause() -> None:
+    assert limits_statement([BrowserLimits(16, 8, 4, 600_000)]) == (
+        "sessions last at most 600000 ms; at most 4 open sessions per context, 8 per application, 16 in all"
+    )
+    assert limits_statement([BrowserLimits(6, 3, None, 300_000)]) == (
+        "sessions last at most 300000 ms; at most 3 open sessions per application, 6 in all"
+    )
+    assert limits_statement([BrowserLimits(6, None, 2, 300_000)]) == (
+        "sessions last at most 300000 ms; at most 2 open sessions per context, 6 in all"
+    )
+    assert limits_statement([BrowserLimits(2, None, None, 300_000)]) == (
+        "sessions last at most 300000 ms; at most 2 open sessions in all"
+    )
+
+
+def test_limits_statement_of_no_providers_is_empty() -> None:
+    assert limits_statement([]) == ""
 
 
 # Revocation and shutdown

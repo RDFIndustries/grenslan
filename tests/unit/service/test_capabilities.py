@@ -184,6 +184,12 @@ async def test_service_notes_are_added_to_enabled_tools_and_read_at_each_call() 
     assert "limitations" not in by_name(await capabilities(disabled, config, notes=notes))["web_search"]
 
 
+async def test_an_empty_service_note_adds_no_limitation() -> None:
+    providers, config = await providers_for(FixtureSet(), "primary")
+    entry = by_name(await capabilities(providers, config, notes={"web_search": lambda: ""}))["web_search"]
+    assert "limitations" not in entry
+
+
 async def test_asynchronous_support_is_stated_for_enabled_work_tools() -> None:
     providers, config = await providers_for(FixtureSet(), "primary")
     entries = by_name(await capabilities(providers, config, asynchronous=frozenset({"web_search"})))
