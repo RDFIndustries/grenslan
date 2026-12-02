@@ -10,6 +10,7 @@ from grenslan.providers.contract import Discovery, Issue, SearchResult
 from grenslan.search import web_search
 from grenslan.search.cache import SearchCache
 from grenslan.search.cursors import CursorState, CursorStore
+from grenslan.service.budget import ByteBudget
 from grenslan.service.context import InvocationContext
 
 from fixture_providers import FixtureBehaviour
@@ -336,3 +337,51 @@ def test_the_cache_is_bounded_by_bytes_and_drops_the_oldest() -> None:
     oversized = SearchResult(items=(d(1, "https://a.test/" + "x" * 4 * size),), constraints=(), observed_at="x")
     cache.put(("k", 4), oversized)
     assert cache.get(("k", 4)) is None
+
+
+def budgeted_cache(budget: ByteBudget) -> SearchCache:
+    return SearchCache(
+        max_bytes=budget.max_bytes,
+        retention_seconds=60,
+        reuse_seconds=0,
+        shared_within_application=False,
+        budget=budget,
+    )
+
+
+def test_search_cache_evicts_its_own_entries_to_fit_the_shared_budget() -> None:
+    size = len(repr(SearchResult(items=(d(1, "https://a.test/1"),), constraints=(), observed_at="x")).encode())
+    budget = ByteBudget(2 * size)
+    cache = budgeted_cache(budget)
+    for n in (1, 2, 3):
+        cache.put(("k", n), SearchResult(items=(d(1, "https://a.test/1"),), constraints=(), observed_at="x"))
+    assert cache.get(("k", 1)) is None
+    assert cache.get(("k", 3)) is not None
+    assert budget.used == cache.size_bytes <= 2 * size
+
+
+def test_search_cache_never_takes_bytes_held_by_another_budget_user() -> None:
+    budget = ByteBudget(100)
+    assert budget.try_reserve(90)
+    cache = budgeted_cache(budget)
+    cache.put(("k", 1), SearchResult(items=(d(1, "https://a.test/" + "x" * 40),), constraints=(), observed_at="x"))
+    assert cache.get(("k", 1)) is None
+    assert budget.used == 90
+
+
+def test_search_cache_releases_bytes_when_entries_expire() -> None:
+    now = [0.0]
+    budget = ByteBudget(10_000)
+    cache = SearchCache(
+        max_bytes=10_000,
+        retention_seconds=60,
+        reuse_seconds=0,
+        shared_within_application=False,
+        clock=lambda: now[0],
+        budget=budget,
+    )
+    cache.put(("k", 1), SearchResult(items=(d(1, "https://a.test/1"),), constraints=(), observed_at="x"))
+    assert budget.used > 0
+    now[0] = 61.0
+    assert cache.get(("k", 1)) is None
+    assert budget.used == 0

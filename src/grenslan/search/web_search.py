@@ -73,6 +73,7 @@ from grenslan.search.cursors import MAX_RETURNED, CursorState, CursorStore, Owne
 from grenslan.search.normalize import candidate
 from grenslan.search.ranking import Candidate, Ranking, merge, order
 from grenslan.search.urls import NoCleaning, UrlCleaner, host_of, source_id
+from grenslan.service.budget import ByteBudget
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.execution import LEDGER, InvocationBudget, cancellation_outcome
 
@@ -193,6 +194,7 @@ class WebSearchHandler:
         cache: Mapping[str, Any],
         cleaner: UrlCleaner | None = None,
         clock: Callable[[], float] = time.monotonic,
+        budget: ByteBudget | None = None,
     ) -> None:
         """``limits`` are the global provider limits and ``cache`` the provider configuration's cache settings."""
         self._providers = providers
@@ -206,6 +208,7 @@ class WebSearchHandler:
             reuse_seconds=int(cache["default_freshness_ms"]) / 1000,
             shared_within_application=bool(cache["share_eligible_public_content"]),
             clock=clock,
+            budget=budget,
         )
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:

@@ -141,6 +141,12 @@ class _Checker:
                         "a public plain http destination is permitted only in a scope used by retrieval providers"
                         " alone",
                     )
+        cache = self.data["cache"]
+        per_application = cache.get("max_artifact_bytes_per_application")
+        if per_application is not None and per_application > cache["max_bytes"]:
+            self.problem(
+                "/cache/max_artifact_bytes_per_application", "the per-application limit must not exceed max_bytes"
+            )
         for provider_id, provider in self.data["providers"].items():
             self.provider(f"/providers/{provider_id}", provider)
         for credential_id, credential in self.data["credential_refs"].items():

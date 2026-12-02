@@ -217,3 +217,5 @@ cache:
   cursor_lifetime_ms: 900000
   default_freshness_ms: 0
   share_eligible_public_content: false
+  artifact_retain_after_delivery_ms: 300000
+  max_artifact_bytes_per_application: 536870912

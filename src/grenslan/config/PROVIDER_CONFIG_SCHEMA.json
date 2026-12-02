@@ -850,6 +850,14 @@
         },
         "share_eligible_public_content": {
           "type": "boolean"
+        },
+        "artifact_retain_after_delivery_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_artifact_bytes_per_application": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "required": [

@@ -66,6 +66,7 @@ from grenslan.server.tls import server_ssl_context
 from grenslan.service.admission import Admission
 from grenslan.service.browser_sessions import BrowserSessionStore, browser_limits, session_limits_note
 from grenslan.service.browser_tools import BrowserSessionCloseHandler, BrowserSessionCreateHandler
+from grenslan.service.budget import ByteBudget
 from grenslan.service.capabilities import CapabilitiesHandler, public_limits
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ToolDispatcher, ToolHandler
@@ -218,6 +219,7 @@ async def run_service(
                 "limits": validated.providers.data["limits"],
                 "cache": validated.providers.data["cache"],
                 "cleaner": cleaner,
+                "budget": ByteBudget(int(validated.providers.data["cache"]["max_bytes"])),
             }
             web_search = WebSearchHandler(**search_settings)
             image_search = ImageSearchHandler(**search_settings)

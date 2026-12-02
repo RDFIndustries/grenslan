@@ -492,3 +492,35 @@ def test_browser_profile_timezone_is_not_checked_without_time_zone_data(monkeypa
         "timezone": "Mars/Olympus_Mons",
     }
     validate_provider_config(config, IMPLEMENTATIONS)
+
+
+def test_cache_artifact_fields_are_optional() -> None:
+    config = connected_config()
+    assert "artifact_retain_after_delivery_ms" not in config["cache"]
+    assert "max_artifact_bytes_per_application" not in config["cache"]
+    validate_provider_config(config, IMPLEMENTATIONS)
+
+
+def test_cache_artifact_fields_are_accepted() -> None:
+    config = connected_config()
+    config["cache"]["artifact_retain_after_delivery_ms"] = 0
+    config["cache"]["max_artifact_bytes_per_application"] = config["cache"]["max_bytes"]
+    validate_provider_config(config, IMPLEMENTATIONS)
+
+
+def test_per_application_artifact_bytes_above_max_bytes_is_rejected() -> None:
+    config = connected_config()
+    config["cache"]["max_artifact_bytes_per_application"] = config["cache"]["max_bytes"] + 1
+    assert_problem(config, "/cache/max_artifact_bytes_per_application", "max_bytes")
+
+
+def test_negative_retain_after_delivery_is_rejected() -> None:
+    config = connected_config()
+    config["cache"]["artifact_retain_after_delivery_ms"] = -1
+    assert_problem(config, "/cache/artifact_retain_after_delivery_ms", "minimum")
+
+
+def test_zero_per_application_artifact_bytes_is_rejected() -> None:
+    config = connected_config()
+    config["cache"]["max_artifact_bytes_per_application"] = 0
+    assert_problem(config, "/cache/max_artifact_bytes_per_application", "minimum")

@@ -2,7 +2,8 @@
 
 Only completed provider results are retained, each for
 ``cache.artifact_lifetime_ms``, within ``cache.max_bytes`` overall; the
-oldest entries are dropped first. Everything is held in memory and lost on
+oldest entries are dropped first. With a shared byte budget, each entry's bytes
+are reserved from it, and the cache evicts only its own entries to make room. Everything is held in memory and lost on
 restart.
 
 Entries are private to the caller that observed them: the key includes the
@@ -31,6 +32,7 @@ from dataclasses import dataclass
 
 from grenslan.providers import contract as pc
 from grenslan.search.cursors import Owner
+from grenslan.service.budget import ByteBudget
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +51,7 @@ class SearchCache:
         reuse_seconds: float,
         shared_within_application: bool,
         clock: Callable[[], float] = time.monotonic,
+        budget: ByteBudget | None = None,
     ) -> None:
         if max_bytes < 1 or retention_seconds <= 0 or reuse_seconds < 0:
             raise ValueError("cache bounds must be positive")
@@ -57,6 +60,7 @@ class SearchCache:
         self.reuse_seconds = reuse_seconds
         self._shared = shared_within_application
         self._clock = clock
+        self._budget = budget
         self._entries: OrderedDict[Hashable, Retained] = OrderedDict()
         self._bytes = 0
 
@@ -74,6 +78,8 @@ class SearchCache:
     def _drop(self, key: Hashable) -> None:
         entry = self._entries.pop(key)
         self._bytes -= entry.size
+        if self._budget is not None:
+            self._budget.release(entry.size)
 
     def _expire(self) -> None:
         now = self._clock()
@@ -100,5 +106,10 @@ class SearchCache:
             self._drop(key)
         while self._entries and self._bytes + size > self._max_bytes:
             self._drop(next(iter(self._entries)))
+        if self._budget is not None:
+            while not self._budget.try_reserve(size):
+                if not self._entries:
+                    return
+                self._drop(next(iter(self._entries)))
         self._entries[key] = Retained(result, self._clock(), size)
         self._bytes += size
