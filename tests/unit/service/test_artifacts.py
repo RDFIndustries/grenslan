@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import os
 import stat
@@ -11,6 +12,7 @@ import sys
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from artifact_support import (
@@ -36,10 +38,11 @@ from grenslan.providers.contract import SearchResult
 from grenslan.search.cache import SearchCache
 from grenslan.search.cursors import owner_of
 from grenslan.service import artifacts
-from grenslan.service.artifacts import URI_PREFIX, ArtifactRefused, Published, artifact_id_from_uri
+from grenslan.service.artifacts import URI_PREFIX, ArtifactRefused, Delivery, Published, artifact_id_from_uri
 from grenslan.service.context import InvocationContext
 
 NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no artifact with this URI is available to this context", retryable=False)
+MISSING = Issue(IssueCode.ARTIFACT_UNAVAILABLE, "the retained bytes are no longer available", retryable=False)
 
 
 @pytest.fixture
@@ -794,3 +797,93 @@ async def test_publish_closes_the_producers_chunks_whatever_the_outcome(tmp_path
         assert h.budget.used == (2 if outcome == "published" else 0)
     finally:
         await h.store.shutdown(drain_seconds=0)
+
+
+async def test_publish_without_a_principal_is_a_programming_error(harness: Harness) -> None:
+    # Without its publisher, the next credential reload could never find the artifact reachable.
+    capture = harness.store.open_capture(APP_A, facts())
+    with pytest.raises(ValueError, match="principal"):
+        await harness.store.publish(invocation(principal=None), capture, chunks([b"x"]), media_type="text/plain")
+    assert harness.budget.used == 0
+    assert list(harness.directory.iterdir()) == []
+
+
+class _NoSpaceWriter:
+    """A file stream whose every write fails as a full disk does."""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    def __enter__(self) -> _NoSpaceWriter:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stream.close()
+
+    def write(self, data: bytes) -> int:
+        raise OSError(errno.ENOSPC, "No space left on device", "/hidden/path")
+
+    def fileno(self) -> int:
+        return int(self._stream.fileno())
+
+
+@pytest.mark.gate("R-G22")
+async def test_a_write_failure_is_a_retryable_storage_refusal_without_paths(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fdopen = os.fdopen
+    monkeypatch.setattr(os, "fdopen", lambda descriptor, mode: _NoSpaceWriter(fdopen(descriptor, mode)))
+    refused = await publish(harness, [b"first", b"second"])
+    monkeypatch.undo()
+    assert_resource_limit(refused)
+    assert refused.issue is not None
+    assert "storage space" in refused.issue.message
+    assert "/" not in refused.issue.message
+    assert harness.budget.used == 0
+    assert list(harness.directory.iterdir()) == []
+    artifact_of(await publish(harness, b"fits"))
+
+
+@pytest.mark.gate("R-G19")
+async def test_a_read_error_while_verifying_marks_the_artifact_unavailable(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    artifact_id = artifact_of(await publish(harness, b"unreadable"))["artifact_id"]
+
+    def failing(descriptor: int) -> tuple[int, str]:
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(artifacts, "_measure", failing)
+    with pytest.raises(ArtifactRefused) as refused:
+        async with harness.store.deliver(APP_A, artifact_id):  # type: ignore[arg-type]
+            pytest.fail("unverified bytes were served")
+    assert _refusal(refused) == MISSING
+    described = harness.store.describe(APP_A, artifact_id).artifact  # type: ignore[arg-type]
+    assert described is not None
+    assert described["availability"] == "unavailable"
+    assert harness.budget.used == 0
+
+
+@pytest.mark.gate("R-G19")
+async def test_a_read_error_mid_stream_refuses_the_rest(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    artifact_id = artifact_of(await publish(harness, b"0123456789"))["artifact_id"]
+    pread = os.pread
+
+    def failing(descriptor: int, size: int, offset: int) -> bytes:
+        if offset > 0:
+            raise OSError(errno.EIO, "Input/output error")
+        return pread(descriptor, size, offset)
+
+    received: list[bytes] = []
+
+    async def read(delivery: Delivery) -> None:
+        async for chunk in delivery.chunks(4):
+            received.append(chunk)
+
+    async with harness.store.deliver(APP_A, artifact_id) as delivery:  # type: ignore[arg-type]
+        monkeypatch.setattr(os, "pread", failing)
+        with pytest.raises(ArtifactRefused) as refused:
+            await read(delivery)
+        monkeypatch.undo()
+    assert received == [b"0123"]
+    assert _refusal(refused) == MISSING

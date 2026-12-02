@@ -17,9 +17,11 @@ would be exceeded. Bytes are reserved chunk by chunk, so a publish stops as
 soon as a limit would be passed. When the total budget is short, the search
 caches sharing it are first asked to give back their oldest entries; the
 publish is refused only when they hold nothing more to give. Artifacts are
-never evicted to make room, by a publish or by anything else. A
+never evicted to make room, by a publish or by anything else. A write that
+fails, as on a full disk, is refused as a retryable storage limit. A
 publish that fails or is cancelled removes its partial file and releases what
-it reserved.
+it reserved. Every publish names the principal that made it, which revocation
+re-checks.
 
 Scope. An artifact is visible only to its exact owner (application, user,
 agent and instance, as in ``owner_of``), and only while that context may
@@ -28,7 +30,7 @@ forgotten ID, gets the same ``not_found`` answer.
 
 Delivery. ``deliver`` runs the same access check, opens the file and re-hashes
 the open descriptor before yielding anything. A size or digest mismatch marks
-the artifact ``corrupt`` and a missing file marks it ``unavailable``; either
+the artifact ``corrupt``, and a missing or unreadable file marks it ``unavailable``; either
 way its bytes are removed and released, and the delivery is refused. The
 yielded ``Delivery`` reads from the descriptor that was verified. A caller that
 delivered the whole artifact calls ``complete``, which cuts the remaining life
@@ -141,6 +143,11 @@ _NOT_FETCHABLE = Issue(
     retryable=False,
 )
 _FULL = Issue(IssueCode.RESOURCE_LIMIT, "the artifact storage limit is reached; retry later", retryable=True)
+_NO_SPACE = Issue(
+    IssueCode.RESOURCE_LIMIT,
+    "the artifact could not be written: storage space for artifacts is exhausted or failing; retry later",
+    retryable=True,
+)
 _EXPIRED = Issue(IssueCode.ARTIFACT_EXPIRED, "the artifact has expired", retryable=False)
 _CORRUPT = Issue(IssueCode.INTEGRITY_ERROR, "the retained bytes no longer match their recorded digest", retryable=False)
 _MISSING = Issue(IssueCode.ARTIFACT_UNAVAILABLE, "the retained bytes are no longer available", retryable=False)
@@ -148,7 +155,11 @@ _REFUSALS: dict[Availability, Issue] = {"expired": _EXPIRED, "corrupt": _CORRUPT
 
 
 class ArtifactRefused(Exception):
-    """A delivery refused before any bytes were sent; ``issue`` says why and carries no internal detail."""
+    """A refused delivery; ``issue`` says why and carries no internal detail.
+
+    ``deliver`` raises it before yielding anything, and ``Delivery.chunks`` raises it
+    mid-stream when the verified bytes can no longer be read in full.
+    """
 
     def __init__(self, issue: Issue) -> None:
         super().__init__(issue.message)
@@ -343,8 +354,14 @@ class Delivery:
         while offset < self.size:
             if not self._open:
                 raise RuntimeError("a delivery is read only while its context is open")
-            # The read runs in a worker thread so a large artifact never stalls the event loop.
-            block = await anyio.to_thread.run_sync(os.pread, self._descriptor, min(size, self.size - offset), offset)
+            try:
+                # The read runs in a worker thread so a large artifact never stalls the event loop.
+                block = await anyio.to_thread.run_sync(
+                    os.pread, self._descriptor, min(size, self.size - offset), offset
+                )
+            except OSError as error:
+                _LOGGER.warning("an artifact read failed mid-stream (%s)", type(error).__name__)
+                raise ArtifactRefused(_MISSING) from None
             if not block:
                 # The verified file shrank under the reader: never present a partial artifact as whole.
                 raise ArtifactRefused(_MISSING)
@@ -460,6 +477,8 @@ class ArtifactStore:
     ) -> Published:
         context = invocation.context
         owner = owner_of(context)
+        if invocation.principal is None:
+            raise ValueError("an artifact is published only for an invocation with its principal")
         if capture.owner != owner:
             raise ValueError("a capture is published into only by its own owner")
         if _MEDIA_TYPE.fullmatch(media_type) is None:
@@ -480,18 +499,23 @@ class ArtifactStore:
         digest = hashlib.sha256()
         kept = False
         try:
-            descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(descriptor, "wb") as stream:
-                async for chunk in chunks:
-                    if self._closed:
-                        return Published(None, _STOPPING)
-                    if not self._reserve(application, len(chunk)):
-                        return Published(None, _FULL)
-                    reserved += len(chunk)
-                    # The write runs in a worker thread so a large artifact never stalls the event loop.
-                    await anyio.to_thread.run_sync(stream.write, chunk)
-                    digest.update(chunk)
-                os.fchmod(stream.fileno(), 0o400)
+            try:
+                descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(descriptor, "wb") as stream:
+                    async for chunk in chunks:
+                        if self._closed:
+                            return Published(None, _STOPPING)
+                        if not self._reserve(application, len(chunk)):
+                            return Published(None, _FULL)
+                        reserved += len(chunk)
+                        # The write runs in a worker thread so a large artifact never stalls the event loop.
+                        await anyio.to_thread.run_sync(stream.write, chunk)
+                        digest.update(chunk)
+                    os.fchmod(stream.fileno(), 0o400)
+            except OSError as error:
+                # A full or failing disk is a storage limit, answered without the file's path.
+                _LOGGER.warning("an artifact could not be written (%s)", type(error).__name__)
+                return Published(None, _NO_SPACE)
             if self._closed:
                 return Published(None, _STOPPING)
             now, wall = self._clock(), self._wall()
@@ -560,7 +584,7 @@ class ArtifactStore:
         """``context``'s artifact, verified against its recorded size and digest, for as long as the context is open.
 
         Raises ``ArtifactRefused`` before yielding when the artifact is not found, has expired, or its
-        bytes are corrupt or missing.
+        bytes are corrupt, missing or unreadable; an unreadable artifact is then remembered as unavailable.
         """
         record = self._access(context, artifact_id)
         if record is None:
@@ -578,7 +602,12 @@ class ArtifactStore:
             except OSError:
                 self._end(record, "unavailable")
                 raise ArtifactRefused(_MISSING) from None
-            size, sha256 = await anyio.to_thread.run_sync(_measure, descriptor)
+            try:
+                size, sha256 = await anyio.to_thread.run_sync(_measure, descriptor)
+            except OSError as error:
+                _LOGGER.warning("an artifact could not be read for verification (%s)", type(error).__name__)
+                self._end(record, "unavailable")
+                raise ArtifactRefused(_MISSING) from None
             if (size, sha256) != (record.size, record.sha256):
                 self._end(record, "corrupt")
                 raise ArtifactRefused(_CORRUPT)
