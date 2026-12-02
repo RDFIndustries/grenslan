@@ -6,7 +6,7 @@ import asyncio
 import copy
 import secrets
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from grenslan.config.provider_config import ProviderConfig, validate_provider_config
 from grenslan.providers import contract as pc
@@ -72,7 +72,7 @@ class FakeBrowser:
         self.closed.append(session)
         if self.close_gate is not None:
             await self.close_gate.wait()
-        state = "interrupted" if session in self.lost else "closed"
+        state: Literal["closed", "interrupted"] = "interrupted" if session in self.lost else "closed"
         return pc.ProviderResult("completed", pc.BrowserSession(session, state, PROFILE.profile_id))
 
 
