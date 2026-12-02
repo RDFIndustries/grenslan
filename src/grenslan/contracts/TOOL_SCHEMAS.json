@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Grenslan v0.1 public Tool Contract schemas (TC-057 adopted)",
+  "title": "Grenslan v0.1 public Tool Contract schemas (TC-057 and TC-058 adopted)",
   "description": "Registry with shared definitions. Validate a tool input/output by selecting the corresponding $ref and carrying the registry $defs. This registry is not itself a tool input schema.",
   "contract_version": "1.0",
   "status": "adopted",
@@ -7655,6 +7655,147 @@
         }
       ]
     },
+    "artifact_release_input": {
+      "type": "object",
+      "properties": {
+        "artifact_uri": {
+          "type": "string",
+          "pattern": "^grenslan://artifacts/[^/?#]+$"
+        },
+        "execution": {
+          "$ref": "#/$defs/SyncExecution"
+        }
+      },
+      "required": [
+        "artifact_uri"
+      ],
+      "additionalProperties": false
+    },
+    "artifact_release_result": {
+      "type": "object",
+      "properties": {
+        "artifact_uri": {
+          "type": "string",
+          "pattern": "^grenslan://artifacts/[^/?#]+$"
+        },
+        "state": {
+          "const": "released"
+        }
+      },
+      "required": [
+        "artifact_uri",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "artifact_release_output": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "partial",
+            "accepted",
+            "failed",
+            "cancelled",
+            "timed_out",
+            "interrupted"
+          ]
+        },
+        "effective_mode": {
+          "enum": [
+            "sync",
+            "async"
+          ]
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Issue"
+          }
+        },
+        "result": {
+          "$ref": "#/$defs/artifact_release_result"
+        },
+        "operation": {
+          "$ref": "#/$defs/Operation"
+        }
+      },
+      "required": [
+        "schema_version",
+        "request_id",
+        "status",
+        "effective_mode",
+        "issues"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "status": {
+              "enum": [
+                "completed",
+                "partial"
+              ]
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "not": {
+            "required": [
+              "operation"
+            ]
+          }
+        },
+        {
+          "properties": {
+            "status": {
+              "enum": [
+                "failed",
+                "cancelled",
+                "timed_out",
+                "interrupted"
+              ]
+            },
+            "issues": {
+              "minItems": 1
+            }
+          },
+          "not": {
+            "required": [
+              "operation"
+            ]
+          }
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "partial"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "issues": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
     "source_verify_input": {
       "type": "object",
       "properties": {
@@ -10219,6 +10360,35 @@
         "T-498"
       ]
     },
+    "artifact_release": {
+      "description": "Release an owned retained artifact: its URI stops resolving and its bytes are freed.",
+      "inputSchema": {
+        "$ref": "#/$defs/artifact_release_input"
+      },
+      "outputSchema": {
+        "$ref": "#/$defs/artifact_release_output"
+      },
+      "async_supported": false,
+      "contract_decisions": [
+        "TC-037",
+        "TC-058"
+      ],
+      "architecture_decisions": [
+        "AD-394",
+        "AD-397",
+        "AD-430",
+        "AD-435"
+      ],
+      "acceptance_criteria": [
+        "T-421",
+        "T-490",
+        "T-508",
+        "T-509",
+        "T-510",
+        "T-511",
+        "T-512"
+      ]
+    },
     "source_verify": {
       "description": "Independently retrieve, compare captures or verify retained artifact integrity.",
       "inputSchema": {
@@ -10391,5 +10561,5 @@
       "$ref": "#/$defs/UploadResult"
     }
   },
-  "amendment": "TC-057 accepted: explicit optional translation and model-assisted OCR, material configuration attribution. No other definitions or tools changed."
+  "amendment": "TC-058 accepted: explicit artifact release (artifact_release). Adds artifact_release_input, artifact_release_result, artifact_release_output and the artifact_release tool record; no other definitions or tools changed. TC-057 accepted: explicit optional translation and model-assisted OCR, material configuration attribution."
 }

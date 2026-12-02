@@ -4,13 +4,13 @@
 |---|---|
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
-| Architecture baseline | v0.1, Revision 12, Checkpoint 011 |
-| Contract revision | 06 |
-| Review round | TC-5 and TC-057 amendment |
-| Status | Adopted: TC-001 through TC-057 |
-| Date | 2026-11-26 (Pacific) |
+| Architecture baseline | v0.1, Revision 14, Checkpoint 013 |
+| Contract revision | 07 |
+| Review round | TC-5, TC-057 and TC-058 amendments |
+| Status | Adopted: TC-001 through TC-058 |
+| Date | 2026-12-02 |
 
-This is the adopted public Tool Contract. It consolidates the accepted common, discovery, web retrieval, browser, document, image, delivery, verification and operation decisions. It does not replace the adopted architecture or decision register or claim conformance. TC identifiers track contract refinements; they do not consume architecture decision IDs. Examples in TC-001 through TC-046 are historical illustrations of accepted direction; the companion machine-readable registry TOOL_SCHEMAS.json and TC-5 and TC-057 semantic rules govern exact wire details. Service implementation remains gated by the adopted Master PRP, including Provider Contract and PRP-001 approval.
+This is the adopted public Tool Contract. It consolidates the accepted common, discovery, web retrieval, browser, document, image, delivery, verification and operation decisions. It does not replace the adopted architecture or decision register or claim conformance. TC identifiers track contract refinements; they do not consume architecture decision IDs. Examples in TC-001 through TC-046 are historical illustrations of accepted direction; the companion machine-readable registry TOOL_SCHEMAS.json and TC-5, TC-057 and TC-058 semantic rules govern exact wire details. Service implementation remains gated by the adopted Master PRP, including Provider Contract and PRP-001 approval.
 
 ## TC-001: MCP protocol and transport
 
@@ -380,7 +380,7 @@ capabilities_get exposes effective available functions, formats, provider capabi
 
 **Status:** Accepted. **Authority:** AD-368, AD-397, AD-429.
 
-Basic, technical, advanced, full and operator-defined custom profiles expose appropriate tools under applicable authorization. Visibility is not authority. The basic profile includes web_search, web_open, web_read, web_find, image_search and artifact_get; technical adds document and verification, advanced adds explicit browser interaction, full exposes enabled and authorized functions.
+Basic, technical, advanced, full and operator-defined custom profiles expose appropriate tools under applicable authorization. Visibility is not authority. The basic profile includes web_search, web_open, web_read, web_find, image_search, artifact_get and artifact_release; technical adds document and verification, advanced adds explicit browser interaction, full exposes enabled and authorized functions.
 
 ## TC-044: Operation status and progress
 
@@ -404,7 +404,7 @@ operation_cancel requests scoped cancellation; stop eligible work, notify worker
 
 **Status:** Accepted. **Authority:** AD-367, AD-390, AD-428–430.
 
-The companion `TOOL_SCHEMAS.json` is the canonical public registry of 32 tools. Each tool record names the tool, description, inputSchema, outputSchema, asynchronous availability and requirement traceability. JSON Schema Draft 2020-12 is the adopted schema dialect. Use the referenced definition as the schema root and include all reachable shared definitions under local `$defs`; no remote schema fetch is required. Expose the resulting self-contained object schema through MCP discovery and use the same input/output validation for REST. The registry itself is a catalog, not the schema for a tool invocation. Schema version 1.0 identifies the wire contract, independent of product version 0.1.0 and MCP protocol revision. Breaking wire changes require an explicitly reviewed incompatible contract revision.
+The companion `TOOL_SCHEMAS.json` is the canonical public registry of 33 tools. Each tool record names the tool, description, inputSchema, outputSchema, asynchronous availability and requirement traceability. JSON Schema Draft 2020-12 is the adopted schema dialect. Use the referenced definition as the schema root and include all reachable shared definitions under local `$defs`; no remote schema fetch is required. Expose the resulting self-contained object schema through MCP discovery and use the same input/output validation for REST. The registry itself is a catalog, not the schema for a tool invocation. Schema version 1.0 identifies the wire contract, independent of product version 0.1.0 and MCP protocol revision. Breaking wire changes require an explicitly reviewed incompatible contract revision.
 
 Unknown request properties are rejected. Optional fields are absent unless supported and applicable; do not fabricate empty strings, zero counts or dates for unknown metadata. An explicit null is only allowed where the schema permits it (e.g. a cell value). Tool and result objects are closed; supported provider-specific data use typed normalized fields, not arbitrary unvalidated output. New metadata fields require contract review. Provider internal objects never cross this boundary.
 
@@ -473,7 +473,7 @@ Other tools may request explicit async mode where the registry declares support.
 
 **Status:** Accepted. **Authority:** AD-368–369, AD-370–373, AD-416, AD-418–422, AD-429.
 
-Basic profile includes web_search, web_open, web_read, web_find, image_search, artifact_get and capability/operation support as authorized. Technical additionally includes document and image processing, web_links, web_traverse and verification/citations; advanced adds browser operations; full exposes all enabled and authorized tools; custom operator selection is allowed. Capability discovery is available under applicable authentication irrespective of ordinary research profile and reports only authorized information. A profile constrains exposure; effective permission remains enforced separately. Operator administration remains outside ordinary agent tools.
+Basic profile includes web_search, web_open, web_read, web_find, image_search, artifact_get, artifact_release and capability/operation support as authorized. Technical additionally includes document and image processing, web_links, web_traverse and verification/citations; advanced adds browser operations; full exposes all enabled and authorized tools; custom operator selection is allowed. Capability discovery is available under applicable authentication irrespective of ordinary research profile and reports only authorized information. A profile constrains exposure; effective permission remains enforced separately. Operator administration remains outside ordinary agent tools.
 
 Search defaults to general category; one provider defaults to provider_order, multiple to transparent relevance aggregation. Freshness defaults to operator policy and reports actual observation/cache history. Optional requested inference requires scope, approved provider, available capability, attribution, disclosure controls and applicable limits. Distinguish generated output, deterministic extraction, OCR and source-supplied metadata. No ideological or generalized trust ranking, semantic truth score, hidden translation or autonomous research conclusions. Provider selection, model/weight licensing and actual processing implementations remain for Provider Contract and validation; no new mandatory inference or external runtime dependency.
 
@@ -487,7 +487,7 @@ Fresh and compare source verification cause a new authorized retrieval, bypass i
 
 **Status:** Accepted. **Authority:** AD-417, AD-428–432.
 
-The schema registry records primary accepted TC, AD and T references for each of the 32 tools. Common requirements apply across every tool: authentication/isolation AD-396–405 (T-419–433, T-490–492); resource/budget handling AD-406–414 (T-434–447); interfaces AD-367, AD-428–431 (T-385–386, T-481–493, T-495–503); provenance AD-390–395 (T-411–418); format/fidelity AD-380–389 (T-400–410). The registry is not a replacement for the adopted acceptance register. Provider, deployment, licensing, portability and infrastructure criteria retain their independent applicability even when not mapped to a particular tool. Architectural test IDs remain unchanged and unexecuted. Schema validation is design verification, not service conformance.
+The schema registry records primary accepted TC, AD and T references for each of the 33 tools. Common requirements apply across every tool: authentication/isolation AD-396–405 (T-419–433, T-490–492); resource/budget handling AD-406–414 (T-434–447); interfaces AD-367, AD-428–431 (T-385–386, T-481–493, T-495–503); provenance AD-390–395 (T-411–418); format/fidelity AD-380–389 (T-400–410). The registry is not a replacement for the adopted acceptance register. Provider, deployment, licensing, portability and infrastructure criteria retain their independent applicability even when not mapped to a particular tool. Architectural test IDs remain unchanged and unexecuted. Schema validation is design verification, not service conformance.
 
 ### Tool inventory and primary traceability
 
@@ -518,6 +518,7 @@ The schema registry records primary accepted TC, AD and T references for each of
 | `image_transform` | TC-032 | AD-387, AD-389, AD-391, AD-394 | T-407, T-410, T-412 | Sync / async |
 | `image_ocr` | TC-033, TC-034 | AD-383, AD-387, AD-389 | T-403, T-407, T-410 | Sync / async |
 | `artifact_get` | TC-035, TC-036, TC-037 | AD-392, AD-394, AD-397, AD-430 | T-413, T-417, T-421, T-439, T-487, T-490, T-497, T-498 | Sync |
+| `artifact_release` | TC-037, TC-058 | AD-394, AD-397, AD-430, AD-435 | T-421, T-490, T-508, T-509, T-510, T-511, T-512 | Sync |
 | `source_verify` | TC-039, TC-040 | AD-379, AD-392, AD-393, AD-413 | T-399, T-413, T-416, T-446 | Sync / async |
 | `quotation_verify` | TC-041 | AD-383, AD-384, AD-392, AD-393 | T-415 | Sync / async |
 | `citation_get` | TC-038 | AD-391, AD-392, AD-394 | T-414 | Sync |
@@ -537,7 +538,7 @@ The schema registry records primary accepted TC, AD and T references for each of
 
 ### Acceptance boundary
 
-TC-047 through TC-056 and the companion registry are accepted; TC-057 supplements the contract. Designate this contract and registry as active implementation documents (`docs/contracts/TOOL_CONTRACT.md` and `docs/contracts/TOOL_SCHEMAS.json`); retain historical review revisions in the archive if desired. The Provider Contract has subsequently been accepted. Next review: PRP-001-FOUNDATION. No service implementation begins merely by adopting this contract.
+TC-047 through TC-056 and the companion registry are accepted; TC-057 and TC-058 supplement the contract. Designate this contract and registry as active implementation documents (`docs/contracts/TOOL_CONTRACT.md` and `docs/contracts/TOOL_SCHEMAS.json`); retain historical review revisions in the archive if desired. The Provider Contract has subsequently been accepted. Next review: PRP-001-FOUNDATION. No service implementation begins merely by adopting this contract.
 
 ## TC-057: Explicit optional translation and model-assisted OCR
 
@@ -553,6 +554,24 @@ Translation acts only on authorized selected content, explicitly requested with 
 
 The canonical TOOL_SCHEMAS.json incorporates this amendment. Eleven targeted request/attribution assertions passed at design review; no runtime conformance claimed. All 32 public tools remain. For internal routing and attribution see PROVIDER_CONTRACT.md PC-063.
 
+## TC-058: Explicit artifact release
+
+**Status:** Accepted. **Authority:** AD-394, AD-397, AD-408–409, AD-412, AD-430, AD-435.
+
+This is an additive amendment to wire contract 1.0. It adds one tool, `artifact_release`, with three schema definitions (`artifact_release_input`, `artifact_release_result`, `artifact_release_output`) and its registry record. No existing definition or tool record changes.
+
+`artifact_release` takes `artifact_uri` (the `grenslan://artifacts/<opaque-id>` form) and optional synchronous `execution`. It is synchronous only. A successful release answers `completed` with the same `artifact_uri` and `state: released`.
+
+Only the artifact's owner may release it: the exact application, user, agent and instance context it was published for, while that context is permitted `artifact_release` and the tool is in its profile. Release does not require `artifact_get` permission. Every other object-level request (another owner, or an unknown, malformed, forged or forgotten URI) fails with the same `not_found` issue that `artifact_get` gives for an unknown artifact, so the answer never discloses whether the artifact exists. On REST it is HTTP 404 (TC-050). A context not permitted `artifact_release`, or without it in its profile, receives the same tool-level answer as for any other tool (TC-048, TC-050), which discloses nothing about any artifact.
+
+Release acts on any record its owner can still see through `artifact_get`: a live artifact, or one remembered as expired, corrupt or unavailable. It removes the artifact at once. Afterwards `artifact_get`, `GET /api/v1/artifacts/{artifact_id}` and MCP `resources/read` answer the URI as an unknown artifact (`not_found`, HTTP 404), and the artifact's bytes return to the artifact storage budget. A transfer already in progress completes with the verified bytes; the retained file is removed, and its bytes freed, when the last active reader ends. A release by the owner ends the explicit expired or unavailable answer for that record; TC-037 and TC-050 are otherwise unchanged.
+
+A repeated release by the same owner answers `completed` with `state: released` while the service still remembers the released record in its bounded record of ended artifacts; after that it answers `not_found`. Released records are removed on revocation like other records.
+
+Release is admitted synchronous work: it takes an admission slot, is bounded by the call's deadline and is tracked by the shutdown drain. A consumer that wants the bytes keeps its own copy before releasing; release is not a recovery or undo operation.
+
+The canonical TOOL_SCHEMAS.json incorporates this amendment. 33 public tools; 127 shared definitions.
+
 ## Review record
 
 | Round | Scope | Status |
@@ -563,5 +582,6 @@ The canonical TOOL_SCHEMAS.json incorporates this amendment. Eleven targeted req
 | TC-4 | Artifact delivery, citations, verification and operations | Accepted |
 | TC-5 | Reconciliation, complete public schemas and conformance | Accepted |
 | TC-057 | Optional translation and model-assisted OCR amendment | Accepted |
+| TC-058 | Explicit artifact release amendment | Accepted |
 
-Architecture Revision 12 and Checkpoint 011 remain unchanged; no new architecture decision or acceptance criterion is adopted here. No runtime conformance tests have been executed. This revision is the adopted Tool Contract implementation baseline; no architecture acceptance test has been executed.
+TC-057 adopts no new architecture decision or acceptance criterion. TC-058 is adopted with AD-435 and acceptance criteria T-508–512, in Architecture Revision 14, Checkpoint 013. No runtime conformance tests have been executed by this contract. This revision is the adopted Tool Contract implementation baseline; no architecture acceptance test has been executed.

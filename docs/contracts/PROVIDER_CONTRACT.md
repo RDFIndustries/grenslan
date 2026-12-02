@@ -5,7 +5,7 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Architecture baseline | v0.1, Revision 12, Checkpoint 011 |
-| Public Tool Contract | Revision 06, TC-001 through TC-057 accepted |
+| Public Tool Contract | Revision 07, TC-001 through TC-058 accepted |
 | Public wire contract | 1.0 |
 | Provider Contract revision | 05 |
 | Review round | PC-5 |
@@ -493,7 +493,7 @@ Provider contracts are internal, not MCP tools. Each public operation invokes th
 | document_read, document_find, document_tables | Read/Find/TableProcessor; OCR/layout/intelligence composition as explicitly allowed |
 | document_render, document_media, image_transform | Render/Media/TransformProcessor |
 | image_ocr | OCRProvider.recognize; optional approved model-assisted adapter |
-| artifact_get, citation_get | Core authorized resource/citation resolution; no provider recapture |
+| artifact_get, artifact_release, citation_get | Core authorized resource/citation resolution and owner release; no provider recapture |
 | source_verify, quotation_verify | Core independent acquisition/integrity/deterministic quotation composition |
 | capabilities_get | Core registry/configured health/effective authorized capability projection |
 | operation_status/results/cancel | Core execution lifecycle |

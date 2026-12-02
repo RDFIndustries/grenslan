@@ -5,19 +5,19 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product version | 0.1 |
-| Document revision | 13 |
-| Documentation checkpoint | 012 |
-| Date | 2026-11-29 |
+| Document revision | 14 |
+| Documentation checkpoint | 013 |
+| Date | 2026-12-02 |
 | License | Apache-2.0 (original Grenslan code) |
-| Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted |
+| Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted; explicit artifact release adopted |
 
 ## Register authority
 
-This register contains only the active requirements of the current Revision 13 baseline. Earlier IDs AD-001–364 are historical/reserved and SHALL NOT be reused. The archived Revision 7 register and the separate reconciliation crosswalk retain historical context. No historical decision imposes an independent implementation obligation. AD-365–417 are accepted as part of the approved narrowed scope; AD-418–422 are accepted in Round 8 with the customer amendments; AD-423–427 are accepted in Round 9 with the internal SearXNG and distribution-license amendments. AD-370 and AD-415 are reconciled to the adopted internal SearXNG deployment. AD-428–432 are accepted in Round 10, including current MCP-only compatibility, URI-first large-artifact delivery and mandatory HTTPS for consumer-facing network interfaces. AD-367, AD-394, AD-396, AD-401 and AD-415 are read together with these adopted refinements; AD-428 and AD-430 govern the more specific transport and artifact requirements. AD-433 is accepted following the project naming review, superseding the working designation Agent Research Engine (ARE) with Grenslan. It changes project identity only; AD-365–432 and their existing acceptance criteria remain in force. AD-434 is accepted by the maintainer on 2026-11-29, following the retrieval preflight (`docs/implementation/RETRIEVAL-VALIDATION.md` §3.5 and §3.8). It adds resolver selection and secure DNS, with T-504–507, and changes no other decision. Exact consolidated wording is editorial implementation of those approvals. New changes require explicit review.
+This register contains only the active requirements of the current Revision 14 baseline. Earlier IDs AD-001–364 are historical/reserved and SHALL NOT be reused. The archived Revision 7 register and the separate reconciliation crosswalk retain historical context. No historical decision imposes an independent implementation obligation. AD-365–417 are accepted as part of the approved narrowed scope; AD-418–422 are accepted in Round 8 with the customer amendments; AD-423–427 are accepted in Round 9 with the internal SearXNG and distribution-license amendments. AD-370 and AD-415 are reconciled to the adopted internal SearXNG deployment. AD-428–432 are accepted in Round 10, including current MCP-only compatibility, URI-first large-artifact delivery and mandatory HTTPS for consumer-facing network interfaces. AD-367, AD-394, AD-396, AD-401 and AD-415 are read together with these adopted refinements; AD-428 and AD-430 govern the more specific transport and artifact requirements. AD-433 is accepted following the project naming review, superseding the working designation Agent Research Engine (ARE) with Grenslan. It changes project identity only; AD-365–432 and their existing acceptance criteria remain in force. AD-434 is accepted by the maintainer on 2026-11-29, following the retrieval preflight (`docs/implementation/RETRIEVAL-VALIDATION.md` §3.5 and §3.8). It adds resolver selection and secure DNS, with T-504–507, and changes no other decision. AD-435 is accepted by the maintainer on 2026-12-02, following the artifact store review (`docs/implementation/RETRIEVAL-VALIDATION.md` §10 and §11). It adds explicit artifact release, with T-508–512, and the `artifact_release` tool (Tool Contract TC-058); it changes no other decision. Exact consolidated wording is editorial implementation of those approvals. New changes require explicit review.
 
 | Active decisions | Active acceptance criteria | Next decision | Next test |
 |---:|---:|---|---|
-| 70 | 124 | AD-435 | T-508 |
+| 71 | 129 | AD-436 | T-513 |
 
 ## Purpose and public contracts
 
@@ -502,4 +502,22 @@ Diagnostics SHALL record the resolver route used, not query contents tied to con
 
 **Conformance:** T-504–507.
 
-Next unused decision ID: AD-435. Next unused test ID: T-508.
+## Artifact release
+
+### AD-435 — Explicit artifact release
+
+**Status:** Accepted (maintainer approval, 2026-12-02)
+
+Grenslan SHALL provide `artifact_release`, a synchronous tool by which a consumer releases a retained artifact it no longer needs, in addition to the release that follows a completed delivery.
+
+Only the artifact's owner, the exact application, user, agent and instance context it was published for, SHALL be able to release it, and only while that context is permitted `artifact_release` and the tool is in its profile. Release SHALL NOT require `artifact_get` permission. Every other object-level request, including another owner or an unknown, malformed, forged or forgotten reference, SHALL receive the same not-found outcome as `artifact_get`, and SHALL NOT disclose whether the artifact exists. A context not permitted `artifact_release`, or without it in its profile, SHALL receive the same tool-level answer as for any other tool, which SHALL NOT disclose anything about any artifact.
+
+Release SHALL act on any record its owner can still see through `artifact_get`: a live artifact, or one remembered as expired, corrupt or unavailable. It SHALL take effect at once: afterwards `artifact_get`, the HTTPS download route and MCP resource reads SHALL answer the reference as an unknown artifact, and the artifact's bytes SHALL return to the artifact storage budget. A transfer already in progress SHALL complete with the verified bytes; the retained bytes are then removed when the last active reader ends. A release by the owner ends the explicit expired or unavailable answer for that record. Revocation SHALL remove released records as it removes other records.
+
+A repeated release by the same owner SHALL answer released while the service still remembers the released record in its bounded record of ended artifacts, and not found after that. The record of ended artifacts SHALL remain bounded.
+
+Release SHALL be admitted synchronous work, subject to admission, the call's deadline and the shutdown drain. Artifact delivery, expiry, revocation and the consumer's own durable copies are otherwise unchanged (AD-394, AD-430).
+
+**Conformance:** T-508–512.
+
+Next unused decision ID: AD-436. Next unused test ID: T-513.

@@ -5,11 +5,11 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product version | 0.1 |
-| Document revision | 13 |
-| Documentation checkpoint | 012 |
-| Date | 2026-11-29 |
+| Document revision | 14 |
+| Documentation checkpoint | 013 |
+| Date | 2026-12-02 |
 | License | Apache-2.0 (original Grenslan code) |
-| Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted |
+| Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted; explicit artifact release adopted |
 
 ## 1. Implementation authority
 
@@ -142,7 +142,7 @@ A primary Grenslan Docker container encapsulates internal services. SearXNG is b
 
 ## 10. Working tool inventory
 
-Round 10 adopts the working inventory of 32 tools below. Names and exact schemas remain provisional until the Tool Contract. Do not expose unnecessary administrative tools to agents. Tool profiles are capability exposure, not authorization.
+Round 10 adopts the working inventory of 32 tools below. AD-435 adds `artifact_release`, for 33. Names and exact schemas remain provisional until the Tool Contract. Do not expose unnecessary administrative tools to agents. Tool profiles are capability exposure, not authorization.
 
 | Group | Candidate tools |
 |---|---|
@@ -151,7 +151,7 @@ Round 10 adopts the working inventory of 32 tools below. Names and exact schemas
 | Browser | `browser_session_create`, `browser_navigate`, `browser_observe`, `browser_interact`, `browser_screenshot`, `browser_session_close` |
 | Documents | `document_open`, `document_inspect`, `document_read`, `document_find`, `document_tables`, `document_render`, `document_media` |
 | Images | `image_open`, `image_inspect`, `image_transform`, `image_ocr` |
-| Delivery and verification | `artifact_get`, `source_verify`, `quotation_verify`, `citation_get` |
+| Delivery and verification | `artifact_get`, `artifact_release`, `source_verify`, `quotation_verify`, `citation_get` |
 | Support | `capabilities_get`, `operation_status`, `operation_results`, `operation_cancel` |
 
 ## 11. Result and state examples (illustrative, not contract schemas)
@@ -525,7 +525,7 @@ Illustrative endpoints: `https://grenslan.example.internal:8443/mcp`, `https://g
 
 The inventory in Section 10 is the working set. `web_search` supports categories and applicable provider selection (including specialized academic/news/technical/government sources); `web_open` can accept a single URL or bounded batch, rather than requiring a separate batch tool. `document_open` accepts an authorized supplied file or retrieves a document, `document_inspect` exposes available structure, `document_read` selects pages/sections/sheets/slides, and rendering permits selected regions. `image_transform` supports bounded crops, resize and thumbnails. Browser session operations preserve context and authorization.
 
-Basic profile: web_search, web_open, web_read, web_find, image_search, artifact_get. Technical profile additionally exposes document and verification tools; advanced profile includes explicit browser interaction; full profile exposes enabled and authorized tools. Operators may configure profiles; visibility never grants authority. Capability discovery reports enabled, disabled, unavailable and unsupported functions. A deterministic composition such as web_search with `retrieve: {max_sources: 3, representation: "text"}` may discover a larger bounded result set and retrieve only the requested number. Preserve discovery and retrieval attribution independently and enforce shared budgets. Names and parameters are illustrative pending exact schema definition.
+Basic profile: web_search, web_open, web_read, web_find, image_search, artifact_get, artifact_release. Technical profile additionally exposes document and verification tools; advanced profile includes explicit browser interaction; full profile exposes enabled and authorized tools. Operators may configure profiles; visibility never grants authority. Capability discovery reports enabled, disabled, unavailable and unsupported functions. A deterministic composition such as web_search with `retrieve: {max_sources: 3, representation: "text"}` may discover a larger bounded result set and retrieve only the requested number. Preserve discovery and retrieval attribution independently and enforce shared budgets. Names and parameters are illustrative pending exact schema definition.
 
 ### 17.3 Results, artifact references and continuation
 
@@ -578,6 +578,11 @@ Synchronous is the default; explicit bounded async operations return an authoriz
 - [ ] T-505: a routed internal name resolves only through its route's resolver. With that resolver unavailable, the lookup fails and the default resolver receives no query for the name.
 - [ ] T-506: a plain-DNS route to a public resolver address is refused at configuration load, and secure resolver identity failures fail the lookup.
 - [ ] T-507: a private address returned by a customer resolver is denied unless the destination allows private addresses.
+- [ ] T-508: only an artifact's owner, permitted `artifact_release`, can release it. Another application, user, agent or instance, and an unknown, malformed, forged or forgotten reference, all receive the same not-found answer, indistinguishable from one another. A context without `artifact_release` permission or profile receives the same tool-level answer as for any other tool, whether or not the artifact exists.
+- [ ] T-509: after a release, `artifact_get`, the HTTPS download route and MCP resource reads all answer the reference as an unknown artifact.
+- [ ] T-510: a transfer in progress when its artifact is released completes with the verified bytes.
+- [ ] T-511: repeating a release while the released record is remembered answers released; once it is forgotten, the answer is not found.
+- [ ] T-512: released bytes return to the artifact storage budget at once, or when the last active reader ends.
 
 ## 18. Project identity and naming
 
@@ -611,15 +616,23 @@ The retrieval preflight demonstrated this design with loopback fixtures (`docs/i
 |---|---|
 | AD-434 | Resolver selection and secure DNS |
 
-## 20. Documentation checkpoint 012
+## 20. Explicit artifact release
 
-Round 10 remains adopted with current MCP compatibility only, URI-first large-artifact delivery and mandatory HTTPS for all consumer-facing network interfaces. The foundational architectural review is closed; all active implementation requirements target v0.1. Grenslan is adopted under AD-433. Revision 13 supersedes Revision 12 (Checkpoint 011) as the implementation baseline. It adds AD-434, resolver selection and secure DNS, approved by the maintainer on 2026-11-29, with acceptance criteria T-504–507; no other requirement is changed. Historical IDs remain reserved, not implementation requirements. Acceptance criteria remain unexecuted until implementation and recorded validation; their status is recorded in `docs/implementation/ACCEPTANCE-STATUS.md`.
+A consumer that has what it needs from a retained artifact can release it with `artifact_release`, instead of waiting for expiry or for the release that follows a completed delivery. Only the artifact's owner can release it, under its own `artifact_release` permission; any other request gets the same not-found answer as `artifact_get`, so release never discloses or removes another owner's artifact. Release frees the artifact's storage at once and its reference stops resolving on every delivery path. A transfer already sending verified bytes finishes first, and the storage it holds is freed when it ends. A repeated release answers released while the service still remembers the record, in the same bounded record that keeps expired artifacts.
+
+| Decision | Requirement |
+|---|---|
+| AD-435 | Explicit artifact release |
+
+## 21. Documentation checkpoint 013
+
+Round 10 remains adopted with current MCP compatibility only, URI-first large-artifact delivery and mandatory HTTPS for all consumer-facing network interfaces. The foundational architectural review is closed; all active implementation requirements target v0.1. Grenslan is adopted under AD-433. Revision 14 supersedes Revision 13 (Checkpoint 012) as the implementation baseline. It adds AD-435, explicit artifact release, approved by the maintainer on 2026-12-02, with acceptance criteria T-508–512 and the `artifact_release` tool (Tool Contract TC-058); no other requirement is changed. Revision 13 added AD-434, resolver selection and secure DNS, with T-504–507. Historical IDs remain reserved, not implementation requirements. Acceptance criteria remain unexecuted until implementation and recorded validation; their status is recorded in `docs/implementation/ACCEPTANCE-STATUS.md`.
 
 | Item | Count or identifier |
 |---|---|
-| Active accepted decisions | 70 (AD-365–434) |
+| Active accepted decisions | 71 (AD-365–435) |
 | Pending architectural decisions | 0 |
-| Active acceptance criteria | 124 (T-384–507) |
-| Next decision | AD-435 |
-| Next test | T-508 |
+| Active acceptance criteria | 129 (T-384–512) |
+| Next decision | AD-436 |
+| Next test | T-513 |
 | Next activity | Continue PRP-002 (retrieval) implementation |
