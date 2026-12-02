@@ -23,16 +23,36 @@ agent and instance, as in ``owner_of``), and only while that context may
 fetch artifacts. Every other lookup, like an unknown, malformed, forged or
 forgotten ID, gets the same ``not_found`` answer.
 
+Delivery. ``deliver`` runs the same access check, opens the file and re-hashes
+the open descriptor before yielding anything. A size or digest mismatch marks
+the artifact ``corrupt`` and a missing file marks it ``unavailable``; either
+way its bytes are removed and released, and the delivery is refused. The
+yielded ``Delivery`` reads from the descriptor that was verified. A caller that
+delivered the whole artifact calls ``complete``, which cuts the remaining life
+to ``retain_after_delivery_seconds`` when that is set, never lengthening it.
+
+Active reads. While a delivery is open, expiry, release after delivery and
+revocation take the artifact out of the index but leave its file and its
+bytes accounted until the last reader exits. Shutdown waits for readers only
+up to its drain bound.
+
 Lifetime. An artifact expires ``lifetime_seconds`` after it is published: its
 file is deleted and its bytes released. Its record is remembered as expired
-for another ``lifetime_seconds``, at most ``EXPIRED_KEPT`` of them, the oldest
-forgotten first; after that its ID reads as not found.
+(or as corrupt or unavailable, when delivery found it so) for another
+``lifetime_seconds``, at most ``EXPIRED_KEPT`` of them, the oldest forgotten
+first; after that its ID reads as not found.
+
+Revocation. When the ingress authority is replaced, every artifact, live or
+remembered, whose publishing principal no longer reaches its owner for
+``artifact_get`` is deleted outright and reads as not found.
 
 Storage. Each process keeps its files in its own directory,
 ``grenslan-artifacts-<pid>-<random>``, owner-only, under the configured root or
 the system temporary directory. Nothing survives a restart: at startup the
-directories of processes that no longer exist are removed, and at shutdown the
-store deletes its own.
+directories of processes that no longer exist are removed, as are directories
+named with this process's own pid that no store in this process created (an
+earlier process that had the same pid left them). At shutdown the store
+deletes its own.
 """
 
 from __future__ import annotations
@@ -49,6 +69,7 @@ import tempfile
 import time
 from collections import Counter, OrderedDict
 from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -68,10 +89,12 @@ __all__ = [
     "EXPIRED_KEPT",
     "MAX_ARTIFACTS",
     "URI_PREFIX",
+    "ArtifactRefused",
     "ArtifactSettings",
     "ArtifactStore",
     "CaptureFacts",
     "CaptureRecord",
+    "Delivery",
     "Published",
     "artifact_id_from_uri",
 ]
@@ -97,6 +120,12 @@ _DIRECTORY_NAME = re.compile(r"grenslan-artifacts-([1-9][0-9]{0,9})-[0-9a-f]{16}
 _URI = re.compile(r"grenslan://artifacts/(art_[A-Za-z0-9_-]{43})")
 _MEDIA_TYPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}")
 _DRAIN_POLL_SECONDS = 0.01
+_HASH_BLOCK = 1 << 20
+
+_OWN_DIRECTORIES: set[str] = set()
+"""Names of the directories the stores of this process created and have not yet removed."""
+
+Availability = Literal["available", "expired", "corrupt", "unavailable"]
 
 _NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no artifact with this URI is available to this context", retryable=False)
 _STOPPING = Issue(
@@ -108,6 +137,18 @@ _NOT_FETCHABLE = Issue(
     retryable=False,
 )
 _FULL = Issue(IssueCode.RESOURCE_LIMIT, "the artifact storage limit is reached; retry later", retryable=True)
+_EXPIRED = Issue(IssueCode.ARTIFACT_EXPIRED, "the artifact has expired", retryable=False)
+_CORRUPT = Issue(IssueCode.INTEGRITY_ERROR, "the retained bytes no longer match their recorded digest", retryable=False)
+_MISSING = Issue(IssueCode.ARTIFACT_UNAVAILABLE, "the retained bytes are no longer available", retryable=False)
+_REFUSALS: dict[Availability, Issue] = {"expired": _EXPIRED, "corrupt": _CORRUPT, "unavailable": _MISSING}
+
+
+class ArtifactRefused(Exception):
+    """A delivery refused before any bytes were sent; ``issue`` says why and carries no internal detail."""
+
+    def __init__(self, issue: Issue) -> None:
+        super().__init__(issue.message)
+        self.issue = issue
 
 
 def artifact_id_from_uri(uri: str) -> str | None:
@@ -200,9 +241,11 @@ class _Artifact:
     created_wall: float
     expires_at: float
     expires_wall: float
-    expired: bool = False
+    availability: Availability = "available"
     forget_at: float | None = None
     timer: asyncio.TimerHandle | None = field(default=None, repr=False)
+    readers: int = 0
+    """Deliveries holding this artifact's file open."""
 
     def descriptor(self) -> dict[str, Any]:
         wire: dict[str, Any] = {
@@ -216,7 +259,7 @@ class _Artifact:
             "sha256": self.sha256,
             "created_at": _timestamp(self.created_wall),
             "expires_at": _timestamp(self.expires_wall),
-            "availability": "expired" if self.expired else "available",
+            "availability": self.availability,
         }
         if self.metadata is not None:
             wire["metadata"] = dict(self.metadata)
@@ -226,15 +269,22 @@ class _Artifact:
 def _process_exists(pid: int) -> bool:
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, OverflowError, ValueError):
+        # A pid too large for the platform cannot belong to a running process.
         return False
     except PermissionError:
         return True
     return True
 
 
+def _is_stale(name: str, pid: int) -> bool:
+    if pid == os.getpid():
+        return name not in _OWN_DIRECTORIES
+    return not _process_exists(pid)
+
+
 def _remove_stale_directories(root: Path) -> None:
-    """Remove this user's artifact directories whose recorded process no longer exists."""
+    """Remove this user's artifact directories that no running store owns."""
     uid = os.getuid()
     for entry in root.iterdir():
         match = _DIRECTORY_NAME.fullmatch(entry.name)
@@ -244,12 +294,64 @@ def _remove_stale_directories(root: Path) -> None:
             status = entry.lstat()
         except FileNotFoundError:
             continue
-        if not stat.S_ISDIR(status.st_mode) or status.st_uid != uid or _process_exists(int(match.group(1))):
+        if not stat.S_ISDIR(status.st_mode) or status.st_uid != uid or not _is_stale(entry.name, int(match.group(1))):
             continue
         try:
             shutil.rmtree(entry)
         except OSError as error:
             _LOGGER.warning("could not remove a previous process's artifact directory (%s)", type(error).__name__)
+
+
+def _measure(descriptor: int) -> tuple[int, str]:
+    """The size and SHA-256 of everything an open file descriptor reads, from its start."""
+    digest = hashlib.sha256()
+    offset = 0
+    while block := os.pread(descriptor, _HASH_BLOCK, offset):
+        digest.update(block)
+        offset += len(block)
+    return offset, digest.hexdigest()
+
+
+class Delivery:
+    """One verified artifact, read from the open descriptor that was hashed, while its ``deliver`` context is open."""
+
+    __slots__ = ("_complete", "_descriptor", "_open", "descriptor", "media_type", "sha256", "size")
+
+    def __init__(self, record: _Artifact, descriptor: int, complete: Callable[[], None]) -> None:
+        self.descriptor: dict[str, Any] = record.descriptor()
+        self.media_type = record.media_type
+        self.size = record.size
+        self.sha256 = record.sha256
+        self._descriptor = descriptor
+        self._complete = complete
+        self._open = True
+
+    async def chunks(self, size: int = 65536) -> AsyncIterator[bytes]:
+        """The artifact's bytes from the start, in pieces of at most ``size`` bytes."""
+        if size < 1:
+            raise ValueError("a chunk holds at least one byte")
+        offset = 0
+        while offset < self.size:
+            if not self._open:
+                raise RuntimeError("a delivery is read only while its context is open")
+            # The read runs in a worker thread so a large artifact never stalls the event loop.
+            block = await anyio.to_thread.run_sync(os.pread, self._descriptor, min(size, self.size - offset), offset)
+            if not block:
+                # The verified file shrank under the reader: never present a partial artifact as whole.
+                raise ArtifactRefused(_MISSING)
+            offset += len(block)
+            yield block
+
+    async def read_all(self) -> bytes:
+        """The whole artifact."""
+        return b"".join([block async for block in self.chunks(_HASH_BLOCK)])
+
+    def complete(self) -> None:
+        """Record that the whole artifact was delivered, which may shorten its remaining life."""
+        self._complete()
+
+    def _close(self) -> None:
+        self._open = False
 
 
 class ArtifactStore:
@@ -275,6 +377,9 @@ class ArtifactStore:
         self._wall = wall
         self._live: dict[str, _Artifact] = {}
         self._expired: OrderedDict[str, _Artifact] = OrderedDict()
+        """Records remembered after their bytes were removed: expired, corrupt or unavailable."""
+        self._retiring: set[_Artifact] = set()
+        """Records out of the live index whose file and bytes wait for their last reader."""
         self._sources: OrderedDict[tuple[Owner, str], str] = OrderedDict()
         self._application_bytes: Counter[str] = Counter()
         """Bytes held or being written, per application."""
@@ -286,7 +391,10 @@ class ArtifactStore:
         directory = base / f"{_DIRECTORY_PREFIX}{os.getpid()}-{secrets.token_hex(8)}"
         directory.mkdir(mode=0o700)
         directory.chmod(0o700)
+        _OWN_DIRECTORIES.add(directory.name)
         self._directory = directory
+        if reach is not None:
+            reach.on_replace(self.recheck)
 
     # Captures
 
@@ -321,7 +429,26 @@ class ArtifactStore:
         media_type: str,
         metadata: Mapping[str, Any] | None = None,
     ) -> Published:
-        """Retain ``chunks`` as an original artifact of ``capture`` for ``invocation``'s owner."""
+        """Retain ``chunks`` as an original artifact of ``capture`` for ``invocation``'s owner.
+
+        The store closes ``chunks`` (when it has ``aclose``) before returning, whatever the outcome.
+        """
+        try:
+            return await self._publish(invocation, capture, chunks, media_type=media_type, metadata=metadata)
+        finally:
+            aclose = getattr(chunks, "aclose", None)
+            if aclose is not None:
+                await aclose()
+
+    async def _publish(
+        self,
+        invocation: Invocation,
+        capture: CaptureRecord,
+        chunks: AsyncIterator[bytes],
+        *,
+        media_type: str,
+        metadata: Mapping[str, Any] | None,
+    ) -> Published:
         context = invocation.context
         owner = owner_of(context)
         if capture.owner != owner:
@@ -347,6 +474,8 @@ class ArtifactStore:
             descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
             with os.fdopen(descriptor, "wb") as stream:
                 async for chunk in chunks:
+                    if self._closed:
+                        return Published(None, _STOPPING)
                     if not self._reserve(application, len(chunk)):
                         return Published(None, _FULL)
                     reserved += len(chunk)
@@ -401,7 +530,7 @@ class ArtifactStore:
     # Lookup
 
     def describe(self, context: InvocationContext, artifact_id: str) -> Published:
-        """The descriptor of ``context``'s artifact, live or remembered as expired; otherwise not found."""
+        """The descriptor of ``context``'s artifact, live or remembered; otherwise not found."""
         record = self._access(context, artifact_id)
         if record is None:
             return Published(None, _NOT_FOUND)
@@ -415,32 +544,97 @@ class ArtifactStore:
             return None
         return record
 
-    # Expiry
+    # Delivery
 
-    def expire(self) -> None:
-        """Expire live artifacts past their lifetime and forget expired records past their keeping time."""
+    @asynccontextmanager
+    async def deliver(self, context: InvocationContext, artifact_id: str) -> AsyncIterator[Delivery]:
+        """``context``'s artifact, verified against its recorded size and digest, for as long as the context is open.
+
+        Raises ``ArtifactRefused`` before yielding when the artifact is not found, has expired, or its
+        bytes are corrupt or missing.
+        """
+        record = self._access(context, artifact_id)
+        if record is None:
+            raise ArtifactRefused(_NOT_FOUND)
+        if record.availability != "available":
+            raise ArtifactRefused(_REFUSALS[record.availability])
+        # Counted before the first await, so nothing removes the file while it is opened and hashed.
+        record.readers += 1
+        self._readers += 1
+        descriptor: int | None = None
+        delivery: Delivery | None = None
+        try:
+            try:
+                descriptor = os.open(record.path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+            except OSError:
+                self._end(record, "unavailable")
+                raise ArtifactRefused(_MISSING) from None
+            size, sha256 = await anyio.to_thread.run_sync(_measure, descriptor)
+            if (size, sha256) != (record.size, record.sha256):
+                self._end(record, "corrupt")
+                raise ArtifactRefused(_CORRUPT)
+            delivery = Delivery(record, descriptor, lambda: self._delivered(record))
+            yield delivery
+        finally:
+            if delivery is not None:
+                delivery._close()
+            if descriptor is not None:
+                os.close(descriptor)
+            record.readers -= 1
+            self._readers -= 1
+            self._remove_unread(record)
+
+    def _delivered(self, record: _Artifact) -> None:
+        grace = self._settings.retain_after_delivery_seconds
+        if grace is None or self._live.get(record.artifact_id) is not record:
+            return
+        cut = record.expires_at - (self._clock() + grace)
+        if cut <= 0:
+            return
+        record.expires_at -= cut
+        record.expires_wall -= cut
+        if record.timer is not None:
+            record.timer.cancel()
+        self._schedule(record)
+
+    def _end(self, record: _Artifact, availability: Availability) -> None:
+        """Take a live artifact out of service and remember it as ``availability``."""
+        if self._live.get(record.artifact_id) is not record:
+            return
         now = self._clock()
-        for record in list(self._live.values()):
-            if now >= record.expires_at:
-                self._expire_record(record, now)
-        for artifact_id, record in list(self._expired.items()):
-            if record.forget_at is not None and now >= record.forget_at:
-                del self._expired[artifact_id]
-
-    def _expire_record(self, record: _Artifact, now: float) -> None:
         self._discard(record)
-        record.expired = True
+        record.availability = availability
         record.forget_at = now + self._settings.lifetime_seconds
         self._expired[record.artifact_id] = record
         while len(self._expired) > EXPIRED_KEPT:
             self._expired.popitem(last=False)
 
+    # Expiry
+
+    def expire(self) -> None:
+        """Expire live artifacts past their lifetime and forget remembered records past their keeping time."""
+        now = self._clock()
+        for record in list(self._live.values()):
+            if now >= record.expires_at:
+                self._end(record, "expired")
+        for artifact_id, record in list(self._expired.items()):
+            if record.forget_at is not None and now >= record.forget_at:
+                del self._expired[artifact_id]
+
     def _discard(self, record: _Artifact) -> None:
-        """Delete a live artifact's file and release its bytes."""
+        """Take a live artifact out of the index; its file and bytes go once nobody is reading it."""
         if record.timer is not None:
             record.timer.cancel()
             record.timer = None
         del self._live[record.artifact_id]
+        self._retiring.add(record)
+        self._remove_unread(record)
+
+    def _remove_unread(self, record: _Artifact) -> None:
+        """Delete a retired artifact's file and release its bytes, once, when its last reader has gone."""
+        if record.readers > 0 or record not in self._retiring:
+            return
+        self._retiring.discard(record)
         record.path.unlink(missing_ok=True)
         self._release(record.owner[0], record.size)
 
@@ -452,11 +646,24 @@ class ArtifactStore:
         record.timer = None
         if self._live.get(record.artifact_id) is not record:
             return
-        now = self._clock()
-        if now >= record.expires_at:
-            self._expire_record(record, now)
+        if self._clock() >= record.expires_at:
+            self._end(record, "expired")
         else:
             self._schedule(record)
+
+    # Revocation
+
+    def recheck(self) -> None:
+        """Delete every artifact, live or remembered, whose publishing principal no longer reaches its owner."""
+        if self._reach is None:
+            return
+        for record in [*self._live.values(), *self._expired.values()]:
+            if self._reach.still_reaches(record.principal, record.owner, ARTIFACT_TOOL):
+                continue
+            if self._live.get(record.artifact_id) is record:
+                self._discard(record)
+            else:
+                del self._expired[record.artifact_id]
 
     # Shutdown
 
@@ -468,6 +675,11 @@ class ArtifactStore:
                 await asyncio.sleep(_DRAIN_POLL_SECONDS)
         for record in list(self._live.values()):
             self._discard(record)
+        # Readers still open past the drain bound keep their descriptors, but the bytes are released now.
+        for record in list(self._retiring):
+            self._retiring.discard(record)
+            self._release(record.owner[0], record.size)
         self._expired.clear()
         self._sources.clear()
         shutil.rmtree(self._directory, ignore_errors=True)
+        _OWN_DIRECTORIES.discard(self._directory.name)

@@ -1,4 +1,4 @@
-"""The owner-scoped artifact store: captures, publishing, scope, limits, expiry, startup and shutdown."""
+"""The owner-scoped artifact store: captures, publishing, scope, limits, expiry, delivery, revocation and lifecycle."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import os
 import stat
 import subprocess
 import sys
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -31,8 +31,9 @@ from artifact_support import (
 )
 
 from grenslan.contracts.envelope import Issue, IssueCode
+from grenslan.search.cursors import owner_of
 from grenslan.service import artifacts
-from grenslan.service.artifacts import URI_PREFIX, Published, artifact_id_from_uri
+from grenslan.service.artifacts import URI_PREFIX, ArtifactRefused, Published, artifact_id_from_uri
 from grenslan.service.context import InvocationContext
 
 NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no artifact with this URI is available to this context", retryable=False)
@@ -411,3 +412,345 @@ def test_settings_read_the_cache_section() -> None:
     assert artifacts.ArtifactSettings.from_cache(cache) == artifacts.ArtifactSettings(1.5, None, None)
     cache |= {"artifact_retain_after_delivery_ms": 0, "max_artifact_bytes_per_application": 50}
     assert artifacts.ArtifactSettings.from_cache(cache) == artifacts.ArtifactSettings(1.5, 0.0, 50)
+
+
+# Delivery
+
+
+def _refusal(error: pytest.ExceptionInfo[ArtifactRefused]) -> Issue:
+    return error.value.issue
+
+
+async def test_deliver_yields_exact_bytes_and_digest(harness: Harness) -> None:
+    pieces = [b"first ", b"second ", bytes(range(256)) * 300]
+    published = artifact_of(await publish(harness, pieces))
+    artifact_id = published["artifact_id"]
+    assert isinstance(artifact_id, str)
+    whole = b"".join(pieces)
+
+    async with harness.store.deliver(APP_A, artifact_id) as delivery:
+        assert delivery.descriptor == published
+        assert delivery.media_type == "text/plain"
+        assert delivery.size == len(whole)
+        assert delivery.sha256 == hashlib.sha256(whole).hexdigest()
+        assert await delivery.read_all() == whole
+        streamed = [chunk async for chunk in delivery.chunks(1000)]
+        assert b"".join(streamed) == whole
+        assert max(len(chunk) for chunk in streamed) <= 1000
+    assert harness.budget.used == len(whole)
+
+    for context in (APP_B, OTHER_USER, NO_FETCH):
+        with pytest.raises(ArtifactRefused) as refused:
+            async with harness.store.deliver(context, artifact_id):
+                pytest.fail("another context was served")
+        assert _refusal(refused) == NOT_FOUND
+    with pytest.raises(ArtifactRefused) as refused:
+        async with harness.store.deliver(APP_A, "art_" + "A" * 43):
+            pytest.fail("an unknown ID was served")
+    assert _refusal(refused) == NOT_FOUND
+
+
+async def test_an_expired_artifact_is_refused_as_expired(harness: Harness) -> None:
+    artifact_id = artifact_of(await publish(harness, b"old"))["artifact_id"]
+    harness.clock.advance(LIFETIME_SECONDS)
+    with pytest.raises(ArtifactRefused) as refused:
+        async with harness.store.deliver(APP_A, artifact_id):  # type: ignore[arg-type]
+            pytest.fail("expired bytes were served")
+    assert _refusal(refused) == Issue(IssueCode.ARTIFACT_EXPIRED, "the artifact has expired", retryable=False)
+
+
+def _tamper(path: Path) -> None:
+    path.chmod(0o600)
+    path.write_bytes(b"TAMPERED BYTES")
+    path.chmod(0o400)
+
+
+@pytest.mark.parametrize(
+    ("damage", "code", "message", "availability"),
+    [
+        (
+            _tamper,
+            IssueCode.INTEGRITY_ERROR,
+            "the retained bytes no longer match their recorded digest",
+            "corrupt",
+        ),
+        (Path.unlink, IssueCode.ARTIFACT_UNAVAILABLE, "the retained bytes are no longer available", "unavailable"),
+    ],
+    ids=["overwritten", "unlinked"],
+)
+async def test_tampered_or_missing_bytes_are_never_served(
+    harness: Harness, damage: Callable[[Path], None], code: IssueCode, message: str, availability: str
+) -> None:
+    kept = artifact_of(await publish(harness, b"other bytes"))
+    artifact_id = artifact_of(await publish(harness, b"original bytes"))["artifact_id"]
+    assert isinstance(artifact_id, str)
+    (stored,) = [path for path in harness.directory.iterdir() if path.read_bytes() == b"original bytes"]
+    damage(stored)
+
+    expected = Issue(code, message, retryable=False)
+    for _ in range(2):
+        with pytest.raises(ArtifactRefused) as refused:
+            async with harness.store.deliver(APP_A, artifact_id):
+                pytest.fail("damaged bytes were served")
+        assert _refusal(refused) == expected
+        assert "/" not in str(refused.value)
+
+    described = harness.store.describe(APP_A, artifact_id).artifact
+    assert described is not None
+    assert described["availability"] == availability
+    assert_valid(ARTIFACT_SCHEMA, described)
+    assert not stored.exists()
+    assert harness.budget.used == len(b"other bytes")
+    assert harness.store.describe(APP_A, kept["artifact_id"]).artifact == kept  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("ending", ["expiry", "release"])
+async def test_an_active_read_outlives_expiry_and_release(tmp_path: Path, ending: str) -> None:
+    h = make_harness(tmp_path, retain_after_delivery=0)
+    try:
+        data = b"read while it ends"
+        artifact_id = artifact_of(await publish(h, data))["artifact_id"]
+        assert isinstance(artifact_id, str)
+        (stored,) = h.directory.iterdir()
+
+        async with h.store.deliver(APP_A, artifact_id) as delivery:
+            if ending == "expiry":
+                h.clock.advance(LIFETIME_SECONDS)
+            else:
+                delivery.complete()
+                await asyncio.sleep(0)
+            h.store.expire()
+            assert h.store.describe(APP_A, artifact_id).artifact["availability"] == "expired"  # type: ignore[index]
+            assert stored.exists()
+            assert h.budget.used == len(data)
+            assert await delivery.read_all() == data
+
+        assert not stored.exists()
+        assert h.budget.used == 0
+    finally:
+        await h.store.shutdown(drain_seconds=0)
+
+
+async def test_complete_shortens_life_to_the_delivery_grace_but_never_lengthens_it(tmp_path: Path) -> None:
+    h = make_harness(tmp_path, retain_after_delivery=30)
+    try:
+        artifact_id = artifact_of(await publish(h, b"delivered"))["artifact_id"]
+        assert isinstance(artifact_id, str)
+
+        h.clock.advance(100)
+        h.wall.advance(100)
+        async with h.store.deliver(APP_A, artifact_id) as delivery:
+            await delivery.read_all()
+            delivery.complete()
+        described = h.store.describe(APP_A, artifact_id).artifact
+        assert described is not None
+        assert described["expires_at"] == utc(WALL + 130)
+
+        # Near the end of the grace, another delivery cannot extend it.
+        h.clock.advance(25)
+        h.wall.advance(25)
+        async with h.store.deliver(APP_A, artifact_id) as delivery:
+            delivery.complete()
+        assert h.store.describe(APP_A, artifact_id).artifact["expires_at"] == utc(WALL + 130)  # type: ignore[index]
+
+        h.clock.advance(5)
+        assert h.store.describe(APP_A, artifact_id).artifact["availability"] == "expired"  # type: ignore[index]
+        assert h.budget.used == 0
+
+        # A delivery late in a long life does not lengthen it either.
+        late = artifact_of(await publish(h, b"late"))
+        other = late["artifact_id"]
+        h.clock.advance(LIFETIME_SECONDS - 10)
+        async with h.store.deliver(APP_A, other) as delivery:  # type: ignore[arg-type]
+            delivery.complete()
+        assert h.store.describe(APP_A, other).artifact == late  # type: ignore[arg-type]
+    finally:
+        await h.store.shutdown(drain_seconds=0)
+
+
+async def test_the_expiry_timer_follows_the_shortened_life(tmp_path: Path) -> None:
+    h = make_harness(tmp_path, retain_after_delivery=0)
+    try:
+        artifact_id = artifact_of(await publish(h, b"delivered"))["artifact_id"]
+        async with h.store.deliver(APP_A, artifact_id) as delivery:  # type: ignore[arg-type]
+            await delivery.read_all()
+            delivery.complete()
+        # No lookup runs here: only the rescheduled timer can remove the bytes.
+        await asyncio.sleep(0.05)
+        assert h.budget.used == 0
+        assert list(h.directory.iterdir()) == []
+    finally:
+        await h.store.shutdown(drain_seconds=0)
+
+
+async def test_without_a_delivery_grace_complete_changes_nothing(harness: Harness) -> None:
+    published = artifact_of(await publish(harness, b"kept"))
+    artifact_id = published["artifact_id"]
+    async with harness.store.deliver(APP_A, artifact_id) as delivery:  # type: ignore[arg-type]
+        await delivery.read_all()
+        delivery.complete()
+    harness.clock.advance(LIFETIME_SECONDS - 1)
+    assert harness.store.describe(APP_A, artifact_id).artifact == published  # type: ignore[arg-type]
+
+
+async def test_recheck_deletes_artifacts_whose_publisher_no_longer_reaches_the_owner(harness: Harness) -> None:
+    owner = owner_of(APP_A)
+    harness.reach.reaching = {("kept", owner), ("revoked", owner)}
+
+    async def publish_as(principal: str, data: bytes) -> str:
+        capture = harness.store.open_capture(APP_A, facts())
+        published = await harness.store.publish(
+            invocation(APP_A, principal), capture, chunks([data]), media_type="text/plain"
+        )
+        artifact_id = artifact_of(published)["artifact_id"]
+        assert isinstance(artifact_id, str)
+        return artifact_id
+
+    expired = await publish_as("revoked", b"expired")
+    harness.clock.advance(LIFETIME_SECONDS)
+    harness.store.expire()
+    kept = await publish_as("kept", b"kept")
+    reading = await publish_as("revoked", b"being read")
+    revoked = await publish_as("revoked", b"revoked")
+    assert harness.budget.used == len(b"kept" + b"being read" + b"revoked")
+
+    async with harness.store.deliver(APP_A, reading) as delivery:
+        harness.reach.reaching = {("kept", owner)}
+        harness.reach.replace()
+        for artifact_id in (expired, reading, revoked):
+            assert harness.store.describe(APP_A, artifact_id) == Published(None, NOT_FOUND)
+        assert harness.store.describe(APP_A, kept).artifact is not None
+        # The read in progress keeps its open descriptor.
+        assert await delivery.read_all() == b"being read"
+        assert harness.budget.used == len(b"kept" + b"being read")
+
+    assert harness.budget.used == len(b"kept")
+    assert len(list(harness.directory.iterdir())) == 1
+
+
+async def test_shutdown_waits_for_active_reads_up_to_the_drain_bound(harness: Harness) -> None:
+    data = b"read during shutdown"
+    artifact_id = artifact_of(await publish(harness, data))["artifact_id"]
+    directory = harness.directory
+
+    async with harness.store.deliver(APP_A, artifact_id) as delivery:  # type: ignore[arg-type]
+        stopping = asyncio.create_task(harness.store.shutdown(drain_seconds=5))
+        await asyncio.sleep(0.05)
+        assert not stopping.done()
+        assert directory.exists()
+        assert await delivery.read_all() == data
+    await asyncio.wait_for(stopping, 1)
+    assert not directory.exists()
+    assert harness.budget.used == 0
+
+
+async def test_shutdown_stops_waiting_at_the_drain_bound(tmp_path: Path) -> None:
+    h = make_harness(tmp_path)
+    data = b"read past the bound"
+    artifact_id = artifact_of(await publish(h, data))["artifact_id"]
+    directory = h.directory
+
+    async with h.store.deliver(APP_A, artifact_id) as delivery:  # type: ignore[arg-type]
+        await asyncio.wait_for(h.store.shutdown(drain_seconds=0.05), 1)
+        assert not directory.exists()
+        assert h.budget.used == 0
+        # The open descriptor still reads the verified bytes.
+        assert await delivery.read_all() == data
+    assert h.budget.used == 0
+
+
+# Startup and publishing robustness
+
+
+async def test_startup_treats_an_impossible_pid_as_a_dead_process(tmp_path: Path) -> None:
+    impossible = tmp_path / "grenslan-artifacts-9999999999-0123456789abcdef"
+    impossible.mkdir(mode=0o700)
+    h = make_harness(tmp_path)
+    try:
+        assert not impossible.exists()
+    finally:
+        await h.store.shutdown(drain_seconds=0)
+
+
+async def test_startup_removes_an_earlier_process_leftover_that_reused_this_pid(tmp_path: Path) -> None:
+    leftover = tmp_path / f"grenslan-artifacts-{os.getpid()}-0123456789abcdef"
+    leftover.mkdir(mode=0o700)
+    (leftover / "old").write_bytes(b"old")
+
+    first = make_harness(tmp_path)
+    try:
+        assert not leftover.exists()
+        mine = first.directory
+        second = make_harness(tmp_path)
+        try:
+            assert mine.exists()
+        finally:
+            await second.store.shutdown(drain_seconds=0)
+        assert mine.exists()
+    finally:
+        await first.store.shutdown(drain_seconds=0)
+
+
+async def test_a_publish_in_flight_during_shutdown_stops_and_releases_its_bytes(harness: Harness) -> None:
+    sent = asyncio.Event()
+    resume = asyncio.Event()
+    pulled: list[int] = []
+
+    async def stream() -> AsyncIterator[bytes]:
+        for index in range(100):
+            pulled.append(index)
+            yield b"0123456789"
+            if index == 0:
+                sent.set()
+                await resume.wait()
+
+    capture = harness.store.open_capture(APP_A, facts())
+    task = asyncio.create_task(harness.store.publish(invocation(), capture, stream(), media_type="text/plain"))
+    await sent.wait()
+    await harness.store.shutdown(drain_seconds=0)
+    resume.set()
+    published = await asyncio.wait_for(task, 1)
+
+    assert published.artifact is None
+    assert published.issue is not None
+    assert published.issue.code is IssueCode.PROVIDER_UNAVAILABLE
+    assert len(pulled) <= 2
+    assert harness.budget.used == 0
+
+
+class _ClosableChunks:
+    """An async iterator that records whether its producer closed it."""
+
+    def __init__(self, pieces: list[bytes]) -> None:
+        self._pieces = iter(pieces)
+        self.closed = False
+
+    def __aiter__(self) -> _ClosableChunks:
+        return self
+
+    async def __anext__(self) -> bytes:
+        try:
+            return next(self._pieces)
+        except StopIteration:
+            raise StopAsyncIteration from None
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize("outcome", ["published", "not_fetchable", "over_share", "stopping"])
+async def test_publish_closes_the_producers_chunks_whatever_the_outcome(tmp_path: Path, outcome: str) -> None:
+    h = make_harness(tmp_path, per_application=4)
+    try:
+        context = NO_FETCH if outcome == "not_fetchable" else APP_A
+        pieces = [b"12", b"34", b"56"] if outcome == "over_share" else [b"12"]
+        if outcome == "stopping":
+            await h.store.shutdown(drain_seconds=0)
+        producer = _ClosableChunks(pieces)
+        capture = h.store.open_capture(context, facts())
+        published = await h.store.publish(invocation(context), capture, producer, media_type="text/plain")
+        assert (published.artifact is not None) == (outcome == "published")
+        assert producer.closed
+        assert h.budget.used == (2 if outcome == "published" else 0)
+    finally:
+        await h.store.shutdown(drain_seconds=0)
