@@ -226,18 +226,27 @@ Limitations:
 
 ## 7c. Artifact store
 
-Retained originals (R07.1; [RETRIEVAL-VALIDATION.md](RETRIEVAL-VALIDATION.md) Section 10) are held under the `cache` section of the provider configuration. Existing fields apply; two optional fields are new.
+Retained originals (R07.1; [RETRIEVAL-VALIDATION.md](RETRIEVAL-VALIDATION.md) Section 10) are held under the `cache` section of the provider configuration. Artifacts and retained search results have separate byte budgets: search results can never use artifact space, and publishing an artifact never removes a search result.
 
 | Field | Value | Effect |
 |---|---|---|
 | `cache.artifact_lifetime_ms` | integer | An artifact is deleted this long after it is published. |
-| `cache.max_bytes` | integer | One byte budget shared by retained search results and artifacts. A publication that would pass it is refused with `resource_limit`; nothing is evicted to make room. |
+| `cache.max_artifact_bytes` | integer ≥ 1, required | The bytes all retained artifacts (documents, images, PDFs, captures) may use together. A publication that would pass it is refused with `resource_limit`; nothing is evicted to make room. |
+| `cache.max_bytes` | integer ≥ 1 | The search cache's limit only: the bytes of retained search results, shared by web and image search. It has no effect on artifacts. |
 | `cache.artifact_retain_after_delivery_ms` | integer ≥ 0, optional | When an artifact has been delivered completely, its remaining life is cut to this long, if that is shorter. Absent: delivery does not shorten the life. `0`: the artifact is released as soon as the delivery ends. |
-| `cache.max_artifact_bytes_per_application` | integer ≥ 1 and at most `cache.max_bytes`, optional | The most artifact bytes one application may hold at once. Absent: only `cache.max_bytes` applies. A value above `cache.max_bytes` is rejected when the configuration is loaded. |
+| `cache.max_artifact_bytes_per_application` | integer ≥ 1 and at most `cache.max_artifact_bytes`, optional | The most artifact bytes one application may hold at once. Absent: only `cache.max_artifact_bytes` applies. A value above `cache.max_artifact_bytes` is rejected when the configuration is loaded. |
 
-Both new fields are in `PROVIDER_CONFIG_SCHEMA.json` in `docs/contracts/` and in the packaged copy in `src/grenslan/config/`, which a test keeps identical. `examples/providers.yaml` shows them.
+The three artifact fields are in `PROVIDER_CONFIG_SCHEMA.json` in `docs/contracts/` and in the packaged copy in `src/grenslan/config/`, which a test keeps identical. `examples/providers.yaml` shows them. `cache.max_artifact_bytes` was added as a required field by maintainer decision (2026-12-02); see [RETRIEVAL-VALIDATION.md](RETRIEVAL-VALIDATION.md) §10.2.
 
-**Space.** The temporary directory must have room for at least `cache.max_bytes`. Otherwise a publication can fail on a full disk before `resource_limit` applies. The reference container mounts a small `/tmp` tmpfs, so packaging must size it for the configured `cache.max_bytes`.
+**Choosing `cache.max_artifact_bytes`.** A configuration without it does not load. The error names the field, says what it governs and recommends the configured `cache.max_bytes` as a starting value:
+
+```text
+/cache/max_artifact_bytes cache.max_artifact_bytes is required: the bytes retained artifacts (documents, images, PDFs, captures) may use in total, separate from the search cache; recommended starting value: 1073741824
+```
+
+Start from that value and adjust it to the artifacts consumers fetch: a deployment that captures large PDFs or many screenshots needs more, one that mostly searches needs less. If publications are refused with `resource_limit` while the store is not near its per-application caps, the total is too small. Raising it never takes space from the search cache.
+
+**Space.** The temporary directory must have room for at least `cache.max_artifact_bytes`. Otherwise a publication can fail on a full disk before `resource_limit` applies. The reference container mounts a small `/tmp` tmpfs, so packaging must size it for the configured `cache.max_artifact_bytes`. Search results are held in memory and do not use this space.
 
 **Artifact root.** The store keeps its files in a directory of its own, `grenslan-artifacts-<pid>-<random>`, mode 0700, in the system temporary directory (`TMPDIR`). Files are mode 0600 while being written and 0400 once published. The reference deployment points this at memory-backed or container-local storage that is not kept across restarts. Two rules follow from the cleanup at startup:
 

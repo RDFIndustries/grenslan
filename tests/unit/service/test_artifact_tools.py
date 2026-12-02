@@ -367,23 +367,28 @@ async def test_malformed_uris_are_not_found(harness: Harness) -> None:
 
 def test_capabilities_reports_artifact_get_with_lifetime_grace_and_limits_note() -> None:
     budget = ByteBudget(1_000_000)
-    note = artifacts_note(ArtifactSettings(600.0, 5.0, 400_000), budget)
+    note = artifacts_note(ArtifactSettings(600.0, 5.0, 1_000_000, 400_000), budget)
     assert note() == (
         "artifacts are kept for 600000 ms after they are published, and for at most 5000 ms after a delivery "
         "that sends all of their bytes (an inline answer, an HTTPS download or an MCP read); "
-        "retained artifacts and retained search results share a limit of "
-        "1000000 bytes, with at most 400000 bytes of artifacts per application"
+        "retained artifacts may use at most 1000000 bytes in total, with at most 400000 bytes per application"
     )
-    bare = artifacts_note(ArtifactSettings(1.5, None, None), budget)
+    bare = artifacts_note(ArtifactSettings(1.5, None, 1_000_000, None), budget)
     assert bare() == (
-        "artifacts are kept for 1500 ms after they are published; retained artifacts and retained search "
-        "results share a limit of 1000000 bytes"
+        "artifacts are kept for 1500 ms after they are published; retained artifacts may use at most "
+        "1000000 bytes in total"
     )
+
+
+def test_artifacts_note_does_not_mention_search_results() -> None:
+    for settings in (ArtifactSettings(600.0, 5.0, 1_000_000, 400_000), ArtifactSettings(1.5, None, 1_000_000, None)):
+        text = artifacts_note(settings, ByteBudget(settings.max_bytes))()
+        assert "search" not in text
 
 
 async def test_capabilities_get_lists_artifact_get_with_its_note() -> None:
     budget = ByteBudget(1_000_000)
-    note = artifacts_note(ArtifactSettings(600.0, 5.0, 400_000), budget)
+    note = artifacts_note(ArtifactSettings(600.0, 5.0, 1_000_000, 400_000), budget)
     handler = CapabilitiesHandler(
         registry=REGISTRY,
         # artifact_get needs no provider capability, so no provider is consulted.

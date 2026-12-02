@@ -212,6 +212,9 @@ browser_profiles: {}
 optional_intelligence_enabled: false
 cache:
   max_bytes: 1073741824
+  # Retained artifacts are written to the system temporary directory (TMPDIR):
+  # size this to the free space of the disk or tmpfs that holds it.
+  max_artifact_bytes: 1073741824
   artifact_lifetime_ms: 3600000
   operation_lifetime_ms: 3600000
   cursor_lifetime_ms: 900000

@@ -87,7 +87,7 @@ def make_harness(
 ) -> Harness:
     budget = ByteBudget(total_bytes)
     clock, wall, reach = Clock(1000.0), Clock(WALL), FakeReach()
-    settings = ArtifactSettings(LIFETIME_SECONDS, retain_after_delivery, per_application)
+    settings = ArtifactSettings(LIFETIME_SECONDS, retain_after_delivery, total_bytes, per_application)
     store = ArtifactStore(budget, settings, fetchable=fetchable, root=root, reach=reach, clock=clock, wall=wall)
     return Harness(store, budget, root, clock, wall, reach)
 

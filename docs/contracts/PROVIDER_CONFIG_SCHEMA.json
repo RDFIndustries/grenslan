@@ -858,10 +858,15 @@
         "max_artifact_bytes_per_application": {
           "type": "integer",
           "minimum": 1
+        },
+        "max_artifact_bytes": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "required": [
         "max_bytes",
+        "max_artifact_bytes",
         "artifact_lifetime_ms",
         "operation_lifetime_ms",
         "cursor_lifetime_ms",

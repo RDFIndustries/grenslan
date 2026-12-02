@@ -2,11 +2,11 @@
 
 Only completed provider results are retained, each for
 ``cache.artifact_lifetime_ms``, within ``cache.max_bytes`` overall; the
-oldest entries are dropped first. With a shared byte budget, each entry's bytes
-are reserved from it, and the cache evicts only its own entries to make room;
-it discards none of them for an entry that would not fit even with all of them
-gone. The cache also gives back its oldest entries when the budget reclaims
-bytes for another holder, such as an artifact being published.
+oldest entries are dropped first. The web and image search caches share one
+byte budget of ``cache.max_bytes``, which nothing else uses. Each entry's bytes
+are reserved from it, and a cache evicts only its own entries to make room; it
+discards none of them for an entry that would not fit even with all of them
+gone.
 Everything is held in memory and lost on restart.
 
 Entries are private to the caller that observed them: the key includes the
@@ -66,8 +66,6 @@ class SearchCache:
         self._budget = budget
         self._entries: OrderedDict[Hashable, Retained] = OrderedDict()
         self._bytes = 0
-        if budget is not None:
-            budget.add_reclaimer(self._reclaim)
 
     @property
     def size_bytes(self) -> int:
@@ -102,21 +100,13 @@ class SearchCache:
             return None
         return entry
 
-    def _reclaim(self, needed: int) -> None:
-        """Release at least ``needed`` bytes, oldest entries first, or every entry when they hold less."""
-        self._expire()
-        freed = 0
-        while self._entries and freed < needed:
-            freed += self._entries[next(iter(self._entries))].size
-            self._drop(next(iter(self._entries)))
-
     def put(self, key: Hashable, result: pc.SearchResult) -> None:
         size = len(repr(result).encode("utf-8"))
         if size > self._max_bytes:
             return
         self._expire()
         if self._budget is not None and self._budget.max_bytes - self._budget.used + self._bytes < size:
-            # Not even discarding every entry of this cache would make room in the shared budget.
+            # Not even discarding every entry of this cache would make room in the budget.
             return
         if key in self._entries:
             self._drop(key)

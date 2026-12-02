@@ -413,16 +413,3 @@ def test_search_cache_keeps_its_entries_when_a_new_one_could_not_fit_after_dropp
     assert cache.get(("k", 2)) is None
     assert cache.get(("k", 1)) is not None
     assert budget.used == external + size
-
-
-def test_search_cache_gives_back_its_oldest_entries_when_the_budget_reclaims() -> None:
-    size = len(repr(small_result()).encode())
-    budget = ByteBudget(3 * size)
-    cache = budgeted_cache(budget)
-    for n in (1, 2, 3):
-        cache.put(("k", n), small_result())
-    assert budget.try_reserve_reclaiming(size + 1)
-    assert cache.get(("k", 1)) is None
-    assert cache.get(("k", 2)) is None
-    assert cache.get(("k", 3)) is not None
-    assert budget.used == cache.size_bytes + size + 1 == 2 * size + 1

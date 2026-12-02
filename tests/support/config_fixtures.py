@@ -91,6 +91,7 @@ _CONNECTED: dict[str, Any] = {
     "optional_intelligence_enabled": False,
     "cache": {
         "max_bytes": 1_073_741_824,
+        "max_artifact_bytes": 1_073_741_824,
         "artifact_lifetime_ms": 3_600_000,
         "operation_lifetime_ms": 3_600_000,
         "cursor_lifetime_ms": 900_000,

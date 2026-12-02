@@ -508,10 +508,45 @@ def test_cache_artifact_fields_are_accepted() -> None:
     validate_provider_config(config, IMPLEMENTATIONS)
 
 
-def test_per_application_artifact_bytes_above_max_bytes_is_rejected() -> None:
+def test_per_application_artifact_cap_over_the_artifact_total_is_rejected() -> None:
     config = connected_config()
+    config["cache"]["max_artifact_bytes"] = config["cache"]["max_bytes"] // 2
+    config["cache"]["max_artifact_bytes_per_application"] = config["cache"]["max_artifact_bytes"] + 1
+    assert_problem(config, "/cache/max_artifact_bytes_per_application", "max_artifact_bytes")
+
+
+def test_per_application_artifact_cap_may_exceed_the_search_cache_limit() -> None:
+    config = connected_config()
+    config["cache"]["max_artifact_bytes"] = config["cache"]["max_bytes"] * 2
     config["cache"]["max_artifact_bytes_per_application"] = config["cache"]["max_bytes"] + 1
-    assert_problem(config, "/cache/max_artifact_bytes_per_application", "max_bytes")
+    validate_provider_config(config, IMPLEMENTATIONS)
+
+
+def test_missing_max_artifact_bytes_names_a_recommended_value() -> None:
+    config = connected_config()
+    del config["cache"]["max_artifact_bytes"]
+    config["cache"]["max_bytes"] = 123_456
+    assert problems(config) == [
+        "/cache/max_artifact_bytes cache.max_artifact_bytes is required: the bytes retained artifacts (documents,"
+        " images, PDFs, captures) may use in total, separate from the search cache; recommended starting value:"
+        " 123456"
+    ]
+
+
+def test_missing_max_artifact_bytes_never_repeats_an_invalid_max_bytes() -> None:
+    config = connected_config()
+    del config["cache"]["max_artifact_bytes"]
+    config["cache"]["max_bytes"] = "sk-not-a-number"
+    found = problems(config)
+    assert all("sk-not-a-number" not in item for item in found), found
+    assert_problem(config, "/cache/max_artifact_bytes", "cache.max_artifact_bytes is required")
+    assert_problem(config, "/cache/max_bytes", "type")
+
+
+def test_zero_max_artifact_bytes_is_rejected() -> None:
+    config = connected_config()
+    config["cache"]["max_artifact_bytes"] = 0
+    assert_problem(config, "/cache/max_artifact_bytes", "minimum")
 
 
 def test_negative_retain_after_delivery_is_rejected() -> None:

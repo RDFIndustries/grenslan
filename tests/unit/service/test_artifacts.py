@@ -39,6 +39,7 @@ from grenslan.search.cache import SearchCache
 from grenslan.search.cursors import owner_of
 from grenslan.service import artifacts
 from grenslan.service.artifacts import URI_PREFIX, ArtifactRefused, Delivery, Published, artifact_id_from_uri
+from grenslan.service.budget import ByteBudget
 from grenslan.service.context import InvocationContext
 
 NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no artifact with this URI is available to this context", retryable=False)
@@ -223,45 +224,73 @@ async def test_publish_over_the_total_budget_is_refused_never_evicting(tmp_path:
         await h.store.shutdown(drain_seconds=0)
 
 
-def search_cache(h: Harness) -> SearchCache:
-    """A search cache holding its entries against the store's budget, as the service wires them."""
-    return SearchCache(
-        max_bytes=h.budget.max_bytes,
-        retention_seconds=3600,
-        reuse_seconds=0,
-        shared_within_application=False,
-        budget=h.budget,
-    )
+CACHE_SECTION = {"max_bytes": 3 * 1024, "max_artifact_bytes": 4 * 1024, "artifact_lifetime_ms": 3_600_000}
 
 
 def search_result(n: int) -> SearchResult:
     return SearchResult(items=(), constraints=(), observed_at=f"2026-12-02T00:00:{n:02d}Z")
 
 
+def search_side(cache: dict[str, Any]) -> tuple[ByteBudget, SearchCache]:
+    """The search cache's budget and one cache drawing on it, sized from ``cache.max_bytes`` as the service does."""
+    budget = ByteBudget(int(cache["max_bytes"]))
+    return budget, SearchCache(
+        max_bytes=budget.max_bytes,
+        retention_seconds=3600,
+        reuse_seconds=0,
+        shared_within_application=False,
+        budget=budget,
+    )
+
+
+def artifact_side(tmp_path: Path, cache: dict[str, Any]) -> Harness:
+    """A store whose budget is sized from ``cache.max_artifact_bytes`` as the service does."""
+    return make_harness(tmp_path, total_bytes=artifacts.ArtifactSettings.from_cache(cache).max_bytes)
+
+
+def fill_search_cache(budget: ByteBudget, cache: SearchCache) -> list[tuple[str, int]]:
+    keys = []
+    n = 0
+    while budget.max_bytes - budget.used >= len(repr(search_result(n)).encode()):
+        keys.append(("web", n))
+        cache.put(keys[-1], search_result(n))
+        n += 1
+    assert keys
+    return keys
+
+
 @pytest.mark.gate("R-G22")
-async def test_publish_reclaims_bytes_from_the_search_caches_oldest_first(tmp_path: Path) -> None:
-    size = len(repr(search_result(0)).encode())
-    h = make_harness(tmp_path, total_bytes=6 * size)
+async def test_search_cache_and_artifacts_have_independent_budgets(tmp_path: Path) -> None:
+    search_budget, cache = search_side(CACHE_SECTION)
+    keys = fill_search_cache(search_budget, cache)
+    held = search_budget.used
+    h = artifact_side(tmp_path, CACHE_SECTION)
     try:
-        web, images = search_cache(h), search_cache(h)
-        for n in range(3):
-            web.put(("web", n), search_result(n))
-            images.put(("image", n), search_result(n))
-        assert h.budget.used == 6 * size
+        artifact_of(await publish(h, b"x" * CACHE_SECTION["max_artifact_bytes"]))
+        assert h.budget.used == CACHE_SECTION["max_artifact_bytes"]
+        assert all(cache.get(key) is not None for key in keys)
+        assert search_budget.used == held
 
-        artifact_of(await publish(h, [b"x" * size, b"y" * size]))
-        # Each cache gave back its own oldest entries until the artifact fitted.
-        assert web.get(("web", 0)) is None
-        assert web.get(("web", 1)) is None
-        assert images.get(("image", 0)) is not None
-        assert h.budget.used == web.size_bytes + images.size_bytes + 2 * size == 6 * size
+        # With the artifact budget full, the search cache still retains new results.
+        cache.put(("web", 99), search_result(59))
+        assert cache.get(("web", 99)) is not None
+        assert h.budget.used == CACHE_SECTION["max_artifact_bytes"]
+    finally:
+        await h.store.shutdown(drain_seconds=0)
 
-        # Artifacts are never given back: once only artifacts could make room, a publish is refused.
-        artifact_of(await publish(h, b"z" * 4 * size, APP_B))
-        assert web.size_bytes == images.size_bytes == 0
-        assert_resource_limit(await publish(h, b"w"))
-        assert h.budget.used == 6 * size
-        assert len(list(h.directory.iterdir())) == 2
+
+@pytest.mark.gate("R-G22")
+async def test_artifact_publish_never_evicts_search_entries(tmp_path: Path) -> None:
+    search_budget, cache = search_side(CACHE_SECTION)
+    keys = fill_search_cache(search_budget, cache)
+    held = search_budget.used
+    h = artifact_side(tmp_path, CACHE_SECTION)
+    try:
+        artifact_of(await publish(h, b"x" * (CACHE_SECTION["max_artifact_bytes"] - 1)))
+        assert_resource_limit(await publish(h, [b"y", b"z"], APP_B))
+        assert h.budget.used == CACHE_SECTION["max_artifact_bytes"] - 1
+        assert all(cache.get(key) is not None for key in keys)
+        assert search_budget.used == held == cache.size_bytes
     finally:
         await h.store.shutdown(drain_seconds=0)
 
@@ -443,10 +472,10 @@ def test_malformed_uris_do_not_parse() -> None:
 
 
 def test_settings_read_the_cache_section() -> None:
-    cache = {"max_bytes": 100, "artifact_lifetime_ms": 1500}
-    assert artifacts.ArtifactSettings.from_cache(cache) == artifacts.ArtifactSettings(1.5, None, None)
+    cache = {"max_bytes": 100, "max_artifact_bytes": 200, "artifact_lifetime_ms": 1500}
+    assert artifacts.ArtifactSettings.from_cache(cache) == artifacts.ArtifactSettings(1.5, None, 200, None)
     cache |= {"artifact_retain_after_delivery_ms": 0, "max_artifact_bytes_per_application": 50}
-    assert artifacts.ArtifactSettings.from_cache(cache) == artifacts.ArtifactSettings(1.5, 0.0, 50)
+    assert artifacts.ArtifactSettings.from_cache(cache) == artifacts.ArtifactSettings(1.5, 0.0, 200, 50)
 
 
 # Delivery

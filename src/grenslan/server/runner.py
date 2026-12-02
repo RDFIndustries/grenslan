@@ -210,18 +210,19 @@ async def run_service(
             sessions = BrowserSessionStore(providers, session_limits, reach=validated.authenticator)
             session_note = session_limits_note(providers, session_limits)
             policy = GrantedPermissions()
-            # Search results and artifacts are retained against one shared byte budget.
-            budget = ByteBudget(int(validated.providers.data["cache"]["max_bytes"]))
+            # Artifacts and search results have separate byte budgets, so neither can take the other's space.
             artifact_settings = ArtifactSettings.from_cache(validated.providers.data["cache"])
+            artifact_budget = ByteBudget(artifact_settings.max_bytes)
+            search_budget = ByteBudget(int(validated.providers.data["cache"]["max_bytes"]))
             artifacts = ArtifactStore(
-                budget,
+                artifact_budget,
                 artifact_settings,
                 fetchable=lambda c: policy.permits(c, ARTIFACT_TOOL) and ARTIFACT_TOOL in profile,
                 reach=validated.authenticator,
             )
             if on_artifacts is not None:
                 on_artifacts(artifacts)
-            artifact_note = artifacts_note(artifact_settings, budget)
+            artifact_note = artifacts_note(artifact_settings, artifact_budget)
             capabilities = CapabilitiesHandler(
                 registry=tools,
                 providers=providers,
@@ -243,7 +244,7 @@ async def run_service(
                 "limits": validated.providers.data["limits"],
                 "cache": validated.providers.data["cache"],
                 "cleaner": cleaner,
-                "budget": budget,
+                "budget": search_budget,
             }
             web_search = WebSearchHandler(**search_settings)
             image_search = ImageSearchHandler(**search_settings)

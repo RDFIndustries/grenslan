@@ -13,11 +13,10 @@ The public ``artifact_id`` is an unrelated random token, and the URI is
 publish is refused, in this order, when the store is shutting down, when the
 caller's context may not fetch artifacts (it could never resolve the URI),
 and when the record bound, the application's share or the total byte budget
-would be exceeded. Bytes are reserved chunk by chunk, so a publish stops as
-soon as a limit would be passed. When the total budget is short, the search
-caches sharing it are first asked to give back their oldest entries; the
-publish is refused only when they hold nothing more to give. Artifacts are
-never evicted to make room, by a publish or by anything else. A write that
+would be exceeded. The total budget (``cache.max_artifact_bytes``) belongs to
+the store alone; retained search results have a budget of their own. Bytes are
+reserved chunk by chunk, so a publish stops as soon as a limit would be passed.
+Artifacts are never evicted to make room, by a publish or by anything else. A write that
 fails, as on a full disk, is refused as a retryable storage limit. A
 publish that fails or is cancelled removes its partial file and releases what
 it reserved. Every publish names the principal that made it, which revocation
@@ -186,6 +185,8 @@ class ArtifactSettings:
     lifetime_seconds: float
     retain_after_delivery_seconds: float | None
     """How long a delivered artifact is kept afterwards; ``None`` when delivery does not shorten its life."""
+    max_bytes: int
+    """The bytes all retained artifacts may use together; the store's budget has this size."""
     max_bytes_per_application: int | None
 
     @classmethod
@@ -196,6 +197,7 @@ class ArtifactSettings:
         return cls(
             lifetime_seconds=int(cache["artifact_lifetime_ms"]) / 1000,
             retain_after_delivery_seconds=None if retain is None else int(retain) / 1000,
+            max_bytes=int(cache["max_artifact_bytes"]),
             max_bytes_per_application=None if per_application is None else int(per_application),
         )
 
@@ -547,7 +549,7 @@ class ArtifactStore:
         share = self._settings.max_bytes_per_application
         if share is not None and self._application_bytes[application] + size > share:
             return False
-        if not self._budget.try_reserve_reclaiming(size):
+        if not self._budget.try_reserve(size):
             return False
         self._application_bytes[application] += size
         return True

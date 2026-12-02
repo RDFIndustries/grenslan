@@ -14,7 +14,7 @@ value, because a misplaced secret must not reach logs or error output.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -23,7 +23,7 @@ from typing import Any, get_args
 from urllib.parse import parse_qsl, urlsplit
 from zoneinfo import available_timezones
 
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 
 from grenslan.browser.profiles import LOCALE_PATTERN
 from grenslan.contracts.registry import describe_validation_error
@@ -99,13 +99,46 @@ def _schema_validator() -> Draft202012Validator:
     return Draft202012Validator(schema, format_checker=FormatChecker())
 
 
-def schema_problems(validator: Draft202012Validator, instance: Any, prefix: str = "") -> list[ConfigProblem]:
+def schema_problems(
+    validator: Draft202012Validator,
+    instance: Any,
+    prefix: str = "",
+    explain: Callable[[ValidationError], ConfigProblem | None] | None = None,
+) -> list[ConfigProblem]:
+    """Schema problems in path order; ``explain`` may give a specific problem for an error instead."""
     problems = []
     for error in sorted(validator.iter_errors(instance), key=lambda e: list(e.absolute_path)):
+        explained = explain(error) if explain is not None else None
+        if explained is not None:
+            problems.append(explained)
+            continue
         described = describe_validation_error(error)
         location = prefix + ("" if described.location == "/" and prefix else described.location)
         problems.append(ConfigProblem(location or "/", described.message))
     return problems
+
+
+def _missing_artifact_total(error: ValidationError) -> ConfigProblem | None:
+    """A specific problem for a ``cache`` section without ``max_artifact_bytes``, naming a value to start from.
+
+    The suggestion is the configured ``cache.max_bytes``, given only when it is
+    a valid integer so that a misplaced value is never repeated.
+    """
+    if (
+        error.validator != "required"
+        or list(error.absolute_path) != ["cache"]
+        or error.message != f"{'max_artifact_bytes'!r} is a required property"
+        or not isinstance(error.instance, Mapping)
+    ):
+        return None
+    max_bytes = error.instance.get("max_bytes")
+    valid = isinstance(max_bytes, int) and not isinstance(max_bytes, bool) and max_bytes >= 1
+    recommended = str(max_bytes) if valid else "the value of cache.max_bytes"
+    return ConfigProblem(
+        "/cache/max_artifact_bytes",
+        "cache.max_artifact_bytes is required: the bytes retained artifacts (documents, images, PDFs, captures)"
+        f" may use in total, separate from the search cache; recommended starting value: {recommended}",
+    )
 
 
 class _Checker:
@@ -143,9 +176,10 @@ class _Checker:
                     )
         cache = self.data["cache"]
         per_application = cache.get("max_artifact_bytes_per_application")
-        if per_application is not None and per_application > cache["max_bytes"]:
+        if per_application is not None and per_application > cache["max_artifact_bytes"]:
             self.problem(
-                "/cache/max_artifact_bytes_per_application", "the per-application limit must not exceed max_bytes"
+                "/cache/max_artifact_bytes_per_application",
+                "the per-application limit must not exceed max_artifact_bytes",
             )
         for provider_id, provider in self.data["providers"].items():
             self.provider(f"/providers/{provider_id}", provider)
@@ -299,7 +333,7 @@ def validate_provider_config(
     data: Mapping[str, Any], implementations: Mapping[str, ImplementationSpec]
 ) -> ProviderConfig:
     """Validate configuration data or raise :class:`ConfigValidationError` listing every problem."""
-    problems = schema_problems(_schema_validator(), data)
+    problems = schema_problems(_schema_validator(), data, explain=_missing_artifact_total)
     if not problems:
         problems = _Checker(data, implementations).run()
     if problems:

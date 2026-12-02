@@ -115,9 +115,9 @@ def artifacts_note(settings: ArtifactSettings, budget: ByteBudget) -> Callable[[
             f", and for at most {grace} ms after a delivery that sends all of their bytes"
             " (an inline answer, an HTTPS download or an MCP read)"
         )
-    storage = f"retained artifacts and retained search results share a limit of {budget.max_bytes} bytes"
+    storage = f"retained artifacts may use at most {budget.max_bytes} bytes in total"
     if settings.max_bytes_per_application is not None:
-        storage += f", with at most {settings.max_bytes_per_application} bytes of artifacts per application"
+        storage += f", with at most {settings.max_bytes_per_application} bytes per application"
     text = f"{lifetime}; {storage}"
 
     def note() -> str:
