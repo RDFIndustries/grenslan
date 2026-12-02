@@ -153,7 +153,7 @@ async def running_server(
         operations=store,
     )
     settings = IngressSettings(
-        allowed_hosts=frozenset({"localhost", "127.0.0.1"}),
+        allowed_hosts=frozenset({"localhost", "127.0.0.1", "::1"}),
         allowed_origins=frozenset({ALLOWED_ORIGIN}),
         max_request_bytes=max_request_bytes,
     )

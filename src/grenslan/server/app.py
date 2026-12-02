@@ -336,38 +336,38 @@ def _metadata_endpoint(tokens: AccessTokenValidator) -> Callable[[Request], Awai
     return protected_resource_metadata
 
 
-def _host_name(value: bytes) -> str | None:
+_PORT = re.compile(r"[0-9]{1,5}")
+
+
+def parse_host(value: bytes) -> tuple[str, str] | None:
+    """Split a Host header into ``(name, authority)``, or None unless it is a well-formed ``name[:port]``.
+
+    ``name`` is lower-case without brackets or port; ``authority`` is ``name``
+    or ``name:port`` with an IPv6 name kept in brackets. The port must be one
+    to five decimal digits in 1..65535, so nothing after the name can smuggle
+    userinfo or a second authority into a URL built from the value.
+    """
     try:
         text = value.decode("ascii").strip().lower()
     except UnicodeDecodeError:
         return None
     if text.startswith("["):
         end = text.find("]")
-        return text[1:end] if end > 0 else None
-    return text.rsplit(":", 1)[0] if text.count(":") == 1 else text
-
-
-_PORT = re.compile(r"[0-9]{1,5}")
-
-
-def _authority(value: bytes) -> str | None:
-    """A Host header that passed the gate as ``name`` or ``name:port``; None unless its port is a plain number.
-
-    The gate admits a Host by its name alone, so anything after the name is
-    checked here before the value is used to build a URL on this service.
-    """
-    text = value.decode("ascii").strip().lower()
-    if text.startswith("["):
-        end = text.find("]")
-        name, rest = text[: end + 1], text[end + 1 :]
+        if end < 0:
+            return None
+        name, rest, shown = text[1:end], text[end + 1 :], text[: end + 1]
     elif text.count(":") <= 1:
         name, colon, port = text.partition(":")
-        rest = colon + port
+        rest, shown = colon + port, name
     else:
         return None
-    if rest and (not rest.startswith(":") or _PORT.fullmatch(rest[1:]) is None or int(rest[1:]) > 65535):
+    if not name:
         return None
-    return name + rest
+    if rest:
+        port = rest[1:]
+        if not rest.startswith(":") or _PORT.fullmatch(port) is None or not 1 <= int(port) <= 65535:
+            return None
+    return name, shown + rest
 
 
 def _count_reason(values: list[bytes]) -> str | None:
@@ -405,7 +405,8 @@ class RequestGate:
         audit = RequestAudit.for_scope(self.security, scope, None)
         headers = header_values(scope)
         hosts = headers.get("host", [])
-        if len(hosts) != 1 or _host_name(hosts[0]) not in self.settings.allowed_hosts:
+        host = parse_host(hosts[0]) if len(hosts) == 1 else None
+        if host is None or host[0] not in self.settings.allowed_hosts:
             audit.record(SecurityEvent.HOST_REJECTED, reason=_count_reason(hosts), detail=_first_value("host", hosts))
             await send_json(send_with_headers, 400, {"error": "host_not_allowed"})
             return
@@ -417,7 +418,7 @@ class RequestGate:
             body = {"jsonrpc": "2.0", "error": {"code": -32600, "message": "origin not allowed"}}
             await send_json(send_with_headers, 403, body)
             return
-        scope = {**scope, VALIDATED_HOST_KEY: _authority(hosts[0])}
+        scope = {**scope, VALIDATED_HOST_KEY: host[1]}
         await self.app(scope, receive, send_with_headers)
 
 

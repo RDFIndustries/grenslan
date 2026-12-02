@@ -283,16 +283,41 @@ async def test_handler_receives_the_validated_request_host(client: httpx2.AsyncC
     [
         ("LOCALHOST", "localhost"),
         ("127.0.0.1:8443", "127.0.0.1:8443"),
-        ("localhost:@attacker.example", None),
-        ("localhost:84x3", None),
-        ("localhost:", None),
-        ("localhost:123456", None),
+        ("[::1]:8443", "[::1]:8443"),
+        ("localhost:080", "localhost:080"),
     ],
 )
-async def test_handler_receives_no_host_unless_its_port_is_well_formed(
-    client: httpx2.AsyncClient, server: RunningServer, host: str, expected: str | None
+async def test_handler_receives_the_host_as_name_and_port(
+    client: httpx2.AsyncClient, server: RunningServer, host: str, expected: str
 ) -> None:
     response = await client.post("/api/v1/tools/web_search", json={"query": "x"}, headers={**auth(), "Host": host})
     assert response.status_code == 200
     (call,) = server.handler.calls
     assert call.host == expected
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "localhost:@attacker.example",
+        "localhost:",
+        "localhost:0",
+        "localhost:65536",
+        "localhost:80:80",
+        "localhost:8a",
+        "[::1]:x",
+        "[::1]junk",
+        "localhost:+80",
+        "localhost: 80",
+    ],
+)
+async def test_malformed_host_ports_are_rejected(client: httpx2.AsyncClient, host: str) -> None:
+    response = await client.post("/api/v1/tools/web_search", json={"query": "x"}, headers={**auth(), "Host": host})
+    assert response.status_code == 400
+    assert response.json() == {"error": "host_not_allowed"}
+
+
+@pytest.mark.parametrize("host", ["localhost", "localhost:443", "localhost:080", "localhost:65535", "[::1]:8443"])
+async def test_well_formed_host_ports_are_accepted(client: httpx2.AsyncClient, host: str) -> None:
+    response = await client.post("/api/v1/tools/web_search", json={"query": "x"}, headers={**auth(), "Host": host})
+    assert response.status_code == 200
