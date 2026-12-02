@@ -6,7 +6,7 @@
 | Scope | PRP-002 §5 R01: foundation checkpoint (gate R-G01), the shared controlled test fixtures, the direct HTTP(S) acquisition preflight and the browser runtime preflight. R02, the direct HTTP(S) retrieval provider, records its results in §6; R03, the service-wide resolver (AD-434) and the confined browser worker, in §7; R04, the browser provider, in §8; R05.1, the browser session lifecycle, in §9 |
 | Architecture | v0.1, Revision 12, Checkpoint 011 during this preflight; Revision 13, Checkpoint 012 adds AD-434 (§3.8) |
 | PRP-002 | Adopted by the maintainer, 2026-11-28 (§10) |
-| Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2), direct HTTP(S) acquisition (§3; proposals in §3.8 approved) and browser runtime (§5; proposals in §5.9 approved). Deferred by the maintainer until the rest of PRP-002 is complete: alternative browser evaluation (PRP-002 §10) |
+| Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2), direct HTTP(S) acquisition (§3; proposals in §3.8 approved) and browser runtime (§5; proposals in §5.9 approved). Deferred by the maintainer until the rest of PRP-002 is complete: alternative browser evaluation (PRP-002 §10). Proposed — awaiting maintainer approval: the explicit artifact release contract amendment (§11) |
 | Runtime acceptance | 12 verified, 70 partial, 42 unverified, of 124, after the R04 browser provider (§8.6) and unchanged by R05.1 (§9.4): T-504 to T-507 stay partial: the browser provider (R04) passes the instance resolver to its workers, but no gate test yet shows the provider's use of it, and the inference endpoints (PRP-005) do not use it yet; T-425, T-428 and T-432 are partial ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
 
 ## 1. Foundation checkpoint (R-G01)
@@ -1120,3 +1120,451 @@ Every negative assertion listed for the three gates passed. Each gate is NOT RUN
 - **R-G22:** T-424 (the closure of a browser session leaves its retained artifact alone) needs a producer that publishes from a session (R05.2); T-436 is R09 and R10; T-439–440 interrupted staging by real producers is R05.2 and R06; T-445 is as in §9.4.
 
 `ACCEPTANCE-STATUS.md` records the evidence of T-399, T-412, T-413, T-417, T-421, T-422, T-439, T-440, T-487 and T-490. T-412, T-417, T-439, T-440 and T-487 move from unverified to partial, since executed tests now show a portion of each; no criterion becomes verified while its gate is NOT RUN. The counts are 12 verified, 75 partial and 37 unverified, of 124.
+
+## 11. Proposed contract amendment: explicit artifact release
+
+| Attribute | Value |
+|---|---|
+| Status | Proposed — awaiting maintainer approval |
+| Proposed baseline | Architecture and decision register Revision 14, Documentation Checkpoint 013 (from Revision 13, Checkpoint 012); Tool Contract revision 07 (from 06), wire contract 1.0 unchanged |
+| Proposed identifiers | AD-435, T-508 to T-512, TC-058. They are proposals and are not normative until approved |
+| Requested by | The maintainer, 2026-12-02, after reviewing the artifact store (§10): consumers get an explicit way to say "I have it", in addition to the release that follows a completed delivery |
+
+This section holds the exact text of each proposed change, quoted as it would be applied, with where it goes. No contract, decision register, architecture or code file changes until the maintainer approves this text or edits it. Adding a tool, closed input and result objects and the existing envelope shape is an additive change to wire contract 1.0 (TC-047): no existing definition, tool record or field changes, so no incompatible contract revision is needed.
+
+### 11.1 Behaviour, and the choices for review
+
+`artifact_release` is a synchronous tool. Its input is the artifact URI (the same pattern as `artifact_get`) and the usual synchronous `execution` options. A successful answer is `completed` with `{"artifact_uri": ..., "state": "released"}`.
+
+- **Who may release.** Only the artifact's exact owner (application, user, agent and instance), and only while that context is permitted `artifact_release` and has it in its profile. Every other case gets the same `not_found` as `artifact_get`: another owner, an unknown, malformed or forged URI, a record expired and forgotten, or a context not permitted to release. Existence is never disclosed.
+- **Effect.** Release removes the artifact at once. Its URI then reads as `not_found` on every fetch path, and its bytes return to the artifact budget. A transfer already in progress finishes with the verified bytes first, and the file goes when the last reader ends, exactly as expiry works.
+- **Repeat.** Releasing an artifact this owner has already released answers `completed`, `state: released`, for as long as the store remembers the released record; after that it answers `not_found`.
+- **Execution.** Release is admitted work like `artifact_get`: it takes an admission slot, has a deadline and is tracked by the shutdown drain. Its `not_found` is REST 404, like the other object tools.
+
+The following were the design's own calls. The maintainer is asked to confirm or change each:
+
+1. **Which records release acts on.** Any record the owner can still see through `artifact_get`: live, or remembered as expired, corrupt or unavailable. Each answers `released`, frees any bytes it still holds and is then remembered as released.
+2. **Released records are hidden.** `artifact_get`, the HTTPS download route and MCP `resources/read` answer a released record as `not_found` (HTTPS 404, not the 410 of an expired record). Only a repeated `artifact_release` by the same owner sees it.
+3. **Bounded memory.** Released records share the existing bounded memory of ended records (in the current store, at most 1024 remembered at once, each for one artifact lifetime, the oldest forgotten first). Once a record is forgotten its URI reads `not_found` to everyone, the same rule as for expired records.
+4. **Revocation.** The revocation re-check removes released records too.
+5. **Permission.** Release checks its own permission, `artifact_release` (granted and in the profile), plus exact ownership. It does not also require `artifact_get`. An artifact still lives only while its publishing principal can reach its owner for `artifact_get`, as now.
+6. **Immediate release.** Release frees the space now, rather than shortening the life to the delivery grace (which adds nothing over the delivery acknowledgement), and an in-progress transfer completes.
+7. **Profiles.** `artifact_release` is in every built-in profile that includes `artifact_get` (basic, and so technical, advanced and full). A credential still needs `artifact_release` granted.
+
+### 11.2 TOOL_SCHEMAS.json
+
+Both copies change identically: `docs/contracts/TOOL_SCHEMAS.json` and the packaged byte-identical copy `src/grenslan/contracts/TOOL_SCHEMAS.json` (kept in sync by `scripts/sync-contracts.sh`). The file keeps its two-space indentation; the fragments below are shown at their own top level.
+
+**Top-level `title`** changes from `"Grenslan v0.1 public Tool Contract schemas (TC-057 adopted)"` to:
+
+```json
+"title": "Grenslan v0.1 public Tool Contract schemas (TC-057 and TC-058 adopted)",
+```
+
+**Top-level `amendment`** changes from `"TC-057 accepted: explicit optional translation and model-assisted OCR, material configuration attribution. No other definitions or tools changed."` to:
+
+```json
+"amendment": "TC-058 accepted: explicit artifact release (artifact_release). Adds artifact_release_input, artifact_release_result, artifact_release_output and the artifact_release tool record; no other definitions or tools changed. TC-057 accepted: explicit optional translation and model-assisted OCR, material configuration attribution.",
+```
+
+**`$defs`**: three new definitions, inserted directly after `artifact_get_output`. `artifact_release_output` is `artifact_get_output` with its result reference changed to `artifact_release_result`; like every synchronous tool's envelope, it keeps the common status enum and its `oneOf` admits no `accepted` envelope.
+
+```json
+{
+  "artifact_release_input": {
+    "type": "object",
+    "properties": {
+      "artifact_uri": {
+        "type": "string",
+        "pattern": "^grenslan://artifacts/[^/?#]+$"
+      },
+      "execution": {
+        "$ref": "#/$defs/SyncExecution"
+      }
+    },
+    "required": [
+      "artifact_uri"
+    ],
+    "additionalProperties": false
+  }
+}
+```
+
+```json
+{
+  "artifact_release_result": {
+    "type": "object",
+    "properties": {
+      "artifact_uri": {
+        "type": "string",
+        "pattern": "^grenslan://artifacts/[^/?#]+$"
+      },
+      "state": {
+        "const": "released"
+      }
+    },
+    "required": [
+      "artifact_uri",
+      "state"
+    ],
+    "additionalProperties": false
+  }
+}
+```
+
+```json
+{
+  "artifact_release_output": {
+    "type": "object",
+    "properties": {
+      "schema_version": {
+        "const": "1.0"
+      },
+      "request_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      },
+      "status": {
+        "enum": [
+          "completed",
+          "partial",
+          "accepted",
+          "failed",
+          "cancelled",
+          "timed_out",
+          "interrupted"
+        ]
+      },
+      "effective_mode": {
+        "enum": [
+          "sync",
+          "async"
+        ]
+      },
+      "issues": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/Issue"
+        }
+      },
+      "result": {
+        "$ref": "#/$defs/artifact_release_result"
+      },
+      "operation": {
+        "$ref": "#/$defs/Operation"
+      }
+    },
+    "required": [
+      "schema_version",
+      "request_id",
+      "status",
+      "effective_mode",
+      "issues"
+    ],
+    "additionalProperties": false,
+    "oneOf": [
+      {
+        "properties": {
+          "status": {
+            "enum": [
+              "completed",
+              "partial"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "not": {
+          "required": [
+            "operation"
+          ]
+        }
+      },
+      {
+        "properties": {
+          "status": {
+            "enum": [
+              "failed",
+              "cancelled",
+              "timed_out",
+              "interrupted"
+            ]
+          },
+          "issues": {
+            "minItems": 1
+          }
+        },
+        "not": {
+          "required": [
+            "operation"
+          ]
+        }
+      }
+    ],
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "status": {
+              "const": "partial"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "issues": {
+              "minItems": 1
+            }
+          }
+        }
+      }
+    ]
+  }
+}
+```
+
+**`tools`**: a new record, inserted directly after `artifact_get`.
+
+```json
+{
+  "artifact_release": {
+    "description": "Release an owned retained artifact: its URI stops resolving and its bytes are freed.",
+    "inputSchema": {
+      "$ref": "#/$defs/artifact_release_input"
+    },
+    "outputSchema": {
+      "$ref": "#/$defs/artifact_release_output"
+    },
+    "async_supported": false,
+    "contract_decisions": [
+      "TC-037",
+      "TC-058"
+    ],
+    "architecture_decisions": [
+      "AD-394",
+      "AD-397",
+      "AD-430",
+      "AD-435"
+    ],
+    "acceptance_criteria": [
+      "T-421",
+      "T-490",
+      "T-508",
+      "T-509",
+      "T-510",
+      "T-511",
+      "T-512"
+    ]
+  }
+}
+```
+
+### 11.3 TOOL_CONTRACT.md
+
+**Header table.** Four rows change:
+
+```markdown
+| Architecture baseline | v0.1, Revision 14, Checkpoint 013 |
+| Contract revision | 07 |
+| Review round | TC-5, TC-057 and TC-058 amendments |
+| Status | Adopted: TC-001 through TC-058 |
+```
+
+and the `Date` row becomes the date of approval. In the paragraph under the table, "the companion machine-readable registry TOOL_SCHEMAS.json and TC-5 and TC-057 semantic rules govern exact wire details" becomes:
+
+```markdown
+the companion machine-readable registry TOOL_SCHEMAS.json and TC-5, TC-057 and TC-058 semantic rules govern exact wire details
+```
+
+**TC-043, second paragraph**, replaced by:
+
+```markdown
+Basic, technical, advanced, full and operator-defined custom profiles expose appropriate tools under applicable authorization. Visibility is not authority. The basic profile includes web_search, web_open, web_read, web_find, image_search, artifact_get and artifact_release; technical adds document and verification, advanced adds explicit browser interaction, full exposes enabled and authorized functions.
+```
+
+**TC-054, first sentence of the second paragraph**, replaced by:
+
+```markdown
+Basic profile includes web_search, web_open, web_read, web_find, image_search, artifact_get, artifact_release and capability/operation support as authorized.
+```
+
+**TC-047, first sentence of the second paragraph**: "canonical public registry of 32 tools" becomes "canonical public registry of 33 tools".
+
+**TC-056, first sentence**: "for each of the 32 tools" becomes "for each of the 33 tools".
+
+**TC-056 tool inventory table**: a new row directly after the `artifact_get` row:
+
+```markdown
+| `artifact_release` | TC-037, TC-058 | AD-394, AD-397, AD-430, AD-435 | T-421, T-490, T-508, T-509, T-510, T-511, T-512 | Sync |
+```
+
+The "Design validation performed" list and TC-057's "All 32 public tools remain" record what was checked at those reviews and stay as written.
+
+**Acceptance boundary**, first sentence, replaced by:
+
+```markdown
+TC-047 through TC-056 and the companion registry are accepted; TC-057 and TC-058 supplement the contract.
+```
+
+**New section TC-058**, inserted after TC-057 and before "Review record":
+
+```markdown
+## TC-058: Explicit artifact release
+
+**Status:** Accepted. **Authority:** AD-394, AD-397, AD-408–409, AD-412, AD-430, AD-435.
+
+This is an additive amendment to wire contract 1.0. It adds one tool, `artifact_release`, with three schema definitions (`artifact_release_input`, `artifact_release_result`, `artifact_release_output`) and its registry record. No existing definition or tool record changes.
+
+`artifact_release` takes `artifact_uri` (the `grenslan://artifacts/<opaque-id>` form) and optional synchronous `execution`. It is synchronous only. A successful release answers `completed` with the same `artifact_uri` and `state: released`.
+
+Only the artifact's owner may release it: the exact application, user, agent and instance context it was published for, while that context is permitted `artifact_release` and the tool is in its profile. Release does not require `artifact_get` permission. Every other request (another owner, an unknown, malformed, forged or forgotten URI, or a context not permitted to release) fails with the same `not_found` issue that `artifact_get` gives for an unknown artifact, so the answer never discloses whether the artifact exists. On REST it is HTTP 404 (TC-050).
+
+Release acts on any record its owner can still see through `artifact_get`: a live artifact, or one remembered as expired, corrupt or unavailable. It removes the artifact at once. Afterwards `artifact_get`, `GET /api/v1/artifacts/{artifact_id}` and MCP `resources/read` answer the URI as an unknown artifact (`not_found`, HTTP 404), and the artifact's bytes return to the artifact storage budget. A transfer already in progress completes with the verified bytes; the retained file is removed, and its bytes freed, when the last active reader ends.
+
+A repeated release by the same owner answers `completed` with `state: released` while the service still remembers the released record in its bounded record of ended artifacts; after that it answers `not_found`. Released records are removed on revocation like other records.
+
+Release is admitted synchronous work: it takes an admission slot, is bounded by the call's deadline and is tracked by the shutdown drain. A consumer that wants the bytes keeps its own copy before releasing; release is not a recovery or undo operation.
+
+The canonical TOOL_SCHEMAS.json incorporates this amendment. 33 public tools; 127 shared definitions.
+```
+
+**Review record table**: a new last row:
+
+```markdown
+| TC-058 | Explicit artifact release amendment | Accepted |
+```
+
+and the closing paragraph under the table is replaced by:
+
+```markdown
+TC-057 adopts no new architecture decision or acceptance criterion. TC-058 is adopted with AD-435 and acceptance criteria T-508–512, in Architecture Revision 14, Checkpoint 013. No runtime conformance tests have been executed by this contract. This revision is the adopted Tool Contract implementation baseline; no architecture acceptance test has been executed.
+```
+
+### 11.4 DECISION_REGISTER.md
+
+**Header table**: `Document revision` 13 becomes 14, `Documentation checkpoint` 012 becomes 013, `Date` becomes the date of approval, and `Status` becomes:
+
+```markdown
+| Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted; explicit artifact release adopted |
+```
+
+**Register authority**: "the current Revision 13 baseline" becomes "the current Revision 14 baseline", and after the AD-434 sentences ("…and changes no other decision.") this is inserted:
+
+```markdown
+AD-435 is accepted by the maintainer on <approval date>, following the artifact store review (`docs/implementation/RETRIEVAL-VALIDATION.md` §10 and §11). It adds explicit artifact release, with T-508–512, and the `artifact_release` tool (Tool Contract TC-058); it changes no other decision.
+```
+
+**Counts table** becomes:
+
+```markdown
+| Active decisions | Active acceptance criteria | Next decision | Next test |
+|---:|---:|---|---|
+| 71 | 129 | AD-436 | T-513 |
+```
+
+**New section**, after AD-434's `**Conformance:** T-504–507.` line, replacing the final line `Next unused decision ID: AD-435. Next unused test ID: T-508.`:
+
+```markdown
+## Artifact release
+
+### AD-435 — Explicit artifact release
+
+**Status:** Accepted (maintainer approval, <approval date>)
+
+Grenslan SHALL provide `artifact_release`, a synchronous tool by which a consumer releases a retained artifact it no longer needs, in addition to the release that follows a completed delivery.
+
+Only the artifact's owner, the exact application, user, agent and instance context it was published for, SHALL be able to release it, and only while that context is permitted `artifact_release` and the tool is in its profile. Release SHALL NOT require `artifact_get` permission. Every other request, including another owner, an unknown, malformed, forged or forgotten reference, or a context not permitted to release, SHALL receive the same not-found outcome as `artifact_get`, and SHALL NOT disclose whether the artifact exists.
+
+Release SHALL act on any record its owner can still see through `artifact_get`: a live artifact, or one remembered as expired, corrupt or unavailable. It SHALL take effect at once: afterwards `artifact_get`, the HTTPS download route and MCP resource reads SHALL answer the reference as an unknown artifact, and the artifact's bytes SHALL return to the artifact storage budget. A transfer already in progress SHALL complete with the verified bytes; the retained bytes are then removed when the last active reader ends. Revocation SHALL remove released records as it removes other records.
+
+A repeated release by the same owner SHALL answer released while the service still remembers the released record in its bounded record of ended artifacts, and not found after that. The record of ended artifacts SHALL remain bounded.
+
+Release SHALL be admitted synchronous work, subject to admission, the call's deadline and the shutdown drain. Artifact delivery, expiry, revocation and the consumer's own durable copies are otherwise unchanged (AD-394, AD-430).
+
+**Conformance:** T-508–512.
+
+Next unused decision ID: AD-436. Next unused test ID: T-513.
+```
+
+### 11.5 ARCHITECTURE.md
+
+**Header table**: the same four rows as the decision register (Revision 14, Checkpoint 013, the date of approval, and the `Status` text above).
+
+**§10 Working tool inventory.** After "Round 10 adopts the working inventory of 32 tools below." insert "AD-435 adds `artifact_release`, for 33." The `Delivery and verification` row becomes:
+
+```markdown
+| Delivery and verification | `artifact_get`, `artifact_release`, `source_verify`, `quotation_verify`, `citation_get` |
+```
+
+**§17.2, the basic profile sentence**, replaced by:
+
+```markdown
+Basic profile: web_search, web_open, web_read, web_find, image_search, artifact_get, artifact_release.
+```
+
+**§17 acceptance criteria**: after T-507, append:
+
+```markdown
+- [ ] T-508: only an artifact's owner, permitted `artifact_release`, can release it. Another application, user, agent or instance, an unknown, malformed, forged or forgotten reference, and a context without `artifact_release` permission or profile all receive the same not-found answer, indistinguishable from one another.
+- [ ] T-509: after a release, `artifact_get`, the HTTPS download route and MCP resource reads all answer the reference as an unknown artifact.
+- [ ] T-510: a transfer in progress when its artifact is released completes with the verified bytes.
+- [ ] T-511: repeating a release while the released record is remembered answers released; once it is forgotten, the answer is not found.
+- [ ] T-512: released bytes return to the artifact storage budget at once, or when the last active reader ends.
+```
+
+**New §20**, inserted after §19 "Outbound name resolution"; the current §20 is renumbered §21 and replaced as below.
+
+```markdown
+## 20. Explicit artifact release
+
+A consumer that has what it needs from a retained artifact can release it with `artifact_release`, instead of waiting for expiry or for the release that follows a completed delivery. Only the artifact's owner can release it, under its own `artifact_release` permission; any other request gets the same not-found answer as `artifact_get`, so release never discloses or removes another owner's artifact. Release frees the artifact's storage at once and its reference stops resolving on every delivery path. A transfer already sending verified bytes finishes first, and the storage it holds is freed when it ends. A repeated release answers released while the service still remembers the record, in the same bounded record that keeps expired artifacts.
+
+| Decision | Requirement |
+|---|---|
+| AD-435 | Explicit artifact release |
+
+## 21. Documentation checkpoint 013
+
+Round 10 remains adopted with current MCP compatibility only, URI-first large-artifact delivery and mandatory HTTPS for all consumer-facing network interfaces. The foundational architectural review is closed; all active implementation requirements target v0.1. Grenslan is adopted under AD-433. Revision 14 supersedes Revision 13 (Checkpoint 012) as the implementation baseline. It adds AD-435, explicit artifact release, approved by the maintainer on <approval date>, with acceptance criteria T-508–512 and the `artifact_release` tool (Tool Contract TC-058); no other requirement is changed. Revision 13 added AD-434, resolver selection and secure DNS, with T-504–507. Historical IDs remain reserved, not implementation requirements. Acceptance criteria remain unexecuted until implementation and recorded validation; their status is recorded in `docs/implementation/ACCEPTANCE-STATUS.md`.
+
+| Item | Count or identifier |
+|---|---|
+| Active accepted decisions | 71 (AD-365–435) |
+| Pending architectural decisions | 0 |
+| Active acceptance criteria | 129 (T-384–512) |
+| Next decision | AD-436 |
+| Next test | T-513 |
+| Next activity | Continue PRP-002 (retrieval) implementation |
+```
+
+### 11.6 Other documents that follow from approval
+
+These are editorial consequences, listed so the full effect is visible:
+
+- **`docs/contracts/PROVIDER_CONTRACT.md`**, the tool-to-provider table: the row `| artifact_get, citation_get | Core authorized resource/citation resolution; no provider recapture |` becomes `| artifact_get, artifact_release, citation_get | Core authorized resource/citation resolution and owner release; no provider recapture |`. No provider interface changes: release is core-only.
+- **`docs/prp/PRP-002-RETRIEVAL.md` §6.** PRP-002 says "No public schema additions" and caps the milestone at 15 implemented public tools. Approval of this amendment needs that scope changed as well. Proposed: a new row after `artifact_get`, `| artifact_release | Owner-only release of retained artifacts (AD-435, TC-058) |`; in the paragraph after the table, "plus minimal artifact_get are a maximum of 15 implemented public tools" becomes "plus minimal artifact_get and artifact_release are a maximum of 16 implemented public tools", and "No public schema additions." becomes "No public schema additions other than the adopted `artifact_release` amendment (TC-058)." The R-G19 criteria list gains T-508–511 and R-G22 gains T-512; R-G11 (cross-application and cross-user isolation) applies to T-508.
+- **`README.md`**: the project status line names Revision 14, Documentation Checkpoint 013.
+- **`docs/implementation/ACCEPTANCE-STATUS.md`**: five new rows, T-508 to T-512, recorded as `unverified` until gate runs show them, and the total becomes 129. `tests/unit/test_acceptance_status.py` pins the total at 124 and changes with it.
+- **This record**: the header's `Architecture` row names Revision 14, Checkpoint 013, and §10.3's limitation "There is no explicit release call" is replaced once release is implemented.
+
+### 11.7 Implementation consequences
+
+None of these are made before approval.
+
+- **Handler.** A new `ArtifactReleaseHandler` beside `ArtifactGetHandler` (`src/grenslan/service/artifact_tools.py`), and a store operation in `src/grenslan/service/artifacts.py` that checks exact ownership and the caller's `artifact_release` permission and profile, takes the record out of the index, frees its bytes now or when the last reader exits, and remembers it as released in the existing ended-record memory. `artifact_get`, the HTTPS route and MCP reads treat a released record as not found; the revocation re-check removes it.
+- **Dispatch and runner.** `artifact_release` joins `ADMITTED_SYNC_TOOLS` and `TOOL_REQUIREMENTS` (no provider capability) in `src/grenslan/server/runner.py`, the handler map, `capabilities_get`'s notes, and `_OBJECT_TOOLS` in `src/grenslan/service/dispatch.py` so its `not_found` is REST 404. It is bounded by the synchronous deadline like `artifact_get`.
+- **Profile set.** `_BASIC` in `src/grenslan/service/profiles.py` gains `artifact_release`, so the basic, technical, advanced and full profiles all expose it, and custom profiles may list it.
+- **Permission.** `artifact_release` becomes a registered tool name, so credential `permissions` lists in the service configuration accept it; no configuration schema change is needed. Operators grant it explicitly. `examples/` and `SERVICE-CONFIGURATION.md` show it alongside `artifact_get`.
+- **Tests pinned to the registry.** `tests/unit/contracts/test_adopted_contract_files.py` and `tests/unit/contracts/test_registry.py` pin 32 tools and become 33; `tests/unit/service/test_profiles.py` follows the profile change.
+
+### 11.8 Checks of the proposed text
+
+The proposed `TOOL_SCHEMAS.json` was built in a scratch copy from the current file, with the insertions and the two top-level changes above and nothing else (174 changed lines, all insertions apart from `title` and `amendment`), and loaded with the repository's `ToolRegistry` (`uv run python`, jsonschema Draft 2020-12):
+
+- The registry document and every tool's projected input and output schema are valid against the Draft 2020-12 meta-schema. The registry has 33 tools and 127 shared definitions.
+- Input accepted: a URI alone; a URI with `execution` `{"mode": "sync", "timeout_ms": 5000}`. Input rejected: no URI; `grenslan://artifacts/a/b`; an `https://` URI; `execution.mode` `async`; an `artifact_get` field (`delivery`); forged context fields (`application_id`, `user_id`).
+- Output accepted: `completed` with `{"artifact_uri", "state": "released"}`; `failed` with one `not_found` issue. Output rejected: a result without `state`; `state` `expired`; `completed` without a result; `failed` without an issue.
+
+No service code, contract file or test was changed for these checks.
