@@ -24,6 +24,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 import anyio
+import anyio.lowlevel
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import Response
@@ -56,7 +57,7 @@ from grenslan.service.artifact_tools import DOWNLOAD_PATH
 from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactRefused, ArtifactStore, Delivery
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import DispatchKind, DispatchResult, ToolDispatcher, TransferRefused, new_request_id
-from grenslan.service.execution import CancelReason, InvocationCancellation, cancellation_outcome
+from grenslan.service.execution import CancelReason, InvocationCancellation
 from grenslan.service.operations import OperationStore
 
 __all__ = ["IngressSettings", "create_app"]
@@ -76,6 +77,7 @@ _STATUS_BY_KIND = {
 _LOG = logging.getLogger(__name__)
 
 _TRANSFER_CHUNK_BYTES = 65536
+_SHUTTING_DOWN = Issue(IssueCode.PROVIDER_UNAVAILABLE, "the service is shutting down", retryable=True)
 _ARTIFACT_STATUS = {
     IssueCode.NOT_FOUND: 404,
     IssueCode.ARTIFACT_EXPIRED: 410,
@@ -242,20 +244,20 @@ class _ArtifactDownload:
             )
         if started:
             return
-        if answer is None:
-            response = unauthorized(self._authenticator.challenge(token_presented=True))
-        elif isinstance(answer, TransferRefused):
+        if isinstance(answer, TransferRefused):
             response = self._refused(credential, audit, answer.kind, answer.issue, answer.retry_after_ms)
         elif isinstance(answer, ArtifactRefused):
             request_id = new_request_id()
             status = _ARTIFACT_STATUS[answer.issue.code]
             response = json_response(status, env.failed(request_id, issues=[answer.issue]))
         elif cancellation.reason is CancelReason.SHUTDOWN:
-            _, issue = cancellation_outcome(CancelReason.SHUTDOWN)
-            response = self._refused(credential, audit, DispatchKind.UNAVAILABLE, issue)
-        else:
+            response = self._refused(credential, audit, DispatchKind.UNAVAILABLE, _SHUTTING_DOWN)
+        elif cancellation.reason is not None:
             # Stopped by a disconnect before anything was sent: there is nobody to answer.
             return
+        else:
+            # Nothing was sent and nothing refused it: the credential was revoked or expired meanwhile.
+            response = unauthorized(self._authenticator.challenge(token_presented=True))
         await response(scope, receive, send)
 
     @staticmethod
@@ -300,7 +302,12 @@ class _ArtifactDownload:
         return refusal
 
     async def _stream(self, delivery: Delivery, cancellation: InvocationCancellation, send: Send) -> None:
-        """Send the verified bytes; abort (leaving the response incomplete) on a stall or a short read."""
+        """Send the verified bytes, then count the delivery; abort (leaving the response incomplete) otherwise."""
+        # Verification runs in a worker thread that a drain or disconnect cannot interrupt; notice them here,
+        # before the success status is sent.
+        await anyio.lowlevel.checkpoint()
+        if cancellation.requested():
+            return
         chunks = delivery.chunks(_TRANSFER_CHUNK_BYTES)
         try:
             with anyio.fail_after(self._stall):
@@ -310,8 +317,14 @@ class _ArtifactDownload:
                     try:
                         chunk = await anext(chunks)
                     except StopAsyncIteration:
+                        # Let a disconnect that arrived with the last chunk be seen before the response completes;
+                        # once it is complete, the server reports every later receive as a disconnect.
+                        await anyio.lowlevel.checkpoint()
+                        if cancellation.requested():
+                            return
                         await send({"type": "http.response.body", "body": b"", "more_body": False})
-                        break
+                        delivery.complete()
+                        return
                     await send({"type": "http.response.body", "body": chunk, "more_body": True})
         except TimeoutError:
             _LOG.info("artifact transfer aborted", extra={"reason": "stalled"})
@@ -319,10 +332,11 @@ class _ArtifactDownload:
         except ArtifactRefused as refused:
             _LOG.warning("artifact transfer aborted", extra={"reason": refused.issue.code.value})
             return
+        except OSError as exc:
+            _LOG.warning("artifact transfer aborted", extra={"reason": "read_failed", "error": type(exc).__name__})
+            return
         finally:
             await chunks.aclose()
-        if not cancellation.requested():
-            delivery.complete()
 
 
 def _metadata_endpoint(tokens: AccessTokenValidator) -> Callable[[Request], Awaitable[Response]]:

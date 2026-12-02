@@ -14,8 +14,9 @@ import json
 import os
 import signal
 import tempfile
+import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ from deployment_fixtures import Deployment
 
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.server.auth import ApplicationCredential, token_digest
+from grenslan.service import artifacts as artifact_module
 from grenslan.service.artifacts import CaptureFacts
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
@@ -382,3 +384,47 @@ async def test_download_url_from_artifact_get_resolves_over_https(tmp_path: Path
         fetched = await http.get(url, headers=headers("owner"))
     assert fetched.status_code == 200
     assert fetched.content == PDF
+
+
+@pytest.fixture
+def harmless_sigterm() -> Iterator[None]:
+    """SIGTERM must never reach the test process's default handler, whatever the service does with it."""
+    previous = signal.signal(signal.SIGTERM, lambda _signal, _frame: None)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+@pytest.mark.usefixtures("harmless_sigterm")
+async def test_a_drain_while_a_get_is_verifying_answers_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    measuring = threading.Event()
+    release = threading.Event()
+    measure = artifact_module._measure
+
+    def held_measure(descriptor: int) -> tuple[int, str]:
+        measuring.set()
+        release.wait(10)
+        return measure(descriptor)
+
+    monkeypatch.setattr(artifact_module, "_measure", held_measure)
+    service = deployment(tmp_path)
+    async with service.running() as http:
+        artifact_id = await publish(service, "owner", PDF)
+        get = asyncio.create_task(http.get(f"/api/v1/artifacts/{artifact_id}", headers=headers("owner")))
+        for _ in range(500):
+            if measuring.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert measuring.is_set()
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.sleep(0.2)
+        release.set()
+        response = await asyncio.wait_for(get, 10)
+        await asyncio.wait_for(service.stopped(), 10)
+    assert response.status_code == 503
+    assert "www-authenticate" not in response.headers
+    assert issue_codes(response) == ["provider_unavailable"]
+    assert PDF not in response.content
