@@ -1626,8 +1626,9 @@ The registry, profile and minimal-request tests follow the 33-tool registry. `te
 
 | Command | Result |
 |---|---|
-| `uv run pytest tests/unit -q` | 2571 passed, 1 skipped; 2 failed only because `ACCEPTANCE-STATUS.md` and its test were being edited during the run. `uv run pytest tests/unit/test_acceptance_status.py tests/unit/service/test_artifact_tools.py -q` afterwards: 38 passed |
-| `uv run pytest tests/integration -q` | 189 passed, 65 skipped (browser runtime not installed, slow) |
-| `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy` | Clean |
+| `uv run pytest tests/unit -q -p no:cacheprovider`, at `72253db` (clean tree) | 2577 passed, 1 skipped, 501.1 s |
+| `uv run pytest tests/integration -q -p no:cacheprovider`, same tree | 191 passed, 65 skipped (browser runtime not installed, slow), 162.7 s |
+| `uv run pytest tests/unit/test_acceptance_status.py -q`, same tree | 3 passed |
+| `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy`, same tree | Clean |
 
 No gate run was made for this change. T-508 to T-512 are recorded `partial` in `ACCEPTANCE-STATUS.md`: their portion is shown with test-supplied artifacts, and R-G11, R-G19 and R-G22 have not passed in a gate run. The counts are 12 verified, 80 partial and 37 unverified, of 129.
