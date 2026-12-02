@@ -3,8 +3,8 @@
 Only completed provider results are retained, each for
 ``cache.artifact_lifetime_ms``, within ``cache.max_bytes`` overall; the
 oldest entries are dropped first. With a shared byte budget, each entry's bytes
-are reserved from it, and the cache evicts only its own entries to make room. Everything is held in memory and lost on
-restart.
+are reserved from it, and the cache evicts only its own entries to make room.
+Everything is held in memory and lost on restart.
 
 Entries are private to the caller that observed them: the key includes the
 application, user, agent and instance. When the operator sets

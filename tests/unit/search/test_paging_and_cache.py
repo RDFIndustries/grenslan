@@ -339,9 +339,14 @@ def test_the_cache_is_bounded_by_bytes_and_drops_the_oldest() -> None:
     assert cache.get(("k", 4)) is None
 
 
+def small_result() -> SearchResult:
+    return SearchResult(items=(d(1, "https://a.test/1"),), constraints=(), observed_at="x")
+
+
 def budgeted_cache(budget: ByteBudget) -> SearchCache:
+    """A cache whose own limit is far above the budget, so only the budget can refuse or evict."""
     return SearchCache(
-        max_bytes=budget.max_bytes,
+        max_bytes=10_000,
         retention_seconds=60,
         reuse_seconds=0,
         shared_within_application=False,
@@ -350,23 +355,30 @@ def budgeted_cache(budget: ByteBudget) -> SearchCache:
 
 
 def test_search_cache_evicts_its_own_entries_to_fit_the_shared_budget() -> None:
-    size = len(repr(SearchResult(items=(d(1, "https://a.test/1"),), constraints=(), observed_at="x")).encode())
+    size = len(repr(small_result()).encode())
     budget = ByteBudget(2 * size)
     cache = budgeted_cache(budget)
     for n in (1, 2, 3):
-        cache.put(("k", n), SearchResult(items=(d(1, "https://a.test/1"),), constraints=(), observed_at="x"))
+        cache.put(("k", n), small_result())
     assert cache.get(("k", 1)) is None
+    assert cache.get(("k", 2)) is not None
     assert cache.get(("k", 3)) is not None
-    assert budget.used == cache.size_bytes <= 2 * size
+    assert budget.used == cache.size_bytes == 2 * size
 
 
 def test_search_cache_never_takes_bytes_held_by_another_budget_user() -> None:
-    budget = ByteBudget(100)
-    assert budget.try_reserve(90)
+    size = len(repr(small_result()).encode())
+    budget = ByteBudget(3 * size)
+    external = 2 * size + 1
+    assert budget.try_reserve(external)
     cache = budgeted_cache(budget)
-    cache.put(("k", 1), SearchResult(items=(d(1, "https://a.test/" + "x" * 40),), constraints=(), observed_at="x"))
+    cache.put(("k", 1), small_result())
     assert cache.get(("k", 1)) is None
-    assert budget.used == 90
+    assert budget.used == external
+    budget.release(external)
+    cache.put(("k", 1), small_result())
+    assert cache.get(("k", 1)) is not None
+    assert budget.used == size
 
 
 def test_search_cache_releases_bytes_when_entries_expire() -> None:
