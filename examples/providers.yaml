@@ -120,6 +120,7 @@ providers:
   #     engine: chromium
   #     controller: playwright
   #     max_sessions: 4
+  #     max_sessions_per_context: 2   # optional; open sessions per application, user, agent and instance
   #     session_lifetime_ms: 300000
   #     max_interactions: 50
   #     max_pages: 10

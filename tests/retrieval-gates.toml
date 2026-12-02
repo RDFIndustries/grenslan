@@ -285,7 +285,7 @@ reason = "cleanup after a crash, expiry and shutdown is shown, but session state
 
 [[R-G22.unverified]]
 ref = "T-436"
-reason = "behaviour of temporary resources across a service restart and container replacement is R08/R09"
+reason = "behaviour of temporary resources across a service restart and container replacement is R09/R10"
 
 [[R-G22.unverified]]
 ref = "T-439–440"
@@ -333,7 +333,7 @@ asserts = "a tool that no enabled provider serves is left out of the exposed too
 
 [[R-G24.unverified]]
 ref = "T-385 (portion)"
-reason = "equivalent MCP and REST retrieval of controlled fixture evidence needs web_open and browser navigation (R05.2, R08); the SDK and CLI are later milestones"
+reason = "equivalent MCP and REST retrieval of controlled fixture evidence needs web_open and browser navigation (R05.2, R08); the SDK and CLI are PRP-006-INTEGRATION"
 
 [[R-G24.unverified]]
 ref = "T-386"
@@ -349,7 +349,7 @@ reason = "MCP and REST equivalence of research capabilities needs the retrieval 
 
 [[R-G24.unverified]]
 ref = "T-494–500"
-reason = "resource URIs for large documents and their independent inspection need artifact delivery (R07); the end-to-end HTTPS and legacy-transport regressions for retrieval tools run at integration (R10)"
+reason = "ordinary research without optional components (T-494) and third-party integration through public contracts (T-495) are shown end to end at integration (R10); resource URIs for large documents and their independent inspection need artifact delivery (R07); the end-to-end HTTPS and legacy-transport regressions for retrieval tools run at integration (R10)"
 
 [R-G25]
 title = "One service-wide resolver configuration applies on the direct client, the bundled SearXNG egress proxy and a browser worker: a DNS-over-HTTPS or DNS-over-TLS default leaves a plain-DNS sentinel untouched; routed internal names reach only their route's resolver and fail closed when it is down, with no query to any other resolver; a plain-DNS route to a public address is refused at configuration load; a resolver identity failure fails the lookup; a private answer is denied unless the destination allows private addresses; without configuration the system resolver is used"
