@@ -3,7 +3,9 @@
 The handlers choose the provider instance and the browser profile, refuse
 what the operator's configuration does not offer, and hand the rest to the
 core's ``BrowserSessionStore``. The consumer sees only the core's session ID,
-state, expiry and identity profile, never a provider instance or handle.
+state, expiry and identity profile, never the provider's session handle. Issues
+from a provider's refusal or failure name the provider instance in their
+``provider`` field, as other tools' issues do.
 """
 
 from __future__ import annotations

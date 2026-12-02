@@ -15,8 +15,12 @@ Limits. Each browser provider instance has its own ``max_sessions``, optional
 All three are checked, and the slot reserved, before the provider is called
 and before the first ``await``, so racing creates cannot overshoot them. A
 refusal is ``resource_limit`` and retryable. A session holds its slot from
-reservation until its provider session has been closed; a create that does not
-complete releases it.
+reservation until its ending finishes; a create that does not complete
+releases it. The ending finishes when the provider's close answers, fails,
+raises or runs past the provider's timeout. In every case the session reads as
+ended and its slot is released, so after a close that did not complete the
+browser may live on until the provider's own lifetime backstop; the provider's
+``max_sessions`` still bounds how many browsers it runs.
 
 Lifetime. The effective lifetime is the requested one capped at the
 provider's ``session_lifetime_ms``; the provider receives the capped value for
@@ -32,7 +36,9 @@ the latest one session lifetime cap after it ended; it then reads as
 Revocation. With a ``Reach``, every credential or token replacement re-checks
 each session for ``browser_session_create``. A session no current authority
 reaches is closed and forgotten at once, so its ID reads as ``not_found`` to
-everyone; one a rotated credential still reaches carries on.
+everyone; one a rotated credential still reaches carries on. A create in
+progress for a context no authority reaches any more answers ``unauthorized``,
+whatever the provider answers.
 
 Crash. A lost browser is never replaced. The core learns of the loss only when
 it next acts on the session, from the provider's answer, and reports an
@@ -40,7 +46,9 @@ it next acts on the session, from the provider's answer, and reports an
 closed or expires; the core does not poll providers.
 
 Shutdown refuses new sessions with ``provider_unavailable`` and closes every
-open session, within a bound derived from the providers' timeouts.
+open session, within a bound derived from the providers' timeouts. A create in
+progress answers ``interrupted``, whatever the provider answers, and a session
+the provider still opens is closed.
 """
 
 from __future__ import annotations
