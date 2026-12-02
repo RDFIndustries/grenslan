@@ -342,8 +342,8 @@ def test_capabilities_reports_artifact_get_with_lifetime_grace_and_limits_note()
     budget = ByteBudget(1_000_000)
     note = artifacts_note(ArtifactSettings(600.0, 5.0, 400_000), budget)
     assert note() == (
-        "artifacts are kept for 600000 ms after they are published, and for at most 5000 ms after an inline "
-        "delivery returns all of their bytes; retained artifacts and retained search results share a limit of "
+        "artifacts are kept for 600000 ms after they are published, and for at most 5000 ms after a delivery "
+        "that sends all of their bytes (an inline answer, an HTTPS download or an MCP read); retained artifacts and retained search results share a limit of "
         "1000000 bytes, with at most 400000 bytes of artifacts per application"
     )
     bare = artifacts_note(ArtifactSettings(1.5, None, None), budget)

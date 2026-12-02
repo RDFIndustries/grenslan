@@ -339,6 +339,7 @@ async def test_revocation_during_a_get_aborts_the_transfer(tmp_path: Path) -> No
     assert again.content == data
 
 
+@pytest.mark.gate("R-G19")
 async def test_a_stalled_get_is_aborted_but_a_slow_one_has_no_total_deadline(tmp_path: Path) -> None:
     service = deployment(tmp_path, limits={"timeout_ms": 1000})
     data = os.urandom(LARGE)

@@ -99,7 +99,10 @@ def artifacts_note(settings: ArtifactSettings, budget: ByteBudget) -> Callable[[
     lifetime = f"artifacts are kept for {round(settings.lifetime_seconds * 1000)} ms after they are published"
     if settings.retain_after_delivery_seconds is not None:
         grace = round(settings.retain_after_delivery_seconds * 1000)
-        lifetime += f", and for at most {grace} ms after an inline delivery returns all of their bytes"
+        lifetime += (
+            f", and for at most {grace} ms after a delivery that sends all of their bytes"
+            " (an inline answer, an HTTPS download or an MCP read)"
+        )
     storage = f"retained artifacts and retained search results share a limit of {budget.max_bytes} bytes"
     if settings.max_bytes_per_application is not None:
         storage += f", with at most {settings.max_bytes_per_application} bytes of artifacts per application"

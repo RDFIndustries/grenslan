@@ -237,6 +237,8 @@ Retained originals (R07.1; [RETRIEVAL-VALIDATION.md](RETRIEVAL-VALIDATION.md) Se
 
 Both new fields are in `PROVIDER_CONFIG_SCHEMA.json` in `docs/contracts/` and in the packaged copy in `src/grenslan/config/`, which a test keeps identical. `examples/providers.yaml` shows them.
 
+**Space.** The temporary directory must have room for at least `cache.max_bytes`. Otherwise a publication can fail on a full disk before `resource_limit` applies. The reference container mounts a small `/tmp` tmpfs, so packaging must size it for the configured `cache.max_bytes`.
+
 **Artifact root.** The store keeps its files in a directory of its own, `grenslan-artifacts-<pid>-<random>`, mode 0700, in the system temporary directory (`TMPDIR`). Files are mode 0600 while being written and 0400 once published. The reference deployment points this at memory-backed or container-local storage that is not kept across restarts. Two rules follow from the cleanup at startup:
 
 - A directory whose process no longer exists is removed.

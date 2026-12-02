@@ -301,7 +301,7 @@ reason = "artifacts exist only when a producer publishes them; the original-byte
 
 [[R-G19.unverified]]
 ref = "T-439–440"
-reason = "screenshot artifacts need the browser screenshot producer (R06); no retained screenshot bytes exist yet"
+reason = "concurrent writes, interrupted staging, storage exhaustion and cleanup are shown with test-supplied bytes; with real producers they are R05.2 and R06"
 
 [[R-G19.unverified]]
 ref = "T-497–498"
