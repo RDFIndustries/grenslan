@@ -163,6 +163,7 @@ async def test_revoking_the_creating_credential_closes_its_sessions(tmp_path: Pa
     service, browsers = deployment(tmp_path)
     async with service.running() as http:
         revoked = await create(http, "app-x")
+        (revoked_handle,) = provider(browsers).open
         kept = await create(http, "app-y")
         handles = set(provider(browsers).open)
         data = service_data(credentials={"app-y": CREDENTIALS["app-y"]})
@@ -173,7 +174,8 @@ async def test_revoking_the_creating_credential_closes_its_sessions(tmp_path: Pa
                 break
             await asyncio.sleep(0.02)
         (closed,) = provider(browsers).closed
-        assert provider(browsers).open == handles - {closed}
+        assert closed == revoked_handle
+        assert provider(browsers).open == handles - {revoked_handle}
 
         # A credential for the same context, issued after the revocation, cannot reach the closed session.
         service.write(service_data(credentials=CREDENTIALS))
@@ -210,6 +212,32 @@ async def test_mcp_create_and_close(tmp_path: Path) -> None:
         assert envelope["status"] == "completed"
         assert envelope["result"]["session"]["state"] == "closed"
     assert provider(browsers).closed == [handle]
+
+
+@pytest.mark.gate("R-G11")
+async def test_mcp_close_of_another_owners_session_answers_as_an_unknown_id(tmp_path: Path) -> None:
+    service, browsers = deployment(tmp_path)
+    async with service.running():
+        async with mcp(service, "app-x") as owner:
+            created = await owner.call_tool("browser_session_create", {})
+            assert created.structured_content is not None
+            session_id = created.structured_content["result"]["session"]["browser_session_id"]
+        answers = []
+        async with mcp(service, "app-y") as other:
+            for target in (session_id, "bs_" + "A" * 43):
+                closed = await other.call_tool("browser_session_close", {"browser_session_id": target})
+                envelope = closed.structured_content
+                assert envelope is not None
+                assert REGISTRY.output_errors("browser_session_close", envelope) == []
+                answers.append((closed.is_error, {k: v for k, v in envelope.items() if k != "request_id"}))
+        crossed, unknown = answers
+        assert crossed == unknown
+        assert unknown[1]["status"] == "failed"
+        assert [(i["code"], i["message"]) for i in unknown[1]["issues"]] == [
+            ("not_found", "no browser session with this ID is available to this context")
+        ]
+        assert provider(browsers).closed == []
+        assert len(provider(browsers).open) == 1
 
 
 async def discovered(service: Deployment) -> tuple[list[str], dict[str, dict[str, Any]]]:

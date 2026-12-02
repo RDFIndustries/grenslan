@@ -106,9 +106,10 @@ class Service:
         return wire(await self.store.close(invocation(context, "browser_session_close"), session_id))
 
     def handle(self, session_id: str) -> str:
-        handle = self.store._live[session_id].handle
-        assert handle is not None
-        return handle
+        session = self.store._live.get(session_id)
+        assert session is not None, "the session ended before its handle was read; it was opened too slowly"
+        assert session.handle is not None
+        return session.handle
 
     def worker(self, session_id: str) -> Worker:
         worker = worker_of(self.engine, self.handle(session_id))
@@ -246,6 +247,7 @@ def test_a_real_session_expires_and_its_worker_stops() -> None:
     async def scenario(lab: Lab) -> dict[str, Any]:
         async with service(lab, lifetime_ms=EXPIRING_MS) as running:
             session_id = await running.open(APP_A)
+            # Read at once: the session may already be ending on a slow host.
             handle = running.handle(session_id)
             worker = running.worker(session_id)
             ended = await wait_until(lambda: session_id not in running.store._live, EXPIRING_MS / 1000 + ENDING_SECONDS)
@@ -336,6 +338,9 @@ def test_a_killed_browser_is_reported_interrupted_and_not_recreated() -> None:
             session_id = await running.open(APP_A)
             handle = running.handle(session_id)
             worker = running.worker(session_id)
+            # Signal only the worker's own browser group: never group 0 or 1, the worker's group or the test's.
+            assert worker.browser_process_group > 1
+            assert worker.browser_process_group != worker.process_group
             assert worker.browser_process_group != os.getpgrp()
             before = set(live_browsers())
             os.killpg(worker.browser_process_group, signal.SIGKILL)

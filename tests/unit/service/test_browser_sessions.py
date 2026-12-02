@@ -286,6 +286,20 @@ async def test_concurrent_creates_for_the_last_slot_admit_exactly_one(providers_
     assert len(h.fake.created) == 1
 
 
+async def test_concurrent_creates_for_the_last_slot_of_one_context_admit_exactly_one(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake, limits(per_context=1))
+    h.fake.create_gate = asyncio.Event()
+    creates = [asyncio.ensure_future(h.create()) for _ in range(2)]
+    await until(lambda: sum(task.done() for task in creates) == 1)
+    h.fake.create_gate.set()
+    answers = await asyncio.gather(*creates)
+    assert sorted(answer.outcome for answer in answers) == ["completed", "failed"]
+    for answer in answers:
+        if answer.outcome != "completed":
+            assert_resource_limit(answer)
+    assert len(h.fake.created) == 1
+
+
 async def test_a_failed_provider_create_releases_the_slot(providers_and_fake: Any) -> None:
     h = build(providers_and_fake, limits(max_sessions=1))
     h.fake.fail_create = True
@@ -415,6 +429,25 @@ async def test_expiry_racing_a_close_ends_the_session_once(providers_and_fake: A
     assert first.session is not None
     assert again.session is not None
     assert first.session.state == again.session.state == "closed"
+    assert len(h.fake.closed) == 1
+
+
+async def test_a_close_during_an_expiry_joins_it_and_reports_expired(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    h.fake.close_gate = asyncio.Event()
+    h.clock.now += LIFETIME_MS / 1000
+    h.store.expire()
+    await until(lambda: len(h.fake.closed) == 1)
+    closing = asyncio.ensure_future(h.close(session_id))
+    await asyncio.sleep(0.01)
+    assert not closing.done()
+    h.fake.close_gate.set()
+    answer = await closing
+    assert answer.outcome == "completed"
+    assert answer.session is not None
+    assert answer.session.state == "expired"
+    assert h.fake.closed == h.fake.handles
     assert len(h.fake.closed) == 1
 
 
@@ -665,8 +698,13 @@ async def test_revocation_during_create_answers_unauthorized_and_releases_the_sl
     credentials.replace([])
     answer = await finish_held_create(h, creating)
     assert answer.outcome == "failed"
-    assert [issue.code for issue in answer.issues] == [IssueCode.UNAUTHORIZED]
-    assert answer.issues[0].retryable is False
+    assert [issue.to_wire() for issue in answer.issues] == [
+        {
+            "code": "unauthorized",
+            "message": "the authenticated context may no longer create browser sessions",
+            "retryable": False,
+        }
+    ]
     await h.open(context)
 
 

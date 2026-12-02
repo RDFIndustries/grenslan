@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -9,12 +10,17 @@ from typing import Any
 
 import anyio
 import pytest
+from browser_session_support import PROVIDER, FakeBrowser, browser_config, browser_settings, registry, validated
 
 from grenslan.contracts.envelope import Issue, Status
 from grenslan.contracts.registry import ToolRegistry
+from grenslan.network.backend import system_resolver
+from grenslan.providers.runtime import ProviderSet
 from grenslan.service.admission import Admission
+from grenslan.service.browser_sessions import BrowserSessionStore, browser_limits
+from grenslan.service.browser_tools import BrowserSessionCreateHandler
 from grenslan.service.context import InvocationContext
-from grenslan.service.dispatch import ArgumentLimits, Invocation, ToolDispatcher, ToolOutcome
+from grenslan.service.dispatch import ArgumentLimits, Invocation, ToolDispatcher, ToolHandler, ToolOutcome
 from grenslan.service.profiles import profile_tools
 
 pytestmark = pytest.mark.gate("F-G11", "F-G18")
@@ -135,7 +141,11 @@ class SessionHandler:
 
 
 def session_dispatcher(
-    handler: SessionHandler, admission: Admission | None, *, work_timeout: float | None = None
+    handler: ToolHandler,
+    admission: Admission | None,
+    *,
+    work_timeout: float | None = None,
+    admitted_sync: frozenset[str] = frozenset({"browser_session_create"}),
 ) -> ToolDispatcher:
     return ToolDispatcher(
         ToolRegistry.load(),
@@ -148,7 +158,7 @@ def session_dispatcher(
         admission=admission,
         max_wait_seconds=5.0,
         work_timeout_seconds=work_timeout,
-        admitted_sync=frozenset({"browser_session_create"}),
+        admitted_sync=admitted_sync,
     )
 
 
@@ -201,18 +211,36 @@ async def test_admitted_sync_tool_is_interrupted_at_drain() -> None:
 
 async def test_a_sync_tool_that_is_not_admitted_is_not_tracked_as_work() -> None:
     handler = SessionHandler()
-    dispatch = ToolDispatcher(
-        ToolRegistry.load(),
-        handlers={"browser_session_create": handler},
-        policy=type("Allow", (), {"permits": lambda self, context, tool: True})(),
-        profile=profile_tools("full"),
-        max_request_bytes=65536,
-        argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=100, max_depth=16),
-        cancel_grace_seconds=0.2,
-        admission=None,
-        max_wait_seconds=5.0,
-        work_timeout_seconds=2.0,
-    )
+    dispatch = session_dispatcher(handler, None, work_timeout=2.0, admitted_sync=frozenset())
     await dispatch.invoke("browser_session_create", {"execution": {"timeout_ms": 1000}}, SESSION_CONTEXT)
     ((_, invocation),) = handler.calls
     assert invocation.deadline is None
+
+
+async def test_admitted_browser_create_that_runs_past_timeout_ms_is_timed_out() -> None:
+    """The deadline taken from ``timeout_ms`` reaches the session store, which stops waiting for the provider there.
+
+    The provider's own timeout is 2 s, so answering well within 1 s shows the requested 200 ms deadline was used.
+    """
+    fake = FakeBrowser()
+    fake.create_gate = asyncio.Event()
+    config = validated(browser_config({PROVIDER: browser_settings()}), fake)
+    providers = await ProviderSet.start(config, registry(fake), resolver=system_resolver)
+    try:
+        store = BrowserSessionStore(providers, browser_limits(config))
+        handler = BrowserSessionCreateHandler(store, providers, config)
+        admission = Admission(max_concurrent=1, max_per_application=1, max_waiting=4)
+        dispatch = session_dispatcher(handler, admission)
+        started = time.monotonic()
+        result = await dispatch.invoke("browser_session_create", {"execution": {"timeout_ms": 200}}, SESSION_CONTEXT)
+        elapsed = time.monotonic() - started
+        assert result.envelope is not None
+        assert result.envelope["status"] == "timed_out"
+        assert [issue["code"] for issue in result.envelope["issues"]] == ["timeout"]
+        assert "result" not in result.envelope
+        assert elapsed < 1.0
+        assert len(fake.created) == 1
+        assert fake.created[0][1].cancellation.requested()
+        assert admission.running() == 0
+    finally:
+        await providers.shutdown()

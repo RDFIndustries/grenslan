@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -47,12 +46,16 @@ class Setup:
         return result.envelope
 
 
-async def build(settings: dict[str, Any] | None = None, *, with_mobile: bool = False, disable: bool = False) -> Any:
+async def build(
+    settings: dict[str, Any] | None = None, *, with_mobile: bool = False, disable: bool = False, ready: bool = True
+) -> Any:
     fake = FakeBrowser()
+    if not ready:
+        fake.state = "unavailable"
     raw = browser_config({PROVIDER: settings or browser_settings()}, disabled=(PROVIDER,) if disable else ())
     if with_mobile:
         raw["browser_profiles"]["mobile"] = {"engine": "chromium", "viewport": {"width": 390, "height": 844}}
-    config = validated(copy.deepcopy(raw), fake)
+    config = validated(raw, fake)
     providers = await ProviderSet.start(config, registry(fake), resolver=system_resolver)
     store = BrowserSessionStore(providers, browser_limits(config))
     dispatcher = ToolDispatcher(
@@ -121,6 +124,19 @@ async def test_identity_profile_outside_allowed_profiles_is_invalid_request(two_
     assert two_profiles.fake.created == []
 
 
+async def test_identity_profile_defined_but_not_allowed_for_the_provider_is_invalid_request() -> None:
+    providers, setup = await build(with_mobile=True)
+    try:
+        envelope = await setup.call("browser_session_create", {"identity_profile": "mobile"})
+        assert envelope["status"] == "failed"
+        assert [(i["code"], i["message"]) for i in envelope["issues"]] == [
+            ("invalid_request", "the identity profile is not allowed for this browser provider")
+        ]
+        assert setup.fake.created == []
+    finally:
+        await providers.shutdown()
+
+
 async def test_matching_viewport_is_accepted(tools: Setup) -> None:
     envelope = await tools.call("browser_session_create", {"viewport": {"width": 1280, "height": 800}})
     assert envelope["status"] == "completed"
@@ -131,6 +147,24 @@ async def test_other_viewport_is_refused_as_unsupported_capability(tools: Setup)
     assert envelope["status"] == "failed"
     assert issue_codes(envelope) == ["unsupported_capability"]
     assert tools.fake.created == []
+
+
+async def test_randomized_selection_uses_every_allowed_profile() -> None:
+    settings = browser_settings(allowed_profiles=["desktop", "mobile"], profile_selection="randomized")
+    providers, setup = await build(settings, with_mobile=True)
+    seen: set[str] = set()
+    try:
+        # Each create picks either profile with probability 1/2, so missing one in 64 tries has odds of 2**-63.
+        for _ in range(64):
+            created = await setup.call("browser_session_create", {})
+            session = created["result"]["session"]
+            seen.add(session["identity_profile"])
+            await setup.call("browser_session_close", {"browser_session_id": session["browser_session_id"]})
+            if seen == {"desktop", "mobile"}:
+                break
+        assert seen == {"desktop", "mobile"}
+    finally:
+        await providers.shutdown()
 
 
 async def test_randomized_selection_picks_from_allowed_profiles_once() -> None:
@@ -160,6 +194,20 @@ async def test_unknown_browser_provider_is_invalid_request_without_naming_instan
         ("invalid_request", "the browser provider is not available")
     ]
     assert tools.fake.created == []
+
+
+@pytest.mark.parametrize("case", ["disabled", "not_ready"])
+async def test_named_browser_provider_that_is_not_eligible_is_invalid_request(case: str) -> None:
+    providers, setup = await build(disable=case == "disabled", ready=case != "not_ready")
+    try:
+        envelope = await setup.call("browser_session_create", {"browser_provider": PROVIDER})
+        assert envelope["status"] == "failed"
+        assert [(i["code"], i["message"], i["retryable"]) for i in envelope["issues"]] == [
+            ("invalid_request", "the browser provider is not available", False)
+        ]
+        assert setup.fake.created == []
+    finally:
+        await providers.shutdown()
 
 
 async def test_named_browser_provider_is_used(tools: Setup) -> None:

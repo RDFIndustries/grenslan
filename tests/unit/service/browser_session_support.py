@@ -26,7 +26,7 @@ WALL = 1_800_000_000.0
 
 
 class FakeBrowser:
-    """A browser provider that records its calls and can be held, failed or made to report a lost browser.
+    """A browser provider that records its calls and can be held, failed, made to report a lost browser or not ready.
 
     With ``honour_cancellation`` a held create also ends, as ``cancelled``, when its cancellation is requested.
     """
@@ -41,6 +41,7 @@ class FakeBrowser:
         self.fail_create = False
         self.fail_close = False
         self.honour_cancellation = False
+        self.state: pc.ProviderState = "ready"
 
     def describe(self) -> pc.ProviderDescription:
         return pc.ProviderDescription(
@@ -54,10 +55,10 @@ class FakeBrowser:
         )
 
     async def initialize(self, context: pc.LifecycleContext) -> pc.ProviderResult[pc.Health]:
-        return pc.ProviderResult("completed", pc.Health(state="ready"))
+        return pc.ProviderResult("completed", pc.Health(state=self.state))
 
     async def health(self, context: pc.LifecycleContext) -> pc.Health:
-        return pc.Health(state="ready")
+        return pc.Health(state=self.state)
 
     async def shutdown(self, context: pc.LifecycleContext) -> pc.ProviderResult[None]:
         return pc.ProviderResult("completed", None)
