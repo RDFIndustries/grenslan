@@ -48,7 +48,7 @@ _TOO_LARGE = Issue(IssueCode.RESOURCE_LIMIT, "request body exceeds the configure
 _NO_ASYNC = Issue(IssueCode.UNSUPPORTED_CAPABILITY, "asynchronous execution is not available in this deployment")
 _DRAIN_POLL_SECONDS = 0.01
 # The tools whose not_found means an unknown or undisclosable object, answered as REST 404.
-_OBJECT_TOOLS = frozenset({"operation_status", "operation_results", "operation_cancel"})
+_OBJECT_TOOLS = frozenset({"operation_status", "operation_results", "operation_cancel", "browser_session_close"})
 
 
 class AuthorizationPolicy(Protocol):
@@ -68,6 +68,8 @@ class Invocation:
     """Where a handler reports known progress while it runs; None when nobody is watching."""
     deadline: float | None = None
     """A ``time.monotonic()`` deadline fixed before the handler started (an operation's, set at acceptance)."""
+    principal: object | None = None
+    """The authenticated credential or token principal of a synchronous call, for later revocation checks."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,8 +191,14 @@ class ToolDispatcher:
         max_wait_seconds: float,
         operations: OperationStore | None = None,
         work_timeout_seconds: float | None = None,
+        admitted_sync: frozenset[str] = frozenset(),
     ) -> None:
-        """``admission`` bounds work tools (those the registry marks async-capable); None admits all at once.
+        """``admission`` bounds work tools; None admits all at once.
+
+        Work tools are those the registry marks async-capable, plus the
+        ``admitted_sync`` tools: synchronous-only tools that still take an
+        admission slot, a deadline, in-flight tracking for drain and the
+        timeout and cancellation outcomes. Each must have a handler.
 
         ``operations`` runs explicitly asynchronous work requests; without it they are refused.
         ``work_timeout_seconds`` is the operator's timeout for one invocation. A
@@ -211,7 +219,11 @@ class ToolDispatcher:
         self._max_wait = max_wait_seconds
         self._operations = operations
         self._work_timeout = work_timeout_seconds
-        self._work_tools = frozenset(tool for tool in handlers if registry.async_supported(tool))
+        unhandled = admitted_sync - set(handlers)
+        if unhandled:
+            raise ValueError(f"admitted synchronous tools without a handler: {sorted(unhandled)}")
+        self._async_tools = frozenset(tool for tool in handlers if registry.async_supported(tool))
+        self._work_tools = self._async_tools | admitted_sync
         self._registry = registry
         self._handlers = dict(handlers)
         self._policy = policy
@@ -301,8 +313,9 @@ class ToolDispatcher:
             return self._failed(DispatchKind.INVALID_REQUEST, request_id, semantic)
 
         invocation = Invocation(request_id, tool, _freeze(arguments), context, cancellation or InvocationCancellation())
-        if tool in self._work_tools and arguments.get("execution", {}).get("mode", "sync") == "async":
+        if tool in self._async_tools and arguments.get("execution", {}).get("mode", "sync") == "async":
             return self._submit(tool, invocation, principal)
+        invocation = replace(invocation, principal=principal)
         if tool not in self._work_tools:
             outcome = await self.run(invocation)
         else:

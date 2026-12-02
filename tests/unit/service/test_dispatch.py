@@ -333,3 +333,49 @@ async def test_a_work_tool_failing_with_not_found_issues_is_an_ordinary_outcome(
     assert outcome.kind is DispatchKind.OUTCOME
     assert outcome.envelope is not None
     assert outcome.envelope["status"] == "failed"
+
+
+SESSION_RESULT = {"session": {"browser_session_id": "bs_1", "state": "open", "expires_at": "2026-12-01T00:10:00Z"}}
+
+
+def completed_session() -> RecordingHandler:
+    return RecordingHandler(outcome=ToolOutcome(status=Status.COMPLETED, result=SESSION_RESULT))
+
+
+async def test_sync_invocation_carries_the_principal(registry: ToolRegistry) -> None:
+    principal = object()
+    handler = completed_session()
+    outcome = await make(registry, {"browser_session_create": handler}).invoke(
+        "browser_session_create", {}, CONTEXT, principal=principal
+    )
+    assert outcome.kind is DispatchKind.OUTCOME
+    (call,) = handler.calls
+    assert call.principal is principal
+
+
+async def test_not_found_close_maps_to_not_found_dispatch_kind(registry: ToolRegistry) -> None:
+    missing = Issue(IssueCode.NOT_FOUND, "no such browser session")
+    handler = RecordingHandler(outcome=ToolOutcome(status=Status.FAILED, issues=[missing]))
+    outcome = await make(registry, {"browser_session_close": handler}).invoke(
+        "browser_session_close", {"browser_session_id": "bs_1"}, CONTEXT
+    )
+    assert outcome.kind is DispatchKind.NOT_FOUND
+    assert outcome.envelope is not None
+    assert outcome.envelope["status"] == "failed"
+    assert registry.output_errors("browser_session_close", outcome.envelope) == []
+
+
+def test_admitted_sync_tool_without_a_handler_is_rejected_at_construction(registry: ToolRegistry) -> None:
+    with pytest.raises(ValueError, match="admitted"):
+        ToolDispatcher(
+            registry,
+            handlers={"web_search": completed_search()},
+            policy=AllowAll(),
+            profile=profile_tools("full"),
+            max_request_bytes=64 * 1024,
+            argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=100, max_depth=16),
+            cancel_grace_seconds=0.5,
+            admission=None,
+            max_wait_seconds=1.0,
+            admitted_sync=frozenset({"browser_session_create"}),
+        )
