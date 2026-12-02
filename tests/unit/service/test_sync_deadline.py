@@ -247,9 +247,12 @@ async def test_admitted_browser_create_that_runs_past_timeout_ms_is_timed_out() 
 
 
 async def test_a_close_whose_ending_outlasts_the_hard_deadline_is_timed_out_and_the_session_still_ends() -> None:
-    """The dispatcher's hard bound cuts off a close waiting on a slow provider; the shielded ending goes on."""
+    """The dispatcher's hard bound cuts off a close waiting on a slow provider; the shielded ending goes on.
+
+    Until the ending finishes the session keeps its place under the per-context limit, then frees it.
+    """
     fake = FakeBrowser()
-    config = validated(browser_config({PROVIDER: browser_settings()}), fake)
+    config = validated(browser_config({PROVIDER: browser_settings(max_sessions_per_context=1)}), fake)
     providers = await ProviderSet.start(config, registry(fake), resolver=system_resolver)
     try:
         store = BrowserSessionStore(providers, browser_limits(config))
@@ -284,11 +287,22 @@ async def test_a_close_whose_ending_outlasts_the_hard_deadline_is_timed_out_and_
         assert elapsed < 0.2 + 2 * 0.1 + 0.5
         assert admission.running() == 0
 
+        refused = await dispatch.invoke("browser_session_create", {}, SESSION_CONTEXT)
+        assert refused.envelope is not None
+        assert refused.envelope["status"] == "failed"
+        assert [issue["code"] for issue in refused.envelope["issues"]] == ["resource_limit"]
+        assert len(fake.created) == 1
+
         fake.close_gate.set()
         again = await dispatch.invoke("browser_session_close", {"browser_session_id": session_id}, SESSION_CONTEXT)
         assert again.envelope is not None
         assert again.envelope["status"] == "completed"
         assert again.envelope["result"]["session"]["state"] == "closed"
         assert len(fake.closed) == 1
+
+        reopened = await dispatch.invoke("browser_session_create", {}, SESSION_CONTEXT)
+        assert reopened.envelope is not None
+        assert reopened.envelope["status"] == "completed"
+        assert len(fake.created) == 2
     finally:
         await providers.shutdown()
