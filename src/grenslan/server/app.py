@@ -433,17 +433,29 @@ def create_app(
     artifacts: ArtifactStore | None = None,
     transfer_stall_seconds: float | None = None,
     mcp_read_bytes: int | None = None,
+    mcp_read_deadline_seconds: float | None = None,
 ) -> ASGIApp:
     """``operations``, when given, runs for the application's lifetime and hosts asynchronous work.
 
     ``artifacts``, when given, is served by the artifact download route, where a
     transfer that sends nothing for ``transfer_stall_seconds`` is aborted, and
-    by MCP ``resources/read`` for artifacts of at most ``mcp_read_bytes``.
+    by MCP ``resources/read`` for artifacts of at most ``mcp_read_bytes``, each
+    read ending within ``mcp_read_deadline_seconds`` plus the cancellation grace.
+    The download has no total deadline: a large file over a slow link is legitimate.
     """
-    if artifacts is not None and (transfer_stall_seconds is None or mcp_read_bytes is None):
-        raise ValueError("serving artifacts needs a transfer stall bound and an MCP read limit")
+    if artifacts is not None and (
+        transfer_stall_seconds is None or mcp_read_bytes is None or mcp_read_deadline_seconds is None
+    ):
+        raise ValueError("serving artifacts needs a transfer stall bound, an MCP read limit and an MCP read deadline")
     mcp_app, mcp_lifespan = build_mcp_app(
-        registry, dispatcher, authenticator, settings, security, artifacts=artifacts, max_read_bytes=mcp_read_bytes
+        registry,
+        dispatcher,
+        authenticator,
+        settings,
+        security,
+        artifacts=artifacts,
+        max_read_bytes=mcp_read_bytes,
+        read_deadline_seconds=mcp_read_deadline_seconds,
     )
 
     @asynccontextmanager

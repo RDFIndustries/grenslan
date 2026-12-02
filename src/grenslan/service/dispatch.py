@@ -268,6 +268,11 @@ class ToolDispatcher:
         self._inflight: set[InvocationCancellation] = set()
         self._stopping = False
 
+    @property
+    def cancel_grace_seconds(self) -> float:
+        """How long cancelled work may take to stop before its scope is cut off."""
+        return self._cancel_grace
+
     def exposed_tools(self, context: InvocationContext) -> tuple[str, ...]:
         """Tools to advertise to this context: implemented, provided for, in the profile and permitted."""
         return tuple(
@@ -542,6 +547,12 @@ class ToolDispatcher:
         scope is cancelled and the outcome for the reason is reported without a
         result. That interrupts any await; work shielded from cancellation is
         outside what an in-process bound can stop.
+
+        An invocation with a deadline is signalled ``timeout`` at the deadline
+        plus ``cancel_grace_seconds``, after the handler's own provider timeouts
+        have had their chance, so it holds its slot for at most its timeout plus
+        twice the grace (EXECUTION-DESIGN.md E5). The signal keeps the first
+        reason given, so an operation its store also signals is unaffected.
         """
         handler = self._handlers[invocation.tool]
         outcome: ToolOutcome | None = None
@@ -568,8 +579,14 @@ class ToolDispatcher:
                 await anyio.sleep(self._cancel_grace)
                 group.cancel_scope.cancel()
 
+            async def deadline(at: float) -> None:
+                await anyio.sleep(max(0.0, at - time.monotonic()) + self._cancel_grace)
+                invocation.cancellation.cancel(CancelReason.TIMEOUT)
+
             group.start_soon(work)
             group.start_soon(bound)
+            if invocation.deadline is not None:
+                group.start_soon(deadline, invocation.deadline)
         if outcome is None:
             reason = invocation.cancellation.reason
             if reason is None:

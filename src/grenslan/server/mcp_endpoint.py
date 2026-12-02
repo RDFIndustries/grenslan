@@ -134,6 +134,7 @@ _OVER_READ_LIMIT = (
 )
 _BUSY = "busy; retry later"
 _SHUTTING_DOWN = "the service is shutting down; retry later"
+_READ_TIMED_OUT = "the read timed out; retry later"
 
 
 class _ArtifactReader:
@@ -145,17 +146,31 @@ class _ArtifactReader:
     read. An artifact over ``max_read_bytes`` (counted by its base64 size when
     it is not returned as text) is refused with a pointer to the HTTPS
     download. Only a read that returned the whole artifact counts as a delivery.
+
+    The read has a total deadline, as a synchronous tool call does: its size
+    is already capped by the read limit. Admission, verified delivery and
+    building the contents are cut off ``deadline_seconds`` plus the
+    dispatcher's cancellation grace after the read starts, and the read then
+    answers that it timed out without counting as a delivery.
     """
 
     def __init__(
-        self, dispatcher: ToolDispatcher, authenticator: Authenticator, store: ArtifactStore, max_read_bytes: int
+        self,
+        dispatcher: ToolDispatcher,
+        authenticator: Authenticator,
+        store: ArtifactStore,
+        max_read_bytes: int,
+        deadline_seconds: float,
     ) -> None:
         if max_read_bytes < 1:
             raise ValueError("the MCP read limit must be positive")
+        if deadline_seconds <= 0:
+            raise ValueError("the MCP read deadline must be positive")
         self._dispatcher = dispatcher
         self._authenticator = authenticator
         self._store = store
         self._limit = max_read_bytes
+        self._bound = deadline_seconds + dispatcher.cancel_grace_seconds
 
     async def __call__(
         self, ctx: ServerRequestContext[Any, Any], params: ReadResourceRequestParams
@@ -200,15 +215,18 @@ class _ArtifactReader:
         self, context: InvocationContext, artifact_id: str, uri: str, cancellation: InvocationCancellation
     ) -> ReadResourceResult | None:
         """Admit, verify and read; None when the read was cancelled before it completed."""
-        outcome = await transfer_artifact(
-            self._dispatcher,
-            self._store,
-            context,
-            artifact_id,
-            cancellation,
-            lambda delivery: self._contents(delivery, uri, cancellation),
-            screen=self._over_limit,
-        )
+        with anyio.move_on_after(self._bound) as bound:
+            outcome = await transfer_artifact(
+                self._dispatcher,
+                self._store,
+                context,
+                artifact_id,
+                cancellation,
+                lambda delivery: self._contents(delivery, uri, cancellation),
+                screen=self._over_limit,
+            )
+        if bound.cancelled_caught:
+            raise MCPError(INVALID_REQUEST, _READ_TIMED_OUT)
         if isinstance(outcome, TransferRefused | ArtifactRefused | MCPError):
             raise outcome
         return outcome
@@ -255,10 +273,14 @@ def build_mcp_server(
     *,
     artifacts: ArtifactStore | None = None,
     max_read_bytes: int | None = None,
+    read_deadline_seconds: float | None = None,
 ) -> Server[Any]:
-    """``artifacts``, when given, is read through ``resources/read`` up to ``max_read_bytes`` per artifact."""
-    if artifacts is not None and max_read_bytes is None:
-        raise ValueError("reading artifacts needs a read limit")
+    """``artifacts``, when given, is read through ``resources/read`` up to ``max_read_bytes`` per artifact.
+
+    Each read has a total deadline of ``read_deadline_seconds`` plus the dispatcher's cancellation grace.
+    """
+    if artifacts is not None and (max_read_bytes is None or read_deadline_seconds is None):
+        raise ValueError("reading artifacts needs a read limit and a read deadline")
     tools = {
         name: Tool(
             name=name,
@@ -297,7 +319,7 @@ def build_mcp_server(
             is_error=envelope["status"] in _FAILURE_VALUES,
         )
 
-    if artifacts is None or max_read_bytes is None:
+    if artifacts is None or max_read_bytes is None or read_deadline_seconds is None:
         return Server("grenslan", version=__version__, on_list_tools=list_tools, on_call_tool=call_tool)
     return Server(
         "grenslan",
@@ -305,7 +327,7 @@ def build_mcp_server(
         on_list_tools=list_tools,
         on_call_tool=call_tool,
         on_list_resources=_list_no_resources,
-        on_read_resource=_ArtifactReader(dispatcher, authenticator, artifacts, max_read_bytes),
+        on_read_resource=_ArtifactReader(dispatcher, authenticator, artifacts, max_read_bytes, read_deadline_seconds),
     )
 
 
@@ -421,9 +443,17 @@ def build_mcp_app(
     *,
     artifacts: ArtifactStore | None = None,
     max_read_bytes: int | None = None,
+    read_deadline_seconds: float | None = None,
 ) -> tuple[ASGIApp, Any]:
     """Return the gated MCP ASGI app and an async context manager for its lifespan."""
-    server = build_mcp_server(registry, dispatcher, authenticator, artifacts=artifacts, max_read_bytes=max_read_bytes)
+    server = build_mcp_server(
+        registry,
+        dispatcher,
+        authenticator,
+        artifacts=artifacts,
+        max_read_bytes=max_read_bytes,
+        read_deadline_seconds=read_deadline_seconds,
+    )
     # Host and Origin are enforced for every route by the outer request gate.
     sdk_app: Starlette = server.streamable_http_app(
         stateless_http=True,

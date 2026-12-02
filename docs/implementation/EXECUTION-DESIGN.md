@@ -102,15 +102,47 @@ States follow TC-007: `queued` → `running` → one of `completed`, `partial`, 
 - **`operation_results`** returns `{operation, operation_issues}`, plus `output: {tool_name, result}` when a result exists, which is when the operation is terminal with a result, including partial results of cancelled, timed-out and interrupted work. `operation_issues` are the issues of the operation's own outcome. The envelope's `issues` are the status call's issues. If the stored result is larger than the call's `max_output_bytes`, `output` is left out, `omitted: true` is set, and a `resource_limit` issue says so. No `continuation` is issued, because search results are already bounded and paged by their own cursor.
 - **`operation_cancel`** returns `{operation, disposition}`. For a queued operation, the state becomes `cancelled` at once with a `cancelled` issue. For a running operation it is `requested`: cancellation is signalled (E5), and the returned snapshot may still say `running`. For a terminal one it is `already_terminal`, unchanged. Repeating a cancel is safe. Search performs no irreversible external actions, so `irreversible_or_uncertain_actions` is omitted.
 
-### E5. Cancellation
+### E5. Cancellation and deadlines
 
-Each work invocation has one `InvocationCancellation`, carrying a reason: `cancelled`, `disconnected`, `revoked`, `shutdown` or `timeout`. It is passed to the handler on the `Invocation`. The search handler watches it alongside its provider calls. Calls that already answered keep their answers, outstanding calls get their provider `Cancellation` set, and their scopes are cancelled. The handler then assembles a result from what it has.
+Each work invocation has one `InvocationCancellation`, carrying a reason: `cancelled`, `disconnected`, `revoked`, `shutdown` or `timeout`. The first reason given is kept; later signals change nothing. It is passed to the handler on the `Invocation`. The search handler watches it alongside its provider calls. Calls that already answered keep their answers, outstanding calls get their provider `Cancellation` set, and their scopes are cancelled. The handler then assembles a result from what it has.
 
-The outcome is `cancelled` for a cancellation request or a disconnect, and `interrupted` for a shutdown. A revocation, unlike these, discloses nothing to the revoked principal: sync work keeps F03's behaviour, which is REST 401 or an MCP protocol error with the result discarded, and an async operation is discarded (E6). In each case, a partial result is included when any provider had answered, together with a matching issue (TC-050). As a hard bound, if the handler has not returned `cancel_grace_ms` after the signal, the dispatcher cancels its task scope and records the same outcome without a result. An operation stops itself at its deadline; if it overruns, the store signals `timeout` `cancel_grace_ms` after the deadline, so an operation holds its slot for at most its timeout plus twice `cancel_grace_ms`. Signalling exactly at the deadline would race the handler's own provider timeouts. (Builder's call, recorded for review.)
+The outcome is `cancelled` for a cancellation request or a disconnect, `interrupted` for a shutdown and `timed_out` for a timeout. A revocation, unlike these, discloses nothing to the revoked principal: sync work keeps F03's behaviour, which is REST 401 or an MCP protocol error with the result discarded, and an async operation is discarded (E6). In each case, a partial result is included when any provider had answered, together with a matching issue (TC-050).
 
-- **Sync disconnect.** REST watches the ASGI `receive` channel for `http.disconnect` while the work runs, and signals `disconnected`. The result is discarded and the slot released. For MCP, whether the SDK's stateless JSON-response mode cancels the handler when the connection closes must be verified against `mcp==2.3.0`. If it does not, the MCP gate wraps `receive` in the same way. Either way it gets an integration test over real HTTPS.
-- **Async operations are not tied to the connection** that started them. A disconnect after `accepted` does not cancel them.
-- **Timeout.** The shared deadline (E2) already ends provider calls with `timed_out`. The invocation-level timeout uses the same path with reason `timeout`, so the outcome is `timed_out` with any partial result.
+**Cooperative and enforced steps.** Every stop is two steps:
+
+1. **Cooperative:** the handler sees the signal and returns its own outcome, with any partial result. It also stops itself at its deadline: the shared deadline (E2) ends its provider calls, which answer `timed_out`.
+2. **Enforced (the hard bound):** if the handler has not returned `cancel_grace_ms` after the signal, the dispatcher cancels its task scope and records the outcome for the reason, without a result. That interrupts any await. Work running in a worker thread (hashing or reading a file) cannot be interrupted; its scope is cancelled when the thread returns, before anything further is sent or counted.
+
+**The timeout signal.** Any invocation with a deadline is signalled `timeout` at its deadline plus `cancel_grace_ms`, and the hard bound cuts it off `cancel_grace_ms` after that. Work therefore holds its slot for at most its timeout plus twice `cancel_grace_ms`. Signalling exactly at the deadline would race the handler's own provider timeouts. (Builder's call, recorded for review.)
+
+**What ends each kind of work** (maintainer decision, 2026-12-02: every admitted synchronous call has a hard deadline, MCP artifact reads are bounded by the same deadline, and the HTTPS artifact download is exempt from a total deadline):
+
+- **Synchronous work call** (`web_search` and `image_search` in sync mode, `browser_session_create`, `browser_session_close`, `artifact_get`, and every other admitted synchronous tool):
+  - **Deadline:** fixed on arrival as the lower of the requested `timeout_ms` and the operator's `limits.timeout_ms`, so time spent waiting for a slot counts. `limits.timeout_ms` is required, so every admitted synchronous call has one.
+  - **Admission:** the call waits for a slot at most `max_wait_ms`, and never past its deadline; it is then refused with `rate_limited`, or answered `timed_out` if its deadline has passed (E1).
+  - **Timeout:** the dispatcher signals `timeout` at the deadline plus `cancel_grace_ms` (cooperative), and cancels the scope `cancel_grace_ms` later (enforced). The answer is `timed_out`, with the handler's partial result if it returned one.
+  - **Disconnect:** the ingress signals `disconnected`; the result is discarded and the slot released.
+  - **Revocation:** `run_while_authorized` cancels the call when its principal is revoked, changed or expired (enforced, E6).
+  - **Drain:** the call is signalled `shutdown` and ends `interrupted` (E7), with the same hard bound.
+- **Asynchronous operation:**
+  - **Deadline:** fixed at acceptance from the same two timeouts, so time spent queued counts. A queued operation whose deadline passes becomes `timed_out` without running.
+  - **Timeout:** while it runs, the operation store and the dispatcher each signal `timeout` at the deadline plus `cancel_grace_ms`; the first signal wins and the second changes nothing. The hard bound cuts it off `cancel_grace_ms` later.
+  - **Cancellation:** `operation_cancel` stops a queued operation at once and signals a running one (E4), with the same hard bound.
+  - **Not tied to the connection** that started it: a disconnect after `accepted` does not cancel it.
+  - **Revocation:** the operation is cancelled and discarded when no remaining authority covers it (E6).
+  - **Drain:** queued operations become `interrupted` at once; running ones are signalled `shutdown` (E7).
+- **HTTPS artifact download** (`GET /api/v1/artifacts/{id}`, admitted as `artifact_get` work):
+  - **No total deadline.** A large file over a slow link is legitimate.
+  - **Stall bound (enforced):** the transfer is aborted when the response start, or the reading and sending of any chunk, takes longer than `limits.timeout_ms`, so a stuck transfer ends without a total deadline.
+  - **Admission:** the transfer waits for a slot at most `max_wait_ms`, and holds it until it ends.
+  - **Disconnect, drain and revocation (enforced):** each cancels the transfer's scope at once. A disconnect or drain noticed before the success status is sent stops the transfer with nothing sent; after that the response is left incomplete. Only a transfer that sent every byte counts as a delivery.
+- **MCP artifact read** (`resources/read` of an artifact URI, admitted as `artifact_get` work):
+  - **Total deadline (enforced):** its size is already capped by the read limit (`limits.max_output_bytes`), so it has the synchronous deadline. Admission, verified delivery and building the contents run under one bound of `limits.timeout_ms` plus `cancel_grace_ms`. Past it, the read answers "the read timed out; retry later" and does not count as a delivery.
+  - **Admission, disconnect, drain and revocation:** as for the HTTPS download.
+
+**Not bounded.** `capabilities_get` and `operation_status`, `operation_results` and `operation_cancel` have no deadline and take no admission slot. They are in-memory reads that do no I/O, bounded only by the request size and argument limits (E1).
+
+**Disconnect detection.** REST watches the ASGI `receive` channel for `http.disconnect` while the work runs, and signals `disconnected`. The pinned MCP SDK (`mcp==2.3.0`) does not cancel the handler when the connection closes in its stateless JSON-response mode, so the MCP gate wraps `receive` in the same way. Both paths have integration tests over real HTTPS.
 
 ### E6. Credentials, revocation and rotation (maintainer decision, 2026-11-28)
 

@@ -34,7 +34,7 @@ from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
 
 from fixture_providers import FixtureSet, fixture_config
-from service_fixtures import service_data
+from service_fixtures import EXECUTION, service_data
 
 pytestmark = pytest.mark.integration
 
@@ -81,6 +81,7 @@ def deployment(
     cache: dict[str, Any] | None = None,
     limits: dict[str, Any] | None = None,
     tools: dict[str, Any] | None = None,
+    execution: dict[str, Any] | None = None,
 ) -> Deployment:
     tmp_path.mkdir(parents=True, exist_ok=True)
     running = Deployment(tmp_path, FixtureSet())
@@ -91,6 +92,8 @@ def deployment(
     sections: dict[str, Any] = {"credentials": CREDENTIALS}
     if tools is not None:
         sections["tools"] = tools
+    if execution is not None:
+        sections["execution"] = {**EXECUTION, **execution}
     running.write(service_data(**sections))
     return running
 
@@ -371,3 +374,51 @@ async def test_a_drain_while_a_read_is_verifying_answers_shutting_down(
     assert (error.code, error.message) == (-32600, "the service is shutting down; retry later")
     assert "credential" not in error.message
     assert MARKDOWN.decode() not in str(error.data)
+
+
+async def until(condition: Any, timeout: float = 10.0) -> None:
+    """Poll ``condition`` until it holds, failing after ``timeout`` seconds."""
+    ends = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < ends, "the condition did not hold in time"
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.gate("R-G19")
+async def test_an_mcp_artifact_read_past_its_deadline_times_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    timeout, grace = 0.5, 0.2
+    measuring = threading.Event()
+    release = threading.Event()
+    measure = artifact_module._measure
+
+    def held_measure(descriptor: int) -> tuple[int, str]:
+        measuring.set()
+        release.wait(10)
+        return measure(descriptor)
+
+    monkeypatch.setattr(artifact_module, "_measure", held_measure)
+    service = deployment(
+        tmp_path,
+        limits={"timeout_ms": int(timeout * 1000)},
+        execution={"cancel_grace_ms": int(grace * 1000)},
+        # A read counted as a delivery would end the artifact's life at once.
+        cache={"artifact_retain_after_delivery_ms": 0},
+    )
+    async with service.running():
+        uri = await publish(service, "owner", MARKDOWN, "text/markdown")
+        read = asyncio.create_task(read_error(service, "owner", uri))
+        await until(measuring.is_set)
+        held_from = time.monotonic()
+        # The read began before verification did, so its bound has passed once this has.
+        await until(lambda: time.monotonic() - held_from > timeout + grace + 0.1)
+        release.set()
+        error = await asyncio.wait_for(read, 10)
+        async with mcp(service, "owner") as client:
+            later = await client.read_resource(uri, cache_mode="bypass")
+    assert (error.code, error.message) == (-32600, "the read timed out; retry later")
+    assert MARKDOWN.decode() not in str(error.data)
+    (item,) = later.contents
+    assert isinstance(item, TextResourceContents)
+    assert item.text == MARKDOWN.decode()

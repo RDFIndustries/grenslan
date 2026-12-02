@@ -300,6 +300,7 @@ async def run_service(
                 artifacts=artifacts,
                 transfer_stall_seconds=int(limits["timeout_ms"]) / 1000,
                 mcp_read_bytes=int(limits["max_output_bytes"]),
+                mcp_read_deadline_seconds=int(limits["timeout_ms"]) / 1000,
             )
             loop = asyncio.get_running_loop()
             server = _DrainingServer(
