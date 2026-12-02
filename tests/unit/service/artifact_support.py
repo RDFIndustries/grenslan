@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -13,7 +13,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 
 from grenslan.contracts.registry import PACKAGED_REGISTRY
 from grenslan.search.cursors import Owner
-from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactSettings, ArtifactStore, CaptureFacts
+from grenslan.service.artifacts import ARTIFACT_TOOL, URI_PREFIX, ArtifactSettings, ArtifactStore, CaptureFacts
 from grenslan.service.budget import ByteBudget
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
@@ -120,3 +120,26 @@ CAPTURE_SCHEMA = _validator("Capture")
 def assert_valid(validator: Draft202012Validator, instance: Any) -> None:
     errors = [error.message for error in validator.iter_errors(instance)]
     assert not errors, errors
+
+
+def malformed_uris(valid: str) -> Iterator[str]:
+    """Near misses of the well-formed artifact URI ``valid``; none of them names an artifact."""
+    token = valid.removeprefix(URI_PREFIX + "art_")
+    yield valid.upper()
+    yield URI_PREFIX.upper() + "art_" + token
+    yield URI_PREFIX + "ART_" + token
+    yield URI_PREFIX + "art_" + token[:-1] + "%41"
+    yield URI_PREFIX + "art%5F" + token
+    yield valid + "/"
+    yield valid + "?x=1"
+    yield valid + "#top"
+    yield "grenslan://artifact/art_" + token
+    yield "https://artifacts/art_" + token
+    yield "art_" + token
+    yield URI_PREFIX + "art_" + token[:-1]
+    yield URI_PREFIX + "art_" + token + "A"
+    yield URI_PREFIX + "art_" + token[:-1] + "="
+    yield URI_PREFIX + "art_" + token[:-1] + "+"
+    yield " " + valid
+    yield valid + "\n"
+    yield URI_PREFIX

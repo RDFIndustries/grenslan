@@ -8,7 +8,7 @@ import os
 import stat
 import subprocess
 import sys
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -28,6 +28,7 @@ from artifact_support import (
     facts,
     invocation,
     make_harness,
+    malformed_uris,
 )
 
 from grenslan.contracts.envelope import Issue, IssueCode
@@ -377,33 +378,11 @@ async def test_shutdown_refuses_publish_and_removes_the_directory(harness: Harne
     await harness.store.shutdown(drain_seconds=0)
 
 
-def _malformed(valid: str) -> Iterator[str]:
-    token = valid.removeprefix(URI_PREFIX + "art_")
-    yield valid.upper()
-    yield URI_PREFIX.upper() + "art_" + token
-    yield URI_PREFIX + "ART_" + token
-    yield URI_PREFIX + "art_" + token[:-1] + "%41"
-    yield URI_PREFIX + "art%5F" + token
-    yield valid + "/"
-    yield valid + "?x=1"
-    yield valid + "#top"
-    yield "grenslan://artifact/art_" + token
-    yield "https://artifacts/art_" + token
-    yield "art_" + token
-    yield URI_PREFIX + "art_" + token[:-1]
-    yield URI_PREFIX + "art_" + token + "A"
-    yield URI_PREFIX + "art_" + token[:-1] + "="
-    yield URI_PREFIX + "art_" + token[:-1] + "+"
-    yield " " + valid
-    yield valid + "\n"
-    yield URI_PREFIX
-
-
 def test_malformed_uris_do_not_parse() -> None:
     artifact_id = "art_" + "aZ09-_" * 7 + "x"
     valid = URI_PREFIX + artifact_id
     assert artifact_id_from_uri(valid) == artifact_id
-    for uri in _malformed(valid):
+    for uri in malformed_uris(valid):
         assert artifact_id_from_uri(uri) is None, uri
 
 

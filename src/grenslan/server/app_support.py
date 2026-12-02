@@ -21,6 +21,15 @@ from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import DispatchKind, DispatchResult
 from grenslan.service.execution import CancelReason, InvocationCancellation
 
+VALIDATED_HOST_KEY = "grenslan.validated_host"
+"""The ASGI scope key under which the request gate leaves the request's validated Host, or None."""
+
+
+def validated_host(scope: Scope) -> str | None:
+    """The request's Host as the request gate validated it, or None when it gave none."""
+    host = scope.get(VALIDATED_HOST_KEY)
+    return host if isinstance(host, str) else None
+
 
 @dataclass(frozen=True, slots=True)
 class RequestAudit:

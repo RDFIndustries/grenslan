@@ -45,6 +45,7 @@ from grenslan.server.app_support import (
     record_refusal,
     run_while_authorized,
     send_json,
+    validated_host,
 )
 from grenslan.server.auth import ApplicationCredential
 from grenslan.server.authenticator import Authenticator, Principal
@@ -62,6 +63,7 @@ _CONTEXT_KEY = "grenslan_context"
 _CREDENTIAL_KEY = "grenslan_credential"
 _AUDIT_KEY = "grenslan_audit"
 _CANCELLATION_KEY = "grenslan_cancellation"
+_HOST_KEY = "grenslan_host"
 _LEGACY_HEADERS = (b"mcp-session-id", b"last-event-id")
 _FAILURE_VALUES = frozenset(status.value for status in FAILURE_STATUSES)
 
@@ -94,6 +96,14 @@ def _cancellation(ctx: ServerRequestContext[Any, Any]) -> InvocationCancellation
     return cancellation if isinstance(cancellation, InvocationCancellation) else None
 
 
+def _host(ctx: ServerRequestContext[Any, Any]) -> str | None:
+    """The validated Host of the Streamable HTTP request that carried this call."""
+    request = ctx.request
+    state = request.scope.get("state", {}) if request is not None else {}
+    host = state.get(_HOST_KEY)
+    return host if isinstance(host, str) else None
+
+
 def _text_summary(envelope: dict[str, Any]) -> str:
     serialized = json.dumps(envelope, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     if len(serialized.encode("utf-8")) <= MAX_TEXT_CONTENT_BYTES:
@@ -123,7 +133,9 @@ def build_mcp_server(registry: ToolRegistry, dispatcher: ToolDispatcher, authent
         result = await run_while_authorized(
             authenticator,
             credential,
-            lambda: dispatcher.invoke(params.name, arguments, context, cancellation=cancellation, principal=credential),
+            lambda: dispatcher.invoke(
+                params.name, arguments, context, cancellation=cancellation, principal=credential, host=_host(ctx)
+            ),
             audit,
         )
         if result is None:
@@ -190,6 +202,7 @@ class McpGate:
         state[_AUDIT_KEY] = audit
         cancellation = InvocationCancellation()
         state[_CANCELLATION_KEY] = cancellation
+        state[_HOST_KEY] = validated_host(scope)
         forwarded["state"] = state
         await _serve_watching_disconnect(self._sdk_app, forwarded, body, receive, send, cancellation)
 

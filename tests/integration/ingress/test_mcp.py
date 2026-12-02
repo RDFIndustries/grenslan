@@ -101,6 +101,7 @@ async def test_call_returns_canonical_envelope_as_structured_content(
     assert result.content
     (call,) = server.handler.calls
     assert call.context.application_id == "app-a"
+    assert call.host == f"localhost:{server.port}"
 
 
 @pytest.mark.gate("F-G04")

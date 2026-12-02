@@ -48,7 +48,9 @@ _TOO_LARGE = Issue(IssueCode.RESOURCE_LIMIT, "request body exceeds the configure
 _NO_ASYNC = Issue(IssueCode.UNSUPPORTED_CAPABILITY, "asynchronous execution is not available in this deployment")
 _DRAIN_POLL_SECONDS = 0.01
 # The tools whose not_found means an unknown or undisclosable object, answered as REST 404.
-_OBJECT_TOOLS = frozenset({"operation_status", "operation_results", "operation_cancel", "browser_session_close"})
+_OBJECT_TOOLS = frozenset(
+    {"operation_status", "operation_results", "operation_cancel", "browser_session_close", "artifact_get"}
+)
 
 
 class AuthorizationPolicy(Protocol):
@@ -74,6 +76,8 @@ class Invocation:
     An operation's (asynchronous) handler receives None here; the operation
     store keeps the operation's own principal and checks revocation itself.
     """
+    host: str | None = None
+    """The ingress-validated Host of the HTTP request, for building download URLs; None when there is none."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,8 +276,12 @@ class ToolDispatcher:
         *,
         cancellation: InvocationCancellation | None = None,
         principal: object | None = None,
+        host: str | None = None,
     ) -> DispatchResult:
-        """Decode a raw JSON argument body strictly, then dispatch it."""
+        """Decode a raw JSON argument body strictly, then dispatch it.
+
+        ``host`` is the request's Host as the ingress gate validated it; handlers build download URLs from it.
+        """
         request_id = _new_request_id()
         rejected = self._gate(tool, context, request_id)
         if rejected is not None:
@@ -286,7 +294,7 @@ class ToolDispatcher:
             return self._failed(
                 DispatchKind.INVALID_REQUEST, request_id, [Issue(IssueCode.INVALID_REQUEST, exc.reason)]
             )
-        return await self._dispatch(tool, arguments, context, request_id, cancellation, principal)
+        return await self._dispatch(tool, arguments, context, request_id, cancellation, principal, host)
 
     async def invoke(
         self,
@@ -296,13 +304,14 @@ class ToolDispatcher:
         *,
         cancellation: InvocationCancellation | None = None,
         principal: object | None = None,
+        host: str | None = None,
     ) -> DispatchResult:
         """Dispatch already-decoded arguments (the MCP layer decodes the JSON-RPC message)."""
         request_id = _new_request_id()
         rejected = self._gate(tool, context, request_id)
         if rejected is not None:
             return rejected
-        return await self._dispatch(tool, arguments, context, request_id, cancellation, principal)
+        return await self._dispatch(tool, arguments, context, request_id, cancellation, principal, host)
 
     async def _dispatch(
         self,
@@ -312,6 +321,7 @@ class ToolDispatcher:
         request_id: str,
         cancellation: InvocationCancellation | None,
         principal: object | None,
+        host: str | None,
     ) -> DispatchResult:
         handler = self._handlers.get(tool)
         if handler is None or tool not in self._profile:
@@ -330,7 +340,7 @@ class ToolDispatcher:
         invocation = Invocation(request_id, tool, _freeze(arguments), context, cancellation or InvocationCancellation())
         if tool in self._async_tools and arguments.get("execution", {}).get("mode", "sync") == "async":
             return self._submit(tool, invocation, principal)
-        invocation = replace(invocation, principal=principal)
+        invocation = replace(invocation, principal=principal, host=host)
         if tool not in self._work_tools:
             outcome = await self.run(invocation)
         else:

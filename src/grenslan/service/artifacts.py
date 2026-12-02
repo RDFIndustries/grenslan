@@ -73,7 +73,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import anyio
 
@@ -97,6 +97,7 @@ __all__ = [
     "Delivery",
     "Published",
     "artifact_id_from_uri",
+    "refusal_issue",
 ]
 
 _LOGGER = logging.getLogger(__name__)
@@ -155,6 +156,11 @@ def artifact_id_from_uri(uri: str) -> str | None:
     """The artifact ID of a well-formed artifact URI, exactly as issued; ``None`` for anything else."""
     match = _URI.fullmatch(uri)
     return None if match is None else match.group(1)
+
+
+def refusal_issue(availability: str) -> Issue | None:
+    """The issue a delivery of an artifact remembered as ``availability`` is refused with; None while available."""
+    return _REFUSALS.get(cast("Availability", availability))
 
 
 def _timestamp(seconds: float) -> str:

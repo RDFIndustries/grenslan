@@ -64,6 +64,8 @@ from grenslan.server.deployment import (
 )
 from grenslan.server.tls import server_ssl_context
 from grenslan.service.admission import Admission
+from grenslan.service.artifact_tools import ArtifactGetHandler, artifacts_note
+from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactSettings, ArtifactStore
 from grenslan.service.browser_sessions import BrowserSessionStore, browser_limits, session_limits_note
 from grenslan.service.browser_tools import BrowserSessionCloseHandler, BrowserSessionCreateHandler
 from grenslan.service.budget import ByteBudget
@@ -85,10 +87,11 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "operation_cancel": (),
     "browser_session_create": ("browser.session",),
     "browser_session_close": ("browser.session",),
+    "artifact_get": (),
 }
 ASYNC_TOOLS = frozenset({"web_search", "image_search"})
 # Synchronous tools that still take an admission slot, a deadline and drain tracking.
-ADMITTED_SYNC_TOOLS = frozenset({"browser_session_create", "browser_session_close"})
+ADMITTED_SYNC_TOOLS = frozenset({"browser_session_create", "browser_session_close", "artifact_get"})
 
 
 class GrantedPermissions:
@@ -178,8 +181,13 @@ async def run_service(
     *,
     implementations: ImplementationRegistry | None = None,
     started: Callable[[uvicorn.Server], None] | None = None,
+    on_artifacts: Callable[[ArtifactStore], None] | None = None,
 ) -> None:
-    """Run until the server is told to exit; ``started`` receives the server once it is listening."""
+    """Run until the server is told to exit; ``started`` receives the server once it is listening.
+
+    ``on_artifacts`` receives the artifact store once it exists, before the
+    service starts serving, so an embedding application can publish into it.
+    """
     environ = dict(os.environ if environ is None else environ)
     implementations = builtin_registry() if implementations is None else implementations
     paths = ConfigPaths.from_environment(environ)
@@ -192,6 +200,8 @@ async def run_service(
             validated.providers, implementations, secret_store(service), resolver=resolver
         )
         sessions: BrowserSessionStore | None = None
+        artifacts: ArtifactStore | None = None
+        execution: ExecutionSettings | None = None
         try:
             profile = exposure_profile(service)
             execution = ExecutionSettings.from_config(service)
@@ -199,6 +209,19 @@ async def run_service(
             session_limits = browser_limits(validated.providers)
             sessions = BrowserSessionStore(providers, session_limits, reach=validated.authenticator)
             session_note = session_limits_note(providers, session_limits)
+            policy = GrantedPermissions()
+            # Search results and artifacts are retained against one shared byte budget.
+            budget = ByteBudget(int(validated.providers.data["cache"]["max_bytes"]))
+            artifact_settings = ArtifactSettings.from_cache(validated.providers.data["cache"])
+            artifacts = ArtifactStore(
+                budget,
+                artifact_settings,
+                fetchable=lambda c: policy.permits(c, ARTIFACT_TOOL) and ARTIFACT_TOOL in profile,
+                reach=validated.authenticator,
+            )
+            if on_artifacts is not None:
+                on_artifacts(artifacts)
+            artifact_note = artifacts_note(artifact_settings, budget)
             capabilities = CapabilitiesHandler(
                 registry=tools,
                 providers=providers,
@@ -211,6 +234,7 @@ async def run_service(
                     "image_search": cleaner.statement,
                     "browser_session_create": session_note,
                     "browser_session_close": session_note,
+                    "artifact_get": artifact_note,
                 },
                 asynchronous=ASYNC_TOOLS,
             )
@@ -219,7 +243,7 @@ async def run_service(
                 "limits": validated.providers.data["limits"],
                 "cache": validated.providers.data["cache"],
                 "cleaner": cleaner,
-                "budget": ByteBudget(int(validated.providers.data["cache"]["max_bytes"])),
+                "budget": budget,
             }
             web_search = WebSearchHandler(**search_settings)
             image_search = ImageSearchHandler(**search_settings)
@@ -229,7 +253,6 @@ async def run_service(
                 max_per_application=execution.max_concurrent_per_application,
                 max_waiting=execution.max_waiting,
             )
-            policy = GrantedPermissions()
             operations = OperationStore(
                 execution,
                 admission,
@@ -247,6 +270,7 @@ async def run_service(
                 "operation_cancel": OperationCancelHandler(operations),
                 "browser_session_create": BrowserSessionCreateHandler(sessions, providers, validated.providers),
                 "browser_session_close": BrowserSessionCloseHandler(sessions),
+                "artifact_get": ArtifactGetHandler(artifacts, limits),
             }
             if set(handlers) != set(TOOL_REQUIREMENTS):
                 raise RuntimeError("every implemented tool must declare its provider requirements")
@@ -293,12 +317,18 @@ async def run_service(
             finally:
                 loop.remove_signal_handler(signal.SIGHUP)
         finally:
-            # Open browser sessions are closed while their providers can still close them.
+            # Artifacts go first, after their open reads drain; then open browser sessions are
+            # closed while their providers can still close them.
             try:
-                if sessions is not None:
-                    await sessions.shutdown()
+                if artifacts is not None:
+                    drain = 0.0 if execution is None else execution.shutdown_grace_ms / 1000
+                    await artifacts.shutdown(drain_seconds=drain)
             finally:
-                await providers.shutdown()
+                try:
+                    if sessions is not None:
+                        await sessions.shutdown()
+                finally:
+                    await providers.shutdown()
 
 
 class _DrainingServer(uvicorn.Server):

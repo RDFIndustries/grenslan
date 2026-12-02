@@ -1,0 +1,367 @@
+"""``artifact_get``: references, bounded inline bytes and download URLs from the owner-scoped artifact store."""
+
+from __future__ import annotations
+
+import base64
+import math
+import secrets
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any, cast
+from urllib.parse import urlsplit
+
+import pytest
+from artifact_support import (
+    APP_A,
+    APP_B,
+    LIFETIME_SECONDS,
+    Harness,
+    chunks,
+    facts,
+    invocation,
+    make_harness,
+    malformed_uris,
+)
+
+from grenslan.contracts.envelope import Issue, IssueCode, Status
+from grenslan.contracts.registry import ToolRegistry
+from grenslan.service.artifact_tools import ArtifactGetHandler, artifacts_note
+from grenslan.service.artifacts import URI_PREFIX, ArtifactRefused, ArtifactSettings
+from grenslan.service.budget import ByteBudget
+from grenslan.service.capabilities import CapabilitiesHandler
+from grenslan.service.context import InvocationContext
+from grenslan.service.dispatch import (
+    ArgumentLimits,
+    DispatchKind,
+    DispatchResult,
+    Invocation,
+    ToolDispatcher,
+)
+from grenslan.service.profiles import profile_tools
+
+REGISTRY = ToolRegistry.load()
+MAX_OUTPUT_BYTES = 1000
+LIMITS = {"max_output_bytes": MAX_OUTPUT_BYTES, "timeout_ms": 30_000}
+HOST = "grenslan.test:8443"
+GRACE_SECONDS = 5.0
+NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no artifact with this URI is available to this context", retryable=False)
+OVER_LIMIT = Issue(
+    IssueCode.RESOURCE_LIMIT,
+    "the artifact is larger than the inline output limit; fetch it with delivery download",
+    retryable=False,
+)
+PROCESSING = {"method": "original_bytes", "kind": "deterministic"}
+
+
+class GrantedPermissions:
+    def permits(self, context: InvocationContext, tool: str) -> bool:
+        return tool in context.permissions
+
+
+@pytest.fixture
+async def harness(tmp_path: Path) -> AsyncIterator[Harness]:
+    h = make_harness(tmp_path, retain_after_delivery=GRACE_SECONDS)
+    yield h
+    await h.store.shutdown(drain_seconds=0)
+
+
+def dispatcher(h: Harness) -> ToolDispatcher:
+    return ToolDispatcher(
+        REGISTRY,
+        handlers={"artifact_get": ArtifactGetHandler(h.store, LIMITS)},
+        policy=GrantedPermissions(),
+        profile=profile_tools("full"),
+        max_request_bytes=65536,
+        argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=64, max_depth=8),
+        cancel_grace_seconds=0.5,
+        admission=None,
+        max_wait_seconds=1.0,
+    )
+
+
+async def publish(
+    h: Harness, data: bytes, *, media_type: str = "text/plain", context: InvocationContext = APP_A
+) -> dict[str, Any]:
+    capture = h.store.open_capture(context, facts())
+    published = await h.store.publish(invocation(context), capture, chunks([data]), media_type=media_type)
+    assert published.artifact is not None, published.issue
+    return published.artifact
+
+
+async def get(
+    h: Harness,
+    uri: str,
+    *,
+    context: InvocationContext = APP_A,
+    host: str | None = HOST,
+    **arguments: Any,
+) -> DispatchResult:
+    result = await dispatcher(h).invoke("artifact_get", {"artifact_uri": uri, **arguments}, context, host=host)
+    assert result.envelope is not None
+    return result
+
+
+def completed(result: DispatchResult, status: str = "completed") -> dict[str, Any]:
+    assert result.kind is DispatchKind.OUTCOME
+    envelope = result.envelope
+    assert envelope is not None
+    assert envelope["status"] == status, envelope
+    return dict(envelope["result"])
+
+
+def failed_with(result: DispatchResult, issue: Issue) -> None:
+    envelope = result.envelope
+    assert envelope is not None
+    assert envelope["status"] == "failed", envelope
+    assert "result" not in envelope
+    assert envelope["issues"] == [issue.to_wire()]
+
+
+def expiry(h: Harness, artifact_id: str) -> str:
+    described = h.store.describe(APP_A, artifact_id)
+    assert described.artifact is not None
+    return str(described.artifact["expires_at"])
+
+
+# Reference
+
+
+async def test_reference_returns_the_descriptor(harness: Harness) -> None:
+    descriptor = await publish(harness, b"retained bytes")
+    assert completed(await get(harness, descriptor["uri"])) == {"artifact": descriptor}
+    assert completed(await get(harness, descriptor["uri"], delivery="reference")) == {"artifact": descriptor}
+    # A reference returns no bytes, so the artifact keeps its full life.
+    assert expiry(harness, descriptor["artifact_id"]) == descriptor["expires_at"]
+
+
+# Inline
+
+
+@pytest.mark.parametrize(
+    "media_type",
+    ["text/plain", "text/html", "application/json", "application/xml", "application/ld+json", "image/svg+xml"],
+)
+async def test_inline_text_within_limit_returns_text_and_marks_delivery(harness: Harness, media_type: str) -> None:
+    text = "héllo wörld ✓"
+    descriptor = await publish(harness, text.encode(), media_type=media_type)
+    result = completed(await get(harness, descriptor["uri"], delivery="inline"))
+    assert result["content"] == [
+        {"text": text, "media_type": media_type, "locator": {"type": "whole"}, "processing": PROCESSING}
+    ]
+    assert result["artifact"]["artifact_id"] == descriptor["artifact_id"]
+    # The whole artifact was delivered, so its remaining life is cut to the delivery grace.
+    harness.clock.advance(GRACE_SECONDS)
+    harness.store.expire()
+    described = harness.store.describe(APP_A, descriptor["artifact_id"])
+    assert described.artifact is not None
+    assert described.artifact["availability"] == "expired"
+    assert result["artifact"]["expires_at"] == described.artifact["expires_at"]
+
+
+async def test_inline_text_that_is_not_utf8_returns_base64(harness: Harness) -> None:
+    data = b"caf\xe9"
+    descriptor = await publish(harness, data, media_type="text/plain")
+    result = completed(await get(harness, descriptor["uri"], delivery="inline"))
+    assert result["content"] == [
+        {
+            "inline_base64": base64.b64encode(data).decode("ascii"),
+            "media_type": "text/plain",
+            "locator": {"type": "whole"},
+            "processing": PROCESSING,
+        }
+    ]
+
+
+async def test_inline_image_returns_base64_counting_encoded_size(harness: Harness) -> None:
+    data = b"\x89PNG\r\n\x1a\n" + secrets.token_bytes(301)
+    encoded = 4 * math.ceil(len(data) / 3)
+    descriptor = await publish(harness, data, media_type="image/png")
+    fits = await get(harness, descriptor["uri"], delivery="inline", execution={"max_output_bytes": encoded})
+    (content,) = completed(fits)["content"]
+    assert content == {
+        "inline_base64": base64.b64encode(data).decode("ascii"),
+        "media_type": "image/png",
+        "locator": {"type": "whole"},
+        "processing": PROCESSING,
+    }
+    assert base64.b64decode(content["inline_base64"]) == data
+
+    other = await publish(harness, data, media_type="image/png")
+    short = await get(harness, other["uri"], delivery="inline", execution={"max_output_bytes": encoded - 1})
+    assert completed(short, "partial") == {"artifact": other, "omitted": True}
+
+
+async def test_inline_over_limit_is_partial_with_omitted_and_no_delivery(harness: Harness) -> None:
+    descriptor = await publish(harness, b"x" * (MAX_OUTPUT_BYTES + 1))
+    result = await get(harness, descriptor["uri"], delivery="inline")
+    assert completed(result, "partial") == {"artifact": descriptor, "omitted": True}
+    assert result.envelope is not None
+    assert result.envelope["issues"] == [OVER_LIMIT.to_wire()]
+    # The request's own limit applies when it is lower than the operator's.
+    small = await publish(harness, b"y" * 10)
+    lowered = await get(harness, small["uri"], delivery="inline", execution={"max_output_bytes": 9})
+    assert completed(lowered, "partial") == {"artifact": small, "omitted": True}
+    # It never raises the operator's limit.
+    raised = await get(harness, descriptor["uri"], delivery="inline", execution={"max_output_bytes": 10**6})
+    assert completed(raised, "partial") == {"artifact": descriptor, "omitted": True}
+    # Nothing was delivered, so neither artifact's life was cut.
+    assert expiry(harness, descriptor["artifact_id"]) == descriptor["expires_at"]
+    assert expiry(harness, small["artifact_id"]) == small["expires_at"]
+
+
+async def test_inline_at_exactly_the_limit_is_returned(harness: Harness) -> None:
+    descriptor = await publish(harness, b"z" * MAX_OUTPUT_BYTES)
+    (content,) = completed(await get(harness, descriptor["uri"], delivery="inline"))["content"]
+    assert content["text"] == "z" * MAX_OUTPUT_BYTES
+
+
+async def test_inline_continuation_is_unsupported(harness: Harness) -> None:
+    descriptor = await publish(harness, b"paged")
+    result = await get(harness, descriptor["uri"], delivery="inline", continuation="next")
+    envelope = result.envelope
+    assert envelope is not None
+    assert envelope["status"] == "failed"
+    assert "result" not in envelope
+    (issue,) = envelope["issues"]
+    assert issue["code"] == IssueCode.UNSUPPORTED_CAPABILITY.value
+    assert issue["retryable"] is False
+    assert expiry(harness, descriptor["artifact_id"]) == descriptor["expires_at"]
+
+
+# Download
+
+
+async def test_download_returns_an_https_url_on_the_request_host_without_secrets(harness: Harness) -> None:
+    descriptor = await publish(harness, b"to download", media_type="application/octet-stream")
+    result = completed(await get(harness, descriptor["uri"], delivery="download"))
+    url = result.pop("download_url")
+    assert result == {"artifact": descriptor}
+    assert url == f"https://{HOST}/api/v1/artifacts/{descriptor['artifact_id']}"
+    parts = urlsplit(url)
+    assert (parts.scheme, parts.netloc, parts.path) == ("https", HOST, f"/api/v1/artifacts/{descriptor['artifact_id']}")
+    assert (parts.query, parts.fragment, parts.username, parts.password) == ("", "", None, None)
+    # A download reference returns no bytes, so the artifact keeps its full life.
+    assert expiry(harness, descriptor["artifact_id"]) == descriptor["expires_at"]
+
+
+async def test_download_without_a_request_host_is_unsupported(harness: Harness) -> None:
+    descriptor = await publish(harness, b"to download")
+    result = await get(harness, descriptor["uri"], delivery="download", host=None)
+    failed_with(
+        result,
+        Issue(IssueCode.UNSUPPORTED_CAPABILITY, "a download URL is not available for this request", retryable=False),
+    )
+
+
+# Refusals
+
+
+def _tamper(path: Path) -> None:
+    path.chmod(0o600)
+    path.write_bytes(b"TAMPERED BYTES")
+    path.chmod(0o400)
+
+
+@pytest.mark.parametrize("delivery", ["reference", "inline", "download"])
+async def test_expired_and_corrupt_and_unknown_answer_with_their_issue(harness: Harness, delivery: str) -> None:
+    expired = await publish(harness, b"expires")
+    harness.clock.advance(LIFETIME_SECONDS)
+    harness.store.expire()
+    corrupt = await publish(harness, b"will be damaged")
+    (file,) = harness.directory.iterdir()
+    _tamper(file)
+    # Delivery is what discovers damage; afterwards every mode answers with it.
+    with pytest.raises(ArtifactRefused):
+        async with harness.store.deliver(APP_A, corrupt["artifact_id"]):
+            pass
+
+    result = await get(harness, expired["uri"], delivery=delivery)
+    assert result.kind is DispatchKind.OUTCOME
+    failed_with(result, Issue(IssueCode.ARTIFACT_EXPIRED, "the artifact has expired", retryable=False))
+
+    result = await get(harness, corrupt["uri"], delivery=delivery)
+    assert result.kind is DispatchKind.OUTCOME
+    failed_with(
+        result,
+        Issue(IssueCode.INTEGRITY_ERROR, "the retained bytes no longer match their recorded digest", retryable=False),
+    )
+
+    unknown = URI_PREFIX + "art_" + secrets.token_urlsafe(32)
+    result = await get(harness, unknown, delivery=delivery)
+    assert result.kind is DispatchKind.NOT_FOUND
+    failed_with(result, NOT_FOUND)
+
+    owned = await publish(harness, b"another owner's", context=APP_B)
+    result = await get(harness, owned["uri"], delivery=delivery)
+    assert result.kind is DispatchKind.NOT_FOUND
+    failed_with(result, NOT_FOUND)
+
+
+async def test_inline_discovers_corruption_and_sends_nothing(harness: Harness) -> None:
+    descriptor = await publish(harness, b"original bytes")
+    (file,) = harness.directory.iterdir()
+    _tamper(file)
+    result = await get(harness, descriptor["uri"], delivery="inline")
+    failed_with(
+        result,
+        Issue(IssueCode.INTEGRITY_ERROR, "the retained bytes no longer match their recorded digest", retryable=False),
+    )
+
+
+async def test_malformed_uris_are_not_found(harness: Harness) -> None:
+    descriptor = await publish(harness, b"well formed")
+    handler = ArtifactGetHandler(harness.store, LIMITS)
+    for uri in malformed_uris(descriptor["uri"]):
+        for delivery in ("reference", "inline", "download"):
+            arguments = {"artifact_uri": uri, "delivery": delivery}
+            called = Invocation(
+                request_id="req_test", tool="artifact_get", arguments=arguments, context=APP_A, host=HOST
+            )
+            outcome = await handler(called)
+            assert outcome.status is Status.FAILED, uri
+            assert outcome.result is None
+            assert list(outcome.issues) == [NOT_FOUND], uri
+            # Through the dispatcher, a URI the schema admits answers 404-style not found; others are invalid.
+            result = await get(harness, uri, delivery=delivery)
+            assert result.kind in (DispatchKind.NOT_FOUND, DispatchKind.INVALID_REQUEST), uri
+            if result.kind is DispatchKind.NOT_FOUND:
+                failed_with(result, NOT_FOUND)
+
+
+# Capabilities
+
+
+def test_capabilities_reports_artifact_get_with_lifetime_grace_and_limits_note() -> None:
+    budget = ByteBudget(1_000_000)
+    note = artifacts_note(ArtifactSettings(600.0, 5.0, 400_000), budget)
+    assert note() == (
+        "artifacts are kept for 600000 ms after they are published, and for at most 5000 ms after an inline "
+        "delivery returns all of their bytes; retained artifacts and retained search results share a limit of "
+        "1000000 bytes, with at most 400000 bytes of artifacts per application"
+    )
+    bare = artifacts_note(ArtifactSettings(1.5, None, None), budget)
+    assert bare() == (
+        "artifacts are kept for 1500 ms after they are published; retained artifacts and retained search "
+        "results share a limit of 1000000 bytes"
+    )
+
+
+async def test_capabilities_get_lists_artifact_get_with_its_note() -> None:
+    budget = ByteBudget(1_000_000)
+    note = artifacts_note(ArtifactSettings(600.0, 5.0, 400_000), budget)
+    handler = CapabilitiesHandler(
+        registry=REGISTRY,
+        # artifact_get needs no provider capability, so no provider is consulted.
+        providers=cast(Any, None),
+        requirements={"capabilities_get": (), "artifact_get": ()},
+        profile_name="full",
+        profile=profile_tools("full"),
+        limits={},
+        notes={"artifact_get": note},
+    )
+    caller = InvocationContext("app-a", None, None, None, permissions=frozenset({"capabilities_get", "artifact_get"}))
+    outcome = await handler(Invocation("req_test", "capabilities_get", {}, caller))
+    assert outcome.result is not None
+    entries = {entry["name"]: entry for entry in outcome.result["capabilities"]}
+    assert entries["artifact_get"] == {"name": "artifact_get", "status": "enabled", "limitations": [note()]}
+    assert handler.advertised("artifact_get")

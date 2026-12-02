@@ -269,3 +269,30 @@ async def test_negotiates_tls_1_3_when_offered(server: RunningServer) -> None:
     )
     assert writer.get_extra_info("ssl_object").version() == "TLSv1.3"
     writer.close()
+
+
+async def test_handler_receives_the_validated_request_host(client: httpx2.AsyncClient, server: RunningServer) -> None:
+    response = await client.post("/api/v1/tools/web_search", json={"query": "x"}, headers=auth())
+    assert response.status_code == 200
+    (call,) = server.handler.calls
+    assert call.host == f"localhost:{server.port}"
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("LOCALHOST", "localhost"),
+        ("127.0.0.1:8443", "127.0.0.1:8443"),
+        ("localhost:@attacker.example", None),
+        ("localhost:84x3", None),
+        ("localhost:", None),
+        ("localhost:123456", None),
+    ],
+)
+async def test_handler_receives_no_host_unless_its_port_is_well_formed(
+    client: httpx2.AsyncClient, server: RunningServer, host: str, expected: str | None
+) -> None:
+    response = await client.post("/api/v1/tools/web_search", json={"query": "x"}, headers={**auth(), "Host": host})
+    assert response.status_code == 200
+    (call,) = server.handler.calls
+    assert call.host == expected

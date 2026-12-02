@@ -15,6 +15,7 @@ uploads) are not registered, so they return 404 instead of a placeholder.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
@@ -28,6 +29,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from grenslan.contracts.envelope import Status
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.server.app_support import (
+    VALIDATED_HOST_KEY,
     IngressSettings,
     RequestAudit,
     authenticate,
@@ -39,6 +41,7 @@ from grenslan.server.app_support import (
     run_while_authorized,
     send_json,
     unauthorized,
+    validated_host,
 )
 from grenslan.server.authenticator import Authenticator
 from grenslan.server.mcp_endpoint import build_mcp_app
@@ -127,7 +130,14 @@ def _rest_endpoint(
             result = await run_while_authorized(
                 authenticator,
                 credential,
-                lambda: dispatcher.invoke_body(tool, body, context, cancellation=cancellation, principal=credential),
+                lambda: dispatcher.invoke_body(
+                    tool,
+                    body,
+                    context,
+                    cancellation=cancellation,
+                    principal=credential,
+                    host=validated_host(request.scope),
+                ),
                 audit,
             )
         if result is None:
@@ -154,6 +164,29 @@ def _host_name(value: bytes) -> str | None:
         end = text.find("]")
         return text[1:end] if end > 0 else None
     return text.rsplit(":", 1)[0] if text.count(":") == 1 else text
+
+
+_PORT = re.compile(r"[0-9]{1,5}")
+
+
+def _authority(value: bytes) -> str | None:
+    """A Host header that passed the gate as ``name`` or ``name:port``; None unless its port is a plain number.
+
+    The gate admits a Host by its name alone, so anything after the name is
+    checked here before the value is used to build a URL on this service.
+    """
+    text = value.decode("ascii").strip().lower()
+    if text.startswith("["):
+        end = text.find("]")
+        name, rest = text[: end + 1], text[end + 1 :]
+    elif text.count(":") <= 1:
+        name, colon, port = text.partition(":")
+        rest = colon + port
+    else:
+        return None
+    if rest and (not rest.startswith(":") or _PORT.fullmatch(rest[1:]) is None or int(rest[1:]) > 65535):
+        return None
+    return name + rest
 
 
 def _count_reason(values: list[bytes]) -> str | None:
@@ -203,6 +236,7 @@ class RequestGate:
             body = {"jsonrpc": "2.0", "error": {"code": -32600, "message": "origin not allowed"}}
             await send_json(send_with_headers, 403, body)
             return
+        scope = {**scope, VALIDATED_HOST_KEY: _authority(hosts[0])}
         await self.app(scope, receive, send_with_headers)
 
 

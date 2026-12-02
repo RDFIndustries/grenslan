@@ -1,0 +1,178 @@
+"""``artifact_get``: a retained artifact as a reference, as bounded inline bytes, or as a download URL (TC-035, TC-036).
+
+``reference`` (the default) returns the artifact's descriptor. ``inline``
+returns the whole of its exact bytes in one ``content`` item when they fit the
+effective output limit, the lower of the request's ``execution.max_output_bytes``
+and the operator's. Text media types that decode as UTF-8 come back as ``text``
+and are counted by their bytes; everything else comes back as
+``inline_base64`` and is counted by its encoded size. An artifact over the
+limit is answered ``partial`` with its descriptor, ``omitted: true`` and an
+issue pointing to ``download``. Inline continuation paging is not supported.
+``download`` returns ``https://<request Host>/api/v1/artifacts/<artifact_id>``,
+built from the Host the ingress gate validated. The URL carries no secret:
+fetching it needs the same credential and identity as this call.
+
+Only an inline answer that returned all of the bytes counts as a delivery,
+which may shorten the artifact's remaining life (AD-430). Every refusal comes
+from the store, so an unknown, malformed, forged or another owner's URI answers
+the same ``not_found``, and an expired, corrupt or missing artifact answers
+with its own issue and no result.
+"""
+
+from __future__ import annotations
+
+import base64
+import math
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+from grenslan.contracts.envelope import Issue, IssueCode, Status
+from grenslan.service.artifacts import (
+    ArtifactRefused,
+    ArtifactSettings,
+    ArtifactStore,
+    Delivery,
+    artifact_id_from_uri,
+    refusal_issue,
+)
+from grenslan.service.budget import ByteBudget
+from grenslan.service.dispatch import Invocation, ToolOutcome
+
+__all__ = ["INLINE_TEXT_TYPES", "ArtifactGetHandler", "artifacts_note", "is_inline_text"]
+
+INLINE_TEXT_TYPES = ("text/*", "application/json", "application/xml", "*/*+json", "*/*+xml")
+"""Media type patterns returned inline as ``text`` when their bytes decode as UTF-8; others go as base64."""
+
+DOWNLOAD_PATH = "/api/v1/artifacts/"
+
+_NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no artifact with this URI is available to this context", retryable=False)
+_OVER_LIMIT = Issue(
+    IssueCode.RESOURCE_LIMIT,
+    "the artifact is larger than the inline output limit; fetch it with delivery download",
+    retryable=False,
+)
+_NO_CONTINUATION = Issue(
+    IssueCode.UNSUPPORTED_CAPABILITY,
+    "inline continuation paging is not supported; fetch the whole artifact with delivery download",
+    retryable=False,
+)
+_NO_HOST = Issue(IssueCode.UNSUPPORTED_CAPABILITY, "a download URL is not available for this request", retryable=False)
+_WHOLE = {"type": "whole"}
+_ORIGINAL_BYTES = {"method": "original_bytes", "kind": "deterministic"}
+
+
+def is_inline_text(media_type: str) -> bool:
+    """Whether ``media_type`` matches one of ``INLINE_TEXT_TYPES``."""
+    main, _, sub = media_type.lower().partition("/")
+    for pattern in INLINE_TEXT_TYPES:
+        pattern_main, _, pattern_sub = pattern.partition("/")
+        if pattern_main not in ("*", main):
+            continue
+        if pattern_sub == "*" or pattern_sub == sub or (pattern_sub.startswith("*+") and sub.endswith(pattern_sub[1:])):
+            return True
+    return False
+
+
+def _encoded_size(size: int) -> int:
+    return 4 * math.ceil(size / 3)
+
+
+def _failed(issue: Issue) -> ToolOutcome:
+    return ToolOutcome(Status.FAILED, issues=[issue])
+
+
+def artifacts_note(settings: ArtifactSettings, budget: ByteBudget) -> Callable[[], str]:
+    """A capabilities note stating how long artifacts are kept and how many bytes may be retained.
+
+    The public ``limits`` object has no fields for retained artifacts, so they
+    are reported as a limitation of ``artifact_get``.
+    """
+    lifetime = f"artifacts are kept for {round(settings.lifetime_seconds * 1000)} ms after they are published"
+    if settings.retain_after_delivery_seconds is not None:
+        grace = round(settings.retain_after_delivery_seconds * 1000)
+        lifetime += f", and for at most {grace} ms after an inline delivery returns all of their bytes"
+    storage = f"retained artifacts and retained search results share a limit of {budget.max_bytes} bytes"
+    if settings.max_bytes_per_application is not None:
+        storage += f", with at most {settings.max_bytes_per_application} bytes of artifacts per application"
+    text = f"{lifetime}; {storage}"
+
+    def note() -> str:
+        return text
+
+    return note
+
+
+class ArtifactGetHandler:
+    def __init__(self, store: ArtifactStore, limits: Mapping[str, Any]) -> None:
+        """``limits`` is the operator's global provider limits; ``max_output_bytes`` bounds inline delivery."""
+        self._store = store
+        self._max_output_bytes = int(limits["max_output_bytes"])
+
+    def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
+        return ()
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        arguments = invocation.arguments
+        if arguments.get("continuation") is not None:
+            return _failed(_NO_CONTINUATION)
+        artifact_id = artifact_id_from_uri(arguments["artifact_uri"])
+        if artifact_id is None:
+            return _failed(_NOT_FOUND)
+        delivery = arguments.get("delivery", "reference")
+        if delivery == "inline":
+            return await self._inline(invocation, artifact_id)
+
+        described = self._store.describe(invocation.context, artifact_id)
+        if described.artifact is None:
+            return _failed(described.issue or _NOT_FOUND)
+        refused = refusal_issue(described.artifact["availability"])
+        if refused is not None:
+            return _failed(refused)
+        if delivery == "download":
+            if invocation.host is None:
+                return _failed(_NO_HOST)
+            url = "https://" + invocation.host + DOWNLOAD_PATH + artifact_id
+            return ToolOutcome(Status.COMPLETED, result={"artifact": described.artifact, "download_url": url})
+        return ToolOutcome(Status.COMPLETED, result={"artifact": described.artifact})
+
+    def _limit(self, invocation: Invocation) -> int:
+        requested = invocation.arguments.get("execution", {}).get("max_output_bytes")
+        return self._max_output_bytes if requested is None else min(int(requested), self._max_output_bytes)
+
+    async def _inline(self, invocation: Invocation, artifact_id: str) -> ToolOutcome:
+        limit = self._limit(invocation)
+        try:
+            async with self._store.deliver(invocation.context, artifact_id) as delivery:
+                content = await self._content(delivery, limit)
+                if content is None:
+                    result = {"artifact": delivery.descriptor, "omitted": True}
+                    return ToolOutcome(Status.PARTIAL, result=result, issues=[_OVER_LIMIT])
+                delivery.complete()
+                descriptor = delivery.descriptor
+        except ArtifactRefused as refused:
+            return _failed(refused.issue)
+        # Completing the delivery may have shortened the artifact's life; report it as it now stands.
+        current = self._store.describe(invocation.context, artifact_id).artifact
+        return ToolOutcome(Status.COMPLETED, result={"artifact": current or descriptor, "content": [content]})
+
+    @staticmethod
+    async def _content(delivery: Delivery, limit: int) -> dict[str, Any] | None:
+        """The whole artifact as one ``Content`` item, or None when it does not fit ``limit``."""
+        text_type = is_inline_text(delivery.media_type)
+        if delivery.size > limit or (not text_type and _encoded_size(delivery.size) > limit):
+            return None
+        data = await delivery.read_all()
+        item: dict[str, Any] = {
+            "media_type": delivery.media_type,
+            "locator": dict(_WHOLE),
+            "processing": dict(_ORIGINAL_BYTES),
+        }
+        if text_type:
+            try:
+                item["text"] = data.decode("utf-8")
+                return item
+            except UnicodeDecodeError:
+                if _encoded_size(delivery.size) > limit:
+                    return None
+        item["inline_base64"] = base64.b64encode(data).decode("ascii")
+        return item
