@@ -224,6 +224,26 @@ Limitations:
 - URLs longer than 8,192 characters are left unchanged.
 - Patterns are matched case-insensitively with Python's regular expressions, which accept the ClearURLs patterns; a rule relying on a JavaScript-only feature fails validation rather than behaving differently.
 
+## 7c. Artifact store
+
+Retained originals (R07.1; [RETRIEVAL-VALIDATION.md](RETRIEVAL-VALIDATION.md) Section 10) are held under the `cache` section of the provider configuration. Existing fields apply; two optional fields are new.
+
+| Field | Value | Effect |
+|---|---|---|
+| `cache.artifact_lifetime_ms` | integer | An artifact is deleted this long after it is published. |
+| `cache.max_bytes` | integer | One byte budget shared by retained search results and artifacts. A publication that would pass it is refused with `resource_limit`; nothing is evicted to make room. |
+| `cache.artifact_retain_after_delivery_ms` | integer ≥ 0, optional | When an artifact has been delivered completely, its remaining life is cut to this long, if that is shorter. Absent: delivery does not shorten the life. `0`: the artifact is released as soon as the delivery ends. |
+| `cache.max_artifact_bytes_per_application` | integer ≥ 1 and at most `cache.max_bytes`, optional | The most artifact bytes one application may hold at once. Absent: only `cache.max_bytes` applies. A value above `cache.max_bytes` is rejected when the configuration is loaded. |
+
+Both new fields are in `PROVIDER_CONFIG_SCHEMA.json` in `docs/contracts/` and in the packaged copy in `src/grenslan/config/`, which a test keeps identical. `examples/providers.yaml` shows them.
+
+**Artifact root.** The store keeps its files in a directory of its own, `grenslan-artifacts-<pid>-<random>`, mode 0700, in the system temporary directory (`TMPDIR`). Files are mode 0600 while being written and 0400 once published. The reference deployment points this at memory-backed or container-local storage that is not kept across restarts. Two rules follow from the cleanup at startup:
+
+- A directory whose process no longer exists is removed.
+- A directory that carries this process's own pid but was not created by it is treated as left by an earlier process with the same pid, and removed.
+
+The second rule means the artifact root must not be shared between service processes in different pid namespaces, for example containers that mount one host directory as their temporary directory: each would see the other's live directory as a stale one with its own pid and delete it. Give each container its own temporary directory.
+
 ## 8. Commands
 
 **D6.**

@@ -126,6 +126,7 @@ def expiry(h: Harness, artifact_id: str) -> str:
 # Reference
 
 
+@pytest.mark.gate("R-G19")
 async def test_reference_returns_the_descriptor(harness: Harness) -> None:
     descriptor = await publish(harness, b"retained bytes")
     assert completed(await get(harness, descriptor["uri"])) == {"artifact": descriptor}
@@ -141,6 +142,7 @@ async def test_reference_returns_the_descriptor(harness: Harness) -> None:
     "media_type",
     ["text/plain", "text/html", "application/json", "application/xml", "application/ld+json", "image/svg+xml"],
 )
+@pytest.mark.gate("R-G19")
 async def test_inline_text_within_limit_returns_text_and_marks_delivery(harness: Harness, media_type: str) -> None:
     text = "héllo wörld ✓"
     descriptor = await publish(harness, text.encode(), media_type=media_type)
@@ -172,6 +174,7 @@ async def test_inline_text_that_is_not_utf8_returns_base64(harness: Harness) -> 
     ]
 
 
+@pytest.mark.gate("R-G19")
 async def test_inline_image_returns_base64_counting_encoded_size(harness: Harness) -> None:
     data = b"\x89PNG\r\n\x1a\n" + secrets.token_bytes(301)
     encoded = 4 * math.ceil(len(data) / 3)
@@ -191,6 +194,7 @@ async def test_inline_image_returns_base64_counting_encoded_size(harness: Harnes
     assert completed(short, "partial") == {"artifact": other, "omitted": True}
 
 
+@pytest.mark.gate("R-G19")
 async def test_inline_over_limit_is_partial_with_omitted_and_no_delivery(harness: Harness) -> None:
     descriptor = await publish(harness, b"x" * (MAX_OUTPUT_BYTES + 1))
     result = await get(harness, descriptor["uri"], delivery="inline")
@@ -231,6 +235,7 @@ async def test_inline_continuation_is_unsupported(harness: Harness) -> None:
 # Download
 
 
+@pytest.mark.gate("R-G19")
 async def test_download_returns_an_https_url_on_the_request_host_without_secrets(harness: Harness) -> None:
     descriptor = await publish(harness, b"to download", media_type="application/octet-stream")
     result = completed(await get(harness, descriptor["uri"], delivery="download"))
@@ -263,6 +268,7 @@ def _tamper(path: Path) -> None:
 
 
 @pytest.mark.parametrize("delivery", ["reference", "inline", "download"])
+@pytest.mark.gate("R-G19")
 async def test_expired_and_corrupt_and_unknown_answer_with_their_issue(harness: Harness, delivery: str) -> None:
     expired = await publish(harness, b"expires")
     harness.clock.advance(LIFETIME_SECONDS)
@@ -297,6 +303,7 @@ async def test_expired_and_corrupt_and_unknown_answer_with_their_issue(harness: 
     failed_with(result, NOT_FOUND)
 
 
+@pytest.mark.gate("R-G19")
 async def test_inline_discovers_corruption_and_sends_nothing(harness: Harness) -> None:
     descriptor = await publish(harness, b"original bytes")
     (file,) = harness.directory.iterdir()

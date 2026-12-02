@@ -72,6 +72,7 @@ def utc(seconds: float) -> str:
     return datetime.fromtimestamp(seconds, UTC).isoformat().replace("+00:00", "Z")
 
 
+@pytest.mark.gate("R-G18")
 async def test_two_observations_of_identical_bytes_get_distinct_capture_ids_and_one_source_id(
     harness: Harness,
 ) -> None:
@@ -110,6 +111,7 @@ async def test_two_observations_of_identical_bytes_get_distinct_capture_ids_and_
     assert "media_type" not in first.to_wire(cache_status="live")
 
 
+@pytest.mark.gate("R-G19")
 async def test_published_descriptor_is_a_valid_artifact_with_the_computed_digest(harness: Harness) -> None:
     capture = harness.store.open_capture(APP_A, facts())
     published = await harness.store.publish(
@@ -175,6 +177,7 @@ async def test_publish_without_fetch_permission_is_refused_before_reading_bytes(
     assert list(harness.directory.iterdir()) == []
 
 
+@pytest.mark.gate("R-G22")
 async def test_publish_over_the_application_share_is_refused_and_keeps_existing(tmp_path: Path) -> None:
     h = make_harness(tmp_path, per_application=10)
     try:
@@ -201,6 +204,7 @@ async def test_publish_over_the_application_share_is_refused_and_keeps_existing(
         await h.store.shutdown(drain_seconds=0)
 
 
+@pytest.mark.gate("R-G22")
 async def test_publish_over_the_total_budget_is_refused_never_evicting(tmp_path: Path) -> None:
     h = make_harness(tmp_path, total_bytes=10)
     try:
@@ -227,6 +231,7 @@ class _Broken(Exception):
 
 
 @pytest.mark.parametrize("ending", ["raises", "cancelled"])
+@pytest.mark.gate("R-G22")
 async def test_a_failed_publish_leaves_no_record_file_or_budget(
     harness: Harness, monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
@@ -263,6 +268,7 @@ async def test_a_failed_publish_leaves_no_record_file_or_budget(
     artifact_of(await publish(harness, b"fits"))
 
 
+@pytest.mark.gate("R-G19")
 async def test_describe_by_another_owner_or_unknown_or_forged_id_is_the_same_not_found(harness: Harness) -> None:
     artifact_id = artifact_of(await publish(harness, b"private"))["artifact_id"]
     assert isinstance(artifact_id, str)
@@ -336,6 +342,7 @@ def _dead_pid() -> int:
     return child.pid
 
 
+@pytest.mark.gate("R-G22")
 async def test_startup_removes_directories_of_dead_processes_only(tmp_path: Path) -> None:
     dead = tmp_path / f"grenslan-artifacts-{_dead_pid()}-0123456789abcdef"
     live = tmp_path / f"grenslan-artifacts-{os.getppid()}-fedcba9876543210"
@@ -361,6 +368,7 @@ async def test_startup_removes_directories_of_dead_processes_only(tmp_path: Path
         await h.store.shutdown(drain_seconds=0)
 
 
+@pytest.mark.gate("R-G22")
 async def test_shutdown_refuses_publish_and_removes_the_directory(harness: Harness) -> None:
     artifact_id = artifact_of(await publish(harness, b"kept until shutdown"))["artifact_id"]
     directory = harness.directory
@@ -400,6 +408,7 @@ def _refusal(error: pytest.ExceptionInfo[ArtifactRefused]) -> Issue:
     return error.value.issue
 
 
+@pytest.mark.gate("R-G19")
 async def test_deliver_yields_exact_bytes_and_digest(harness: Harness) -> None:
     pieces = [b"first ", b"second ", bytes(range(256)) * 300]
     published = artifact_of(await publish(harness, pieces))
@@ -429,6 +438,7 @@ async def test_deliver_yields_exact_bytes_and_digest(harness: Harness) -> None:
     assert _refusal(refused) == NOT_FOUND
 
 
+@pytest.mark.gate("R-G19")
 async def test_an_expired_artifact_is_refused_as_expired(harness: Harness) -> None:
     artifact_id = artifact_of(await publish(harness, b"old"))["artifact_id"]
     harness.clock.advance(LIFETIME_SECONDS)
@@ -457,6 +467,8 @@ def _tamper(path: Path) -> None:
     ],
     ids=["overwritten", "unlinked"],
 )
+@pytest.mark.gate("R-G19")
+@pytest.mark.gate("R-G22")
 async def test_tampered_or_missing_bytes_are_never_served(
     harness: Harness, damage: Callable[[Path], None], code: IssueCode, message: str, availability: str
 ) -> None:
@@ -484,6 +496,7 @@ async def test_tampered_or_missing_bytes_are_never_served(
 
 
 @pytest.mark.parametrize("ending", ["expiry", "release"])
+@pytest.mark.gate("R-G19")
 async def test_an_active_read_outlives_expiry_and_release(tmp_path: Path, ending: str) -> None:
     h = make_harness(tmp_path, retain_after_delivery=0)
     try:
@@ -572,6 +585,7 @@ async def test_without_a_delivery_grace_complete_changes_nothing(harness: Harnes
     assert harness.store.describe(APP_A, artifact_id).artifact == published  # type: ignore[arg-type]
 
 
+@pytest.mark.gate("R-G19")
 async def test_recheck_deletes_artifacts_whose_publisher_no_longer_reaches_the_owner(harness: Harness) -> None:
     owner = owner_of(APP_A)
     harness.reach.reaching = {("kept", owner), ("revoked", owner)}
@@ -651,6 +665,7 @@ async def test_startup_treats_an_impossible_pid_as_a_dead_process(tmp_path: Path
         await h.store.shutdown(drain_seconds=0)
 
 
+@pytest.mark.gate("R-G22")
 async def test_startup_removes_an_earlier_process_leftover_that_reused_this_pid(tmp_path: Path) -> None:
     leftover = tmp_path / f"grenslan-artifacts-{os.getpid()}-0123456789abcdef"
     leftover.mkdir(mode=0o700)
@@ -670,6 +685,7 @@ async def test_startup_removes_an_earlier_process_leftover_that_reused_this_pid(
         await first.store.shutdown(drain_seconds=0)
 
 
+@pytest.mark.gate("R-G22")
 async def test_a_publish_in_flight_during_shutdown_stops_and_releases_its_bytes(harness: Harness) -> None:
     sent = asyncio.Event()
     resume = asyncio.Event()

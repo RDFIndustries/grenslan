@@ -1015,3 +1015,104 @@ Every negative assertion listed for the four gates passed. Each gate is NOT RUN 
 - **R-G24:** T-385 needs `web_open` and navigation (R05.2, R08), and its SDK and CLI part is PRP-006-INTEGRATION; T-386 batches need `web_open` (R08); T-450 needs `web_open`, navigation and artifacts; T-481–484 need the retrieval tools; T-494 and T-495 are shown end to end at integration (R10), T-497 and T-498 need artifact delivery (R07), and the HTTPS and legacy-transport regressions for retrieval tools run at integration (R10).
 
 `ACCEPTANCE-STATUS.md` changes no status: no criterion becomes verified while its gate is NOT RUN, and every affected criterion was already partial or stays unverified. The counts stay 12 verified, 70 partial and 42 unverified, of 124. The rows of T-386, T-420, T-424 and T-445 add the R05.1 evidence above to what they show, and the remaining work named in the rows of T-393 and T-425 now points at R05.2.
+
+## 10. R07.1: artifact store and minimum delivery
+
+R07 is split into R07.1, recorded here, and the later work that publishes artifacts from real producers (§10.2). R07.1 builds the store that retains published originals under an owner-scoped `grenslan://artifacts/<artifact_id>` URI, and the three ways a consumer fetches them: `artifact_get` (TC-006), the HTTPS download route and MCP `resources/read` (TC-036). No tool publishes into the store yet: the producers are R05.2, R06 and R08 (§10.3), so every test publishes bytes it supplies itself.
+
+Requirements implemented, in part: AD-391 to AD-395 (retained originals, references instead of forced content, resolvable authorized URIs), AD-397 (artifacts scoped to their authorized context; an ID grants no access), AD-405 (revocation of active protected work), AD-408 (bounded retention) and AD-430 (HTTPS artifact delivery). Contract: TC-006, TC-009, TC-035, TC-036 and TC-048. Criteria: portions of T-399, T-412, T-413, T-417, T-421, T-422, T-439, T-440, T-487 and T-490. Gates: R-G18, R-G19 and R-G22, each in part (§10.4).
+
+### 10.1 Behaviour
+
+| Part | Module | Role |
+|---|---|---|
+| Artifact store | `src/grenslan/service/artifacts.py` | `ArtifactStore`: captures, publication, descriptors, verified delivery, lifetime, revocation and shutdown |
+| Byte budget | `src/grenslan/service/budget.py` | `ByteBudget`: one total shared by retained search results and artifacts |
+| `artifact_get` | `src/grenslan/service/artifact_tools.py` | The handler for the three delivery modes; `inline_payload` shared with MCP reads |
+| Dispatch | `src/grenslan/service/dispatch.py` | `ToolDispatcher.transfer`: an admitted, tracked transfer; the checked `Host` reaches the handler |
+| HTTPS route | `src/grenslan/server/app.py` | `GET /api/v1/artifacts/{artifact_id}` |
+| MCP resources | `src/grenslan/server/mcp_endpoint.py` | `resources/read` for `grenslan://artifacts/…`; an empty `resources/list` |
+| Shared transfer | `src/grenslan/server/app_support.py` | `transfer_artifact`: admission, verified delivery, cancellation and refusals for the route and for MCP reads |
+| Configuration | `PROVIDER_CONFIG_SCHEMA.json` (both copies), `SERVICE-CONFIGURATION.md` §7c | Two optional `cache` fields (§10.2) |
+
+**Scope.** An artifact is visible only to the exact context that owns it (application, user, agent and instance), and only while that context may call `artifact_get`. Every other lookup gets the same `not_found` issue (`retryable: false`, "no artifact with this URI is available to this context"): another owner's artifact, one that belongs to a context that lost the permission, an unknown ID, a forged or malformed URI, an artifact that was forgotten, and an ID from before a restart. Over HTTPS all of these are the same 404 body; over MCP they are one resource-not-found error. A hash or a URI is not authorization.
+
+**Publishing.** A producer opens a capture per observation and receives a new `capture_id` (`cap_` and 16 random bytes) every time, even for identical bytes, and a `source_id` (`src_` and 16 random bytes) that stays the same for one owner and final URL while the store remembers it (at most 65,536 sources, least recently used forgotten first). It then publishes each artifact of the capture. The store writes the bytes to a new file in its own directory while hashing them, so the size and SHA-256 are always the store's own computation. The `artifact_id` is `art_` and 32 random bytes, unrelated to any internal name, and the URI is `grenslan://artifacts/<artifact_id>`. Only originals are published (`representation: original`, origin `web`). A publication is refused, in this order, when the store is shutting down (`provider_unavailable`, retryable), when the caller's context may not fetch artifacts (`artifact_unavailable`; the bytes are not read) and when a limit would be passed (`resource_limit`, retryable). A publication that fails or is cancelled removes its partial file and releases what it reserved.
+
+**The three paths.**
+
+- `artifact_get` with `delivery: reference` (the default) answers the descriptor: URI, media type, size, SHA-256, `expires_at`, capture and availability. `inline` returns the bytes in the answer only within the effective output limit, the smaller of the request's `max_output_bytes` and the service's: text types that decode as UTF-8 (`text/*`, JSON and XML types) as `text`, counted by bytes, everything else as base64, counted at its encoded size. Over the limit the answer is `partial`, carries the descriptor with `omitted: true` and a `resource_limit` issue, and is not a delivery. `download` answers `https://<host>/api/v1/artifacts/<artifact_id>` on the validated request host, with no token in it; without a well-formed host there is no URL (`unsupported_capability`). `continuation` is `unsupported_capability` (§10.3). An expired, corrupt or unavailable artifact answers `failed` with its own issue in every mode.
+- `GET /api/v1/artifacts/{artifact_id}` authenticates as a tool call does and streams the exact bytes. Headers: `Content-Type`, `Content-Length`, `Repr-Digest: sha-256=:…:` (RFC 9530), `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store` and `Content-Security-Policy: sandbox; default-src 'none'`. Refusals are answered before any success status and carry the failed envelope: 401 (challenged), 403 (the credential lacks `artifact_get`), 404, 409 (corrupt), 410 (expired), 429 with `Retry-After` (admission full) and 503 (unavailable, outside the profile, or the service is draining). `HEAD` answers 405, because it would read without delivering.
+- MCP `resources/read` of the same URI returns `text` for text types and a `blob` otherwise, within the output limit. `resources/list` is empty: artifacts are never enumerated. Not-found is `-32602` "resource not found" with the requested URI in `data`, as the pinned 2026-07-28 specification requires (SEP-2164; `-32002` is retired). Over the limit is `-32602` with a message that names the HTTPS download. Expired, corrupt and unavailable answer `-32602` with the store's message. A full admission is `-32600` "busy; retry later", a drain `-32600` "the service is shutting down; retry later" and a revoked credential `-32600` "the credential is no longer authorized".
+
+The route and MCP reads run the same admitted transfer: a slot of `artifact_get` admission, then verified delivery, in one task, so a drain, a revoked credential or a disconnect cancels the read.
+
+**Integrity.** Before anything is yielded, delivery opens the file, re-hashes the open descriptor and compares size and digest with the record. A mismatch marks the artifact `corrupt` and a missing file `unavailable`; either way its bytes are removed and released, and the read is refused. The bytes are then read from the descriptor that was verified. A read that comes up short mid-stream is an abort, so a partial artifact is never presented as whole. A transfer that has sent no chunk for `limits.timeout_ms` is aborted; it has no total deadline.
+
+**Lifetime and release after delivery.** An artifact expires `cache.artifact_lifetime_ms` after publication: its file is deleted and its bytes released. The record is remembered as expired (or corrupt, or unavailable) for another lifetime, at most 1,024 such records, so the answer is `expired` rather than `not_found` for a while. A delivery that sent every byte shortens the remaining life to `cache.artifact_retain_after_delivery_ms`, never lengthening it. A delivery that is refused, over the limit, cancelled, revoked or stalled is not a delivery. The expiry timer follows the shortened life.
+
+**Limits.** One `ByteBudget` (`cache.max_bytes`) is shared by retained search results and artifacts, and each application's artifacts are also held to `cache.max_artifact_bytes_per_application`. Bytes are reserved chunk by chunk as they arrive, so a publication stops at the first chunk that would not fit, answers `resource_limit` with one message for every limit (a caller cannot learn another application's usage), and nothing is evicted. The search cache evicts only its own entries to make room for itself. At most 65,536 artifacts are live.
+
+**Active reads.** While a delivery is open, expiry, release after delivery, corruption found by another reader and revocation take the artifact out of the index but leave its file and its accounted bytes until the last reader ends. The file is then unlinked and the bytes released exactly once.
+
+**Revocation.** Each credential or token replacement re-checks every artifact, live or remembered, with `Reach.still_reaches` for `artifact_get`. An artifact whose publishing principal no current authority reaches is deleted and reads as `not_found`. A transfer in progress is cancelled when its credential is no longer authorized, and the response is aborted before its body is complete.
+
+**Restart and shutdown.** Nothing survives a restart; an ID from before one reads as `not_found`. The store keeps its files in `grenslan-artifacts-<pid>-<random>`, mode 0700, in the system temporary directory; files are 0600 while written and 0400 once published. At startup, directories of processes that no longer exist are removed, and so are directories named with this process's own pid that this process did not create. The artifact root must therefore not be shared between service processes in different pid namespaces (`SERVICE-CONFIGURATION.md` §7c). At shutdown, after the dispatcher has drained, the store refuses new publications, waits for active reads up to the shutdown grace, releases every byte and deletes its directory. A publication still running then stops and releases only its own bytes.
+
+**What appears in output.** No file path, internal file name or staging handle appears in any answer, header, issue or log line. Issue codes come only from the adopted set. An aborted transfer is logged by uvicorn as an incomplete response, with no paths. `capabilities_get` lists `artifact_get` with the lifetime, the delivery grace and the byte limits in its limitations.
+
+### 10.2 Maintainer decisions (2026-12-02)
+
+- Work order: R07.1, then R05.2, then the client reference, then R06.
+- Consumers pull `grenslan://` URIs; Grenslan never pushes an artifact to a consumer.
+- A completed delivery shortens the artifact's remaining life to `cache.artifact_retain_after_delivery_ms`.
+- A full store refuses new publications and never evicts a retained artifact.
+- `cache.max_artifact_bytes_per_application` caps one application's artifact bytes.
+- Contract change: two optional fields in `Cache` of `PROVIDER_CONFIG_SCHEMA.json`, in both `docs/contracts/` and the packaged `src/grenslan/config/` copy: `artifact_retain_after_delivery_ms` (integer, minimum 0) and `max_artifact_bytes_per_application` (integer, minimum 1, and at most `max_bytes`; configuration load rejects a larger value). `examples/providers.yaml` shows both.
+
+Further implementation choices: MCP not-found is the pinned specification's `-32602` (above); the shared byte budget makes the search cache evict only its own entries; `FOUNDATION-HANDOFF.md` stays the foundation milestone's record (its statement that `resources/read` serves nothing describes that milestone) and this section records the current state.
+
+### 10.3 Limitations
+
+- No producer publishes into the store. The original and screenshot producers are R05.2 and R06, and `web_open` originals are R08. Every test supplies its own bytes.
+- Only originals are published; deterministic representations and derived interpretations are later.
+- There is no inline continuation: `continuation` is `unsupported_capability`, and an inline answer over the limit omits the bytes and points to the download. HTTP range requests are not supported.
+- Nothing survives a restart or a container replacement, and an expired reference is not a permanent citation resolver.
+- There is no explicit release call; an artifact ends by expiry, by release after delivery, by revocation or at shutdown.
+- A malformed `Host` port still passes the ingress gate, which checks only the name (for example `localhost:@attacker.example`). A download URL is built only from a name or a name with a port of 1 to 5 digits, so such a request gets no URL. Rejecting these at the gate is a maintainer decision.
+- With `artifact_retain_after_delivery_ms: 0`, an inline answer reports the descriptor as `expired`, because the artifact has just reached its shortened life.
+- Revocation during an MCP read and an admission "busy" refusal for MCP reads use the HTTPS route's code path but have no MCP integration test. A drain during an MCP read has one.
+- A client that disconnects while the final chunk is held by backpressure may still count as a delivery.
+- A read in progress is not protected against its file being overwritten in place; corruption is found when the next delivery verifies it.
+
+### 10.4 Tests, commands and results
+
+Tests added for R07.1:
+
+| Area | Tests |
+|---|---|
+| Store (`tests/unit/service/test_artifacts.py`, fake clock and permissions, real files) | 36 tests, including `test_two_observations_of_identical_bytes_get_distinct_capture_ids_and_one_source_id`, `test_published_descriptor_is_a_valid_artifact_with_the_computed_digest` (validated against the packaged `TOOL_SCHEMAS.json`), `test_publish_without_fetch_permission_is_refused_before_reading_bytes`, `test_publish_over_the_application_share_is_refused_and_keeps_existing`, `test_publish_over_the_total_budget_is_refused_never_evicting`, `test_a_failed_publish_leaves_no_record_file_or_budget`, `test_describe_by_another_owner_or_unknown_or_forged_id_is_the_same_not_found`, `test_expiry_removes_bytes_then_reports_expired_then_not_found`, `test_files_are_owner_only_and_read_only_once_published`, `test_startup_removes_directories_of_dead_processes_only`, `test_startup_removes_an_earlier_process_leftover_that_reused_this_pid`, `test_startup_treats_an_impossible_pid_as_a_dead_process`, `test_deliver_yields_exact_bytes_and_digest`, `test_tampered_or_missing_bytes_are_never_served`, `test_an_active_read_outlives_expiry_and_release`, `test_complete_shortens_life_to_the_delivery_grace_but_never_lengthens_it`, `test_recheck_deletes_artifacts_whose_publisher_no_longer_reaches_the_owner`, `test_shutdown_waits_for_active_reads_up_to_the_drain_bound`, `test_a_publish_in_flight_during_shutdown_stops_and_releases_its_bytes` and `test_publish_closes_the_producers_chunks_whatever_the_outcome` |
+| `artifact_get` (`tests/unit/service/test_artifact_tools.py`) | 21 tests, including `test_reference_returns_the_descriptor`, `test_inline_text_within_limit_returns_text_and_marks_delivery`, `test_inline_image_returns_base64_counting_encoded_size`, `test_inline_over_limit_is_partial_with_omitted_and_no_delivery`, `test_inline_at_exactly_the_limit_is_returned`, `test_inline_continuation_is_unsupported`, `test_download_returns_an_https_url_on_the_request_host_without_secrets`, `test_expired_and_corrupt_and_unknown_answer_with_their_issue` (all three modes), `test_inline_discovers_corruption_and_sends_nothing` and the capabilities entry |
+| Byte budget (`tests/unit/service/test_byte_budget.py`, `tests/unit/search/test_paging_and_cache.py`) | 4 budget tests, and `test_search_cache_evicts_its_own_entries_to_fit_the_shared_budget`, `test_search_cache_never_takes_bytes_held_by_another_budget_user`, `test_search_cache_releases_bytes_when_entries_expire` |
+| Dispatch (`tests/unit/service/test_dispatch.py`) | `test_transfer_takes_an_admission_slot_and_is_tracked_for_drain`, `test_transfer_is_refused_when_forbidden_or_outside_the_profile`, `test_transfer_is_refused_as_unavailable_once_admission_closes` |
+| Configuration (`tests/unit/config/test_provider_config.py`) | `test_cache_artifact_fields_are_optional`, `test_cache_artifact_fields_are_accepted`, `test_per_application_artifact_bytes_above_max_bytes_is_rejected`, `test_negative_retain_after_delivery_is_rejected`, `test_zero_per_application_artifact_bytes_is_rejected` |
+| HTTPS (`tests/integration/ingress/test_artifacts_http.py`, real runner over local HTTPS) | 11 tests: exact bytes with digest and safe headers (and `HEAD` 405), the same 404 for another application, another user and an unknown ID, malformed IDs, 401 and 403 and 503 outside the profile, 410 and 409, release after the delivery grace, revocation mid-stream, a stalled transfer aborted while a slow one has no total deadline, the download URL from `artifact_get` resolving, and a drain during verification answering 503 |
+| MCP (`tests/integration/ingress/test_artifacts_mcp.py`) | 7 tests: text and blob reads with the advertised capability, the same resource-not-found for another owner and an unknown URI, over-limit reads pointing at the download, an empty `resources/list`, a read marking delivery, corrupt and missing bytes without paths, and a drain during verification |
+| Host plumbing (`tests/integration/ingress/test_rest.py`, `test_mcp.py`) | `test_handler_receives_the_validated_request_host`, `test_handler_receives_no_host_unless_its_port_is_well_formed`, and the MCP call carrying the validated host |
+
+Test counts: the suite collects 2,749 tests; 2,683 run on the host and 66 browser-marked ones skip.
+
+| Command | Result |
+|---|---|
+| `uv run pytest -q`, on the tree of `2b3a982` with the gate markers, gate manifest and documentation of this section uncommitted | Exit 0: 2683 passed, 66 skipped, 631.0 s. The gate markers were added while this run was collecting; the next run includes them |
+| `scripts/check.sh -q`, same tree with the markers | Exit 0 (lock, ruff check, ruff format, mypy, AppArmor profile check): 2683 passed, 66 skipped, 639.1 s |
+| `uv run pytest tests/unit/test_acceptance_status.py -q` | 3 passed |
+| `scripts/gate-evidence.sh --milestone retrieval --gate R-G18 --gate R-G19 --gate R-G22` | Exit 0. [`RETRIEVAL-GATES-2026-12-02-partial-5.md`](evidence/RETRIEVAL-GATES-2026-12-02-partial-5.md) (the tool wrote it as `-partial.md`; it was renamed to continue the numbering), `git_commit` `2b3a982`, tree not clean (the files of this section). **R-G18 NOT RUN** (1 test passing, 0 failing), **R-G19 NOT RUN** (35 / 0), **R-G22 NOT RUN** (12 passing, 0 failing, 4 not run: the browser-marked session tests, which skip on the host and were not run again for this change). No row failed |
+
+Every negative assertion listed for the three gates passed. Each gate is NOT RUN only because of its `[[unverified]]` entries:
+
+- **R-G18:** the hit, revalidate, cache-only and fresh-independent outcomes of retrieved pages (T-437–438) need `web_open` (R08), and capture IDs are shown only for published artifacts (T-399; the producers are R05.2, R06 and R08).
+- **R-G19:** no producer publishes originals or screenshots yet (T-417 and T-439–440: R05.2 and R06; `web_open` originals, T-497–498: R08).
+- **R-G22:** T-424 (the closure of a browser session leaves its retained artifact alone) needs a producer that publishes from a session (R05.2); T-436 is R09 and R10; T-439–440 interrupted staging by real producers is R05.2 and R06; T-445 is as in §9.4.
+
+`ACCEPTANCE-STATUS.md` records the evidence of T-399, T-412, T-413, T-417, T-421, T-422, T-439, T-440, T-487 and T-490. T-412, T-417, T-439, T-440 and T-487 move from unverified to partial, since executed tests now show a portion of each; no criterion becomes verified while its gate is NOT RUN. The counts are 12 verified, 75 partial and 37 unverified, of 124.
