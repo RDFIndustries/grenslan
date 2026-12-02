@@ -17,8 +17,9 @@ from grenslan.server.auth import AuthenticationFailed, ContextRejected, establis
 from grenslan.server.authenticator import Authenticator, Principal
 from grenslan.server.oauth import TokenPrincipal
 from grenslan.server.security_events import SecurityEvent, SecurityLog
+from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactRefused, ArtifactStore, Delivery
 from grenslan.service.context import InvocationContext
-from grenslan.service.dispatch import DispatchKind, DispatchResult
+from grenslan.service.dispatch import DispatchKind, DispatchResult, ToolDispatcher, TransferRefused
 from grenslan.service.execution import CancelReason, InvocationCancellation
 
 VALIDATED_HOST_KEY = "grenslan.validated_host"
@@ -187,3 +188,39 @@ async def cancel_on_disconnect(receive: Receive, cancellation: InvocationCancell
             yield
         finally:
             group.cancel_scope.cancel()
+
+
+async def transfer_artifact[T](
+    dispatcher: ToolDispatcher,
+    store: ArtifactStore,
+    context: InvocationContext,
+    artifact_id: str,
+    cancellation: InvocationCancellation,
+    body: Callable[[Delivery], Awaitable[T]],
+) -> T | TransferRefused | ArtifactRefused | None:
+    """Run ``body`` on one artifact's verified delivery, admitted as ``artifact_get`` work.
+
+    The transfer holds an admission slot and is tracked for the shutdown
+    drain. ``body`` is stopped when ``cancellation`` is signalled (a drain or a
+    disconnect); the result is then None. A refusal found before ``body``
+    starts is returned, outside the task group, for the caller to answer.
+    """
+    outcome: T | TransferRefused | ArtifactRefused | None = None
+    async with anyio.create_task_group() as group:
+
+        async def stop_when_cancelled() -> None:
+            await cancellation.wait()
+            group.cancel_scope.cancel()
+
+        group.start_soon(stop_when_cancelled)
+        try:
+            async with (
+                dispatcher.transfer(ARTIFACT_TOOL, context, cancellation),
+                store.deliver(context, artifact_id) as delivery,
+            ):
+                outcome = await body(delivery)
+        except (TransferRefused, ArtifactRefused) as refused:
+            outcome = refused
+        finally:
+            group.cancel_scope.cancel()
+    return outcome

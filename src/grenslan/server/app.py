@@ -46,6 +46,7 @@ from grenslan.server.app_support import (
     record_refusal,
     run_while_authorized,
     send_json,
+    transfer_artifact,
     unauthorized,
     validated_host,
 )
@@ -281,25 +282,14 @@ class _ArtifactDownload:
         send: Send,
     ) -> TransferRefused | ArtifactRefused | None:
         """Admit, verify and stream; a refusal found before anything was sent is returned for the caller to answer."""
-        refusal: TransferRefused | ArtifactRefused | None = None
-        async with anyio.create_task_group() as group:
-
-            async def stop_when_cancelled() -> None:
-                await cancellation.wait()
-                group.cancel_scope.cancel()
-
-            group.start_soon(stop_when_cancelled)
-            try:
-                async with (
-                    self._dispatcher.transfer(ARTIFACT_TOOL, context, cancellation),
-                    self._store.deliver(context, artifact_id) as delivery,
-                ):
-                    await self._stream(delivery, cancellation, send)
-            except (TransferRefused, ArtifactRefused) as refused:
-                refusal = refused
-            finally:
-                group.cancel_scope.cancel()
-        return refusal
+        return await transfer_artifact(
+            self._dispatcher,
+            self._store,
+            context,
+            artifact_id,
+            cancellation,
+            lambda delivery: self._stream(delivery, cancellation, send),
+        )
 
     async def _stream(self, delivery: Delivery, cancellation: InvocationCancellation, send: Send) -> None:
         """Send the verified bytes, then count the delivery; abort (leaving the response incomplete) otherwise."""

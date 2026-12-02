@@ -11,9 +11,11 @@ import asyncio
 import base64
 import contextlib
 import os
+import signal
 import tempfile
+import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +28,7 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import BlobResourceContents, TextResourceContents
 
 from grenslan.server.auth import ApplicationCredential, token_digest
+from grenslan.service import artifacts as artifact_module
 from grenslan.service.artifacts import CaptureFacts
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
@@ -191,7 +194,9 @@ async def test_mcp_read_returns_text_for_markdown_and_blob_for_png(tmp_path: Pat
 
 
 @pytest.mark.gate("R-G19")
-async def test_mcp_read_by_another_owner_or_unknown_uri_is_resource_not_found(tmp_path: Path) -> None:
+async def test_mcp_read_by_another_owner_or_unknown_uri_is_resource_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     service = deployment(tmp_path / "full")
     unknown = "grenslan://artifacts/art_" + "A" * 43
     async with service.running():
@@ -214,13 +219,19 @@ async def test_mcp_read_by_another_owner_or_unknown_uri_is_resource_not_found(tm
     tools = {"profile": "search_only", "custom_profiles": {"search_only": search_only}}
     narrowed = deployment(tmp_path / "narrowed", tools=tools)
     async with narrowed.running():
-        not_found_answer(await read_error(narrowed, "owner", unknown), unknown)
+        # The store would neither publish nor deliver for a context without artifact_get in its profile. Letting
+        # it do both leaves the transfer's own profile check as the only thing between the reader and real bytes.
+        store = narrowed.artifacts
+        assert store is not None
+        monkeypatch.setattr(store, "_fetchable", lambda _context: True)
+        narrowed_uri = await publish(narrowed, "owner", PNG, "image/png")
+        not_found_answer(await read_error(narrowed, "owner", narrowed_uri), narrowed_uri)
 
 
 @pytest.mark.gate("R-G19")
 async def test_mcp_read_over_the_limit_points_to_https_download(tmp_path: Path) -> None:
     # 3075 binary bytes fit 4096 raw but not once base64 encoded (4100 characters); text counts its own bytes.
-    service = deployment(tmp_path, limits={"max_output_bytes": 4096})
+    service = deployment(tmp_path, limits={"max_output_bytes": 4096}, cache={"artifact_retain_after_delivery_ms": 1000})
     binary = os.urandom(3075)
     text = b"x" * 4097
     fitting_text = b"y" * 4096
@@ -231,6 +242,10 @@ async def test_mcp_read_over_the_limit_points_to_https_download(tmp_path: Path) 
         errors = [await read_error(service, "owner", uri) for uri in (binary_uri, text_uri)]
         async with mcp(service, "owner") as client:
             fitting = await client.read_resource(fitting_uri, cache_mode="bypass")
+        # A refused read returned no bytes, so it is not a delivery and does not cut the artifact's life.
+        await asyncio.sleep(1.5)
+        again = [await read_error(service, "owner", uri) for uri in (binary_uri, text_uri)]
+    assert [error.message for error in again] == [OVER_LIMIT, OVER_LIMIT]
     for error in errors:
         assert error.code == INVALID_PARAMS
         assert error.message == OVER_LIMIT
@@ -239,6 +254,7 @@ async def test_mcp_read_over_the_limit_points_to_https_download(tmp_path: Path) 
     assert item.text.encode() == fitting_text
 
 
+@pytest.mark.gate("R-G19")
 async def test_mcp_resource_list_does_not_enumerate_artifacts(tmp_path: Path) -> None:
     service = deployment(tmp_path)
     async with service.running():
@@ -286,3 +302,46 @@ async def test_mcp_read_of_corrupt_or_missing_bytes_answers_the_issue_without_pa
     for error in (corrupt, unavailable):
         assert tempfile.gettempdir() not in str(error.message) + str(error.data)
         assert "TAMPERED" not in str(error.data)
+
+
+@pytest.fixture
+def harmless_sigterm() -> Iterator[None]:
+    """SIGTERM must never reach the test process's default handler, whatever the service does with it."""
+    previous = signal.signal(signal.SIGTERM, lambda _signal, _frame: None)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+@pytest.mark.usefixtures("harmless_sigterm")
+async def test_a_drain_while_a_read_is_verifying_answers_shutting_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    measuring = threading.Event()
+    release = threading.Event()
+    measure = artifact_module._measure
+
+    def held_measure(descriptor: int) -> tuple[int, str]:
+        measuring.set()
+        release.wait(10)
+        return measure(descriptor)
+
+    monkeypatch.setattr(artifact_module, "_measure", held_measure)
+    service = deployment(tmp_path)
+    async with service.running():
+        uri = await publish(service, "owner", MARKDOWN, "text/markdown")
+        read = asyncio.create_task(read_error(service, "owner", uri))
+        for _ in range(500):
+            if measuring.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert measuring.is_set()
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.sleep(0.2)
+        release.set()
+        error = await asyncio.wait_for(read, 10)
+        await asyncio.wait_for(service.stopped(), 10)
+    assert (error.code, error.message) == (-32600, "the service is shutting down; retry later")
+    assert "credential" not in error.message
+    assert MARKDOWN.decode() not in str(error.data)

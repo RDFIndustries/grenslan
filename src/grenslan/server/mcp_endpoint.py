@@ -54,6 +54,7 @@ from grenslan.server.app_support import (
     record_refusal,
     run_while_authorized,
     send_json,
+    transfer_artifact,
     validated_host,
 )
 from grenslan.server.auth import ApplicationCredential
@@ -198,39 +199,26 @@ class _ArtifactReader:
     async def _read(
         self, context: InvocationContext, artifact_id: str, uri: str, cancellation: InvocationCancellation
     ) -> ReadResourceResult | None:
-        """Admit, verify and read; None when the read was cancelled before it completed.
-
-        A refusal is raised only after the task group has closed, so it reaches the caller unwrapped.
-        """
-        result: ReadResourceResult | None = None
-        refusal: TransferRefused | ArtifactRefused | MCPError | None = None
-        async with anyio.create_task_group() as group:
-
-            async def stop_when_cancelled() -> None:
-                await cancellation.wait()
-                group.cancel_scope.cancel()
-
-            group.start_soon(stop_when_cancelled)
-            try:
-                async with (
-                    self._dispatcher.transfer(ARTIFACT_TOOL, context, cancellation),
-                    self._store.deliver(context, artifact_id) as delivery,
-                ):
-                    result = await self._contents(delivery, uri, cancellation)
-            except (TransferRefused, ArtifactRefused, MCPError) as refused:
-                refusal = refused
-            finally:
-                group.cancel_scope.cancel()
-        if refusal is not None:
-            raise refusal
-        return result
+        """Admit, verify and read; None when the read was cancelled before it completed."""
+        outcome = await transfer_artifact(
+            self._dispatcher,
+            self._store,
+            context,
+            artifact_id,
+            cancellation,
+            lambda delivery: self._contents(delivery, uri, cancellation),
+        )
+        if isinstance(outcome, TransferRefused | ArtifactRefused | MCPError):
+            raise outcome
+        return outcome
 
     async def _contents(
         self, delivery: Delivery, uri: str, cancellation: InvocationCancellation
-    ) -> ReadResourceResult | None:
+    ) -> ReadResourceResult | MCPError | None:
+        """The whole artifact as one contents item, an error when it is over the limit, or None when cancelled."""
         payload = await inline_payload(delivery, self._limit)
         if payload is None:
-            raise MCPError(INVALID_PARAMS, _OVER_READ_LIMIT)
+            return MCPError(INVALID_PARAMS, _OVER_READ_LIMIT)
         # Verification and reading run in worker threads a drain or disconnect cannot interrupt;
         # notice them here, before the read counts as a delivery.
         await anyio.lowlevel.checkpoint()
