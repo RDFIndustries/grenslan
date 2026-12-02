@@ -1136,20 +1136,22 @@ This section holds the exact text of each proposed change, quoted as it would be
 
 `artifact_release` is a synchronous tool. Its input is the artifact URI (the same pattern as `artifact_get`) and the usual synchronous `execution` options. A successful answer is `completed` with `{"artifact_uri": ..., "state": "released"}`.
 
-- **Who may release.** Only the artifact's exact owner (application, user, agent and instance), and only while that context is permitted `artifact_release` and has it in its profile. Every other case gets the same `not_found` as `artifact_get`: another owner, an unknown, malformed or forged URI, a record expired and forgotten, or a context not permitted to release. Existence is never disclosed.
+- **Who may release.** Only the artifact's exact owner (application, user, agent and instance), and only while that context is permitted `artifact_release` and has it in its profile. Every other object-level case gets the same `not_found` as `artifact_get`: another owner, an unknown, malformed or forged URI, or a record expired and forgotten. Existence is never disclosed. A context not permitted `artifact_release`, or without it in its profile, gets the same tool-level answer the dispatcher gives for any tool (`unauthorized`, REST 403, when not permitted; `unsupported_capability` when not in the profile), as `artifact_get` does today; that answer says nothing about any artifact.
 - **Effect.** Release removes the artifact at once. Its URI then reads as `not_found` on every fetch path, and its bytes return to the artifact budget. A transfer already in progress finishes with the verified bytes first, and the file goes when the last reader ends, exactly as expiry works.
 - **Repeat.** Releasing an artifact this owner has already released answers `completed`, `state: released`, for as long as the store remembers the released record; after that it answers `not_found`.
 - **Execution.** Release is admitted work like `artifact_get`: it takes an admission slot, has a deadline and is tracked by the shutdown drain. Its `not_found` is REST 404, like the other object tools.
 
-The following were the design's own calls. The maintainer is asked to confirm or change each:
+The following choices are proposed for confirmation:
 
 1. **Which records release acts on.** Any record the owner can still see through `artifact_get`: live, or remembered as expired, corrupt or unavailable. Each answers `released`, frees any bytes it still holds and is then remembered as released.
 2. **Released records are hidden.** `artifact_get`, the HTTPS download route and MCP `resources/read` answer a released record as `not_found` (HTTPS 404, not the 410 of an expired record). Only a repeated `artifact_release` by the same owner sees it.
 3. **Bounded memory.** Released records share the existing bounded memory of ended records (in the current store, at most 1024 remembered at once, each for one artifact lifetime, the oldest forgotten first). Once a record is forgotten its URI reads `not_found` to everyone, the same rule as for expired records.
 4. **Revocation.** The revocation re-check removes released records too.
-5. **Permission.** Release checks its own permission, `artifact_release` (granted and in the profile), plus exact ownership. It does not also require `artifact_get`. An artifact still lives only while its publishing principal can reach its owner for `artifact_get`, as now.
+5. **Permission.** Release checks its own permission, `artifact_release` (granted and in the profile, enforced by the dispatcher gate before the handler runs), plus exact ownership (checked by the store). It does not also require `artifact_get`. An artifact still lives only while its publishing principal can reach its owner for `artifact_get`, as now.
 6. **Immediate release.** Release frees the space now, rather than shortening the life to the delivery grace (which adds nothing over the delivery acknowledgement), and an in-progress transfer completes.
-7. **Profiles.** `artifact_release` is in every built-in profile that includes `artifact_get` (basic, and so technical, advanced and full). A credential still needs `artifact_release` granted.
+7. **Profiles.** Built-in profiles that include `artifact_get` (basic, and so technical, advanced and full) get `artifact_release` automatically; operator-defined custom profiles may list it. A credential still needs `artifact_release` granted.
+8. **Not-permitted answer.** The uniform `not_found` covers object-level cases only (another owner, unknown, malformed, forged, forgotten). A context not permitted `artifact_release`, or without it in its profile, gets the dispatcher's tool-level answer, the same as for any other tool and as for `artifact_get` today, which discloses nothing about any artifact.
+9. **Expired and unavailable answers end.** Once an owner releases a record remembered as expired, corrupt or unavailable, the explicit answer for it (`artifact_expired`, HTTPS 410; `integrity_error`, 409; `artifact_unavailable`, 503) ends and the record reads as `not_found`. AD-394, TC-037 and TC-050 are otherwise unchanged.
 
 ### 11.2 TOOL_SCHEMAS.json
 
@@ -1419,9 +1421,9 @@ This is an additive amendment to wire contract 1.0. It adds one tool, `artifact_
 
 `artifact_release` takes `artifact_uri` (the `grenslan://artifacts/<opaque-id>` form) and optional synchronous `execution`. It is synchronous only. A successful release answers `completed` with the same `artifact_uri` and `state: released`.
 
-Only the artifact's owner may release it: the exact application, user, agent and instance context it was published for, while that context is permitted `artifact_release` and the tool is in its profile. Release does not require `artifact_get` permission. Every other request (another owner, an unknown, malformed, forged or forgotten URI, or a context not permitted to release) fails with the same `not_found` issue that `artifact_get` gives for an unknown artifact, so the answer never discloses whether the artifact exists. On REST it is HTTP 404 (TC-050).
+Only the artifact's owner may release it: the exact application, user, agent and instance context it was published for, while that context is permitted `artifact_release` and the tool is in its profile. Release does not require `artifact_get` permission. Every other object-level request (another owner, or an unknown, malformed, forged or forgotten URI) fails with the same `not_found` issue that `artifact_get` gives for an unknown artifact, so the answer never discloses whether the artifact exists. On REST it is HTTP 404 (TC-050). A context not permitted `artifact_release`, or without it in its profile, receives the same tool-level answer as for any other tool (TC-048, TC-050), which discloses nothing about any artifact.
 
-Release acts on any record its owner can still see through `artifact_get`: a live artifact, or one remembered as expired, corrupt or unavailable. It removes the artifact at once. Afterwards `artifact_get`, `GET /api/v1/artifacts/{artifact_id}` and MCP `resources/read` answer the URI as an unknown artifact (`not_found`, HTTP 404), and the artifact's bytes return to the artifact storage budget. A transfer already in progress completes with the verified bytes; the retained file is removed, and its bytes freed, when the last active reader ends.
+Release acts on any record its owner can still see through `artifact_get`: a live artifact, or one remembered as expired, corrupt or unavailable. It removes the artifact at once. Afterwards `artifact_get`, `GET /api/v1/artifacts/{artifact_id}` and MCP `resources/read` answer the URI as an unknown artifact (`not_found`, HTTP 404), and the artifact's bytes return to the artifact storage budget. A transfer already in progress completes with the verified bytes; the retained file is removed, and its bytes freed, when the last active reader ends. A release by the owner ends the explicit expired or unavailable answer for that record; TC-037 and TC-050 are otherwise unchanged.
 
 A repeated release by the same owner answers `completed` with `state: released` while the service still remembers the released record in its bounded record of ended artifacts; after that it answers `not_found`. Released records are removed on revocation like other records.
 
@@ -1475,9 +1477,9 @@ AD-435 is accepted by the maintainer on <approval date>, following the artifact 
 
 Grenslan SHALL provide `artifact_release`, a synchronous tool by which a consumer releases a retained artifact it no longer needs, in addition to the release that follows a completed delivery.
 
-Only the artifact's owner, the exact application, user, agent and instance context it was published for, SHALL be able to release it, and only while that context is permitted `artifact_release` and the tool is in its profile. Release SHALL NOT require `artifact_get` permission. Every other request, including another owner, an unknown, malformed, forged or forgotten reference, or a context not permitted to release, SHALL receive the same not-found outcome as `artifact_get`, and SHALL NOT disclose whether the artifact exists.
+Only the artifact's owner, the exact application, user, agent and instance context it was published for, SHALL be able to release it, and only while that context is permitted `artifact_release` and the tool is in its profile. Release SHALL NOT require `artifact_get` permission. Every other object-level request, including another owner or an unknown, malformed, forged or forgotten reference, SHALL receive the same not-found outcome as `artifact_get`, and SHALL NOT disclose whether the artifact exists. A context not permitted `artifact_release`, or without it in its profile, SHALL receive the same tool-level answer as for any other tool, which SHALL NOT disclose anything about any artifact.
 
-Release SHALL act on any record its owner can still see through `artifact_get`: a live artifact, or one remembered as expired, corrupt or unavailable. It SHALL take effect at once: afterwards `artifact_get`, the HTTPS download route and MCP resource reads SHALL answer the reference as an unknown artifact, and the artifact's bytes SHALL return to the artifact storage budget. A transfer already in progress SHALL complete with the verified bytes; the retained bytes are then removed when the last active reader ends. Revocation SHALL remove released records as it removes other records.
+Release SHALL act on any record its owner can still see through `artifact_get`: a live artifact, or one remembered as expired, corrupt or unavailable. It SHALL take effect at once: afterwards `artifact_get`, the HTTPS download route and MCP resource reads SHALL answer the reference as an unknown artifact, and the artifact's bytes SHALL return to the artifact storage budget. A transfer already in progress SHALL complete with the verified bytes; the retained bytes are then removed when the last active reader ends. A release by the owner ends the explicit expired or unavailable answer for that record. Revocation SHALL remove released records as it removes other records.
 
 A repeated release by the same owner SHALL answer released while the service still remembers the released record in its bounded record of ended artifacts, and not found after that. The record of ended artifacts SHALL remain bounded.
 
@@ -1504,10 +1506,10 @@ Next unused decision ID: AD-436. Next unused test ID: T-513.
 Basic profile: web_search, web_open, web_read, web_find, image_search, artifact_get, artifact_release.
 ```
 
-**§17 acceptance criteria**: after T-507, append:
+**§17.6 Round 10 acceptance criteria**: after T-507, append:
 
 ```markdown
-- [ ] T-508: only an artifact's owner, permitted `artifact_release`, can release it. Another application, user, agent or instance, an unknown, malformed, forged or forgotten reference, and a context without `artifact_release` permission or profile all receive the same not-found answer, indistinguishable from one another.
+- [ ] T-508: only an artifact's owner, permitted `artifact_release`, can release it. Another application, user, agent or instance, and an unknown, malformed, forged or forgotten reference, all receive the same not-found answer, indistinguishable from one another. A context without `artifact_release` permission or profile receives the same tool-level answer as for any other tool, whether or not the artifact exists.
 - [ ] T-509: after a release, `artifact_get`, the HTTPS download route and MCP resource reads all answer the reference as an unknown artifact.
 - [ ] T-510: a transfer in progress when its artifact is released completes with the verified bytes.
 - [ ] T-511: repeating a release while the released record is remembered answers released; once it is forgotten, the answer is not found.
@@ -1541,22 +1543,54 @@ Round 10 remains adopted with current MCP compatibility only, URI-first large-ar
 
 ### 11.6 Other documents that follow from approval
 
-These are editorial consequences, listed so the full effect is visible:
+These follow from approval and are listed so the full effect is visible. The PRP-002 scope change is part of what the maintainer approves; the rest is editorial:
 
-- **`docs/contracts/PROVIDER_CONTRACT.md`**, the tool-to-provider table: the row `| artifact_get, citation_get | Core authorized resource/citation resolution; no provider recapture |` becomes `| artifact_get, artifact_release, citation_get | Core authorized resource/citation resolution and owner release; no provider recapture |`. No provider interface changes: release is core-only.
-- **`docs/prp/PRP-002-RETRIEVAL.md` §6.** PRP-002 says "No public schema additions" and caps the milestone at 15 implemented public tools. Approval of this amendment needs that scope changed as well. Proposed: a new row after `artifact_get`, `| artifact_release | Owner-only release of retained artifacts (AD-435, TC-058) |`; in the paragraph after the table, "plus minimal artifact_get are a maximum of 15 implemented public tools" becomes "plus minimal artifact_get and artifact_release are a maximum of 16 implemented public tools", and "No public schema additions." becomes "No public schema additions other than the adopted `artifact_release` amendment (TC-058)." The R-G19 criteria list gains T-508–511 and R-G22 gains T-512; R-G11 (cross-application and cross-user isolation) applies to T-508.
+- **`docs/contracts/PROVIDER_CONTRACT.md`**, the tool-to-provider table: the row `| artifact_get, citation_get | Core authorized resource/citation resolution; no provider recapture |` becomes `| artifact_get, artifact_release, citation_get | Core authorized resource/citation resolution and owner release; no provider recapture |`. No provider interface changes: release is core-only. In its header, the `Public Tool Contract` row becomes `Revision 07, TC-001 through TC-058 accepted`; the Provider Contract revision (05) and its PC decisions do not advance, since no PC decision changes. Its `Architecture baseline` row (Revision 12, Checkpoint 011) has been stale since AD-434 and is left to the maintainer, as is the header of `docs/prp/PRP-000-MASTER.md` (Revision 12, AD-433, T-503), which this amendment does not otherwise touch.
+- **`docs/prp/PRP-002-RETRIEVAL.md`.** PRP-002 says "No public schema additions", caps the milestone at 15 implemented public tools and describes its artifact delivery as adding no public endpoint and no public contract change. Approval of this amendment needs its scope changed as well. Release is implemented by the R07.1 follow-ups, a work package under R07. The exact changes:
+  - **§3.2**, the sentence "This is a sequencing refinement for maintainer review, not a change to public contract or product scope." becomes:
+
+    ```markdown
+    This is a sequencing refinement for maintainer review, not a change to public contract or product scope. The one public addition, the `artifact_release` tool (AD-435, Tool Contract TC-058), is a separately approved contract amendment implemented by the R07.1 follow-ups under R07; it is served through the existing MCP and REST tool endpoints and adds no new endpoint.
+    ```
+
+  - **§6**, a new row directly after the `artifact_get` row:
+
+    ```markdown
+    | artifact_release | Owner-only release of retained artifacts (AD-435, TC-058) |
+    ```
+
+    and in the paragraph after the table, "plus minimal artifact_get are a maximum of 15 implemented public tools" becomes "plus minimal artifact_get and artifact_release are a maximum of 16 implemented public tools", and "No public schema additions." becomes "No public schema additions other than the adopted `artifact_release` amendment (TC-058)."
+  - **§7 gate table**, the R-G11, R-G19 and R-G22 rows become:
+
+    ```markdown
+    | R-G11 | Cross-app/user identical agent-name fixtures cannot access/reuse cookies, storage, profile, downloads, temporary files or page handles, or release another context's artifacts; clean reuse; distinct trust-domain stronger isolation; missing boundary fails closed | T-420, T-424–425, T-432, T-508 |
+    | R-G19 | Authorized artifact_get + HTTPS binary GET + applicable MCP resource reads return exact retained original/screenshot bytes; ID guessing/cross-context denied, no secret URLs; expire/corrupt/missing resource explicit, active authorized read protected from ordinary eviction; owner-only artifact_release hides the artifact on every path, lets a transfer in progress complete and repeats idempotently | T-413, T-417, T-421–422, T-439–440, T-487, T-490, T-497–498, T-508–511 |
+    | R-G22 | Browser crash, worker failure, session expiry, service shutdown/restart, interrupted staging, storage quota and cleanup; no silently recreated session or automatic replay; no unverified bytes published; retained authorized artifacts independent of session closure; released bytes return to the artifact budget at once or when the last reader ends | T-424, T-436, T-439–440, T-445, T-512 |
+    ```
+
+  - **§7.1**, "Maintain the full conformance ledger (124 criteria since AD-434)." becomes "Maintain the full conformance ledger (129 criteria since AD-435)."
+  - **§10**, a dated maintainer note inserted after the note on deferring the alternative browser evaluation and before "The text below is the proposal as reviewed.":
+
+    ```markdown
+    The maintainer amended this PRP on <approval date>, after adopting AD-435 (explicit artifact release, Revision 14) from the artifact store review (RETRIEVAL-VALIDATION §10 and §11):
+
+    - The R07.1 follow-ups, a work package under R07, implement the `artifact_release` tool (Tool Contract TC-058). It is the one public schema addition in this milestone, made by that approved amendment, and the milestone's maximum becomes 16 implemented public tools.
+    - Gates R-G11, R-G19 and R-G22 measure it, mapped to T-508 to T-512, and the conformance ledger counts 129 criteria.
+    ```
+
+  - The PRP-002 header rows (Architecture Revision 12, AD-365 through AD-433, T-384 through T-503, TC-001 through TC-057) were not advanced when AD-434 was adopted; this amendment does not change them, and bringing them current is left to the maintainer.
 - **`README.md`**: the project status line names Revision 14, Documentation Checkpoint 013.
-- **`docs/implementation/ACCEPTANCE-STATUS.md`**: five new rows, T-508 to T-512, recorded as `unverified` until gate runs show them, and the total becomes 129. `tests/unit/test_acceptance_status.py` pins the total at 124 and changes with it.
+- **`docs/implementation/ACCEPTANCE-STATUS.md`**: five new rows, T-508 to T-512, recorded as `unverified` until gate runs show them, and the total becomes 129. The header's range "(T-384 to T-507)" becomes "(T-384 to T-512)". `tests/unit/test_acceptance_status.py` pins the total at 124 and changes with it.
 - **This record**: the header's `Architecture` row names Revision 14, Checkpoint 013, and §10.3's limitation "There is no explicit release call" is replaced once release is implemented.
 
 ### 11.7 Implementation consequences
 
 None of these are made before approval.
 
-- **Handler.** A new `ArtifactReleaseHandler` beside `ArtifactGetHandler` (`src/grenslan/service/artifact_tools.py`), and a store operation in `src/grenslan/service/artifacts.py` that checks exact ownership and the caller's `artifact_release` permission and profile, takes the record out of the index, frees its bytes now or when the last reader exits, and remembers it as released in the existing ended-record memory. `artifact_get`, the HTTPS route and MCP reads treat a released record as not found; the revocation re-check removes it.
+- **Handler.** A new `ArtifactReleaseHandler` beside `ArtifactGetHandler` (`src/grenslan/service/artifact_tools.py`), and a store operation in `src/grenslan/service/artifacts.py` that checks exact ownership, takes the record out of the index, frees its bytes now or when the last reader exits, and remembers it as released in the existing ended-record memory. `artifact_get`, the HTTPS route and MCP reads treat a released record as not found; the revocation re-check removes it.
 - **Dispatch and runner.** `artifact_release` joins `ADMITTED_SYNC_TOOLS` and `TOOL_REQUIREMENTS` (no provider capability) in `src/grenslan/server/runner.py`, the handler map, `capabilities_get`'s notes, and `_OBJECT_TOOLS` in `src/grenslan/service/dispatch.py` so its `not_found` is REST 404. It is bounded by the synchronous deadline like `artifact_get`.
 - **Profile set.** `_BASIC` in `src/grenslan/service/profiles.py` gains `artifact_release`, so the basic, technical, advanced and full profiles all expose it, and custom profiles may list it.
-- **Permission.** `artifact_release` becomes a registered tool name, so credential `permissions` lists in the service configuration accept it; no configuration schema change is needed. Operators grant it explicitly. `examples/` and `SERVICE-CONFIGURATION.md` show it alongside `artifact_get`.
+- **Permission.** The caller's `artifact_release` permission and profile are enforced by the existing dispatcher gate (`_gate` and the profile check in `src/grenslan/service/dispatch.py`) before the handler runs, as for every tool; the store checks only exact ownership. `artifact_release` becomes a registered tool name, so credential `permissions` lists in the service configuration accept it; no configuration schema change is needed. Operators grant it explicitly. `examples/` and `SERVICE-CONFIGURATION.md` show it alongside `artifact_get`.
 - **Tests pinned to the registry.** `tests/unit/contracts/test_adopted_contract_files.py` and `tests/unit/contracts/test_registry.py` pin 32 tools and become 33; `tests/unit/service/test_profiles.py` follows the profile change.
 
 ### 11.8 Checks of the proposed text
