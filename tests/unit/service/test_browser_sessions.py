@@ -233,7 +233,14 @@ async def not_found_issues(h: Harness) -> tuple[Any, ...]:
     answer = await h.close("bs_" + secrets.token_urlsafe(32))
     assert answer.outcome == "failed"
     assert answer.session is None
-    assert [issue.code for issue in answer.issues] == [IssueCode.NOT_FOUND]
+    assert [issue.to_wire() for issue in answer.issues] == [
+        {
+            "code": "not_found",
+            "message": "no browser session with this ID is available to this context",
+            "retryable": False,
+        }
+    ]
+    assert answer.issues[0].retryable is False
     return answer.issues
 
 

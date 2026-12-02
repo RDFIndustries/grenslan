@@ -94,11 +94,13 @@ _STOPPED_OUTCOMES: dict[Status, AnswerOutcome] = {
 _CREATING = "creating"
 _OPEN = "open"
 
-_NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no browser session with this ID is available to this context")
+_NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no browser session with this ID is available to this context", retryable=False)
 _INTERRUPTED = Issue(
     IssueCode.INTERRUPTED, "the session's browser had already ended; it was not replaced", retryable=False
 )
-_REVOKED = Issue(IssueCode.UNAUTHORIZED, "the authenticated context may no longer create browser sessions")
+_REVOKED = Issue(
+    IssueCode.UNAUTHORIZED, "the authenticated context may no longer create browser sessions", retryable=False
+)
 
 
 @dataclass(frozen=True, slots=True)
