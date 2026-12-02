@@ -1,0 +1,596 @@
+"""Public browser sessions, owned by the core (PROVIDER_CONTRACT browser sessions; R-G06, R-G11, R-G22).
+
+The core issues every public ``browser_session_id``: an opaque random token
+unrelated to the provider's own handle. The provider never sees the public ID
+and the consumer never sees the handle.
+
+Scope. A session is visible only to the exact trusted context that created it
+(application, user, agent and instance, as in ``owner_of``). Every other
+lookup, like an unknown, forged or forgotten ID, gets the same ``not_found``
+answer, so the cases cannot be told apart (TC-053). Whether the caller may use
+the tool at all is decided by the dispatcher before the store is reached.
+
+Limits. Each browser provider instance has its own ``max_sessions``, optional
+``max_sessions_per_application`` and optional ``max_sessions_per_context``.
+All three are checked, and the slot reserved, before the provider is called
+and before the first ``await``, so racing creates cannot overshoot them. A
+refusal is ``resource_limit`` and retryable. A session holds its slot from
+reservation until its provider session has been closed; a create that does not
+complete releases it.
+
+Lifetime. The effective lifetime is the requested one capped at the
+provider's ``session_lifetime_ms``; the provider receives the capped value for
+its own backstop. At expiry the core closes the provider session and the
+session reads as ``expired``. Close, expiry, revocation and shutdown share one
+ending per session, so a session is closed at the provider at most once.
+
+Ended records. The final state of the most recent ``ENDED_KEPT`` ended
+sessions is kept so a repeated close answers correctly. Each is forgotten at
+the latest one session lifetime cap after it ended; it then reads as
+``not_found``.
+
+Revocation. With a ``Reach``, every credential or token replacement re-checks
+each session for ``browser_session_create``. A session no current authority
+reaches is closed and forgotten at once, so its ID reads as ``not_found`` to
+everyone; one a rotated credential still reaches carries on.
+
+Crash. A lost browser is never replaced. The core learns of the loss only when
+it next acts on the session, from the provider's answer, and reports an
+``interrupted`` issue. Until then a lost session keeps its slot, until it is
+closed or expires; the core does not poll providers.
+
+Shutdown refuses new sessions with ``provider_unavailable`` and closes every
+open session, within a bound derived from the providers' timeouts.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+import time
+from collections import OrderedDict
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
+from dataclasses import dataclass, field, fields, replace
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+import anyio
+
+from grenslan.config.provider_config import ProviderConfig
+from grenslan.contracts.envelope import Issue, IssueCode, Status
+from grenslan.providers import contract as pc
+from grenslan.providers.runtime import ProviderSet
+from grenslan.search.cursors import Owner, owner_of
+from grenslan.service.dispatch import Invocation
+from grenslan.service.execution import CancelReason, InvocationCancellation, cancellation_outcome
+from grenslan.service.operations import Reach
+
+__all__ = [
+    "ENDED_KEPT",
+    "BrowserLimits",
+    "BrowserSessionStore",
+    "SessionAnswer",
+    "SessionView",
+    "browser_limits",
+]
+
+_LOGGER = logging.getLogger(__name__)
+
+ENDED_KEPT = 1024
+"""Ended sessions whose final state is kept for repeated closes; the oldest is forgotten first."""
+
+SESSION_TOOL = "browser_session_create"
+"""The tool whose reach keeps a session alive across credential replacements."""
+
+_SHUTDOWN_POLL_SECONDS = 0.01
+
+AnswerOutcome = Literal["completed", "failed", "timed_out", "cancelled", "interrupted"]
+_STOPPED_OUTCOMES: dict[Status, AnswerOutcome] = {
+    Status.CANCELLED: "cancelled",
+    Status.TIMED_OUT: "timed_out",
+    Status.INTERRUPTED: "interrupted",
+}
+_CREATING = "creating"
+_OPEN = "open"
+
+_NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no browser session with this ID is available to this context")
+_INTERRUPTED = Issue(
+    IssueCode.INTERRUPTED, "the session's browser had already ended; it was not replaced", retryable=False
+)
+_REVOKED = Issue(IssueCode.UNAUTHORIZED, "the authenticated context may no longer create browser sessions")
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserLimits:
+    max_sessions: int
+    max_sessions_per_application: int | None
+    max_sessions_per_context: int | None
+    session_lifetime_ms: int
+
+
+def browser_limits(config: ProviderConfig) -> dict[str, BrowserLimits]:
+    """The session limits of every enabled provider whose settings carry a ``browser`` section."""
+    found: dict[str, BrowserLimits] = {}
+    for provider_id, settings in config.providers.items():
+        browser = settings.get("browser")
+        if not settings["enabled"] or browser is None:
+            continue
+        per_application = browser.get("max_sessions_per_application")
+        per_context = browser.get("max_sessions_per_context")
+        found[provider_id] = BrowserLimits(
+            max_sessions=int(browser["max_sessions"]),
+            max_sessions_per_application=None if per_application is None else int(per_application),
+            max_sessions_per_context=None if per_context is None else int(per_context),
+            session_lifetime_ms=int(browser["session_lifetime_ms"]),
+        )
+    return found
+
+
+@dataclass(frozen=True, slots=True)
+class SessionView:
+    session_id: str
+    state: Literal["open", "closed", "expired"]
+    expires_at: datetime
+    """Aware, UTC."""
+    profile_id: str
+    interrupted: bool
+    """The browser was lost before this answer."""
+
+
+@dataclass(frozen=True, slots=True)
+class SessionAnswer:
+    outcome: AnswerOutcome
+    session: SessionView | None
+    issues: tuple[Issue, ...]
+
+
+class _Cancellation:
+    """A provider call's cancellation signal."""
+
+    def __init__(self) -> None:
+        self._event = anyio.Event()
+
+    def requested(self) -> bool:
+        return self._event.is_set()
+
+    async def wait(self) -> None:
+        await self._event.wait()
+
+    def cancel(self) -> None:
+        self._event.set()
+
+
+class _NoResources:
+    """Browser sessions take no input resources and stage nothing."""
+
+    def read(self, resource: pc.InputResource) -> AsyncIterator[bytes]:
+        raise PermissionError("browser sessions have no input resources")
+
+    async def stage(self, chunks: AsyncIterator[bytes], media_type: str) -> pc.StagedResource:
+        raise PermissionError("browser sessions do not stage resources")
+
+
+@dataclass(eq=False)
+class _Session:
+    session_id: str
+    owner: Owner
+    principal: object
+    provider_id: str
+    profile_id: str
+    expires_at: float
+    expires_wall: float
+    keep_seconds: float
+    """How long the final state is kept after the session ends: the provider's lifetime cap."""
+    cancellation: _Cancellation = field(default_factory=_Cancellation)
+    handle: str | None = None
+    state: str = _CREATING
+    interrupted: bool = False
+    discarded: bool = False
+    """Revoked or abandoned: never found again, and forgotten once its provider session is closed."""
+    timer: asyncio.TimerHandle | None = None
+    ending: asyncio.Task[None] | None = None
+    forget_at: float | None = None
+
+
+def _failed(issue: Issue, outcome: AnswerOutcome = "failed") -> SessionAnswer:
+    return SessionAnswer(outcome, None, (issue,))
+
+
+def _stopped(reason: CancelReason) -> SessionAnswer:
+    """The answer for a create stopped for ``reason`` before it could be handed to the caller."""
+    status, issue = cancellation_outcome(reason)
+    return _failed(issue, _STOPPED_OUTCOMES[status])
+
+
+def _public(issue: pc.Issue, provider_id: str) -> Issue:
+    return Issue(
+        IssueCode(issue.code),
+        issue.message,
+        retryable=issue.retryable,
+        provider=provider_id,
+        retry_after_ms=issue.retry_after_ms,
+    )
+
+
+class BrowserSessionStore:
+    """The owner-scoped, in-memory registry of public browser sessions."""
+
+    def __init__(
+        self,
+        providers: ProviderSet,
+        limits: Mapping[str, BrowserLimits],
+        *,
+        reach: Reach | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
+    ) -> None:
+        """``clock`` measures lifetimes and expiry; provider deadlines always use ``time.monotonic``."""
+        self._providers = providers
+        self._limits = dict(limits)
+        self._reach = reach
+        self._clock = clock
+        self._wall = wall
+        self._live: dict[str, _Session] = {}
+        self._ended: OrderedDict[str, _Session] = OrderedDict()
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._closed = False
+        if reach is not None:
+            reach.on_replace(self.recheck)
+
+    # Creation
+
+    async def create(
+        self, invocation: Invocation, provider_id: str, request: pc.BrowserSessionRequest
+    ) -> SessionAnswer:
+        """Open a provider session for ``invocation``'s context and return its public view."""
+        self.expire()
+        context = invocation.context
+        owner = owner_of(context)
+        refusal = self._refusal(owner, provider_id)
+        if refusal is not None:
+            return _failed(refusal)
+        provider = self._providers.provider(provider_id)
+        cap = self._limits[provider_id].session_lifetime_ms
+        lifetime_ms = min(request.lifetime_ms, cap)
+        now, wall = self._clock(), self._wall()
+        session = _Session(
+            session_id="bs_" + secrets.token_urlsafe(32),
+            owner=owner,
+            principal=invocation.principal,
+            provider_id=provider_id,
+            profile_id=request.profile.profile_id,
+            expires_at=now + lifetime_ms / 1000,
+            expires_wall=wall + lifetime_ms / 1000,
+            keep_seconds=cap / 1000,
+        )
+        # The slot is reserved here, before the first await.
+        self._live[session.session_id] = session
+
+        seconds = self._providers.timeout_seconds(provider_id)
+        if invocation.deadline is not None:
+            seconds = min(seconds, invocation.deadline - time.monotonic())
+        if seconds <= 0:
+            del self._live[session.session_id]
+            return _stopped(CancelReason.TIMEOUT)
+        execution = self._context(invocation.request_id, provider_id, seconds, session.cancellation)
+        call = asyncio.ensure_future(
+            self._call_create(
+                provider, replace(request, lifetime_ms=lifetime_ms), execution, session.cancellation, seconds
+            )
+        )
+        outer_cancelled = await self._settle(call, invocation.cancellation, session.cancellation)
+        result = call.result()
+        reason = invocation.cancellation.reason
+
+        if result.outcome != "completed" or not isinstance(result.value, pc.BrowserSession):
+            del self._live[session.session_id]
+            if outer_cancelled:
+                raise asyncio.CancelledError
+            if reason is not None:
+                return _stopped(reason)
+            issues = tuple(_public(issue, provider_id) for issue in result.issues)
+            if not issues:
+                issues = (Issue(IssueCode.INTERNAL_ERROR, "the provider failed", provider=provider_id),)
+            outcome: AnswerOutcome = result.outcome if result.outcome != "partial" else "failed"
+            return SessionAnswer(outcome, None, issues)
+
+        session.handle = result.value.handle
+        session.profile_id = result.value.profile_id
+        if outer_cancelled or reason is not None or self._closed or session.discarded:
+            # Nobody will receive this session: close it at the provider and forget it.
+            session.discarded = True
+            await self._wait_out(self._end(session, "closed", request_id=invocation.request_id))
+            if outer_cancelled:
+                raise asyncio.CancelledError
+            if reason is not None:
+                return _stopped(reason)
+            if self._closed:
+                return _stopped(CancelReason.SHUTDOWN)
+            return _failed(_REVOKED)
+
+        session.state = _OPEN
+        self._schedule(session)
+        return SessionAnswer("completed", self._view(session), ())
+
+    def _refusal(self, owner: Owner, provider_id: str) -> Issue | None:
+        if self._closed:
+            return Issue(IssueCode.PROVIDER_UNAVAILABLE, "the service is stopping and accepts no new browser sessions")
+        limits = self._limits.get(provider_id)
+        try:
+            self._providers.provider(provider_id)
+        except LookupError:
+            limits = None
+        if limits is None:
+            return Issue(IssueCode.PROVIDER_UNAVAILABLE, "the browser provider is not available", provider=provider_id)
+        holding = [session for session in self._live.values() if session.provider_id == provider_id]
+        mine = sum(1 for session in holding if session.owner == owner)
+        application = sum(1 for session in holding if session.owner[0] == owner[0])
+        if (
+            len(holding) >= limits.max_sessions
+            or (limits.max_sessions_per_application is not None and application >= limits.max_sessions_per_application)
+            or (limits.max_sessions_per_context is not None and mine >= limits.max_sessions_per_context)
+        ):
+            return Issue(
+                IssueCode.RESOURCE_LIMIT,
+                "the browser session limit is reached; close a session or retry later",
+                retryable=True,
+                provider=provider_id,
+            )
+        return None
+
+    async def _call_create(
+        self,
+        provider: Any,
+        request: pc.BrowserSessionRequest,
+        context: pc.ProviderExecutionContext,
+        cancellation: _Cancellation,
+        seconds: float,
+    ) -> pc.ProviderResult[pc.BrowserSession]:
+        """The provider's create, bounded and contained; its exceptions and invalid answers become failures."""
+        provider_id = context.provider_id
+        try:
+            async with asyncio.timeout(seconds):
+                result = await provider.create_session(request, context)
+        except TimeoutError:
+            cancellation.cancel()
+            issue = pc.Issue("timeout", "the provider did not answer in time", retryable=True)
+            return pc.ProviderResult("timed_out", None, (issue,))
+        except Exception as error:  # noqa: BLE001 - provider failures are contained, never surfaced raw
+            _LOGGER.warning("provider %s: browser session creation failed (%s)", provider_id, type(error).__name__)
+            return pc.ProviderResult("failed", None, (pc.Issue("internal_error", "the provider failed"),))
+        if not isinstance(result, pc.ProviderResult) or (
+            result.outcome == "completed"
+            and not (isinstance(result.value, pc.BrowserSession) and result.value.state == "open")
+        ):
+            _LOGGER.warning("provider %s: browser session creation returned an invalid result", provider_id)
+            issue = pc.Issue("internal_error", "the provider returned an invalid result")
+            return pc.ProviderResult("failed", None, (issue,))
+        return result
+
+    async def _settle(
+        self,
+        call: asyncio.Future[pc.ProviderResult[pc.BrowserSession]],
+        source: InvocationCancellation,
+        target: _Cancellation,
+    ) -> bool:
+        """Wait for ``call`` to finish, forwarding cancellation to the provider; True if this task was cancelled.
+
+        The call is never abandoned: a session it opens after a cancellation
+        must still be closed, so the wait continues until it answers.
+        """
+        forward = asyncio.ensure_future(self._forward(source, target))
+        cancelled = False
+        try:
+            while not call.done():
+                try:
+                    await asyncio.shield(call)
+                except asyncio.CancelledError:
+                    cancelled = True
+                    target.cancel()
+        finally:
+            forward.cancel()
+        return cancelled
+
+    @staticmethod
+    async def _forward(source: InvocationCancellation, target: _Cancellation) -> None:
+        await source.wait()
+        target.cancel()
+
+    @staticmethod
+    async def _wait_out(task: asyncio.Task[None]) -> None:
+        """Wait for ``task`` even if this task is cancelled meanwhile; then re-raise that cancellation."""
+        cancelled = False
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
+
+    # Close and expiry
+
+    async def close(self, invocation: Invocation, session_id: str) -> SessionAnswer:
+        """Close the caller's own session; repeated closes return its final state."""
+        self.expire()
+        session = self._find(session_id, owner_of(invocation.context))
+        if session is None:
+            return _failed(_NOT_FOUND)
+        ending = self._end(session, "closed", request_id=invocation.request_id)
+        await asyncio.shield(ending)
+        if session.discarded:
+            return _failed(_NOT_FOUND)
+        return SessionAnswer("completed", self._view(session), (_INTERRUPTED,) if session.interrupted else ())
+
+    def _find(self, session_id: str, owner: Owner) -> _Session | None:
+        """The caller's own session, or None for every case that must look the same as an unknown ID."""
+        session = self._live.get(session_id) or self._ended.get(session_id)
+        if session is None or session.owner != owner or session.discarded or session.state == _CREATING:
+            return None
+        return session
+
+    def expire(self) -> None:
+        """End open sessions past their lifetime and forget ended records past their keeping time."""
+        now = self._clock()
+        for session in list(self._live.values()):
+            if session.state == _OPEN and session.ending is None and now >= session.expires_at:
+                self._end(session, "expired")
+        for session_id, session in list(self._ended.items()):
+            if session.forget_at is not None and now >= session.forget_at:
+                del self._ended[session_id]
+
+    def _schedule(self, session: _Session) -> None:
+        delay = max(0.0, session.expires_at - self._clock())
+        session.timer = asyncio.get_running_loop().call_later(delay, self._on_timer, session)
+
+    def _on_timer(self, session: _Session) -> None:
+        session.timer = None
+        if session.ending is not None or session.state != _OPEN:
+            return
+        if self._clock() >= session.expires_at:
+            self._end(session, "expired")
+        else:
+            self._schedule(session)
+
+    def _end(
+        self, session: _Session, state: Literal["closed", "expired"], *, request_id: str | None = None
+    ) -> asyncio.Task[None]:
+        """Start ending ``session`` once; later calls return the same ending."""
+        if session.ending is None:
+            if session.timer is not None:
+                session.timer.cancel()
+                session.timer = None
+            session.ending = self._track(self._finish(session, state, request_id or "req_" + secrets.token_hex(16)))
+        return session.ending
+
+    async def _finish(self, session: _Session, state: Literal["closed", "expired"], request_id: str) -> None:
+        final: str = state
+        try:
+            final = await self._close_at_provider(session, state, request_id)
+        finally:
+            session.state = final
+            self._live.pop(session.session_id, None)
+            if not session.discarded:
+                session.forget_at = self._clock() + session.keep_seconds
+                self._ended[session.session_id] = session
+                while len(self._ended) > ENDED_KEPT:
+                    self._ended.popitem(last=False)
+
+    async def _close_at_provider(self, session: _Session, state: str, request_id: str) -> str:
+        """Close the provider session; returns the final public state and records a lost browser."""
+        provider_id = session.provider_id
+        if session.handle is None:
+            return state
+        try:
+            provider = self._providers.provider(provider_id)
+        except LookupError:
+            _LOGGER.warning("provider %s: unavailable while ending a browser session", provider_id)
+            return state
+        seconds = self._providers.timeout_seconds(provider_id)
+        cancellation = _Cancellation()
+        context = self._context(request_id, provider_id, seconds, cancellation)
+        try:
+            async with asyncio.timeout(seconds):
+                result = await provider.close_session(session.handle, context)
+        except TimeoutError:
+            cancellation.cancel()
+            _LOGGER.warning("provider %s: closing a browser session timed out", provider_id)
+            return state
+        except Exception as error:  # noqa: BLE001 - provider failures are contained, never surfaced raw
+            _LOGGER.warning("provider %s: closing a browser session failed (%s)", provider_id, type(error).__name__)
+            return state
+        if (
+            not isinstance(result, pc.ProviderResult)
+            or result.outcome != "completed"
+            or not isinstance(result.value, pc.BrowserSession)
+        ):
+            _LOGGER.warning("provider %s: closing a browser session did not complete", provider_id)
+            return state
+        if result.value.state == "interrupted":
+            session.interrupted = True
+        elif result.value.state == "expired":
+            return "expired"
+        return state
+
+    # Revocation and shutdown
+
+    def recheck(self) -> None:
+        """Close and forget every session that no current authority can reach any more."""
+        if self._reach is None:
+            return
+        for session in [*self._live.values(), *self._ended.values()]:
+            if session.discarded or self._reach.still_reaches(session.principal, session.owner, SESSION_TOOL):
+                continue
+            session.discarded = True
+            if session.state == _CREATING:
+                session.cancellation.cancel()
+            elif session.session_id in self._ended:
+                del self._ended[session.session_id]
+            else:
+                self._end(session, "closed")
+
+    async def shutdown(self) -> None:
+        """Refuse new sessions, then close every open one, within the providers' timeouts."""
+        self._closed = True
+        for session in list(self._live.values()):
+            if session.state == _CREATING:
+                session.cancellation.cancel()
+            else:
+                self._end(session, "closed")
+        # A create still running needs up to one provider timeout to answer and another to close.
+        bound = 2 * max((self._timeout(session.provider_id) for session in self._live.values()), default=0.0)
+        try:
+            async with asyncio.timeout(bound):
+                while self._live:
+                    await asyncio.sleep(_SHUTDOWN_POLL_SECONDS)
+        except TimeoutError:
+            _LOGGER.warning("%d browser sessions did not end before the shutdown bound", len(self._live))
+
+    def _timeout(self, provider_id: str) -> float:
+        try:
+            return self._providers.timeout_seconds(provider_id)
+        except KeyError:
+            return 0.0
+
+    # Helpers
+
+    def _context(
+        self, request_id: str, provider_id: str, seconds: float, cancellation: _Cancellation
+    ) -> pc.ProviderExecutionContext:
+        effective = self._providers.limits(provider_id)
+        return pc.ProviderExecutionContext(
+            request_id=request_id,
+            operation_id=None,
+            provider_id=provider_id,
+            deadline_monotonic=time.monotonic() + seconds,
+            limits=pc.Limits(**{item.name: int(effective[item.name]) for item in fields(pc.Limits)}),
+            budget_handle=request_id,
+            resource_scope=(),
+            resources=_NoResources(),
+            cancellation=cancellation,
+            network_scope_id=provider_id,
+            disclosure_scope_id=provider_id,
+        )
+
+    def _view(self, session: _Session) -> SessionView:
+        state: Literal["open", "closed", "expired"]
+        if session.state == "expired":
+            state = "expired"
+        elif session.state == _OPEN:
+            state = "open"
+        else:
+            state = "closed"
+        return SessionView(
+            session_id=session.session_id,
+            state=state,
+            expires_at=datetime.fromtimestamp(session.expires_wall, UTC),
+            profile_id=session.profile_id,
+            interrupted=session.interrupted,
+        )
+
+    def _track(self, coroutine: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+        task = asyncio.ensure_future(coroutine)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
