@@ -16,9 +16,13 @@ All three are checked, and the slot reserved, before the provider is called
 and before the first ``await``, so racing creates cannot overshoot them. A
 refusal is ``resource_limit`` and retryable. A session holds its slot from
 reservation until its ending finishes; a create that does not complete
-releases it. The ending finishes when the provider's close answers, fails,
-raises or runs past the provider's timeout. In every case the session reads as
-ended and its slot is released, so after a close that did not complete the
+releases it. The ending finishes when the provider's close answers, fails or
+raises, or when the provider's timeout passes. The core stops waiting at that
+timeout only for a provider that honours cancellation; a provider that finishes
+its own bounded ending first (the built-in browser provider's close bound plus
+its terminate step) is waited for until it does. In every case the session
+reads as ended (``closed``, or ``expired`` for an expiry whose provider close
+failed) and its slot is released, so after a close that did not complete the
 browser may live on until the provider's own lifetime backstop; the provider's
 ``max_sessions`` still bounds how many browsers it runs.
 

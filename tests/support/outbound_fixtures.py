@@ -39,6 +39,11 @@ class Routes:
     its full ``Content-Length`` but sends only the first half of the body
     before closing. ``closed`` records each path whose client went away
     before the body was fully written.
+
+    When the server stops, ``stopping`` cuts every remaining delay short and
+    the handler ends without writing more, so no handler thread outlives the
+    server (a thread left running would make a later ``fork()`` in the test
+    process unsafe).
     """
 
     responses: dict[str, tuple[int, list[tuple[str, str]], bytes]] = field(default_factory=dict)
@@ -47,12 +52,22 @@ class Routes:
     unsized: set[str] = field(default_factory=set)
     truncated: set[str] = field(default_factory=set)
     closed: list[str] = field(default_factory=list)
+    stopping: threading.Event = field(default_factory=threading.Event)
+    handlers: set[threading.Thread] = field(default_factory=set)
 
 
 class _Handler(BaseHTTPRequestHandler):
     routes: Routes
 
     def _serve(self) -> None:
+        thread = threading.current_thread()
+        self.routes.handlers.add(thread)
+        try:
+            self._respond()
+        finally:
+            self.routes.handlers.discard(thread)
+
+    def _respond(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
         self.routes.seen.append(
@@ -60,7 +75,9 @@ class _Handler(BaseHTTPRequestHandler):
         )
         status, headers, payload = self.routes.responses.get(self.path, (200, [], b"ok"))
         before_headers, between_bytes = self.routes.slow.get(self.path, (0.0, 0.0))
-        time.sleep(before_headers)
+        if before_headers and self.routes.stopping.wait(before_headers):
+            self.close_connection = True
+            return
         self.send_response(status)
         for name, value in headers:
             self.send_header(name, value)
@@ -75,7 +92,9 @@ class _Handler(BaseHTTPRequestHandler):
                 for index in range(len(payload)):
                     self.wfile.write(payload[index : index + 1])
                     self.wfile.flush()
-                    time.sleep(between_bytes)
+                    if self.routes.stopping.wait(between_bytes):
+                        self.close_connection = True
+                        return
             else:
                 self.wfile.write(payload)
             self.wfile.flush()
@@ -124,7 +143,15 @@ def fixture_server(
         yield FixtureServer(server.server_address[1], routes)
     finally:
         server.shutdown()
+        routes.stopping.set()
+        deadline = time.monotonic() + _HANDLER_STOP_SECONDS
+        for running in list(routes.handlers):
+            running.join(max(0.0, deadline - time.monotonic()))
         server.server_close()
+
+
+_HANDLER_STOP_SECONDS = 5.0
+"""How long a stopping server waits for its handler threads; a handler still reading a request may stay longer."""
 
 
 class _IPv6Server(ThreadingHTTPServer):
