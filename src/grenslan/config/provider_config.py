@@ -261,6 +261,16 @@ class _Checker:
                 self.problem(
                     f"{base}/allowed_profiles/{index}", "browser profile engine does not match the provider engine"
                 )
+        per_context = settings.get("max_sessions_per_context")
+        if per_context is not None:
+            if per_context > settings["max_sessions"]:
+                self.problem(f"{base}/max_sessions_per_context", "the per-context limit must not exceed max_sessions")
+            per_application = settings.get("max_sessions_per_application")
+            if per_application is not None and per_context > per_application:
+                self.problem(
+                    f"{base}/max_sessions_per_context",
+                    "the per-context limit must not exceed max_sessions_per_application",
+                )
 
     def browser_profile(self, base: str, profile: Mapping[str, Any]) -> None:
         screen = profile.get("screen")

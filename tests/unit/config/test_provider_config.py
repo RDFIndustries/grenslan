@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -371,6 +372,47 @@ def test_browser_allowed_profile_must_exist() -> None:
     config = connected_config()
     add_browser(config, allowed=["desktop", "mobile"])
     assert_problem(config, "/providers/browser_main/browser/allowed_profiles/1", "unknown")
+
+
+BROWSER_SETTINGS = "/providers/browser_main/browser"
+
+
+def test_browser_max_sessions_per_context_is_accepted() -> None:
+    config = connected_config()
+    add_browser(config)
+    config["providers"]["browser_main"]["browser"]["max_sessions_per_context"] = 1
+    validate_provider_config(config, IMPLEMENTATIONS)
+
+
+def test_browser_max_sessions_per_context_above_max_sessions_is_rejected() -> None:
+    config = connected_config()
+    add_browser(config)
+    config["providers"]["browser_main"]["browser"]["max_sessions_per_context"] = 3
+    assert_problem(config, f"{BROWSER_SETTINGS}/max_sessions_per_context", "max_sessions")
+
+
+def test_browser_max_sessions_per_context_above_per_application_is_rejected() -> None:
+    config = connected_config()
+    add_browser(config)
+    settings = config["providers"]["browser_main"]["browser"]
+    settings["max_sessions"] = 5
+    settings["max_sessions_per_application"] = 2
+    settings["max_sessions_per_context"] = 3
+    assert_problem(config, f"{BROWSER_SETTINGS}/max_sessions_per_context", "max_sessions_per_application")
+
+
+def test_browser_max_sessions_per_context_zero_is_rejected_by_schema() -> None:
+    config = connected_config()
+    add_browser(config)
+    config["providers"]["browser_main"]["browser"]["max_sessions_per_context"] = 0
+    assert_problem(config, f"{BROWSER_SETTINGS}/max_sessions_per_context", "minimum")
+
+
+def test_both_provider_config_schema_copies_are_identical() -> None:
+    root = Path(__file__).resolve().parents[3]
+    documented = root / "docs" / "contracts" / "PROVIDER_CONFIG_SCHEMA.json"
+    packaged = root / "src" / "grenslan" / "config" / "PROVIDER_CONFIG_SCHEMA.json"
+    assert documented.read_bytes() == packaged.read_bytes()
 
 
 def test_browser_profile_engine_must_match() -> None:

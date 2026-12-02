@@ -373,6 +373,10 @@
           "type": "integer",
           "minimum": 1
         },
+        "max_sessions_per_context": {
+          "type": "integer",
+          "minimum": 1
+        },
         "session_lifetime_ms": {
           "type": "integer",
           "minimum": 1
