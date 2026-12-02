@@ -6,10 +6,10 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 2 of 6 |
-| Architecture | v0.1, Revision 12, Documentation Checkpoint 011 |
-| Architecture decisions | AD-365 through AD-433 (69) |
-| Architecture acceptance criteria | T-384 through T-503 (120) |
-| Tool Contract | Revision 06; wire 1.0; TC-001 through TC-057 |
+| Architecture | v0.1, Revision 14, Documentation Checkpoint 013 |
+| Architecture decisions | AD-365 through AD-435 (71) |
+| Architecture acceptance criteria | T-384 through T-512 (129) |
+| Tool Contract | Revision 07; wire 1.0; TC-001 through TC-058 |
 | Provider Contract | Revision 05; internal 1.0; PC-001 through PC-066 |
 | Prerequisite | PRP-001-FOUNDATION adopted; supplied handoff reports all 20 foundation gates passed on selected host; formal implementation acceptance and raw evidence review remain prerequisites |
 | Status | Adopted by maintainer, 2026-11-28 |

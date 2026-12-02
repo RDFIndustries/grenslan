@@ -1126,6 +1126,7 @@ Every negative assertion listed for the three gates passed. Each gate is NOT RUN
 | Attribute | Value |
 |---|---|
 | Status | Adopted by the maintainer on 2026-12-02, as written, including the nine choices in §11.1 |
+| Document headers | Brought to the adopted baseline with the adoption: the headers of `docs/prp/PRP-000-MASTER.md` and `docs/prp/PRP-002-RETRIEVAL.md` and the `Architecture baseline` row of `docs/contracts/PROVIDER_CONTRACT.md` name Revision 14, Checkpoint 013, with AD-365 to AD-435, T-384 to T-512 and TC-001 to TC-058 where each carries them. The Provider Contract's own revision (05) is unchanged |
 | Proposed baseline | Architecture and decision register Revision 14, Documentation Checkpoint 013 (from Revision 13, Checkpoint 012); Tool Contract revision 07 (from 06), wire contract 1.0 unchanged |
 | Proposed identifiers | AD-435, T-508 to T-512, TC-058. They are proposals and are not normative until approved |
 | Requested by | The maintainer, 2026-12-02, after reviewing the artifact store (§10): consumers get an explicit way to say "I have it", in addition to the release that follows a completed delivery |
