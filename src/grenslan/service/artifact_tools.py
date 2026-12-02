@@ -47,6 +47,7 @@ __all__ = [
     "artifacts_note",
     "inline_payload",
     "is_inline_text",
+    "may_fit_inline",
 ]
 
 INLINE_TEXT_TYPES = ("text/*", "application/json", "application/xml", "*/*+json", "*/*+xml")
@@ -84,6 +85,17 @@ def is_inline_text(media_type: str) -> bool:
 
 def _encoded_size(size: int) -> int:
     return 4 * math.ceil(size / 3)
+
+
+def may_fit_inline(media_type: str, size: int, limit: int) -> bool:
+    """Whether ``size`` bytes of ``media_type`` can fit ``limit`` inline; when False they never can.
+
+    Decided from the recorded size alone, so an over-limit answer needs no read
+    or verification of the artifact's bytes.
+    """
+    if size > limit:
+        return False
+    return is_inline_text(media_type) or _encoded_size(size) <= limit
 
 
 def _failed(issue: Issue) -> ToolOutcome:
@@ -153,6 +165,14 @@ class ArtifactGetHandler:
 
     async def _inline(self, invocation: Invocation, artifact_id: str) -> ToolOutcome:
         limit = self._limit(invocation)
+        # Over the limit is decided from the recorded size, so a large artifact is never re-hashed for nothing.
+        described = self._store.describe(invocation.context, artifact_id).artifact
+        if (
+            described is not None
+            and described["availability"] == "available"
+            and not may_fit_inline(described["media_type"], described["size_bytes"], limit)
+        ):
+            return ToolOutcome(Status.PARTIAL, result={"artifact": described, "omitted": True}, issues=[_OVER_LIMIT])
         try:
             async with self._store.deliver(invocation.context, artifact_id) as delivery:
                 content = await self._content(delivery, limit)
@@ -203,11 +223,10 @@ async def inline_payload(delivery: Delivery, limit: int) -> InlineText | InlineB
     returned as text and counted by its bytes; anything else is returned as
     base64 and counted by its encoded size.
     """
-    text_type = is_inline_text(delivery.media_type)
-    if delivery.size > limit or (not text_type and _encoded_size(delivery.size) > limit):
+    if not may_fit_inline(delivery.media_type, delivery.size, limit):
         return None
     data = await delivery.read_all()
-    if text_type:
+    if is_inline_text(delivery.media_type):
         try:
             return InlineText(data.decode("utf-8"))
         except UnicodeDecodeError:

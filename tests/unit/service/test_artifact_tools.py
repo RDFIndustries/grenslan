@@ -25,6 +25,7 @@ from artifact_support import (
 
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.contracts.registry import ToolRegistry
+from grenslan.service import artifacts
 from grenslan.service.artifact_tools import ArtifactGetHandler, artifacts_note
 from grenslan.service.artifacts import URI_PREFIX, ArtifactRefused, ArtifactSettings
 from grenslan.service.budget import ByteBudget
@@ -211,6 +212,32 @@ async def test_inline_over_limit_is_partial_with_omitted_and_no_delivery(harness
     # Nothing was delivered, so neither artifact's life was cut.
     assert expiry(harness, descriptor["artifact_id"]) == descriptor["expires_at"]
     assert expiry(harness, small["artifact_id"]) == small["expires_at"]
+
+
+@pytest.mark.gate("R-G19")
+async def test_inline_over_limit_is_answered_from_the_recorded_size_without_hashing(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = await publish(harness, b"x" * (MAX_OUTPUT_BYTES + 1))
+    # Fits the limit raw, but not once base64 encoded.
+    binary = await publish(harness, b"\x00" * (MAX_OUTPUT_BYTES - 1), media_type="image/png")
+    measured: list[int] = []
+    measure = artifacts._measure
+
+    def spy(descriptor: int) -> tuple[int, str]:
+        measured.append(descriptor)
+        return measure(descriptor)
+
+    monkeypatch.setattr(artifacts, "_measure", spy)
+    for descriptor in (text, binary):
+        result = await get(harness, descriptor["uri"], delivery="inline")
+        assert completed(result, "partial") == {"artifact": descriptor, "omitted": True}
+        assert result.envelope is not None
+        assert result.envelope["issues"] == [OVER_LIMIT.to_wire()]
+    assert measured == []
+    fitting = await publish(harness, b"z" * 10)
+    completed(await get(harness, fitting["uri"], delivery="inline"))
+    assert len(measured) == 1
 
 
 async def test_inline_at_exactly_the_limit_is_returned(harness: Harness) -> None:

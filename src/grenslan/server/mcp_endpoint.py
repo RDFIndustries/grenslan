@@ -61,7 +61,7 @@ from grenslan.server.auth import ApplicationCredential
 from grenslan.server.authenticator import Authenticator, Principal
 from grenslan.server.oauth import TokenPrincipal
 from grenslan.server.security_events import SecurityEvent, SecurityLog
-from grenslan.service.artifact_tools import InlineText, inline_payload
+from grenslan.service.artifact_tools import InlineText, inline_payload, may_fit_inline
 from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactRefused, ArtifactStore, Delivery, artifact_id_from_uri
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import DispatchKind, DispatchResult, ToolDispatcher, TransferRefused, new_request_id
@@ -207,10 +207,17 @@ class _ArtifactReader:
             artifact_id,
             cancellation,
             lambda delivery: self._contents(delivery, uri, cancellation),
+            screen=self._over_limit,
         )
         if isinstance(outcome, TransferRefused | ArtifactRefused | MCPError):
             raise outcome
         return outcome
+
+    def _over_limit(self, descriptor: dict[str, Any]) -> MCPError | None:
+        """The over-limit error when the recorded size can never fit the read limit, before any byte is hashed."""
+        if may_fit_inline(descriptor["media_type"], descriptor["size_bytes"], self._limit):
+            return None
+        return MCPError(INVALID_PARAMS, _OVER_READ_LIMIT)
 
     async def _contents(
         self, delivery: Delivery, uri: str, cancellation: InvocationCancellation

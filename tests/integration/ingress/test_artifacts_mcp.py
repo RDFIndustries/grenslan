@@ -255,6 +255,32 @@ async def test_mcp_read_over_the_limit_points_to_https_download(tmp_path: Path) 
 
 
 @pytest.mark.gate("R-G19")
+async def test_mcp_read_over_the_limit_is_refused_from_the_recorded_size_without_hashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = deployment(tmp_path, limits={"max_output_bytes": 4096})
+    measured: list[int] = []
+    measure = artifact_module._measure
+
+    def spy(descriptor: int) -> tuple[int, str]:
+        measured.append(descriptor)
+        return measure(descriptor)
+
+    monkeypatch.setattr(artifact_module, "_measure", spy)
+    async with service.running():
+        binary_uri = await publish(service, "owner", os.urandom(3075), "application/octet-stream")
+        text_uri = await publish(service, "owner", b"x" * 4097, "text/plain")
+        fitting_uri = await publish(service, "owner", b"y" * 10, "text/plain")
+        errors = [await read_error(service, "owner", uri) for uri in (binary_uri, text_uri)]
+        refused_measures = list(measured)
+        async with mcp(service, "owner") as client:
+            await client.read_resource(fitting_uri, cache_mode="bypass")
+    assert [(error.code, error.message) for error in errors] == [(INVALID_PARAMS, OVER_LIMIT)] * 2
+    assert refused_measures == []
+    assert len(measured) == 1
+
+
+@pytest.mark.gate("R-G19")
 async def test_mcp_resource_list_does_not_enumerate_artifacts(tmp_path: Path) -> None:
     service = deployment(tmp_path)
     async with service.running():

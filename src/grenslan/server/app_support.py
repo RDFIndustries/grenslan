@@ -197,13 +197,19 @@ async def transfer_artifact[T](
     artifact_id: str,
     cancellation: InvocationCancellation,
     body: Callable[[Delivery], Awaitable[T]],
+    *,
+    screen: Callable[[dict[str, Any]], T | None] | None = None,
 ) -> T | TransferRefused | ArtifactRefused | None:
     """Run ``body`` on one artifact's verified delivery, admitted as ``artifact_get`` work.
 
     The transfer holds an admission slot and is tracked for the shutdown
-    drain. ``body`` is stopped when ``cancellation`` is signalled (a drain or a
-    disconnect); the result is then None. A refusal found before ``body``
-    starts is returned, outside the task group, for the caller to answer.
+    drain. ``screen``, when given, sees the descriptor of an available artifact
+    once admitted and before verification; an answer other than None is the
+    outcome, and the artifact's bytes are neither hashed nor read. ``body`` is
+    stopped when ``cancellation`` is signalled (a drain or a disconnect); the
+    result is then None. A refusal found before ``body`` starts, or raised
+    while it runs (such as bytes that vanish mid-stream), is returned, outside
+    the task group, for the caller to answer.
     """
     outcome: T | TransferRefused | ArtifactRefused | None = None
     async with anyio.create_task_group() as group:
@@ -214,13 +220,28 @@ async def transfer_artifact[T](
 
         group.start_soon(stop_when_cancelled)
         try:
-            async with (
-                dispatcher.transfer(ARTIFACT_TOOL, context, cancellation),
-                store.deliver(context, artifact_id) as delivery,
-            ):
-                outcome = await body(delivery)
+            async with dispatcher.transfer(ARTIFACT_TOOL, context, cancellation):
+                screened = None if screen is None else _screen(store, context, artifact_id, screen)
+                if screened is not None:
+                    outcome = screened
+                else:
+                    async with store.deliver(context, artifact_id) as delivery:
+                        outcome = await body(delivery)
         except (TransferRefused, ArtifactRefused) as refused:
             outcome = refused
         finally:
             group.cancel_scope.cancel()
     return outcome
+
+
+def _screen[T](
+    store: ArtifactStore,
+    context: InvocationContext,
+    artifact_id: str,
+    screen: Callable[[dict[str, Any]], T | None],
+) -> T | None:
+    described = store.describe(context, artifact_id).artifact
+    if described is None or described["availability"] != "available":
+        # Delivery answers these with its own refusal.
+        return None
+    return screen(described)
