@@ -852,6 +852,9 @@ class _NoSpaceWriter:
     def write(self, data: bytes) -> int:
         raise OSError(errno.ENOSPC, "No space left on device", "/hidden/path")
 
+    def close(self) -> None:
+        self._stream.close()
+
     def fileno(self) -> int:
         return int(self._stream.fileno())
 
@@ -916,3 +919,96 @@ async def test_a_read_error_mid_stream_refuses_the_rest(harness: Harness, monkey
         monkeypatch.undo()
     assert received == [b"0123"]
     assert _refusal(refused) == MISSING
+
+
+@pytest.mark.gate("R-G22")
+async def test_a_producer_network_error_propagates_and_leaves_nothing(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def stream() -> AsyncIterator[bytes]:
+        yield b"partial bytes"
+        raise ConnectionResetError(errno.ECONNRESET, "Connection reset by peer")
+
+    capture = harness.store.open_capture(APP_A, facts())
+    with pytest.raises(ConnectionResetError):
+        await harness.store.publish(invocation(), capture, stream(), media_type="text/plain")
+    assert list(harness.directory.iterdir()) == []
+    assert harness.budget.used == 0
+    # No record was kept: the only slot is still free.
+    monkeypatch.setattr(artifacts, "MAX_ARTIFACTS", 1)
+    artifact_of(await publish(harness, b"fits"))
+
+
+@pytest.mark.parametrize("failing", ["open", "fchmod"])
+async def test_a_storage_call_failure_is_a_storage_refusal(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    def no_space(*args: object, **kwargs: object) -> object:
+        raise OSError(errno.ENOSPC, "No space left on device", "/hidden/path")
+
+    monkeypatch.setattr(os, failing, no_space)
+    refused = await publish(harness, b"bytes")
+    monkeypatch.undo()
+    assert_resource_limit(refused)
+    assert harness.budget.used == 0
+    assert list(harness.directory.iterdir()) == []
+
+
+@pytest.mark.gate("R-G19")
+async def test_metadata_cannot_be_changed_through_inputs_or_answers(harness: Harness) -> None:
+    metadata: dict[str, Any] = {"title": "report", "pages": [1, 2], "page": {"width": 612}}
+    capture = harness.store.open_capture(APP_A, facts())
+    published = artifact_of(
+        await harness.store.publish(invocation(), capture, chunks([b"x"]), media_type="text/plain", metadata=metadata)
+    )
+    artifact_id = published["artifact_id"]
+    assert isinstance(artifact_id, str)
+    expected = {"title": "report", "pages": [1, 2], "page": {"width": 612}}
+    assert published["metadata"] == expected
+
+    metadata["title"] = "changed"
+    metadata["pages"].append(3)
+    metadata["page"]["width"] = 0
+    answered = published["metadata"]
+    assert isinstance(answered, dict)
+    answered["pages"].append(4)
+    answered["page"]["height"] = 792
+
+    described = harness.store.describe(APP_A, artifact_id).artifact
+    assert described is not None
+    assert described["metadata"] == expected
+    async with harness.store.deliver(APP_A, artifact_id) as delivery:
+        delivery.descriptor["metadata"]["pages"].append(5)
+    described = harness.store.describe(APP_A, artifact_id).artifact
+    assert described is not None
+    assert described["metadata"] == expected
+
+
+def test_unknown_availability_is_an_error() -> None:
+    assert artifacts.refusal_issue("available") is None
+    for availability in ("expired", "corrupt", "unavailable"):
+        assert artifacts.refusal_issue(availability) is not None
+    with pytest.raises(ValueError, match="availability"):
+        artifacts.refusal_issue("withdrawn")
+
+
+async def test_a_delivery_reports_its_shortened_life_and_ignores_completion_once_closed(tmp_path: Path) -> None:
+    h = make_harness(tmp_path, retain_after_delivery=30)
+    try:
+        artifact_id = artifact_of(await publish(h, b"delivered"))["artifact_id"]
+        assert isinstance(artifact_id, str)
+        async with h.store.deliver(APP_A, artifact_id) as delivery:
+            assert delivery.descriptor["expires_at"] == utc(WALL + LIFETIME_SECONDS)
+            await delivery.read_all()
+            delivery.complete()
+            assert delivery.descriptor["expires_at"] == utc(WALL + 30)
+            assert delivery.descriptor["availability"] == "available"
+
+        late = artifact_of(await publish(h, b"late"))
+        async with h.store.deliver(APP_A, late["artifact_id"]) as closed:  # type: ignore[arg-type]
+            pass
+        closed.complete()
+        assert closed.descriptor == late
+        assert h.store.describe(APP_A, late["artifact_id"]).artifact == late  # type: ignore[arg-type]
+    finally:
+        await h.store.shutdown(drain_seconds=0)

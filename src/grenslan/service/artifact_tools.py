@@ -127,6 +127,13 @@ def artifacts_note(settings: ArtifactSettings, budget: ByteBudget) -> Callable[[
 
 
 class ArtifactGetHandler:
+    """The ``artifact_get`` tool: one retained artifact by URI, as a reference, inline bytes or a download URL.
+
+    Every lookup goes through the store's owner-scoped access check, so any
+    URI this context cannot read answers the same ``not_found``. Only an
+    inline answer carrying all of the bytes completes a delivery.
+    """
+
     def __init__(self, store: ArtifactStore, limits: Mapping[str, Any]) -> None:
         """``limits`` is the operator's global provider limits; ``max_output_bytes`` bounds inline delivery."""
         self._store = store
@@ -179,13 +186,13 @@ class ArtifactGetHandler:
                 if content is None:
                     result = {"artifact": delivery.descriptor, "omitted": True}
                     return ToolOutcome(Status.PARTIAL, result=result, issues=[_OVER_LIMIT])
+                # Completing the delivery may shorten the artifact's life; the descriptor taken then reports
+                # it as it stands at answer time, still available even when no grace is retained.
                 delivery.complete()
                 descriptor = delivery.descriptor
         except ArtifactRefused as refused:
             return _failed(refused.issue)
-        # Completing the delivery may have shortened the artifact's life; report it as it now stands.
-        current = self._store.describe(invocation.context, artifact_id).artifact
-        return ToolOutcome(Status.COMPLETED, result={"artifact": current or descriptor, "content": [content]})
+        return ToolOutcome(Status.COMPLETED, result={"artifact": descriptor, "content": [content]})
 
     @staticmethod
     async def _content(delivery: Delivery, limit: int) -> dict[str, Any] | None:

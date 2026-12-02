@@ -16,8 +16,10 @@ and when the record bound, the application's share or the total byte budget
 would be exceeded. The total budget (``cache.max_artifact_bytes``) belongs to
 the store alone; retained search results have a budget of their own. Bytes are
 reserved chunk by chunk, so a publish stops as soon as a limit would be passed.
-Artifacts are never evicted to make room, by a publish or by anything else. A write that
-fails, as on a full disk, is refused as a retryable storage limit. A
+Artifacts are never evicted to make room, by a publish or by anything else. A storage
+call that fails (opening, writing, protecting or closing the file, as on a full
+disk) is refused as a retryable storage limit; an error raised by the
+producer's chunks, such as a network failure, propagates unchanged. A
 publish that fails or is cancelled removes its partial file and releases what
 it reserved. Every publish names the principal that made it, which revocation
 re-checks.
@@ -28,12 +30,14 @@ fetch artifacts. Every other lookup, like an unknown, malformed, forged or
 forgotten ID, gets the same ``not_found`` answer.
 
 Delivery. ``deliver`` runs the same access check, opens the file and re-hashes
-the open descriptor before yielding anything. A size or digest mismatch marks
+the open file before yielding anything. A size or digest mismatch marks
 the artifact ``corrupt``, and a missing or unreadable file marks it ``unavailable``; either
 way its bytes are removed and released, and the delivery is refused. The
-yielded ``Delivery`` reads from the descriptor that was verified. A caller that
+yielded ``Delivery`` reads from the open file that was verified. A caller that
 delivered the whole artifact calls ``complete``, which cuts the remaining life
-to ``retain_after_delivery_seconds`` when that is set, never lengthening it.
+to ``retain_after_delivery_seconds`` when that is set, never lengthening it;
+the delivery's descriptor then shows the shortened life, still ``available``
+even when the grace is zero.
 
 Active reads. While a delivery is open, expiry, release after delivery and
 revocation take the artifact out of the index but leave its file and its
@@ -62,6 +66,8 @@ deletes its own.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import copy
 import hashlib
 import logging
 import os
@@ -77,7 +83,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, cast
+from types import MappingProxyType
+from typing import Any, Literal, get_args
 
 import anyio
 
@@ -131,6 +138,7 @@ _OWN_DIRECTORIES: set[str] = set()
 """Names of the directories the stores of this process created and have not yet removed."""
 
 Availability = Literal["available", "expired", "corrupt", "unavailable"]
+_AVAILABILITIES: dict[str, Availability] = {value: value for value in get_args(Availability)}
 
 _NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no artifact with this URI is available to this context", retryable=False)
 _STOPPING = Issue(
@@ -171,9 +179,28 @@ def artifact_id_from_uri(uri: str) -> str | None:
     return None if match is None else match.group(1)
 
 
+def _availability(value: str) -> Availability:
+    """``value`` as an ``Availability``; ``ValueError`` when it is not one."""
+    try:
+        return _AVAILABILITIES[value]
+    except KeyError:
+        raise ValueError(f"unknown artifact availability {value!r}") from None
+
+
 def refusal_issue(availability: str) -> Issue | None:
     """The issue a delivery of an artifact remembered as ``availability`` is refused with; None while available."""
-    return _REFUSALS.get(cast("Availability", availability))
+    return _REFUSALS.get(_availability(availability))
+
+
+def _storage_failed(error: OSError) -> Published:
+    """A full or failing disk is a storage limit, answered without the file's path."""
+    _LOGGER.warning("an artifact could not be written (%s)", type(error).__name__)
+    return Published(None, _NO_SPACE)
+
+
+def _frozen(metadata: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A read-only deep copy of ``metadata``, so neither its giver nor anyone it is shown to can change it."""
+    return MappingProxyType(copy.deepcopy(dict(metadata)))
 
 
 def _timestamp(seconds: float) -> str:
@@ -256,7 +283,8 @@ class _Artifact:
     principal: object
     capture: CaptureRecord
     media_type: str
-    metadata: dict[str, Any] | None
+    metadata: Mapping[str, Any] | None
+    """A read-only deep copy of the producer's metadata; every descriptor gets its own deep copy."""
     size: int
     sha256: str
     path: Path
@@ -284,7 +312,7 @@ class _Artifact:
             "availability": self.availability,
         }
         if self.metadata is not None:
-            wire["metadata"] = dict(self.metadata)
+            wire["metadata"] = copy.deepcopy(dict(self.metadata))
         return wire
 
 
@@ -324,27 +352,32 @@ def _remove_stale_directories(root: Path) -> None:
             _LOGGER.warning("could not remove a previous process's artifact directory (%s)", type(error).__name__)
 
 
-def _measure(descriptor: int) -> tuple[int, str]:
+def _measure(fd: int) -> tuple[int, str]:
     """The size and SHA-256 of everything an open file descriptor reads, from its start."""
     digest = hashlib.sha256()
     offset = 0
-    while block := os.pread(descriptor, _HASH_BLOCK, offset):
+    while block := os.pread(fd, _HASH_BLOCK, offset):
         digest.update(block)
         offset += len(block)
     return offset, digest.hexdigest()
 
 
 class Delivery:
-    """One verified artifact, read from the open descriptor that was hashed, while its ``deliver`` context is open."""
+    """One verified artifact, read from the open file that was hashed, while its ``deliver`` context is open.
 
-    __slots__ = ("_complete", "_descriptor", "_open", "descriptor", "media_type", "sha256", "size")
+    ``descriptor`` is the artifact's ``Artifact`` descriptor as of the start of
+    the delivery, or as of ``complete`` once that has been called.
+    """
 
-    def __init__(self, record: _Artifact, descriptor: int, complete: Callable[[], None]) -> None:
+    __slots__ = ("_complete", "_fd", "_open", "_record", "descriptor", "media_type", "sha256", "size")
+
+    def __init__(self, record: _Artifact, fd: int, complete: Callable[[], None]) -> None:
         self.descriptor: dict[str, Any] = record.descriptor()
         self.media_type = record.media_type
         self.size = record.size
         self.sha256 = record.sha256
-        self._descriptor = descriptor
+        self._record = record
+        self._fd = fd
         self._complete = complete
         self._open = True
 
@@ -358,9 +391,7 @@ class Delivery:
                 raise RuntimeError("a delivery is read only while its context is open")
             try:
                 # The read runs in a worker thread so a large artifact never stalls the event loop.
-                block = await anyio.to_thread.run_sync(
-                    os.pread, self._descriptor, min(size, self.size - offset), offset
-                )
+                block = await anyio.to_thread.run_sync(os.pread, self._fd, min(size, self.size - offset), offset)
             except OSError as error:
                 _LOGGER.warning("an artifact read failed mid-stream (%s)", type(error).__name__)
                 raise ArtifactRefused(_MISSING) from None
@@ -375,8 +406,15 @@ class Delivery:
         return b"".join([block async for block in self.chunks(_HASH_BLOCK)])
 
     def complete(self) -> None:
-        """Record that the whole artifact was delivered, which may shorten its remaining life."""
+        """Record that the whole artifact was delivered, which may shorten its remaining life.
+
+        The descriptor is taken again afterwards, so it shows the life as it now stands. Once the
+        ``deliver`` context has closed, this does nothing.
+        """
+        if not self._open:
+            return
         self._complete()
+        self.descriptor = self._record.descriptor()
 
     def _close(self) -> None:
         self._open = False
@@ -502,22 +540,38 @@ class ArtifactStore:
         kept = False
         try:
             try:
-                descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
-                with os.fdopen(descriptor, "wb") as stream:
-                    async for chunk in chunks:
-                        if self._closed:
-                            return Published(None, _STOPPING)
-                        if not self._reserve(application, len(chunk)):
-                            return Published(None, _FULL)
-                        reserved += len(chunk)
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+            except OSError as error:
+                return _storage_failed(error)
+            try:
+                stream = os.fdopen(fd, "wb")
+            except OSError as error:
+                os.close(fd)
+                return _storage_failed(error)
+            try:
+                # Only the storage calls are guarded: an error from the producer's chunks, such as a
+                # network failure, propagates as it is.
+                async for chunk in chunks:
+                    if self._closed:
+                        return Published(None, _STOPPING)
+                    if not self._reserve(application, len(chunk)):
+                        return Published(None, _FULL)
+                    reserved += len(chunk)
+                    try:
                         # The write runs in a worker thread so a large artifact never stalls the event loop.
                         await anyio.to_thread.run_sync(stream.write, chunk)
-                        digest.update(chunk)
+                    except OSError as error:
+                        return _storage_failed(error)
+                    digest.update(chunk)
+                try:
                     os.fchmod(stream.fileno(), 0o400)
-            except OSError as error:
-                # A full or failing disk is a storage limit, answered without the file's path.
-                _LOGGER.warning("an artifact could not be written (%s)", type(error).__name__)
-                return Published(None, _NO_SPACE)
+                    stream.close()
+                except OSError as error:
+                    return _storage_failed(error)
+            finally:
+                # Already closed after a complete write; otherwise the partial file is discarded below anyway.
+                with contextlib.suppress(OSError):
+                    stream.close()
             if self._closed:
                 return Published(None, _STOPPING)
             now, wall = self._clock(), self._wall()
@@ -527,7 +581,7 @@ class ArtifactStore:
                 principal=invocation.principal,
                 capture=capture,
                 media_type=media_type,
-                metadata=None if metadata is None else dict(metadata),
+                metadata=None if metadata is None else _frozen(metadata),
                 size=reserved,
                 sha256=digest.hexdigest(),
                 path=path,
@@ -596,16 +650,16 @@ class ArtifactStore:
         # Counted before the first await, so nothing removes the file while it is opened and hashed.
         record.readers += 1
         self._readers += 1
-        descriptor: int | None = None
+        fd: int | None = None
         delivery: Delivery | None = None
         try:
             try:
-                descriptor = os.open(record.path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+                fd = os.open(record.path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
             except OSError:
                 self._end(record, "unavailable")
                 raise ArtifactRefused(_MISSING) from None
             try:
-                size, sha256 = await anyio.to_thread.run_sync(_measure, descriptor)
+                size, sha256 = await anyio.to_thread.run_sync(_measure, fd)
             except OSError as error:
                 _LOGGER.warning("an artifact could not be read for verification (%s)", type(error).__name__)
                 self._end(record, "unavailable")
@@ -613,13 +667,13 @@ class ArtifactStore:
             if (size, sha256) != (record.size, record.sha256):
                 self._end(record, "corrupt")
                 raise ArtifactRefused(_CORRUPT)
-            delivery = Delivery(record, descriptor, lambda: self._delivered(record))
+            delivery = Delivery(record, fd, lambda: self._delivered(record))
             yield delivery
         finally:
             if delivery is not None:
                 delivery._close()
-            if descriptor is not None:
-                os.close(descriptor)
+            if fd is not None:
+                os.close(fd)
             record.readers -= 1
             self._readers -= 1
             self._remove_unread(record)

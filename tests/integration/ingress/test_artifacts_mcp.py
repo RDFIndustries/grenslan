@@ -422,3 +422,30 @@ async def test_an_mcp_artifact_read_past_its_deadline_times_out(
     (item,) = later.contents
     assert isinstance(item, TextResourceContents)
     assert item.text == MARKDOWN.decode()
+
+
+@pytest.mark.gate("R-G19")
+async def test_an_artifact_that_expires_during_hashing_is_answered_as_expired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    measuring = threading.Event()
+    release = threading.Event()
+    measure = artifact_module._measure
+
+    def held_measure(descriptor: int) -> tuple[int, str]:
+        measuring.set()
+        release.wait(10)
+        return measure(descriptor)
+
+    monkeypatch.setattr(artifact_module, "_measure", held_measure)
+    service = deployment(tmp_path, limits={"timeout_ms": 10_000}, cache={"artifact_lifetime_ms": 1500})
+    async with service.running():
+        uri = await publish(service, "owner", MARKDOWN, "text/markdown")
+        read = asyncio.create_task(read_error(service, "owner", uri))
+        await until(measuring.is_set)
+        # Past its life, but not yet past the time its expired record is remembered.
+        await asyncio.sleep(2.0)
+        release.set()
+        error = await asyncio.wait_for(read, 10)
+    assert (error.code, error.message) == (INVALID_PARAMS, "the artifact has expired")
+    assert MARKDOWN.decode() not in str(error.data)

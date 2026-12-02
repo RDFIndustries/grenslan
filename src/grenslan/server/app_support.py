@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import anyio
+import anyio.lowlevel
 from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
 
@@ -17,7 +18,7 @@ from grenslan.server.auth import AuthenticationFailed, ContextRejected, establis
 from grenslan.server.authenticator import Authenticator, Principal
 from grenslan.server.oauth import TokenPrincipal
 from grenslan.server.security_events import SecurityEvent, SecurityLog
-from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactRefused, ArtifactStore, Delivery
+from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactRefused, ArtifactStore, Delivery, refusal_issue
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import DispatchKind, DispatchResult, ToolDispatcher, TransferRefused
 from grenslan.service.execution import CancelReason, InvocationCancellation
@@ -205,9 +206,13 @@ async def transfer_artifact[T](
     The transfer holds an admission slot and is tracked for the shutdown
     drain. ``screen``, when given, sees the descriptor of an available artifact
     once admitted and before verification; an answer other than None is the
-    outcome, and the artifact's bytes are neither hashed nor read. ``body`` is
-    stopped when ``cancellation`` is signalled (a drain or a disconnect); the
-    result is then None. A refusal found before ``body`` starts, or raised
+    outcome, and the artifact's bytes are neither hashed nor read. Once the
+    bytes are verified and before ``body`` starts, the transfer is checked
+    again: a credential revoked while the bytes were hashed stops it as a
+    revocation before hashing would, and an artifact that expired or was
+    deleted meanwhile, or that the context may no longer fetch, is refused as
+    a lookup then would be. ``body`` is stopped when ``cancellation`` is
+    signalled (a drain or a disconnect); the result is then None. A refusal found before ``body`` starts, or raised
     while it runs (such as bytes that vanish mid-stream), is returned, outside
     the task group, for the caller to answer.
     """
@@ -226,12 +231,29 @@ async def transfer_artifact[T](
                     outcome = screened
                 else:
                     async with store.deliver(context, artifact_id) as delivery:
+                        await _still_deliverable(store, context, artifact_id)
                         outcome = await body(delivery)
         except (TransferRefused, ArtifactRefused) as refused:
             outcome = refused
         finally:
             group.cancel_scope.cancel()
     return outcome
+
+
+async def _still_deliverable(store: ArtifactStore, context: InvocationContext, artifact_id: str) -> None:
+    """Raise what a fresh lookup would answer now, if that is no longer the available artifact.
+
+    Hashing runs in a worker thread that revocation cannot interrupt; the
+    checkpoint delivers a revocation that arrived meanwhile, and the lookup
+    finds an artifact retired meanwhile.
+    """
+    await anyio.lowlevel.checkpoint()
+    described = store.describe(context, artifact_id)
+    refused = described.issue
+    if described.artifact is not None:
+        refused = refusal_issue(described.artifact["availability"])
+    if refused is not None:
+        raise ArtifactRefused(refused)
 
 
 def _screen[T](

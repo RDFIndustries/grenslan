@@ -474,3 +474,67 @@ async def test_a_drain_while_a_get_is_verifying_answers_unavailable(
     assert "www-authenticate" not in response.headers
     assert issue_codes(response) == ["provider_unavailable"]
     assert PDF not in response.content
+
+
+def hold_measure(monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, threading.Event]:
+    """Hold every artifact verification until the returned ``release`` is set; ``measuring`` is set once it starts."""
+    measuring = threading.Event()
+    release = threading.Event()
+    measure = artifact_module._measure
+
+    def held_measure(descriptor: int) -> tuple[int, str]:
+        measuring.set()
+        release.wait(10)
+        return measure(descriptor)
+
+    monkeypatch.setattr(artifact_module, "_measure", held_measure)
+    return measuring, release
+
+
+async def wait_for(event: threading.Event) -> None:
+    for _ in range(500):
+        if event.is_set():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("verification never started")
+
+
+@pytest.mark.gate("R-G19")
+async def test_revocation_during_hashing_is_answered_before_any_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    measuring, release = hold_measure(monkeypatch)
+    service = deployment(tmp_path)
+    twin = credential("app-x", name="twin")
+    async with service.running() as http:
+        await reload(service, http, {**CREDENTIALS, "twin": twin}, "twin")
+        artifact_id = await publish(service, "owner", PDF)
+        get = asyncio.create_task(http.get(f"/api/v1/artifacts/{artifact_id}", headers=headers("owner")))
+        await wait_for(measuring)
+        # The reader's credential is revoked; the twin keeps the artifact reachable, so it is not deleted.
+        await reload(service, http, {"twin": twin}, "twin")
+        release.set()
+        response = await asyncio.wait_for(get, 10)
+    assert response.status_code == 401
+    assert "www-authenticate" in response.headers
+    assert PDF not in response.content
+    assert "repr-digest" not in response.headers
+
+
+@pytest.mark.gate("R-G19")
+async def test_an_artifact_that_expires_during_hashing_is_answered_as_expired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    measuring, release = hold_measure(monkeypatch)
+    service = deployment(tmp_path, cache={"artifact_lifetime_ms": 1500})
+    async with service.running() as http:
+        artifact_id = await publish(service, "owner", PDF)
+        get = asyncio.create_task(http.get(f"/api/v1/artifacts/{artifact_id}", headers=headers("owner")))
+        await wait_for(measuring)
+        # Past its life, but not yet past the time its expired record is remembered.
+        await asyncio.sleep(2.0)
+        release.set()
+        response = await asyncio.wait_for(get, 10)
+    assert response.status_code == 410
+    assert issue_codes(response) == ["artifact_expired"]
+    assert PDF not in response.content

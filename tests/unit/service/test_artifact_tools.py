@@ -161,6 +161,23 @@ async def test_inline_text_within_limit_returns_text_and_marks_delivery(harness:
     assert result["artifact"]["expires_at"] == described.artifact["expires_at"]
 
 
+@pytest.mark.gate("R-G19")
+async def test_inline_delivery_with_no_grace_reports_available(tmp_path: Path) -> None:
+    h = make_harness(tmp_path, retain_after_delivery=0)
+    try:
+        descriptor = await publish(h, b"delivered once")
+        result = completed(await get(h, descriptor["uri"], delivery="inline"))
+        assert result["content"][0]["text"] == "delivered once"
+        # The answer reports the artifact as it stood when the answer was made.
+        assert result["artifact"]["availability"] == "available"
+        assert result["artifact"]["expires_at"] == result["artifact"]["created_at"]
+        expired = artifacts.refusal_issue("expired")
+        assert expired is not None
+        failed_with(await get(h, descriptor["uri"], delivery="inline"), expired)
+    finally:
+        await h.store.shutdown(drain_seconds=0)
+
+
 async def test_inline_text_that_is_not_utf8_returns_base64(harness: Harness) -> None:
     data = b"caf\xe9"
     descriptor = await publish(harness, data, media_type="text/plain")
