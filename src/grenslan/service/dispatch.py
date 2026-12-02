@@ -205,9 +205,9 @@ class ToolDispatcher:
         ``work_timeout_seconds`` is the operator's timeout for one invocation. A
         synchronous work call's deadline is fixed on arrival from it and the
         requested ``timeout_ms``, so time spent waiting for a slot counts.
-        ``served`` tells whether the providers a tool needs are serving it now;
-        a tool that is not served is not advertised. None advertises every
-        implemented tool.
+        ``served`` tells whether an enabled provider instance declares what a
+        tool needs, whether or not it is serving at the moment; a tool it
+        rejects is not advertised. None advertises every implemented tool.
         """
         unknown = set(handlers) - set(registry.tool_names)
         if unknown:
@@ -239,7 +239,7 @@ class ToolDispatcher:
         self._stopping = False
 
     def exposed_tools(self, context: InvocationContext) -> tuple[str, ...]:
-        """Tools to advertise to this context: implemented, served, in the profile and permitted."""
+        """Tools to advertise to this context: implemented, provided for, in the profile and permitted."""
         return tuple(
             sorted(
                 tool

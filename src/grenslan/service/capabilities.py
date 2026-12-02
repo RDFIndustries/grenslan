@@ -117,9 +117,32 @@ class CapabilitiesHandler:
             result["limits"] = self._limits
         return ToolOutcome(status=Status.COMPLETED, result=result)
 
-    def enabled(self, tool: str) -> bool:
-        """Whether ``tool`` is implemented and every provider capability it needs is served now."""
-        return bool(self._entry(tool)["status"] == "enabled")
+    def advertised(self, tool: str) -> bool:
+        """Whether ``tool`` is implemented and not ``disabled``: an enabled instance declares all it needs.
+
+        A tool whose providers are declared but not serving now (``unavailable``)
+        is still advertised; calling it answers ``provider_unavailable``.
+        """
+        needed = self._requirements.get(tool)
+        if needed is None:
+            return False
+        for requirement in needed:
+            capability, _, category = requirement.partition("#")
+            family = capability_family(capability)
+            declared = self._providers.declaring(family, capability)  # type: ignore[arg-type]
+            if not any(self._covers(p, capability, category) for p in declared):
+                return False
+        return True
+
+    def _covers(self, provider_id: str, capability: str, category: str) -> bool:
+        """Whether the instance declares ``capability`` for ``category``; any instance covers an empty category."""
+        if not category:
+            return True
+        description = self._providers.description(provider_id)
+        return description is not None and any(
+            declaration.capability == capability and category in declaration.categories
+            for declaration in description.capabilities
+        )
 
     def _entry(self, tool: str) -> dict[str, Any]:
         needed = self._requirements.get(tool)
@@ -131,19 +154,11 @@ class CapabilitiesHandler:
         for requirement in needed:
             capability, _, category = requirement.partition("#")
             family = capability_family(capability)
-
-            def covers(provider_id: str, capability: str = capability, category: str = category) -> bool:
-                if not category:
-                    return True
-                description = self._providers.description(provider_id)
-                return description is not None and any(
-                    declaration.capability == capability and category in declaration.categories
-                    for declaration in description.capabilities
-                )
-
-            serving = [p for p in self._providers.eligible(family, capability) if covers(p)]  # type: ignore[arg-type]
+            eligible = self._providers.eligible(family, capability)  # type: ignore[arg-type]
+            serving = [p for p in eligible if self._covers(p, capability, category)]
             if not serving:
-                declared = [p for p in self._providers.declaring(family, capability) if covers(p)]  # type: ignore[arg-type]
+                declaring = self._providers.declaring(family, capability)  # type: ignore[arg-type]
+                declared = [p for p in declaring if self._covers(p, capability, category)]
                 status = "unavailable" if declared and status != "disabled" else "disabled"
                 continue
             for provider_id in serving:

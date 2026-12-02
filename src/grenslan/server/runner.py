@@ -261,7 +261,7 @@ async def run_service(
                 operations=operations,
                 work_timeout_seconds=int(limits["timeout_ms"]) / 1000,
                 admitted_sync=ADMITTED_SYNC_TOOLS,
-                served=capabilities.enabled,
+                served=capabilities.advertised,
             )
             app = create_app(
                 registry=tools,

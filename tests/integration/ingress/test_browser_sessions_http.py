@@ -24,6 +24,7 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
 from grenslan.contracts.registry import ToolRegistry
+from grenslan.providers.contract import ProviderState
 from grenslan.server.auth import token_digest
 
 from fixture_providers import (
@@ -63,9 +64,11 @@ def credential(application: str, agent: str = "agent") -> dict[str, Any]:
 CREDENTIALS = {"app-x": credential("app-x"), "app-y": credential("app-y")}
 
 
-def deployment(tmp_path: Path, *, browser: bool = True) -> tuple[Deployment, FixtureBrowsers]:
+def deployment(
+    tmp_path: Path, *, browser: bool = True, state: ProviderState = "ready"
+) -> tuple[Deployment, FixtureBrowsers]:
     tmp_path.mkdir(parents=True, exist_ok=True)
-    browsers = FixtureBrowsers()
+    browsers = FixtureBrowsers(states={BROWSER: state})
     running = Deployment(tmp_path, FixtureSet(), implementations=[browsers.implementation()])
     settings = fixture_browser_settings(max_sessions=16, max_sessions_per_application=8, max_sessions_per_context=4)
     running.write_providers(with_fixture_browsers(fixture_config(), {BROWSER: settings} if browser else {}))
@@ -219,7 +222,7 @@ async def discovered(service: Deployment) -> tuple[list[str], dict[str, dict[str
 
 
 @pytest.mark.gate("R-G24")
-async def test_browser_tools_are_listed_only_with_a_ready_browser_provider(tmp_path: Path) -> None:
+async def test_browser_tools_are_listed_only_when_a_browser_provider_is_configured(tmp_path: Path) -> None:
     with_browser, _ = deployment(tmp_path / "with")
     async with with_browser.running():
         listed, entries = await discovered(with_browser)
@@ -233,7 +236,33 @@ async def test_browser_tools_are_listed_only_with_a_ready_browser_provider(tmp_p
         listed, entries = await discovered(without_browser)
     assert not set(SESSION_TOOLS) & set(listed)
     assert "capabilities_get" in listed
-    assert all(entries[tool]["status"] != "enabled" for tool in SESSION_TOOLS)
+    assert all(entries[tool]["status"] == "disabled" for tool in SESSION_TOOLS)
+
+
+@pytest.mark.gate("R-G24")
+async def test_browser_tools_stay_listed_as_unavailable_while_their_provider_is_not_ready(tmp_path: Path) -> None:
+    service, browsers = deployment(tmp_path, state="unavailable")
+    async with service.running() as http:
+        listed, entries = await discovered(service)
+        refused = await call(http, "app-x", "browser_session_create", {})
+    assert set(SESSION_TOOLS) <= set(listed)
+    assert all(entries[tool]["status"] == "unavailable" for tool in SESSION_TOOLS)
+    assert refused.status_code == 200
+    assert refused.json()["status"] == "failed"
+    assert [issue["code"] for issue in refused.json()["issues"]] == ["provider_unavailable"]
+    assert provider(browsers).events == [("shutdown", "")]
+
+
+@pytest.mark.gate("R-G24")
+async def test_create_without_a_browser_provider_is_refused_as_unavailable(tmp_path: Path) -> None:
+    service, _ = deployment(tmp_path, browser=False)
+    async with service.running() as http:
+        refused = await call(http, "app-x", "browser_session_create", {})
+    assert refused.status_code == 200
+    envelope = refused.json()
+    assert envelope["status"] == "failed"
+    assert [issue["code"] for issue in envelope["issues"]] == ["provider_unavailable"]
+    assert "result" not in envelope
 
 
 @pytest.mark.gate("R-G06")

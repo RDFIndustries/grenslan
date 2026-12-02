@@ -301,8 +301,9 @@ async def test_identical_browser_session_limits_are_stated_once() -> None:
 
 
 @pytest.mark.gate("F-G16", "R-G24")
-async def test_enabled_tells_whether_every_requirement_of_a_tool_is_served() -> None:
-    providers, config = await providers_for(FixtureSet(), "primary")
+async def test_advertised_leaves_out_only_tools_no_enabled_provider_declares() -> None:
+    fixtures = FixtureSet(behaviours={"primary": FixtureBehaviour(initial_state="unavailable")})
+    providers, config = await providers_for(fixtures, "primary")
     handler = CapabilitiesHandler(
         registry=REGISTRY,
         providers=providers,
@@ -315,7 +316,9 @@ async def test_enabled_tells_whether_every_requirement_of_a_tool_is_served() -> 
         profile=profile_tools("full"),
         limits=public_limits(config),
     )
-    assert handler.enabled("capabilities_get")
-    assert handler.enabled("web_search")
-    assert not handler.enabled("image_search")
-    assert not handler.enabled("web_open")
+    reported = await capabilities(providers, config, implemented=("web_search",))
+    assert by_name(reported)["web_search"]["status"] == "unavailable"
+    assert handler.advertised("capabilities_get")
+    assert handler.advertised("web_search")
+    assert not handler.advertised("image_search")
+    assert not handler.advertised("web_open")

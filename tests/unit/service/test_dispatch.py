@@ -264,7 +264,7 @@ async def test_exposed_tools_are_implemented_profiled_and_permitted(registry: To
 
 
 @pytest.mark.gate("F-G16", "R-G24")
-async def test_exposed_tools_leave_out_tools_no_provider_serves(registry: ToolRegistry) -> None:
+async def test_exposed_tools_leave_out_tools_the_served_predicate_rejects(registry: ToolRegistry) -> None:
     handlers = {"web_search": completed_search(), "image_search": completed_search()}
     dispatcher = ToolDispatcher(
         registry,

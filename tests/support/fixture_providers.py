@@ -288,8 +288,9 @@ class FixtureBrowserProvider:
     order. ``lose(handle)`` makes a session behave as if its browser had crashed.
     """
 
-    def __init__(self, provider_id: str) -> None:
+    def __init__(self, provider_id: str, state: ProviderState = "ready") -> None:
         self.provider_id = provider_id
+        self.state = state
         self.events: list[tuple[str, str]] = []
         self.open: set[str] = set()
         self.lost: set[str] = set()
@@ -306,10 +307,10 @@ class FixtureBrowserProvider:
         )
 
     async def initialize(self, context: LifecycleContext) -> ProviderResult[Health]:
-        return ProviderResult(outcome="completed", value=Health(state="ready"))
+        return ProviderResult(outcome="completed", value=Health(state=self.state))
 
     async def health(self, context: LifecycleContext) -> Health:
-        return Health(state="ready")
+        return Health(state=self.state)
 
     async def shutdown(self, context: LifecycleContext) -> ProviderResult[None]:
         self.events.append(("shutdown", ""))
@@ -340,13 +341,16 @@ class FixtureBrowserProvider:
 
 @dataclass
 class FixtureBrowsers:
-    """The fixture browser instances a registry creates, by provider ID."""
+    """The fixture browser instances a registry creates, by provider ID; ``states`` sets an instance's health."""
 
     instances: dict[str, FixtureBrowserProvider] = field(default_factory=dict)
+    states: dict[str, ProviderState] = field(default_factory=dict)
 
     def implementation(self) -> Implementation:
         def create(settings: InstanceSettings) -> FixtureBrowserProvider:
-            return self.instances.setdefault(settings.provider_id, FixtureBrowserProvider(settings.provider_id))
+            provider_id = settings.provider_id
+            state = self.states.get(provider_id, "ready")
+            return self.instances.setdefault(provider_id, FixtureBrowserProvider(provider_id, state))
 
         return Implementation(
             implementation_id=FIXTURE_BROWSER_IMPLEMENTATION,
