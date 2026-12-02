@@ -300,6 +300,14 @@ title = "Authorized artifact_get + HTTPS binary GET + applicable MCP resource re
 t_refs = ["T-413", "T-417", "T-421–422", "T-439–440", "T-487", "T-490", "T-497–498", "T-508–511"]
 
 [[R-G19.negative]]
+test = "tests/integration/ingress/test_artifacts_http.py::test_revocation_of_the_caller_during_inline_hashing_returns_no_bytes"
+asserts = "a REST caller of inline artifact_get revoked while the bytes are verified gets 401 with no bytes and no delivery counted, while an authorized credential of the same owner gets the text"
+
+[[R-G19.negative]]
+test = "tests/integration/ingress/test_artifacts_mcp.py::test_revocation_of_the_caller_during_inline_hashing_returns_no_bytes"
+asserts = "an MCP tools/call of inline artifact_get whose caller is revoked while the bytes are verified answers the revocation error with no bytes, while an authorized credential of the same owner gets the text"
+
+[[R-G19.negative]]
 test = "tests/integration/ingress/test_artifacts_http.py::test_get_by_another_application_or_user_or_unknown_id_is_the_same_404"
 asserts = "another application's artifact, another user's, an unknown ID and a forged ID answer the same 404 over HTTPS"
 

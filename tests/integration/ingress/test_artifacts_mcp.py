@@ -400,6 +400,54 @@ async def test_an_mcp_artifact_read_past_its_deadline_times_out(
     assert item.text == MARKDOWN.decode()
 
 
+async def reload_credentials(service: Deployment, credentials: dict[str, Any], ready: str) -> None:
+    """Replace the credentials on disk, signal a reload and wait until credential ``ready``'s token is accepted."""
+    service.write(service_data(credentials=credentials))
+    os.kill(os.getpid(), signal.SIGHUP)
+    async with httpx2.AsyncClient(verify=service.material.client_context(), trust_env=False) as http:
+        url = f"https://localhost:{service.port}/api/v1/tools/capabilities_get"
+        auth = {"Authorization": f"Bearer {token(ready)}"}
+        for _ in range(250):
+            if (await http.post(url, json={}, headers=auth)).status_code == 200:
+                return
+            await asyncio.sleep(0.02)
+    raise AssertionError("the credential reload was not applied")
+
+
+@pytest.mark.gate("R-G19")
+async def test_revocation_of_the_caller_during_inline_hashing_returns_no_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = "inline text that a revoked caller never receives"
+    held = hold_measure(monkeypatch)
+    service = deployment(tmp_path)
+    twin = credential("app-x", name="twin")
+    async with service.running():
+        await reload_credentials(service, {**CREDENTIALS, "twin": twin}, "twin")
+        uri = await publish(service, "owner", text.encode(), "text/plain")
+        arguments = {"artifact_uri": uri, "delivery": "inline"}
+
+        async def call() -> MCPError:
+            async with mcp(service, "owner") as client:
+                with pytest.raises(MCPError) as excinfo:
+                    await client.call_tool("artifact_get", arguments)
+            return excinfo.value
+
+        calling = asyncio.create_task(call())
+        await until(held.measuring.is_set)
+        # The caller's credential is revoked; the twin keeps the artifact reachable, so it is not deleted.
+        await reload_credentials(service, {"twin": twin}, "twin")
+        held.resume.set()
+        error = await asyncio.wait_for(calling, 10)
+        # The same call by a credential that is still authorized returns the text inline.
+        async with mcp(service, "twin") as client:
+            control = await client.call_tool("artifact_get", arguments)
+    assert (error.code, error.message) == (INVALID_REQUEST, "the credential is no longer authorized")
+    assert text not in str(error.data)
+    assert control.structured_content is not None
+    assert control.structured_content["result"]["content"][0]["text"] == text
+
+
 @pytest.mark.gate("R-G19")
 async def test_an_artifact_that_expires_during_hashing_is_answered_as_expired(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

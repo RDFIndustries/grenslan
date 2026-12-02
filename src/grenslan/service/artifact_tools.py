@@ -33,6 +33,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import anyio.lowlevel
+
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.service.artifacts import (
     ArtifactRefused,
@@ -225,8 +227,11 @@ class ArtifactGetHandler:
                 if content is None:
                     result = {"artifact": delivery.descriptor, "omitted": True}
                     return ToolOutcome(Status.PARTIAL, result=result, issues=[_OVER_LIMIT])
-                # Hashing and reading ran in worker threads; what ended the artifact meanwhile is checked as a
-                # transfer checks it. A release by the owner does not stop the answer (AD-435).
+                # Hashing and reading ran in worker threads that a revocation of the caller cannot interrupt;
+                # the checkpoint delivers one that arrived meanwhile before the answer counts as a delivery.
+                # What ended the artifact meanwhile is then checked as a transfer checks it. A release by the
+                # owner does not stop the answer (AD-435).
+                await anyio.lowlevel.checkpoint()
                 refused = self._store.delivery_refusal(invocation.context, delivery)
                 if refused is not None:
                     return _failed(refused)

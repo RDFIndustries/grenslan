@@ -493,6 +493,39 @@ async def test_revocation_during_hashing_is_answered_before_any_bytes(
 
 
 @pytest.mark.gate("R-G19")
+async def test_revocation_of_the_caller_during_inline_hashing_returns_no_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = "inline text that a revoked caller never receives"
+    held = hold_measure(monkeypatch)
+    # A delivery would end the artifact's life at once.
+    service = deployment(tmp_path, cache={"artifact_retain_after_delivery_ms": 0})
+    twin = credential("app-x", name="twin")
+    async with service.running() as http:
+        await reload(service, http, {**CREDENTIALS, "twin": twin}, "twin")
+        artifact_id = await publish(service, "owner", text.encode(), media_type="text/plain")
+        arguments = {"artifact_uri": "grenslan://artifacts/" + artifact_id, "delivery": "inline"}
+        call = asyncio.create_task(http.post("/api/v1/tools/artifact_get", json=arguments, headers=headers("owner")))
+        await until(held.measuring.is_set)
+        # The caller's credential is revoked; the twin keeps the artifact reachable, so it is not deleted.
+        await reload(service, http, {"twin": twin}, "twin")
+        held.resume.set()
+        response = await asyncio.wait_for(call, 10)
+        assert service.artifacts is not None
+        described = service.artifacts.describe(context_of("owner"), artifact_id).artifact
+        # The same call by a credential that is still authorized returns the text inline.
+        control = await http.post("/api/v1/tools/artifact_get", json=arguments, headers=headers("twin"))
+    assert response.status_code == 401
+    assert "www-authenticate" in response.headers
+    assert text not in response.text
+    # The revoked call was not counted as a delivery.
+    assert described is not None
+    assert described["availability"] == "available"
+    assert control.status_code == 200
+    assert control.json()["result"]["content"][0]["text"] == text
+
+
+@pytest.mark.gate("R-G19")
 async def test_an_artifact_that_expires_during_hashing_is_answered_as_expired(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
