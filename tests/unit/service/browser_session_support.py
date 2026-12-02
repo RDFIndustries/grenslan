@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 import copy
 import secrets
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Literal
+
+import anyio
 
 from grenslan.config.provider_config import ProviderConfig, validate_provider_config
 from grenslan.providers import contract as pc
@@ -23,7 +26,10 @@ WALL = 1_800_000_000.0
 
 
 class FakeBrowser:
-    """A browser provider that records its calls and can be held, failed or made to report a lost browser."""
+    """A browser provider that records its calls and can be held, failed or made to report a lost browser.
+
+    With ``honour_cancellation`` a held create also ends, as ``cancelled``, when its cancellation is requested.
+    """
 
     def __init__(self) -> None:
         self.created: list[tuple[pc.BrowserSessionRequest, pc.ProviderExecutionContext]] = []
@@ -33,6 +39,8 @@ class FakeBrowser:
         self.create_gate: asyncio.Event | None = None
         self.close_gate: asyncio.Event | None = None
         self.fail_create = False
+        self.fail_close = False
+        self.honour_cancellation = False
 
     def describe(self) -> pc.ProviderDescription:
         return pc.ProviderDescription(
@@ -59,7 +67,12 @@ class FakeBrowser:
     ) -> pc.ProviderResult[pc.BrowserSession]:
         self.created.append((request, context))
         if self.create_gate is not None:
-            await self.create_gate.wait()
+            if self.honour_cancellation:
+                await _first(self.create_gate.wait, context.cancellation.wait)
+            else:
+                await self.create_gate.wait()
+        if self.honour_cancellation and context.cancellation.requested():
+            return pc.ProviderResult("cancelled", None, (pc.Issue("cancelled", "the fake browser was stopped"),))
         if self.fail_create:
             return pc.ProviderResult("failed", None, (pc.Issue("internal_error", "the fake browser failed"),))
         handle = secrets.token_hex(16)
@@ -72,8 +85,22 @@ class FakeBrowser:
         self.closed.append(session)
         if self.close_gate is not None:
             await self.close_gate.wait()
+        if self.fail_close:
+            raise RuntimeError("the fake browser could not close the session")
         state: Literal["closed", "interrupted"] = "interrupted" if session in self.lost else "closed"
         return pc.ProviderResult("completed", pc.BrowserSession(session, state, PROFILE.profile_id))
+
+
+async def _first(*waits: Callable[[], Awaitable[object]]) -> None:
+    """Return as soon as any of ``waits`` returns."""
+    async with anyio.create_task_group() as group:
+
+        async def finish(wait: Callable[[], Awaitable[object]]) -> None:
+            await wait()
+            group.cancel_scope.cancel()
+
+        for wait in waits:
+            group.start_soon(finish, wait)
 
 
 def browser_settings(**overrides: Any) -> dict[str, Any]:

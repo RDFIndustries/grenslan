@@ -39,6 +39,7 @@ from grenslan.service.browser_sessions import (
 )
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
+from grenslan.service.execution import CancelReason
 
 
 class Clock:
@@ -78,10 +79,19 @@ def caller(
 
 
 def invocation(
-    context: InvocationContext, principal: object = None, *, tool: str = "browser_session_create"
+    context: InvocationContext,
+    principal: object = None,
+    *,
+    tool: str = "browser_session_create",
+    deadline: float | None = None,
 ) -> Invocation:
     return Invocation(
-        request_id="req_" + secrets.token_hex(8), tool=tool, arguments={}, context=context, principal=principal
+        request_id="req_" + secrets.token_hex(8),
+        tool=tool,
+        arguments={},
+        context=context,
+        principal=principal,
+        deadline=deadline,
     )
 
 
@@ -405,6 +415,22 @@ async def test_expiry_racing_a_close_ends_the_session_once(providers_and_fake: A
     assert len(h.fake.closed) == 1
 
 
+async def test_a_failed_provider_close_reports_closed_and_releases_the_slot(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake, limits(per_context=1))
+    session_id = await h.open()
+    h.fake.fail_close = True
+    answer = await h.close(session_id)
+    assert answer.outcome == "completed"
+    assert answer.session is not None
+    assert answer.session.state == "closed"
+    assert answer.issues == ()
+    # The provider was asked to close but did not confirm it; the slot is released all the same.
+    assert h.fake.closed == h.fake.handles
+    h.fake.fail_close = False
+    await h.open()
+    assert len(h.fake.handles) == 2
+
+
 async def test_ended_records_are_bounded_and_forgotten_after_the_lifetime_cap(providers_and_fake: Any) -> None:
     h = build(providers_and_fake, limits(max_sessions=2000))
     ended = []
@@ -477,6 +503,98 @@ async def test_shutdown_closes_every_open_session_and_refuses_new_ones(providers
     assert refused.session is None
     assert [issue.code for issue in refused.issues] == [IssueCode.PROVIDER_UNAVAILABLE]
     assert len(h.fake.created) == 2
+
+
+# Creates stopped while the provider is creating
+
+HONOURING = pytest.mark.parametrize("honour", [False, True], ids=["provider_finishes", "provider_stops"])
+
+
+async def start_held_create(h: Harness, invocation_: Invocation, *, honour: bool) -> asyncio.Future[SessionAnswer]:
+    h.fake.create_gate = asyncio.Event()
+    h.fake.honour_cancellation = honour
+    request = pc.BrowserSessionRequest(PROFILE, LIFETIME_MS, transient=False)
+    creating = asyncio.ensure_future(h.store.create(invocation_, PROVIDER, request))
+    await until(lambda: len(h.fake.created) == 1)
+    return creating
+
+
+async def finish_held_create(h: Harness, creating: asyncio.Future[SessionAnswer]) -> SessionAnswer:
+    _, context = h.fake.created[0]
+    await until(context.cancellation.requested)
+    assert h.fake.create_gate is not None
+    h.fake.create_gate.set()
+    answer = await creating
+    assert answer.session is None
+    assert h.fake.closed == h.fake.handles
+    assert h.store._live == {}
+    h.fake.create_gate = None
+    h.fake.honour_cancellation = False
+    return answer
+
+
+@HONOURING
+async def test_a_disconnect_during_create_answers_cancelled_and_releases_the_slot(
+    providers_and_fake: Any, honour: bool
+) -> None:
+    h = build(providers_and_fake, limits(per_context=1))
+    disconnecting = invocation(caller())
+    creating = await start_held_create(h, disconnecting, honour=honour)
+    disconnecting.cancellation.cancel(CancelReason.DISCONNECTED)
+    answer = await finish_held_create(h, creating)
+    assert answer.outcome == "cancelled"
+    assert [issue.code for issue in answer.issues] == [IssueCode.CANCELLED]
+    assert "disconnected" in answer.issues[0].message
+    await h.open()
+
+
+async def test_a_deadline_passing_during_create_answers_timed_out_and_releases_the_slot(
+    providers_and_fake: Any,
+) -> None:
+    h = build(providers_and_fake, limits(per_context=1))
+    h.fake.create_gate = asyncio.Event()
+    request = pc.BrowserSessionRequest(PROFILE, LIFETIME_MS, transient=False)
+    answer = await h.store.create(invocation(caller(), deadline=time.monotonic() + 0.05), PROVIDER, request)
+    assert answer.outcome == "timed_out"
+    assert answer.session is None
+    assert [issue.code for issue in answer.issues] == [IssueCode.TIMEOUT]
+    _, context = h.fake.created[0]
+    assert context.cancellation.requested()
+    assert h.fake.closed == h.fake.handles == []
+    assert h.store._live == {}
+    h.fake.create_gate = None
+    await h.open()
+
+
+@HONOURING
+async def test_revocation_during_create_answers_unauthorized_and_releases_the_slot(
+    providers_and_fake: Any, honour: bool
+) -> None:
+    original = credential("a")
+    credentials = CredentialStore([original])
+    h = build(providers_and_fake, limits(per_context=1), reach=Authenticator(credentials))
+    context = caller(instance=None)
+    creating = await start_held_create(h, invocation(context, original), honour=honour)
+    credentials.replace([])
+    answer = await finish_held_create(h, creating)
+    assert answer.outcome == "failed"
+    assert [issue.code for issue in answer.issues] == [IssueCode.UNAUTHORIZED]
+    assert answer.issues[0].retryable is False
+    await h.open(context)
+
+
+@HONOURING
+async def test_shutdown_during_create_answers_interrupted_and_closes_the_provider_session(
+    providers_and_fake: Any, honour: bool
+) -> None:
+    h = build(providers_and_fake)
+    creating = await start_held_create(h, invocation(caller()), honour=honour)
+    stopping = asyncio.ensure_future(h.store.shutdown())
+    answer = await finish_held_create(h, creating)
+    await stopping
+    assert answer.outcome == "interrupted"
+    assert [issue.code for issue in answer.issues] == [IssueCode.INTERRUPTED]
+    assert len(h.fake.handles) == (0 if honour else 1)
 
 
 async def test_unavailable_provider_is_reported_as_provider_unavailable(providers_and_fake: Any) -> None:

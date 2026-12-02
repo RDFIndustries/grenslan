@@ -348,8 +348,8 @@ class BrowserSessionStore:
             del self._live[session.session_id]
             if outer_cancelled is not None:
                 raise outer_cancelled
-            if reason is not None:
-                return _stopped(reason)
+            if reason is not None or self._closed or session.discarded:
+                return self._withheld(session, reason)
             issues = tuple(_public(issue, provider_id) for issue in result.issues)
             if not issues:
                 issues = (Issue(IssueCode.INTERNAL_ERROR, "the provider failed", provider=provider_id),)
@@ -364,15 +364,23 @@ class BrowserSessionStore:
             await self._wait_out(self._end(session, "closed", request_id=invocation.request_id))
             if outer_cancelled is not None:
                 raise outer_cancelled
-            if reason is not None:
-                return _stopped(reason)
-            if self._closed:
-                return _stopped(CancelReason.SHUTDOWN)
-            return _failed(_REVOKED)
+            return self._withheld(session, reason)
 
         session.state = _OPEN
         self._schedule(session)
         return SessionAnswer("completed", self._view(session), ())
+
+    def _withheld(self, session: _Session, reason: CancelReason | None) -> SessionAnswer:
+        """The answer for a create stopped by its caller (``reason``), the service's shutdown or revocation.
+
+        It takes precedence over the provider's own answer, which only reflects
+        the cancellation the provider was sent.
+        """
+        if reason is not None:
+            return _stopped(reason)
+        if self._closed:
+            return _stopped(CancelReason.SHUTDOWN)
+        return _failed(_REVOKED)
 
     def _refusal(self, owner: Owner, provider_id: str) -> Issue | None:
         if self._closed:
