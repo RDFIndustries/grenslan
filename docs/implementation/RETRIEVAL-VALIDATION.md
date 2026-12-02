@@ -1027,7 +1027,7 @@ Requirements implemented, in part: AD-391 to AD-395 (retained originals, referen
 | Part | Module | Role |
 |---|---|---|
 | Artifact store | `src/grenslan/service/artifacts.py` | `ArtifactStore`: captures, publication, descriptors, verified delivery, lifetime, revocation and shutdown |
-| Byte budget | `src/grenslan/service/budget.py` | `ByteBudget`: one total shared by retained search results and artifacts |
+| Byte budget | `src/grenslan/service/budget.py` | `ByteBudget`: one total shared by retained search results and artifacts; artifact publication reclaims from the search caches |
 | `artifact_get` | `src/grenslan/service/artifact_tools.py` | The handler for the three delivery modes; `inline_payload` shared with MCP reads |
 | Dispatch | `src/grenslan/service/dispatch.py` | `ToolDispatcher.transfer`: an admitted, tracked transfer; the checked `Host` reaches the handler |
 | HTTPS route | `src/grenslan/server/app.py` | `GET /api/v1/artifacts/{artifact_id}` |
@@ -1051,7 +1051,7 @@ The route and MCP reads run the same admitted transfer: a slot of `artifact_get`
 
 **Lifetime and release after delivery.** An artifact expires `cache.artifact_lifetime_ms` after publication: its file is deleted and its bytes released. The record is remembered as expired (or corrupt, or unavailable) for another lifetime, at most 1,024 such records, so the answer is `expired` rather than `not_found` for a while. A delivery that sent every byte shortens the remaining life to `cache.artifact_retain_after_delivery_ms`, never lengthening it. A delivery that is refused, over the limit, cancelled, revoked or stalled is not a delivery. The expiry timer follows the shortened life.
 
-**Limits.** One `ByteBudget` (`cache.max_bytes`) is shared by retained search results and artifacts, and each application's artifacts are also held to `cache.max_artifact_bytes_per_application`. Bytes are reserved chunk by chunk as they arrive, so a publication stops at the first chunk that would not fit, answers `resource_limit` with one message for every limit (a caller cannot learn another application's usage), and nothing is evicted. The search cache evicts only its own entries to make room for itself. At most 65,536 artifacts are live.
+**Limits.** One `ByteBudget` (`cache.max_bytes`) is shared by retained search results and artifacts, and each application's artifacts are also held to `cache.max_artifact_bytes_per_application`. Bytes are reserved chunk by chunk as they arrive. When a chunk would pass the total, the web and image search caches are first asked, in turn, to give back their oldest retained results until the chunk fits; only when they have nothing left to give does the publication stop, answering `resource_limit` with one message for every limit (a caller cannot learn another application's usage). Artifacts are never evicted, by a publication or by anything else, and reclaiming from the search caches never lifts the per-application cap. A search cache makes room for its own new entry only from its own entries, and discards none of them when the new entry would not fit even with all of them gone (for example, when artifacts hold the rest of the budget). At most 65,536 artifacts are live.
 
 **Active reads.** While a delivery is open, expiry, release after delivery, corruption found by another reader and revocation take the artifact out of the index but leave its file and its accounted bytes until the last reader ends. The file is then unlinked and the bytes released exactly once.
 
@@ -1070,7 +1070,7 @@ The route and MCP reads run the same admitted transfer: a slot of `artifact_get`
 - `cache.max_artifact_bytes_per_application` caps one application's artifact bytes.
 - Contract change: two optional fields in `Cache` of `PROVIDER_CONFIG_SCHEMA.json`, in both `docs/contracts/` and the packaged `src/grenslan/config/` copy: `artifact_retain_after_delivery_ms` (integer, minimum 0) and `max_artifact_bytes_per_application` (integer, minimum 1, and at most `max_bytes`; configuration load rejects a larger value). `examples/providers.yaml` shows both.
 
-Further implementation choices: MCP not-found is the pinned specification's `-32602` (above); the shared byte budget makes the search cache evict only its own entries; `FOUNDATION-HANDOFF.md` stays the foundation milestone's record (its statement that `resources/read` serves nothing describes that milestone) and this section records the current state.
+Further implementation choices: MCP not-found is the pinned specification's `-32602` (above); the shared byte budget lets an artifact publication reclaim retained search results, oldest first, while a search cache evicts only its own entries for itself; `FOUNDATION-HANDOFF.md` stays the foundation milestone's record (its statement that `resources/read` serves nothing describes that milestone) and this section records the current state.
 
 ### 10.3 Limitations
 

@@ -397,3 +397,32 @@ def test_search_cache_releases_bytes_when_entries_expire() -> None:
     now[0] = 61.0
     assert cache.get(("k", 1)) is None
     assert budget.used == 0
+
+
+def test_search_cache_keeps_its_entries_when_a_new_one_could_not_fit_after_dropping_them_all() -> None:
+    size = len(repr(small_result()).encode())
+    budget = ByteBudget(4 * size)
+    cache = budgeted_cache(budget)
+    cache.put(("k", 1), small_result())
+    # Another holder takes all but the cache's one entry and less than one more entry's worth.
+    external = 3 * size - 1
+    assert budget.try_reserve(external)
+    big = SearchResult(items=(d(1, "https://a.test/1"), d(2, "https://a.test/2")), constraints=(), observed_at="x")
+    assert len(repr(big).encode()) > size + 1
+    cache.put(("k", 2), big)
+    assert cache.get(("k", 2)) is None
+    assert cache.get(("k", 1)) is not None
+    assert budget.used == external + size
+
+
+def test_search_cache_gives_back_its_oldest_entries_when_the_budget_reclaims() -> None:
+    size = len(repr(small_result()).encode())
+    budget = ByteBudget(3 * size)
+    cache = budgeted_cache(budget)
+    for n in (1, 2, 3):
+        cache.put(("k", n), small_result())
+    assert budget.try_reserve_reclaiming(size + 1)
+    assert cache.get(("k", 1)) is None
+    assert cache.get(("k", 2)) is None
+    assert cache.get(("k", 3)) is not None
+    assert budget.used == cache.size_bytes + size + 1 == 2 * size + 1

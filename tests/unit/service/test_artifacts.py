@@ -32,6 +32,8 @@ from artifact_support import (
 )
 
 from grenslan.contracts.envelope import Issue, IssueCode
+from grenslan.providers.contract import SearchResult
+from grenslan.search.cache import SearchCache
 from grenslan.search.cursors import owner_of
 from grenslan.service import artifacts
 from grenslan.service.artifacts import URI_PREFIX, ArtifactRefused, Published, artifact_id_from_uri
@@ -214,6 +216,49 @@ async def test_publish_over_the_total_budget_is_refused_never_evicting(tmp_path:
         assert h.budget.used == 8
         assert h.store.describe(APP_B, theirs["artifact_id"]) == Published(theirs, None)  # type: ignore[arg-type]
         assert len(list(h.directory.iterdir())) == 1
+    finally:
+        await h.store.shutdown(drain_seconds=0)
+
+
+def search_cache(h: Harness) -> SearchCache:
+    """A search cache holding its entries against the store's budget, as the service wires them."""
+    return SearchCache(
+        max_bytes=h.budget.max_bytes,
+        retention_seconds=3600,
+        reuse_seconds=0,
+        shared_within_application=False,
+        budget=h.budget,
+    )
+
+
+def search_result(n: int) -> SearchResult:
+    return SearchResult(items=(), constraints=(), observed_at=f"2026-12-02T00:00:{n:02d}Z")
+
+
+@pytest.mark.gate("R-G22")
+async def test_publish_reclaims_bytes_from_the_search_caches_oldest_first(tmp_path: Path) -> None:
+    size = len(repr(search_result(0)).encode())
+    h = make_harness(tmp_path, total_bytes=6 * size)
+    try:
+        web, images = search_cache(h), search_cache(h)
+        for n in range(3):
+            web.put(("web", n), search_result(n))
+            images.put(("image", n), search_result(n))
+        assert h.budget.used == 6 * size
+
+        artifact_of(await publish(h, [b"x" * size, b"y" * size]))
+        # Each cache gave back its own oldest entries until the artifact fitted.
+        assert web.get(("web", 0)) is None
+        assert web.get(("web", 1)) is None
+        assert images.get(("image", 0)) is not None
+        assert h.budget.used == web.size_bytes + images.size_bytes + 2 * size == 6 * size
+
+        # Artifacts are never given back: once only artifacts could make room, a publish is refused.
+        artifact_of(await publish(h, b"z" * 4 * size, APP_B))
+        assert web.size_bytes == images.size_bytes == 0
+        assert_resource_limit(await publish(h, b"w"))
+        assert h.budget.used == 6 * size
+        assert len(list(h.directory.iterdir())) == 2
     finally:
         await h.store.shutdown(drain_seconds=0)
 

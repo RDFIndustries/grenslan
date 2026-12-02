@@ -14,7 +14,10 @@ publish is refused, in this order, when the store is shutting down, when the
 caller's context may not fetch artifacts (it could never resolve the URI),
 and when the record bound, the application's share or the total byte budget
 would be exceeded. Bytes are reserved chunk by chunk, so a publish stops as
-soon as a limit would be passed. Nothing is ever evicted to make room. A
+soon as a limit would be passed. When the total budget is short, the search
+caches sharing it are first asked to give back their oldest entries; the
+publish is refused only when they hold nothing more to give. Artifacts are
+never evicted to make room, by a publish or by anything else. A
 publish that fails or is cancelled removes its partial file and releases what
 it reserved.
 
@@ -520,7 +523,7 @@ class ArtifactStore:
         share = self._settings.max_bytes_per_application
         if share is not None and self._application_bytes[application] + size > share:
             return False
-        if not self._budget.try_reserve(size):
+        if not self._budget.try_reserve_reclaiming(size):
             return False
         self._application_bytes[application] += size
         return True
