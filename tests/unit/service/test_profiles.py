@@ -9,7 +9,7 @@ from grenslan.service.profiles import ALWAYS_AVAILABLE, PROFILES, UnknownProfile
 
 pytestmark = pytest.mark.gate("F-G16")
 
-BASIC_RESEARCH = {"web_search", "web_open", "web_read", "web_find", "image_search", "artifact_get"}
+BASIC_RESEARCH = {"web_search", "web_open", "web_read", "web_find", "image_search", "artifact_get", "artifact_release"}
 TECHNICAL_ADDITIONS = {
     "document_open", "document_inspect", "document_read", "document_find", "document_tables",
     "document_render", "document_media", "image_open", "image_inspect", "image_transform", "image_ocr",

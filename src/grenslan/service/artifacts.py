@@ -50,6 +50,15 @@ file is deleted and its bytes released. Its record is remembered as expired
 ``lifetime_seconds``, at most ``EXPIRED_KEPT`` of them, the oldest forgotten
 first; after that its ID reads as not found.
 
+Release. ``release`` lets an artifact's exact owner end it at once
+(AD-435). It acts on a live record or one remembered as expired, corrupt or
+unavailable, and the record is then remembered as ``released`` in the same
+bounded memory. A released record reads as not found to ``describe`` and
+``deliver``; only a repeated ``release`` by its owner sees it. A delivery
+already open keeps its verified file until it exits, as with expiry. The
+store checks ownership only: whether the context may use ``artifact_release``
+is decided before the store is asked.
+
 Revocation. When the ingress authority is replaced, every artifact, live or
 remembered, whose publishing principal no longer reaches its owner for
 ``artifact_get`` is deleted outright and reads as not found.
@@ -122,7 +131,10 @@ MAX_ARTIFACTS = 65536
 """Live artifacts held at once, across all applications, including publishes in progress."""
 
 EXPIRED_KEPT = 1024
-"""Expired records remembered at once, so an expired artifact answers as expired rather than not found."""
+"""Ended records remembered at once, so an expired artifact answers as expired rather than not found.
+
+Released records share this memory, so a repeated release answers released while it lasts.
+"""
 
 _SOURCES_KEPT = 65536
 """(owner, final URL) pairs whose ``source_id`` is remembered; the least recently used is forgotten first."""
@@ -137,7 +149,7 @@ _HASH_BLOCK = 1 << 20
 _OWN_DIRECTORIES: set[str] = set()
 """Names of the directories the stores of this process created and have not yet removed."""
 
-Availability = Literal["available", "expired", "corrupt", "unavailable"]
+Availability = Literal["available", "expired", "corrupt", "unavailable", "released"]
 _AVAILABILITIES: dict[str, Availability] = {value: value for value in get_args(Availability)}
 
 _NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no artifact with this URI is available to this context", retryable=False)
@@ -158,7 +170,12 @@ _NO_SPACE = Issue(
 _EXPIRED = Issue(IssueCode.ARTIFACT_EXPIRED, "the artifact has expired", retryable=False)
 _CORRUPT = Issue(IssueCode.INTEGRITY_ERROR, "the retained bytes no longer match their recorded digest", retryable=False)
 _MISSING = Issue(IssueCode.ARTIFACT_UNAVAILABLE, "the retained bytes are no longer available", retryable=False)
-_REFUSALS: dict[Availability, Issue] = {"expired": _EXPIRED, "corrupt": _CORRUPT, "unavailable": _MISSING}
+_REFUSALS: dict[Availability, Issue] = {
+    "expired": _EXPIRED,
+    "corrupt": _CORRUPT,
+    "unavailable": _MISSING,
+    "released": _NOT_FOUND,
+}
 
 
 class ArtifactRefused(Exception):
@@ -443,7 +460,7 @@ class ArtifactStore:
         self._wall = wall
         self._live: dict[str, _Artifact] = {}
         self._expired: OrderedDict[str, _Artifact] = OrderedDict()
-        """Records remembered after their bytes were removed: expired, corrupt or unavailable."""
+        """Records remembered after their bytes were removed: expired, corrupt, unavailable or released."""
         self._retiring: set[_Artifact] = set()
         """Records out of the live index whose file and bytes wait for their last reader."""
         self._sources: OrderedDict[tuple[Owner, str], str] = OrderedDict()
@@ -626,12 +643,37 @@ class ArtifactStore:
         return Published(record.descriptor(), None)
 
     def _access(self, context: InvocationContext, artifact_id: str) -> _Artifact | None:
-        """The shared access check: the exact owner's record, when that context may fetch artifacts."""
-        self.expire()
-        record = self._live.get(artifact_id) or self._expired.get(artifact_id)
-        if record is None or record.owner != owner_of(context) or not self._fetchable(context):
+        """The shared access check: the exact owner's unreleased record, when that context may fetch artifacts."""
+        record = self._owned(context, artifact_id)
+        if record is None or record.availability == "released" or not self._fetchable(context):
             return None
         return record
+
+    def _owned(self, context: InvocationContext, artifact_id: str) -> _Artifact | None:
+        """``context``'s own record, live or remembered, by exact owner; None for anyone else's or an unknown ID."""
+        self.expire()
+        record = self._live.get(artifact_id) or self._expired.get(artifact_id)
+        if record is None or record.owner != owner_of(context):
+            return None
+        return record
+
+    # Release
+
+    def release(self, context: InvocationContext, artifact_id: str) -> Published:
+        """Release ``context``'s own artifact at once, live or remembered; otherwise not found.
+
+        A live artifact leaves the index now: its file and bytes go at once, or when its last open
+        delivery exits. A remembered record has already given up its bytes. Either way the record is
+        remembered as released, so a repeated release answers the same until it is forgotten.
+        """
+        record = self._owned(context, artifact_id)
+        if record is None:
+            return Published(None, _NOT_FOUND)
+        if self._live.get(record.artifact_id) is record:
+            self._end(record, "released")
+        else:
+            record.availability = "released"
+        return Published(record.descriptor(), None)
 
     # Delivery
 

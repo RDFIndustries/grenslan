@@ -1,4 +1,4 @@
-"""``artifact_get``: a retained artifact as a reference, as bounded inline bytes, or as a download URL (TC-035, TC-036).
+"""``artifact_get`` and ``artifact_release``: fetching and releasing retained artifacts (TC-035, TC-036, TC-058).
 
 ``reference`` (the default) returns the artifact's descriptor. ``inline``
 returns the whole of its exact bytes in one ``content`` item when they fit the
@@ -17,6 +17,12 @@ which may shorten the artifact's remaining life (AD-430). Every refusal comes
 from the store, so an unknown, malformed, forged or another owner's URI answers
 the same ``not_found``, and an expired, corrupt or missing artifact answers
 with its own issue and no result.
+
+``artifact_release`` ends the caller's own artifact at once (AD-435) and
+answers ``{"artifact_uri": ..., "state": "released"}``. The dispatcher has
+already checked that the caller is permitted ``artifact_release`` and has it
+in its profile; the store checks exact ownership, so any other URI, including
+a malformed one, answers the same ``not_found`` as ``artifact_get``.
 """
 
 from __future__ import annotations
@@ -42,12 +48,14 @@ from grenslan.service.dispatch import Invocation, ToolOutcome
 __all__ = [
     "INLINE_TEXT_TYPES",
     "ArtifactGetHandler",
+    "ArtifactReleaseHandler",
     "InlineBase64",
     "InlineText",
     "artifacts_note",
     "inline_payload",
     "is_inline_text",
     "may_fit_inline",
+    "release_note",
 ]
 
 INLINE_TEXT_TYPES = ("text/*", "application/json", "application/xml", "*/*+json", "*/*+xml")
@@ -124,6 +132,37 @@ def artifacts_note(settings: ArtifactSettings, budget: ByteBudget) -> Callable[[
         return text
 
     return note
+
+
+_RELEASE_NOTE = (
+    "a release takes effect at once: the artifact stops resolving on every path and its bytes are freed;"
+    " a download or read already in progress completes first, and the bytes it holds are freed when it ends"
+)
+
+
+def release_note() -> str:
+    """The capabilities note for ``artifact_release``: release is immediate, and a transfer in progress completes."""
+    return _RELEASE_NOTE
+
+
+class ArtifactReleaseHandler:
+    """The ``artifact_release`` tool: the caller's own retained artifact, released at once."""
+
+    def __init__(self, store: ArtifactStore) -> None:
+        self._store = store
+
+    def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
+        return ()
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        uri = invocation.arguments["artifact_uri"]
+        artifact_id = artifact_id_from_uri(uri)
+        if artifact_id is None:
+            return _failed(_NOT_FOUND)
+        released = self._store.release(invocation.context, artifact_id)
+        if released.artifact is None:
+            return _failed(released.issue or _NOT_FOUND)
+        return ToolOutcome(Status.COMPLETED, result={"artifact_uri": uri, "state": "released"})
 
 
 class ArtifactGetHandler:

@@ -64,7 +64,7 @@ from grenslan.server.deployment import (
 )
 from grenslan.server.tls import server_ssl_context
 from grenslan.service.admission import Admission
-from grenslan.service.artifact_tools import ArtifactGetHandler, artifacts_note
+from grenslan.service.artifact_tools import ArtifactGetHandler, ArtifactReleaseHandler, artifacts_note, release_note
 from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactSettings, ArtifactStore
 from grenslan.service.browser_sessions import BrowserSessionStore, browser_limits, session_limits_note
 from grenslan.service.browser_tools import BrowserSessionCloseHandler, BrowserSessionCreateHandler
@@ -88,10 +88,13 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "browser_session_create": ("browser.session",),
     "browser_session_close": ("browser.session",),
     "artifact_get": (),
+    "artifact_release": (),
 }
 ASYNC_TOOLS = frozenset({"web_search", "image_search"})
 # Synchronous tools that still take an admission slot, a deadline and drain tracking.
-ADMITTED_SYNC_TOOLS = frozenset({"browser_session_create", "browser_session_close", "artifact_get"})
+ADMITTED_SYNC_TOOLS = frozenset({
+    "browser_session_create", "browser_session_close", "artifact_get", "artifact_release",
+})  # fmt: skip
 
 
 class GrantedPermissions:
@@ -236,6 +239,7 @@ async def run_service(
                     "browser_session_create": session_note,
                     "browser_session_close": session_note,
                     "artifact_get": artifact_note,
+                    "artifact_release": release_note,
                 },
                 asynchronous=ASYNC_TOOLS,
             )
@@ -272,6 +276,7 @@ async def run_service(
                 "browser_session_create": BrowserSessionCreateHandler(sessions, providers, validated.providers),
                 "browser_session_close": BrowserSessionCloseHandler(sessions),
                 "artifact_get": ArtifactGetHandler(artifacts, limits),
+                "artifact_release": ArtifactReleaseHandler(artifacts),
             }
             if set(handlers) != set(TOOL_REQUIREMENTS):
                 raise RuntimeError("every implemented tool must declare its provider requirements")

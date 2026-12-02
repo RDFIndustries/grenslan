@@ -52,9 +52,10 @@ _TOO_LARGE = Issue(IssueCode.RESOURCE_LIMIT, "request body exceeds the configure
 _NO_ASYNC = Issue(IssueCode.UNSUPPORTED_CAPABILITY, "asynchronous execution is not available in this deployment")
 _DRAIN_POLL_SECONDS = 0.01
 # The tools whose not_found means an unknown or undisclosable object, answered as REST 404.
-_OBJECT_TOOLS = frozenset(
-    {"operation_status", "operation_results", "operation_cancel", "browser_session_close", "artifact_get"}
-)
+_OBJECT_TOOLS = frozenset({
+    "operation_status", "operation_results", "operation_cancel", "browser_session_close", "artifact_get",
+    "artifact_release",
+})  # fmt: skip
 
 
 class AuthorizationPolicy(Protocol):

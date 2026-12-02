@@ -1012,3 +1012,183 @@ async def test_a_delivery_reports_its_shortened_life_and_ignores_completion_once
         assert h.store.describe(APP_A, late["artifact_id"]).artifact == late  # type: ignore[arg-type]
     finally:
         await h.store.shutdown(drain_seconds=0)
+
+
+# Release
+
+OTHER_AGENT = InvocationContext("app-a", "user-1", "agent-2", "i-1", permissions=frozenset({artifacts.ARTIFACT_TOOL}))
+OTHER_INSTANCE = InvocationContext(
+    "app-a", "user-1", "agent-1", "i-2", permissions=frozenset({artifacts.ARTIFACT_TOOL})
+)
+RELEASER = InvocationContext("app-a", "user-1", "agent-1", "i-1", permissions=frozenset({"artifact_release"}))
+"""The same owner as ``APP_A``, permitted to release artifacts but not to fetch them."""
+
+
+def released(answer: Published) -> None:
+    assert answer.issue is None, answer.issue
+    assert answer.artifact is not None
+    assert answer.artifact["availability"] == "released"
+
+
+async def assert_not_delivered(h: Harness, artifact_id: str) -> None:
+    with pytest.raises(ArtifactRefused) as refused:
+        async with h.store.deliver(APP_A, artifact_id):
+            pytest.fail("a released artifact was served")
+    assert _refusal(refused) == NOT_FOUND
+
+
+@pytest.mark.gate("R-G11")
+@pytest.mark.gate("R-G19")
+async def test_only_the_owner_releases_and_others_see_not_found(harness: Harness) -> None:
+    data = b"private bytes"
+    published = artifact_of(await publish(harness, data))
+    artifact_id = published["artifact_id"]
+    assert isinstance(artifact_id, str)
+
+    answers = [
+        harness.store.release(context, artifact_id) for context in (APP_B, OTHER_USER, OTHER_AGENT, OTHER_INSTANCE)
+    ]
+    answers += [
+        harness.store.release(APP_A, candidate)
+        for candidate in ("art_" + "A" * 43, "art_../../etc/passwd", artifact_id.upper(), "")
+    ]
+    for answer in answers:
+        assert answer == Published(None, NOT_FOUND)
+    # Nothing the other contexts asked for touched the owner's artifact.
+    assert harness.store.describe(APP_A, artifact_id).artifact == published
+    assert harness.budget.used == len(data)
+
+    released(harness.store.release(APP_A, artifact_id))
+    # Once released, the others' answers are still the same not-found, and so is a forgotten record's.
+    for context in (APP_B, OTHER_USER, OTHER_AGENT, OTHER_INSTANCE):
+        assert harness.store.release(context, artifact_id) == Published(None, NOT_FOUND)
+    harness.clock.advance(LIFETIME_SECONDS)
+    harness.store.expire()
+    assert harness.store.release(APP_A, artifact_id) == Published(None, NOT_FOUND)
+
+
+@pytest.mark.gate("R-G19")
+async def test_released_artifact_is_not_found_on_every_path(harness: Harness) -> None:
+    artifact_id = artifact_of(await publish(harness, b"released"))["artifact_id"]
+    assert isinstance(artifact_id, str)
+    released(harness.store.release(APP_A, artifact_id))
+
+    assert harness.store.describe(APP_A, artifact_id) == Published(None, NOT_FOUND)
+    await assert_not_delivered(harness, artifact_id)
+    assert artifacts.refusal_issue("released") == NOT_FOUND
+
+
+@pytest.mark.gate("R-G19")
+async def test_release_during_a_download_lets_it_finish(harness: Harness) -> None:
+    data = bytes(range(256)) * 400
+    artifact_id = artifact_of(await publish(harness, data))["artifact_id"]
+    assert isinstance(artifact_id, str)
+    (stored,) = harness.directory.iterdir()
+
+    async with harness.store.deliver(APP_A, artifact_id) as delivery:
+        first = await anext(delivery.chunks(1000))
+        released(harness.store.release(APP_A, artifact_id))
+        assert harness.store.describe(APP_A, artifact_id) == Published(None, NOT_FOUND)
+        await assert_not_delivered(harness, artifact_id)
+        # The transfer in progress keeps its verified file and its accounted bytes.
+        assert stored.exists()
+        assert harness.budget.used == len(data)
+        assert data.startswith(first)
+        assert await delivery.read_all() == data
+        delivery.complete()
+
+    assert not stored.exists()
+    assert harness.budget.used == 0
+    released(harness.store.release(APP_A, artifact_id))
+
+
+@pytest.mark.gate("R-G19")
+async def test_repeated_release_is_idempotent_until_forgotten(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    artifact_id = artifact_of(await publish(harness, b"twice"))["artifact_id"]
+    assert isinstance(artifact_id, str)
+    first = harness.store.release(APP_A, artifact_id)
+    released(first)
+    harness.clock.advance(LIFETIME_SECONDS - 1)
+    assert harness.store.release(APP_A, artifact_id) == first
+    harness.clock.advance(1)
+    assert harness.store.release(APP_A, artifact_id) == Published(None, NOT_FOUND)
+
+    # Released records share the bounded memory of ended records, the oldest forgotten first.
+    monkeypatch.setattr(artifacts, "EXPIRED_KEPT", 2)
+    ids = [artifact_of(await publish(harness, bytes([n])))["artifact_id"] for n in range(3)]
+    for kept in ids:
+        released(harness.store.release(APP_A, kept))  # type: ignore[arg-type]
+    assert harness.store.release(APP_A, ids[0]) == Published(None, NOT_FOUND)  # type: ignore[arg-type]
+    for kept in ids[1:]:
+        released(harness.store.release(APP_A, kept))  # type: ignore[arg-type]
+
+
+@pytest.mark.gate("R-G22")
+async def test_released_bytes_return_to_the_artifact_budget(tmp_path: Path) -> None:
+    h = make_harness(tmp_path, total_bytes=10, per_application=10)
+    try:
+        artifact_id = artifact_of(await publish(h, b"0123456789"))["artifact_id"]
+        assert isinstance(artifact_id, str)
+        assert_resource_limit(await publish(h, b"x"))
+
+        released(h.store.release(APP_A, artifact_id))
+        assert h.budget.used == 0
+        assert list(h.directory.iterdir()) == []
+        # The whole budget and the application's share are free again.
+        artifact_of(await publish(h, b"abcdefghij"))
+    finally:
+        await h.store.shutdown(drain_seconds=0)
+
+
+@pytest.mark.parametrize("ending", ["expired", "corrupt", "unavailable"])
+@pytest.mark.gate("R-G19")
+async def test_release_of_an_expired_or_corrupt_record_answers_released(harness: Harness, ending: str) -> None:
+    artifact_id = artifact_of(await publish(harness, b"ended bytes"))["artifact_id"]
+    assert isinstance(artifact_id, str)
+    (stored,) = harness.directory.iterdir()
+    if ending == "expired":
+        harness.clock.advance(LIFETIME_SECONDS)
+    else:
+        if ending == "corrupt":
+            _tamper(stored)
+        else:
+            stored.unlink()
+        with pytest.raises(ArtifactRefused):
+            async with harness.store.deliver(APP_A, artifact_id):
+                pytest.fail("damaged bytes were served")
+    assert harness.store.describe(APP_A, artifact_id).artifact["availability"] == ending  # type: ignore[index]
+
+    assert harness.store.release(APP_B, artifact_id) == Published(None, NOT_FOUND)
+    released(harness.store.release(APP_A, artifact_id))
+    assert harness.store.describe(APP_A, artifact_id) == Published(None, NOT_FOUND)
+    await assert_not_delivered(harness, artifact_id)
+    released(harness.store.release(APP_A, artifact_id))
+    assert harness.budget.used == 0
+    assert list(harness.directory.iterdir()) == []
+
+
+async def test_release_without_artifact_get_permission_still_releases_own_artifact(harness: Harness) -> None:
+    artifact_id = artifact_of(await publish(harness, b"own bytes"))["artifact_id"]
+    assert isinstance(artifact_id, str)
+    assert harness.store.describe(RELEASER, artifact_id) == Published(None, NOT_FOUND)
+
+    released(harness.store.release(RELEASER, artifact_id))
+    assert harness.budget.used == 0
+    assert harness.store.describe(APP_A, artifact_id) == Published(None, NOT_FOUND)
+
+
+@pytest.mark.gate("R-G19")
+async def test_revocation_removes_released_records(harness: Harness) -> None:
+    owner = owner_of(APP_A)
+    harness.reach.reaching = {("principal-a", owner)}
+    artifact_id = artifact_of(await publish(harness, b"released then revoked"))["artifact_id"]
+    assert isinstance(artifact_id, str)
+    released(harness.store.release(APP_A, artifact_id))
+    harness.reach.replace()
+    released(harness.store.release(APP_A, artifact_id))
+
+    harness.reach.reaching = set()
+    harness.reach.replace()
+    assert harness.store.release(APP_A, artifact_id) == Published(None, NOT_FOUND)

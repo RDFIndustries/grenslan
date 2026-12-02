@@ -4,10 +4,10 @@
 |---|---|
 | Date | 2026-11-29 (UTC) |
 | Scope | PRP-002 §5 R01: foundation checkpoint (gate R-G01), the shared controlled test fixtures, the direct HTTP(S) acquisition preflight and the browser runtime preflight. R02, the direct HTTP(S) retrieval provider, records its results in §6; R03, the service-wide resolver (AD-434) and the confined browser worker, in §7; R04, the browser provider, in §8; R05.1, the browser session lifecycle, in §9 |
-| Architecture | v0.1, Revision 12, Checkpoint 011 during this preflight; Revision 13, Checkpoint 012 adds AD-434 (§3.8) |
+| Architecture | v0.1, Revision 12, Checkpoint 011 during this preflight; Revision 13, Checkpoint 012 adds AD-434 (§3.8); Revision 14, Checkpoint 013 adds AD-435 (§11) |
 | PRP-002 | Adopted by the maintainer, 2026-11-28 (§10) |
-| Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2), direct HTTP(S) acquisition (§3; proposals in §3.8 approved) and browser runtime (§5; proposals in §5.9 approved). Deferred by the maintainer until the rest of PRP-002 is complete: alternative browser evaluation (PRP-002 §10). Proposed — awaiting maintainer approval: the explicit artifact release contract amendment (§11) |
-| Runtime acceptance | 12 verified, 70 partial, 42 unverified, of 124, after the R04 browser provider (§8.6) and unchanged by R05.1 (§9.4): T-504 to T-507 stay partial: the browser provider (R04) passes the instance resolver to its workers, but no gate test yet shows the provider's use of it, and the inference endpoints (PRP-005) do not use it yet; T-425, T-428 and T-432 are partial ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
+| Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2), direct HTTP(S) acquisition (§3; proposals in §3.8 approved) and browser runtime (§5; proposals in §5.9 approved). Deferred by the maintainer until the rest of PRP-002 is complete: alternative browser evaluation (PRP-002 §10). Adopted by the maintainer on 2026-12-02: the explicit artifact release contract amendment (§11), implemented in §11.9 |
+| Runtime acceptance | 12 verified, 80 partial, 37 unverified, of 129, after explicit artifact release (§11.9): T-508 to T-512 are partial; T-504 to T-507 stay partial: the browser provider (R04) passes the instance resolver to its workers, but no gate test yet shows the provider's use of it, and the inference endpoints (PRP-005) do not use it yet; T-425, T-428 and T-432 are partial ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
 
 ## 1. Foundation checkpoint (R-G01)
 
@@ -1079,7 +1079,7 @@ Further implementation choices: MCP not-found is the pinned specification's `-32
 - Only originals are published; deterministic representations and derived interpretations are later.
 - There is no inline continuation: `continuation` is `unsupported_capability`, and an inline answer over the limit omits the bytes and points to the download. HTTP range requests are not supported.
 - Nothing survives a restart or a container replacement, and an expired reference is not a permanent citation resolver.
-- There is no explicit release call; an artifact ends by expiry, by release after delivery, by revocation or at shutdown.
+- A released artifact is remembered only in the bounded record of ended artifacts (at most 1,024 at once, each for one artifact lifetime); once it is forgotten, a repeated `artifact_release` answers `not_found` (§11).
 - A malformed `Host` port still passes the ingress gate, which checks only the name (for example `localhost:@attacker.example`). A download URL is built only from a name or a name with a port of 1 to 5 digits, so such a request gets no URL. Rejecting these at the gate is a maintainer decision.
 - Revocation during an MCP read and an admission "busy" refusal for MCP reads use the HTTPS route's code path but have no MCP integration test. A drain during an MCP read has one.
 - A client that disconnects while the final chunk is held by backpressure may still count as a delivery.
@@ -1121,11 +1121,11 @@ Every negative assertion listed for the three gates passed. Each gate is NOT RUN
 
 `ACCEPTANCE-STATUS.md` records the evidence of T-399, T-412, T-413, T-417, T-421, T-422, T-439, T-440, T-487 and T-490. T-412, T-417, T-439, T-440 and T-487 move from unverified to partial, since executed tests now show a portion of each; no criterion becomes verified while its gate is NOT RUN. The counts are 12 verified, 75 partial and 37 unverified, of 124.
 
-## 11. Proposed contract amendment: explicit artifact release
+## 11. Contract amendment: explicit artifact release
 
 | Attribute | Value |
 |---|---|
-| Status | Proposed — awaiting maintainer approval |
+| Status | Adopted by the maintainer on 2026-12-02, as written, including the nine choices in §11.1 |
 | Proposed baseline | Architecture and decision register Revision 14, Documentation Checkpoint 013 (from Revision 13, Checkpoint 012); Tool Contract revision 07 (from 06), wire contract 1.0 unchanged |
 | Proposed identifiers | AD-435, T-508 to T-512, TC-058. They are proposals and are not normative until approved |
 | Requested by | The maintainer, 2026-12-02, after reviewing the artifact store (§10): consumers get an explicit way to say "I have it", in addition to the release that follows a completed delivery |
@@ -1602,3 +1602,31 @@ The proposed `TOOL_SCHEMAS.json` was built in a scratch copy from the current fi
 - Output accepted: `completed` with `{"artifact_uri", "state": "released"}`; `failed` with one `not_found` issue. Output rejected: a result without `state`; `state` `expired`; `completed` without a result; `failed` without an issue.
 
 No service code, contract file or test was changed for these checks.
+
+### 11.9 Implementation and validation
+
+`artifact_release` is implemented as §11.1 to §11.7 describe:
+
+- **Store** (`src/grenslan/service/artifacts.py`): `ArtifactStore.release(context, artifact_id)` finds the record, live or remembered, by exact owner (application, user, agent and instance) and answers the same `not_found` for anything else. A live record is ended as `released` through the same path as expiry, so its file and bytes go at once, or when the last open delivery exits. A record remembered as expired, corrupt or unavailable has already given up its bytes and is re-marked `released`, keeping its place and keeping time in the bounded memory of ended records. `describe` and `deliver` treat a released record as not found; the revocation re-check removes released records with the rest. `Availability` gains `released`, which never reaches an `artifact_get` answer.
+- **Permission.** The dispatcher gate checks `artifact_release` permission and profile before the handler runs, as for every tool; the store checks ownership only and does not require `artifact_get`.
+- **Tool** (`src/grenslan/service/artifact_tools.py`): `ArtifactReleaseHandler` answers `completed` with `{"artifact_uri", "state": "released"}`; a malformed URI is `not_found`. `capabilities_get` notes that release takes effect at once and that a transfer in progress completes.
+- **Dispatch and runner:** `artifact_release` is in `TOOL_REQUIREMENTS` (no provider capability), `ADMITTED_SYNC_TOOLS` (admission, deadline and drain) and `_OBJECT_TOOLS` (REST 404). The basic profile, and so every built-in profile, includes it.
+
+A release that arrives while an HTTPS download or MCP read is still verifying the bytes, before any byte is sent, is answered as a lookup then would be: the transfer's re-check after hashing finds the artifact not found. A transfer already sending bytes completes.
+
+| Area | Tests |
+|---|---|
+| Store (`tests/unit/service/test_artifacts.py`) | `test_only_the_owner_releases_and_others_see_not_found`, `test_released_artifact_is_not_found_on_every_path`, `test_release_during_a_download_lets_it_finish`, `test_repeated_release_is_idempotent_until_forgotten`, `test_released_bytes_return_to_the_artifact_budget`, `test_release_of_an_expired_or_corrupt_record_answers_released` (expired, corrupt, unavailable), `test_release_without_artifact_get_permission_still_releases_own_artifact`, `test_revocation_removes_released_records` |
+| Tool and dispatch (`tests/unit/service/test_artifact_tools.py`) | `test_only_the_owner_releases_and_others_see_not_found`, `test_release_without_permission_or_profile_gets_the_tool_level_answer`, `test_released_artifact_is_not_found_on_every_path` (three delivery modes), `test_repeated_release_is_idempotent_until_forgotten`, `test_released_bytes_return_to_the_artifact_budget`, `test_release_without_artifact_get_permission_still_releases_own_artifact`, `test_release_of_malformed_uris_is_not_found`, `test_artifact_release_is_in_the_basic_profile`, `test_capabilities_get_lists_artifact_release_with_its_note` |
+| HTTPS (`tests/integration/ingress/test_artifacts_http.py`) | `test_rest_release_is_owner_only_and_hides_the_artifact_on_every_path`, `test_release_during_an_https_download_lets_it_finish` (48 MiB), `test_release_without_artifact_get_permission_still_releases_own_artifact` |
+| MCP (`tests/integration/ingress/test_artifacts_mcp.py`) | `test_mcp_tools_call_releases_and_the_resource_is_then_not_found` |
+
+The registry, profile and minimal-request tests follow the 33-tool registry. `tests/retrieval-gates.toml` carries the amended R-G11, R-G19 and R-G22 titles and T references and lists the new tests.
+
+| Command | Result |
+|---|---|
+| `uv run pytest tests/unit -q` | 2571 passed, 1 skipped; 2 failed only because `ACCEPTANCE-STATUS.md` and its test were being edited during the run. `uv run pytest tests/unit/test_acceptance_status.py tests/unit/service/test_artifact_tools.py -q` afterwards: 38 passed |
+| `uv run pytest tests/integration -q` | 189 passed, 65 skipped (browser runtime not installed, slow) |
+| `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy` | Clean |
+
+No gate run was made for this change. T-508 to T-512 are recorded `partial` in `ACCEPTANCE-STATUS.md`: their portion is shown with test-supplied artifacts, and R-G11, R-G19 and R-G22 have not passed in a gate run. The counts are 12 verified, 80 partial and 37 unverified, of 129.

@@ -9,6 +9,7 @@ RESOURCE = "grenslan://artifacts/fixture-capture"
 
 MINIMAL_REQUESTS: dict[str, dict[str, Any]] = {
     "artifact_get": {"artifact_uri": URI},
+    "artifact_release": {"artifact_uri": URI},
     "browser_interact": {
         "browser_session_id": "b1",
         "page_state_id": "p1",

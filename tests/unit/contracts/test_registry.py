@@ -43,10 +43,10 @@ def test_registry_reports_contract_version(registry: ToolRegistry) -> None:
 
 
 @pytest.mark.gate("F-G01")
-def test_registry_has_the_32_adopted_tools(registry: ToolRegistry) -> None:
+def test_registry_has_the_33_adopted_tools(registry: ToolRegistry) -> None:
     adopted = set(json.loads(DOCS_REGISTRY.read_text(encoding="utf-8"))["tools"])
     assert set(registry.tool_names) == adopted
-    assert len(registry.tool_names) == 32
+    assert len(registry.tool_names) == 33
 
 
 def test_unknown_tool_raises(registry: ToolRegistry) -> None:

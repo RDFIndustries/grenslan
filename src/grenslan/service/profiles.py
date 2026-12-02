@@ -12,7 +12,9 @@ from collections.abc import Iterable
 
 ALWAYS_AVAILABLE = frozenset({"capabilities_get", "operation_status", "operation_results", "operation_cancel"})
 
-_BASIC = frozenset({"web_search", "web_open", "web_read", "web_find", "image_search", "artifact_get"})
+_BASIC = frozenset({
+    "web_search", "web_open", "web_read", "web_find", "image_search", "artifact_get", "artifact_release",
+})  # fmt: skip
 _TECHNICAL = frozenset({
     "document_open", "document_inspect", "document_read", "document_find", "document_tables",
     "document_render", "document_media", "image_open", "image_inspect", "image_transform", "image_ocr",

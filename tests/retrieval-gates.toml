@@ -96,8 +96,8 @@ title = "Browser-downloaded bytes stage under same policy and attribution as HTT
 t_refs = ["T-411–413", "T-426–427", "T-439–440"]
 
 [R-G11]
-title = "Cross-app/user identical agent-name fixtures cannot access/reuse cookies, storage, profile, downloads, temporary files or page handles; clean reuse; distinct trust-domain stronger isolation; missing boundary fails closed"
-t_refs = ["T-420", "T-424–425", "T-432"]
+title = "Cross-app/user identical agent-name fixtures cannot access/reuse cookies, storage, profile, downloads, temporary files or page handles, or release another context's artifacts; clean reuse; distinct trust-domain stronger isolation; missing boundary fails closed"
+t_refs = ["T-420", "T-424–425", "T-432", "T-508"]
 
 [[R-G11.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_sessions_of_identical_agents_in_two_applications_use_separate_workers"
@@ -106,6 +106,26 @@ asserts = "two applications with identical user, agent and instance names share 
 [[R-G11.negative]]
 test = "tests/integration/ingress/test_browser_sessions_http.py::test_identical_agent_names_in_two_applications_cannot_close_each_others_sessions"
 asserts = "over HTTPS, closing another application's session or a forged session ID gets the same 404 not_found body, and no provider session is closed"
+
+[[R-G11.negative]]
+test = "tests/unit/service/test_artifacts.py::test_only_the_owner_releases_and_others_see_not_found"
+asserts = "another application, user, agent or instance, and an unknown, forged or forgotten ID, get the same not_found from release, and the owner's artifact is untouched"
+
+[[R-G11.negative]]
+test = "tests/unit/service/test_artifact_tools.py::test_only_the_owner_releases_and_others_see_not_found"
+asserts = "through the dispatcher, another application, user, agent or instance and an unknown URI get one identical 404-style not_found envelope from artifact_release"
+
+[[R-G11.negative]]
+test = "tests/unit/service/test_artifact_tools.py::test_release_without_permission_or_profile_gets_the_tool_level_answer"
+asserts = "a context not permitted artifact_release, or without it in its profile, gets the same tool-level answer whether or not the artifact exists, and the artifact stays"
+
+[[R-G11.negative]]
+test = "tests/integration/ingress/test_artifacts_http.py::test_rest_release_is_owner_only_and_hides_the_artifact_on_every_path"
+asserts = "over HTTPS, another user's and another application's release and an unknown ID answer one identical 404, a credential without artifact_release gets 403 either way, and the artifact stays until its owner releases it"
+
+[[R-G11.negative]]
+test = "tests/integration/ingress/test_artifacts_mcp.py::test_mcp_tools_call_releases_and_the_resource_is_then_not_found"
+asserts = "over MCP, another owner's release and an unknown URI are tool errors with the same not_found issue"
 
 [[R-G11.unverified]]
 ref = "T-420"
@@ -260,8 +280,8 @@ ref = "T-399"
 reason = "capture IDs are shown for published artifacts only; the producers that assign them to retrieved pages are R05.2, R06 and R08"
 
 [R-G19]
-title = "Authorized artifact_get + HTTPS binary GET + applicable MCP resource reads return exact retained original/screenshot bytes; ID guessing/cross-context denied, no secret URLs; expire/corrupt/missing resource explicit, active authorized read protected from ordinary eviction"
-t_refs = ["T-413", "T-417", "T-421–422", "T-439–440", "T-487", "T-490", "T-497–498"]
+title = "Authorized artifact_get + HTTPS binary GET + applicable MCP resource reads return exact retained original/screenshot bytes; ID guessing/cross-context denied, no secret URLs; expire/corrupt/missing resource explicit, active authorized read protected from ordinary eviction; owner-only artifact_release hides the artifact on every path, lets a transfer in progress complete and repeats idempotently"
+t_refs = ["T-413", "T-417", "T-421–422", "T-439–440", "T-487", "T-490", "T-497–498", "T-508–511"]
 
 [[R-G19.negative]]
 test = "tests/integration/ingress/test_artifacts_http.py::test_get_by_another_application_or_user_or_unknown_id_is_the_same_404"
@@ -295,6 +315,42 @@ asserts = "a read in progress keeps its bytes through expiry and release, and th
 test = "tests/unit/service/test_artifact_tools.py::test_inline_over_limit_is_partial_with_omitted_and_no_delivery"
 asserts = "an inline answer over the output limit omits the bytes, reports a resource limit and does not count as a delivery"
 
+[[R-G19.negative]]
+test = "tests/unit/service/test_artifacts.py::test_released_artifact_is_not_found_on_every_path"
+asserts = "a released artifact is not found to describe and to delivery"
+
+[[R-G19.negative]]
+test = "tests/unit/service/test_artifact_tools.py::test_released_artifact_is_not_found_on_every_path"
+asserts = "artifact_get answers a released artifact, live or expired when released, exactly as an unknown URI in every delivery mode"
+
+[[R-G19.negative]]
+test = "tests/integration/ingress/test_artifacts_http.py::test_rest_release_is_owner_only_and_hides_the_artifact_on_every_path"
+asserts = "after release, the HTTPS download and artifact_get over REST answer the same 404 as an unknown ID, and the file is gone"
+
+[[R-G19.negative]]
+test = "tests/integration/ingress/test_artifacts_mcp.py::test_mcp_tools_call_releases_and_the_resource_is_then_not_found"
+asserts = "after an MCP tools/call release, resources/read of the URI is resource-not-found"
+
+[[R-G19.negative]]
+test = "tests/unit/service/test_artifacts.py::test_release_during_a_download_lets_it_finish"
+asserts = "a read open when its artifact is released completes with the verified bytes while new lookups are not found, and its file and bytes go when it ends"
+
+[[R-G19.negative]]
+test = "tests/integration/ingress/test_artifacts_http.py::test_release_during_an_https_download_lets_it_finish"
+asserts = "an HTTPS download in progress when the artifact is released sends every verified byte, while a new GET answers 404"
+
+[[R-G19.negative]]
+test = "tests/unit/service/test_artifacts.py::test_repeated_release_is_idempotent_until_forgotten"
+asserts = "a repeated release answers released only while the record is remembered; once forgotten, or pushed out of the bounded memory, it is not found"
+
+[[R-G19.negative]]
+test = "tests/unit/service/test_artifacts.py::test_release_of_an_expired_or_corrupt_record_answers_released"
+asserts = "releasing an expired, corrupt or unavailable record ends its explicit answer: it then reads as not found, and another owner's release is not found"
+
+[[R-G19.negative]]
+test = "tests/unit/service/test_artifacts.py::test_revocation_removes_released_records"
+asserts = "revocation removes a released record, after which a repeated release is not found"
+
 [[R-G19.unverified]]
 ref = "T-417"
 reason = "artifacts exist only when a producer publishes them; the original-bytes producer for browser and direct retrieval is R05.2 and R06, and for web_open originals R08"
@@ -316,8 +372,8 @@ title = "Explicit async web_open/traverse accepted then scoped status/results/ca
 t_refs = ["T-420", "T-422", "T-443–446"]
 
 [R-G22]
-title = "Browser crash, worker failure, session expiry, service shutdown/restart, interrupted staging, storage quota and cleanup; no silently recreated session or automatic replay; no unverified bytes published; retained authorized artifacts independent of session closure"
-t_refs = ["T-424", "T-436", "T-439–440", "T-445"]
+title = "Browser crash, worker failure, session expiry, service shutdown/restart, interrupted staging, storage quota and cleanup; no silently recreated session or automatic replay; no unverified bytes published; retained authorized artifacts independent of session closure; released bytes return to the artifact budget at once or when the last reader ends"
+t_refs = ["T-424", "T-436", "T-439–440", "T-445", "T-512"]
 
 [[R-G22.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_a_killed_browser_is_reported_interrupted_and_not_recreated"
@@ -366,6 +422,18 @@ asserts = "after shutdown the directory is gone and a publication is refused"
 [[R-G22.negative]]
 test = "tests/unit/service/test_artifacts.py::test_a_publish_in_flight_during_shutdown_stops_and_releases_its_bytes"
 asserts = "a publication running at shutdown stops, publishes nothing and releases its bytes exactly once"
+
+[[R-G22.negative]]
+test = "tests/unit/service/test_artifacts.py::test_released_bytes_return_to_the_artifact_budget"
+asserts = "a release frees the whole budget and the application's share at once, with no file left"
+
+[[R-G22.negative]]
+test = "tests/unit/service/test_artifact_tools.py::test_released_bytes_return_to_the_artifact_budget"
+asserts = "artifact_release through the dispatcher returns the artifact's bytes to the budget and removes its file"
+
+[[R-G22.negative]]
+test = "tests/integration/ingress/test_artifacts_http.py::test_release_during_an_https_download_lets_it_finish"
+asserts = "the released artifact's file stays while a download is in progress and is gone once it ends"
 
 [[R-G22.unverified]]
 ref = "T-439–440"

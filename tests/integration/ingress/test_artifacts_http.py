@@ -63,11 +63,13 @@ def credential(
     }
 
 
+FETCH_AND_RELEASE = ("capabilities_get", "artifact_get", "artifact_release")
 CREDENTIALS = {
-    "owner": credential("app-x", name="owner"),
-    "other-user": credential("app-x", "other", name="other-user"),
-    "other-app": credential("app-y", name="other-app"),
+    "owner": credential("app-x", name="owner", permissions=FETCH_AND_RELEASE),
+    "other-user": credential("app-x", "other", name="other-user", permissions=FETCH_AND_RELEASE),
+    "other-app": credential("app-y", name="other-app", permissions=FETCH_AND_RELEASE),
     "no-get": credential("app-x", name="no-get", permissions=("capabilities_get",)),
+    "release-only": credential("app-x", name="release-only", permissions=("artifact_release",)),
 }
 
 
@@ -538,3 +540,110 @@ async def test_an_artifact_that_expires_during_hashing_is_answered_as_expired(
     assert response.status_code == 410
     assert issue_codes(response) == ["artifact_expired"]
     assert PDF not in response.content
+
+
+# Release
+
+
+async def release(http: httpx2.AsyncClient, artifact_id: str, name: str = "owner") -> httpx2.Response:
+    response = await http.post(
+        "/api/v1/tools/artifact_release",
+        json={"artifact_uri": f"grenslan://artifacts/{artifact_id}"},
+        headers=headers(name),
+    )
+    assert REGISTRY.output_errors("artifact_release", response.json()) == []
+    return response
+
+
+def answer_without_request_id(response: httpx2.Response) -> str:
+    return json.dumps({key: value for key, value in response.json().items() if key != "request_id"}, sort_keys=True)
+
+
+@pytest.mark.gate("R-G11")
+@pytest.mark.gate("R-G19")
+async def test_rest_release_is_owner_only_and_hides_the_artifact_on_every_path(tmp_path: Path) -> None:
+    service = deployment(tmp_path)
+    unknown = "art_" + "A" * 43
+    async with service.running() as http:
+        artifact_id = await publish(service, "owner", PDF)
+        others = [await release(http, artifact_id, name) for name in ("other-user", "other-app")]
+        others.append(await release(http, unknown))
+        forbidden = [await release(http, candidate, "no-get") for candidate in (artifact_id, unknown)]
+        still = await http.get(f"/api/v1/artifacts/{artifact_id}", headers=headers("owner"))
+
+        released = await release(http, artifact_id)
+        again = await release(http, artifact_id)
+        download = await http.get(f"/api/v1/artifacts/{artifact_id}", headers=headers("owner"))
+        unknown_download = await http.get(f"/api/v1/artifacts/{unknown}", headers=headers("owner"))
+        tool = await http.post(
+            "/api/v1/tools/artifact_get",
+            json={"artifact_uri": f"grenslan://artifacts/{artifact_id}"},
+            headers=headers("owner"),
+        )
+        unknown_tool = await http.post(
+            "/api/v1/tools/artifact_get",
+            json={"artifact_uri": f"grenslan://artifacts/{unknown}"},
+            headers=headers("owner"),
+        )
+    assert [answer.status_code for answer in others] == [404, 404, 404]
+    assert len({answer_without_request_id(answer) for answer in others}) == 1
+    assert issue_codes(others[0]) == ["not_found"]
+    assert [answer.status_code for answer in forbidden] == [403, 403]
+    assert answer_without_request_id(forbidden[0]) == answer_without_request_id(forbidden[1])
+    assert issue_codes(forbidden[0]) == ["unauthorized"]
+    assert still.status_code == 200
+    assert still.content == PDF
+
+    for answer in (released, again):
+        assert answer.status_code == 200
+        assert answer.json()["status"] == "completed"
+        assert answer.json()["result"] == {"artifact_uri": f"grenslan://artifacts/{artifact_id}", "state": "released"}
+    assert download.status_code == 404
+    assert answer_without_request_id(download) == answer_without_request_id(unknown_download)
+    assert tool.status_code == 404
+    assert answer_without_request_id(tool) == answer_without_request_id(unknown_tool)
+    assert not list(Path(tempfile.gettempdir()).glob(f"grenslan-artifacts-{os.getpid()}-*/*"))
+
+
+@pytest.mark.gate("R-G19")
+@pytest.mark.gate("R-G22")
+async def test_release_during_an_https_download_lets_it_finish(tmp_path: Path) -> None:
+    service = deployment(tmp_path)
+    data = os.urandom(LARGE)
+    async with service.running() as http:
+        artifact_id = await publish(service, "owner", data)
+        url = f"/api/v1/artifacts/{artifact_id}"
+        async with http.stream("GET", url, headers=headers("owner")) as response:
+            assert response.status_code == 200
+            chunks = response.aiter_bytes()
+            body = bytearray(await chunks.__anext__())
+            released = await release(http, artifact_id)
+            after = await http.get(url, headers=headers("owner"))
+            # The transfer in progress still holds its file and its bytes.
+            assert len(list(Path(tempfile.gettempdir()).glob(f"grenslan-artifacts-{os.getpid()}-*/*"))) == 1
+            async for chunk in chunks:
+                body.extend(chunk)
+        # The file goes when the server's read ends, which may be just after the client has every byte.
+        for _ in range(200):
+            retained = list(Path(tempfile.gettempdir()).glob(f"grenslan-artifacts-{os.getpid()}-*/*"))
+            if not retained:
+                break
+            await asyncio.sleep(0.01)
+    assert released.status_code == 200
+    assert released.json()["result"]["state"] == "released"
+    assert after.status_code == 404
+    assert bytes(body) == data
+    assert retained == []
+
+
+async def test_release_without_artifact_get_permission_still_releases_own_artifact(tmp_path: Path) -> None:
+    service = deployment(tmp_path)
+    async with service.running() as http:
+        artifact_id = await publish(service, "owner", PDF)
+        refused = await http.get(f"/api/v1/artifacts/{artifact_id}", headers=headers("release-only"))
+        released = await release(http, artifact_id, "release-only")
+        after = await http.get(f"/api/v1/artifacts/{artifact_id}", headers=headers("owner"))
+    assert refused.status_code == 403
+    assert released.status_code == 200
+    assert released.json()["result"]["state"] == "released"
+    assert after.status_code == 404

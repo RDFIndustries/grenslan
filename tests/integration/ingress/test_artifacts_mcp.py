@@ -67,10 +67,11 @@ def credential(
     }
 
 
+FETCH_AND_RELEASE = ("capabilities_get", "artifact_get", "artifact_release")
 CREDENTIALS = {
-    "owner": credential("app-x", name="owner"),
-    "other-user": credential("app-x", "other", name="other-user"),
-    "other-app": credential("app-y", name="other-app"),
+    "owner": credential("app-x", name="owner", permissions=FETCH_AND_RELEASE),
+    "other-user": credential("app-x", "other", name="other-user", permissions=FETCH_AND_RELEASE),
+    "other-app": credential("app-y", name="other-app", permissions=FETCH_AND_RELEASE),
     "no-get": credential("app-x", name="no-get", permissions=("capabilities_get",)),
 }
 
@@ -449,3 +450,38 @@ async def test_an_artifact_that_expires_during_hashing_is_answered_as_expired(
         error = await asyncio.wait_for(read, 10)
     assert (error.code, error.message) == (INVALID_PARAMS, "the artifact has expired")
     assert MARKDOWN.decode() not in str(error.data)
+
+
+@pytest.mark.gate("R-G11")
+@pytest.mark.gate("R-G19")
+async def test_mcp_tools_call_releases_and_the_resource_is_then_not_found(tmp_path: Path) -> None:
+    service = deployment(tmp_path)
+    unknown = "grenslan://artifacts/art_" + "A" * 43
+    async with service.running():
+        uri = await publish(service, "owner", PNG, "image/png")
+        others = []
+        for caller in ("other-user", "other-app"):
+            async with mcp(service, caller) as client:
+                others.append(await client.call_tool("artifact_release", {"artifact_uri": uri}))
+        async with mcp(service, "owner") as client:
+            listed = {tool.name for tool in (await client.list_tools()).tools}
+            others.append(await client.call_tool("artifact_release", {"artifact_uri": unknown}))
+            before = await client.read_resource(uri, cache_mode="bypass")
+            released = await client.call_tool("artifact_release", {"artifact_uri": uri})
+            again = await client.call_tool("artifact_release", {"artifact_uri": uri})
+        after = not_found_answer(await read_error(service, "owner", uri), uri)
+    assert "artifact_release" in listed
+    for answer in others:
+        assert answer.is_error is True
+        assert answer.structured_content is not None
+        assert [issue["code"] for issue in answer.structured_content["issues"]] == ["not_found"]
+    assert len({str(answer.structured_content["issues"]) for answer in others}) == 1
+    (item,) = before.contents
+    assert isinstance(item, BlobResourceContents)
+    for answer in (released, again):
+        assert answer.is_error is False
+        envelope = answer.structured_content
+        assert envelope is not None
+        assert envelope["status"] == "completed"
+        assert envelope["result"] == {"artifact_uri": uri, "state": "released"}
+    assert after == (INVALID_PARAMS, "resource not found", {"uri": uri})

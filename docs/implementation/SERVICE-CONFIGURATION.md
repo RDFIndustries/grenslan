@@ -238,6 +238,8 @@ Retained originals (R07.1; [RETRIEVAL-VALIDATION.md](RETRIEVAL-VALIDATION.md) Se
 
 The three artifact fields are in `PROVIDER_CONFIG_SCHEMA.json` in `docs/contracts/` and in the packaged copy in `src/grenslan/config/`, which a test keeps identical. `examples/providers.yaml` shows them. `cache.max_artifact_bytes` was added as a required field by maintainer decision (2026-12-02); see [RETRIEVAL-VALIDATION.md](RETRIEVAL-VALIDATION.md) §10.2.
 
+**Permissions.** A credential fetches its artifacts with `artifact_get` and releases them with `artifact_release` (AD-435); each is granted explicitly in `credentials.*.permissions`, for example `permissions: [web_search, capabilities_get, artifact_get, artifact_release]`. Release needs only `artifact_release`, and only the artifact's own context can release it. A released artifact's bytes return to `cache.max_artifact_bytes` at once, or when a download in progress ends. The basic, technical, advanced and full profiles include both tools; a custom profile lists them as needed.
+
 **Choosing `cache.max_artifact_bytes`.** A configuration without it does not load. The error names the field, says what it governs and recommends the configured `cache.max_bytes` as a starting value:
 
 ```text

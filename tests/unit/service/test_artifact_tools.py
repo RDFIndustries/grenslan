@@ -26,7 +26,7 @@ from artifact_support import (
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.service import artifacts
-from grenslan.service.artifact_tools import ArtifactGetHandler, artifacts_note
+from grenslan.service.artifact_tools import ArtifactGetHandler, ArtifactReleaseHandler, artifacts_note, release_note
 from grenslan.service.artifacts import URI_PREFIX, ArtifactRefused, ArtifactSettings
 from grenslan.service.budget import ByteBudget
 from grenslan.service.capabilities import CapabilitiesHandler
@@ -66,12 +66,15 @@ async def harness(tmp_path: Path) -> AsyncIterator[Harness]:
     await h.store.shutdown(drain_seconds=0)
 
 
-def dispatcher(h: Harness) -> ToolDispatcher:
+def dispatcher(h: Harness, profile: frozenset[str] | None = None) -> ToolDispatcher:
     return ToolDispatcher(
         REGISTRY,
-        handlers={"artifact_get": ArtifactGetHandler(h.store, LIMITS)},
+        handlers={
+            "artifact_get": ArtifactGetHandler(h.store, LIMITS),
+            "artifact_release": ArtifactReleaseHandler(h.store),
+        },
         policy=GrantedPermissions(),
-        profile=profile_tools("full"),
+        profile=profile_tools("full") if profile is None else profile,
         max_request_bytes=65536,
         argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=64, max_depth=8),
         cancel_grace_seconds=0.5,
@@ -422,3 +425,182 @@ async def test_capabilities_get_lists_artifact_get_with_its_note() -> None:
     entries = {entry["name"]: entry for entry in outcome.result["capabilities"]}
     assert entries["artifact_get"] == {"name": "artifact_get", "status": "enabled", "limitations": [note()]}
     assert handler.advertised("artifact_get")
+
+
+# Release
+
+RELEASE_ONLY = InvocationContext("app-a", "user-1", "agent-1", "i-1", permissions=frozenset({"artifact_release"}))
+"""The owner of ``APP_A``'s artifacts, permitted to release them but not to fetch them."""
+GET_ONLY = InvocationContext("app-a", "user-1", "agent-1", "i-1", permissions=frozenset({"artifact_get"}))
+OWNER = InvocationContext(
+    "app-a", "user-1", "agent-1", "i-1", permissions=frozenset({"artifact_get", "artifact_release"})
+)
+OTHERS = [
+    InvocationContext(*names, permissions=frozenset({"artifact_get", "artifact_release"}))
+    for names in (
+        ("app-b", "user-1", "agent-1", "i-1"),
+        ("app-a", "user-2", "agent-1", "i-1"),
+        ("app-a", "user-1", "agent-2", "i-1"),
+        ("app-a", "user-1", "agent-1", "i-2"),
+    )
+]
+
+
+async def release(
+    h: Harness, uri: str, *, context: InvocationContext = OWNER, profile: frozenset[str] | None = None
+) -> DispatchResult:
+    result = await dispatcher(h, profile).invoke("artifact_release", {"artifact_uri": uri}, context)
+    assert result.envelope is not None
+    assert REGISTRY.output_errors("artifact_release", result.envelope) == []
+    return result
+
+
+def without_request_id(result: DispatchResult) -> dict[str, Any]:
+    assert result.envelope is not None
+    return {key: value for key, value in result.envelope.items() if key != "request_id"}
+
+
+@pytest.mark.gate("R-G11")
+@pytest.mark.gate("R-G19")
+async def test_only_the_owner_releases_and_others_see_not_found(harness: Harness) -> None:
+    descriptor = await publish(harness, b"owned")
+    unknown = URI_PREFIX + "art_" + secrets.token_urlsafe(32)
+
+    answers = [await release(harness, descriptor["uri"], context=other) for other in OTHERS]
+    answers.append(await release(harness, unknown))
+    for answer in answers:
+        assert answer.kind is DispatchKind.NOT_FOUND
+        failed_with(answer, NOT_FOUND)
+    assert len({repr(without_request_id(answer)) for answer in answers}) == 1
+    assert (await get(harness, descriptor["uri"], context=OWNER)).kind is DispatchKind.OUTCOME
+
+    own = await release(harness, descriptor["uri"])
+    assert completed(own) == {"artifact_uri": descriptor["uri"], "state": "released"}
+    for other in OTHERS:
+        assert without_request_id(await release(harness, descriptor["uri"], context=other)) == without_request_id(
+            answers[0]
+        )
+
+
+@pytest.mark.gate("R-G11")
+async def test_release_without_permission_or_profile_gets_the_tool_level_answer(harness: Harness) -> None:
+    descriptor = await publish(harness, b"kept")
+    unknown = URI_PREFIX + "art_" + secrets.token_urlsafe(32)
+
+    forbidden = [await release(harness, uri, context=GET_ONLY) for uri in (descriptor["uri"], unknown)]
+    for answer in forbidden:
+        assert answer.kind is DispatchKind.FORBIDDEN
+        assert [issue["code"] for issue in answer.envelope["issues"]] == ["unauthorized"]  # type: ignore[index]
+    assert without_request_id(forbidden[0]) == without_request_id(forbidden[1])
+
+    without = profile_tools("custom", custom=["artifact_get"])
+    hidden = [await release(harness, uri, profile=without) for uri in (descriptor["uri"], unknown)]
+    for answer in hidden:
+        assert answer.kind is DispatchKind.OUTCOME
+        assert [issue["code"] for issue in answer.envelope["issues"]] == ["unsupported_capability"]  # type: ignore[index]
+    assert without_request_id(hidden[0]) == without_request_id(hidden[1])
+    assert (await get(harness, descriptor["uri"], context=OWNER)).kind is DispatchKind.OUTCOME
+
+
+@pytest.mark.parametrize("delivery", ["reference", "inline", "download"])
+@pytest.mark.gate("R-G19")
+async def test_released_artifact_is_not_found_on_every_path(harness: Harness, delivery: str) -> None:
+    descriptor = await publish(harness, b"released")
+    expired = await publish(harness, b"expires first")
+    harness.clock.advance(LIFETIME_SECONDS - 1)
+    assert completed(await release(harness, descriptor["uri"]))["state"] == "released"
+    harness.clock.advance(1)
+    assert completed(await release(harness, expired["uri"]))["state"] == "released"
+
+    unknown = await get(harness, URI_PREFIX + "art_" + secrets.token_urlsafe(32), delivery=delivery)
+    for uri in (descriptor["uri"], expired["uri"]):
+        result = await get(harness, uri, context=OWNER, delivery=delivery)
+        assert result.kind is DispatchKind.NOT_FOUND
+        assert without_request_id(result) == without_request_id(unknown)
+
+
+@pytest.mark.gate("R-G19")
+async def test_repeated_release_is_idempotent_until_forgotten(harness: Harness) -> None:
+    descriptor = await publish(harness, b"twice")
+    first = await release(harness, descriptor["uri"])
+    again = await release(harness, descriptor["uri"])
+    assert without_request_id(first) == without_request_id(again)
+    assert completed(again) == {"artifact_uri": descriptor["uri"], "state": "released"}
+
+    harness.clock.advance(LIFETIME_SECONDS)
+    forgotten = await release(harness, descriptor["uri"])
+    assert forgotten.kind is DispatchKind.NOT_FOUND
+    failed_with(forgotten, NOT_FOUND)
+
+
+@pytest.mark.gate("R-G22")
+async def test_released_bytes_return_to_the_artifact_budget(harness: Harness) -> None:
+    descriptor = await publish(harness, b"x" * 1000)
+    assert harness.budget.used == 1000
+    completed(await release(harness, descriptor["uri"]))
+    assert harness.budget.used == 0
+    assert list(harness.directory.iterdir()) == []
+
+
+@pytest.mark.gate("R-G11")
+async def test_release_without_artifact_get_permission_still_releases_own_artifact(harness: Harness) -> None:
+    descriptor = await publish(harness, b"own bytes")
+    forbidden = await get(harness, descriptor["uri"], context=RELEASE_ONLY)
+    assert forbidden.kind is DispatchKind.FORBIDDEN
+
+    answer = await release(harness, descriptor["uri"], context=RELEASE_ONLY)
+    assert completed(answer) == {"artifact_uri": descriptor["uri"], "state": "released"}
+    assert harness.budget.used == 0
+    assert (await get(harness, descriptor["uri"], context=OWNER)).kind is DispatchKind.NOT_FOUND
+
+
+async def test_release_of_malformed_uris_is_not_found(harness: Harness) -> None:
+    descriptor = await publish(harness, b"well formed")
+    handler = ArtifactReleaseHandler(harness.store)
+    for uri in malformed_uris(descriptor["uri"]):
+        called = Invocation(
+            request_id="req_test", tool="artifact_release", arguments={"artifact_uri": uri}, context=OWNER
+        )
+        outcome = await handler(called)
+        assert outcome.status is Status.FAILED, uri
+        assert outcome.result is None
+        assert list(outcome.issues) == [NOT_FOUND], uri
+        result = await release(harness, uri)
+        assert result.kind in (DispatchKind.NOT_FOUND, DispatchKind.INVALID_REQUEST), uri
+        if result.kind is DispatchKind.NOT_FOUND:
+            failed_with(result, NOT_FOUND)
+    # None of them touched the artifact.
+    assert (await get(harness, descriptor["uri"], context=OWNER)).kind is DispatchKind.OUTCOME
+
+
+def test_artifact_release_is_in_the_basic_profile() -> None:
+    for name in ("basic", "technical", "advanced", "full"):
+        assert "artifact_release" in profile_tools(name), name
+    assert "artifact_release" in profile_tools("custom", custom=["artifact_release"])
+    assert "artifact_release" not in profile_tools("custom", custom=["artifact_get"])
+
+
+async def test_capabilities_get_lists_artifact_release_with_its_note() -> None:
+    handler = CapabilitiesHandler(
+        registry=REGISTRY,
+        providers=cast(Any, None),
+        requirements={"capabilities_get": (), "artifact_release": ()},
+        profile_name="basic",
+        profile=profile_tools("basic"),
+        limits={},
+        notes={"artifact_release": release_note},
+    )
+    caller = InvocationContext(
+        "app-a", None, None, None, permissions=frozenset({"capabilities_get", "artifact_release"})
+    )
+    outcome = await handler(Invocation("req_test", "capabilities_get", {}, caller))
+    assert outcome.result is not None
+    entries = {entry["name"]: entry for entry in outcome.result["capabilities"]}
+    assert entries["artifact_release"] == {
+        "name": "artifact_release",
+        "status": "enabled",
+        "limitations": [
+            "a release takes effect at once: the artifact stops resolving on every path and its bytes are freed;"
+            " a download or read already in progress completes first, and the bytes it holds are freed when it ends"
+        ],
+    }

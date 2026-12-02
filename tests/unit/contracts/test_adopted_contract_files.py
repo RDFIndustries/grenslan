@@ -52,8 +52,8 @@ def test_registry_declares_draft_2020_12() -> None:
 
 
 @pytest.mark.gate("F-G01")
-def test_registry_lists_32_tools() -> None:
-    assert len(TOOL_NAMES) == 32
+def test_registry_lists_33_tools() -> None:
+    assert len(TOOL_NAMES) == 33
 
 
 @pytest.mark.parametrize("tool", TOOL_NAMES)
