@@ -102,7 +102,7 @@ Every section and field is required unless marked optional. Unknown keys are rej
 | `listen.host` | IP address or host name | Address inside the container. |
 | `listen.port` | integer 1–65535 | |
 | `tls.certificate_file`, `tls.private_key_file` | absolute paths | Read at startup. A missing, unreadable or mismatched pair prevents admission (AD-428). Replaced by changing the files and restarting. Any issuer may supply them; without one, `grenslan tls new` creates them (Section 8). |
-| `ingress.allowed_hosts` | nonempty list of host names or IP literals, without port | Matched against `Host`, case-insensitively. |
+| `ingress.allowed_hosts` | nonempty list of host names or IP literals, without port | Matched against `Host`, case-insensitively. The gate also refuses a malformed `Host` (400 `host_not_allowed`): a port that is not a decimal port from 1 to 65535, a bracketed name that is not an IPv6 literal, an IPv6 zone ID, and non-ASCII or empty names. |
 | `ingress.allowed_origins` | list of origins `scheme://host[:port]`, `https` or `http` | These are browser page origins, not Grenslan's own transport. A request whose `Origin` is not listed gets 403; requests without `Origin` are unaffected. |
 | `ingress.max_request_bytes` | integer ≥ 1 | REST and MCP bodies. |
 | `ingress.argument_limits.max_string_chars`, `.max_array_items`, `.max_depth` | integers ≥ 1 | TC-049 bounds applied before schema validation. |

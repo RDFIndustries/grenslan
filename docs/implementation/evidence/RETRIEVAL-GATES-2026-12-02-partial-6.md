@@ -10,7 +10,7 @@ Configuration is fixture configuration only; no secrets are recorded.
 
 | Fact | Value |
 |---|---|
-| timestamp_utc | 2026-12-02T23:28:10Z |
+| timestamp_utc | 2026-12-02T23:41:23Z |
 | os | Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39 |
 | kernel | 5.15.167.4-microsoft-standard-WSL2 |
 | python | 3.12.3 |
@@ -22,7 +22,7 @@ Configuration is fixture configuration only; no secrets are recorded.
 | httpx2 | 2.16.2 |
 | mcp_protocol_revision | 2026-07-28 |
 | searxng_build | 2026.9.21+df67eb6c2 |
-| git_commit | 261962ca072584fe24cc92e55302a2d86514d11c |
+| git_commit | 4479114c5bbefe01c0a239414e3e89cceb81bdc3 |
 | git_tree_clean | yes |
 
 ## Summary
@@ -31,7 +31,7 @@ Configuration is fixture configuration only; no secrets are recorded.
 |---|---|---|---|
 | R-G11 | NOT RUN | 12 / 0 / 1 | T-420: NOT RUN (unverified), T-424–425: NOT RUN (unverified), T-432: NOT RUN (unverified) |
 | R-G18 | NOT RUN | 1 / 0 / 0 | T-437–438: NOT RUN (unverified), T-399: NOT RUN (unverified) |
-| R-G19 | NOT RUN | 71 / 0 / 0 | T-417: NOT RUN (unverified), T-439–440: NOT RUN (unverified), T-497–498: NOT RUN (unverified) |
+| R-G19 | NOT RUN | 73 / 0 / 0 | T-417: NOT RUN (unverified), T-439–440: NOT RUN (unverified), T-497–498: NOT RUN (unverified) |
 | R-G22 | NOT RUN | 24 / 0 / 4 | T-424: NOT RUN (unverified), T-436: NOT RUN (unverified), T-439–440: NOT RUN (unverified), T-445: NOT RUN (unverified) |
 
 ## R-G11: NOT RUN
@@ -142,6 +142,7 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/integration/ingress/test_artifacts_http.py::test_revocation_during_a_get_aborts_the_transfer` | PASS | — |
 | `tests/integration/ingress/test_artifacts_http.py::test_a_stalled_get_is_aborted_but_a_slow_one_has_no_total_deadline` | PASS | — |
 | `tests/integration/ingress/test_artifacts_http.py::test_revocation_during_hashing_is_answered_before_any_bytes` | PASS | — |
+| `tests/integration/ingress/test_artifacts_http.py::test_revocation_of_the_caller_during_inline_hashing_returns_no_bytes` | PASS | — |
 | `tests/integration/ingress/test_artifacts_http.py::test_an_artifact_that_expires_during_hashing_is_answered_as_expired` | PASS | — |
 | `tests/integration/ingress/test_artifacts_http.py::test_rest_release_is_owner_only_and_hides_the_artifact_on_every_path` | PASS | — |
 | `tests/integration/ingress/test_artifacts_http.py::test_release_during_an_https_download_lets_it_finish` | PASS | — |
@@ -154,6 +155,7 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/integration/ingress/test_artifacts_mcp.py::test_mcp_read_marks_delivery` | PASS | — |
 | `tests/integration/ingress/test_artifacts_mcp.py::test_mcp_read_of_corrupt_or_missing_bytes_answers_the_issue_without_paths` | PASS | — |
 | `tests/integration/ingress/test_artifacts_mcp.py::test_an_mcp_artifact_read_past_its_deadline_times_out` | PASS | — |
+| `tests/integration/ingress/test_artifacts_mcp.py::test_revocation_of_the_caller_during_inline_hashing_returns_no_bytes` | PASS | — |
 | `tests/integration/ingress/test_artifacts_mcp.py::test_an_artifact_that_expires_during_hashing_is_answered_as_expired` | PASS | — |
 | `tests/integration/ingress/test_artifacts_mcp.py::test_mcp_tools_call_releases_and_the_resource_is_then_not_found` | PASS | — |
 | `tests/integration/ingress/test_artifacts_mcp.py::test_release_during_hashing_still_returns_the_verified_bytes` | PASS | — |
@@ -208,6 +210,8 @@ Tests (the description states what each asserts, including what must not happen)
 
 Negative assertions (tests asserting that something must not happen):
 
+- `tests/integration/ingress/test_artifacts_http.py::test_revocation_of_the_caller_during_inline_hashing_returns_no_bytes`: a REST caller of inline artifact_get revoked while the bytes are verified gets 401 with no bytes and no delivery counted, while an authorized credential of the same owner gets the text (PASS)
+- `tests/integration/ingress/test_artifacts_mcp.py::test_revocation_of_the_caller_during_inline_hashing_returns_no_bytes`: an MCP tools/call of inline artifact_get whose caller is revoked while the bytes are verified answers the revocation error with no bytes, while an authorized credential of the same owner gets the text (PASS)
 - `tests/integration/ingress/test_artifacts_http.py::test_get_by_another_application_or_user_or_unknown_id_is_the_same_404`: another application's artifact, another user's, an unknown ID and a forged ID answer the same 404 over HTTPS (PASS)
 - `tests/integration/ingress/test_artifacts_http.py::test_get_of_expired_is_410_and_of_tampered_is_409`: an expired artifact answers 410 and one whose bytes were changed answers 409, and neither sends any bytes (PASS)
 - `tests/integration/ingress/test_artifacts_http.py::test_revocation_during_a_get_aborts_the_transfer`: replacing the credentials during a transfer aborts it before the body is complete, and the aborted read does not count as a delivery (PASS)
