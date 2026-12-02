@@ -300,6 +300,18 @@ title = "Authorized artifact_get + HTTPS binary GET + applicable MCP resource re
 t_refs = ["T-413", "T-417", "T-421–422", "T-439–440", "T-487", "T-490", "T-497–498", "T-508–511"]
 
 [[R-G19.negative]]
+test = "tests/unit/service/test_artifact_tools.py::test_an_inline_get_whose_caller_disconnects_during_hashing_is_not_a_delivery"
+asserts = "an inline artifact_get whose caller goes away while the bytes are verified is not completed and is not counted as a delivery: with no grace, the artifact is still available"
+
+[[R-G19.negative]]
+test = "tests/unit/service/test_artifact_tools.py::test_an_over_limit_inline_get_ended_during_hashing_returns_no_descriptor"
+asserts = "an over-limit inline artifact_get whose artifact expired or was removed while its bytes were verified answers the expiry or not_found issue, not a partial answer with the descriptor"
+
+[[R-G19.negative]]
+test = "tests/integration/ingress/test_artifacts_http.py::test_revocation_of_the_caller_during_hashing_of_an_over_limit_artifact_returns_no_descriptor"
+asserts = "a REST caller revoked while an over-limit artifact is verified gets 401 without the artifact's descriptor, while an authorized credential of the same owner gets the partial answer"
+
+[[R-G19.negative]]
 test = "tests/integration/ingress/test_artifacts_http.py::test_revocation_of_the_caller_during_inline_hashing_returns_no_bytes"
 asserts = "a REST caller of inline artifact_get revoked while the bytes are verified gets 401 with no bytes and no delivery counted, while an authorized credential of the same owner gets the text"
 

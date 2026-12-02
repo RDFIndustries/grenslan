@@ -526,6 +526,35 @@ async def test_revocation_of_the_caller_during_inline_hashing_returns_no_bytes(
 
 
 @pytest.mark.gate("R-G19")
+async def test_revocation_of_the_caller_during_hashing_of_an_over_limit_artifact_returns_no_descriptor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Text that is not UTF-8: within the limit by its recorded size, so it is verified, but its base64 is not.
+    data = b"\xff" * 900
+    held = hold_measure(monkeypatch)
+    service = deployment(tmp_path, limits={"max_output_bytes": 1000})
+    twin = credential("app-x", name="twin")
+    async with service.running() as http:
+        await reload(service, http, {**CREDENTIALS, "twin": twin}, "twin")
+        artifact_id = await publish(service, "owner", data, media_type="text/plain")
+        arguments = {"artifact_uri": "grenslan://artifacts/" + artifact_id, "delivery": "inline"}
+        call = asyncio.create_task(http.post("/api/v1/tools/artifact_get", json=arguments, headers=headers("owner")))
+        await until(held.measuring.is_set)
+        # The caller's credential is revoked; the twin keeps the artifact reachable, so it is not deleted.
+        await reload(service, http, {"twin": twin}, "twin")
+        held.resume.set()
+        response = await asyncio.wait_for(call, 10)
+        # The same call by a credential that is still authorized gets the over-limit answer with the descriptor.
+        control = await http.post("/api/v1/tools/artifact_get", json=arguments, headers=headers("twin"))
+    assert response.status_code == 401
+    assert "www-authenticate" in response.headers
+    assert artifact_id not in response.text
+    assert control.status_code == 200
+    assert control.json()["status"] == "partial"
+    assert control.json()["result"]["artifact"]["artifact_id"] == artifact_id
+
+
+@pytest.mark.gate("R-G19")
 async def test_an_artifact_that_expires_during_hashing_is_answered_as_expired(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

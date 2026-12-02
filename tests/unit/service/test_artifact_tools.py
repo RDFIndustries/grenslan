@@ -40,6 +40,7 @@ from grenslan.service.dispatch import (
     Invocation,
     ToolDispatcher,
 )
+from grenslan.service.execution import CancelReason, InvocationCancellation
 from grenslan.service.profiles import profile_tools
 
 REGISTRY = ToolRegistry.load()
@@ -376,9 +377,11 @@ async def test_inline_discovers_corruption_and_sends_nothing(harness: Harness) -
     )
 
 
-async def _inline_while(harness: Harness, monkeypatch: pytest.MonkeyPatch, ending: str) -> DispatchResult:
-    """An inline get whose verification is held while ``ending`` happens to its artifact."""
-    descriptor = await publish(harness, b"verified before the ending")
+async def _inline_while(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, ending: str, data: bytes = b"verified before the ending"
+) -> DispatchResult:
+    """An inline get of ``data`` whose verification is held while ``ending`` happens to its artifact."""
+    descriptor = await publish(harness, data)
     held = hold_measure(monkeypatch)
     getting = asyncio.create_task(get(harness, descriptor["uri"], delivery="inline"))
     await until(held.measuring.is_set)
@@ -421,6 +424,50 @@ async def test_inline_get_ended_during_hashing_is_refused_without_bytes(
 ) -> None:
     result = await _inline_while(harness, monkeypatch, ending)
     failed_with(result, issue)
+
+
+@pytest.mark.gate("R-G19")
+@pytest.mark.parametrize(
+    ("ending", "issue"),
+    [
+        ("expired", Issue(IssueCode.ARTIFACT_EXPIRED, "the artifact has expired", retryable=False)),
+        ("revoked", NOT_FOUND),
+    ],
+)
+async def test_an_over_limit_inline_get_ended_during_hashing_returns_no_descriptor(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, ending: str, issue: Issue
+) -> None:
+    # Text that is not UTF-8: within the limit by its recorded size, so it is verified, but its base64 is not.
+    over_limit = b"\xff" * (MAX_OUTPUT_BYTES - 100)
+    failed_with(await _inline_while(harness, monkeypatch, ending, over_limit), issue)
+
+
+@pytest.mark.gate("R-G19")
+async def test_an_inline_get_whose_caller_disconnects_during_hashing_is_not_a_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # With no grace, a counted delivery would end the artifact at once.
+    h = make_harness(tmp_path, retain_after_delivery=0)
+    try:
+        descriptor = await publish(h, b"never received")
+        held = hold_measure(monkeypatch)
+        cancellation = InvocationCancellation()
+        arguments = {"artifact_uri": descriptor["uri"], "delivery": "inline"}
+        getting = asyncio.create_task(
+            dispatcher(h).invoke("artifact_get", arguments, APP_A, cancellation=cancellation, host=HOST)
+        )
+        await until(held.measuring.is_set)
+        # What the ingress signals when the client goes away.
+        cancellation.cancel(CancelReason.DISCONNECTED)
+        held.resume.set()
+        result = await asyncio.wait_for(getting, 10)
+        assert result.envelope is not None
+        assert result.envelope["status"] != "completed", result.envelope
+        described = h.store.describe(APP_A, descriptor["artifact_id"]).artifact
+        assert described is not None
+        assert described["availability"] == "available"
+    finally:
+        await h.store.shutdown(drain_seconds=0)
 
 
 async def test_malformed_uris_are_not_found(harness: Harness) -> None:

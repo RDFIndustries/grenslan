@@ -46,6 +46,7 @@ from grenslan.service.artifacts import (
 )
 from grenslan.service.budget import ByteBudget
 from grenslan.service.dispatch import Invocation, ToolOutcome
+from grenslan.service.execution import cancellation_outcome
 
 __all__ = [
     "INLINE_TEXT_TYPES",
@@ -224,17 +225,22 @@ class ArtifactGetHandler:
         try:
             async with self._store.deliver(invocation.context, artifact_id) as delivery:
                 content = await self._content(delivery, limit)
-                if content is None:
-                    result = {"artifact": delivery.descriptor, "omitted": True}
-                    return ToolOutcome(Status.PARTIAL, result=result, issues=[_OVER_LIMIT])
                 # Hashing and reading ran in worker threads that a revocation of the caller cannot interrupt;
-                # the checkpoint delivers one that arrived meanwhile before the answer counts as a delivery.
-                # What ended the artifact meanwhile is then checked as a transfer checks it. A release by the
-                # owner does not stop the answer (AD-435).
+                # the checkpoint delivers one that arrived meanwhile before anything is answered. What ended
+                # the artifact meanwhile is then checked as a transfer checks it. A release by the owner does
+                # not stop the answer (AD-435).
                 await anyio.lowlevel.checkpoint()
                 refused = self._store.delivery_refusal(invocation.context, delivery)
                 if refused is not None:
                     return _failed(refused)
+                if content is None:
+                    result = {"artifact": delivery.descriptor, "omitted": True}
+                    return ToolOutcome(Status.PARTIAL, result=result, issues=[_OVER_LIMIT])
+                # A caller that went away (or a drain) gets no answer, and no delivery is counted for it.
+                reason = invocation.cancellation.reason
+                if reason is not None:
+                    status, issue = cancellation_outcome(reason)
+                    return ToolOutcome(status, issues=[issue])
                 # Completing the delivery may shorten the artifact's life; the descriptor taken then reports
                 # it as it stands at answer time, still available even when no grace is retained.
                 delivery.complete()
