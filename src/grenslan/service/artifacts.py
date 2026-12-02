@@ -55,7 +55,8 @@ Release. ``release`` lets an artifact's exact owner end it at once
 unavailable, and the record is then remembered as ``released`` in the same
 bounded memory. A released record reads as not found to ``describe`` and
 ``deliver``; only a repeated ``release`` by its owner sees it. A delivery
-already open keeps its verified file until it exits, as with expiry. The
+already open keeps its verified file until it exits, as with expiry, and
+``delivery_refusal`` lets it go on. The
 store checks ownership only: whether the context may use ``artifact_release``
 is decided before the store is asked.
 
@@ -719,6 +720,24 @@ class ArtifactStore:
             record.readers -= 1
             self._readers -= 1
             self._remove_unread(record)
+
+    def delivery_refusal(self, context: InvocationContext, delivery: Delivery) -> Issue | None:
+        """What stops ``delivery`` from going on now, or None when its verified bytes may still be sent.
+
+        The delivery's own record must still be held, live or remembered, by ``context``, and the context
+        may still fetch artifacts. A release by its owner does not stop it (AD-435); expiry, corruption or
+        unavailability found meanwhile answers with its own issue, and a record removed by revocation or
+        forgotten answers not found.
+        """
+        self.expire()
+        record = delivery._record
+        artifact_id = record.artifact_id
+        held = self._live.get(artifact_id) or self._expired.get(artifact_id)
+        if held is not record or record.owner != owner_of(context) or not self._fetchable(context):
+            return _NOT_FOUND
+        if record.availability in ("available", "released"):
+            return None
+        return _REFUSALS[record.availability]
 
     def _delivered(self, record: _Artifact) -> None:
         grace = self._settings.retain_after_delivery_seconds

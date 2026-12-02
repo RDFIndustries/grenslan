@@ -18,7 +18,7 @@ from grenslan.server.auth import AuthenticationFailed, ContextRejected, establis
 from grenslan.server.authenticator import Authenticator, Principal
 from grenslan.server.oauth import TokenPrincipal
 from grenslan.server.security_events import SecurityEvent, SecurityLog
-from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactRefused, ArtifactStore, Delivery, refusal_issue
+from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactRefused, ArtifactStore, Delivery
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import DispatchKind, DispatchResult, ToolDispatcher, TransferRefused
 from grenslan.service.execution import CancelReason, InvocationCancellation
@@ -211,7 +211,8 @@ async def transfer_artifact[T](
     again: a credential revoked while the bytes were hashed stops it as a
     revocation before hashing would, and an artifact that expired or was
     deleted meanwhile, or that the context may no longer fetch, is refused as
-    a lookup then would be. ``body`` is stopped when ``cancellation`` is
+    a lookup then would be. An artifact its owner released meanwhile is still
+    sent: the transfer was already in progress. ``body`` is stopped when ``cancellation`` is
     signalled (a drain or a disconnect); the result is then None. A refusal found before ``body`` starts, or raised
     while it runs (such as bytes that vanish mid-stream), is returned, outside
     the task group, for the caller to answer.
@@ -231,7 +232,7 @@ async def transfer_artifact[T](
                     outcome = screened
                 else:
                     async with store.deliver(context, artifact_id) as delivery:
-                        await _still_deliverable(store, context, artifact_id)
+                        await _still_deliverable(store, context, delivery)
                         outcome = await body(delivery)
         except (TransferRefused, ArtifactRefused) as refused:
             outcome = refused
@@ -240,18 +241,17 @@ async def transfer_artifact[T](
     return outcome
 
 
-async def _still_deliverable(store: ArtifactStore, context: InvocationContext, artifact_id: str) -> None:
-    """Raise what a fresh lookup would answer now, if that is no longer the available artifact.
+async def _still_deliverable(store: ArtifactStore, context: InvocationContext, delivery: Delivery) -> None:
+    """Raise what stops ``delivery`` now, if anything does.
 
     Hashing runs in a worker thread that revocation cannot interrupt; the
-    checkpoint delivers a revocation that arrived meanwhile, and the lookup
-    finds an artifact retired meanwhile.
+    checkpoint delivers a revocation that arrived meanwhile, and the store's
+    re-check finds the delivery's record expired, damaged, removed or no
+    longer fetchable meanwhile. A release by the owner meanwhile does not
+    stop it: the transfer was already in progress (AD-435).
     """
     await anyio.lowlevel.checkpoint()
-    described = store.describe(context, artifact_id)
-    refused = described.issue
-    if described.artifact is not None:
-        refused = refusal_issue(described.artifact["availability"])
+    refused = store.delivery_refusal(context, delivery)
     if refused is not None:
         raise ArtifactRefused(refused)
 

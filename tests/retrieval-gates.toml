@@ -127,6 +127,22 @@ asserts = "over HTTPS, another user's and another application's release and an u
 test = "tests/integration/ingress/test_artifacts_mcp.py::test_mcp_tools_call_releases_and_the_resource_is_then_not_found"
 asserts = "over MCP, another owner's release and an unknown URI are tool errors with the same not_found issue"
 
+[[R-G11.negative]]
+test = "tests/unit/service/test_artifacts.py::test_release_without_artifact_get_permission_still_releases_own_artifact"
+asserts = "a context of the owner without artifact_get cannot describe the artifact but releases it, and the bytes are freed"
+
+[[R-G11.negative]]
+test = "tests/unit/service/test_artifact_tools.py::test_release_without_artifact_get_permission_still_releases_own_artifact"
+asserts = "through the dispatcher, the owner's context permitted only artifact_release is refused artifact_get but releases its own artifact"
+
+[[R-G11.negative]]
+test = "tests/integration/ingress/test_artifacts_http.py::test_release_without_artifact_get_permission_still_releases_own_artifact"
+asserts = "over HTTPS, a credential permitted only artifact_release gets 403 for the download and releases its own artifact, which then answers 404"
+
+[[R-G11.negative]]
+test = "tests/unit/service/test_artifact_tools.py::test_release_of_malformed_uris_is_not_found"
+asserts = "every malformed artifact URI is refused with the same not_found or as an invalid request, and the artifact stays"
+
 [[R-G11.unverified]]
 ref = "T-420"
 reason = "only session IDs and session state are shown to be owner-scoped across applications; page observations and handles are R05.2, downloads and artifacts R06/R07"
@@ -350,6 +366,18 @@ asserts = "releasing an expired, corrupt or unavailable record ends its explicit
 [[R-G19.negative]]
 test = "tests/unit/service/test_artifacts.py::test_revocation_removes_released_records"
 asserts = "revocation removes a released record, after which a repeated release is not found"
+
+[[R-G19.negative]]
+test = "tests/unit/service/test_artifacts.py::test_an_open_delivery_survives_release_but_not_other_endings"
+asserts = "an open delivery goes on after its owner's release, but not for another or no-longer-fetching context, after revocation or after expiry"
+
+[[R-G19.negative]]
+test = "tests/integration/ingress/test_artifacts_http.py::test_release_during_hashing_still_sends_the_verified_bytes"
+asserts = "an HTTPS download released while its bytes are being verified still sends the complete verified bytes, and a new GET answers the same 404 as an unknown ID"
+
+[[R-G19.negative]]
+test = "tests/integration/ingress/test_artifacts_mcp.py::test_release_during_hashing_still_returns_the_verified_bytes"
+asserts = "an MCP read released while its bytes are being verified still returns the complete verified bytes, and a new read is resource-not-found"
 
 [[R-G19.unverified]]
 ref = "T-417"

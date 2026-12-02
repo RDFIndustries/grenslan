@@ -217,7 +217,7 @@ Follow repository conventions for source code, test layout and tooling once esta
 
 ## 9. Status and next action
 
-This PRP is a coordination document for the adopted Revision 12 baseline, not a new documentation checkpoint or architectural decision. At drafting, no runtime acceptance tests have been executed and no service implementation is claimed.
+This PRP is a coordination document for the adopted baseline named in its header, not a new documentation checkpoint or architectural decision. At drafting, no runtime acceptance tests have been executed and no service implementation is claimed.
 
 | Work item | Status at drafting |
 |---|---|

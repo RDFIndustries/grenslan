@@ -554,6 +554,7 @@ async def test_release_without_artifact_get_permission_still_releases_own_artifa
     assert (await get(harness, descriptor["uri"], context=OWNER)).kind is DispatchKind.NOT_FOUND
 
 
+@pytest.mark.gate("R-G11")
 async def test_release_of_malformed_uris_is_not_found(harness: Harness) -> None:
     descriptor = await publish(harness, b"well formed")
     handler = ArtifactReleaseHandler(harness.store)

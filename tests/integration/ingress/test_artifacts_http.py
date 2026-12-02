@@ -636,6 +636,7 @@ async def test_release_during_an_https_download_lets_it_finish(tmp_path: Path) -
     assert retained == []
 
 
+@pytest.mark.gate("R-G11")
 async def test_release_without_artifact_get_permission_still_releases_own_artifact(tmp_path: Path) -> None:
     service = deployment(tmp_path)
     async with service.running() as http:
@@ -647,3 +648,26 @@ async def test_release_without_artifact_get_permission_still_releases_own_artifa
     assert released.status_code == 200
     assert released.json()["result"]["state"] == "released"
     assert after.status_code == 404
+
+
+@pytest.mark.gate("R-G19")
+async def test_release_during_hashing_still_sends_the_verified_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    measuring, resume = hold_measure(monkeypatch)
+    service = deployment(tmp_path)
+    async with service.running() as http:
+        artifact_id = await publish(service, "owner", PDF)
+        url = f"/api/v1/artifacts/{artifact_id}"
+        get = asyncio.create_task(http.get(url, headers=headers("owner")))
+        await wait_for(measuring)
+        released = await release(http, artifact_id)
+        resume.set()
+        response = await asyncio.wait_for(get, 10)
+        later = await http.get(url, headers=headers("owner"))
+        unknown = await http.get("/api/v1/artifacts/art_" + "A" * 43, headers=headers("owner"))
+    assert released.status_code == 200
+    assert response.status_code == 200
+    assert response.content == PDF
+    assert later.status_code == 404
+    assert answer_without_request_id(later) == answer_without_request_id(unknown)

@@ -1169,6 +1169,7 @@ async def test_release_of_an_expired_or_corrupt_record_answers_released(harness:
     assert list(harness.directory.iterdir()) == []
 
 
+@pytest.mark.gate("R-G11")
 async def test_release_without_artifact_get_permission_still_releases_own_artifact(harness: Harness) -> None:
     artifact_id = artifact_of(await publish(harness, b"own bytes"))["artifact_id"]
     assert isinstance(artifact_id, str)
@@ -1192,3 +1193,31 @@ async def test_revocation_removes_released_records(harness: Harness) -> None:
     harness.reach.reaching = set()
     harness.reach.replace()
     assert harness.store.release(APP_A, artifact_id) == Published(None, NOT_FOUND)
+
+
+@pytest.mark.gate("R-G19")
+async def test_an_open_delivery_survives_release_but_not_other_endings(harness: Harness) -> None:
+    owner = owner_of(APP_A)
+    harness.reach.reaching = {("principal-a", owner)}
+    released_id = artifact_of(await publish(harness, b"released while open"))["artifact_id"]
+    revoked_id = artifact_of(await publish(harness, b"revoked while open"))["artifact_id"]
+
+    async with harness.store.deliver(APP_A, released_id) as delivery:  # type: ignore[arg-type]
+        released(harness.store.release(APP_A, released_id))  # type: ignore[arg-type]
+        assert harness.store.delivery_refusal(APP_A, delivery) is None
+        # Only the delivery's own context, while it may fetch, goes on.
+        assert harness.store.delivery_refusal(NO_FETCH, delivery) == NOT_FOUND
+        assert harness.store.delivery_refusal(APP_B, delivery) == NOT_FOUND
+        assert await delivery.read_all() == b"released while open"
+
+    async with harness.store.deliver(APP_A, revoked_id) as delivery:  # type: ignore[arg-type]
+        harness.reach.reaching = {("elsewhere", owner)}
+        harness.reach.replace()
+        assert harness.store.delivery_refusal(APP_A, delivery) == NOT_FOUND
+
+    expired_id = artifact_of(await publish(harness, b"expires while open"))["artifact_id"]
+    async with harness.store.deliver(APP_A, expired_id) as delivery:  # type: ignore[arg-type]
+        harness.clock.advance(LIFETIME_SECONDS)
+        assert harness.store.delivery_refusal(APP_A, delivery) == Issue(
+            IssueCode.ARTIFACT_EXPIRED, "the artifact has expired", retryable=False
+        )

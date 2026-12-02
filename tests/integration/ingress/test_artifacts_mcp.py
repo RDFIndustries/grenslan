@@ -485,3 +485,39 @@ async def test_mcp_tools_call_releases_and_the_resource_is_then_not_found(tmp_pa
         assert envelope["status"] == "completed"
         assert envelope["result"] == {"artifact_uri": uri, "state": "released"}
     assert after == (INVALID_PARAMS, "resource not found", {"uri": uri})
+
+
+@pytest.mark.gate("R-G19")
+async def test_release_during_hashing_still_returns_the_verified_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    measuring = threading.Event()
+    resume = threading.Event()
+    measure = artifact_module._measure
+
+    def held_measure(descriptor: int) -> tuple[int, str]:
+        measuring.set()
+        resume.wait(10)
+        return measure(descriptor)
+
+    monkeypatch.setattr(artifact_module, "_measure", held_measure)
+    service = deployment(tmp_path, limits={"timeout_ms": 10_000})
+    async with service.running():
+        uri = await publish(service, "owner", MARKDOWN, "text/markdown")
+
+        async def read() -> Any:
+            async with mcp(service, "owner") as client:
+                return await client.read_resource(uri, cache_mode="bypass")
+
+        reading = asyncio.create_task(read())
+        await until(measuring.is_set)
+        async with mcp(service, "owner") as client:
+            released = await client.call_tool("artifact_release", {"artifact_uri": uri})
+        resume.set()
+        result = await asyncio.wait_for(reading, 10)
+        later = not_found_answer(await read_error(service, "owner", uri), uri)
+    assert released.is_error is False
+    (item,) = result.contents
+    assert isinstance(item, TextResourceContents)
+    assert item.text.encode("utf-8") == MARKDOWN
+    assert later == (INVALID_PARAMS, "resource not found", {"uri": uri})
