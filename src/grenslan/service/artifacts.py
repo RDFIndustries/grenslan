@@ -310,6 +310,8 @@ class _Artifact:
     expires_at: float
     expires_wall: float
     availability: Availability = "available"
+    released_from: Availability | None = None
+    """What the record was when its owner released it: ``available`` for a live artifact."""
     forget_at: float | None = None
     timer: asyncio.TimerHandle | None = field(default=None, repr=False)
     readers: int = 0
@@ -671,8 +673,10 @@ class ArtifactStore:
         if record is None:
             return Published(None, _NOT_FOUND)
         if self._live.get(record.artifact_id) is record:
+            record.released_from = "available"
             self._end(record, "released")
-        else:
+        elif record.availability != "released":
+            record.released_from = record.availability
             record.availability = "released"
         return Published(record.descriptor(), None)
 
@@ -726,8 +730,8 @@ class ArtifactStore:
 
         The delivery's own record must still be held, live or remembered, by ``context``, and the context
         may still fetch artifacts. A release by its owner does not stop it (AD-435); expiry, corruption or
-        unavailability found meanwhile answers with its own issue, and a record removed by revocation or
-        forgotten answers not found.
+        unavailability found meanwhile answers with its own issue, even when the owner released the record
+        afterwards, and a record removed by revocation or forgotten answers not found.
         """
         self.expire()
         record = delivery._record
@@ -735,9 +739,12 @@ class ArtifactStore:
         held = self._live.get(artifact_id) or self._expired.get(artifact_id)
         if held is not record or record.owner != owner_of(context) or not self._fetchable(context):
             return _NOT_FOUND
-        if record.availability in ("available", "released"):
+        # Only a release of a live artifact lets the delivery go on; a record that had already expired or
+        # been found damaged keeps that answer.
+        ending = record.released_from if record.availability == "released" else record.availability
+        if ending == "available":
             return None
-        return _REFUSALS[record.availability]
+        return _NOT_FOUND if ending is None else _REFUSALS[ending]
 
     def _delivered(self, record: _Artifact) -> None:
         grace = self._settings.retain_after_delivery_seconds

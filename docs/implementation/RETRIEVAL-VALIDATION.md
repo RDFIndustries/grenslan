@@ -1375,7 +1375,7 @@ Both copies change identically: `docs/contracts/TOOL_SCHEMAS.json` and the packa
 | Status | Adopted: TC-001 through TC-058 |
 ```
 
-and the `Date` row becomes the date of approval. In the paragraph under the table, "the companion machine-readable registry TOOL_SCHEMAS.json and TC-5 and TC-057 semantic rules govern exact wire details" becomes:
+and the `Date` row becomes the approval date, 2026-12-02. In the paragraph under the table, "the companion machine-readable registry TOOL_SCHEMAS.json and TC-5 and TC-057 semantic rules govern exact wire details" becomes:
 
 ```markdown
 the companion machine-readable registry TOOL_SCHEMAS.json and TC-5, TC-057 and TC-058 semantic rules govern exact wire details
@@ -1447,7 +1447,7 @@ TC-057 adopts no new architecture decision or acceptance criterion. TC-058 is ad
 
 ### 11.4 DECISION_REGISTER.md
 
-**Header table**: `Document revision` 13 becomes 14, `Documentation checkpoint` 012 becomes 013, `Date` becomes the date of approval, and `Status` becomes:
+**Header table**: `Document revision` 13 becomes 14, `Documentation checkpoint` 012 becomes 013, `Date` becomes the approval date, 2026-12-02, and `Status` becomes:
 
 ```markdown
 | Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted; explicit artifact release adopted |
@@ -1456,7 +1456,7 @@ TC-057 adopts no new architecture decision or acceptance criterion. TC-058 is ad
 **Register authority**: "the current Revision 13 baseline" becomes "the current Revision 14 baseline", and after the AD-434 sentences ("…and changes no other decision.") this is inserted:
 
 ```markdown
-AD-435 is accepted by the maintainer on <approval date>, following the artifact store review (`docs/implementation/RETRIEVAL-VALIDATION.md` §10 and §11). It adds explicit artifact release, with T-508–512, and the `artifact_release` tool (Tool Contract TC-058); it changes no other decision.
+AD-435 is accepted by the maintainer on 2026-12-02, following the artifact store review (`docs/implementation/RETRIEVAL-VALIDATION.md` §10 and §11). It adds explicit artifact release, with T-508–512, and the `artifact_release` tool (Tool Contract TC-058); it changes no other decision.
 ```
 
 **Counts table** becomes:
@@ -1474,7 +1474,7 @@ AD-435 is accepted by the maintainer on <approval date>, following the artifact 
 
 ### AD-435 — Explicit artifact release
 
-**Status:** Accepted (maintainer approval, <approval date>)
+**Status:** Accepted (maintainer approval, 2026-12-02)
 
 Grenslan SHALL provide `artifact_release`, a synchronous tool by which a consumer releases a retained artifact it no longer needs, in addition to the release that follows a completed delivery.
 
@@ -1493,7 +1493,7 @@ Next unused decision ID: AD-436. Next unused test ID: T-513.
 
 ### 11.5 ARCHITECTURE.md
 
-**Header table**: the same four rows as the decision register (Revision 14, Checkpoint 013, the date of approval, and the `Status` text above).
+**Header table**: the same four rows as the decision register (Revision 14, Checkpoint 013, the approval date, 2026-12-02, and the `Status` text above).
 
 **§10 Working tool inventory.** After "Round 10 adopts the working inventory of 32 tools below." insert "AD-435 adds `artifact_release`, for 33." The `Delivery and verification` row becomes:
 
@@ -1530,7 +1530,7 @@ A consumer that has what it needs from a retained artifact can release it with `
 
 ## 21. Documentation checkpoint 013
 
-Round 10 remains adopted with current MCP compatibility only, URI-first large-artifact delivery and mandatory HTTPS for all consumer-facing network interfaces. The foundational architectural review is closed; all active implementation requirements target v0.1. Grenslan is adopted under AD-433. Revision 14 supersedes Revision 13 (Checkpoint 012) as the implementation baseline. It adds AD-435, explicit artifact release, approved by the maintainer on <approval date>, with acceptance criteria T-508–512 and the `artifact_release` tool (Tool Contract TC-058); no other requirement is changed. Revision 13 added AD-434, resolver selection and secure DNS, with T-504–507. Historical IDs remain reserved, not implementation requirements. Acceptance criteria remain unexecuted until implementation and recorded validation; their status is recorded in `docs/implementation/ACCEPTANCE-STATUS.md`.
+Round 10 remains adopted with current MCP compatibility only, URI-first large-artifact delivery and mandatory HTTPS for all consumer-facing network interfaces. The foundational architectural review is closed; all active implementation requirements target v0.1. Grenslan is adopted under AD-433. Revision 14 supersedes Revision 13 (Checkpoint 012) as the implementation baseline. It adds AD-435, explicit artifact release, approved by the maintainer on 2026-12-02, with acceptance criteria T-508–512 and the `artifact_release` tool (Tool Contract TC-058); no other requirement is changed. Revision 13 added AD-434, resolver selection and secure DNS, with T-504–507. Historical IDs remain reserved, not implementation requirements. Acceptance criteria remain unexecuted until implementation and recorded validation; their status is recorded in `docs/implementation/ACCEPTANCE-STATUS.md`.
 
 | Item | Count or identifier |
 |---|---|
@@ -1547,7 +1547,7 @@ Round 10 remains adopted with current MCP compatibility only, URI-first large-ar
 These follow from the amendment and are listed so the full effect is visible. The PRP-002 scope change is part of what the maintainer approved; the rest is editorial:
 
 - **`docs/contracts/PROVIDER_CONTRACT.md`**, the tool-to-provider table: the row `| artifact_get, citation_get | Core authorized resource/citation resolution; no provider recapture |` becomes `| artifact_get, artifact_release, citation_get | Core authorized resource/citation resolution and owner release; no provider recapture |`. No provider interface changes: release is core-only. In its header, the `Public Tool Contract` row becomes `Revision 07, TC-001 through TC-058 accepted`; the Provider Contract revision (05) and its PC decisions do not advance, since no PC decision changes. Its `Architecture baseline` row, stale since AD-434, and the header of `docs/prp/PRP-000-MASTER.md` are brought current with the adoption (Document headers, above).
-- **`docs/prp/PRP-002-RETRIEVAL.md`.** PRP-002 says "No public schema additions", caps the milestone at 15 implemented public tools and describes its artifact delivery as adding no public endpoint and no public contract change. Approval of this amendment needs its scope changed as well. Release is implemented by the R07.1 follow-ups, a work package under R07. The exact changes:
+- **`docs/prp/PRP-002-RETRIEVAL.md`.** PRP-002 says "No public schema additions", caps the milestone at 15 implemented public tools and describes its artifact delivery as adding no public endpoint and no public contract change. The adopted amendment changes its scope as well. Release is implemented by the R07.1 follow-ups, a work package under R07. The exact changes:
   - **§3.2**, the sentence "This is a sequencing refinement for maintainer review, not a change to public contract or product scope." becomes:
 
     ```markdown
@@ -1573,7 +1573,7 @@ These follow from the amendment and are listed so the full effect is visible. Th
   - **§10**, a dated maintainer note inserted after the note on deferring the alternative browser evaluation and before "The text below is the proposal as reviewed.":
 
     ```markdown
-    The maintainer amended this PRP on <approval date>, after adopting AD-435 (explicit artifact release, Revision 14) from the artifact store review (RETRIEVAL-VALIDATION §10 and §11):
+    The maintainer amended this PRP on 2026-12-02, after adopting AD-435 (explicit artifact release, Revision 14) from the artifact store review (RETRIEVAL-VALIDATION §10 and §11):
 
     - The R07.1 follow-ups, a work package under R07, implement the `artifact_release` tool (Tool Contract TC-058). It is the one public schema addition in this milestone, made by that approved amendment, and the milestone's maximum becomes 16 implemented public tools.
     - Gates R-G11, R-G19 and R-G22 measure it, mapped to T-508 to T-512, and the conformance ledger counts 129 criteria.
@@ -1613,11 +1613,11 @@ No service code, contract file or test was changed for these checks.
 - **Tool** (`src/grenslan/service/artifact_tools.py`): `ArtifactReleaseHandler` answers `completed` with `{"artifact_uri", "state": "released"}`; a malformed URI is `not_found`. `capabilities_get` notes that release takes effect at once and that a transfer in progress completes.
 - **Dispatch and runner:** `artifact_release` is in `TOOL_REQUIREMENTS` (no provider capability), `ADMITTED_SYNC_TOOLS` (admission, deadline and drain) and `_OBJECT_TOOLS` (REST 404). The basic profile, and so every built-in profile, includes it.
 
-A transfer in progress completes whenever the release arrives, including while an HTTPS download or MCP read is still verifying the bytes: the re-check after hashing (`ArtifactStore.delivery_refusal`) asks whether the delivery's own record is still held by its context, live or remembered as released, and whether that context may still fetch. Revocation, a lost permission, a record that was forgotten, and expiry, corruption or unavailability found meanwhile still stop it as before.
+A transfer in progress completes whenever the release arrives, including while an HTTPS download or MCP read is still verifying the bytes: the re-check after hashing (`ArtifactStore.delivery_refusal`) asks whether the delivery's own record is still held by its context, live or remembered as released, and whether that context may still fetch. Revocation, a lost permission, a record that was forgotten, and expiry, corruption or unavailability found meanwhile still stop it as before, also when the owner releases the record after it ended that way: the store keeps what a record was when it was released (`released_from`), and only the release of a live artifact lets the delivery go on.
 
 | Area | Tests |
 |---|---|
-| Store (`tests/unit/service/test_artifacts.py`) | `test_only_the_owner_releases_and_others_see_not_found`, `test_released_artifact_is_not_found_on_every_path`, `test_release_during_a_download_lets_it_finish`, `test_repeated_release_is_idempotent_until_forgotten`, `test_released_bytes_return_to_the_artifact_budget`, `test_release_of_an_expired_or_corrupt_record_answers_released` (expired, corrupt, unavailable), `test_release_without_artifact_get_permission_still_releases_own_artifact`, `test_revocation_removes_released_records`, `test_an_open_delivery_survives_release_but_not_other_endings` |
+| Store (`tests/unit/service/test_artifacts.py`) | `test_only_the_owner_releases_and_others_see_not_found`, `test_released_artifact_is_not_found_on_every_path`, `test_release_during_a_download_lets_it_finish`, `test_repeated_release_is_idempotent_until_forgotten`, `test_released_bytes_return_to_the_artifact_budget`, `test_release_of_an_expired_or_corrupt_record_answers_released` (expired, corrupt, unavailable), `test_release_without_artifact_get_permission_still_releases_own_artifact`, `test_revocation_removes_released_records`, `test_an_open_delivery_survives_release_but_not_other_endings`, `test_a_release_after_another_ending_does_not_let_an_open_delivery_go_on` (expired, corrupt, unavailable) |
 | Tool and dispatch (`tests/unit/service/test_artifact_tools.py`) | `test_only_the_owner_releases_and_others_see_not_found`, `test_release_without_permission_or_profile_gets_the_tool_level_answer`, `test_released_artifact_is_not_found_on_every_path` (three delivery modes), `test_repeated_release_is_idempotent_until_forgotten`, `test_released_bytes_return_to_the_artifact_budget`, `test_release_without_artifact_get_permission_still_releases_own_artifact`, `test_release_of_malformed_uris_is_not_found`, `test_artifact_release_is_in_the_basic_profile`, `test_capabilities_get_lists_artifact_release_with_its_note` |
 | HTTPS (`tests/integration/ingress/test_artifacts_http.py`) | `test_rest_release_is_owner_only_and_hides_the_artifact_on_every_path`, `test_release_during_an_https_download_lets_it_finish` (48 MiB), `test_release_during_hashing_still_sends_the_verified_bytes`, `test_release_without_artifact_get_permission_still_releases_own_artifact` |
 | MCP (`tests/integration/ingress/test_artifacts_mcp.py`) | `test_mcp_tools_call_releases_and_the_resource_is_then_not_found`, `test_release_during_hashing_still_returns_the_verified_bytes` |

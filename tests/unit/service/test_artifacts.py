@@ -1221,3 +1221,46 @@ async def test_an_open_delivery_survives_release_but_not_other_endings(harness: 
         assert harness.store.delivery_refusal(APP_A, delivery) == Issue(
             IssueCode.ARTIFACT_EXPIRED, "the artifact has expired", retryable=False
         )
+
+
+@pytest.mark.parametrize(
+    ("ending", "expected"),
+    [
+        ("expired", Issue(IssueCode.ARTIFACT_EXPIRED, "the artifact has expired", retryable=False)),
+        (
+            "corrupt",
+            Issue(
+                IssueCode.INTEGRITY_ERROR, "the retained bytes no longer match their recorded digest", retryable=False
+            ),
+        ),
+        ("unavailable", MISSING),
+    ],
+)
+@pytest.mark.gate("R-G19")
+async def test_a_release_after_another_ending_does_not_let_an_open_delivery_go_on(
+    harness: Harness, ending: str, expected: Issue
+) -> None:
+    artifact_id = artifact_of(await publish(harness, b"ends while open"))["artifact_id"]
+    assert isinstance(artifact_id, str)
+    (stored,) = harness.directory.iterdir()
+
+    async with harness.store.deliver(APP_A, artifact_id) as delivery:
+        # The delivery has verified its bytes; before it sends any, the record ends another way.
+        if ending == "expired":
+            harness.clock.advance(LIFETIME_SECONDS)
+        else:
+            if ending == "corrupt":
+                _tamper(stored)
+            else:
+                stored.unlink()
+            with pytest.raises(ArtifactRefused):
+                async with harness.store.deliver(APP_A, artifact_id):
+                    pytest.fail("damaged bytes were served")
+        assert harness.store.delivery_refusal(APP_A, delivery) == expected
+
+        # The owner's release afterwards changes the lookup answer, but not the delivery's.
+        released(harness.store.release(APP_A, artifact_id))
+        assert harness.store.describe(APP_A, artifact_id) == Published(None, NOT_FOUND)
+        assert harness.store.delivery_refusal(APP_A, delivery) == expected
+        released(harness.store.release(APP_A, artifact_id))
+        assert harness.store.delivery_refusal(APP_A, delivery) == expected

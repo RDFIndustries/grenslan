@@ -372,6 +372,10 @@ test = "tests/unit/service/test_artifacts.py::test_an_open_delivery_survives_rel
 asserts = "an open delivery goes on after its owner's release, but not for another or no-longer-fetching context, after revocation or after expiry"
 
 [[R-G19.negative]]
+test = "tests/unit/service/test_artifacts.py::test_a_release_after_another_ending_does_not_let_an_open_delivery_go_on"
+asserts = "an open delivery whose record expired or was found corrupt or unavailable stays refused with that issue after the owner releases the record"
+
+[[R-G19.negative]]
 test = "tests/integration/ingress/test_artifacts_http.py::test_release_during_hashing_still_sends_the_verified_bytes"
 asserts = "an HTTPS download released while its bytes are being verified still sends the complete verified bytes, and a new GET answers the same 404 as an unknown ID"
 
