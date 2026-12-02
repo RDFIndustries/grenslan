@@ -7,7 +7,7 @@ and the consumer never sees the handle.
 Scope. A session is visible only to the exact trusted context that created it
 (application, user, agent and instance, as in ``owner_of``). Every other
 lookup, like an unknown, forged or forgotten ID, gets the same ``not_found``
-answer, so the cases cannot be told apart (TC-053). Whether the caller may use
+answer, so the cases cannot be told apart (AD-397). Whether the caller may use
 the tool at all is decided by the dispatcher before the store is reached.
 
 Limits. Each browser provider instance has its own ``max_sessions``, optional
