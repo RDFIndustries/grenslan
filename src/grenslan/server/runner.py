@@ -64,6 +64,8 @@ from grenslan.server.deployment import (
 )
 from grenslan.server.tls import server_ssl_context
 from grenslan.service.admission import Admission
+from grenslan.service.browser_sessions import BrowserSessionStore, browser_limits, session_limits_note
+from grenslan.service.browser_tools import BrowserSessionCloseHandler, BrowserSessionCreateHandler
 from grenslan.service.capabilities import CapabilitiesHandler, public_limits
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ToolDispatcher, ToolHandler
@@ -80,8 +82,12 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "operation_status": (),
     "operation_results": (),
     "operation_cancel": (),
+    "browser_session_create": ("browser.session",),
+    "browser_session_close": ("browser.session",),
 }
 ASYNC_TOOLS = frozenset({"web_search", "image_search"})
+# Synchronous tools that still take an admission slot, a deadline and drain tracking.
+ADMITTED_SYNC_TOOLS = frozenset({"browser_session_create", "browser_session_close"})
 
 
 class GrantedPermissions:
@@ -184,10 +190,14 @@ async def run_service(
         providers = await ProviderSet.start(
             validated.providers, implementations, secret_store(service), resolver=resolver
         )
+        sessions: BrowserSessionStore | None = None
         try:
             profile = exposure_profile(service)
             execution = ExecutionSettings.from_config(service)
             cleaner = TrackerCleaner(validated.tracker_rules)
+            session_limits = browser_limits(validated.providers)
+            sessions = BrowserSessionStore(providers, session_limits, reach=validated.authenticator)
+            session_note = session_limits_note(providers, session_limits)
             capabilities = CapabilitiesHandler(
                 registry=tools,
                 providers=providers,
@@ -195,7 +205,12 @@ async def run_service(
                 profile_name=service.data["tools"]["profile"],
                 profile=profile,
                 limits=public_limits(validated.providers),
-                notes={"web_search": cleaner.statement, "image_search": cleaner.statement},
+                notes={
+                    "web_search": cleaner.statement,
+                    "image_search": cleaner.statement,
+                    "browser_session_create": session_note,
+                    "browser_session_close": session_note,
+                },
                 asynchronous=ASYNC_TOOLS,
             )
             search_settings = {
@@ -228,6 +243,8 @@ async def run_service(
                 "operation_status": OperationStatusHandler(operations),
                 "operation_results": OperationResultsHandler(operations),
                 "operation_cancel": OperationCancelHandler(operations),
+                "browser_session_create": BrowserSessionCreateHandler(sessions, providers, validated.providers),
+                "browser_session_close": BrowserSessionCloseHandler(sessions),
             }
             if set(handlers) != set(TOOL_REQUIREMENTS):
                 raise RuntimeError("every implemented tool must declare its provider requirements")
@@ -243,6 +260,8 @@ async def run_service(
                 max_wait_seconds=execution.max_wait_ms / 1000,
                 operations=operations,
                 work_timeout_seconds=int(limits["timeout_ms"]) / 1000,
+                admitted_sync=ADMITTED_SYNC_TOOLS,
+                served=capabilities.enabled,
             )
             app = create_app(
                 registry=tools,
@@ -272,7 +291,12 @@ async def run_service(
             finally:
                 loop.remove_signal_handler(signal.SIGHUP)
         finally:
-            await providers.shutdown()
+            # Open browser sessions are closed while their providers can still close them.
+            try:
+                if sessions is not None:
+                    await sessions.shutdown()
+            finally:
+                await providers.shutdown()
 
 
 class _DrainingServer(uvicorn.Server):

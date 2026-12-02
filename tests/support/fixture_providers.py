@@ -1,4 +1,4 @@
-"""Controlled fixture search and retrieval providers, registered only by tests (PRP-001 F04).
+"""Controlled fixture search, retrieval and browser providers, registered only by tests (PRP-001 F04).
 
 Production code never registers these, so test data can never reach a real
 deployment or stand in for a missing provider.
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import secrets
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,6 +17,8 @@ from typing import Any, Literal
 from grenslan.config.provider_config import validate_provider_config
 from grenslan.network.backend import system_resolver
 from grenslan.providers.contract import (
+    BrowserSession,
+    BrowserSessionRequest,
     CapabilityDeclaration,
     Category,
     ConstraintDisposition,
@@ -269,3 +272,122 @@ async def retrieval_providers(behaviours: Mapping[str, RetrievalBehaviour], *, t
     return await ProviderSet.start(
         validate_provider_config(config, registry.specs()), registry, resolver=system_resolver
     )
+
+
+# Browser
+
+FIXTURE_BROWSER_IMPLEMENTATION = "fixture_browser"
+FIXTURE_BROWSER_MANIFEST = Path(__file__).with_name("manifests") / "fixture_browser.json"
+FIXTURE_BROWSER_PROFILE = {"engine": "chromium", "viewport": {"width": 1280, "height": 800}}
+
+
+class FixtureBrowserProvider:
+    """A browser provider whose sessions exist only in memory; no browser is started.
+
+    ``events`` records session opens and closes and the provider's shutdown in
+    order. ``lose(handle)`` makes a session behave as if its browser had crashed.
+    """
+
+    def __init__(self, provider_id: str) -> None:
+        self.provider_id = provider_id
+        self.events: list[tuple[str, str]] = []
+        self.open: set[str] = set()
+        self.lost: set[str] = set()
+
+    def describe(self) -> ProviderDescription:
+        return ProviderDescription(
+            implementation_id=FIXTURE_BROWSER_IMPLEMENTATION,
+            family="browser",
+            contract_version="1.0",
+            implementation_version="0-test",
+            capabilities=(CapabilityDeclaration(capability="browser.session"),),
+            supported_platforms=("any",),
+            dependency_manifest_id=FIXTURE_BROWSER_IMPLEMENTATION,
+        )
+
+    async def initialize(self, context: LifecycleContext) -> ProviderResult[Health]:
+        return ProviderResult(outcome="completed", value=Health(state="ready"))
+
+    async def health(self, context: LifecycleContext) -> Health:
+        return Health(state="ready")
+
+    async def shutdown(self, context: LifecycleContext) -> ProviderResult[None]:
+        self.events.append(("shutdown", ""))
+        return ProviderResult(outcome="completed", value=None)
+
+    async def create_session(
+        self, request: BrowserSessionRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[BrowserSession]:
+        handle = secrets.token_hex(16)
+        self.open.add(handle)
+        self.events.append(("create", handle))
+        return ProviderResult(outcome="completed", value=BrowserSession(handle, "open", request.profile.profile_id))
+
+    async def close_session(self, session: str, context: ProviderExecutionContext) -> ProviderResult[BrowserSession]:
+        self.events.append(("close", session))
+        self.open.discard(session)
+        state: Literal["closed", "interrupted"] = "interrupted" if session in self.lost else "closed"
+        return ProviderResult(outcome="completed", value=BrowserSession(session, state, "desktop"))
+
+    def lose(self, handle: str) -> None:
+        """Make ``handle``'s browser end as if it had crashed."""
+        self.lost.add(handle)
+
+    @property
+    def closed(self) -> list[str]:
+        return [handle for event, handle in self.events if event == "close"]
+
+
+@dataclass
+class FixtureBrowsers:
+    """The fixture browser instances a registry creates, by provider ID."""
+
+    instances: dict[str, FixtureBrowserProvider] = field(default_factory=dict)
+
+    def implementation(self) -> Implementation:
+        def create(settings: InstanceSettings) -> FixtureBrowserProvider:
+            return self.instances.setdefault(settings.provider_id, FixtureBrowserProvider(settings.provider_id))
+
+        return Implementation(
+            implementation_id=FIXTURE_BROWSER_IMPLEMENTATION,
+            family="browser",
+            factory=create,
+            manifest=FIXTURE_BROWSER_MANIFEST,
+        )
+
+
+def fixture_browser_settings(**overrides: Any) -> dict[str, Any]:
+    """A browser provider's ``browser`` section offering the single ``desktop`` profile."""
+    return {
+        "engine": "chromium",
+        "controller": "playwright",
+        "max_sessions": 8,
+        "session_lifetime_ms": 300_000,
+        "max_interactions": 50,
+        "max_pages": 10,
+        "max_screenshot_pixels": 8_000_000,
+        "profile_selection": "default",
+        "allowed_profiles": ["desktop"],
+        "default_profile": "desktop",
+        **overrides,
+    }
+
+
+def with_fixture_browsers(
+    config: dict[str, Any], browsers: Mapping[str, dict[str, Any]], *, disabled: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    """``config`` with fixture browser instances added and routed in order; ``browsers`` maps ID to settings."""
+    config = copy.deepcopy(config)
+    config["browser_profiles"]["desktop"] = copy.deepcopy(FIXTURE_BROWSER_PROFILE)
+    for provider_id, settings in browsers.items():
+        config["providers"][provider_id] = {
+            "family": "browser",
+            "implementation": FIXTURE_BROWSER_IMPLEMENTATION,
+            "enabled": provider_id not in disabled,
+            "network_scope": "public_web",
+            "disclosure_scope": "search_queries",
+            "limits": {"timeout_ms": 2000},
+            "browser": settings,
+        }
+    config["routing"]["browser"] = list(browsers)
+    return config

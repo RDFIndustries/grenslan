@@ -1,0 +1,260 @@
+"""Browser sessions through the configured service over real local HTTPS, by REST and MCP (R-G06, R-G11, R-G22, R-G24).
+
+The service is started from files on disk with a fixture browser provider that
+keeps its sessions in memory, so these tests cover the wiring of the session
+store, the two tools, capability discovery, revocation and shutdown without
+starting a browser.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import signal
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import httpx2
+import pytest
+from deployment_fixtures import Deployment
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
+
+from grenslan.contracts.registry import ToolRegistry
+from grenslan.server.auth import token_digest
+
+from fixture_providers import (
+    FixtureBrowserProvider,
+    FixtureBrowsers,
+    FixtureSet,
+    fixture_browser_settings,
+    fixture_config,
+    with_fixture_browsers,
+)
+from service_fixtures import service_data
+
+pytestmark = pytest.mark.integration
+
+MCP_VERSION = "2026-07-28"
+BROWSER = "browser_a"
+SESSION_TOOLS = ("browser_session_create", "browser_session_close")
+# browser_navigate is granted to show that a permitted but unimplemented browser tool is not advertised.
+PERMISSIONS = ["capabilities_get", "browser_navigate", *SESSION_TOOLS]
+REGISTRY = ToolRegistry.load()
+
+
+def token(name: str) -> str:
+    return f"browser-test-token-{name}-" + "b" * 32
+
+
+def credential(application: str, agent: str = "agent") -> dict[str, Any]:
+    return {
+        "application_id": application,
+        "token_sha256": token_digest(token(application)).hex(),
+        "permissions": list(PERMISSIONS),
+        "delegation": False,
+        "identity": {"user_id": "user", "agent_id": agent},
+    }
+
+
+CREDENTIALS = {"app-x": credential("app-x"), "app-y": credential("app-y")}
+
+
+def deployment(tmp_path: Path, *, browser: bool = True) -> tuple[Deployment, FixtureBrowsers]:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    browsers = FixtureBrowsers()
+    running = Deployment(tmp_path, FixtureSet(), implementations=[browsers.implementation()])
+    settings = fixture_browser_settings(max_sessions=16, max_sessions_per_application=8, max_sessions_per_context=4)
+    running.write_providers(with_fixture_browsers(fixture_config(), {BROWSER: settings} if browser else {}))
+    running.write(service_data(credentials=CREDENTIALS))
+    return running, browsers
+
+
+async def call(http: httpx2.AsyncClient, caller: str, tool: str, arguments: dict[str, Any]) -> httpx2.Response:
+    response = await http.post(
+        f"/api/v1/tools/{tool}", json=arguments, headers={"Authorization": f"Bearer {token(caller)}"}
+    )
+    errors = REGISTRY.output_errors(tool, response.json())
+    assert errors == [], errors
+    return response
+
+
+async def create(http: httpx2.AsyncClient, caller: str) -> str:
+    response = await call(http, caller, "browser_session_create", {})
+    assert response.status_code == 200, response.text
+    envelope = response.json()
+    assert envelope["status"] == "completed", envelope
+    return str(envelope["result"]["session"]["browser_session_id"])
+
+
+def provider(browsers: FixtureBrowsers) -> FixtureBrowserProvider:
+    return browsers.instances[BROWSER]
+
+
+@contextlib.asynccontextmanager
+async def mcp(service: Deployment, caller: str) -> AsyncIterator[Client]:
+    async with httpx2.AsyncClient(
+        verify=service.material.client_context(),
+        trust_env=False,
+        headers={"Authorization": f"Bearer {token(caller)}"},
+    ) as http:
+        transport = streamable_http_client(
+            f"https://localhost:{service.port}/mcp", http_client=http, terminate_on_close=False
+        )
+        async with Client(transport, mode=MCP_VERSION) as client:
+            yield client
+
+
+@pytest.mark.gate("R-G06")
+async def test_rest_create_then_close_round_trip(tmp_path: Path) -> None:
+    service, browsers = deployment(tmp_path)
+    async with service.running() as http:
+        created = await call(http, "app-x", "browser_session_create", {"lifetime_ms": 60_000})
+        assert created.status_code == 200
+        session = created.json()["result"]["session"]
+        assert session["state"] == "open"
+        assert session["identity_profile"] == "desktop"
+        session_id = session["browser_session_id"]
+        (handle,) = provider(browsers).open
+        assert handle not in session_id
+
+        closed = await call(http, "app-x", "browser_session_close", {"browser_session_id": session_id})
+        assert closed.status_code == 200
+        assert closed.json()["status"] == "completed"
+        assert closed.json()["result"]["session"] == {**session, "state": "closed"}
+        assert provider(browsers).closed == [handle]
+
+        again = await call(http, "app-x", "browser_session_close", {"browser_session_id": session_id})
+        assert again.status_code == 200
+        assert again.json()["result"]["session"]["state"] == "closed"
+        assert provider(browsers).closed == [handle]
+
+
+@pytest.mark.gate("R-G11")
+async def test_identical_agent_names_in_two_applications_cannot_close_each_others_sessions(tmp_path: Path) -> None:
+    service, browsers = deployment(tmp_path)
+    async with service.running() as http:
+        mine = await create(http, "app-x")
+        theirs = await create(http, "app-y")
+        answers = [
+            await call(http, "app-y", "browser_session_close", {"browser_session_id": mine}),
+            await call(http, "app-x", "browser_session_close", {"browser_session_id": theirs}),
+            await call(http, "app-y", "browser_session_close", {"browser_session_id": "bs_" + "A" * 43}),
+        ]
+        assert {answer.status_code for answer in answers} == {404}
+        bodies = {json.dumps({k: v for k, v in a.json().items() if k != "request_id"}) for a in answers}
+        assert len(bodies) == 1
+        assert provider(browsers).closed == []
+        assert len(provider(browsers).open) == 2
+
+        own = await call(http, "app-x", "browser_session_close", {"browser_session_id": mine})
+        assert own.status_code == 200
+        assert own.json()["result"]["session"]["state"] == "closed"
+
+
+@pytest.mark.gate("R-G22")
+async def test_revoking_the_creating_credential_closes_its_sessions(tmp_path: Path) -> None:
+    service, browsers = deployment(tmp_path)
+    async with service.running() as http:
+        revoked = await create(http, "app-x")
+        kept = await create(http, "app-y")
+        handles = set(provider(browsers).open)
+        data = service_data(credentials={"app-y": CREDENTIALS["app-y"]})
+        service.write(data)
+        os.kill(os.getpid(), signal.SIGHUP)
+        for _ in range(250):
+            if provider(browsers).closed:
+                break
+            await asyncio.sleep(0.02)
+        (closed,) = provider(browsers).closed
+        assert provider(browsers).open == handles - {closed}
+
+        # A credential for the same context, issued after the revocation, cannot reach the closed session.
+        service.write(service_data(credentials=CREDENTIALS))
+        os.kill(os.getpid(), signal.SIGHUP)
+        for _ in range(250):
+            answer = await http.post(
+                "/api/v1/tools/capabilities_get", json={}, headers={"Authorization": f"Bearer {token('app-x')}"}
+            )
+            if answer.status_code == 200:
+                break
+            await asyncio.sleep(0.02)
+        gone = await call(http, "app-x", "browser_session_close", {"browser_session_id": revoked})
+        assert gone.status_code == 404
+        still = await call(http, "app-y", "browser_session_close", {"browser_session_id": kept})
+        assert still.json()["result"]["session"]["state"] == "closed"
+
+
+@pytest.mark.gate("R-G06")
+async def test_mcp_create_and_close(tmp_path: Path) -> None:
+    service, browsers = deployment(tmp_path)
+    async with service.running(), mcp(service, "app-x") as client:
+        created = await client.call_tool("browser_session_create", {})
+        assert created.is_error is False
+        envelope = created.structured_content
+        assert envelope is not None
+        assert REGISTRY.output_errors("browser_session_create", envelope) == []
+        session_id = envelope["result"]["session"]["browser_session_id"]
+        (handle,) = provider(browsers).open
+
+        closed = await client.call_tool("browser_session_close", {"browser_session_id": session_id})
+        envelope = closed.structured_content
+        assert envelope is not None
+        assert REGISTRY.output_errors("browser_session_close", envelope) == []
+        assert envelope["status"] == "completed"
+        assert envelope["result"]["session"]["state"] == "closed"
+    assert provider(browsers).closed == [handle]
+
+
+async def discovered(service: Deployment) -> tuple[list[str], dict[str, dict[str, Any]]]:
+    async with mcp(service, "app-x") as client:
+        listed = [tool.name for tool in (await client.list_tools()).tools]
+        described = await client.call_tool("capabilities_get", {})
+    assert described.structured_content is not None
+    entries = described.structured_content["result"]["capabilities"]
+    return listed, {entry["name"]: entry for entry in entries}
+
+
+@pytest.mark.gate("R-G24")
+async def test_browser_tools_are_listed_only_with_a_ready_browser_provider(tmp_path: Path) -> None:
+    with_browser, _ = deployment(tmp_path / "with")
+    async with with_browser.running():
+        listed, entries = await discovered(with_browser)
+    assert set(SESSION_TOOLS) <= set(listed)
+    assert all(entries[tool]["status"] == "enabled" for tool in SESSION_TOOLS)
+    assert "browser_navigate" not in listed
+    assert entries["browser_navigate"]["status"] == "unsupported"
+
+    without_browser, _ = deployment(tmp_path / "without", browser=False)
+    async with without_browser.running():
+        listed, entries = await discovered(without_browser)
+    assert not set(SESSION_TOOLS) & set(listed)
+    assert "capabilities_get" in listed
+    assert all(entries[tool]["status"] != "enabled" for tool in SESSION_TOOLS)
+
+
+@pytest.mark.gate("R-G06")
+async def test_capabilities_report_the_session_limits_as_limitations(tmp_path: Path) -> None:
+    service, _ = deployment(tmp_path)
+    async with service.running():
+        _, entries = await discovered(service)
+    statement = "sessions last at most 300000 ms; at most 4 open sessions per context, 8 per application, 16 in all"
+    for tool in SESSION_TOOLS:
+        assert statement in entries[tool]["limitations"]
+    assert BROWSER not in json.dumps(entries)
+
+
+@pytest.mark.gate("R-G22")
+async def test_shutdown_closes_open_sessions_before_providers_stop(tmp_path: Path) -> None:
+    service, browsers = deployment(tmp_path)
+    async with service.running() as http:
+        await create(http, "app-x")
+        await create(http, "app-y")
+        handles = set(provider(browsers).open)
+    events = provider(browsers).events
+    assert events[-1] == ("shutdown", "")
+    assert {handle for event, handle in events[:-1] if event == "close"} == handles
+    assert provider(browsers).open == set()

@@ -14,12 +14,20 @@ from grenslan.network.backend import system_resolver
 from grenslan.providers.contract import CapabilityDeclaration
 from grenslan.providers.registry import ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
+from grenslan.service.browser_sessions import browser_limits, session_limits_note
 from grenslan.service.capabilities import ASYNC_SUPPORTED, CapabilitiesHandler, public_limits
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ArgumentLimits, DispatchKind, ToolDispatcher
 from grenslan.service.profiles import profile_tools
 
-from fixture_providers import FixtureBehaviour, FixtureSet, fixture_config
+from fixture_providers import (
+    FixtureBehaviour,
+    FixtureBrowsers,
+    FixtureSet,
+    fixture_browser_settings,
+    fixture_config,
+    with_fixture_browsers,
+)
 
 pytestmark = pytest.mark.gate("F-G16")
 
@@ -250,3 +258,64 @@ def test_every_handler_needs_declared_requirements() -> None:
             profile=profile_tools("full"),
             limits={},
         )
+
+
+async def browsers_for(
+    browsers: dict[str, dict[str, Any]], *, disabled: tuple[str, ...] = ()
+) -> tuple[ProviderSet, Any]:
+    fixtures = FixtureSet()
+    registry = ImplementationRegistry([fixtures.implementation(), FixtureBrowsers().implementation()])
+    raw = with_fixture_browsers(fixture_config("primary"), browsers, disabled=disabled)
+    config = validate_provider_config(raw, registry.specs())
+    return await ProviderSet.start(config, registry, resolver=system_resolver), config
+
+
+@pytest.mark.gate("F-G16", "R-G06")
+async def test_browser_session_limits_are_stated_for_each_eligible_provider() -> None:
+    providers, config = await browsers_for(
+        {
+            "browser_a": fixture_browser_settings(
+                max_sessions=16, max_sessions_per_application=8, max_sessions_per_context=4, session_lifetime_ms=600_000
+            ),
+            "browser_b": fixture_browser_settings(max_sessions=2),
+            "browser_c": fixture_browser_settings(max_sessions=5),
+        },
+        disabled=("browser_c",),
+    )
+    note = session_limits_note(providers, browser_limits(config))
+    assert note() == (
+        "depending on the browser provider: "
+        "sessions last at most 600000 ms; at most 4 open sessions per context, 8 per application, 16 in all; or "
+        "sessions last at most 300000 ms; at most 2 open sessions in all"
+    )
+    await providers.shutdown()
+
+
+@pytest.mark.gate("F-G16", "R-G06")
+async def test_identical_browser_session_limits_are_stated_once() -> None:
+    settings = fixture_browser_settings(max_sessions=6, max_sessions_per_application=3)
+    providers, config = await browsers_for({"browser_a": settings, "browser_b": dict(settings)})
+    note = session_limits_note(providers, browser_limits(config))
+    assert note() == "sessions last at most 300000 ms; at most 3 open sessions per application, 6 in all"
+    await providers.shutdown()
+
+
+@pytest.mark.gate("F-G16", "R-G24")
+async def test_enabled_tells_whether_every_requirement_of_a_tool_is_served() -> None:
+    providers, config = await providers_for(FixtureSet(), "primary")
+    handler = CapabilitiesHandler(
+        registry=REGISTRY,
+        providers=providers,
+        requirements={
+            "capabilities_get": (),
+            "web_search": ("search.query",),
+            "image_search": ("search.query#images",),
+        },
+        profile_name="full",
+        profile=profile_tools("full"),
+        limits=public_limits(config),
+    )
+    assert handler.enabled("capabilities_get")
+    assert handler.enabled("web_search")
+    assert not handler.enabled("image_search")
+    assert not handler.enabled("web_open")

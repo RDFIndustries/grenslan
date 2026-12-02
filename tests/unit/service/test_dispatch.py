@@ -263,6 +263,24 @@ async def test_exposed_tools_are_implemented_profiled_and_permitted(registry: To
     assert dispatcher.exposed_tools(CONTEXT) == ("web_search",)
 
 
+@pytest.mark.gate("F-G16", "R-G24")
+async def test_exposed_tools_leave_out_tools_no_provider_serves(registry: ToolRegistry) -> None:
+    handlers = {"web_search": completed_search(), "image_search": completed_search()}
+    dispatcher = ToolDispatcher(
+        registry,
+        handlers=handlers,
+        policy=AllowAll(),
+        profile=profile_tools("full"),
+        max_request_bytes=64 * 1024,
+        argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=100, max_depth=16),
+        cancel_grace_seconds=0.5,
+        admission=None,
+        max_wait_seconds=1.0,
+        served=lambda tool: tool != "image_search",
+    )
+    assert dispatcher.exposed_tools(CONTEXT) == ("web_search",)
+
+
 def test_handler_for_unknown_tool_is_rejected_at_construction(registry: ToolRegistry) -> None:
     with pytest.raises(ValueError, match="unknown tool"):
         make(registry, {"shell_exec": completed_search()})

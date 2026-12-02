@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import socket
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +13,7 @@ import httpx2
 import uvicorn
 import yaml
 
-from grenslan.providers.registry import ImplementationRegistry
+from grenslan.providers.registry import Implementation, ImplementationRegistry
 from grenslan.server.runner import run_service
 
 from fixture_providers import FixtureSet, fixture_config
@@ -28,14 +28,22 @@ def free_port() -> int:
 
 
 class Deployment:
-    def __init__(self, tmp_path: Path, fixtures: FixtureSet, provider_ids: tuple[str, ...] = ()) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        fixtures: FixtureSet,
+        provider_ids: tuple[str, ...] = (),
+        *,
+        implementations: Sequence[Implementation] = (),
+    ) -> None:
+        """``implementations`` registers further fixture implementations beside the search fixtures."""
         self.material: TlsMaterial = make_tls_material(tmp_path)
         self.fixtures = fixtures
-        self.registry = ImplementationRegistry([fixtures.implementation()])
+        self.registry = ImplementationRegistry([fixtures.implementation(), *implementations])
         self.port = free_port()
         self.service_path = tmp_path / "service.yaml"
         self.provider_path = tmp_path / "providers.yaml"
-        self.provider_path.write_text(yaml.safe_dump(fixture_config(*provider_ids)), encoding="utf-8")
+        self.write_providers(fixture_config(*provider_ids))
         self.write(service_data())
         self.environ = {
             "GRENSLAN_SERVICE_CONFIG": str(self.service_path),
@@ -45,6 +53,9 @@ class Deployment:
 
     def write(self, data: dict[str, Any]) -> None:
         write_service_file(self.service_path, data, self.material)
+
+    def write_providers(self, data: dict[str, Any]) -> None:
+        self.provider_path.write_text(yaml.safe_dump(data), encoding="utf-8")
 
     @contextlib.asynccontextmanager
     async def running(self) -> AsyncIterator[httpx2.AsyncClient]:

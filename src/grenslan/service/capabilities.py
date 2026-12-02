@@ -117,6 +117,10 @@ class CapabilitiesHandler:
             result["limits"] = self._limits
         return ToolOutcome(status=Status.COMPLETED, result=result)
 
+    def enabled(self, tool: str) -> bool:
+        """Whether ``tool`` is implemented and every provider capability it needs is served now."""
+        return bool(self._entry(tool)["status"] == "enabled")
+
     def _entry(self, tool: str) -> dict[str, Any]:
         needed = self._requirements.get(tool)
         if needed is None:

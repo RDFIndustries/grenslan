@@ -50,7 +50,7 @@ import logging
 import secrets
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Mapping
 from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -73,6 +73,7 @@ __all__ = [
     "SessionAnswer",
     "SessionView",
     "browser_limits",
+    "session_limits_note",
 ]
 
 _LOGGER = logging.getLogger(__name__)
@@ -127,6 +128,39 @@ def browser_limits(config: ProviderConfig) -> dict[str, BrowserLimits]:
             session_lifetime_ms=int(browser["session_lifetime_ms"]),
         )
     return found
+
+
+def _limits_statement(limits: BrowserLimits) -> str:
+    bounds = (
+        (limits.max_sessions_per_context, "per context"),
+        (limits.max_sessions_per_application, "per application"),
+        (limits.max_sessions, "in all"),
+    )
+    counts = [f"{count} {scope}" for count, scope in bounds if count is not None]
+    counts[0] = counts[0].replace(" ", " open sessions ", 1)
+    return f"sessions last at most {limits.session_lifetime_ms} ms; at most {', '.join(counts)}"
+
+
+def limits_statement(limits: Iterable[BrowserLimits]) -> str:
+    """The lifetime cap and session limits as text, without naming any provider instance."""
+    statements = list(dict.fromkeys(_limits_statement(item) for item in limits))
+    if len(statements) == 1:
+        return statements[0]
+    return "depending on the browser provider: " + "; or ".join(statements)
+
+
+def session_limits_note(providers: ProviderSet, limits: Mapping[str, BrowserLimits]) -> Callable[[], str]:
+    """A capabilities note stating the limits of the browser providers eligible at each call.
+
+    The public ``limits`` object has no fields for browser sessions, so the
+    limits are reported as a limitation of the session tools.
+    """
+
+    def note() -> str:
+        eligible = [limits[p] for p in providers.eligible("browser", "browser.session") if p in limits]
+        return limits_statement(eligible or limits.values())
+
+    return note
 
 
 @dataclass(frozen=True, slots=True)

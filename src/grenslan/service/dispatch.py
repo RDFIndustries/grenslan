@@ -192,6 +192,7 @@ class ToolDispatcher:
         operations: OperationStore | None = None,
         work_timeout_seconds: float | None = None,
         admitted_sync: frozenset[str] = frozenset(),
+        served: Callable[[str], bool] | None = None,
     ) -> None:
         """``admission`` bounds work tools; None admits all at once.
 
@@ -204,6 +205,9 @@ class ToolDispatcher:
         ``work_timeout_seconds`` is the operator's timeout for one invocation. A
         synchronous work call's deadline is fixed on arrival from it and the
         requested ``timeout_ms``, so time spent waiting for a slot counts.
+        ``served`` tells whether the providers a tool needs are serving it now;
+        a tool that is not served is not advertised. None advertises every
+        implemented tool.
         """
         unknown = set(handlers) - set(registry.tool_names)
         if unknown:
@@ -230,13 +234,20 @@ class ToolDispatcher:
         self._profile = profile
         self._max_request_bytes = max_request_bytes
         self._argument_limits = argument_limits
+        self._served = served
         self._inflight: set[InvocationCancellation] = set()
         self._stopping = False
 
     def exposed_tools(self, context: InvocationContext) -> tuple[str, ...]:
-        """Tools to advertise to this context: implemented, in the profile and permitted."""
+        """Tools to advertise to this context: implemented, served, in the profile and permitted."""
         return tuple(
-            sorted(tool for tool in self._handlers if tool in self._profile and self._policy.permits(context, tool))
+            sorted(
+                tool
+                for tool in self._handlers
+                if tool in self._profile
+                and self._policy.permits(context, tool)
+                and (self._served is None or self._served(tool))
+            )
         )
 
     def _failed(self, kind: DispatchKind, request_id: str, issues: Sequence[Issue]) -> DispatchResult:
