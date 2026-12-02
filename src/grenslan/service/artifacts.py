@@ -68,7 +68,7 @@ import stat
 import tempfile
 import time
 from collections import Counter, OrderedDict
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -332,7 +332,7 @@ class Delivery:
         self._complete = complete
         self._open = True
 
-    async def chunks(self, size: int = 65536) -> AsyncIterator[bytes]:
+    async def chunks(self, size: int = 65536) -> AsyncGenerator[bytes, None]:
         """The artifact's bytes from the start, in pieces of at most ``size`` bytes."""
         if size < 1:
             raise ValueError("a chunk holds at least one byte")

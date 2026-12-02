@@ -1,0 +1,384 @@
+"""Retained artifacts streamed over real local HTTPS by ``GET /api/v1/artifacts/{artifact_id}`` (R-G19, AD-430).
+
+The service is started from files on disk; each test publishes into the live
+artifact store directly, as a producer would, for a credential's exact context,
+then fetches the bytes over HTTPS with that credential.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import signal
+import tempfile
+import time
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import httpx2
+import pytest
+from deployment_fixtures import Deployment
+
+from grenslan.contracts.registry import ToolRegistry
+from grenslan.server.auth import ApplicationCredential, token_digest
+from grenslan.service.artifacts import CaptureFacts
+from grenslan.service.context import InvocationContext
+from grenslan.service.dispatch import Invocation
+
+from fixture_providers import FixtureSet, fixture_config
+from service_fixtures import service_data
+
+pytestmark = pytest.mark.integration
+
+REGISTRY = ToolRegistry.load()
+PDF = b"%PDF-1.7\n" + bytes(range(256)) * 64
+LARGE = 48 * 1024 * 1024
+NOT_FOUND = "no artifact with this URI is available to this context"
+
+
+def token(name: str, generation: int = 0) -> str:
+    return f"artifact-test-token-{name}-{generation}-" + "a" * 32
+
+
+def credential(
+    application: str,
+    user: str = "user",
+    *,
+    name: str,
+    permissions: tuple[str, ...] = ("capabilities_get", "artifact_get"),
+    generation: int = 0,
+) -> dict[str, Any]:
+    return {
+        "application_id": application,
+        "token_sha256": token_digest(token(name, generation)).hex(),
+        "permissions": list(permissions),
+        "delegation": False,
+        "identity": {"user_id": user, "agent_id": "agent"},
+    }
+
+
+CREDENTIALS = {
+    "owner": credential("app-x", name="owner"),
+    "other-user": credential("app-x", "other", name="other-user"),
+    "other-app": credential("app-y", name="other-app"),
+    "no-get": credential("app-x", name="no-get", permissions=("capabilities_get",)),
+}
+
+
+def deployment(
+    tmp_path: Path,
+    *,
+    cache: dict[str, Any] | None = None,
+    limits: dict[str, Any] | None = None,
+    tools: dict[str, Any] | None = None,
+) -> Deployment:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    running = Deployment(tmp_path, FixtureSet())
+    providers = fixture_config()
+    providers["cache"].update(cache or {})
+    providers["limits"].update(limits or {})
+    running.write_providers(providers)
+    sections: dict[str, Any] = {"credentials": CREDENTIALS}
+    if tools is not None:
+        sections["tools"] = tools
+    running.write(service_data(**sections))
+    return running
+
+
+def headers(name: str, generation: int = 0) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token(name, generation)}"}
+
+
+def principal_of(name: str, entry: dict[str, Any]) -> ApplicationCredential:
+    return ApplicationCredential(
+        credential_id=name,
+        application_id=entry["application_id"],
+        token_sha256=bytes.fromhex(entry["token_sha256"]),
+        permissions=frozenset(entry["permissions"]),
+        delegation=False,
+        user_id=entry["identity"]["user_id"],
+        agent_id=entry["identity"]["agent_id"],
+        instance_id=None,
+    )
+
+
+async def publish(service: Deployment, name: str, data: bytes, media_type: str = "application/pdf") -> str:
+    """Publish ``data`` for the exact context the ingress derives for credential ``name``."""
+    store = service.artifacts
+    assert store is not None
+    entry = CREDENTIALS[name]
+    context = InvocationContext(
+        application_id=entry["application_id"],
+        user_id=entry["identity"]["user_id"],
+        agent_id=entry["identity"]["agent_id"],
+        instance_id=None,
+        permissions=frozenset(entry["permissions"]),
+    )
+    invocation = Invocation("req_publish", "artifact_get", {}, context, principal=principal_of(name, entry))
+    url = "https://example.test/report.pdf"
+    capture = store.open_capture(context, CaptureFacts("http", url, url, time.time()))
+
+    async def chunks() -> AsyncIterator[bytes]:
+        for start in range(0, len(data), 1 << 20):
+            yield data[start : start + (1 << 20)]
+
+    published = await store.publish(invocation, capture, chunks(), media_type=media_type)
+    assert published.artifact is not None, published.issue
+    return str(published.artifact["artifact_id"])
+
+
+def stored_file(data: bytes) -> Path:
+    """The retained file holding ``data`` in this process's artifact directories."""
+    root = Path(tempfile.gettempdir())
+    (path,) = [
+        path
+        for directory in root.glob(f"grenslan-artifacts-{os.getpid()}-*")
+        for path in directory.iterdir()
+        if path.read_bytes() == data
+    ]
+    return path
+
+
+def without_request_id(response: httpx2.Response) -> dict[str, Any]:
+    body = response.json()
+    assert REGISTRY.output_errors("artifact_get", body) == []
+    return {key: value for key, value in body.items() if key != "request_id"}
+
+
+def issue_codes(response: httpx2.Response) -> list[str]:
+    return [issue["code"] for issue in response.json()["issues"]]
+
+
+@pytest.mark.gate("R-G19")
+async def test_get_returns_exact_bytes_with_digest_and_safe_headers(tmp_path: Path) -> None:
+    service = deployment(tmp_path)
+    async with service.running() as http:
+        artifact_id = await publish(service, "owner", PDF)
+        response = await http.get(f"/api/v1/artifacts/{artifact_id}", headers=headers("owner"))
+        head = await http.head(f"/api/v1/artifacts/{artifact_id}", headers=headers("owner"))
+    assert response.status_code == 200
+    assert response.content == PDF
+    # HEAD would verify and read the artifact without delivering it, so only GET is served.
+    assert head.status_code == 405
+    digest = base64.b64encode(hashlib.sha256(PDF).digest()).decode("ascii")
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.headers["content-length"] == str(len(PDF))
+    assert response.headers["repr-digest"] == f"sha-256=:{digest}:"
+    assert response.headers["content-disposition"] == "attachment"
+    assert response.headers.get_list("x-content-type-options") == ["nosniff"]
+    assert response.headers.get_list("cache-control") == ["private, no-store"]
+    assert response.headers["content-security-policy"] == "sandbox; default-src 'none'"
+
+
+@pytest.mark.gate("R-G19")
+async def test_get_by_another_application_or_user_or_unknown_id_is_the_same_404(tmp_path: Path) -> None:
+    service = deployment(tmp_path)
+    async with service.running() as http:
+        artifact_id = await publish(service, "owner", PDF)
+        answers = [
+            await http.get(f"/api/v1/artifacts/{artifact_id}", headers=headers("other-user")),
+            await http.get(f"/api/v1/artifacts/{artifact_id}", headers=headers("other-app")),
+            await http.get("/api/v1/artifacts/art_" + "A" * 43, headers=headers("owner")),
+        ]
+        own = await http.get(f"/api/v1/artifacts/{artifact_id}", headers=headers("owner"))
+    assert [answer.status_code for answer in answers] == [404, 404, 404]
+    bodies = {json.dumps(without_request_id(answer), sort_keys=True) for answer in answers}
+    assert len(bodies) == 1
+    assert [(i["code"], i["message"]) for i in answers[0].json()["issues"]] == [("not_found", NOT_FOUND)]
+    assert own.status_code == 200
+    assert own.content == PDF
+
+
+@pytest.mark.gate("R-G19")
+async def test_get_of_a_malformed_id_is_not_found(tmp_path: Path) -> None:
+    service = deployment(tmp_path)
+    async with service.running() as http:
+        unknown = await http.get("/api/v1/artifacts/art_" + "A" * 43, headers=headers("owner"))
+        answers = [
+            await http.get(f"/api/v1/artifacts/{malformed}", headers=headers("owner"))
+            for malformed in ("x", "art_" + "A" * 42, "art_" + "!" * 43, "cap_" + "A" * 43)
+        ]
+    assert unknown.status_code == 404
+    assert {answer.status_code for answer in answers} == {404}
+    assert {json.dumps(without_request_id(answer), sort_keys=True) for answer in answers} == {
+        json.dumps(without_request_id(unknown), sort_keys=True)
+    }
+
+
+async def test_get_without_credentials_is_challenged(tmp_path: Path) -> None:
+    service = deployment(tmp_path)
+    async with service.running() as http:
+        artifact_id = await publish(service, "owner", PDF)
+        missing = await http.get(f"/api/v1/artifacts/{artifact_id}")
+        wrong = await http.get(f"/api/v1/artifacts/{artifact_id}", headers={"Authorization": "Bearer wrong"})
+        delegated = await http.get(
+            f"/api/v1/artifacts/{artifact_id}", headers={**headers("owner"), "Grenslan-User-Id": "someone"}
+        )
+    assert missing.status_code == 401
+    assert "www-authenticate" in missing.headers
+    assert wrong.status_code == 401
+    assert delegated.status_code == 403
+    assert PDF not in missing.content + wrong.content + delegated.content
+
+
+async def test_get_without_artifact_get_permission_is_403_and_not_in_profile_is_unavailable(tmp_path: Path) -> None:
+    service = deployment(tmp_path / "full")
+    async with service.running() as http:
+        artifact_id = await publish(service, "owner", PDF)
+        forbidden = await http.get(f"/api/v1/artifacts/{artifact_id}", headers=headers("no-get"))
+    assert forbidden.status_code == 403
+    assert issue_codes(forbidden) == ["unauthorized"]
+
+    search_only = ["web_search", "image_search", "capabilities_get"]
+    tools = {"profile": "search_only", "custom_profiles": {"search_only": search_only}}
+    narrowed = deployment(tmp_path / "narrowed", tools=tools)
+    async with narrowed.running() as http:
+        unavailable = await http.get("/api/v1/artifacts/art_" + "A" * 43, headers=headers("owner"))
+    assert unavailable.status_code == 503
+    assert issue_codes(unavailable) == ["unsupported_capability"]
+
+
+@pytest.mark.gate("R-G19")
+async def test_get_of_expired_is_410_and_of_tampered_is_409(tmp_path: Path) -> None:
+    service = deployment(tmp_path, cache={"artifact_lifetime_ms": 1500})
+    async with service.running() as http:
+        expiring = await publish(service, "owner", b"expiring bytes")
+        await asyncio.sleep(1.8)
+        expired = await http.get(f"/api/v1/artifacts/{expiring}", headers=headers("owner"))
+
+        tampered = await publish(service, "owner", b"original bytes")
+        path = stored_file(b"original bytes")
+        path.chmod(0o600)
+        path.write_bytes(b"TAMPERED BYTES")
+        path.chmod(0o400)
+        corrupt = await http.get(f"/api/v1/artifacts/{tampered}", headers=headers("owner"))
+
+        missing = await publish(service, "owner", b"removed bytes")
+        stored_file(b"removed bytes").unlink()
+        unavailable = await http.get(f"/api/v1/artifacts/{missing}", headers=headers("owner"))
+    assert expired.status_code == 410
+    assert issue_codes(expired) == ["artifact_expired"]
+    assert corrupt.status_code == 409
+    assert issue_codes(corrupt) == ["integrity_error"]
+    assert b"TAMPERED" not in corrupt.content
+    assert unavailable.status_code == 503
+    assert issue_codes(unavailable) == ["artifact_unavailable"]
+    for answer in (expired, corrupt, unavailable):
+        assert tempfile.gettempdir() not in answer.text
+
+
+@pytest.mark.gate("R-G19")
+async def test_completed_get_releases_after_the_delivery_grace(tmp_path: Path) -> None:
+    service = deployment(tmp_path, cache={"artifact_retain_after_delivery_ms": 1000})
+    async with service.running() as http:
+        artifact_id = await publish(service, "owner", PDF)
+        first = await http.get(f"/api/v1/artifacts/{artifact_id}", headers=headers("owner"))
+        assert first.status_code == 200
+        assert first.content == PDF
+        await asyncio.sleep(1.5)
+        second = await http.get(f"/api/v1/artifacts/{artifact_id}", headers=headers("owner"))
+    assert second.status_code == 410
+    assert issue_codes(second) == ["artifact_expired"]
+
+
+async def _stream_first_chunk(http: httpx2.AsyncClient, url: str, name: str) -> tuple[Any, httpx2.Response, Any]:
+    """Open a streamed GET and read its first chunk; returns the open stream, the response and its iterator."""
+    stream = http.stream("GET", url, headers=headers(name))
+    response = await stream.__aenter__()
+    assert response.status_code == 200
+    chunks = response.aiter_raw()
+    first = await chunks.__anext__()
+    assert first
+    return stream, response, chunks
+
+
+async def _rest_of(chunks: Any) -> tuple[int, BaseException | None]:
+    received = 0
+    try:
+        async for chunk in chunks:
+            received += len(chunk)
+    except httpx2.HTTPError as exc:
+        return received, exc
+    return received, None
+
+
+@pytest.mark.gate("R-G19")
+async def test_revocation_during_a_get_aborts_the_transfer(tmp_path: Path) -> None:
+    service = deployment(tmp_path, cache={"artifact_retain_after_delivery_ms": 1000})
+    data = os.urandom(LARGE)
+    async with service.running() as http:
+        artifact_id = await publish(service, "owner", data)
+        url = f"/api/v1/artifacts/{artifact_id}"
+        stream, _, chunks = await _stream_first_chunk(http, url, "owner")
+        try:
+            # The owner's token is replaced by a new one for the same identity, so the artifact stays reachable.
+            rotated = {**CREDENTIALS, "owner": credential("app-x", name="owner", generation=1)}
+            service.write(service_data(credentials=rotated))
+            os.kill(os.getpid(), signal.SIGHUP)
+            for _ in range(250):
+                answer = await http.post("/api/v1/tools/capabilities_get", json={}, headers=headers("owner"))
+                if answer.status_code == 401:
+                    break
+                await asyncio.sleep(0.02)
+            received, error = await _rest_of(chunks)
+        finally:
+            await stream.__aexit__(None, None, None)
+        assert error is not None
+        assert received < LARGE
+
+        # An aborted transfer is not a delivery, so it does not cut the artifact's life to the grace.
+        await asyncio.sleep(1.5)
+        again = await http.get(url, headers=headers("owner", generation=1))
+    assert again.status_code == 200
+    assert again.content == data
+
+
+async def test_a_stalled_get_is_aborted_but_a_slow_one_has_no_total_deadline(tmp_path: Path) -> None:
+    service = deployment(tmp_path, limits={"timeout_ms": 1000})
+    data = os.urandom(LARGE)
+    async with service.running() as http:
+        artifact_id = await publish(service, "owner", data)
+        url = f"/api/v1/artifacts/{artifact_id}"
+
+        stream, _, chunks = await _stream_first_chunk(http, url, "owner")
+        try:
+            await asyncio.sleep(2.5)
+            received, error = await _rest_of(chunks)
+        finally:
+            await stream.__aexit__(None, None, None)
+        assert error is not None
+        assert received < LARGE
+
+        started = time.monotonic()
+        body = bytearray()
+        async with http.stream("GET", url, headers=headers("owner")) as response:
+            assert response.status_code == 200
+            pause_at = 4 << 20
+            async for chunk in response.aiter_raw():
+                body.extend(chunk)
+                if len(body) >= pause_at:
+                    pause_at += 4 << 20
+                    await asyncio.sleep(0.2)
+    assert time.monotonic() - started > 1.0
+    assert bytes(body) == data
+
+
+async def test_download_url_from_artifact_get_resolves_over_https(tmp_path: Path) -> None:
+    service = deployment(tmp_path)
+    async with service.running() as http:
+        artifact_id = await publish(service, "owner", PDF)
+        answer = await http.post(
+            "/api/v1/tools/artifact_get",
+            json={"artifact_uri": f"grenslan://artifacts/{artifact_id}", "delivery": "download"},
+            headers=headers("owner"),
+        )
+        assert answer.status_code == 200, answer.text
+        url = answer.json()["result"]["download_url"]
+        assert url == f"https://localhost:{service.port}/api/v1/artifacts/{artifact_id}"
+        fetched = await http.get(url, headers=headers("owner"))
+    assert fetched.status_code == 200
+    assert fetched.content == PDF

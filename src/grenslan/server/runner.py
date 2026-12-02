@@ -296,6 +296,8 @@ async def run_service(
                 settings=ingress_settings(service),
                 security=security_log(service),
                 operations=operations,
+                artifacts=artifacts,
+                transfer_stall_seconds=int(limits["timeout_ms"]) / 1000,
             )
             loop = asyncio.get_running_loop()
             server = _DrainingServer(

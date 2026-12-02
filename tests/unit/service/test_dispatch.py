@@ -12,8 +12,17 @@ import pytest
 
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.contracts.registry import ToolRegistry
+from grenslan.service.admission import Admission
 from grenslan.service.context import InvocationContext
-from grenslan.service.dispatch import ArgumentLimits, DispatchKind, Invocation, ToolDispatcher, ToolOutcome
+from grenslan.service.dispatch import (
+    ArgumentLimits,
+    DispatchKind,
+    Invocation,
+    ToolDispatcher,
+    ToolOutcome,
+    TransferRefused,
+)
+from grenslan.service.execution import CancelReason, InvocationCancellation
 from grenslan.service.profiles import profile_tools
 
 from minimal_requests import MINIMAL_REQUESTS
@@ -397,3 +406,69 @@ def test_admitted_sync_tool_without_a_handler_is_rejected_at_construction(regist
             max_wait_seconds=1.0,
             admitted_sync=frozenset({"browser_session_create"}),
         )
+
+
+def admitted(
+    registry: ToolRegistry, admission: Admission, *, policy: Any = None, profile: frozenset[str] | None = None
+) -> ToolDispatcher:
+    return ToolDispatcher(
+        registry,
+        handlers={"artifact_get": RecordingHandler()},
+        policy=policy or AllowAll(),
+        profile=profile if profile is not None else profile_tools("full"),
+        max_request_bytes=64 * 1024,
+        argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=100, max_depth=16),
+        cancel_grace_seconds=0.5,
+        admission=admission,
+        max_wait_seconds=0.05,
+        admitted_sync=frozenset({"artifact_get"}),
+    )
+
+
+async def test_transfer_takes_an_admission_slot_and_is_tracked_for_drain(registry: ToolRegistry) -> None:
+    admission = Admission(max_concurrent=1, max_per_application=1, max_waiting=1)
+    dispatcher = admitted(registry, admission)
+    cancellation = InvocationCancellation()
+    async with dispatcher.transfer("artifact_get", CONTEXT, cancellation):
+        assert admission.running(CONTEXT.application_id) == 1
+        assert await dispatcher.drained(0.05) is False
+
+        with pytest.raises(TransferRefused) as refused:
+            async with dispatcher.transfer("artifact_get", CONTEXT, InvocationCancellation()):
+                pytest.fail("a second transfer ran without a slot")
+        assert refused.value.kind is DispatchKind.RATE_LIMITED
+        assert refused.value.issue.code is IssueCode.RATE_LIMITED
+        assert refused.value.retry_after_ms is not None
+
+        dispatcher.interrupt_running()
+        assert cancellation.reason is CancelReason.SHUTDOWN
+    assert admission.running() == 0
+    assert await dispatcher.drained(0.05) is True
+
+
+async def test_transfer_is_refused_when_forbidden_or_outside_the_profile(registry: ToolRegistry) -> None:
+    admission = Admission(max_concurrent=1, max_per_application=1, max_waiting=1)
+    forbidden = admitted(registry, admission, policy=AllowOnly(frozenset()))
+    with pytest.raises(TransferRefused) as refused:
+        async with forbidden.transfer("artifact_get", CONTEXT, InvocationCancellation()):
+            pytest.fail("a forbidden transfer ran")
+    assert refused.value.kind is DispatchKind.FORBIDDEN
+    assert refused.value.issue.code is IssueCode.UNAUTHORIZED
+
+    unprofiled = admitted(registry, admission, profile=profile_tools("custom", custom={"web_search"}))
+    with pytest.raises(TransferRefused) as refused:
+        async with unprofiled.transfer("artifact_get", CONTEXT, InvocationCancellation()):
+            pytest.fail("a transfer outside the profile ran")
+    assert refused.value.kind is DispatchKind.UNAVAILABLE
+    assert refused.value.issue.code is IssueCode.UNSUPPORTED_CAPABILITY
+    assert admission.running() == 0
+
+
+async def test_transfer_is_refused_as_unavailable_once_admission_closes(registry: ToolRegistry) -> None:
+    admission = Admission(max_concurrent=1, max_per_application=1, max_waiting=1)
+    dispatcher = admitted(registry, admission)
+    admission.close()
+    with pytest.raises(TransferRefused) as refused:
+        async with dispatcher.transfer("artifact_get", CONTEXT, InvocationCancellation()):
+            pytest.fail("a transfer ran after admission closed")
+    assert refused.value.kind is DispatchKind.UNAVAILABLE

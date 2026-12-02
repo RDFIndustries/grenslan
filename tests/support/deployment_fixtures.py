@@ -15,6 +15,7 @@ import yaml
 
 from grenslan.providers.registry import Implementation, ImplementationRegistry
 from grenslan.server.runner import run_service
+from grenslan.service.artifacts import ArtifactStore
 
 from fixture_providers import FixtureSet, fixture_config
 from service_fixtures import service_data, write_service_file
@@ -45,6 +46,8 @@ class Deployment:
         self.provider_path = tmp_path / "providers.yaml"
         self.write_providers(fixture_config(*provider_ids))
         self.write(service_data())
+        self.artifacts: ArtifactStore | None = None
+        """The running service's artifact store, for tests that publish into it directly."""
         self.environ = {
             "GRENSLAN_SERVICE_CONFIG": str(self.service_path),
             "GRENSLAN_PROVIDER_CONFIG": str(self.provider_path),
@@ -60,7 +63,11 @@ class Deployment:
     @contextlib.asynccontextmanager
     async def running(self) -> AsyncIterator[httpx2.AsyncClient]:
         ready: asyncio.Future[uvicorn.Server] = asyncio.get_running_loop().create_future()
-        task = asyncio.create_task(run_service(self.environ, implementations=self.registry, started=ready.set_result))
+        task = asyncio.create_task(
+            run_service(
+                self.environ, implementations=self.registry, started=ready.set_result, on_artifacts=self._keep_artifacts
+            )
+        )
         self._task = task
         server = await asyncio.wait_for(asyncio.shield(ready), 10)
         try:
@@ -71,6 +78,9 @@ class Deployment:
         finally:
             server.should_exit = True
             await asyncio.wait_for(task, 10)
+
+    def _keep_artifacts(self, store: ArtifactStore) -> None:
+        self.artifacts = store
 
     async def stopped(self) -> None:
         """Wait for the running service to stop by itself."""

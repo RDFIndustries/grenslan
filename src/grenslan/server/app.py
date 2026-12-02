@@ -1,4 +1,4 @@
-"""The HTTPS application: REST tool invocation and the MCP endpoint (TC-002, TC-048, TC-050).
+"""The HTTPS application: REST tool invocation, artifact download and the MCP endpoint (TC-002, TC-036, TC-048, TC-050).
 
 Every request first passes the request gate. It needs exactly one ``Host``
 header naming a configured host, and an ``Origin``, if present, must be
@@ -8,12 +8,16 @@ credential and any permitted delegation headers, and the request is handed to
 the common dispatcher. If the credential is revoked or changed while its work
 runs, the work is cancelled.
 
-Routes not yet provided by an implemented milestone (artifact delivery and
-uploads) are not registered, so they return 404 instead of a placeholder.
+``GET /api/v1/artifacts/{artifact_id}`` streams a retained artifact's exact
+bytes; it is registered only when the service runs an artifact store. Routes
+not yet provided by an implemented milestone (uploads) are not registered, so
+they return 404 instead of a placeholder.
 """
 
 from __future__ import annotations
 
+import base64
+import logging
 import math
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -26,7 +30,8 @@ from starlette.responses import Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from grenslan.contracts.envelope import Status
+from grenslan.contracts import envelope as env
+from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.server.app_support import (
     VALIDATED_HOST_KEY,
@@ -43,12 +48,15 @@ from grenslan.server.app_support import (
     unauthorized,
     validated_host,
 )
-from grenslan.server.authenticator import Authenticator
+from grenslan.server.authenticator import Authenticator, Principal
 from grenslan.server.mcp_endpoint import build_mcp_app
 from grenslan.server.oauth import AccessTokenValidator
 from grenslan.server.security_events import SecurityEvent, SecurityLog
-from grenslan.service.dispatch import DispatchKind, DispatchResult, ToolDispatcher
-from grenslan.service.execution import InvocationCancellation
+from grenslan.service.artifact_tools import DOWNLOAD_PATH
+from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactRefused, ArtifactStore, Delivery
+from grenslan.service.context import InvocationContext
+from grenslan.service.dispatch import DispatchKind, DispatchResult, ToolDispatcher, TransferRefused, new_request_id
+from grenslan.service.execution import CancelReason, InvocationCancellation, cancellation_outcome
 from grenslan.service.operations import OperationStore
 
 __all__ = ["IngressSettings", "create_app"]
@@ -63,6 +71,24 @@ _STATUS_BY_KIND = {
     DispatchKind.UNAVAILABLE: 503,
     DispatchKind.NOT_FOUND: 404,
 }
+
+
+_LOG = logging.getLogger(__name__)
+
+_TRANSFER_CHUNK_BYTES = 65536
+_ARTIFACT_STATUS = {
+    IssueCode.NOT_FOUND: 404,
+    IssueCode.ARTIFACT_EXPIRED: 410,
+    IssueCode.INTEGRITY_ERROR: 409,
+    IssueCode.ARTIFACT_UNAVAILABLE: 503,
+}
+# Served bytes are untrusted content: always a download, never rendered or sniffed in this origin.
+_ARTIFACT_HEADERS = [
+    (b"content-disposition", b"attachment"),
+    (b"x-content-type-options", b"nosniff"),
+    (b"cache-control", b"private, no-store"),
+    (b"content-security-policy", b"sandbox; default-src 'none'"),
+]
 
 
 class _BodyTooLarge(Exception):
@@ -146,6 +172,157 @@ def _rest_endpoint(
         return _rest_response(result)
 
     return invoke_tool
+
+
+def _artifact_headers(delivery: Delivery) -> list[tuple[bytes, bytes]]:
+    digest = base64.b64encode(bytes.fromhex(delivery.sha256)).decode("ascii")
+    return [
+        (b"content-type", delivery.media_type.encode("ascii")),
+        (b"content-length", str(delivery.size).encode("ascii")),
+        (b"repr-digest", f"sha-256=:{digest}:".encode("ascii")),
+        *_ARTIFACT_HEADERS,
+    ]
+
+
+class _ArtifactDownload:
+    """``GET /api/v1/artifacts/{artifact_id}``: one retained artifact's exact bytes (TC-036, AD-430).
+
+    The caller is authenticated as for a tool call, and the transfer is
+    admitted as ``artifact_get`` work. Admission, the store's verified delivery,
+    the stream and its completion all run in one task inside
+    ``run_while_authorized``, so revoking the credential stops the stream, and
+    every refusal is answered before a success status is sent. A transfer is
+    aborted when no chunk is sent for ``stall_seconds``; it has no total
+    deadline. Only a transfer that sent every byte counts as a delivery.
+    """
+
+    def __init__(
+        self,
+        dispatcher: ToolDispatcher,
+        authenticator: Authenticator,
+        store: ArtifactStore,
+        security: SecurityLog,
+        stall_seconds: float,
+    ) -> None:
+        if stall_seconds <= 0:
+            raise ValueError("the transfer stall bound must be positive")
+        self._dispatcher = dispatcher
+        self._authenticator = authenticator
+        self._store = store
+        self._security = security
+        self._stall = stall_seconds
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["method"] != "GET":
+            # A HEAD would verify and read the artifact without delivering it.
+            await error_response(405, "method_not_allowed", {"Allow": "GET"})(scope, receive, send)
+            return
+        audit = RequestAudit.for_scope(self._security, scope, "rest")
+        authenticated = authenticate(self._authenticator, header_values(scope), audit)
+        if isinstance(authenticated, Response):
+            await authenticated(scope, receive, send)
+            return
+        credential, context = authenticated
+        artifact_id = scope["path_params"]["artifact_id"]
+        cancellation = InvocationCancellation()
+        started = False
+
+        async def send_tracked(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        async with cancel_on_disconnect(receive, cancellation):
+            answer = await run_while_authorized(
+                self._authenticator,
+                credential,
+                lambda: self._transfer(context, artifact_id, cancellation, send_tracked),
+                audit,
+            )
+        if started:
+            return
+        if answer is None:
+            response = unauthorized(self._authenticator.challenge(token_presented=True))
+        elif isinstance(answer, TransferRefused):
+            response = self._refused(credential, audit, answer.kind, answer.issue, answer.retry_after_ms)
+        elif isinstance(answer, ArtifactRefused):
+            request_id = new_request_id()
+            status = _ARTIFACT_STATUS[answer.issue.code]
+            response = json_response(status, env.failed(request_id, issues=[answer.issue]))
+        elif cancellation.reason is CancelReason.SHUTDOWN:
+            _, issue = cancellation_outcome(CancelReason.SHUTDOWN)
+            response = self._refused(credential, audit, DispatchKind.UNAVAILABLE, issue)
+        else:
+            # Stopped by a disconnect before anything was sent: there is nobody to answer.
+            return
+        await response(scope, receive, send)
+
+    @staticmethod
+    def _refused(
+        credential: Principal,
+        audit: RequestAudit,
+        kind: DispatchKind,
+        issue: Issue,
+        retry_after_ms: int | None = None,
+    ) -> Response:
+        request_id = new_request_id()
+        result = DispatchResult(kind, request_id, env.failed(request_id, issues=[issue]), retry_after_ms)
+        record_refusal(audit, credential, ARTIFACT_TOOL, result)
+        return _rest_response(result)
+
+    async def _transfer(
+        self,
+        context: InvocationContext,
+        artifact_id: str,
+        cancellation: InvocationCancellation,
+        send: Send,
+    ) -> TransferRefused | ArtifactRefused | None:
+        """Admit, verify and stream; a refusal found before anything was sent is returned for the caller to answer."""
+        refusal: TransferRefused | ArtifactRefused | None = None
+        async with anyio.create_task_group() as group:
+
+            async def stop_when_cancelled() -> None:
+                await cancellation.wait()
+                group.cancel_scope.cancel()
+
+            group.start_soon(stop_when_cancelled)
+            try:
+                async with (
+                    self._dispatcher.transfer(ARTIFACT_TOOL, context, cancellation),
+                    self._store.deliver(context, artifact_id) as delivery,
+                ):
+                    await self._stream(delivery, cancellation, send)
+            except (TransferRefused, ArtifactRefused) as refused:
+                refusal = refused
+            finally:
+                group.cancel_scope.cancel()
+        return refusal
+
+    async def _stream(self, delivery: Delivery, cancellation: InvocationCancellation, send: Send) -> None:
+        """Send the verified bytes; abort (leaving the response incomplete) on a stall or a short read."""
+        chunks = delivery.chunks(_TRANSFER_CHUNK_BYTES)
+        try:
+            with anyio.fail_after(self._stall):
+                await send({"type": "http.response.start", "status": 200, "headers": _artifact_headers(delivery)})
+            while True:
+                with anyio.fail_after(self._stall):
+                    try:
+                        chunk = await anext(chunks)
+                    except StopAsyncIteration:
+                        await send({"type": "http.response.body", "body": b"", "more_body": False})
+                        break
+                    await send({"type": "http.response.body", "body": chunk, "more_body": True})
+        except TimeoutError:
+            _LOG.info("artifact transfer aborted", extra={"reason": "stalled"})
+            return
+        except ArtifactRefused as refused:
+            _LOG.warning("artifact transfer aborted", extra={"reason": refused.issue.code.value})
+            return
+        finally:
+            await chunks.aclose()
+        if not cancellation.requested():
+            delivery.complete()
 
 
 def _metadata_endpoint(tokens: AccessTokenValidator) -> Callable[[Request], Awaitable[Response]]:
@@ -248,8 +425,16 @@ def create_app(
     settings: IngressSettings,
     security: SecurityLog,
     operations: OperationStore | None = None,
+    artifacts: ArtifactStore | None = None,
+    transfer_stall_seconds: float | None = None,
 ) -> ASGIApp:
-    """``operations``, when given, runs for the application's lifetime and hosts asynchronous work."""
+    """``operations``, when given, runs for the application's lifetime and hosts asynchronous work.
+
+    ``artifacts``, when given, is served by the artifact download route; a
+    transfer that sends nothing for ``transfer_stall_seconds`` is aborted.
+    """
+    if artifacts is not None and transfer_stall_seconds is None:
+        raise ValueError("serving artifacts needs a transfer stall bound")
     mcp_app, mcp_lifespan = build_mcp_app(registry, dispatcher, authenticator, settings, security)
 
     @asynccontextmanager
@@ -266,6 +451,9 @@ def create_app(
         ),
         Route("/mcp", mcp_app),
     ]
+    if artifacts is not None and transfer_stall_seconds is not None:
+        download = _ArtifactDownload(dispatcher, authenticator, artifacts, security, transfer_stall_seconds)
+        routes.append(Route(DOWNLOAD_PATH + "{artifact_id}", download, methods=["GET"]))
     if authenticator.tokens is not None:
         tokens = authenticator.tokens
         routes.append(Route(tokens.metadata_path, _metadata_endpoint(tokens), methods=["GET"]))

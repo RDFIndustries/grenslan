@@ -11,6 +11,10 @@ and exposed by the configured profile; its arguments must stay within the
 operator's size and depth bounds, then pass the projected input schema and the
 handler's semantic checks. Only then is the handler run.
 Every envelope the dispatcher returns has passed the tool's output schema.
+
+A byte transfer that answers outside the tool envelope (an artifact download)
+enters through :meth:`ToolDispatcher.transfer`, which applies the same
+permission, profile, admission and drain rules as the tool it stands for.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ import logging
 import secrets
 import time
 from collections import deque
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from types import MappingProxyType
@@ -119,8 +123,19 @@ class DispatchResult:
     retry_after_ms: int | None = None
 
 
-def _new_request_id() -> str:
+def new_request_id() -> str:
+    """A fresh server-assigned request ID."""
     return "req_" + secrets.token_urlsafe(16)
+
+
+class TransferRefused(Exception):
+    """A transfer refused before it started; ``kind`` frames the refusal and ``issue`` explains it."""
+
+    def __init__(self, kind: DispatchKind, issue: Issue, retry_after_ms: int | None = None) -> None:
+        super().__init__(issue.message)
+        self.kind = kind
+        self.issue = issue
+        self.retry_after_ms = retry_after_ms
 
 
 def _freeze(value: Any) -> Any:
@@ -175,12 +190,19 @@ def _schema_issues(errors: Sequence[SchemaError]) -> list[Issue]:
     return [Issue(IssueCode.INVALID_REQUEST, f"{error.location}: {error.message}") for error in errors]
 
 
+def _admission_kind(refused: AdmissionRefused) -> DispatchKind:
+    """Closed admission (shutdown) is unavailability; anything else is the concurrency limit."""
+    if refused.issue.code is IssueCode.PROVIDER_UNAVAILABLE:
+        return DispatchKind.UNAVAILABLE
+    return DispatchKind.RATE_LIMITED
+
+
 def _refusal(request_id: str, refused: AdmissionRefused) -> DispatchResult:
-    kind = (
-        DispatchKind.UNAVAILABLE if refused.issue.code is IssueCode.PROVIDER_UNAVAILABLE else DispatchKind.RATE_LIMITED
-    )
     return DispatchResult(
-        kind, request_id, env.failed(request_id, issues=[refused.issue]), retry_after_ms=refused.retry_after_ms
+        _admission_kind(refused),
+        request_id,
+        env.failed(request_id, issues=[refused.issue]),
+        retry_after_ms=refused.retry_after_ms,
     )
 
 
@@ -268,6 +290,34 @@ class ToolDispatcher:
             return self._failed(DispatchKind.FORBIDDEN, request_id, [_FORBIDDEN])
         return None
 
+    @contextlib.asynccontextmanager
+    async def transfer(
+        self, tool: str, context: InvocationContext, cancellation: InvocationCancellation
+    ) -> AsyncIterator[None]:
+        """Hold ``tool``'s admission for a transfer made on its behalf, until the block exits.
+
+        The transfer is refused (``TransferRefused``) when the tool is unknown
+        or not permitted to ``context``, when it is not implemented or not in
+        the profile, or when no admission slot frees within the configured
+        wait. While it runs it counts as in flight for the shutdown drain,
+        which signals ``cancellation``; the caller stops the transfer then.
+        """
+        rejected = self._gate(tool, context, new_request_id())
+        if rejected is not None:
+            issue = _FORBIDDEN if rejected.kind is DispatchKind.FORBIDDEN else _UNSUPPORTED
+            raise TransferRefused(rejected.kind, issue)
+        if tool not in self._handlers or tool not in self._profile:
+            raise TransferRefused(DispatchKind.UNAVAILABLE, _UNSUPPORTED)
+        with self._tracked(cancellation):
+            async with contextlib.AsyncExitStack() as stack:
+                if self._admission is not None:
+                    slot = self._admission.slot(context.application_id, wait_seconds=self._max_wait)
+                    try:
+                        await stack.enter_async_context(slot)
+                    except AdmissionRefused as refused:
+                        raise TransferRefused(_admission_kind(refused), refused.issue, refused.retry_after_ms) from None
+                yield
+
     async def invoke_body(
         self,
         tool: str,
@@ -282,7 +332,7 @@ class ToolDispatcher:
 
         ``host`` is the request's Host as the ingress gate validated it; handlers build download URLs from it.
         """
-        request_id = _new_request_id()
+        request_id = new_request_id()
         rejected = self._gate(tool, context, request_id)
         if rejected is not None:
             return rejected
@@ -307,7 +357,7 @@ class ToolDispatcher:
         host: str | None = None,
     ) -> DispatchResult:
         """Dispatch already-decoded arguments (the MCP layer decodes the JSON-RPC message)."""
-        request_id = _new_request_id()
+        request_id = new_request_id()
         rejected = self._gate(tool, context, request_id)
         if rejected is not None:
             return rejected

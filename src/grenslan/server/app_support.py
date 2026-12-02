@@ -138,12 +138,12 @@ def record_refusal(audit: RequestAudit, principal: Principal, tool: str, result:
         audit.record(SecurityEvent.REQUEST_TOO_LARGE, principal=principal, detail={"tool": tool})
 
 
-async def run_while_authorized(
+async def run_while_authorized[T](
     authenticator: Authenticator,
     principal: Principal,
-    work: Callable[[], Awaitable[DispatchResult]],
+    work: Callable[[], Awaitable[T]],
     audit: RequestAudit,
-) -> DispatchResult | None:
+) -> T | None:
     """Run ``work``; return None if the principal was revoked, changed or expired before it finished."""
     revoked = False
     with anyio.CancelScope() as scope:
