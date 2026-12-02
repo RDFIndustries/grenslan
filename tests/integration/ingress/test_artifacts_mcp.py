@@ -13,7 +13,6 @@ import contextlib
 import os
 import signal
 import tempfile
-import threading
 import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -21,15 +20,16 @@ from typing import Any
 
 import httpx2
 import pytest
+from artifact_hold import has_expired, hold_measure, until
 from deployment_fixtures import Deployment
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import MCPError
-from mcp.types import BlobResourceContents, TextResourceContents
+from mcp.types import INVALID_PARAMS, INVALID_REQUEST, BlobResourceContents, TextResourceContents
 
 from grenslan.server.auth import ApplicationCredential, token_digest
 from grenslan.service import artifacts as artifact_module
-from grenslan.service.artifacts import CaptureFacts
+from grenslan.service.artifacts import CaptureFacts, artifact_id_from_uri
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
 
@@ -39,7 +39,6 @@ from service_fixtures import EXECUTION, service_data
 pytestmark = pytest.mark.integration
 
 MCP_VERSION = "2026-07-28"
-INVALID_PARAMS = -32602
 MARKDOWN = "# Findings\n\nGrenslan keeps the exact bytes: é, ü, 漢字.\n".encode()
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
 OVER_LIMIT = (
@@ -99,18 +98,24 @@ def deployment(
     return running
 
 
-async def publish(service: Deployment, name: str, data: bytes, media_type: str) -> str:
-    """Publish ``data`` for the exact context the ingress derives for credential ``name``; returns its URI."""
-    store = service.artifacts
-    assert store is not None
+def context_of(name: str) -> InvocationContext:
+    """The exact context the ingress derives for credential ``name``."""
     entry = CREDENTIALS[name]
-    context = InvocationContext(
+    return InvocationContext(
         application_id=entry["application_id"],
         user_id=entry["identity"]["user_id"],
         agent_id=entry["identity"]["agent_id"],
         instance_id=None,
         permissions=frozenset(entry["permissions"]),
     )
+
+
+async def publish(service: Deployment, name: str, data: bytes, media_type: str) -> str:
+    """Publish ``data`` for the exact context the ingress derives for credential ``name``; returns its URI."""
+    store = service.artifacts
+    assert store is not None
+    entry = CREDENTIALS[name]
+    context = context_of(name)
     principal = ApplicationCredential(
         credential_id=name,
         application_id=entry["application_id"],
@@ -348,41 +353,20 @@ def harmless_sigterm() -> Iterator[None]:
 async def test_a_drain_while_a_read_is_verifying_answers_shutting_down(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    measuring = threading.Event()
-    release = threading.Event()
-    measure = artifact_module._measure
-
-    def held_measure(descriptor: int) -> tuple[int, str]:
-        measuring.set()
-        release.wait(10)
-        return measure(descriptor)
-
-    monkeypatch.setattr(artifact_module, "_measure", held_measure)
+    held = hold_measure(monkeypatch)
     service = deployment(tmp_path)
     async with service.running():
         uri = await publish(service, "owner", MARKDOWN, "text/markdown")
         read = asyncio.create_task(read_error(service, "owner", uri))
-        for _ in range(500):
-            if measuring.is_set():
-                break
-            await asyncio.sleep(0.01)
-        assert measuring.is_set()
+        await until(held.measuring.is_set)
         os.kill(os.getpid(), signal.SIGTERM)
-        await asyncio.sleep(0.2)
-        release.set()
+        await until(service.draining)
+        held.resume.set()
         error = await asyncio.wait_for(read, 10)
         await asyncio.wait_for(service.stopped(), 10)
-    assert (error.code, error.message) == (-32600, "the service is shutting down; retry later")
+    assert (error.code, error.message) == (INVALID_REQUEST, "the service is shutting down; retry later")
     assert "credential" not in error.message
     assert MARKDOWN.decode() not in str(error.data)
-
-
-async def until(condition: Any, timeout: float = 10.0) -> None:
-    """Poll ``condition`` until it holds, failing after ``timeout`` seconds."""
-    ends = time.monotonic() + timeout
-    while not condition():
-        assert time.monotonic() < ends, "the condition did not hold in time"
-        await asyncio.sleep(0.01)
 
 
 @pytest.mark.gate("R-G19")
@@ -390,16 +374,7 @@ async def test_an_mcp_artifact_read_past_its_deadline_times_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     timeout, grace = 0.5, 0.2
-    measuring = threading.Event()
-    release = threading.Event()
-    measure = artifact_module._measure
-
-    def held_measure(descriptor: int) -> tuple[int, str]:
-        measuring.set()
-        release.wait(10)
-        return measure(descriptor)
-
-    monkeypatch.setattr(artifact_module, "_measure", held_measure)
+    held = hold_measure(monkeypatch)
     service = deployment(
         tmp_path,
         limits={"timeout_ms": int(timeout * 1000)},
@@ -410,15 +385,15 @@ async def test_an_mcp_artifact_read_past_its_deadline_times_out(
     async with service.running():
         uri = await publish(service, "owner", MARKDOWN, "text/markdown")
         read = asyncio.create_task(read_error(service, "owner", uri))
-        await until(measuring.is_set)
+        await until(held.measuring.is_set)
         held_from = time.monotonic()
         # The read began before verification did, so its bound has passed once this has.
         await until(lambda: time.monotonic() - held_from > timeout + grace + 0.1)
-        release.set()
+        held.resume.set()
         error = await asyncio.wait_for(read, 10)
         async with mcp(service, "owner") as client:
             later = await client.read_resource(uri, cache_mode="bypass")
-    assert (error.code, error.message) == (-32600, "the read timed out; retry later")
+    assert (error.code, error.message) == (INVALID_REQUEST, "the read timed out; retry later")
     assert MARKDOWN.decode() not in str(error.data)
     (item,) = later.contents
     assert isinstance(item, TextResourceContents)
@@ -429,24 +404,18 @@ async def test_an_mcp_artifact_read_past_its_deadline_times_out(
 async def test_an_artifact_that_expires_during_hashing_is_answered_as_expired(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    measuring = threading.Event()
-    release = threading.Event()
-    measure = artifact_module._measure
-
-    def held_measure(descriptor: int) -> tuple[int, str]:
-        measuring.set()
-        release.wait(10)
-        return measure(descriptor)
-
-    monkeypatch.setattr(artifact_module, "_measure", held_measure)
-    service = deployment(tmp_path, limits={"timeout_ms": 10_000}, cache={"artifact_lifetime_ms": 1500})
+    held = hold_measure(monkeypatch)
+    service = deployment(tmp_path, limits={"timeout_ms": 10_000}, cache={"artifact_lifetime_ms": 3000})
     async with service.running():
         uri = await publish(service, "owner", MARKDOWN, "text/markdown")
         read = asyncio.create_task(read_error(service, "owner", uri))
-        await until(measuring.is_set)
+        await until(held.measuring.is_set)
         # Past its life, but not yet past the time its expired record is remembered.
-        await asyncio.sleep(2.0)
-        release.set()
+        assert service.artifacts is not None
+        artifact_id = artifact_id_from_uri(uri)
+        assert artifact_id is not None
+        await until(has_expired(service.artifacts, context_of("owner"), artifact_id))
+        held.resume.set()
         error = await asyncio.wait_for(read, 10)
     assert (error.code, error.message) == (INVALID_PARAMS, "the artifact has expired")
     assert MARKDOWN.decode() not in str(error.data)
@@ -491,16 +460,7 @@ async def test_mcp_tools_call_releases_and_the_resource_is_then_not_found(tmp_pa
 async def test_release_during_hashing_still_returns_the_verified_bytes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    measuring = threading.Event()
-    resume = threading.Event()
-    measure = artifact_module._measure
-
-    def held_measure(descriptor: int) -> tuple[int, str]:
-        measuring.set()
-        resume.wait(10)
-        return measure(descriptor)
-
-    monkeypatch.setattr(artifact_module, "_measure", held_measure)
+    held = hold_measure(monkeypatch)
     service = deployment(tmp_path, limits={"timeout_ms": 10_000})
     async with service.running():
         uri = await publish(service, "owner", MARKDOWN, "text/markdown")
@@ -510,10 +470,10 @@ async def test_release_during_hashing_still_returns_the_verified_bytes(
                 return await client.read_resource(uri, cache_mode="bypass")
 
         reading = asyncio.create_task(read())
-        await until(measuring.is_set)
+        await until(held.measuring.is_set)
         async with mcp(service, "owner") as client:
             released = await client.call_tool("artifact_release", {"artifact_uri": uri})
-        resume.set()
+        held.resume.set()
         result = await asyncio.wait_for(reading, 10)
         later = not_found_answer(await read_error(service, "owner", uri), uri)
     assert released.is_error is False

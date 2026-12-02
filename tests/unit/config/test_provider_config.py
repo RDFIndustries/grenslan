@@ -494,7 +494,7 @@ def test_browser_profile_timezone_is_not_checked_without_time_zone_data(monkeypa
     validate_provider_config(config, IMPLEMENTATIONS)
 
 
-def test_cache_artifact_fields_are_optional() -> None:
+def test_cache_artifact_lifetime_grace_and_per_application_cap_are_optional() -> None:
     config = connected_config()
     assert "artifact_retain_after_delivery_ms" not in config["cache"]
     assert "max_artifact_bytes_per_application" not in config["cache"]
@@ -541,6 +541,14 @@ def test_missing_max_artifact_bytes_never_repeats_an_invalid_max_bytes() -> None
     assert all("sk-not-a-number" not in item for item in found), found
     assert_problem(config, "/cache/max_artifact_bytes", "cache.max_artifact_bytes is required")
     assert_problem(config, "/cache/max_bytes", "type")
+
+
+def test_missing_max_artifact_bytes_beside_another_missing_field_is_reported_like_it() -> None:
+    # A required-property error does not say which property it is about, so neither is singled out.
+    config = connected_config()
+    del config["cache"]["max_artifact_bytes"]
+    del config["cache"]["max_bytes"]
+    assert problems(config) == ["/cache required property missing", "/cache required property missing"]
 
 
 def test_zero_max_artifact_bytes_is_rejected() -> None:

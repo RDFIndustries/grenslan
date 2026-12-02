@@ -437,11 +437,27 @@ asserts = "a publication over the application's byte share is refused with a res
 
 [[R-G22.negative]]
 test = "tests/unit/service/test_artifacts.py::test_publish_over_the_total_budget_is_refused_never_evicting"
-asserts = "a publication over the shared byte budget is refused, nothing is evicted and no bytes stay reserved"
+asserts = "a publication over the artifact byte budget is refused, nothing is evicted and no bytes stay reserved"
 
 [[R-G22.negative]]
 test = "tests/unit/service/test_artifacts.py::test_a_failed_publish_leaves_no_record_file_or_budget"
 asserts = "a publication whose bytes fail or are cancelled part way leaves no record, no file and no reserved bytes"
+
+[[R-G22.negative]]
+test = "tests/unit/service/test_artifacts.py::test_a_write_failure_is_a_retryable_storage_refusal_without_paths"
+asserts = "a write that fails for lack of space is refused as a retryable storage limit naming no path, leaving no file and no reserved bytes"
+
+[[R-G22.negative]]
+test = "tests/unit/service/test_artifacts.py::test_a_storage_call_failure_is_a_storage_refusal"
+asserts = "a failed open, fdopen or fchmod is refused as a storage limit naming no path, leaving no file, no reserved bytes and no open descriptor"
+
+[[R-G22.negative]]
+test = "tests/unit/service/test_artifacts.py::test_a_close_failure_after_a_complete_write_is_a_storage_refusal"
+asserts = "a close that fails after every byte was written publishes nothing and leaves no file, no reserved bytes and no open descriptor"
+
+[[R-G22.negative]]
+test = "tests/unit/service/test_artifacts.py::test_a_producer_network_error_propagates_and_leaves_nothing"
+asserts = "a producer's network error propagates unchanged rather than as a storage refusal, and leaves no record, file or reserved bytes"
 
 [[R-G22.negative]]
 test = "tests/unit/service/test_artifacts.py::test_startup_removes_directories_of_dead_processes_only"

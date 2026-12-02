@@ -385,14 +385,18 @@ def _measure(fd: int) -> tuple[int, str]:
 class Delivery:
     """One verified artifact, read from the open file that was hashed, while its ``deliver`` context is open.
 
-    ``descriptor`` is the artifact's ``Artifact`` descriptor as of the start of
-    the delivery, or as of ``complete`` once that has been called.
+    ``descriptor`` is the artifact's ``Artifact`` descriptor once its bytes
+    were verified, or as of ``complete`` once that has been called. A release
+    has no availability of its own in the public schema, so once its owner has
+    released the artifact, ``descriptor`` is ``found``: the one it had when the
+    delivery began.
     """
 
-    __slots__ = ("_complete", "_fd", "_open", "_record", "descriptor", "media_type", "sha256", "size")
+    __slots__ = ("_complete", "_fd", "_found", "_open", "_record", "descriptor", "media_type", "sha256", "size")
 
-    def __init__(self, record: _Artifact, fd: int, complete: Callable[[], None]) -> None:
-        self.descriptor: dict[str, Any] = record.descriptor()
+    def __init__(self, record: _Artifact, fd: int, complete: Callable[[], None], found: dict[str, Any]) -> None:
+        self._found = found
+        self.descriptor: dict[str, Any] = self._current(record)
         self.media_type = record.media_type
         self.size = record.size
         self.sha256 = record.sha256
@@ -434,7 +438,10 @@ class Delivery:
         if not self._open:
             return
         self._complete()
-        self.descriptor = self._record.descriptor()
+        self.descriptor = self._current(self._record)
+
+    def _current(self, record: _Artifact) -> dict[str, Any]:
+        return copy.deepcopy(self._found) if record.availability == "released" else record.descriptor()
 
     def _close(self) -> None:
         self._open = False
@@ -694,6 +701,7 @@ class ArtifactStore:
             raise ArtifactRefused(_NOT_FOUND)
         if record.availability != "available":
             raise ArtifactRefused(_REFUSALS[record.availability])
+        found = record.descriptor()
         # Counted before the first await, so nothing removes the file while it is opened and hashed.
         record.readers += 1
         self._readers += 1
@@ -714,7 +722,7 @@ class ArtifactStore:
             if (size, sha256) != (record.size, record.sha256):
                 self._end(record, "corrupt")
                 raise ArtifactRefused(_CORRUPT)
-            delivery = Delivery(record, fd, lambda: self._delivered(record))
+            delivery = Delivery(record, fd, lambda: self._delivered(record), found)
             yield delivery
         finally:
             if delivery is not None:

@@ -361,6 +361,12 @@ class _DrainingServer(uvicorn.Server):
         self._loop = loop
         self._drain = drain
         self._draining: asyncio.Task[None] | None = None
+        self._drain_begun = False
+
+    @property
+    def draining(self) -> bool:
+        """Whether the drain has begun: admission is closed and running work has been told to stop."""
+        return self._drain_begun
 
     def handle_exit(self, sig: int, frame: FrameType | None) -> None:
         if sig != signal.SIGTERM:
@@ -375,7 +381,11 @@ class _DrainingServer(uvicorn.Server):
 
     async def _drain_then_exit(self) -> None:
         try:
-            await self._drain()
+            drain = self._drain()
+            # The drain closes admission and signals running work before its first suspension, so by the time
+            # another task can observe this flag, both have happened.
+            self._drain_begun = True
+            await drain
         finally:
             self.should_exit = True
 

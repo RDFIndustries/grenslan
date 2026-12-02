@@ -225,6 +225,11 @@ class ArtifactGetHandler:
                 if content is None:
                     result = {"artifact": delivery.descriptor, "omitted": True}
                     return ToolOutcome(Status.PARTIAL, result=result, issues=[_OVER_LIMIT])
+                # Hashing and reading ran in worker threads; what ended the artifact meanwhile is checked as a
+                # transfer checks it. A release by the owner does not stop the answer (AD-435).
+                refused = self._store.delivery_refusal(invocation.context, delivery)
+                if refused is not None:
+                    return _failed(refused)
                 # Completing the delivery may shorten the artifact's life; the descriptor taken then reports
                 # it as it stands at answer time, still available even when no grace is retained.
                 delivery.complete()

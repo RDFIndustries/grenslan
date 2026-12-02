@@ -122,14 +122,20 @@ def _missing_artifact_total(error: ValidationError) -> ConfigProblem | None:
     """A specific problem for a ``cache`` section without ``max_artifact_bytes``, naming a value to start from.
 
     The suggestion is the configured ``cache.max_bytes``, given only when it is
-    a valid integer so that a misplaced value is never repeated.
+    a valid integer so that a misplaced value is never repeated. A ``required``
+    error does not say which property it is about, so this applies only when
+    ``max_artifact_bytes`` is the one required ``cache`` property missing; when
+    others are missing too, each is reported as any missing property is.
     """
     if (
         error.validator != "required"
         or list(error.absolute_path) != ["cache"]
-        or error.message != f"{'max_artifact_bytes'!r} is a required property"
         or not isinstance(error.instance, Mapping)
+        or not isinstance(error.validator_value, list)
     ):
+        return None
+    missing = [name for name in error.validator_value if name not in error.instance]
+    if missing != ["max_artifact_bytes"]:
         return None
     max_bytes = error.instance.get("max_bytes")
     valid = isinstance(max_bytes, int) and not isinstance(max_bytes, bool) and max_bytes >= 1

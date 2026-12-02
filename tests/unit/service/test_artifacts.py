@@ -7,8 +7,6 @@ import errno
 import hashlib
 import os
 import stat
-import subprocess
-import sys
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,6 +25,7 @@ from artifact_support import (
     Harness,
     assert_valid,
     chunks,
+    dead_pid,
     facts,
     invocation,
     make_harness,
@@ -413,15 +412,9 @@ async def test_files_are_owner_only_and_read_only_once_published(harness: Harnes
     assert "cap_" not in stored.name
 
 
-def _dead_pid() -> int:
-    child = subprocess.Popen([sys.executable, "-c", "pass"])
-    child.wait()
-    return child.pid
-
-
 @pytest.mark.gate("R-G22")
 async def test_startup_removes_directories_of_dead_processes_only(tmp_path: Path) -> None:
-    dead = tmp_path / f"grenslan-artifacts-{_dead_pid()}-0123456789abcdef"
+    dead = tmp_path / f"grenslan-artifacts-{dead_pid()}-0123456789abcdef"
     live = tmp_path / f"grenslan-artifacts-{os.getppid()}-fedcba9876543210"
     unrelated = tmp_path / "grenslan-artifacts-not-a-process"
     for directory in (dead, live, unrelated):
@@ -939,19 +932,65 @@ async def test_a_producer_network_error_propagates_and_leaves_nothing(
     artifact_of(await publish(harness, b"fits"))
 
 
-@pytest.mark.parametrize("failing", ["open", "fchmod"])
+def _open_descriptors() -> int:
+    return len(os.listdir("/proc/self/fd"))
+
+
+@pytest.mark.gate("R-G22")
+@pytest.mark.parametrize("failing", ["open", "fdopen", "fchmod"])
 async def test_a_storage_call_failure_is_a_storage_refusal(
     harness: Harness, monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
     def no_space(*args: object, **kwargs: object) -> object:
         raise OSError(errno.ENOSPC, "No space left on device", "/hidden/path")
 
+    descriptors = _open_descriptors()
     monkeypatch.setattr(os, failing, no_space)
     refused = await publish(harness, b"bytes")
     monkeypatch.undo()
     assert_resource_limit(refused)
+    assert refused.issue is not None
+    assert "/" not in refused.issue.message
     assert harness.budget.used == 0
     assert list(harness.directory.iterdir()) == []
+    # The file's descriptor is closed whichever call failed.
+    assert _open_descriptors() == descriptors
+
+
+class _FailingClose:
+    """A file whose close fails after closing its descriptor, as a final flush to a full disk does."""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    def write(self, data: bytes) -> int:
+        return int(self._stream.write(data))
+
+    def fileno(self) -> int:
+        return int(self._stream.fileno())
+
+    def close(self) -> None:
+        self._stream.close()
+        raise OSError(errno.ENOSPC, "No space left on device", "/hidden/path")
+
+
+@pytest.mark.gate("R-G22")
+async def test_a_close_failure_after_a_complete_write_is_a_storage_refusal(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    descriptors = _open_descriptors()
+    fdopen = os.fdopen
+    monkeypatch.setattr(os, "fdopen", lambda descriptor, mode: _FailingClose(fdopen(descriptor, mode)))
+    refused = await publish(harness, [b"every ", b"byte ", b"written"])
+    monkeypatch.undo()
+    assert_resource_limit(refused)
+    assert refused.issue is not None
+    assert "storage space" in refused.issue.message
+    assert "/" not in refused.issue.message
+    assert harness.budget.used == 0
+    assert list(harness.directory.iterdir()) == []
+    assert _open_descriptors() == descriptors
+    artifact_of(await publish(harness, b"fits"))
 
 
 @pytest.mark.gate("R-G19")

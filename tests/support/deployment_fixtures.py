@@ -70,6 +70,7 @@ class Deployment:
         )
         self._task = task
         server = await asyncio.wait_for(asyncio.shield(ready), 10)
+        self._server = server
         try:
             async with httpx2.AsyncClient(
                 base_url=f"https://localhost:{self.port}", verify=self.material.client_context(), trust_env=False
@@ -81,6 +82,10 @@ class Deployment:
 
     def _keep_artifacts(self, store: ArtifactStore) -> None:
         self.artifacts = store
+
+    def draining(self) -> bool:
+        """Whether the running service has begun draining after ``SIGTERM``."""
+        return bool(self._server.draining)  # type: ignore[attr-defined]
 
     async def stopped(self) -> None:
         """Wait for the running service to stop by itself."""

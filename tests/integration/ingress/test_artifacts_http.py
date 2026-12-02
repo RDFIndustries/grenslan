@@ -14,7 +14,6 @@ import json
 import os
 import signal
 import tempfile
-import threading
 import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -22,11 +21,11 @@ from typing import Any
 
 import httpx2
 import pytest
+from artifact_hold import has_expired, hold_measure, until
 from deployment_fixtures import Deployment
 
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.server.auth import ApplicationCredential, token_digest
-from grenslan.service import artifacts as artifact_module
 from grenslan.service.artifacts import CaptureFacts
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
@@ -110,18 +109,24 @@ def principal_of(name: str, entry: dict[str, Any]) -> ApplicationCredential:
     )
 
 
-async def publish(service: Deployment, name: str, data: bytes, media_type: str = "application/pdf") -> str:
-    """Publish ``data`` for the exact context the ingress derives for credential ``name``."""
-    store = service.artifacts
-    assert store is not None
+def context_of(name: str) -> InvocationContext:
+    """The exact context the ingress derives for credential ``name``."""
     entry = CREDENTIALS[name]
-    context = InvocationContext(
+    return InvocationContext(
         application_id=entry["application_id"],
         user_id=entry["identity"]["user_id"],
         agent_id=entry["identity"]["agent_id"],
         instance_id=None,
         permissions=frozenset(entry["permissions"]),
     )
+
+
+async def publish(service: Deployment, name: str, data: bytes, media_type: str = "application/pdf") -> str:
+    """Publish ``data`` for the exact context the ingress derives for credential ``name``."""
+    store = service.artifacts
+    assert store is not None
+    entry = CREDENTIALS[name]
+    context = context_of(name)
     invocation = Invocation("req_publish", "artifact_get", {}, context, principal=principal_of(name, entry))
     url = "https://example.test/report.pdf"
     capture = store.open_capture(context, CaptureFacts("http", url, url, time.time()))
@@ -448,28 +453,15 @@ def harmless_sigterm() -> Iterator[None]:
 async def test_a_drain_while_a_get_is_verifying_answers_unavailable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    measuring = threading.Event()
-    release = threading.Event()
-    measure = artifact_module._measure
-
-    def held_measure(descriptor: int) -> tuple[int, str]:
-        measuring.set()
-        release.wait(10)
-        return measure(descriptor)
-
-    monkeypatch.setattr(artifact_module, "_measure", held_measure)
+    held = hold_measure(monkeypatch)
     service = deployment(tmp_path)
     async with service.running() as http:
         artifact_id = await publish(service, "owner", PDF)
         get = asyncio.create_task(http.get(f"/api/v1/artifacts/{artifact_id}", headers=headers("owner")))
-        for _ in range(500):
-            if measuring.is_set():
-                break
-            await asyncio.sleep(0.01)
-        assert measuring.is_set()
+        await until(held.measuring.is_set)
         os.kill(os.getpid(), signal.SIGTERM)
-        await asyncio.sleep(0.2)
-        release.set()
+        await until(service.draining)
+        held.resume.set()
         response = await asyncio.wait_for(get, 10)
         await asyncio.wait_for(service.stopped(), 10)
     assert response.status_code == 503
@@ -478,44 +470,21 @@ async def test_a_drain_while_a_get_is_verifying_answers_unavailable(
     assert PDF not in response.content
 
 
-def hold_measure(monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, threading.Event]:
-    """Hold every artifact verification until the returned ``release`` is set; ``measuring`` is set once it starts."""
-    measuring = threading.Event()
-    release = threading.Event()
-    measure = artifact_module._measure
-
-    def held_measure(descriptor: int) -> tuple[int, str]:
-        measuring.set()
-        release.wait(10)
-        return measure(descriptor)
-
-    monkeypatch.setattr(artifact_module, "_measure", held_measure)
-    return measuring, release
-
-
-async def wait_for(event: threading.Event) -> None:
-    for _ in range(500):
-        if event.is_set():
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError("verification never started")
-
-
 @pytest.mark.gate("R-G19")
 async def test_revocation_during_hashing_is_answered_before_any_bytes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    measuring, release = hold_measure(monkeypatch)
+    held = hold_measure(monkeypatch)
     service = deployment(tmp_path)
     twin = credential("app-x", name="twin")
     async with service.running() as http:
         await reload(service, http, {**CREDENTIALS, "twin": twin}, "twin")
         artifact_id = await publish(service, "owner", PDF)
         get = asyncio.create_task(http.get(f"/api/v1/artifacts/{artifact_id}", headers=headers("owner")))
-        await wait_for(measuring)
+        await until(held.measuring.is_set)
         # The reader's credential is revoked; the twin keeps the artifact reachable, so it is not deleted.
         await reload(service, http, {"twin": twin}, "twin")
-        release.set()
+        held.resume.set()
         response = await asyncio.wait_for(get, 10)
     assert response.status_code == 401
     assert "www-authenticate" in response.headers
@@ -527,15 +496,16 @@ async def test_revocation_during_hashing_is_answered_before_any_bytes(
 async def test_an_artifact_that_expires_during_hashing_is_answered_as_expired(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    measuring, release = hold_measure(monkeypatch)
-    service = deployment(tmp_path, cache={"artifact_lifetime_ms": 1500})
+    held = hold_measure(monkeypatch)
+    service = deployment(tmp_path, cache={"artifact_lifetime_ms": 3000})
     async with service.running() as http:
         artifact_id = await publish(service, "owner", PDF)
         get = asyncio.create_task(http.get(f"/api/v1/artifacts/{artifact_id}", headers=headers("owner")))
-        await wait_for(measuring)
+        await until(held.measuring.is_set)
         # Past its life, but not yet past the time its expired record is remembered.
-        await asyncio.sleep(2.0)
-        release.set()
+        assert service.artifacts is not None
+        await until(has_expired(service.artifacts, context_of("owner"), artifact_id))
+        held.resume.set()
         response = await asyncio.wait_for(get, 10)
     assert response.status_code == 410
     assert issue_codes(response) == ["artifact_expired"]
@@ -654,15 +624,15 @@ async def test_release_without_artifact_get_permission_still_releases_own_artifa
 async def test_release_during_hashing_still_sends_the_verified_bytes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    measuring, resume = hold_measure(monkeypatch)
+    held = hold_measure(monkeypatch)
     service = deployment(tmp_path)
     async with service.running() as http:
         artifact_id = await publish(service, "owner", PDF)
         url = f"/api/v1/artifacts/{artifact_id}"
         get = asyncio.create_task(http.get(url, headers=headers("owner")))
-        await wait_for(measuring)
+        await until(held.measuring.is_set)
         released = await release(http, artifact_id)
-        resume.set()
+        held.resume.set()
         response = await asyncio.wait_for(get, 10)
         later = await http.get(url, headers=headers("owner"))
         unknown = await http.get("/api/v1/artifacts/art_" + "A" * 43, headers=headers("owner"))

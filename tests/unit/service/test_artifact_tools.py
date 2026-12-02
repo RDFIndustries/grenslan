@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import math
 import secrets
@@ -11,6 +12,7 @@ from typing import Any, cast
 from urllib.parse import urlsplit
 
 import pytest
+from artifact_hold import hold_measure, until
 from artifact_support import (
     APP_A,
     APP_B,
@@ -20,7 +22,7 @@ from artifact_support import (
     facts,
     invocation,
     make_harness,
-    malformed_uris,
+    malformed_uri_cases,
 )
 
 from grenslan.contracts.envelope import Issue, IssueCode, Status
@@ -119,6 +121,18 @@ def failed_with(result: DispatchResult, issue: Issue) -> None:
     assert envelope["status"] == "failed", envelope
     assert "result" not in envelope
     assert envelope["issues"] == [issue.to_wire()]
+
+
+def assert_malformed_answer(result: DispatchResult, *, admitted: bool) -> None:
+    """A malformed URI the schema admits answers the uniform not found; any other is an invalid request."""
+    envelope = result.envelope
+    assert envelope is not None
+    if admitted:
+        assert result.kind is DispatchKind.NOT_FOUND, envelope
+        failed_with(result, NOT_FOUND)
+    else:
+        assert result.kind is DispatchKind.INVALID_REQUEST, envelope
+        assert [issue["code"] for issue in envelope["issues"]] == ["invalid_request"], envelope
 
 
 def expiry(h: Harness, artifact_id: str) -> str:
@@ -362,10 +376,57 @@ async def test_inline_discovers_corruption_and_sends_nothing(harness: Harness) -
     )
 
 
+async def _inline_while(harness: Harness, monkeypatch: pytest.MonkeyPatch, ending: str) -> DispatchResult:
+    """An inline get whose verification is held while ``ending`` happens to its artifact."""
+    descriptor = await publish(harness, b"verified before the ending")
+    held = hold_measure(monkeypatch)
+    getting = asyncio.create_task(get(harness, descriptor["uri"], delivery="inline"))
+    await until(held.measuring.is_set)
+    if ending == "released":
+        completed(await release(harness, descriptor["uri"]))
+    elif ending == "expired":
+        harness.clock.advance(LIFETIME_SECONDS)
+    elif ending == "revoked":
+        # No credential reaches the publishing principal's owner any more, so its artifacts are deleted.
+        harness.reach.replace()
+    held.resume.set()
+    result = await asyncio.wait_for(getting, 10)
+    assert result.envelope is not None
+    assert REGISTRY.output_errors("artifact_get", result.envelope) == []
+    return result
+
+
+@pytest.mark.gate("R-G11")
+@pytest.mark.gate("R-G19")
+async def test_inline_get_released_during_hashing_still_returns_the_verified_bytes(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = completed(await _inline_while(harness, monkeypatch, "released"))
+    assert result["content"][0]["text"] == "verified before the ending"
+    # The answer describes the artifact as the delivery found it; release has no availability of its own.
+    assert result["artifact"]["availability"] == "available"
+    failed_with(await get(harness, result["artifact"]["uri"], delivery="inline"), NOT_FOUND)
+
+
+@pytest.mark.gate("R-G19")
+@pytest.mark.parametrize(
+    ("ending", "issue"),
+    [
+        ("expired", Issue(IssueCode.ARTIFACT_EXPIRED, "the artifact has expired", retryable=False)),
+        ("revoked", NOT_FOUND),
+    ],
+)
+async def test_inline_get_ended_during_hashing_is_refused_without_bytes(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, ending: str, issue: Issue
+) -> None:
+    result = await _inline_while(harness, monkeypatch, ending)
+    failed_with(result, issue)
+
+
 async def test_malformed_uris_are_not_found(harness: Harness) -> None:
     descriptor = await publish(harness, b"well formed")
     handler = ArtifactGetHandler(harness.store, LIMITS)
-    for uri in malformed_uris(descriptor["uri"]):
+    for uri, admitted in malformed_uri_cases(descriptor["uri"]):
         for delivery in ("reference", "inline", "download"):
             arguments = {"artifact_uri": uri, "delivery": delivery}
             called = Invocation(
@@ -375,11 +436,8 @@ async def test_malformed_uris_are_not_found(harness: Harness) -> None:
             assert outcome.status is Status.FAILED, uri
             assert outcome.result is None
             assert list(outcome.issues) == [NOT_FOUND], uri
-            # Through the dispatcher, a URI the schema admits answers 404-style not found; others are invalid.
-            result = await get(harness, uri, delivery=delivery)
-            assert result.kind in (DispatchKind.NOT_FOUND, DispatchKind.INVALID_REQUEST), uri
-            if result.kind is DispatchKind.NOT_FOUND:
-                failed_with(result, NOT_FOUND)
+            # Through the dispatcher, a URI the schema admits answers not found; the others are invalid.
+            assert_malformed_answer(await get(harness, uri, delivery=delivery), admitted=admitted)
 
 
 # Capabilities
@@ -558,7 +616,7 @@ async def test_release_without_artifact_get_permission_still_releases_own_artifa
 async def test_release_of_malformed_uris_is_not_found(harness: Harness) -> None:
     descriptor = await publish(harness, b"well formed")
     handler = ArtifactReleaseHandler(harness.store)
-    for uri in malformed_uris(descriptor["uri"]):
+    for uri, admitted in malformed_uri_cases(descriptor["uri"]):
         called = Invocation(
             request_id="req_test", tool="artifact_release", arguments={"artifact_uri": uri}, context=OWNER
         )
@@ -566,10 +624,7 @@ async def test_release_of_malformed_uris_is_not_found(harness: Harness) -> None:
         assert outcome.status is Status.FAILED, uri
         assert outcome.result is None
         assert list(outcome.issues) == [NOT_FOUND], uri
-        result = await release(harness, uri)
-        assert result.kind in (DispatchKind.NOT_FOUND, DispatchKind.INVALID_REQUEST), uri
-        if result.kind is DispatchKind.NOT_FOUND:
-            failed_with(result, NOT_FOUND)
+        assert_malformed_answer(await release(harness, uri), admitted=admitted)
     # None of them touched the artifact.
     assert (await get(harness, descriptor["uri"], context=OWNER)).kind is DispatchKind.OUTCOME
 

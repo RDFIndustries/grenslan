@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import secrets
+import subprocess
+import sys
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -122,24 +124,50 @@ def assert_valid(validator: Draft202012Validator, instance: Any) -> None:
     assert not errors, errors
 
 
+def malformed_uri_cases(valid: str) -> Iterator[tuple[str, bool]]:
+    """Near misses of the well-formed artifact URI ``valid``, each with whether the public schema admits it.
+
+    None of them names an artifact. The schema's ``artifact_uri`` pattern, ``^grenslan://artifacts/[^/?#]+$``,
+    admits those that keep the scheme and path and add no separator; through the dispatcher they reach the
+    handler and answer not found, and the rest are refused as invalid requests. A trailing newline is admitted
+    because the pattern's ``$`` also matches before a final newline.
+    """
+    token = valid.removeprefix(URI_PREFIX + "art_")
+    yield valid.upper(), False
+    yield URI_PREFIX.upper() + "art_" + token, False
+    yield URI_PREFIX + "ART_" + token, True
+    yield URI_PREFIX + "art_" + token[:-1] + "%41", True
+    yield URI_PREFIX + "art%5F" + token, True
+    yield valid + "/", False
+    yield valid + "?x=1", False
+    yield valid + "#top", False
+    yield "grenslan://artifact/art_" + token, False
+    yield "https://artifacts/art_" + token, False
+    yield "art_" + token, False
+    yield URI_PREFIX + "art_" + token[:-1], True
+    yield URI_PREFIX + "art_" + token + "A", True
+    yield URI_PREFIX + "art_" + token[:-1] + "=", True
+    yield URI_PREFIX + "art_" + token[:-1] + "+", True
+    yield " " + valid, False
+    yield valid + "\n", True
+    yield URI_PREFIX, False
+
+
 def malformed_uris(valid: str) -> Iterator[str]:
     """Near misses of the well-formed artifact URI ``valid``; none of them names an artifact."""
-    token = valid.removeprefix(URI_PREFIX + "art_")
-    yield valid.upper()
-    yield URI_PREFIX.upper() + "art_" + token
-    yield URI_PREFIX + "ART_" + token
-    yield URI_PREFIX + "art_" + token[:-1] + "%41"
-    yield URI_PREFIX + "art%5F" + token
-    yield valid + "/"
-    yield valid + "?x=1"
-    yield valid + "#top"
-    yield "grenslan://artifact/art_" + token
-    yield "https://artifacts/art_" + token
-    yield "art_" + token
-    yield URI_PREFIX + "art_" + token[:-1]
-    yield URI_PREFIX + "art_" + token + "A"
-    yield URI_PREFIX + "art_" + token[:-1] + "="
-    yield URI_PREFIX + "art_" + token[:-1] + "+"
-    yield " " + valid
-    yield valid + "\n"
-    yield URI_PREFIX
+    for uri, _ in malformed_uri_cases(valid):
+        yield uri
+
+
+def dead_pid() -> int:
+    """The pid of a child process that has exited and been reaped, confirmed absent when returned.
+
+    The kernel may hand a reaped pid to a new process at any time, so a pid found in use is discarded and
+    another child is started.
+    """
+    for _ in range(100):
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait()
+        if not Path(f"/proc/{child.pid}").exists():
+            return child.pid
+    raise AssertionError("every reaped child pid was reused at once")

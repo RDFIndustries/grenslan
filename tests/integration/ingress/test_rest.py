@@ -309,10 +309,25 @@ async def test_handler_receives_the_host_as_name_and_port(
         "[::1]junk",
         "localhost:+80",
         "localhost: 80",
+        "[localhost]",
+        "[localhost]:443",
+        "[fe80::1%eth0]:443",
+        ":80",
+        "[]:80",
     ],
 )
-async def test_malformed_host_ports_are_rejected(client: httpx2.AsyncClient, host: str) -> None:
+@pytest.mark.gate("F-G02")
+async def test_malformed_host_values_are_rejected(client: httpx2.AsyncClient, host: str) -> None:
     response = await client.post("/api/v1/tools/web_search", json={"query": "x"}, headers={**auth(), "Host": host})
+    assert response.status_code == 400
+    assert response.json() == {"error": "host_not_allowed"}
+
+
+@pytest.mark.gate("F-G02")
+async def test_a_non_ascii_host_is_rejected(client: httpx2.AsyncClient) -> None:
+    headers = {name.encode(): value.encode() for name, value in auth().items()}
+    headers[b"Host"] = "l\N{LATIN SMALL LETTER O WITH DIAERESIS}calhost".encode()
+    response = await client.post("/api/v1/tools/web_search", json={"query": "x"}, headers=headers)
     assert response.status_code == 400
     assert response.json() == {"error": "host_not_allowed"}
 

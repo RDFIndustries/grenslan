@@ -17,6 +17,7 @@ they return 404 instead of a placeholder.
 from __future__ import annotations
 
 import base64
+import ipaddress
 import logging
 import math
 import re
@@ -313,6 +314,12 @@ class _ArtifactDownload:
                         if cancellation.requested():
                             return
                         await send({"type": "http.response.body", "body": b"", "more_body": False})
+                        # A send that waited for the socket to drain may return after the client went away, the
+                        # disconnect (or a drain) already signalled; such a response is not counted as delivered.
+                        # Checked with no checkpoint in between: once the response is complete, the server reports
+                        # it to the next receive as a disconnect.
+                        if cancellation.requested():
+                            return
                         delivery.complete()
                         return
                     await send({"type": "http.response.body", "body": chunk, "more_body": True})
@@ -343,9 +350,10 @@ def parse_host(value: bytes) -> tuple[str, str] | None:
     """Split a Host header into ``(name, authority)``, or None unless it is a well-formed ``name[:port]``.
 
     ``name`` is lower-case without brackets or port; ``authority`` is ``name``
-    or ``name:port`` with an IPv6 name kept in brackets. The port must be one
-    to five decimal digits in 1..65535, so nothing after the name can smuggle
-    userinfo or a second authority into a URL built from the value.
+    or ``name:port`` with an IPv6 name kept in brackets. Only an IPv6 literal
+    may be bracketed. The port must be one to five decimal digits in
+    1..65535, so nothing after the name can smuggle userinfo or a second
+    authority into a URL built from the value.
     """
     try:
         text = value.decode("ascii").strip().lower()
@@ -356,6 +364,8 @@ def parse_host(value: bytes) -> tuple[str, str] | None:
         if end < 0:
             return None
         name, rest, shown = text[1:end], text[end + 1 :], text[: end + 1]
+        if not _is_ipv6(name):
+            return None
     elif text.count(":") <= 1:
         name, colon, port = text.partition(":")
         rest, shown = colon + port, name
@@ -368,6 +378,17 @@ def parse_host(value: bytes) -> tuple[str, str] | None:
         if not rest.startswith(":") or _PORT.fullmatch(port) is None or not 1 <= int(port) <= 65535:
             return None
     return name, shown + rest
+
+
+def _is_ipv6(name: str) -> bool:
+    """Whether ``name`` is a plain IPv6 address; a zone ID has no place in a Host value."""
+    if "%" in name:
+        return False
+    try:
+        ipaddress.IPv6Address(name)
+    except ValueError:
+        return False
+    return True
 
 
 def _count_reason(values: list[bytes]) -> str | None:

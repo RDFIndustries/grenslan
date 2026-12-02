@@ -212,10 +212,11 @@ async def transfer_artifact[T](
     revocation before hashing would, and an artifact that expired or was
     deleted meanwhile, or that the context may no longer fetch, is refused as
     a lookup then would be. An artifact its owner released meanwhile is still
-    sent: the transfer was already in progress. ``body`` is stopped when ``cancellation`` is
-    signalled (a drain or a disconnect); the result is then None. A refusal found before ``body`` starts, or raised
-    while it runs (such as bytes that vanish mid-stream), is returned, outside
-    the task group, for the caller to answer.
+    sent: the transfer was already in progress. ``body`` is stopped when
+    ``cancellation`` is signalled (a drain or a disconnect); the result is
+    then None. A refusal found before ``body`` starts, or raised while it runs
+    (such as bytes that vanish mid-stream), is returned, outside the task
+    group, for the caller to answer.
     """
     outcome: T | TransferRefused | ArtifactRefused | None = None
     async with anyio.create_task_group() as group:
