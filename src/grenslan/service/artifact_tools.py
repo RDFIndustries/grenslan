@@ -24,6 +24,7 @@ from __future__ import annotations
 import base64
 import math
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from grenslan.contracts.envelope import Issue, IssueCode, Status
@@ -38,7 +39,15 @@ from grenslan.service.artifacts import (
 from grenslan.service.budget import ByteBudget
 from grenslan.service.dispatch import Invocation, ToolOutcome
 
-__all__ = ["INLINE_TEXT_TYPES", "ArtifactGetHandler", "artifacts_note", "is_inline_text"]
+__all__ = [
+    "INLINE_TEXT_TYPES",
+    "ArtifactGetHandler",
+    "InlineBase64",
+    "InlineText",
+    "artifacts_note",
+    "inline_payload",
+    "is_inline_text",
+]
 
 INLINE_TEXT_TYPES = ("text/*", "application/json", "application/xml", "*/*+json", "*/*+xml")
 """Media type patterns returned inline as ``text`` when their bytes decode as UTF-8; others go as base64."""
@@ -158,21 +167,47 @@ class ArtifactGetHandler:
     @staticmethod
     async def _content(delivery: Delivery, limit: int) -> dict[str, Any] | None:
         """The whole artifact as one ``Content`` item, or None when it does not fit ``limit``."""
-        text_type = is_inline_text(delivery.media_type)
-        if delivery.size > limit or (not text_type and _encoded_size(delivery.size) > limit):
+        payload = await inline_payload(delivery, limit)
+        if payload is None:
             return None
-        data = await delivery.read_all()
         item: dict[str, Any] = {
             "media_type": delivery.media_type,
             "locator": dict(_WHOLE),
             "processing": dict(_ORIGINAL_BYTES),
         }
-        if text_type:
-            try:
-                item["text"] = data.decode("utf-8")
-                return item
-            except UnicodeDecodeError:
-                if _encoded_size(delivery.size) > limit:
-                    return None
-        item["inline_base64"] = base64.b64encode(data).decode("ascii")
+        item["text" if isinstance(payload, InlineText) else "inline_base64"] = payload.value
         return item
+
+
+@dataclass(frozen=True, slots=True)
+class InlineText:
+    """An artifact's whole bytes decoded as UTF-8."""
+
+    value: str
+
+
+@dataclass(frozen=True, slots=True)
+class InlineBase64:
+    """An artifact's whole bytes, base64 encoded."""
+
+    value: str
+
+
+async def inline_payload(delivery: Delivery, limit: int) -> InlineText | InlineBase64 | None:
+    """The whole artifact as text or base64 within ``limit`` bytes, or None when it does not fit.
+
+    A media type matching ``INLINE_TEXT_TYPES`` whose bytes decode as UTF-8 is
+    returned as text and counted by its bytes; anything else is returned as
+    base64 and counted by its encoded size.
+    """
+    text_type = is_inline_text(delivery.media_type)
+    if delivery.size > limit or (not text_type and _encoded_size(delivery.size) > limit):
+        return None
+    data = await delivery.read_all()
+    if text_type:
+        try:
+            return InlineText(data.decode("utf-8"))
+        except UnicodeDecodeError:
+            if _encoded_size(delivery.size) > limit:
+                return None
+    return InlineBase64(base64.b64encode(data).decode("ascii"))

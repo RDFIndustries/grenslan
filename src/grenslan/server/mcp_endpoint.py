@@ -9,6 +9,9 @@ Each request is authenticated by the gate. The resulting trusted context is
 placed in the ASGI scope, where the tool handlers read it. Tool discovery lists
 only the tools the context may use, with the canonical projected schemas. Tool
 results carry the canonical envelope as ``structuredContent``.
+
+When an artifact store is served, ``resources/read`` returns a retained
+artifact's whole bytes (TC-036, AD-430); ``resources/list`` enumerates nothing.
 """
 
 from __future__ import annotations
@@ -23,11 +26,16 @@ from mcp.server import Server, ServerRequestContext
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.exceptions import MCPError
 from mcp.types import (
+    BlobResourceContents,
     CallToolRequestParams,
     CallToolResult,
+    ListResourcesResult,
     ListToolsResult,
     PaginatedRequestParams,
+    ReadResourceRequestParams,
+    ReadResourceResult,
     TextContent,
+    TextResourceContents,
     Tool,
 )
 from mcp_types.jsonrpc import INVALID_PARAMS, INVALID_REQUEST
@@ -35,7 +43,8 @@ from starlette.applications import Starlette
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from grenslan import __version__
-from grenslan.contracts.envelope import FAILURE_STATUSES
+from grenslan.contracts import envelope as env
+from grenslan.contracts.envelope import FAILURE_STATUSES, IssueCode
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.server.app_support import (
     IngressSettings,
@@ -51,8 +60,10 @@ from grenslan.server.auth import ApplicationCredential
 from grenslan.server.authenticator import Authenticator, Principal
 from grenslan.server.oauth import TokenPrincipal
 from grenslan.server.security_events import SecurityEvent, SecurityLog
+from grenslan.service.artifact_tools import InlineText, inline_payload
+from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactRefused, ArtifactStore, Delivery, artifact_id_from_uri
 from grenslan.service.context import InvocationContext
-from grenslan.service.dispatch import DispatchKind, ToolDispatcher
+from grenslan.service.dispatch import DispatchKind, DispatchResult, ToolDispatcher, TransferRefused, new_request_id
 from grenslan.service.execution import CancelReason, InvocationCancellation
 
 SUPPORTED_PROTOCOL_VERSION = "2026-07-28"
@@ -111,7 +122,148 @@ def _text_summary(envelope: dict[str, Any]) -> str:
     return f"status={envelope['status']} request_id={envelope['request_id']}; the full envelope is in structuredContent"
 
 
-def build_mcp_server(registry: ToolRegistry, dispatcher: ToolDispatcher, authenticator: Authenticator) -> Server[Any]:
+def _resource_not_found(uri: str) -> MCPError:
+    """The one answer for every artifact URI this context cannot read, so none reveals that an artifact exists."""
+    return MCPError(INVALID_PARAMS, "resource not found", data={"uri": uri})
+
+
+_REVOKED = "the credential is no longer authorized"
+_OVER_READ_LIMIT = (
+    "the artifact is larger than the MCP read limit; download it over HTTPS with artifact_get delivery download"
+)
+_BUSY = "busy; retry later"
+_SHUTTING_DOWN = "the service is shutting down; retry later"
+
+
+class _ArtifactReader:
+    """``resources/read`` of a retained artifact's URI: its whole verified bytes as one contents item.
+
+    The read is admitted as ``artifact_get`` work and tracked for the shutdown
+    drain. Admission, the store's verified delivery and the read all run in one
+    task inside ``run_while_authorized``, so revoking the credential stops the
+    read. An artifact over ``max_read_bytes`` (counted by its base64 size when
+    it is not returned as text) is refused with a pointer to the HTTPS
+    download. Only a read that returned the whole artifact counts as a delivery.
+    """
+
+    def __init__(
+        self, dispatcher: ToolDispatcher, authenticator: Authenticator, store: ArtifactStore, max_read_bytes: int
+    ) -> None:
+        if max_read_bytes < 1:
+            raise ValueError("the MCP read limit must be positive")
+        self._dispatcher = dispatcher
+        self._authenticator = authenticator
+        self._store = store
+        self._limit = max_read_bytes
+
+    async def __call__(
+        self, ctx: ServerRequestContext[Any, Any], params: ReadResourceRequestParams
+    ) -> ReadResourceResult:
+        context, credential, audit = _trusted(ctx)
+        uri = str(params.uri)
+        artifact_id = artifact_id_from_uri(uri)
+        if artifact_id is None:
+            raise _resource_not_found(uri)
+        cancellation = _cancellation(ctx) or InvocationCancellation()
+        try:
+            result = await run_while_authorized(
+                self._authenticator,
+                credential,
+                lambda: self._read(context, artifact_id, uri, cancellation),
+                audit,
+            )
+        except TransferRefused as refused:
+            request_id = new_request_id()
+            refusal = DispatchResult(refused.kind, request_id, env.failed(request_id, issues=[refused.issue]))
+            record_refusal(audit, credential, ARTIFACT_TOOL, refusal)
+            if refused.kind is DispatchKind.RATE_LIMITED:
+                raise MCPError(INVALID_REQUEST, _BUSY) from None
+            if refused.issue.code is IssueCode.PROVIDER_UNAVAILABLE:
+                raise MCPError(INVALID_REQUEST, _SHUTTING_DOWN) from None
+            # Not permitted or not in the profile: answering otherwise would reveal that the artifact exists.
+            raise _resource_not_found(uri) from None
+        except ArtifactRefused as refused:
+            if refused.issue.code is IssueCode.NOT_FOUND:
+                raise _resource_not_found(uri) from None
+            raise MCPError(INVALID_PARAMS, refused.issue.message) from None
+        if result is not None:
+            return result
+        if cancellation.reason is CancelReason.SHUTDOWN:
+            raise MCPError(INVALID_REQUEST, _SHUTTING_DOWN)
+        if cancellation.reason is not None:
+            # Stopped by a disconnect: the client has gone, so this answer is never read.
+            raise MCPError(INVALID_REQUEST, "the request was cancelled")
+        raise MCPError(INVALID_REQUEST, _REVOKED)
+
+    async def _read(
+        self, context: InvocationContext, artifact_id: str, uri: str, cancellation: InvocationCancellation
+    ) -> ReadResourceResult | None:
+        """Admit, verify and read; None when the read was cancelled before it completed.
+
+        A refusal is raised only after the task group has closed, so it reaches the caller unwrapped.
+        """
+        result: ReadResourceResult | None = None
+        refusal: TransferRefused | ArtifactRefused | MCPError | None = None
+        async with anyio.create_task_group() as group:
+
+            async def stop_when_cancelled() -> None:
+                await cancellation.wait()
+                group.cancel_scope.cancel()
+
+            group.start_soon(stop_when_cancelled)
+            try:
+                async with (
+                    self._dispatcher.transfer(ARTIFACT_TOOL, context, cancellation),
+                    self._store.deliver(context, artifact_id) as delivery,
+                ):
+                    result = await self._contents(delivery, uri, cancellation)
+            except (TransferRefused, ArtifactRefused, MCPError) as refused:
+                refusal = refused
+            finally:
+                group.cancel_scope.cancel()
+        if refusal is not None:
+            raise refusal
+        return result
+
+    async def _contents(
+        self, delivery: Delivery, uri: str, cancellation: InvocationCancellation
+    ) -> ReadResourceResult | None:
+        payload = await inline_payload(delivery, self._limit)
+        if payload is None:
+            raise MCPError(INVALID_PARAMS, _OVER_READ_LIMIT)
+        # Verification and reading run in worker threads a drain or disconnect cannot interrupt;
+        # notice them here, before the read counts as a delivery.
+        await anyio.lowlevel.checkpoint()
+        if cancellation.requested():
+            return None
+        contents: TextResourceContents | BlobResourceContents
+        if isinstance(payload, InlineText):
+            contents = TextResourceContents(uri=uri, mime_type=delivery.media_type, text=payload.value)
+        else:
+            contents = BlobResourceContents(uri=uri, mime_type=delivery.media_type, blob=payload.value)
+        delivery.complete()
+        return ReadResourceResult(contents=[contents])
+
+
+async def _list_no_resources(
+    ctx: ServerRequestContext[Any, Any], params: PaginatedRequestParams | None
+) -> ListResourcesResult:
+    """Artifacts are read by the URI a tool returned; they are never enumerated."""
+    _trusted(ctx)
+    return ListResourcesResult(resources=[])
+
+
+def build_mcp_server(
+    registry: ToolRegistry,
+    dispatcher: ToolDispatcher,
+    authenticator: Authenticator,
+    *,
+    artifacts: ArtifactStore | None = None,
+    max_read_bytes: int | None = None,
+) -> Server[Any]:
+    """``artifacts``, when given, is read through ``resources/read`` up to ``max_read_bytes`` per artifact."""
+    if artifacts is not None and max_read_bytes is None:
+        raise ValueError("reading artifacts needs a read limit")
     tools = {
         name: Tool(
             name=name,
@@ -139,7 +291,7 @@ def build_mcp_server(registry: ToolRegistry, dispatcher: ToolDispatcher, authent
             audit,
         )
         if result is None:
-            raise MCPError(INVALID_REQUEST, "the credential is no longer authorized")
+            raise MCPError(INVALID_REQUEST, _REVOKED)
         if result.kind is DispatchKind.UNKNOWN_TOOL or result.envelope is None:
             raise MCPError(INVALID_PARAMS, "unknown tool")
         record_refusal(audit, credential, params.name, result)
@@ -150,7 +302,16 @@ def build_mcp_server(registry: ToolRegistry, dispatcher: ToolDispatcher, authent
             is_error=envelope["status"] in _FAILURE_VALUES,
         )
 
-    return Server("grenslan", version=__version__, on_list_tools=list_tools, on_call_tool=call_tool)
+    if artifacts is None or max_read_bytes is None:
+        return Server("grenslan", version=__version__, on_list_tools=list_tools, on_call_tool=call_tool)
+    return Server(
+        "grenslan",
+        version=__version__,
+        on_list_tools=list_tools,
+        on_call_tool=call_tool,
+        on_list_resources=_list_no_resources,
+        on_read_resource=_ArtifactReader(dispatcher, authenticator, artifacts, max_read_bytes),
+    )
 
 
 class McpGate:
@@ -262,9 +423,12 @@ def build_mcp_app(
     authenticator: Authenticator,
     settings: IngressSettings,
     security: SecurityLog,
+    *,
+    artifacts: ArtifactStore | None = None,
+    max_read_bytes: int | None = None,
 ) -> tuple[ASGIApp, Any]:
     """Return the gated MCP ASGI app and an async context manager for its lifespan."""
-    server = build_mcp_server(registry, dispatcher, authenticator)
+    server = build_mcp_server(registry, dispatcher, authenticator, artifacts=artifacts, max_read_bytes=max_read_bytes)
     # Host and Origin are enforced for every route by the outer request gate.
     sdk_app: Starlette = server.streamable_http_app(
         stateless_http=True,
