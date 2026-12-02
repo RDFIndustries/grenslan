@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable, Coroutine, Mapping
 from typing import Any, cast
 
+import anyio
 import pytest
 from retrieval_fixtures import Cancel, limits
 
@@ -467,6 +468,28 @@ async def test_browser_lost_during_attach_interrupts_the_create_and_cleans_up() 
     assert (await provider.close_session(handle, execution())).issues[0].code == "not_found"
     controller.attach_gate = None
     await open_session(provider)  # the slot was released
+
+
+async def test_a_close_cancelled_by_a_cancel_scope_waits_out_the_ending_without_spinning() -> None:
+    held_seconds = 0.5
+    provider, engine, controller = await ready()
+    handle = await open_session(provider)
+    controller.detach_release = asyncio.Event()
+    asyncio.get_running_loop().call_later(held_seconds, controller.detach_release.set)
+    escaped = False
+    started = time.process_time()
+    try:
+        with anyio.move_on_after(0.01) as scope:
+            await provider.close_session(handle, execution())
+    except asyncio.CancelledError:
+        escaped = True
+    used = time.process_time() - started
+    # A cancel scope re-delivers its cancellation on every loop cycle; waiting must not turn that into a busy loop.
+    assert used < held_seconds / 5
+    # The scope's own cancellation is re-raised, so the scope recognises and absorbs it.
+    assert not escaped
+    assert scope.cancelled_caught
+    assert handle in engine.terminated
 
 
 async def test_shutdown_cut_off_by_its_deadline_still_stops_every_worker() -> None:

@@ -239,6 +239,31 @@ def _stopped(reason: CancelReason) -> SessionAnswer:
     return _failed(issue, _STOPPED_OUTCOMES[status])
 
 
+async def _outlast(
+    future: asyncio.Future[Any], on_cancel: Callable[[], None] | None = None
+) -> asyncio.CancelledError | None:
+    """Wait for ``future`` to finish even if this task is cancelled meanwhile; returns that cancellation, if any.
+
+    Once cancelled, the wait goes on in a shielded cancel scope: an anyio cancel
+    scope re-delivers its cancellation on every event loop cycle, so catching it
+    and waiting again would spin. The caller re-raises the returned cancellation
+    itself, so the scope that sent it recognises it.
+    """
+    cancelled: asyncio.CancelledError | None = None
+    while not future.done():
+        try:
+            if cancelled is None:
+                await asyncio.shield(future)
+            else:
+                with anyio.CancelScope(shield=True):
+                    await asyncio.wait((future,))
+        except asyncio.CancelledError as error:
+            cancelled = cancelled or error
+            if on_cancel is not None:
+                on_cancel()
+    return cancelled
+
+
 def _public(issue: pc.Issue, provider_id: str) -> Issue:
     return Issue(
         IssueCode(issue.code),
@@ -321,8 +346,8 @@ class BrowserSessionStore:
 
         if result.outcome != "completed" or not isinstance(result.value, pc.BrowserSession):
             del self._live[session.session_id]
-            if outer_cancelled:
-                raise asyncio.CancelledError
+            if outer_cancelled is not None:
+                raise outer_cancelled
             if reason is not None:
                 return _stopped(reason)
             issues = tuple(_public(issue, provider_id) for issue in result.issues)
@@ -333,12 +358,12 @@ class BrowserSessionStore:
 
         session.handle = result.value.handle
         session.profile_id = result.value.profile_id
-        if outer_cancelled or reason is not None or self._closed or session.discarded:
+        if outer_cancelled is not None or reason is not None or self._closed or session.discarded:
             # Nobody will receive this session: close it at the provider and forget it.
             session.discarded = True
             await self._wait_out(self._end(session, "closed", request_id=invocation.request_id))
-            if outer_cancelled:
-                raise asyncio.CancelledError
+            if outer_cancelled is not None:
+                raise outer_cancelled
             if reason is not None:
                 return _stopped(reason)
             if self._closed:
@@ -409,24 +434,17 @@ class BrowserSessionStore:
         call: asyncio.Future[pc.ProviderResult[pc.BrowserSession]],
         source: InvocationCancellation,
         target: _Cancellation,
-    ) -> bool:
-        """Wait for ``call`` to finish, forwarding cancellation to the provider; True if this task was cancelled.
+    ) -> asyncio.CancelledError | None:
+        """Wait for ``call`` to finish, forwarding cancellation to the provider; returns this task's cancellation.
 
         The call is never abandoned: a session it opens after a cancellation
         must still be closed, so the wait continues until it answers.
         """
         forward = asyncio.ensure_future(self._forward(source, target))
-        cancelled = False
         try:
-            while not call.done():
-                try:
-                    await asyncio.shield(call)
-                except asyncio.CancelledError:
-                    cancelled = True
-                    target.cancel()
+            return await _outlast(call, target.cancel)
         finally:
             forward.cancel()
-        return cancelled
 
     @staticmethod
     async def _forward(source: InvocationCancellation, target: _Cancellation) -> None:
@@ -436,14 +454,9 @@ class BrowserSessionStore:
     @staticmethod
     async def _wait_out(task: asyncio.Task[None]) -> None:
         """Wait for ``task`` even if this task is cancelled meanwhile; then re-raise that cancellation."""
-        cancelled = False
-        while not task.done():
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                cancelled = True
-        if cancelled:
-            raise asyncio.CancelledError
+        cancelled = await _outlast(task)
+        if cancelled is not None:
+            raise cancelled
 
     # Close and expiry
 

@@ -35,6 +35,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+import anyio
+
 from grenslan import __version__
 from grenslan.browser.controller import (
     CONTROLLER_ID,
@@ -116,15 +118,24 @@ def _unsuccessful(result: ProviderResult[Any]) -> ProviderResult[Any]:
 
 
 async def _wait_out(future: asyncio.Future[BrowserSession]) -> BrowserSession:
-    """Wait for ``future`` even if this task is cancelled meanwhile; then re-raise that cancellation."""
-    cancelled = False
+    """Wait for ``future`` even if this task is cancelled meanwhile; then re-raise that cancellation.
+
+    Once cancelled, the wait goes on in a shielded cancel scope: an anyio cancel scope re-delivers its
+    cancellation on every event loop cycle, so catching it and waiting again would spin. The original
+    cancellation is re-raised so the scope that sent it recognises it.
+    """
+    cancelled: asyncio.CancelledError | None = None
     while not future.done():
         try:
-            await asyncio.shield(future)
-        except asyncio.CancelledError:
-            cancelled = True
-    if cancelled:
-        raise asyncio.CancelledError
+            if cancelled is None:
+                await asyncio.shield(future)
+            else:
+                with anyio.CancelScope(shield=True):
+                    await asyncio.wait((future,))
+        except asyncio.CancelledError as error:
+            cancelled = cancelled or error
+    if cancelled is not None:
+        raise cancelled
     return future.result()
 
 

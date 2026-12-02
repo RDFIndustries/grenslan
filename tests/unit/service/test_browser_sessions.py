@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -295,6 +296,34 @@ async def test_a_cancelled_create_closes_the_provider_session_and_releases_the_s
     h.fake.create_gate.set()
     with pytest.raises(asyncio.CancelledError):
         await task
+    assert h.fake.closed == h.fake.handles
+    assert len(h.fake.handles) == 1
+    h.fake.create_gate = None
+    await h.open()
+
+
+async def test_a_create_cancelled_by_a_cancel_scope_waits_out_the_provider_without_spinning(
+    providers_and_fake: Any,
+) -> None:
+    held_seconds = 0.5
+    h = build(providers_and_fake, limits(per_context=1))
+    h.fake.create_gate = asyncio.Event()
+    asyncio.get_running_loop().call_later(held_seconds, h.fake.create_gate.set)
+    escaped = False
+    started = time.process_time()
+    try:
+        with anyio.move_on_after(0.01) as scope:
+            await h.create()
+    except asyncio.CancelledError:
+        escaped = True
+    used = time.process_time() - started
+    # A cancel scope re-delivers its cancellation on every loop cycle; waiting must not turn that into a busy loop.
+    assert used < held_seconds / 5
+    # The scope's own cancellation is re-raised, so the scope recognises and absorbs it.
+    assert not escaped
+    assert scope.cancelled_caught
+    _, context = h.fake.created[0]
+    assert context.cancellation.requested()
     assert h.fake.closed == h.fake.handles
     assert len(h.fake.handles) == 1
     h.fake.create_gate = None
