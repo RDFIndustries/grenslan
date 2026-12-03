@@ -55,6 +55,7 @@ class Routes:
     stopping: threading.Event = field(default_factory=threading.Event)
     handlers: set[threading.Thread] = field(default_factory=set)
     connections: int = 0
+    failed_handshakes: int = 0
     groups: list[str | None] = field(default_factory=list)
 
 
@@ -63,7 +64,6 @@ class _Handler(BaseHTTPRequestHandler):
 
     def setup(self) -> None:
         super().setup()
-        self.routes.connections += 1
         if isinstance(self.request, ssl.SSLSocket):
             self.routes.groups.append(self.request.group())
 
@@ -137,12 +137,14 @@ def fixture_server(
     ``tls_maximum`` caps the version the server offers. ``groups`` restricts
     its key-exchange groups, for example ``"X25519"`` for a classical-only
     peer; ``routes.groups`` records the group each connection negotiated and
-    ``routes.connections`` counts connections.
+    ``routes.connections`` counts every accepted connection and
+    ``routes.failed_handshakes`` those whose TLS handshake failed.
     """
     routes = Routes()
     handler = type("Handler", (_Handler,), {"routes": routes})
-    server_class = _IPv6Server if ":" in host else ThreadingHTTPServer
+    server_class = _IPv6Server if ":" in host else _CountingServer
     server = server_class((host, port), handler)
+    server.routes = routes
     if tls is not None:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2 if tls_maximum is None else ssl.TLSVersion.MINIMUM_SUPPORTED
@@ -153,7 +155,7 @@ def fixture_server(
         if groups is not None:
             context.set_groups(groups)
         context.load_cert_chain(str(tls.cert_file), str(tls.key_file))
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server.tls_context = context
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -171,7 +173,30 @@ _HANDLER_STOP_SECONDS = 5.0
 """How long a stopping server waits for its handler threads; a handler still reading a request may stay longer."""
 
 
-class _IPv6Server(ThreadingHTTPServer):
+class _CountingServer(ThreadingHTTPServer):
+    """Counts every accepted TCP connection, and every TLS handshake that fails, before any request is read.
+
+    The TLS handshake happens here rather than on a wrapped listening socket,
+    so that an attempt whose handshake fails is still counted.
+    """
+
+    routes: Routes
+    tls_context: ssl.SSLContext | None = None
+
+    def get_request(self) -> tuple[socket.socket, object]:
+        raw, address = self.socket.accept()
+        self.routes.connections += 1
+        if self.tls_context is None:
+            return raw, address
+        try:
+            return self.tls_context.wrap_socket(raw, server_side=True), address
+        except OSError:
+            self.routes.failed_handshakes += 1
+            raw.close()
+            raise
+
+
+class _IPv6Server(_CountingServer):
     address_family = socket.AF_INET6
 
 

@@ -431,7 +431,22 @@ async def test_outbound_completes_with_a_classical_only_server(tls: TlsMaterial)
             response = await outbound.request("GET", f"https://fixture.test:{running.port}/", timeout=5)
     assert response.status == 200
     assert running.routes.connections == 1
+    assert running.routes.failed_handshakes == 0
     assert running.routes.groups == ["x25519"]
+
+
+@pytest.mark.gate("F-G03")
+async def test_the_fixture_counts_a_failed_handshake_as_an_attempt(tls: TlsMaterial) -> None:
+    with fixture_server(tls, tls_maximum=ssl.TLSVersion.TLSv1_2) as running:
+        resolver = StaticResolver({"fixture.test": LOOPBACK})
+        trust = outbound_ssl_context(str(tls.ca_file))
+        trust.minimum_version = ssl.TLSVersion.TLSv1_3
+        async with client(scope(dest("fixture.test", running.port, "https")), resolver, ssl_context=trust) as outbound:
+            with pytest.raises(OutboundError):
+                await outbound.request("GET", f"https://fixture.test:{running.port}/", timeout=5)
+    assert running.routes.connections == 1
+    assert running.routes.failed_handshakes == 1
+    assert running.routes.groups == []
 
 
 @pytest.mark.gate("F-G03")
