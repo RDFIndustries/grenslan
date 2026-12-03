@@ -18,6 +18,10 @@ leaves the provider unavailable with one issue naming the step or every
 rejected profile. The probe's worker is stopped in the background, and
 ``shutdown`` waits for that stop.
 
+When the instance has a ``private_ca_ref``, ``initialize`` reads it before the probe and every worker then
+trusts those certificates in addition to Chromium's public roots; a reference that cannot be used leaves the
+provider unavailable. The certificates live in a private temporary directory that ``shutdown`` removes.
+
 Engine and controller are chosen from a fixed table; nothing is loaded by
 name. Playwright and the worker module are imported only when an instance is
 created, so this module imports without the optional ``browser`` extra.
@@ -27,10 +31,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import secrets
+import shutil
+import tempfile
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -51,6 +58,7 @@ from grenslan.browser.profiles import (
     select_profile,
     user_agent_problem,
 )
+from grenslan.config.secrets import SecretUnavailable
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
     MAX_ISSUE_MESSAGE_CHARS,
@@ -79,8 +87,8 @@ SUPPORTED_PLATFORMS = ("linux-x86_64",)
 KNOWN_LIMITATIONS = (
     "Profiles may set only these properties: " + ", ".join(SUPPORTED_PROFILE_PROPERTIES) + ".",
     "A profile without user_agent keeps the engine's own user agent, which names HeadlessChrome.",
-    "Destinations whose certificates chain to a private CA are not trusted; "
-    "browsers trust only Chromium's built-in public roots.",
+    "Destinations whose certificates chain to a private CA are not trusted unless the operator approves that CA "
+    "with browser.private_ca_ref; otherwise browsers trust only Chromium's built-in public roots.",
     "max_memory_bytes is not enforced for browser workers (G13); each browser process is limited to "
     "a 2 GiB data segment and a 512 MB JavaScript heap.",
     "A session whose browser is lost ends interrupted and is never relaunched.",
@@ -169,8 +177,11 @@ class BrowserProvider:
         profiles: Mapping[str, BrowserProfile],
         engine: ChromiumEngine,
         controller: PlaywrightController,
+        private_ca: Callable[[], str] | None = None,
     ) -> None:
         self._settings = settings
+        self._read_private_ca = private_ca
+        self._ca_directory: Path | None = None
         self._profiles = profiles
         self._engine = engine
         self._controller = controller
@@ -196,7 +207,7 @@ class BrowserProvider:
         )
 
     async def initialize(self, context: LifecycleContext) -> ProviderResult[Health]:
-        self._health = await self._probe(context)
+        self._health = self._trust_private_ca() or await self._probe(context)
         if self._health.state != "ready":
             return ProviderResult("failed", self._health, self._health.issues)
         return ProviderResult("completed", self._health)
@@ -218,6 +229,7 @@ class BrowserProvider:
             await self._engine.terminate_all()
         while self._tasks:
             await asyncio.gather(*list(self._tasks))
+        self._remove_private_ca()
         return ProviderResult("completed", None)
 
     def profile_selection(self, requested: str | None) -> BrowserProfile:
@@ -335,6 +347,41 @@ class BrowserProvider:
         task.add_done_callback(self._tasks.discard)
         return task
 
+    # Private CA
+
+    def _trust_private_ca(self) -> Health | None:
+        """Make every worker trust the instance's private CA; ``None`` on success, else the unavailable health.
+
+        The certificates are written to a file only this process can read, which each worker imports into its
+        own trust store. The reference's text names the secret, never its contents.
+        """
+        if self._read_private_ca is None:
+            return None
+        try:
+            pem = self._read_private_ca()
+            self._ca_directory = Path(tempfile.mkdtemp(prefix="grenslan-browser-ca-"))
+            path = self._ca_directory / "private-ca.pem"
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "w", encoding="ascii") as file:
+                file.write(pem)
+            self._engine.trust((path,))
+        except SecretUnavailable as error:
+            return _unavailable(
+                "provider_unavailable",
+                f"the browser provider's private CA (/browser/private_ca_ref) could not be used: {error}",
+            )
+        except (OSError, UnicodeError) as error:
+            logger.warning("browser private CA could not be installed (%s)", type(error).__name__)
+            return _unavailable(
+                "internal_error", "the browser provider's private CA (/browser/private_ca_ref) could not be installed"
+            )
+        return None
+
+    def _remove_private_ca(self) -> None:
+        if self._ca_directory is not None:
+            shutil.rmtree(self._ca_directory, ignore_errors=True)
+            self._ca_directory = None
+
     # Probe
 
     async def _probe(self, context: LifecycleContext) -> Health:
@@ -423,7 +470,13 @@ def create(instance: InstanceSettings) -> BrowserProvider:
         NetworkPolicy.from_scope(instance.network_scope, retrieval=True),
         resolver=instance.resolver,
     )
-    return BrowserProvider(settings=settings, profiles=profiles, engine=engine, controller=PlaywrightController(engine))
+    return BrowserProvider(
+        settings=settings,
+        profiles=profiles,
+        engine=engine,
+        controller=PlaywrightController(engine),
+        private_ca=instance.private_ca,
+    )
 
 
 def implementation() -> Implementation:

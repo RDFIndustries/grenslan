@@ -34,6 +34,8 @@ from grenslan.providers.contract import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from playwright.async_api import Browser
 
     from grenslan.browser.worker import WorkerSettings
@@ -121,6 +123,10 @@ class ChromiumEngine:
         self._sessions: dict[str, _Session] = {}
         self._starting: dict[str, _Launch] = {}
         self._closed = False
+
+    def trust(self, anchors: tuple[Path, ...]) -> None:
+        """Replace the CA certificate files that workers launched from now on trust besides the public roots."""
+        self._settings = dataclasses.replace(self._settings, trust_anchors=anchors)
 
     async def launch(self, request: EngineLaunch, context: ProviderExecutionContext) -> ProviderResult[EngineHandle]:
         return await self.launch_within(request, context.deadline_monotonic, context.cancellation)

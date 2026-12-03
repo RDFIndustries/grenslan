@@ -8,8 +8,10 @@ asks of them.
 from __future__ import annotations
 
 import asyncio
+import stat
 import time
 from collections.abc import Callable, Coroutine, Mapping
+from pathlib import Path
 from typing import Any, cast
 
 import anyio
@@ -21,6 +23,7 @@ from grenslan.browser.controller import SUPPORTED_PROFILE_PROPERTIES, Playwright
 from grenslan.browser.engine import ChromiumEngine
 from grenslan.browser.profiles import ObservedIdentity, ProfileNotAllowed
 from grenslan.browser.provider import BrowserProvider
+from grenslan.config.secrets import SecretUnavailable
 from grenslan.providers.contract import (
     BrowserProfile,
     BrowserSession,
@@ -81,6 +84,14 @@ class FakeEngine:
         self.running: set[str] = set()
         self.closed = False
         self._stopping: dict[str, asyncio.Event] = {}
+        self.trusted: list[tuple[Path, ...]] = []
+        self.trust_files: list[tuple[str, int]] = []
+        self.events: list[str] = []
+
+    def trust(self, anchors: tuple[Path, ...]) -> None:
+        self.events.append("trust")
+        self.trusted.append(anchors)
+        self.trust_files.append((anchors[0].read_text(), stat.S_IMODE(anchors[0].stat().st_mode)))
 
     async def launch(self, request: EngineLaunch, context: ProviderExecutionContext) -> ProviderResult[EngineHandle]:
         return await self.launch_within(request, context.deadline_monotonic, context.cancellation)
@@ -89,6 +100,7 @@ class FakeEngine:
         self, request: EngineLaunch, deadline_monotonic: float, cancellation: Any
     ) -> ProviderResult[EngineHandle]:
         self.launches.append(request)
+        self.events.append("launch")
         self.deadlines.append(deadline_monotonic)
         if self.closed:
             return ProviderResult("failed", None, (Issue("provider_unavailable", "shut down"),))
@@ -211,6 +223,7 @@ def build(
     engine: FakeEngine | None = None,
     controller: FakeController | None = None,
     profiles: Mapping[str, BrowserProfile] = PROFILES,
+    private_ca: Callable[[], str] | None = None,
     **overrides: Any,
 ) -> tuple[BrowserProvider, FakeEngine, FakeController]:
     engine = engine or FakeEngine()
@@ -220,6 +233,7 @@ def build(
         profiles=profiles,
         engine=cast(ChromiumEngine, engine),
         controller=cast(PlaywrightController, controller),
+        private_ca=private_ca,
     )
     return provider, engine, controller
 
@@ -671,3 +685,66 @@ async def test_health_at_capacity_is_degraded() -> None:
     assert health.issues[0].code == "resource_limit"
     await provider.close_session(handle, execution())
     assert (await provider.health(lifecycle())).state == "ready"
+
+
+# Private CA
+
+CA_PEM = "-----BEGIN CERTIFICATE-----\nMIIBprivate\n-----END CERTIFICATE-----\n"
+
+
+async def test_initialize_trusts_the_private_ca_for_every_worker() -> None:
+    provider, engine, _ = build(private_ca=lambda: CA_PEM)
+    result = await provider.initialize(lifecycle())
+    assert result.value is not None
+    assert result.value.state == "ready"
+    (anchors,) = engine.trusted
+    assert len(anchors) == 1
+    assert engine.trust_files == [(CA_PEM, 0o600)]
+    assert stat.S_IMODE(anchors[0].parent.stat().st_mode) == 0o700
+    assert engine.events[:2] == ["trust", "launch"]
+    await provider.shutdown(lifecycle())
+
+
+async def test_without_a_private_ca_nothing_is_trusted_beyond_the_defaults() -> None:
+    provider, engine, _ = await ready()
+    assert engine.trusted == []
+    await provider.shutdown(lifecycle())
+
+
+async def test_an_unusable_private_ca_leaves_the_provider_unavailable() -> None:
+    def unreadable() -> str:
+        raise SecretUnavailable("the CA bundle 'lab-ca' is not PEM CA certificates")
+
+    provider, engine, _ = build(private_ca=unreadable)
+    result = await provider.initialize(lifecycle())
+    assert result.outcome == "failed"
+    assert result.value is not None
+    assert result.value.state == "unavailable"
+    (issue,) = result.value.issues
+    assert issue.code == "provider_unavailable"
+    assert "/browser/private_ca_ref" in issue.message
+    assert "'lab-ca'" in issue.message
+    assert not engine.launches
+    assert engine.trusted == []
+    refused = await provider.create_session(request(), execution())
+    assert refused.issues[0].code == "provider_unavailable"
+    await provider.shutdown(lifecycle())
+
+
+async def test_shutdown_removes_the_private_ca_file() -> None:
+    provider, engine, _ = await ready(private_ca=lambda: CA_PEM)
+    (anchors,) = engine.trusted
+    assert anchors[0].is_file()
+    await provider.shutdown(lifecycle())
+    assert not anchors[0].parent.exists()
+
+
+async def test_shutdown_removes_the_private_ca_file_after_a_failed_probe() -> None:
+    engine = FakeEngine(result=ProviderResult("failed", None, (Issue("provider_unavailable", "no launch"),)))
+    provider, engine, _ = build(engine, private_ca=lambda: CA_PEM)
+    result = await provider.initialize(lifecycle())
+    assert result.outcome == "failed"
+    (anchors,) = engine.trusted
+    assert anchors[0].is_file()
+    await provider.shutdown(lifecycle())
+    assert not anchors[0].parent.exists()

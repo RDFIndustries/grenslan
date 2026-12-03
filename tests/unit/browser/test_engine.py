@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -439,3 +440,13 @@ def test_importing_the_engine_needs_no_playwright() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False
     )
     assert completed.returncode == 0, completed.stderr
+
+
+async def test_trust_applies_to_later_launches_only() -> None:
+    factory = Factory()
+    chromium = engine(factory)
+    await chromium.launch_within(launch("h1"), time.monotonic() + 10, Cancel())
+    anchors = (Path("/run/ca/private-ca.pem"),)
+    chromium.trust(anchors)
+    await chromium.launch_within(launch("h2"), time.monotonic() + 10, Cancel())
+    assert [worker.settings.trust_anchors for worker in factory.workers] == [(), anchors]

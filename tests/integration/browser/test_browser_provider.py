@@ -53,6 +53,7 @@ from grenslan.browser.provider import BrowserProvider
 from grenslan.browser.sandbox import read_processes, sandbox_problems
 from grenslan.browser.worker import BrowserWorker, WorkerSettings
 from grenslan.config.provider_config import validate_provider_config
+from grenslan.config.secrets import SecretStore
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.contract import (
@@ -754,10 +755,12 @@ def registry_config() -> dict[str, Any]:
     return data
 
 
-def registered(lab: Lab) -> tuple[BrowserProvider, BrowserProfile]:
+def registered(
+    lab: Lab, data: dict[str, Any] | None = None, secrets: SecretStore | None = None
+) -> tuple[BrowserProvider, BrowserProfile]:
     registry = builtin_registry()
-    config = validate_provider_config(registry_config(), registry.specs())
-    provider, description = registry.create("browser", config, resolver=lab.resolver)
+    config = validate_provider_config(data or registry_config(), registry.specs())
+    provider, description = registry.create("browser", config, secrets, resolver=lab.resolver)
     assert isinstance(provider, BrowserProvider)
     assert [capability.capability for capability in description.capabilities] == ["browser.session"]
     return provider, provider.profile_selection(None)
@@ -907,3 +910,74 @@ def test_measure_session_startup_and_memory(pytestconfig: pytest.Config) -> None
     assert len(result["sessions"]) == MEASURED_SESSIONS
     assert all(seconds > 0 for seconds in startups), startups
     assert all(size > 0 for size in rss), rss
+
+
+def lab_scope_config(*, private_ca_ref: str | None) -> dict[str, Any]:
+    """``registry_config()`` with a scope listing only the lab's HTTPS origin, and optionally a private CA."""
+    data = registry_config()
+    data["network_scopes"]["browser_web"] = {
+        "public_web": False,
+        "allow_outbound_http": False,
+        "destinations": [{"scheme": "https", "host": "allowed.test", "port": PORT}],
+    }
+    if private_ca_ref is not None:
+        data["providers"]["browser"]["browser"]["private_ca_ref"] = private_ca_ref
+    return data
+
+
+def lab_secrets(lab: Lab, work: Path) -> SecretStore:
+    """A secrets directory holding the lab's CA certificate as ``lab-ca``."""
+    directory = work / "secrets"
+    directory.mkdir()
+    directory.chmod(0o700)
+    (directory / "lab-ca").write_bytes(lab.tls.ca_file.read_bytes())
+    (directory / "lab-ca").chmod(0o400)
+    return SecretStore(directory)
+
+
+@pytest.mark.gate("R-G06")
+def test_a_registered_provider_trusts_its_private_ca() -> None:
+    """A page served with a certificate from the approved private CA loads in a session of the provider."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        with tempfile.TemporaryDirectory(prefix="grenslan-ca-secrets-") as work:
+            secrets = lab_secrets(lab, Path(work))
+            provider, profile = registered(lab, lab_scope_config(private_ca_ref="lab-ca"), secrets)
+            try:
+                started = await provider.initialize(lifecycle())
+                assert started.outcome == "completed", started.issues
+                session = await open_session(provider, profile)
+                page = await provider._controller.context(session.handle).new_page()
+                response = await page.goto(lab.page("/ca"))
+                return {"status": response.status if response else None, "seen": lab.count("/ca")}
+            finally:
+                await provider.shutdown(lifecycle())
+
+    result = in_lab(scenario)
+    assert result == {"status": 200, "seen": 1}
+
+
+@pytest.mark.gate("R-G06")
+def test_without_the_private_ca_the_lab_certificate_is_refused() -> None:
+    """The same page is refused with a certificate error, and the server sees no request for it."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        provider, profile = registered(lab, lab_scope_config(private_ca_ref=None))
+        try:
+            started = await provider.initialize(lifecycle())
+            assert started.outcome == "completed", started.issues
+            session = await open_session(provider, profile)
+            page = await provider._controller.context(session.handle).new_page()
+            url = lab.page("/ca")
+            try:
+                await page.goto(url)
+            except Error as error:
+                refused = "ERR_CERT" in str(error)
+            else:
+                refused = False
+            return {"refused": refused, "seen": lab.count("/ca")}
+        finally:
+            await provider.shutdown(lifecycle())
+
+    result = in_lab(scenario)
+    assert result == {"refused": True, "seen": 0}

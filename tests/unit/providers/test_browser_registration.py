@@ -20,11 +20,14 @@ from grenslan.browser import provider as browser_provider
 from grenslan.browser.provider import BrowserProvider
 from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import validate_provider_config
+from grenslan.config.secrets import SecretStore, SecretUnavailable
 from grenslan.network.backend import system_resolver
 from grenslan.providers import registry as registry_module
 from grenslan.providers.builtin import builtin_implementations, builtin_registry
 from grenslan.providers.manifest import Manifest, load_manifest, verify_manifest
 from grenslan.providers.registry import ConfigurationProblem, InstanceSettings, ProviderRegistrationError
+
+from tls_fixtures import make_tls_material
 
 SAMPLE = Path(__file__).parents[3] / "examples" / "providers.yaml"
 BINARY = load_manifest(browser_provider.MANIFEST).data["files"][0]["path"]
@@ -153,6 +156,46 @@ def test_the_factory_needs_a_network_scope_and_takes_no_endpoint_or_credential(
 def test_enabled_browser_provider_without_the_binary_fails_registration_naming_the_file() -> None:
     with pytest.raises(ProviderRegistrationError, match=f"pinned file {BINARY} cannot be read"):
         create(with_browser())
+
+
+def captured_instance(monkeypatch: pytest.MonkeyPatch, secrets: SecretStore | None, **browser: Any) -> InstanceSettings:
+    """The ``InstanceSettings`` the registry hands the browser factory for a browser block."""
+    seen: list[InstanceSettings] = []
+    registry = builtin_registry()
+    real = registry._by_id["browser"]
+
+    def factory(instance: InstanceSettings) -> BrowserProvider:
+        seen.append(instance)
+        return real.factory(instance)
+
+    registry._by_id["browser"] = dataclasses.replace(real, factory=factory)
+    monkeypatch.setattr(registry_module, "verify_manifest", lambda *args, **kwargs: None)
+    config = validate_provider_config(with_browser(**browser), registry.specs())
+    registry.create("browser", config, secrets, resolver=system_resolver)
+    return seen[0]
+
+
+def test_registry_passes_a_browser_private_ca_reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "tls").mkdir()
+    pem = make_tls_material(tmp_path / "tls").ca_file.read_text()
+    secrets_directory = tmp_path / "secrets"
+    secrets_directory.mkdir(mode=0o700)
+    (secrets_directory / "lab-ca").write_text(pem)
+    (secrets_directory / "lab-ca").chmod(0o600)
+    instance = captured_instance(monkeypatch, SecretStore(secrets_directory), private_ca_ref="lab-ca")
+    assert instance.private_ca is not None
+    assert instance.private_ca() == pem
+
+
+def test_a_browser_private_ca_reader_reports_a_missing_secrets_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    instance = captured_instance(monkeypatch, None, private_ca_ref="lab-ca")
+    assert instance.private_ca is not None
+    with pytest.raises(SecretUnavailable, match="no secrets directory"):
+        instance.private_ca()
+
+
+def test_a_browser_without_a_private_ca_reference_has_no_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert captured_instance(monkeypatch, None).private_ca is None
 
 
 def test_a_disabled_browser_provider_is_not_verified() -> None:

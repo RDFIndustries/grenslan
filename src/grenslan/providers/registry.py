@@ -92,8 +92,10 @@ class InstanceSettings:
     be read; factories must not call it, because reading is I/O and belongs
     in ``initialize``.
 
-    ``private_ca`` is set likewise when the endpoint has a ``private_ca_ref``;
-    calling it returns the checked PEM bundle that alone verifies the endpoint.
+    ``private_ca`` is set likewise when the endpoint or the browser block has
+    a ``private_ca_ref`` (a provider has one or the other, never both);
+    calling it returns the checked PEM bundle. For an endpoint it alone
+    verifies the endpoint; a browser trusts it in addition to its public roots.
 
     ``browser_profiles`` is the configuration's validated ``browser_profiles``
     map, from which a browser instance takes its allowed profiles.
@@ -199,7 +201,7 @@ def _secret_reader(
 
 
 def _ca_reader(settings: Mapping[str, Any], secrets: SecretStore | None) -> Callable[[], str] | None:
-    reference = settings.get("endpoint", {}).get("private_ca_ref")
+    reference = settings.get("endpoint", {}).get("private_ca_ref") or settings.get("browser", {}).get("private_ca_ref")
     if reference is None:
         return None
 
