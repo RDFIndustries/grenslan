@@ -62,6 +62,7 @@ from grenslan.config.secrets import SecretUnavailable
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
     MAX_ISSUE_MESSAGE_CHARS,
+    BrowserPage,
     BrowserProfile,
     BrowserSession,
     BrowserSessionRequest,
@@ -72,6 +73,7 @@ from grenslan.providers.contract import (
     Issue,
     IssueCode,
     LifecycleContext,
+    Navigation,
     Outcome,
     ProviderDescription,
     ProviderExecutionContext,
@@ -92,6 +94,10 @@ KNOWN_LIMITATIONS = (
     "max_memory_bytes is not enforced for browser workers (G13); each browser process is limited to "
     "a 2 GiB data segment and a 512 MB JavaScript heap.",
     "A session whose browser is lost ends interrupted and is never relaunched.",
+)
+NAVIGATION_LIMITATIONS = (
+    "A browser session has one page; a popup the page opens is closed and reported.",
+    "Selector readiness looks only in the main frame, never inside frames or shadow roots.",
 )
 SETTINGS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": False, "properties": {}}
 
@@ -114,6 +120,10 @@ def _issue(code: IssueCode, message: str, *, retryable: bool = False) -> Issue:
 
 def _failed(code: IssueCode, message: str, outcome: Outcome = "failed", **options: Any) -> ProviderResult[Any]:
     return ProviderResult(outcome, None, (_issue(code, message, **options),))
+
+
+def _ended() -> ProviderResult[Any]:
+    return _failed("interrupted", "the browser session has ended", "interrupted")
 
 
 def _unavailable(code: IssueCode, message: str) -> Health:
@@ -168,7 +178,7 @@ class _Session:
 
 
 class BrowserProvider:
-    """A ``BrowserProvider`` offering ``browser.session`` over one engine and controller pair."""
+    """A ``BrowserProvider`` offering ``browser.session`` and ``browser.navigate`` over one engine and controller."""
 
     def __init__(
         self,
@@ -201,7 +211,10 @@ class BrowserProvider:
             family="browser",
             contract_version="1.0",
             implementation_version=__version__,
-            capabilities=(CapabilityDeclaration(capability="browser.session", limitations=KNOWN_LIMITATIONS),),
+            capabilities=(
+                CapabilityDeclaration(capability="browser.session", limitations=KNOWN_LIMITATIONS),
+                CapabilityDeclaration(capability="browser.navigate", limitations=NAVIGATION_LIMITATIONS),
+            ),
             supported_platforms=SUPPORTED_PLATFORMS,
             dependency_manifest_id=IMPLEMENTATION_ID,
         )
@@ -272,6 +285,23 @@ class BrowserProvider:
         if record is None or not record.opened:
             return _failed("not_found", "no browser session has this handle")
         return ProviderResult("completed", await _wait_out(self._end(record, "closed")))
+
+    async def navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]:
+        record = self._sessions.get(request.session)
+        if record is None:
+            final = self._final.get(request.session)
+            if final is not None and final.state == "interrupted":
+                return _ended()
+            return _failed("not_found", "no open browser session has this handle")
+        if not record.opened:
+            return _failed("not_found", "no open browser session has this handle")
+        if record.ending is not None:
+            return _ended()
+        try:
+            return await self._controller.navigate(request, context)
+        except Exception as error:  # noqa: BLE001 - controller failures are contained
+            logger.warning("browser navigation failed (%s)", type(error).__name__)
+            return _failed("internal_error", "the browser navigation failed unexpectedly")
 
     def _refusal(self, request: BrowserSessionRequest) -> ProviderResult[BrowserSession] | None:
         if self._closed:

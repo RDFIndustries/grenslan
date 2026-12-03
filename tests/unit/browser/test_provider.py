@@ -26,6 +26,7 @@ from grenslan.browser.provider import BrowserProvider
 from grenslan.config.secrets import SecretUnavailable
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
+    BrowserPage,
     BrowserProfile,
     BrowserSession,
     BrowserSessionRequest,
@@ -33,6 +34,7 @@ from grenslan.providers.contract import (
     EngineLaunch,
     Issue,
     LifecycleContext,
+    Navigation,
     ProviderExecutionContext,
     ProviderResult,
 )
@@ -171,6 +173,15 @@ class FakeController:
         self.attaching = asyncio.Event()
         self.detach_release: asyncio.Event | None = None
         self.detaching = asyncio.Event()
+        self.navigations: list[Navigation] = []
+        self.navigate_error: Exception | None = None
+
+    async def navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]:
+        self.navigations.append(request)
+        if self.navigate_error is not None:
+            raise self.navigate_error
+        page = BrowserPage(request.session, "1", request.url, "2026-01-01T00:00:00Z", True)
+        return ProviderResult("completed", page)
 
     async def attach(
         self, engine: EngineHandle, request: BrowserSessionRequest, context: ProviderExecutionContext | None
@@ -263,16 +274,82 @@ async def open_session(provider: BrowserProvider, **options: Any) -> str:
 # Description
 
 
-def test_describes_one_browser_session_capability_with_its_limitations() -> None:
+def test_describes_the_browser_session_capability_with_its_limitations() -> None:
     provider, engine, _ = build()
     description = provider.describe()
     assert description.family == "browser"
-    assert [item.capability for item in description.capabilities] == ["browser.session"]
+    assert description.capabilities[0].capability == "browser.session"
     limitations = " ".join(description.capabilities[0].limitations)
     assert all(name in limitations for name in SUPPORTED_PROFILE_PROPERTIES)
     assert "private" in limitations
     assert "max_memory_bytes" in limitations
     assert engine.on_lost is not None
+
+
+def test_describe_declares_navigation() -> None:
+    provider, _, _ = build()
+    capabilities = {item.capability: item for item in provider.describe().capabilities}
+    assert list(capabilities) == ["browser.session", "browser.navigate"]
+    limitations = " ".join(capabilities["browser.navigate"].limitations)
+    assert "one page" in limitations
+    assert "popup" in limitations
+    assert "main frame" in limitations
+
+
+def navigation(handle: str) -> Navigation:
+    return Navigation(handle, "https://example.test/", "load")
+
+
+async def test_navigate_forwards_to_the_controller_for_an_open_session() -> None:
+    provider, _, controller = await ready()
+    handle = await open_session(provider)
+    result = await provider.navigate(navigation(handle), execution())
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert result.value.session == handle
+    assert controller.navigations == [navigation(handle)]
+
+
+async def test_navigate_on_an_unknown_handle_is_not_found() -> None:
+    provider, _, controller = await ready()
+    result = await provider.navigate(navigation("0" * 32), execution())
+    assert result.outcome == "failed"
+    assert result.issues[0].code == "not_found"
+    assert controller.navigations == []
+
+
+async def test_navigate_after_the_browser_was_lost_is_interrupted() -> None:
+    provider, engine, controller = await ready()
+    handle = await open_session(provider)
+    engine.lose(handle)
+    during = await provider.navigate(navigation(handle), execution())
+    await provider.close_session(handle, execution())
+    after = await provider.navigate(navigation(handle), execution())
+    for result in (during, after):
+        assert result.outcome == "interrupted"
+        assert result.issues[0].code == "interrupted"
+    assert controller.navigations == []
+
+
+async def test_navigate_on_a_closed_session_is_not_found() -> None:
+    provider, _, controller = await ready()
+    handle = await open_session(provider)
+    await provider.close_session(handle, execution())
+    result = await provider.navigate(navigation(handle), execution())
+    assert result.issues[0].code == "not_found"
+    assert controller.navigations == []
+
+
+async def test_a_controller_exception_is_internal_error_without_its_text() -> None:
+    controller = FakeController()
+    controller.navigate_error = RuntimeError("secret proxy 10.0.0.1")
+    provider, _, _ = await ready(controller=controller)
+    handle = await open_session(provider)
+    result = await provider.navigate(navigation(handle), execution())
+    assert result.outcome == "failed"
+    assert result.issues[0].code == "internal_error"
+    assert "secret" not in result.issues[0].message
+    assert handle not in result.issues[0].message
 
 
 def test_profile_selection_follows_the_instance_settings() -> None:

@@ -102,7 +102,7 @@ def test_listed_in_builtin_implementations() -> None:
 def test_builtin_registry_registers_the_browser_provider_from_config() -> None:
     provider, description = create(with_browser())
     assert isinstance(provider, BrowserProvider)
-    assert [item.capability for item in description.capabilities] == ["browser.session"]
+    assert [item.capability for item in description.capabilities] == ["browser.session", "browser.navigate"]
     assert provider.profile_selection(None).profile_id == "desktop"
     manifest = load_manifest(browser_provider.MANIFEST).data
     assert tuple(manifest["known_limitations"]) == description.capabilities[0].limitations
