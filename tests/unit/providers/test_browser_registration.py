@@ -24,6 +24,7 @@ from grenslan.config.secrets import SecretStore, SecretUnavailable
 from grenslan.network.backend import system_resolver
 from grenslan.providers import registry as registry_module
 from grenslan.providers.builtin import builtin_implementations, builtin_registry
+from grenslan.providers.contract import Provider
 from grenslan.providers.manifest import Manifest, load_manifest, verify_manifest
 from grenslan.providers.registry import ConfigurationProblem, InstanceSettings, ProviderRegistrationError
 
@@ -172,7 +173,7 @@ def captured_instance(monkeypatch: pytest.MonkeyPatch, secrets: SecretStore | No
     registry = builtin_registry()
     real = registry._by_id["browser"]
 
-    def factory(instance: InstanceSettings) -> BrowserProvider:
+    def factory(instance: InstanceSettings) -> Provider:
         seen.append(instance)
         return real.factory(instance)
 
