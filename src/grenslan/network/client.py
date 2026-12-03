@@ -38,6 +38,7 @@ from grenslan.network.stream import Decoder, ResponseHead, StreamedResponse, con
 from grenslan.service.execution import LEDGER, BudgetExhausted
 
 __all__ = [
+    "OUTBOUND_GROUPS",
     "Credential",
     "OutboundClient",
     "OutboundError",
@@ -71,14 +72,27 @@ BODY_HEADERS = frozenset({"content-type", "content-length", "content-encoding", 
 DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
+OUTBOUND_GROUPS = "*X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:*X25519:secp256r1:secp384r1"
+"""Key-exchange groups offered on outbound connections, hybrid post-quantum first.
+
+The ``*`` marks the groups that get a key share in the first flight, so a
+server that supports only the classical X25519 completes without a
+HelloRetryRequest while a hybrid server still selects the hybrid group.
+"""
+
+
 def outbound_ssl_context(ca_file: str | None = None, *, ca_data: str | None = None) -> ssl.SSLContext:
     """A verifying client context requiring TLS 1.2 or later.
+
+    It offers hybrid post-quantum key exchange first and still accepts a peer
+    that supports only classical groups.
 
     With ``ca_file`` or ``ca_data`` (PEM text) it trusts only that approved
     private CA bundle; otherwise the system trust store.
     """
     context = ssl.create_default_context(cafile=ca_file, cadata=ca_data)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.set_groups(OUTBOUND_GROUPS)
     return context
 
 

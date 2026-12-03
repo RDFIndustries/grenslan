@@ -21,7 +21,7 @@ from outbound_fixtures import FixtureServer, StaticResolver, fixture_server
 
 from grenslan.network.addresses import address_permitted
 from grenslan.network.backend import PolicyBackend, system_resolver
-from grenslan.network.client import Credential, OutboundClient, OutboundError, outbound_ssl_context
+from grenslan.network.client import OUTBOUND_GROUPS, Credential, OutboundClient, OutboundError, outbound_ssl_context
 from grenslan.network.policy import DestinationDenied, NetworkPolicy
 from grenslan.service.execution import LEDGER, InvocationBudget
 
@@ -403,6 +403,45 @@ def test_a_context_accepting_tls_below_1_2_is_refused() -> None:
     context.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
     with pytest.raises(ValueError, match=r"1\.2"):
         OutboundClient(scope(public_web=True), ssl_context=context, resolver=system_resolver)
+
+
+@pytest.mark.gate("F-G03")
+async def test_outbound_negotiates_hybrid_with_a_hybrid_server(tls: TlsMaterial) -> None:
+    with fixture_server(tls, groups="X25519MLKEM768") as running:
+        resolver = StaticResolver({"fixture.test": LOOPBACK})
+        async with client(
+            scope(dest("fixture.test", running.port, "https")),
+            resolver,
+            ssl_context=outbound_ssl_context(str(tls.ca_file)),
+        ) as outbound:
+            response = await outbound.request("GET", f"https://fixture.test:{running.port}/", timeout=5)
+    assert response.status == 200
+    assert running.routes.groups == ["X25519MLKEM768"]
+
+
+@pytest.mark.gate("F-G03")
+async def test_outbound_completes_with_a_classical_only_server(tls: TlsMaterial) -> None:
+    with fixture_server(tls, groups="X25519") as running:
+        resolver = StaticResolver({"fixture.test": LOOPBACK})
+        async with client(
+            scope(dest("fixture.test", running.port, "https")),
+            resolver,
+            ssl_context=outbound_ssl_context(str(tls.ca_file)),
+        ) as outbound:
+            response = await outbound.request("GET", f"https://fixture.test:{running.port}/", timeout=5)
+    assert response.status == 200
+    assert running.routes.connections == 1
+    assert running.routes.groups == ["x25519"]
+
+
+@pytest.mark.gate("F-G03")
+def test_outbound_context_offers_hybrid_first() -> None:
+    groups = OUTBOUND_GROUPS.split(":")
+    assert groups[:3] == ["*X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"]
+    assert groups[3:] == ["*X25519", "secp256r1", "secp384r1"]
+    context = outbound_ssl_context()
+    assert context.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert {"X25519MLKEM768", "x25519"} <= set(context.get_groups())
 
 
 # Bounds

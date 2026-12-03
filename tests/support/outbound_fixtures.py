@@ -54,10 +54,18 @@ class Routes:
     closed: list[str] = field(default_factory=list)
     stopping: threading.Event = field(default_factory=threading.Event)
     handlers: set[threading.Thread] = field(default_factory=set)
+    connections: int = 0
+    groups: list[str | None] = field(default_factory=list)
 
 
 class _Handler(BaseHTTPRequestHandler):
     routes: Routes
+
+    def setup(self) -> None:
+        super().setup()
+        self.routes.connections += 1
+        if isinstance(self.request, ssl.SSLSocket):
+            self.routes.groups.append(self.request.group())
 
     def _serve(self) -> None:
         thread = threading.current_thread()
@@ -122,8 +130,15 @@ def fixture_server(
     host: str = "127.0.0.1",
     port: int = 0,
     tls_maximum: ssl.TLSVersion | None = None,
+    groups: str | None = None,
 ) -> Iterator[FixtureServer]:
-    """Serve ``Routes`` over HTTP, or HTTPS with ``tls``; ``tls_maximum`` caps the version the server offers."""
+    """Serve ``Routes`` over HTTP, or HTTPS with ``tls``.
+
+    ``tls_maximum`` caps the version the server offers. ``groups`` restricts
+    its key-exchange groups, for example ``"X25519"`` for a classical-only
+    peer; ``routes.groups`` records the group each connection negotiated and
+    ``routes.connections`` counts connections.
+    """
     routes = Routes()
     handler = type("Handler", (_Handler,), {"routes": routes})
     server_class = _IPv6Server if ":" in host else ThreadingHTTPServer
@@ -135,6 +150,8 @@ def fixture_server(
             context.maximum_version = tls_maximum
             # OpenSSL 3 offers TLS 1.0 and 1.1 only at security level 0.
             context.set_ciphers("ALL:@SECLEVEL=0")
+        if groups is not None:
+            context.set_groups(groups)
         context.load_cert_chain(str(tls.cert_file), str(tls.key_file))
         server.socket = context.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
