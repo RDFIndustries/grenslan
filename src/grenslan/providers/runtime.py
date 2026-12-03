@@ -11,12 +11,20 @@ Eligibility for a capability follows the configured route order, keeping only
 ``ready`` or ``degraded`` instances that declare the capability. Nothing is
 substituted when no instance qualifies.
 
+After each initialization and health check the instance's declaration is read
+again, and only its limitations are adopted. A provider may learn of a
+limitation only once it runs, such as an upstream engine its backend did not
+load. Any other change to the declaration is ignored, because the declaration
+was checked against the registration and manifest when the instance was
+created.
+
 Provider exception text is never logged or reported, because it may contain
 configuration details; only the exception type is logged.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import time
 from collections.abc import Awaitable, Callable, Coroutine
@@ -169,6 +177,28 @@ class ProviderSet:
         if health.state not in _OPERATIONAL:
             health = _unavailable("provider_unavailable", "the provider reported an invalid state")
         self._transition(instance, health)
+        self._refresh_limitations(instance)
+
+    @staticmethod
+    def _refresh_limitations(instance: _Instance) -> None:
+        registered = instance.description
+        if instance.provider is None or registered is None:
+            return
+        try:
+            current = instance.provider.describe()
+        except Exception as error:  # noqa: BLE001 - provider failures are contained, never surfaced raw
+            _LOGGER.warning("provider %s: describe failed (%s)", instance.provider_id, type(error).__name__)
+            return
+        if (
+            not isinstance(current, ProviderDescription)
+            or len(current.capabilities) != len(registered.capabilities)
+            or dataclasses.replace(current, capabilities=registered.capabilities) != registered
+        ):
+            return
+        pairs = tuple(zip(registered.capabilities, current.capabilities, strict=True))
+        if any(dataclasses.replace(new, limitations=old.limitations) != old for old, new in pairs):
+            return
+        instance.description = current
 
     async def _initialize(self, instance: _Instance, provider: Provider) -> None:
         self._transition(instance, Health(state="initializing"))

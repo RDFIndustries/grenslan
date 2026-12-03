@@ -6,6 +6,10 @@ Configuration (provider configuration schema, ``search`` and ``adapter_settings`
   queried. In bundled mode no other engine is even loaded (S3). For an
   external instance each request names them, so the instance's other engines
   are not used.
+- ``search.contact_url``: optional, bundled mode only. A value of the
+  operator's choosing, passed unchanged to SearXNG's ``general.contact_url``,
+  which SearXNG puts in the User-Agent of engines that require a contact value
+  (``CONTACT_ENGINES``). Without it SearXNG does not load those engines.
 - ``adapter_settings.categories``: the Grenslan categories these engines serve.
   Results are kept only if SearXNG reports the requested category for them.
 - ``adapter_settings.engine_timeout_ms``: SearXNG's per-engine timeout. It must
@@ -19,6 +23,14 @@ Configuration (provider configuration schema, ``search`` and ``adapter_settings`
   ``packaging/searxng/install.sh``) and ``startup_timeout_ms``. It needs a
   network scope listing the engines' https destinations, without
   ``public_web``.
+
+In bundled mode, every health check reads the engines the instance actually
+loaded (PC-013). A configured engine it did not load is reported by name and
+reason: as an issue of the health report (``degraded``), as a limitation of the
+``search.query`` declaration and as an issue of every search, which then
+answers ``partial`` at best and is sent only to the loaded engines. With no
+configured engine loaded the provider is ``unavailable``. An external
+instance's engines are not checked.
 
 The disclosure scope must allow queries to external destinations, because
 every search sends the query to upstream engines. The query is sent by POST,
@@ -84,6 +96,11 @@ CATEGORIES: Mapping[str, str] = {
     "software": "it",
     "maps": "map",
 }
+# Engines that SearXNG loads only when general.contact_url is set (searx/engines/wikipedia.py,
+# wikidata.py and openstreetmap.py in the pinned build).
+CONTACT_ENGINES = frozenset({"wikipedia", "wikidata", "openstreetmap"})
+CONTACT_REASON = "the engine requires an operator contact (search.contact_url)"
+NOT_LOADED_REASON = "the search instance did not load this engine"
 LANGUAGE = re.compile(r"^[a-z]{2,3}(-[A-Z]{2})?$")
 SafeSearch = Literal["off", "moderate", "strict"]
 SAFE_SEARCH: Mapping[SafeSearch, str] = {"off": "0", "moderate": "1", "strict": "2"}
@@ -153,6 +170,10 @@ class Transport(Protocol):
     async def start(self) -> None: ...
     async def stop(self) -> None: ...
     async def healthy(self) -> bool: ...
+    async def loaded_engines(self) -> frozenset[str] | None:
+        """The engines the instance loaded, or None when they are not checked; raises TransportFailure."""
+        ...
+
     async def search(self, form: bytes, *, max_bytes: int, budget_handle: str | None = None) -> Reply: ...
 
 
@@ -178,6 +199,12 @@ class BundledTransport:
 
     async def healthy(self) -> bool:
         return self._pool is not None and await self._bundled.healthy()
+
+    async def loaded_engines(self) -> frozenset[str]:
+        try:
+            return await self._bundled.loaded_engines()
+        except SearxngUnavailable as error:
+            raise TransportFailure("provider_unavailable", str(error), retryable=True) from None
 
     async def search(self, form: bytes, *, max_bytes: int, budget_handle: str | None = None) -> Reply:
         if self._pool is None:
@@ -264,6 +291,10 @@ class ExternalTransport:
         except OutboundError, TransportFailure:
             return False
         return response.status == 200
+
+    async def loaded_engines(self) -> None:
+        """Not checked: an external instance's engines belong to its operator."""
+        return None
 
     async def search(self, form: bytes, *, max_bytes: int, budget_handle: str | None = None) -> Reply:
         client = self._require()
@@ -366,7 +397,11 @@ class SearxngProvider:
         *,
         default_safe_search: SafeSearch | None = None,
         default_language: str | None = None,
+        contact_configured: bool = False,
     ) -> None:
+        self._contact_configured = contact_configured
+        # Configured engines the instance did not load, with the reason, as of the last health check.
+        self._unloaded: dict[str, str] = {}
         self._default_safe_search = default_safe_search
         self._default_language = default_language
         self._engines = engines
@@ -385,7 +420,10 @@ class SearxngProvider:
                     capability="search.query",
                     categories=self._categories,
                     constraints=("language", "safe_search"),
-                    limitations=LIMITATIONS,
+                    limitations=LIMITATIONS
+                    + tuple(
+                        f"Upstream engine {name!r} is unavailable: {reason}." for name, reason in self._unloaded.items()
+                    ),
                 ),
             ),
             supported_platforms=("linux-x86_64", "linux-aarch64"),
@@ -401,17 +439,41 @@ class SearxngProvider:
         return ProviderResult(outcome="completed", value=await self.health(context))
 
     async def health(self, context: LifecycleContext) -> Health:
-        if await self._transport.healthy():
+        if not await self._transport.healthy():
+            issue = Issue(code="provider_unavailable", message="SearXNG is not answering", retryable=True)
+            return Health(state="unavailable", unavailable_capabilities=("search.query",), issues=(issue,))
+        try:
+            loaded = await self._transport.loaded_engines()
+        except TransportFailure as failure:
+            return Health(state="unavailable", unavailable_capabilities=("search.query",), issues=(failure.issue,))
+        self._unloaded = (
+            {} if loaded is None else {name: self._reason(name) for name in self._engines if name not in loaded}
+        )
+        issues = self._unloaded_issues(self._unloaded)
+        if not issues:
             return Health(state="ready")
-        issue = Issue(code="provider_unavailable", message="SearXNG is not answering", retryable=True)
-        return Health(state="unavailable", unavailable_capabilities=("search.query",), issues=(issue,))
+        if len(self._unloaded) == len(self._engines):
+            return Health(state="unavailable", unavailable_capabilities=("search.query",), issues=issues)
+        return Health(state="degraded", issues=issues)
+
+    def _reason(self, engine: str) -> str:
+        return CONTACT_REASON if engine in CONTACT_ENGINES and not self._contact_configured else NOT_LOADED_REASON
+
+    @staticmethod
+    def _unloaded_issues(unloaded: Mapping[str, str]) -> tuple[Issue, ...]:
+        return tuple(
+            Issue(code="provider_unavailable", message=f"upstream engine {name!r} is unavailable: {reason}")
+            for name, reason in unloaded.items()
+        )
 
     async def shutdown(self, context: LifecycleContext) -> ProviderResult[None]:
         await self._transport.stop()
         return ProviderResult(outcome="completed", value=None)
 
-    def _form(self, request: SearchRequest, page: int) -> tuple[bytes, list[ConstraintDisposition]]:
-        fields = [("q", request.query), ("format", "json"), ("engines", ",".join(self._engines)), ("pageno", str(page))]
+    def _form(
+        self, request: SearchRequest, page: int, engines: Sequence[str]
+    ) -> tuple[bytes, list[ConstraintDisposition]]:
+        fields = [("q", request.query), ("format", "json"), ("engines", ",".join(engines)), ("pageno", str(page))]
         dispositions = [ConstraintDisposition("category", "locally_applied", "results labelled with the category")]
         if request.language is not None:
             if LANGUAGE.fullmatch(request.language):
@@ -452,12 +514,31 @@ class SearxngProvider:
             position = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
         if request.freshness == "cache_only":
             return self._failed("unsupported_capability", "the provider has no cache")
+        unloaded = dict(self._unloaded)
+        missing = self._unloaded_issues(unloaded)
+        engines = [name for name in self._engines if name not in unloaded]
+        if not engines:
+            return ProviderResult(outcome="failed", value=None, issues=missing)
+        result = await self._send(request, context, position, engines, unloaded)
+        if missing and result.issues[: len(missing)] != missing:
+            # Every search that would have used a missing engine names it, whatever else happened.
+            result = ProviderResult(outcome=result.outcome, value=result.value, issues=missing + result.issues)
+        return result
+
+    async def _send(
+        self,
+        request: SearchRequest,
+        context: ProviderExecutionContext,
+        position: tuple[int, int, int],
+        engines: Sequence[str],
+        unloaded: Mapping[str, str],
+    ) -> ProviderResult[SearchResult]:
         remaining = context.deadline_monotonic - time.monotonic()
         if remaining <= 0:
             return self._failed("timeout", "the request deadline has passed", outcome="timed_out", retryable=True)
         if context.cancellation.requested():
             return self._failed("cancelled", "the request was cancelled", outcome="cancelled")
-        form, dispositions = self._form(request, position[0])
+        form, dispositions = self._form(request, position[0], engines)
         reply: Reply | None = None
         failure: TransportFailure | None = None
         cancelled = False
@@ -489,7 +570,7 @@ class SearxngProvider:
             return self._failed("cancelled", "the request was cancelled", outcome="cancelled")
         if reply is None:
             return self._failed("timeout", "SearXNG did not respond in time", outcome="timed_out", retryable=True)
-        return self._interpret(reply, request, dispositions, position)
+        return self._interpret(reply, request, dispositions, position, unloaded)
 
     def _interpret(
         self,
@@ -497,7 +578,9 @@ class SearxngProvider:
         request: SearchRequest,
         dispositions: Sequence[ConstraintDisposition],
         position: tuple[int, int, int] = (1, 0, 0),
+        unloaded: Mapping[str, str] | None = None,
     ) -> ProviderResult[SearchResult]:
+        unloaded = unloaded or {}
         if reply.status == 429:
             retry_after = reply.header("Retry-After")
             delay = int(retry_after) * 1000 if retry_after is not None and retry_after.isdigit() else None
@@ -535,7 +618,7 @@ class SearxngProvider:
             for entry in data.get("unresponsive_engines", ())
             if isinstance(entry, list) and len(entry) == 2 and isinstance(entry[0], str)
         ]
-        issues = tuple(
+        issues = self._unloaded_issues(unloaded) + tuple(
             Issue(
                 code="network_error",
                 message=f"upstream engine {_short(name)!r} did not respond: {_short(reason)}",
@@ -544,8 +627,9 @@ class SearxngProvider:
             for name, reason in unresponsive
         )
         outcome: Outcome = "completed"
-        if unresponsive:
-            all_failed = {name for name, _ in unresponsive} >= set(self._engines)
+        if unresponsive or unloaded:
+            searched = {name for name in self._engines if name not in unloaded}
+            all_failed = bool(unresponsive) and {name for name, _ in unresponsive} >= searched
             outcome = "failed" if all_failed and not items else "partial"
         result = SearchResult(
             items=tuple(items),
@@ -586,10 +670,13 @@ def create(instance: InstanceSettings) -> SearxngProvider:
     max_bytes = int(instance.limits["max_download_bytes"])
     categories: tuple[Category, ...] = tuple(adapter["categories"])
     deployment = settings["search"]["deployment"]
+    contact_url = settings["search"].get("contact_url")
     transport: Transport
     if deployment == "internal":
-        transport = _bundled_transport(instance, adapter, engines, engine_timeout_ms, timeout_ms)
+        transport = _bundled_transport(instance, adapter, engines, engine_timeout_ms, timeout_ms, contact_url)
     else:
+        if contact_url is not None:
+            raise _problem("/search/contact_url", "applies only to a bundled (internal) deployment")
         transport = _external_transport(instance, adapter, timeout_ms)
     return SearxngProvider(
         engines,
@@ -598,6 +685,7 @@ def create(instance: InstanceSettings) -> SearxngProvider:
         max_bytes,
         default_safe_search=adapter.get("default_safe_search"),
         default_language=adapter.get("default_language"),
+        contact_configured=contact_url is not None,
     )
 
 
@@ -607,6 +695,7 @@ def _bundled_transport(
     engines: tuple[str, ...],
     engine_timeout_ms: int,
     timeout_ms: int,
+    contact_url: str | None,
 ) -> BundledTransport:
     for name in ("install_prefix", "startup_timeout_ms"):
         if name not in adapter:
@@ -632,6 +721,7 @@ def _bundled_transport(
         tunnel_idle_timeout=timeout_ms / 1000,
         max_tunnels=concurrency * len(engines),
         expected_commit=SEARXNG_COMMIT,
+        contact_url=contact_url,
     )
     return BundledTransport(BundledSearxng(settings, NetworkPolicy.from_scope(scope), resolver=instance.resolver))
 

@@ -50,6 +50,7 @@ def instance(
     network_scope: Mapping[str, Any] | None = ENGINE_SCOPE,
     disclosure: Mapping[str, Any] | None = DISCLOSURE,
     extra: Mapping[str, Any] | None = None,
+    extra_search: Mapping[str, Any] | None = None,
 ) -> InstanceSettings:
     if adapter is None:
         adapter = {"categories": ["general"], "engine_timeout_ms": 3000}
@@ -60,7 +61,7 @@ def instance(
         "implementation": "searxng",
         "enabled": True,
         "limits": {},
-        "search": {"deployment": deployment, "upstream_engines": list(engines)},
+        "search": {"deployment": deployment, "upstream_engines": list(engines), **(extra_search or {})},
         "adapter_settings": dict(adapter),
         **(extra or {}),
     }
@@ -142,9 +143,17 @@ def test_the_pinned_commit_matches_the_packaging_record() -> None:
 
 
 class ScriptedTransport:
-    def __init__(self, reply: Reply | Exception | None = None, delay: float = 0) -> None:
+    """``loaded`` is what the instance reports as loaded: engine names, None when not checked, or an exception."""
+
+    def __init__(
+        self,
+        reply: Reply | Exception | None = None,
+        delay: float = 0,
+        loaded: frozenset[str] | Exception | None = None,
+    ) -> None:
         self.reply = reply
         self.delay = delay
+        self.loaded = loaded
         self.forms: list[dict[str, list[str]]] = []
         self.budget_handles: list[str | None] = []
 
@@ -156,6 +165,11 @@ class ScriptedTransport:
 
     async def healthy(self) -> bool:
         return True
+
+    async def loaded_engines(self) -> frozenset[str] | None:
+        if isinstance(self.loaded, Exception):
+            raise self.loaded
+        return self.loaded
 
     async def search(self, form: bytes, *, max_bytes: int, budget_handle: str | None = None) -> Reply:
         self.forms.append(parse_qs(form.decode()))
@@ -560,3 +574,171 @@ def test_an_exhausted_budget_is_a_resource_limit() -> None:
     failure = searxng._outbound_failure(OutboundError("budget", "the request's download budget is exhausted"))
     assert failure.issue.code == "resource_limit"
     assert failure.issue.retryable is False
+
+
+# Engines the bundled instance did not load (PC-013, T-518)
+
+CONTACT_REASON = "the engine requires an operator contact (search.contact_url)"
+NOT_LOADED_REASON = "the search instance did not load this engine"
+
+
+def with_engines(
+    transport: ScriptedTransport, engines: tuple[str, ...] = ("wikipedia", "duckduckgo"), *, contact: bool = False
+) -> SearxngProvider:
+    return SearxngProvider(engines, ("general",), transport, max_bytes=1_000_000, contact_configured=contact)
+
+
+def limitations(searx: SearxngProvider) -> tuple[str, ...]:
+    return searx.describe().capabilities[0].limitations
+
+
+async def test_an_engine_the_instance_did_not_load_is_reported_unavailable_by_name_and_reason() -> None:
+    searx = with_engines(ScriptedTransport(reply([]), loaded=frozenset({"duckduckgo"})))
+    health = (await searx.initialize(lifecycle())).value
+    assert health is not None
+    assert health.state == "degraded"
+    assert health.unavailable_capabilities == ()
+    assert [(issue.code, issue.message) for issue in health.issues] == [
+        ("provider_unavailable", f"upstream engine 'wikipedia' is unavailable: {CONTACT_REASON}")
+    ]
+    assert f"Upstream engine 'wikipedia' is unavailable: {CONTACT_REASON}." in limitations(searx)
+
+
+@pytest.mark.parametrize(
+    ("engines", "contact", "reason"),
+    [
+        pytest.param(("brave", "duckduckgo"), False, NOT_LOADED_REASON, id="engine-without-contact-requirement"),
+        pytest.param(("wikipedia", "duckduckgo"), True, NOT_LOADED_REASON, id="contact-set-but-not-loaded"),
+        pytest.param(("wikidata", "duckduckgo"), False, CONTACT_REASON, id="wikidata"),
+        pytest.param(("openstreetmap", "duckduckgo"), False, CONTACT_REASON, id="openstreetmap"),
+    ],
+)
+async def test_the_reason_names_a_missing_contact_only_when_that_explains_it(
+    engines: tuple[str, ...], contact: bool, reason: str
+) -> None:
+    searx = with_engines(ScriptedTransport(reply([]), loaded=frozenset({"duckduckgo"})), engines, contact=contact)
+    health = await searx.health(lifecycle())
+    assert [issue.message for issue in health.issues] == [f"upstream engine {engines[0]!r} is unavailable: {reason}"]
+
+
+async def test_a_search_over_the_remaining_engines_is_partial_and_names_the_missing_one() -> None:
+    transport = ScriptedTransport(
+        reply([result("https://a.test/", engine="duckduckgo")]), loaded=frozenset({"duckduckgo"})
+    )
+    searx = with_engines(transport)
+    await searx.initialize(lifecycle())
+    outcome = await searx.search(search(), context())
+    assert transport.forms[0]["engines"] == ["duckduckgo"]
+    assert outcome.outcome == "partial"
+    assert outcome.value is not None
+    assert [item.url for item in outcome.value.items] == ["https://a.test/"]
+    assert [(issue.code, issue.message) for issue in outcome.issues] == [
+        ("provider_unavailable", f"upstream engine 'wikipedia' is unavailable: {CONTACT_REASON}")
+    ]
+
+
+async def test_a_search_with_no_results_is_still_partial_when_an_engine_is_missing() -> None:
+    searx = with_engines(ScriptedTransport(reply([]), loaded=frozenset({"duckduckgo"})))
+    await searx.initialize(lifecycle())
+    outcome = await searx.search(search(), context())
+    assert outcome.outcome == "partial"
+    assert outcome.value is not None
+    assert outcome.value.items == ()
+    assert "'wikipedia'" in outcome.issues[0].message
+
+
+async def test_missing_and_unresponsive_engines_are_both_reported() -> None:
+    transport = ScriptedTransport(reply([], [["duckduckgo", "timeout"]]), loaded=frozenset({"duckduckgo", "brave"}))
+    searx = with_engines(transport, ("wikipedia", "duckduckgo", "brave"))
+    await searx.initialize(lifecycle())
+    outcome = await searx.search(search(), context())
+    assert outcome.outcome == "partial"
+    assert [issue.code for issue in outcome.issues] == ["provider_unavailable", "network_error"]
+
+
+async def test_every_loaded_engine_unresponsive_without_results_is_a_failure_naming_the_missing_one() -> None:
+    transport = ScriptedTransport(reply([], [["duckduckgo", "timeout"]]), loaded=frozenset({"duckduckgo"}))
+    searx = with_engines(transport)
+    await searx.initialize(lifecycle())
+    outcome = await searx.search(search(), context())
+    assert (outcome.outcome, outcome.value) == ("failed", None)
+    assert [issue.code for issue in outcome.issues] == ["provider_unavailable", "network_error"]
+
+
+async def test_with_no_configured_engine_loaded_the_provider_is_unavailable() -> None:
+    transport = ScriptedTransport(reply([]), loaded=frozenset({"bing"}))
+    searx = with_engines(transport)
+    health = (await searx.initialize(lifecycle())).value
+    assert health is not None
+    assert health.state == "unavailable"
+    assert health.unavailable_capabilities == ("search.query",)
+    assert sorted(issue.message.split("'")[1] for issue in health.issues) == ["duckduckgo", "wikipedia"]
+    outcome = await searx.search(search(), context())
+    assert (outcome.outcome, outcome.value) == ("failed", None)
+    assert {issue.code for issue in outcome.issues} == {"provider_unavailable"}
+    assert sorted(issue.message.split("'")[1] for issue in outcome.issues) == ["duckduckgo", "wikipedia"]
+    assert transport.forms == []
+
+
+async def test_a_health_check_reflects_engines_loaded_after_a_restart() -> None:
+    transport = ScriptedTransport(reply([]), loaded=frozenset({"duckduckgo"}))
+    searx = with_engines(transport, contact=True)
+    assert (await searx.initialize(lifecycle())).value.state == "degraded"  # type: ignore[union-attr]
+    transport.loaded = frozenset({"duckduckgo", "wikipedia"})
+    health = await searx.health(lifecycle())
+    assert (health.state, health.issues) == ("ready", ())
+    assert not any("wikipedia" in line for line in limitations(searx))
+    outcome = await searx.search(search(), context())
+    assert outcome.outcome == "completed"
+    assert transport.forms[-1]["engines"] == ["wikipedia,duckduckgo"]
+
+
+async def test_an_instance_that_does_not_report_its_engines_is_unavailable() -> None:
+    failure = TransportFailure("provider_unavailable", "bundled SearXNG did not report its engines", retryable=True)
+    searx = with_engines(ScriptedTransport(reply([]), loaded=failure))
+    health = (await searx.initialize(lifecycle())).value
+    assert health is not None
+    assert health.state == "unavailable"
+    assert health.issues[0].message == "bundled SearXNG did not report its engines"
+
+
+async def test_an_instance_whose_engines_are_not_checked_is_ready() -> None:
+    searx = with_engines(ScriptedTransport(reply([]), loaded=None))
+    assert (await searx.initialize(lifecycle())).value.state == "ready"  # type: ignore[union-attr]
+    assert not any("unavailable" in line for line in limitations(searx))
+
+
+def test_a_bundled_deployment_passes_the_operator_contact_to_searxng() -> None:
+    created = searxng.create(instance(engines=("wikipedia",), extra_search={"contact_url": "none"}))
+    bundled = created._transport._bundled  # type: ignore[attr-defined]
+    assert bundled._settings.contact_url == "none"
+    assert created._contact_configured is True
+
+
+def test_a_bundled_deployment_without_a_contact_passes_none() -> None:
+    created = searxng.create(instance())
+    assert created._transport._bundled._settings.contact_url is None  # type: ignore[attr-defined]
+    assert created._contact_configured is False
+
+
+def test_an_external_deployment_refuses_a_contact_value() -> None:
+    with pytest.raises(ConfigurationProblem, match=r"^/search/contact_url: "):
+        searxng.create(instance(deployment="external", extra=EXTERNAL, extra_search={"contact_url": "none"}))
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param(Reply(429, (), b""), id="rate-limited"),
+        pytest.param(
+            TransportFailure("provider_unavailable", "bundled SearXNG did not answer", retryable=True), id="down"
+        ),
+    ],
+)
+async def test_a_failed_search_still_names_the_missing_engine(answer: Reply | Exception) -> None:
+    searx = with_engines(ScriptedTransport(answer, loaded=frozenset({"duckduckgo"})))
+    await searx.initialize(lifecycle())
+    outcome = await searx.search(search(), context())
+    assert outcome.outcome == "failed"
+    assert outcome.issues[0].message == f"upstream engine 'wikipedia' is unavailable: {CONTACT_REASON}"
+    assert len(outcome.issues) == 2

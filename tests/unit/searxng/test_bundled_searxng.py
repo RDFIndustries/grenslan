@@ -143,3 +143,88 @@ async def test_output_after_startup_is_discarded(tmp_path: Path, monkeypatch: py
     finally:
         await bundled.stop()
     assert list((tmp_path / "run").iterdir()) == []
+
+
+# A stand-in for SearXNG that answers /healthz and /config on the runtime socket.
+STAND_IN = """
+import http.server, json, os, socketserver, sys
+engines = json.loads(sys.argv[2])
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def address_string(self):
+        return "local"
+
+    def do_GET(self):
+        if self.path == "/healthz":
+            body = b"OK"
+        elif self.path == "/config" and engines is not None:
+            body = json.dumps({"engines": [{"name": name, "enabled": True} for name in engines]}).encode()
+        else:
+            body = b"<html>not json</html>"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+Server(sys.argv[1], Handler).serve_forever()
+"""
+
+
+def stand_in(monkeypatch: pytest.MonkeyPatch, engines: list[str] | None) -> None:
+    def command(self: BundledSearxng, runtime: Path, *extra: str) -> list[str]:
+        if "--probe" in extra:
+            return [sys.executable, "-c", "pass"]
+        return [sys.executable, "-c", STAND_IN, str(runtime / "searxng.sock"), json.dumps(engines)]
+
+    monkeypatch.setattr(BundledSearxng, "_confine", command)
+
+
+async def test_the_loaded_engines_are_read_from_the_instance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "run").mkdir()
+    stand_in(monkeypatch, ["duckduckgo", "brave"])
+    bundled = BundledSearxng(
+        settings(fake_install(tmp_path / "install"), tmp_path / "run"), POLICY, resolver=system_resolver
+    )
+    await bundled.start()
+    try:
+        assert await bundled.loaded_engines() == frozenset({"duckduckgo", "brave"})
+    finally:
+        await bundled.stop()
+
+
+async def test_an_unreadable_engine_list_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "run").mkdir()
+    stand_in(monkeypatch, None)
+    bundled = BundledSearxng(
+        settings(fake_install(tmp_path / "install"), tmp_path / "run"), POLICY, resolver=system_resolver
+    )
+    await bundled.start()
+    try:
+        with pytest.raises(SearxngUnavailable, match="loaded engines"):
+            await bundled.loaded_engines()
+    finally:
+        await bundled.stop()
+
+
+@pytest.mark.parametrize("contact", ["mailto:operations@example.org", None])
+async def test_the_generated_settings_carry_only_the_configured_contact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contact: str | None
+) -> None:
+    (tmp_path / "run").mkdir()
+    stand_in(monkeypatch, ["duckduckgo"])
+    configured = dataclasses.replace(
+        settings(fake_install(tmp_path / "install"), tmp_path / "run"), contact_url=contact
+    )
+    bundled = BundledSearxng(configured, POLICY, resolver=system_resolver)
+    await bundled.start()
+    try:
+        general = json.loads((bundled.socket_path.parent / "settings.yml").read_text())["general"]
+    finally:
+        await bundled.stop()
+    assert general.get("contact_url") == contact

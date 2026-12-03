@@ -18,12 +18,19 @@ Its output is kept, bounded, only until it is healthy, so that a startup
 failure can be explained. After that it is discarded, because SearXNG's
 diagnostics can contain query text. ``stop`` terminates the whole process
 group and removes the runtime directory.
+
+``loaded_engines`` reads the engines the running instance actually loaded.
+SearXNG starts even when an engine's setup fails, for example an engine that
+needs ``general.contact_url`` when none is configured, and then leaves that
+engine out without reporting it, so the configured list alone does not say
+which engines a search uses.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import secrets
@@ -48,6 +55,9 @@ RELAY_PORT = 3128
 STARTUP_OUTPUT_BYTES = 16384
 HEALTH_POLL_SECONDS = 0.25
 STOP_GRACE_SECONDS = 10.0
+CONFIG_TIMEOUT_SECONDS = 5.0
+# SearXNG's /config document is a few kilobytes for a handful of engines.
+CONFIG_MAX_BYTES = 1 << 20
 
 
 class SearxngUnavailable(Exception):
@@ -68,6 +78,8 @@ class BundledSettings:
     runtime_parent: Path | None = None
     # When set, the installation's SOURCE file must record this commit.
     expected_commit: str | None = None
+    # The operator's search.contact_url, passed unchanged to SearXNG's general.contact_url.
+    contact_url: str | None = None
 
 
 def _recorded_commit(source: Path) -> str | None:
@@ -146,6 +158,7 @@ class BundledSearxng:
                     relay_port=RELAY_PORT,
                     request_timeout=settings.request_timeout,
                     max_request_timeout=settings.max_request_timeout,
+                    contact_url=settings.contact_url,
                 ),
                 encoding="utf-8",
             )
@@ -252,6 +265,40 @@ class BundledSearxng:
         except httpcore2.NetworkError, httpcore2.ProtocolError, httpcore2.TimeoutException, TimeoutError, OSError:
             return False
         return response.status == 200
+
+    async def loaded_engines(self) -> frozenset[str]:
+        """The names of the engines the running instance loaded, from its ``/config`` document.
+
+        Raises ``SearxngUnavailable`` when the instance is not running or does
+        not answer with a readable engine list.
+        """
+        if self._process is None or self._process.returncode is not None or self._runtime is None:
+            raise SearxngUnavailable("bundled SearXNG is not running")
+        unreported = "bundled SearXNG did not report its loaded engines"
+        body = bytearray()
+        try:
+            async with httpcore2.AsyncConnectionPool(uds=str(self.socket_path)) as pool:
+                with anyio.fail_after(CONFIG_TIMEOUT_SECONDS):
+                    async with pool.stream("GET", "http://searxng/config") as response:
+                        status = response.status
+                        async for chunk in response.aiter_stream():
+                            body.extend(chunk)
+                            if len(body) > CONFIG_MAX_BYTES:
+                                raise SearxngUnavailable(f"{unreported}: its configuration document is too large")
+        except httpcore2.NetworkError, httpcore2.ProtocolError, httpcore2.TimeoutException, TimeoutError, OSError:
+            raise SearxngUnavailable(unreported) from None
+        if status != 200:
+            raise SearxngUnavailable(f"{unreported}: status {status}")
+        try:
+            document = json.loads(body)
+        except UnicodeDecodeError, json.JSONDecodeError:
+            raise SearxngUnavailable(f"{unreported}: the answer is not JSON") from None
+        engines = document.get("engines") if isinstance(document, dict) else None
+        if not isinstance(engines, list):
+            raise SearxngUnavailable(f"{unreported}: the answer has no engine list")
+        return frozenset(
+            entry["name"] for entry in engines if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+        )
 
     async def stop(self) -> None:
         process, self._process = self._process, None

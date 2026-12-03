@@ -257,6 +257,36 @@ Start from that value and adjust it to the artifacts consumers fetch: a deployme
 
 The second rule means the artifact root must not be shared between service processes in different pid namespaces, for example containers that mount one host directory as their temporary directory: each would see the other's live directory as a stale one with its own pid and delete it. Give each container its own temporary directory.
 
+## 7d. Bundled SearXNG: contact value and engine availability
+
+These settings are in the provider file (PROVIDER_CONTRACT.md PC-013, Revision 18).
+
+**`search.contact_url`.** Optional, and accepted only for a bundled deployment (`search.deployment: internal`). An external deployment that sets it fails configuration with `/providers/<id>/search/contact_url`, because that instance's engine settings belong to its own operator.
+
+- It is a value of the operator's choosing. Grenslan passes it unchanged to the bundled SearXNG as `general.contact_url`. SearXNG appends it, without a leading `mailto:`, to the User-Agent (`SearXNG/<version> <value>`) of requests to the upstream engines that require a contact value: in the bundled build, `wikipedia`, `wikidata` and `openstreetmap`.
+- Any value is accepted. Grenslan does not check that it identifies anyone, is a URL or address, or is reachable. Free text such as `none` is valid.
+- The only rules: 1 to 512 characters, with no control character anywhere (including a trailing line break), because it is sent in an HTTP header.
+- Without it, Grenslan sends no contact value: it never supplies a default or derives one from other settings. SearXNG then does not load the engines that require one.
+
+**Engine availability.** At startup and at every health check, the bundled provider reads the list of engines the running SearXNG actually loaded (its `/config` endpoint, over the private socket) and compares it with `search.upstream_engines`. Each configured engine that is missing is reported as unavailable, with its name and one of two reasons:
+
+- `the engine requires an operator contact (search.contact_url)`: the engine is one SearXNG loads only with a contact value, and none is configured;
+- `the search instance did not load this engine`: any other case.
+
+Where it is reported:
+
+- **Provider health:** `degraded`, with a `provider_unavailable` issue per missing engine. The service log records the change of state with the first issue.
+- **`capabilities_get`:** the search tools the provider serves stay `enabled`, with the general degraded limitation and a limitation per missing engine, for example `Upstream engine 'wikipedia' is unavailable: the engine requires an operator contact (search.contact_url).`
+- **Every search:** sent only to the loaded engines. It carries a `provider_unavailable` issue per missing engine and answers `partial` even when the other engines answered.
+- **No engine loaded:** the provider is `unavailable`, and searches fail with the same issues.
+
+If the instance does not report its engines, the provider is `unavailable` with the reason.
+
+Limitations:
+
+- An external instance's engines are not checked. Its operator decides which engines it loads, and a configured engine it does not serve can still be absent from results without an issue.
+- A change, such as a restarted SearXNG, is reflected at the provider's next health check. Between checks, searches use the last reported list.
+
 ## 8. Commands
 
 **D6.**

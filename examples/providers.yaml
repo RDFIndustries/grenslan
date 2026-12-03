@@ -1,4 +1,4 @@
-# Reviewed sample provider configuration: bundled SearXNG with three engines, and
+# Reviewed sample provider configuration: bundled SearXNG with two engines, and
 # the specialized discovery providers, disabled until the operator enables them.
 # Specification: docs/contracts/PROVIDER_CONTRACT.md and PROVIDER_CONFIG_SCHEMA.json;
 # the searxng settings are described in src/grenslan/searxng/provider.py and the
@@ -34,10 +34,12 @@ providers:
     search:
       deployment: internal
       # Only these engines are loaded. Each needs its hosts in the network scope.
-      # wikipedia, wikidata and openstreetmap are left out: SearXNG 2026.12.1
-      # loads them only with an operator contact address, which Grenslan does
-      # not configure yet (SEARXNG-EGRESS.md §6).
       upstream_engines: [duckduckgo, brave]
+      # SearXNG loads wikipedia, wikidata and openstreetmap only with a contact
+      # value, which it sends in their User-Agent. Any value you choose is
+      # accepted; without one those engines are reported unavailable
+      # (SERVICE-CONFIGURATION.md §7d).
+      # contact_url: <a value of your choosing>
     adapter_settings:
       categories: [general]
       engine_timeout_ms: 3000

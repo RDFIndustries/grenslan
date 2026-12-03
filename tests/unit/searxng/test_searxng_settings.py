@@ -70,3 +70,29 @@ def test_values_cannot_change_the_document_structure() -> None:
     settings = rendered(secret_key=INJECTION)
     assert settings["plugins"] == {}
     assert settings["server"]["secret_key"] == INJECTION
+
+
+def test_the_operator_contact_is_passed_through_unchanged() -> None:
+    assert rendered(contact_url="mailto:operations@example.org")["general"]["contact_url"] == (
+        "mailto:operations@example.org"
+    )
+    assert rendered(contact_url="none")["general"]["contact_url"] == "none"
+
+
+def test_without_an_operator_contact_none_is_set() -> None:
+    general = rendered()["general"]
+    assert "contact_url" not in general
+    assert rendered(contact_url=None)["general"] == general
+
+
+def test_a_contact_value_cannot_change_the_document_structure() -> None:
+    value = 'x", "plugins": {"evil": 1}, "y": "'
+    settings = rendered(contact_url=value)
+    assert settings["general"]["contact_url"] == value
+    assert settings["plugins"] == {}
+
+
+@pytest.mark.parametrize("value", ["", "x" * 513, "ops\r\nX-Injected: 1", "ops\x00", "ops\n"])
+def test_an_unusable_contact_value_is_refused(value: str) -> None:
+    with pytest.raises(ValueError, match="contact"):
+        rendered(contact_url=value)

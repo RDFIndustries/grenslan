@@ -174,6 +174,39 @@ async def test_formats_and_limitations_come_from_serving_declarations() -> None:
     assert entry["limitations"] == ["results are snippets only"]
 
 
+async def test_limitations_a_provider_declares_after_a_health_check_are_reported() -> None:
+    fixtures = FixtureSet()
+    providers, config = await providers_for(fixtures, "primary")
+    assert "limitations" not in by_name(await capabilities(providers, config))["web_search"]
+    changed = (
+        CapabilityDeclaration(
+            capability="search.query", categories=("general",), limitations=("an upstream source is unavailable",)
+        ),
+    )
+    fixtures.behaviours["primary"].describe_overrides = {"capabilities": changed}
+    await providers.refresh_health()
+    assert by_name(await capabilities(providers, config))["web_search"]["limitations"] == [
+        "an upstream source is unavailable"
+    ]
+    fixtures.behaviours["primary"].describe_overrides = {}
+    await providers.refresh_health()
+    assert "limitations" not in by_name(await capabilities(providers, config))["web_search"]
+
+
+async def test_a_declaration_that_changes_more_than_its_limitations_is_not_adopted() -> None:
+    fixtures = FixtureSet()
+    providers, config = await providers_for(fixtures, "primary")
+    widened = (
+        CapabilityDeclaration(capability="search.query", categories=("general", "images"), limitations=("changed",)),
+    )
+    fixtures.behaviours["primary"].describe_overrides = {"capabilities": widened}
+    await providers.refresh_health()
+    assert "limitations" not in by_name(await capabilities(providers, config))["web_search"]
+    description = providers.description("primary")
+    assert description is not None
+    assert description.capabilities[0].categories == ("general",)
+
+
 async def test_service_notes_are_added_to_enabled_tools_and_read_at_each_call() -> None:
     providers, config = await providers_for(FixtureSet(), "primary")
     statement = ["Tracking parameters are removed."]

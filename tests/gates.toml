@@ -171,6 +171,14 @@ asserts = "an instance signed by a private CA is not trusted without that CA"
 test = "tests/unit/searxng/test_external_credentials.py::test_a_credential_needs_a_disclosure_scope_that_allows_credentials"
 asserts = "a credential is refused under a disclosure scope that forbids credentials"
 
+[[F-G06.negative]]
+test = "tests/unit/config/test_search_contact_schema.py::test_an_external_deployment_rejects_a_contact_value"
+asserts = "an external deployment that sets search.contact_url fails configuration"
+
+[[F-G06.negative]]
+test = "tests/integration/searxng/test_searxng_contact_bundled.py::test_without_a_contact_wikipedia_is_reported_and_no_request_carries_contact_information"
+asserts = "without search.contact_url the Wikipedia engine is reported unavailable by name and reason, and no upstream request carries contact information"
+
 [[F-G07.negative]]
 test = "tests/unit/search/test_image_search.py::test_no_thumbnail_artifact_is_claimed_and_nothing_is_fetched"
 asserts = "image search fetches nothing and claims no artifact"
