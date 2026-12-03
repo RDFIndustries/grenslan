@@ -4,10 +4,10 @@
 |---|---|
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
-| Architecture baseline | v0.1, Revision 17, Checkpoint 016 |
+| Architecture baseline | v0.1, Revision 18, Checkpoint 017 |
 | Public Tool Contract | Revision 08, TC-001 through TC-058 accepted |
 | Public wire contract | 1.0 |
-| Provider Contract revision | 06 |
+| Provider Contract revision | 07 |
 | Review round | PC-5 |
 | Status | Adopted: PC-001 through PC-066 |
 | Date | 2026-11-26 (Pacific) |
@@ -119,6 +119,10 @@ SearchProvider.search(request: SearchRequest, context: ProviderExecutionContext)
 **Status:** Accepted. **Authority:** AD-370, AD-419, AD-423, AD-425.
 
 Use SearXNG as the primary general discovery provider. Bundle a separately supervised internal SearXNG process with protected endpoint in the primary container; do not incorporate its source into Grenslan modules. Support an operator-authorized existing external instance as an alternative. Neither external consumers nor untrusted browser/document workers may access the internal endpoint. Preserve both configured Grenslan provider identity and available upstream engine attribution. Upstream engines and disclosure settings are operator-controlled. No separate mandatory search container or central hosted service.
+
+For the bundled deployment, an operator MAY set `search.contact_url`, a value of the operator's choosing. Grenslan passes it unchanged to the bundled SearXNG, which places it in the User-Agent of requests to upstream engines that require a contact value, such as the Wikipedia, Wikidata and OpenStreetMap engines. Grenslan does not require the value to identify anyone or to be reachable, never supplies a default or derived value, and sends no contact value without the setting. The setting is rejected for an external deployment, whose engine settings belong to that instance's operator.
+
+Every upstream engine configured for the bundled deployment SHALL be confirmed as loaded by the instance before the provider reports it available. A configured engine that the instance did not load, for example because it requires `search.contact_url` and none is set, SHALL be reported as unavailable, naming the engine and the reason, in the provider's capabilities and in the issues of every search that would have used it. It is never silently omitted. If no configured engine loads, the provider is unavailable.
 
 ## PC-014: Required specialized discovery adapters
 
@@ -541,3 +545,5 @@ PC-055 through PC-066 and TC-057 are accepted. The Provider Contract, interface 
 Architecture Revision 12, Checkpoint 011 and adopted public Tool Contract remain unchanged by these review rounds. No runtime conformance tests have been executed.
 
 Revision 16 (Checkpoint 015, Provider Contract revision 06), approved by the maintainer on 2026-12-02, amends PC-036 and the browser settings of the configuration schema with `browser.private_ca_ref`, and adds acceptance criterion T-514. It is an internal-contract amendment: no architecture decision is added or changed, and the Tool Contract stays at revision 08.
+
+Revision 18 (Checkpoint 017, Provider Contract revision 07), approved by the maintainer on 2026-12-03, amends PC-013 and the search settings of the configuration schema with `search.contact_url` and the reporting of configured bundled engines that the instance did not load, and adds acceptance criteria T-518 and T-519. It is an internal-contract amendment: no architecture decision is added or changed, and the Tool Contract stays at revision 08.

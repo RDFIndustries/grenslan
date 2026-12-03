@@ -5,11 +5,11 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product version | 0.1 |
-| Document revision | 17 |
-| Documentation checkpoint | 016 |
+| Document revision | 18 |
+| Documentation checkpoint | 017 |
 | Date | 2026-12-03 |
 | License | Apache-2.0 (original Grenslan code) |
-| Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted; explicit artifact release adopted and amended for released availability; browser private CA reference added to the Provider Contract; AD-428 amended to require TLS 1.3 with a hybrid post-quantum key exchange |
+| Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted; explicit artifact release adopted and amended for released availability; browser private CA reference added to the Provider Contract; AD-428 amended to require TLS 1.3 with a hybrid post-quantum key exchange; operator contact and engine availability for the bundled SearXNG added to the Provider Contract |
 
 ## 1. Implementation authority
 
@@ -588,6 +588,8 @@ Synchronous is the default; explicit bounded async operations return an authoriz
 - [ ] T-515: A client that offers no hybrid key exchange, or only TLS 1.2, is refused by the MCP, REST and artifact endpoints; a client offering X25519MLKEM768 connects and the negotiated group is X25519MLKEM768.
 - [ ] T-516: A service whose TLS implementation cannot set the hybrid groups refuses to start and names the reason.
 - [ ] T-517: Outbound connections negotiate a hybrid group with a server that supports one and complete with a classical group against a server that does not.
+- [ ] T-518: A configured bundled engine that SearXNG does not load is reported as unavailable, with its name and reason, in capabilities and in search issues; a search over the remaining engines answers partial and names it; with no engine loaded the provider is unavailable.
+- [ ] T-519: With search.contact_url set, the Wikipedia engine loads and its requests carry the contact in the User-Agent; without it no request carries contact information; an external deployment that sets it fails configuration.
 
 ## 18. Project identity and naming
 
@@ -629,15 +631,15 @@ A consumer that has what it needs from a retained artifact can release it with `
 |---|---|
 | AD-435 | Explicit artifact release |
 
-## 21. Documentation checkpoint 016
+## 21. Documentation checkpoint 017
 
-Round 10 remains adopted with current MCP compatibility only, URI-first large-artifact delivery and mandatory HTTPS for all consumer-facing network interfaces. The foundational architectural review is closed; all active implementation requirements target v0.1. Grenslan is adopted under AD-433. Revision 17 supersedes Revision 16 (Checkpoint 015) as the implementation baseline. It amends AD-428, approved by the maintainer on 2026-12-03, so that consumer-facing endpoints accept only TLS 1.3 with a hybrid post-quantum key exchange (X25519MLKEM768 preferred) and refuse to start without one, and outbound connections offer a hybrid key exchange, with acceptance criteria T-515–517; no other decision is changed, the Tool Contract stays at revision 08 and the Provider Contract revision is unchanged. Revision 16 supersedes Revision 15 (Checkpoint 014). It amends the internal Provider Contract (revision 06, PC-036), approved by the maintainer on 2026-12-02, so that an operator may approve a private certificate authority for a browser provider through `browser.private_ca_ref`, with acceptance criterion T-514. It adds and changes no decision, and the Tool Contract stays at revision 08. Revision 15 supersedes Revision 14 (Checkpoint 013). It amends AD-435, approved by the maintainer on 2026-12-02, so that an inline `artifact_get` answer made after a release, complete or partial, reports the artifact's availability as `released`, with acceptance criterion T-513; no other requirement is changed. Revision 14 added AD-435, explicit artifact release, approved by the maintainer on 2026-12-02, with acceptance criteria T-508–512 and the `artifact_release` tool (Tool Contract TC-058). Revision 13 added AD-434, resolver selection and secure DNS, with T-504–507. Historical IDs remain reserved, not implementation requirements. Acceptance criteria remain unexecuted until implementation and recorded validation; their status is recorded in `docs/implementation/ACCEPTANCE-STATUS.md`.
+Round 10 remains adopted with current MCP compatibility only, URI-first large-artifact delivery and mandatory HTTPS for all consumer-facing network interfaces. The foundational architectural review is closed; all active implementation requirements target v0.1. Grenslan is adopted under AD-433. Revision 18 supersedes Revision 17 (Checkpoint 016) as the implementation baseline. It amends the internal Provider Contract (revision 07, PC-013), approved by the maintainer on 2026-12-03, so that an operator may set `search.contact_url`, a value of the operator's choosing that Grenslan passes to the bundled SearXNG for upstream engines that require a contact value, and so that every configured bundled engine the instance did not load is reported as unavailable by name and reason, with acceptance criteria T-518 and T-519. It adds and changes no decision, and the Tool Contract stays at revision 08. Revision 17 supersedes Revision 16 (Checkpoint 015). It amends AD-428, approved by the maintainer on 2026-12-03, so that consumer-facing endpoints accept only TLS 1.3 with a hybrid post-quantum key exchange (X25519MLKEM768 preferred) and refuse to start without one, and outbound connections offer a hybrid key exchange, with acceptance criteria T-515–517; no other decision is changed, the Tool Contract stays at revision 08 and the Provider Contract revision is unchanged. Revision 16 supersedes Revision 15 (Checkpoint 014). It amends the internal Provider Contract (revision 06, PC-036), approved by the maintainer on 2026-12-02, so that an operator may approve a private certificate authority for a browser provider through `browser.private_ca_ref`, with acceptance criterion T-514. It adds and changes no decision, and the Tool Contract stays at revision 08. Revision 15 supersedes Revision 14 (Checkpoint 013). It amends AD-435, approved by the maintainer on 2026-12-02, so that an inline `artifact_get` answer made after a release, complete or partial, reports the artifact's availability as `released`, with acceptance criterion T-513; no other requirement is changed. Revision 14 added AD-435, explicit artifact release, approved by the maintainer on 2026-12-02, with acceptance criteria T-508–512 and the `artifact_release` tool (Tool Contract TC-058). Revision 13 added AD-434, resolver selection and secure DNS, with T-504–507. Historical IDs remain reserved, not implementation requirements. Acceptance criteria remain unexecuted until implementation and recorded validation; their status is recorded in `docs/implementation/ACCEPTANCE-STATUS.md`.
 
 | Item | Count or identifier |
 |---|---|
 | Active accepted decisions | 71 (AD-365–435) |
 | Pending architectural decisions | 0 |
-| Active acceptance criteria | 134 (T-384–517) |
+| Active acceptance criteria | 136 (T-384–519) |
 | Next decision | AD-436 |
-| Next test | T-518 |
+| Next test | T-520 |
 | Next activity | Continue PRP-002 (retrieval) implementation |

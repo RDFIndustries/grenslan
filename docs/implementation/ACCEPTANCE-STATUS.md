@@ -1,8 +1,8 @@
 # Architecture acceptance status
 
-This file records the status of every active acceptance criterion in `docs/ARCHITECTURE.md` (T-384 to T-517). The criterion text is copied from there unchanged; a test checks that it stays identical. `ARCHITECTURE.md` itself is not edited to record status.
+This file records the status of every active acceptance criterion in `docs/ARCHITECTURE.md` (T-384 to T-519). The criterion text is copied from there unchanged; a test checks that it stays identical. `ARCHITECTURE.md` itself is not edited to record status.
 
-Verified: 12 · Partial: 83 · Unverified: 39 (of 134)
+Verified: 12 · Partial: 83 · Unverified: 41 (of 136)
 
 Statuses:
 
@@ -148,3 +148,5 @@ Evidence names the foundation gates (PRP-001 §8), the retrieval gates (PRP-002 
 | T-515 | A client that offers no hybrid key exchange, or only TLS 1.2, is refused by the MCP, REST and artifact endpoints; a client offering X25519MLKEM768 connects and the negotiated group is X25519MLKEM768. | unverified |  | Not yet run. Gate F-G03 and F-G02 (endpoint portion). |
 | T-516 | A service whose TLS implementation cannot set the hybrid groups refuses to start and names the reason. | unverified |  | Not yet run. Gate F-G03. |
 | T-517 | Outbound connections negotiate a hybrid group with a server that supports one and complete with a classical group against a server that does not. | unverified |  | Not yet run. Gate F-G03. |
+| T-518 | A configured bundled engine that SearXNG does not load is reported as unavailable, with its name and reason, in capabilities and in search issues; a search over the remaining engines answers partial and names it; with no engine loaded the provider is unavailable. | unverified |  | Not yet run. Gate F-G06. |
+| T-519 | With search.contact_url set, the Wikipedia engine loads and its requests carry the contact in the User-Agent; without it no request carries contact information; an external deployment that sets it fails configuration. | unverified |  | Not yet run. Gate F-G06. |

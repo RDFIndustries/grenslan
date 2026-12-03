@@ -38,7 +38,7 @@ t_refs = ["T-420–422 (foundation objects)", "T-437", "T-443", "T-490 (scope po
 
 [F-G06]
 title = "SearXNG fixture with multiple upstream engines normalizes source/title/snippet/rank/attribution; replace with alternate registered fixture provider without changing public contract; bundled and approved external mode smoke"
-t_refs = ["T-388", "T-451", "T-423 (credential case)", "T-449 (portion)"]
+t_refs = ["T-388", "T-451", "T-423 (credential case)", "T-449 (portion)", "T-518–519"]
 
 [F-G07]
 title = "Synthetic general/specialized search and image records, provider/local/partial/unsupported filter cases; category unavailable explicit; image metadata, no invented full-resolution retrieval"

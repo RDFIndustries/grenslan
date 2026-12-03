@@ -6,9 +6,9 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 2 of 6 |
-| Architecture | v0.1, Revision 17, Documentation Checkpoint 016 |
+| Architecture | v0.1, Revision 18, Documentation Checkpoint 017 |
 | Architecture decisions | AD-365 through AD-435 (71) |
-| Architecture acceptance criteria | T-384 through T-517 (134) |
+| Architecture acceptance criteria | T-384 through T-519 (136) |
 | Tool Contract | Revision 08; wire 1.0; TC-001 through TC-058 |
 | Provider Contract | Revision 06; internal 1.0; PC-001 through PC-066 |
 | Prerequisite | PRP-001-FOUNDATION adopted; supplied handoff reports all 20 foundation gates passed on selected host; formal implementation acceptance and raw evidence review remain prerequisites |
@@ -298,7 +298,7 @@ For each gate/test record:
 - Actual negative assertions and independent sentinel evidence, including observed outbound traffic and process/filesystem tests where applicable.
 - Scope of criterion measured, outstanding pieces, reproduction and fix/retest notes.
 
-Maintain the full conformance ledger (134 criteria since the Revision 17 amendment). Report actual cumulative counts only from executed evidence; no bootstrap, schema or preflight check alone establishes runtime T compliance.
+Maintain the full conformance ledger (136 criteria since the Revision 18 amendment). Report actual cumulative counts only from executed evidence; no bootstrap, schema or preflight check alone establishes runtime T compliance.
 
 ## 8. Security stop conditions
 
@@ -367,6 +367,8 @@ The maintainer amended AD-435 on 2026-12-02 (Revision 15): an inline `artifact_g
 The maintainer amended the Provider Contract on 2026-12-02 (Revision 16): an operator may approve a private certificate authority for a browser provider through `browser.private_ca_ref` (PC-036), so a browser can reach an internal HTTPS destination whose certificate a private CA issued. It is an internal-contract amendment and changes no decision. Gate R-G06 measures it, mapped to T-514, and the conformance ledger counts 131 criteria.
 
 The maintainer amended AD-428 on 2026-12-03 (Revision 17): consumer-facing endpoints accept only TLS 1.3 with a hybrid post-quantum key exchange, and outbound connections offer one and may complete classically otherwise. Gates F-G02 and F-G03 measure it, mapped to T-515 to T-517, and the conformance ledger counts 134 criteria. For the client-reference package, its Python clients need Python 3.15 with OpenSSL 3.5 or later, because the endpoint requires hybrid key exchange (AD-428, Revision 17).
+
+The maintainer amended the Provider Contract on 2026-12-03 (Revision 18): an operator may set `search.contact_url` for the bundled SearXNG, which passes it to upstream engines that require a contact value, and every configured bundled engine that the instance did not load is reported as unavailable by name and reason (PC-013). It is an internal-contract amendment and changes no decision. Gate F-G06 measures it, mapped to T-518 and T-519, and the conformance ledger counts 136 criteria.
 
 The text below is the proposal as reviewed.
 
