@@ -13,6 +13,7 @@ import re
 import socket
 import ssl
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -422,6 +423,26 @@ async def test_outbound_negotiates_hybrid_with_a_hybrid_server(tls: TlsMaterial)
 
 
 @pytest.mark.gate("F-G03")
+async def test_outbound_negotiates_a_hybrid_group_that_the_library_default_does_not_offer(tls: TlsMaterial) -> None:
+    with fixture_server(tls, groups="SecP256r1MLKEM768") as running:
+        default = ssl.create_default_context(cafile=str(tls.ca_file))
+        with (
+            socket.create_connection(("127.0.0.1", running.port), timeout=5) as raw,
+            pytest.raises(ssl.SSLError),
+        ):
+            default.wrap_socket(raw, server_hostname="fixture.test")
+        resolver = StaticResolver({"fixture.test": LOOPBACK})
+        async with client(
+            scope(dest("fixture.test", running.port, "https")),
+            resolver,
+            ssl_context=outbound_ssl_context(str(tls.ca_file)),
+        ) as outbound:
+            response = await outbound.request("GET", f"https://fixture.test:{running.port}/", timeout=5)
+    assert response.status == 200
+    assert running.routes.groups == ["SecP256r1MLKEM768"]
+
+
+@pytest.mark.gate("F-G03")
 async def test_outbound_completes_with_a_classical_only_server(tls: TlsMaterial) -> None:
     with fixture_server(tls, groups="X25519") as running:
         resolver = StaticResolver({"fixture.test": LOOPBACK})
@@ -447,12 +468,16 @@ async def test_the_fixture_counts_a_failed_handshake_as_an_attempt(tls: TlsMater
             with pytest.raises(OutboundError):
                 await outbound.request("GET", f"https://fixture.test:{running.port}/", timeout=5)
     assert running.routes.connections == 1
+    # The server counts the failure after it has sent its alert, so the client can return first.
+    deadline = time.monotonic() + 2.0
+    while running.routes.failed_handshakes < 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert running.routes.failed_handshakes == 1
     assert running.routes.groups == []
 
 
 @pytest.mark.gate("F-G03")
-def test_outbound_context_offers_hybrid_first() -> None:
+def test_outbound_context_sets_the_outbound_groups() -> None:
     groups = OUTBOUND_GROUPS.split(":")
     assert groups[:3] == ["*X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"]
     assert groups[3:] == ["*X25519", "secp256r1", "secp384r1"]

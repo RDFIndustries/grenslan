@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import pytest
@@ -24,6 +25,7 @@ from grenslan.service.profiles import profile_tools
 from fixture_providers import (
     FixtureBehaviour,
     FixtureBrowsers,
+    FixtureSearchProvider,
     FixtureSet,
     fixture_browser_settings,
     fixture_config,
@@ -191,6 +193,33 @@ async def test_limitations_a_provider_declares_after_a_health_check_are_reported
     fixtures.behaviours["primary"].describe_overrides = {}
     await providers.refresh_health()
     assert "limitations" not in by_name(await capabilities(providers, config))["web_search"]
+
+
+async def test_a_description_that_fails_after_a_health_check_keeps_the_stored_one_and_logs_the_error_type(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    fixtures = FixtureSet()
+    providers, config = await providers_for(fixtures, "primary")
+    limited = (
+        CapabilityDeclaration(
+            capability="search.query", categories=("general",), limitations=("an upstream source is unavailable",)
+        ),
+    )
+    fixtures.behaviours["primary"].describe_overrides = {"capabilities": limited}
+    await providers.refresh_health()
+
+    def failing(self: FixtureSearchProvider) -> None:
+        raise ValueError("describe secret detail")
+
+    monkeypatch.setattr(FixtureSearchProvider, "describe", failing)
+    with caplog.at_level(logging.WARNING, logger="grenslan.providers"):
+        await providers.refresh_health()
+    assert by_name(await capabilities(providers, config))["web_search"]["limitations"] == [
+        "an upstream source is unavailable"
+    ]
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("describe failed (ValueError)" in message for message in messages)
+    assert not any("describe secret detail" in message for message in messages)
 
 
 async def test_a_declaration_that_changes_more_than_its_limitations_is_not_adopted() -> None:

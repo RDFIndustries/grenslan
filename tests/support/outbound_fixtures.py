@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import socket
 import ssl
+import sys
 import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
@@ -194,6 +195,12 @@ class _CountingServer(ThreadingHTTPServer):
             self.routes.failed_handshakes += 1
             raw.close()
             raise
+
+    def handle_error(self, request: object, client_address: object) -> None:
+        """Ignore a client that went away mid-request; report every other failure as the base class does."""
+        if isinstance(sys.exception(), BrokenPipeError | ConnectionResetError):
+            return
+        super().handle_error(request, client_address)  # type: ignore[arg-type]
 
 
 class _IPv6Server(_CountingServer):
