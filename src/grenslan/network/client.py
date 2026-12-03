@@ -32,7 +32,7 @@ import anyio
 import httpcore2
 
 from grenslan.network.backend import PolicyBackend, Resolver
-from grenslan.network.errors import DestinationDenied, OutboundError
+from grenslan.network.errors import DestinationDenied, OutboundError, OutboundTlsUnavailable
 from grenslan.network.policy import NetworkPolicy, parse_origin
 from grenslan.network.stream import Decoder, ResponseHead, StreamedResponse, content_coding
 from grenslan.service.execution import LEDGER, BudgetExhausted
@@ -92,7 +92,12 @@ def outbound_ssl_context(ca_file: str | None = None, *, ca_data: str | None = No
     """
     context = ssl.create_default_context(cafile=ca_file, cadata=ca_data)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.set_groups(OUTBOUND_GROUPS)
+    try:
+        context.set_groups(OUTBOUND_GROUPS)
+    except ssl.SSLError, ValueError:
+        raise OutboundTlsUnavailable(
+            f"the TLS library ({ssl.OPENSSL_VERSION}) cannot offer a hybrid post-quantum key exchange"
+        ) from None
     return context
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import ssl
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -162,4 +163,21 @@ def test_tracker_update_fails_on_an_invalid_resolver_section(tmp_path: Path, mon
     assert cli.tracker_rules_update(tmp_path / "r.json", SOURCE, HASH, out, err, environ=environ) == 1
     assert "/resolver/routes/0/address" in err.getvalue()
     assert fetch.resolver is None
+    assert not (tmp_path / "r.json").exists()
+
+
+def test_the_command_reports_a_runtime_without_hybrid_groups_on_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(self: ssl.SSLContext, groups: str) -> None:
+        raise ssl.SSLError("no such group")
+
+    monkeypatch.setattr(ssl.SSLContext, "set_groups", refuse)
+    out, err = io.StringIO(), io.StringIO()
+    status = cli.tracker_rules_update(tmp_path / "r.json", SOURCE, HASH, out, err, environ=unconfigured(tmp_path))
+    assert status == 1
+    report = err.getvalue()
+    assert ssl.OPENSSL_VERSION in report
+    assert len(report.strip().splitlines()) == 1
+    assert "Traceback" not in report
     assert not (tmp_path / "r.json").exists()

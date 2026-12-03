@@ -44,3 +44,7 @@ class DestinationDenied(OutboundError):
 
     def __init__(self, message: str, *, head: ResponseHead | None = None) -> None:
         super().__init__("denied", message, head=head)
+
+
+class OutboundTlsUnavailable(ValueError):
+    """The TLS library cannot offer the hybrid post-quantum key exchange outbound connections require."""

@@ -1,8 +1,8 @@
 """Directly served TLS for every consumer-facing listener (AD-428, Revision 17).
 
 The endpoint accepts only TLS 1.3 with a hybrid post-quantum key exchange:
-X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024, offered in that order
-of preference. Classical-only groups, pure ML-KEM and TLS 1.2 are refused. A
+X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024, preferred in that order
+among the key shares a client sends. Classical-only groups, pure ML-KEM and TLS 1.2 are refused. A
 client that offers a classical group first and a hybrid group later completes on
 the hybrid group after a HelloRetryRequest. No setting relaxes this: when the
 TLS library cannot select the hybrid groups the service refuses to start.

@@ -63,7 +63,7 @@ def test_each_hybrid_group_is_accepted(server: tuple[TlsMaterial, ssl.SSLContext
 
 def test_x25519mlkem768_is_preferred(server: tuple[TlsMaterial, ssl.SSLContext]) -> None:
     material, context = server
-    client = _client(material, "X25519MLKEM768:SecP256r1MLKEM768")
+    client = _client(material, "*SecP256r1MLKEM768:*X25519MLKEM768")
     assert _handshake(context, client) == ("X25519MLKEM768", "X25519MLKEM768")
 
 

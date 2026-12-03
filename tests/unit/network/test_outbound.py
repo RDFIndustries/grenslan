@@ -9,6 +9,7 @@ explicitly allow a private address.
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 import ssl
 import threading
@@ -22,6 +23,7 @@ from outbound_fixtures import FixtureServer, StaticResolver, fixture_server
 from grenslan.network.addresses import address_permitted
 from grenslan.network.backend import PolicyBackend, system_resolver
 from grenslan.network.client import OUTBOUND_GROUPS, Credential, OutboundClient, OutboundError, outbound_ssl_context
+from grenslan.network.errors import OutboundTlsUnavailable
 from grenslan.network.policy import DestinationDenied, NetworkPolicy
 from grenslan.service.execution import LEDGER, InvocationBudget
 
@@ -632,3 +634,13 @@ async def test_a_connection_whose_peer_differs_from_the_checked_address_is_close
     with pytest.raises(DestinationDenied, match="peer"):
         await backend.connect_tcp("fixture.test", 8080)
     assert stream.closed
+
+
+@pytest.mark.gate("F-G03")
+def test_a_runtime_without_hybrid_groups_is_reported_with_its_openssl_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(self: ssl.SSLContext, groups: str) -> None:
+        raise ssl.SSLError("no such group")
+
+    monkeypatch.setattr(ssl.SSLContext, "set_groups", refuse)
+    with pytest.raises(OutboundTlsUnavailable, match=re.escape(ssl.OPENSSL_VERSION)):
+        outbound_ssl_context()
