@@ -101,7 +101,7 @@ Every section and field is required unless marked optional. Unknown keys are rej
 | `config_version` | `"1.0"` | |
 | `listen.host` | IP address or host name | Address inside the container. |
 | `listen.port` | integer 1–65535 | |
-| `tls.certificate_file`, `tls.private_key_file` | absolute paths | Read at startup. A missing, unreadable or mismatched pair prevents admission (AD-428). Replaced by changing the files and restarting. Any issuer may supply them; without one, `grenslan tls new` creates them (Section 8). The listener accepts only TLS 1.3 with a hybrid post-quantum key exchange: `X25519MLKEM768`, `SecP256r1MLKEM768` or `SecP384r1MLKEM1024`, in that order of preference (AD-428, Revision 17). A client that offers only classical groups, only pure ML-KEM or only TLS 1.2 is refused during the handshake; one that offers a classical group first and a hybrid group later completes on the hybrid group. No setting relaxes this. When the TLS library cannot select the hybrid groups, `grenslan check-config` and `grenslan serve` fail with a one-line message naming the OpenSSL version, and the port is never bound. Certificates stay classical. A consumer on Python 3.13 or later verifies strictly, so a certificate from an operator's own issuer needs an Authority Key Identifier, as `grenslan tls new` certificates carry. |
+| `tls.certificate_file`, `tls.private_key_file` | absolute paths | Read at startup. A missing, unreadable or mismatched pair prevents admission (AD-428). Replaced by changing the files and restarting. Any issuer may supply them; without one, `grenslan tls new` creates them (Section 8). The listener accepts only TLS 1.3 with a hybrid post-quantum key exchange: `X25519MLKEM768`, `SecP256r1MLKEM768` or `SecP384r1MLKEM1024`, preferred in that order among the key shares a client sends (AD-428, Revision 17). A client that offers only classical groups, only pure ML-KEM or only TLS 1.2 is refused during the handshake; one that offers a classical group first and a hybrid group later completes on the hybrid group. No setting relaxes this. When the TLS library cannot select the hybrid groups, `grenslan check-config` and `grenslan serve` fail with a one-line message naming the OpenSSL version, and the port is never bound. Certificates stay classical. A consumer on Python 3.13 or later verifies strictly, so a certificate from an operator's own issuer needs an Authority Key Identifier, as `grenslan tls new` certificates carry. |
 | `ingress.allowed_hosts` | nonempty list of host names or IP literals, without port | Matched against `Host`, case-insensitively. The gate also refuses a malformed `Host` (400 `host_not_allowed`): a port that is not a decimal port from 1 to 65535, a bracketed name that is not an IPv6 literal, an IPv6 zone ID, and non-ASCII or empty names. |
 | `ingress.allowed_origins` | list of origins `scheme://host[:port]`, `https` or `http` | These are browser page origins, not Grenslan's own transport. A request whose `Origin` is not listed gets 403; requests without `Origin` are unaffected. |
 | `ingress.max_request_bytes` | integer ≥ 1 | REST and MCP bodies. |
@@ -268,7 +268,7 @@ These settings are in the provider file (PROVIDER_CONTRACT.md PC-013, Revision 1
 - The only rules: 1 to 512 characters, each printable ASCII or a space (no accented or other non-ASCII letters, no control characters, no trailing line break), because the value is sent in an HTTP header.
 - Without it, Grenslan sends no contact value: it never supplies a default or derives one from other settings. SearXNG then does not load the engines that require one.
 
-**Engine availability.** At startup and at every health check, the bundled provider reads the list of engines the running SearXNG actually loaded (its `/config` endpoint, over the private socket) and compares it with `search.upstream_engines`. Each configured engine that is missing is reported as unavailable, with its name and one of two reasons:
+**Engine availability.** At startup and on an explicit health refresh, the bundled provider reads the list of engines the running SearXNG actually loaded (its `/config` endpoint, over the private socket) and compares it with `search.upstream_engines`. Each configured engine that is missing is reported as unavailable, with its name and one of two reasons:
 
 - `the engine requires an operator contact (search.contact_url)`: the engine is one SearXNG loads only with a contact value, and none is configured;
 - `the search instance did not load this engine`: any other case.
@@ -285,7 +285,7 @@ If the instance does not report its engines, the provider is `unavailable` with 
 Limitations:
 
 - An external instance's engines are not checked. Its operator decides which engines it loads, and a configured engine it does not serve can still be absent from results without an issue.
-- A change, such as a restarted SearXNG, is reflected at the provider's next health check. Between checks, searches use the last reported list.
+- The check runs at startup and on an explicit health refresh, which the service does not schedule. An engine SearXNG stops loading after startup is reported only after Grenslan restarts; searches use the list read at startup.
 
 ## 8. Commands
 

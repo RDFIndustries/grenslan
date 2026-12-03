@@ -8,7 +8,7 @@ Grenslan's own code is licensed under the Apache License 2.0 (`LICENSE`). Everyt
 | `python/grenslan/` | The licence files of every Python package in Grenslan's environment (`/opt/grenslan/venv`) |
 | `python/searxng/` | The licence files of every Python package in SearXNG's environment (`/opt/grenslan/searxng/venv`) |
 | `searxng/` | SearXNG's licence (AGPL-3.0-or-later) and `SOURCE`, which records the exact commit installed |
-| `native/` | The licence files of the native libraries compiled into those packages (OpenSSL, curl and its libraries, BoringSSL, libxml2, libxslt, zlib, libidn2, GNU libiconv, libyaml, libffi) |
+| `native/` | The licence files of the native libraries compiled into those packages (OpenSSL, curl and its libraries, BoringSSL, libxml2, libxslt, zlib, libidn2, GNU libiconv, libyaml, libffi, c-ares) |
 | `crates.txt` | The licence texts of the Rust crates compiled into those packages |
 
 The base image (Debian and Python) carries its own notices: Debian packages in `/usr/share/doc/*/copyright`, and Python in `/usr/local/lib/python3.15/LICENSE.txt`.

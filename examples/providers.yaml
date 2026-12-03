@@ -143,8 +143,10 @@ routing:
   intelligence: []
 network_scopes:
   # The hosts these engines contacted when searching, observed on 2026-11-27
-  # and 2026-12-03 (docs/implementation/SEARXNG-EGRESS.md). Other engines need
-  # their own hosts.
+  # (docs/implementation/SEARXNG-EGRESS.md). The 2026-12-03 run on SearXNG
+  # 2026.12.1 observed search traffic only to html.duckduckgo.com and
+  # www.google.com; the brave host comes from that engine's configured base URL
+  # and was not observed in that run. Other engines need their own hosts.
   searxng_engines:
     public_web: false
     allow_outbound_http: false
