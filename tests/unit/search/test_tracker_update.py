@@ -166,6 +166,7 @@ def test_tracker_update_fails_on_an_invalid_resolver_section(tmp_path: Path, mon
     assert not (tmp_path / "r.json").exists()
 
 
+@pytest.mark.gate("F-G03")
 def test_the_command_reports_a_runtime_without_hybrid_groups_on_one_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
