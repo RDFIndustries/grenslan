@@ -5,12 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from test_provider_config import add_browser
 
 from grenslan.config.provider_config import ConfigValidationError, validate_provider_config
 
 from config_fixtures import IMPLEMENTATIONS, connected_config
-
-from test_provider_config import add_browser
 
 pytestmark = pytest.mark.gate("F-G15")
 
