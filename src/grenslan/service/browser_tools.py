@@ -8,9 +8,11 @@ state, expiry and identity profile, never the provider's session handle. Issues
 from a provider's refusal or failure name the provider instance in their
 ``provider`` field, as other tools' issues do.
 
-A navigation is checked against the session's provider network scope before
-the browser is asked, so a destination the scope refuses never reaches it;
-the worker's egress proxy still enforces the scope on every connection.
+Before the browser runs, a navigation's URL is refused when the session's
+provider network scope refuses it, or when its host is an IP address literal
+the scope does not admit. Every other destination, such as a host name that
+resolves to a prohibited address, is enforced by the worker's egress proxy,
+which checks every connection.
 """
 
 from __future__ import annotations
@@ -183,7 +185,7 @@ def _page_outcome(answer: NavigateAnswer) -> ToolOutcome:
 
 
 class BrowserNavigateHandler:
-    """``browser_navigate``: the caller's own open session, sent to a destination its provider's scope admits."""
+    """``browser_navigate``: the caller's own open session, sent to a URL that passes its provider's scope pre-check."""
 
     def __init__(self, store: BrowserSessionStore, config: ProviderConfig) -> None:
         self._store = store

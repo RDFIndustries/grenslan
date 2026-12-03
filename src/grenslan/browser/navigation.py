@@ -35,7 +35,9 @@ def refused(policy: NetworkPolicy, url: str) -> bool:
     ``check_url`` admits any host on port 443 under the public web, so a
     literal such as ``https://127.0.0.1/`` passes it; the connection would
     still be refused for its address. A literal is held to the address rule a
-    connection to it would get. Host names are not resolved.
+    connection to it would get. Host names are not resolved, so a name that
+    resolves to a prohibited address is not refused here; the egress proxy
+    refuses its connection.
     """
     try:
         policy.check_url(url)
