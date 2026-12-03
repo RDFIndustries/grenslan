@@ -9,7 +9,7 @@
 | Documentation checkpoint | 014 |
 | Date | 2026-12-02 |
 | License | Apache-2.0 (original Grenslan code) |
-| Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted; explicit artifact release adopted |
+| Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted; explicit artifact release adopted and amended for released availability |
 
 ## Register authority
 
