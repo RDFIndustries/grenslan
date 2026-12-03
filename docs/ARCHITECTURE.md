@@ -5,8 +5,8 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product version | 0.1 |
-| Document revision | 14 |
-| Documentation checkpoint | 013 |
+| Document revision | 15 |
+| Documentation checkpoint | 014 |
 | Date | 2026-12-02 |
 | License | Apache-2.0 (original Grenslan code) |
 | Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted; explicit artifact release adopted |
@@ -583,6 +583,7 @@ Synchronous is the default; explicit bounded async operations return an authoriz
 - [ ] T-510: a transfer in progress when its artifact is released completes with the verified bytes.
 - [ ] T-511: repeating a release while the released record is remembered answers released; once it is forgotten, the answer is not found.
 - [ ] T-512: released bytes return to the artifact storage budget at once, or when the last active reader ends.
+- [ ] T-513: an inline `artifact_get` answer that completes after its artifact was released reports the artifact's availability as `released`.
 
 ## 18. Project identity and naming
 
@@ -618,21 +619,21 @@ The retrieval preflight demonstrated this design with loopback fixtures (`docs/i
 
 ## 20. Explicit artifact release
 
-A consumer that has what it needs from a retained artifact can release it with `artifact_release`, instead of waiting for expiry or for the release that follows a completed delivery. Only the artifact's owner can release it, under its own `artifact_release` permission; any other request gets the same not-found answer as `artifact_get`, so release never discloses or removes another owner's artifact. Release frees the artifact's storage at once and its reference stops resolving on every delivery path. A transfer already sending verified bytes finishes first, and the storage it holds is freed when it ends. A repeated release answers released while the service still remembers the record, in the same bounded record that keeps expired artifacts.
+A consumer that has what it needs from a retained artifact can release it with `artifact_release`, instead of waiting for expiry or for the release that follows a completed delivery. Only the artifact's owner can release it, under its own `artifact_release` permission; any other request gets the same not-found answer as `artifact_get`, so release never discloses or removes another owner's artifact. Release frees the artifact's storage at once and its reference stops resolving on every delivery path. A transfer already sending verified bytes finishes first, and the storage it holds is freed when it ends; an inline `artifact_get` that completes this way reports the artifact as `released`. A repeated release answers released while the service still remembers the record, in the same bounded record that keeps expired artifacts.
 
 | Decision | Requirement |
 |---|---|
 | AD-435 | Explicit artifact release |
 
-## 21. Documentation checkpoint 013
+## 21. Documentation checkpoint 014
 
-Round 10 remains adopted with current MCP compatibility only, URI-first large-artifact delivery and mandatory HTTPS for all consumer-facing network interfaces. The foundational architectural review is closed; all active implementation requirements target v0.1. Grenslan is adopted under AD-433. Revision 14 supersedes Revision 13 (Checkpoint 012) as the implementation baseline. It adds AD-435, explicit artifact release, approved by the maintainer on 2026-12-02, with acceptance criteria T-508–512 and the `artifact_release` tool (Tool Contract TC-058); no other requirement is changed. Revision 13 added AD-434, resolver selection and secure DNS, with T-504–507. Historical IDs remain reserved, not implementation requirements. Acceptance criteria remain unexecuted until implementation and recorded validation; their status is recorded in `docs/implementation/ACCEPTANCE-STATUS.md`.
+Round 10 remains adopted with current MCP compatibility only, URI-first large-artifact delivery and mandatory HTTPS for all consumer-facing network interfaces. The foundational architectural review is closed; all active implementation requirements target v0.1. Grenslan is adopted under AD-433. Revision 15 supersedes Revision 14 (Checkpoint 013) as the implementation baseline. It amends AD-435, approved by the maintainer on 2026-12-02, so that an inline `artifact_get` answer that completes after a release reports the artifact's availability as `released`, with acceptance criterion T-513; no other requirement is changed. Revision 14 added AD-435, explicit artifact release, approved by the maintainer on 2026-12-02, with acceptance criteria T-508–512 and the `artifact_release` tool (Tool Contract TC-058). Revision 13 added AD-434, resolver selection and secure DNS, with T-504–507. Historical IDs remain reserved, not implementation requirements. Acceptance criteria remain unexecuted until implementation and recorded validation; their status is recorded in `docs/implementation/ACCEPTANCE-STATUS.md`.
 
 | Item | Count or identifier |
 |---|---|
 | Active accepted decisions | 71 (AD-365–435) |
 | Pending architectural decisions | 0 |
-| Active acceptance criteria | 129 (T-384–512) |
+| Active acceptance criteria | 130 (T-384–513) |
 | Next decision | AD-436 |
-| Next test | T-513 |
+| Next test | T-514 |
 | Next activity | Continue PRP-002 (retrieval) implementation |

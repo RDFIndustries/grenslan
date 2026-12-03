@@ -406,8 +406,10 @@ async def test_inline_get_released_during_hashing_still_returns_the_verified_byt
 ) -> None:
     result = completed(await _inline_while(harness, monkeypatch, "released"))
     assert result["content"][0]["text"] == "verified before the ending"
-    # The answer describes the artifact as the delivery found it; release has no availability of its own.
-    assert result["artifact"]["availability"] == "available"
+    # The answer carries the verified bytes and says the artifact is released, with what it was found to be.
+    found = result["artifact"]
+    assert found["availability"] == "released"
+    assert found["size_bytes"] == len(b"verified before the ending")
     failed_with(await get(harness, result["artifact"]["uri"], delivery="inline"), NOT_FOUND)
 
 
@@ -440,6 +442,18 @@ async def test_an_over_limit_inline_get_ended_during_hashing_returns_no_descript
     # Text that is not UTF-8: within the limit by its recorded size, so it is verified, but its base64 is not.
     over_limit = b"\xff" * (MAX_OUTPUT_BYTES - 100)
     failed_with(await _inline_while(harness, monkeypatch, ending, over_limit), issue)
+
+
+@pytest.mark.gate("R-G19")
+async def test_an_over_limit_inline_get_released_during_hashing_reports_released(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    over_limit = b"\xff" * (MAX_OUTPUT_BYTES - 100)
+    result = await _inline_while(harness, monkeypatch, "released", over_limit)
+    assert result.envelope is not None
+    assert result.envelope["status"] == "partial", result.envelope
+    assert result.envelope["result"]["omitted"] is True
+    assert result.envelope["result"]["artifact"]["availability"] == "released"
 
 
 @pytest.mark.gate("R-G19")

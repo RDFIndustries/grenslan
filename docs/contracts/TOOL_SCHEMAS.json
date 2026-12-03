@@ -840,7 +840,8 @@
             "available",
             "expired",
             "unavailable",
-            "corrupt"
+            "corrupt",
+            "released"
           ]
         },
         "metadata": {

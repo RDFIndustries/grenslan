@@ -386,10 +386,10 @@ class Delivery:
     """One verified artifact, read from the open file that was hashed, while its ``deliver`` context is open.
 
     ``descriptor`` is the artifact's ``Artifact`` descriptor once its bytes
-    were verified, or as of ``complete`` once that has been called. A release
-    has no availability of its own in the public schema, so once its owner has
-    released the artifact, ``descriptor`` is ``found``: the one it had when the
-    delivery began.
+    were verified, or as of ``complete`` once that has been called; ``current``
+    takes it again. Once its owner has released the artifact, the descriptor is
+    ``found``, the one it had when the delivery began, with availability
+    ``released`` (AD-435).
     """
 
     __slots__ = ("_complete", "_fd", "_found", "_open", "_record", "descriptor", "media_type", "sha256", "size")
@@ -440,8 +440,16 @@ class Delivery:
         self._complete()
         self.descriptor = self._current(self._record)
 
+    def current(self) -> dict[str, Any]:
+        """The artifact's descriptor as it stands now."""
+        return self._current(self._record)
+
     def _current(self, record: _Artifact) -> dict[str, Any]:
-        return copy.deepcopy(self._found) if record.availability == "released" else record.descriptor()
+        if record.availability != "released":
+            return record.descriptor()
+        released = copy.deepcopy(self._found)
+        released["availability"] = "released"
+        return released
 
     def _close(self) -> None:
         self._open = False

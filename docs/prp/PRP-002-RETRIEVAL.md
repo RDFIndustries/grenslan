@@ -6,10 +6,10 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 2 of 6 |
-| Architecture | v0.1, Revision 14, Documentation Checkpoint 013 |
+| Architecture | v0.1, Revision 15, Documentation Checkpoint 014 |
 | Architecture decisions | AD-365 through AD-435 (71) |
-| Architecture acceptance criteria | T-384 through T-512 (129) |
-| Tool Contract | Revision 07; wire 1.0; TC-001 through TC-058 |
+| Architecture acceptance criteria | T-384 through T-513 (130) |
+| Tool Contract | Revision 08; wire 1.0; TC-001 through TC-058 |
 | Provider Contract | Revision 05; internal 1.0; PC-001 through PC-066 |
 | Prerequisite | PRP-001-FOUNDATION adopted; supplied handoff reports all 20 foundation gates passed on selected host; formal implementation acceptance and raw evidence review remain prerequisites |
 | Status | Adopted by maintainer, 2026-11-28 |
@@ -278,7 +278,7 @@ The following R-G labels are milestone evidence labels, not new architecture acc
 | R-G16 | Cyclic/repeated link fixture, redirects, cross-domain candidates, max_depth=0 and bounded depth/page limits; stable ordering, visited count, partial coverage and per-item failure; discovered link is not authority | T-396, T-444 |
 | R-G17 | Deterministic bounded web_search.retrieve against ordered fixture results, per-source actual acquisition/attribution separate from snippets; unavailable text/processor explicit, safe original fallback; no hidden AI or broadening selection | T-411, T-463 (portion), T-485–486 |
 | R-G18 | Two live observations with identical bytes receive distinct capture IDs; hit/revalidate/cache_only/fresh_independent distinguish outcomes, cache-only emits no traffic, no incompatible shared observation; private/credential-specific keys remain isolated | T-399, T-412, T-437–438, T-446 (if enabled) |
-| R-G19 | Authorized artifact_get + HTTPS binary GET + applicable MCP resource reads return exact retained original/screenshot bytes; ID guessing/cross-context denied, no secret URLs; expire/corrupt/missing resource explicit, active authorized read protected from ordinary eviction; owner-only artifact_release hides the artifact on every path, lets a transfer in progress complete and repeats idempotently | T-413, T-417, T-421–422, T-439–440, T-487, T-490, T-497–498, T-508–511 |
+| R-G19 | Authorized artifact_get + HTTPS binary GET + applicable MCP resource reads return exact retained original/screenshot bytes; ID guessing/cross-context denied, no secret URLs; expire/corrupt/missing resource explicit, active authorized read protected from ordinary eviction; owner-only artifact_release hides the artifact on every path, lets a transfer in progress complete and repeats idempotently; an inline answer completed after a release reports it released | T-413, T-417, T-421–422, T-439–440, T-487, T-490, T-497–498, T-508–511, T-513 |
 | R-G20 | Queue/global/provider/application/browser/byte/time/worker limits under concurrent retrieval; lightweight search progresses; nested subrequests and traversal cannot multiply allocation; bounded Retry-After/retry and cancellation | T-398, T-441, T-442 (browser portion), T-443–444 |
 | R-G21 | Explicit async web_open/traverse accepted then scoped status/results/cancel; preserve usable partial results; sync disconnect/timeout stops eligible work, revoked context blocked, unrelated session unaffected | T-420, T-422, T-443–446 |
 | R-G22 | Browser crash, worker failure, session expiry, service shutdown/restart, interrupted staging, storage quota and cleanup; no silently recreated session or automatic replay; no unverified bytes published; retained authorized artifacts independent of session closure; released bytes return to the artifact budget at once or when the last reader ends | T-424, T-436, T-439–440, T-445, T-512 |
@@ -298,7 +298,7 @@ For each gate/test record:
 - Actual negative assertions and independent sentinel evidence, including observed outbound traffic and process/filesystem tests where applicable.
 - Scope of criterion measured, outstanding pieces, reproduction and fix/retest notes.
 
-Maintain the full conformance ledger (129 criteria since AD-435). Report actual cumulative counts only from executed evidence; no bootstrap, schema or preflight check alone establishes runtime T compliance.
+Maintain the full conformance ledger (130 criteria since the AD-435 amendment). Report actual cumulative counts only from executed evidence; no bootstrap, schema or preflight check alone establishes runtime T compliance.
 
 ## 8. Security stop conditions
 
@@ -361,6 +361,8 @@ The maintainer amended this PRP on 2026-12-02, after adopting AD-435 (explicit a
 
 - The R07.1 follow-ups, a work package under R07, implement the `artifact_release` tool (Tool Contract TC-058). It is the one public schema addition in this milestone, made by that approved amendment, and the milestone's maximum becomes 16 implemented public tools.
 - Gates R-G11, R-G19 and R-G22 measure it, mapped to T-508 to T-512, and the conformance ledger counts 129 criteria.
+
+The maintainer amended AD-435 on 2026-12-02 (Revision 15): an inline `artifact_get` answer that completes after its artifact was released reports the artifact's availability as `released` (Tool Contract TC-058, revision 08). Gate R-G19 measures it, mapped to T-513, and the conformance ledger counts 130 criteria.
 
 The text below is the proposal as reviewed.
 

@@ -4,8 +4,8 @@
 |---|---|
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
-| Architecture baseline | v0.1, Revision 14, Checkpoint 013 |
-| Contract revision | 07 |
+| Architecture baseline | v0.1, Revision 15, Checkpoint 014 |
+| Contract revision | 08 |
 | Review round | TC-5, TC-057 and TC-058 amendments |
 | Status | Adopted: TC-001 through TC-058 |
 | Date | 2026-12-02 |
@@ -517,7 +517,7 @@ The schema registry records primary accepted TC, AD and T references for each of
 | `image_inspect` | TC-031, TC-033 | AD-387, AD-390, AD-421 | T-407, T-457, T-488 | Sync / async |
 | `image_transform` | TC-032 | AD-387, AD-389, AD-391, AD-394 | T-407, T-410, T-412 | Sync / async |
 | `image_ocr` | TC-033, TC-034 | AD-383, AD-387, AD-389 | T-403, T-407, T-410 | Sync / async |
-| `artifact_get` | TC-035, TC-036, TC-037 | AD-392, AD-394, AD-397, AD-430 | T-413, T-417, T-421, T-439, T-487, T-490, T-497, T-498 | Sync |
+| `artifact_get` | TC-035, TC-036, TC-037 | AD-392, AD-394, AD-397, AD-430 | T-413, T-417, T-421, T-439, T-487, T-490, T-497, T-498, T-513 | Sync |
 | `artifact_release` | TC-037, TC-058 | AD-394, AD-397, AD-430, AD-435 | T-421, T-490, T-508, T-509, T-510, T-511, T-512 | Sync |
 | `source_verify` | TC-039, TC-040 | AD-379, AD-392, AD-393, AD-413 | T-399, T-413, T-416, T-446 | Sync / async |
 | `quotation_verify` | TC-041 | AD-383, AD-384, AD-392, AD-393 | T-415 | Sync / async |
@@ -558,13 +558,13 @@ The canonical TOOL_SCHEMAS.json incorporates this amendment. Eleven targeted req
 
 **Status:** Accepted. **Authority:** AD-394, AD-397, AD-408–409, AD-412, AD-430, AD-435.
 
-This is an additive amendment to wire contract 1.0. It adds one tool, `artifact_release`, with three schema definitions (`artifact_release_input`, `artifact_release_result`, `artifact_release_output`) and its registry record. No existing definition or tool record changes.
+This is an additive amendment to wire contract 1.0. It adds one tool, `artifact_release`, with three schema definitions (`artifact_release_input`, `artifact_release_result`, `artifact_release_output`) and its registry record. The `Artifact` definition's `availability` also takes the value `released`; no other existing definition or tool record changes.
 
 `artifact_release` takes `artifact_uri` (the `grenslan://artifacts/<opaque-id>` form) and optional synchronous `execution`. It is synchronous only. A successful release answers `completed` with the same `artifact_uri` and `state: released`.
 
 Only the artifact's owner may release it: the exact application, user, agent and instance context it was published for, while that context is permitted `artifact_release` and the tool is in its profile. Release does not require `artifact_get` permission. Every other object-level request (another owner, or an unknown, malformed, forged or forgotten URI) fails with the same `not_found` issue that `artifact_get` gives for an unknown artifact, so the answer never discloses whether the artifact exists. On REST it is HTTP 404 (TC-050). A context not permitted `artifact_release`, or without it in its profile, receives the same tool-level answer as for any other tool (TC-048, TC-050), which discloses nothing about any artifact.
 
-Release acts on any record its owner can still see through `artifact_get`: a live artifact, or one remembered as expired, corrupt or unavailable. It removes the artifact at once. Afterwards `artifact_get`, `GET /api/v1/artifacts/{artifact_id}` and MCP `resources/read` answer the URI as an unknown artifact (`not_found`, HTTP 404), and the artifact's bytes return to the artifact storage budget. A transfer already in progress completes with the verified bytes; the retained file is removed, and its bytes freed, when the last active reader ends. A release by the owner ends the explicit expired or unavailable answer for that record; TC-037 and TC-050 are otherwise unchanged.
+Release acts on any record its owner can still see through `artifact_get`: a live artifact, or one remembered as expired, corrupt or unavailable. It removes the artifact at once. Afterwards `artifact_get`, `GET /api/v1/artifacts/{artifact_id}` and MCP `resources/read` answer the URI as an unknown artifact (`not_found`, HTTP 404), and the artifact's bytes return to the artifact storage budget. A transfer already in progress completes with the verified bytes; the retained file is removed, and its bytes freed, when the last active reader ends. An inline `artifact_get` answer that completes after its artifact was released reports the artifact with `availability: released`; it is the only answer in which that value appears. A release by the owner ends the explicit expired or unavailable answer for that record; TC-037 and TC-050 are otherwise unchanged.
 
 A repeated release by the same owner answers `completed` with `state: released` while the service still remembers the released record in its bounded record of ended artifacts; after that it answers `not_found`. Released records are removed on revocation like other records.
 
@@ -584,4 +584,4 @@ The canonical TOOL_SCHEMAS.json incorporates this amendment. 33 public tools; 12
 | TC-057 | Optional translation and model-assisted OCR amendment | Accepted |
 | TC-058 | Explicit artifact release amendment | Accepted |
 
-TC-057 adopts no new architecture decision or acceptance criterion. TC-058 is adopted with AD-435 and acceptance criteria T-508–512, in Architecture Revision 14, Checkpoint 013. No runtime conformance tests have been executed by this contract. This revision is the adopted Tool Contract implementation baseline; no architecture acceptance test has been executed.
+TC-057 adopts no new architecture decision or acceptance criterion. TC-058 is adopted with AD-435 and acceptance criteria T-508–513, in Architecture Revision 15, Checkpoint 014 (contract revision 08). No runtime conformance tests have been executed by this contract. This revision is the adopted Tool Contract implementation baseline; no architecture acceptance test has been executed.

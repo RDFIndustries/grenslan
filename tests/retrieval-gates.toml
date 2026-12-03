@@ -296,8 +296,8 @@ ref = "T-399"
 reason = "capture IDs are shown for published artifacts only; the producers that assign them to retrieved pages are R05.2, R06 and R08"
 
 [R-G19]
-title = "Authorized artifact_get + HTTPS binary GET + applicable MCP resource reads return exact retained original/screenshot bytes; ID guessing/cross-context denied, no secret URLs; expire/corrupt/missing resource explicit, active authorized read protected from ordinary eviction; owner-only artifact_release hides the artifact on every path, lets a transfer in progress complete and repeats idempotently"
-t_refs = ["T-413", "T-417", "T-421–422", "T-439–440", "T-487", "T-490", "T-497–498", "T-508–511"]
+title = "Authorized artifact_get + HTTPS binary GET + applicable MCP resource reads return exact retained original/screenshot bytes; ID guessing/cross-context denied, no secret URLs; expire/corrupt/missing resource explicit, active authorized read protected from ordinary eviction; owner-only artifact_release hides the artifact on every path, lets a transfer in progress complete and repeats idempotently; an inline answer completed after a release reports it released"
+t_refs = ["T-413", "T-417", "T-421–422", "T-439–440", "T-487", "T-490", "T-497–498", "T-508–511", "T-513"]
 
 [[R-G19.negative]]
 test = "tests/unit/service/test_artifact_tools.py::test_an_inline_get_whose_caller_disconnects_during_hashing_is_not_a_delivery"
@@ -306,6 +306,14 @@ asserts = "an inline artifact_get whose caller goes away while the bytes are ver
 [[R-G19.negative]]
 test = "tests/unit/service/test_artifact_tools.py::test_an_over_limit_inline_get_ended_during_hashing_returns_no_descriptor"
 asserts = "an over-limit inline artifact_get whose artifact expired or was removed while its bytes were verified answers the expiry or not_found issue, not a partial answer with the descriptor"
+
+[[R-G19.negative]]
+test = "tests/unit/service/test_artifact_tools.py::test_inline_get_released_during_hashing_still_returns_the_verified_bytes"
+asserts = "an inline artifact_get whose artifact its owner released while the bytes were verified completes with those bytes and reports the artifact's availability as released; the next lookup is not_found"
+
+[[R-G19.negative]]
+test = "tests/unit/service/test_artifact_tools.py::test_an_over_limit_inline_get_released_during_hashing_reports_released"
+asserts = "an over-limit inline artifact_get whose artifact its owner released while the bytes were verified answers partial with the descriptor reporting availability released"
 
 [[R-G19.negative]]
 test = "tests/integration/ingress/test_artifacts_http.py::test_revocation_of_the_caller_during_hashing_of_an_over_limit_artifact_returns_no_descriptor"
