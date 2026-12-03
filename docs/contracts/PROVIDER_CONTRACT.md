@@ -4,10 +4,10 @@
 |---|---|
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
-| Architecture baseline | v0.1, Revision 15, Checkpoint 014 |
+| Architecture baseline | v0.1, Revision 16, Checkpoint 015 |
 | Public Tool Contract | Revision 08, TC-001 through TC-058 accepted |
 | Public wire contract | 1.0 |
-| Provider Contract revision | 05 |
+| Provider Contract revision | 06 |
 | Review round | PC-5 |
 | Status | Adopted: PC-001 through PC-066 |
 | Date | 2026-11-26 (Pacific) |
@@ -257,6 +257,8 @@ Support viewport, bounded full page, region and element screenshots. Retain auth
 **Status:** Accepted. **Authority:** AD-398–403, AD-421, AD-423.
 
 Apply destination and disclosure policy to initial navigation, redirects, embedded subresources, script traffic, frames, websockets, downloads, DNS and actual connection targets. Browser interception alone is insufficient. Underlying independent enforcement must prevent unauthorized host/private/management access and inherited privileges to internal search/inference endpoints. Fail closed if required isolation is unavailable; no browser sandbox bypass.
+
+An operator MAY approve private certificate authorities for a browser provider through `browser.private_ca_ref`, a protected deployment reference resolved like `endpoint.private_ca_ref`. Its certificates are trusted by that provider's browser workers in addition to the browser's built-in public roots. They do not replace those roots, since the browser also reaches public destinations. A reference that cannot be read, or that holds no CA certificate, fails configuration. Certificate validation is never disabled, and the setting grants no network destination: the network scope still decides where the browser may connect.
 
 ## PC-037: Browser resource limits and lifecycle
 
@@ -536,4 +538,6 @@ PC-055 through PC-066 and TC-057 are accepted. The Provider Contract, interface 
 | PC-4 | Document processing, OCR and optional intelligence | Accepted |
 | PC-5 | Configuration, provider specifications and conformance | Accepted |
 
-Architecture Revision 12, Checkpoint 011 and adopted public Tool Contract remain unchanged. No runtime conformance tests have been executed.
+Architecture Revision 12, Checkpoint 011 and adopted public Tool Contract remain unchanged by these review rounds. No runtime conformance tests have been executed.
+
+Revision 16 (Checkpoint 015, Provider Contract revision 06), approved by the maintainer on 2026-12-02, amends PC-036 and the browser settings of the configuration schema with `browser.private_ca_ref`, and adds acceptance criterion T-514. It is an internal-contract amendment: no architecture decision is added or changed, and the Tool Contract stays at revision 08.

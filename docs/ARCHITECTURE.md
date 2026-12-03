@@ -5,11 +5,11 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product version | 0.1 |
-| Document revision | 15 |
-| Documentation checkpoint | 014 |
+| Document revision | 16 |
+| Documentation checkpoint | 015 |
 | Date | 2026-12-02 |
 | License | Apache-2.0 (original Grenslan code) |
-| Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted; explicit artifact release adopted and amended for released availability |
+| Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted; explicit artifact release adopted and amended for released availability; browser private CA reference added to the Provider Contract |
 
 ## 1. Implementation authority
 
@@ -584,6 +584,7 @@ Synchronous is the default; explicit bounded async operations return an authoriz
 - [ ] T-511: repeating a release while the released record is remembered answers released; once it is forgotten, the answer is not found.
 - [ ] T-512: released bytes return to the artifact storage budget at once, or when the last active reader ends.
 - [ ] T-513: an inline `artifact_get` answer made after its artifact was released, complete or partial, reports the artifact's availability as `released`.
+- [ ] T-514: a browser provider configured with an approved private CA reaches an HTTPS destination whose certificate it issued; the same destination fails certificate validation without it; an unreadable or non-CA reference fails configuration.
 
 ## 18. Project identity and naming
 
@@ -625,15 +626,15 @@ A consumer that has what it needs from a retained artifact can release it with `
 |---|---|
 | AD-435 | Explicit artifact release |
 
-## 21. Documentation checkpoint 014
+## 21. Documentation checkpoint 015
 
-Round 10 remains adopted with current MCP compatibility only, URI-first large-artifact delivery and mandatory HTTPS for all consumer-facing network interfaces. The foundational architectural review is closed; all active implementation requirements target v0.1. Grenslan is adopted under AD-433. Revision 15 supersedes Revision 14 (Checkpoint 013) as the implementation baseline. It amends AD-435, approved by the maintainer on 2026-12-02, so that an inline `artifact_get` answer made after a release, complete or partial, reports the artifact's availability as `released`, with acceptance criterion T-513; no other requirement is changed. Revision 14 added AD-435, explicit artifact release, approved by the maintainer on 2026-12-02, with acceptance criteria T-508–512 and the `artifact_release` tool (Tool Contract TC-058). Revision 13 added AD-434, resolver selection and secure DNS, with T-504–507. Historical IDs remain reserved, not implementation requirements. Acceptance criteria remain unexecuted until implementation and recorded validation; their status is recorded in `docs/implementation/ACCEPTANCE-STATUS.md`.
+Round 10 remains adopted with current MCP compatibility only, URI-first large-artifact delivery and mandatory HTTPS for all consumer-facing network interfaces. The foundational architectural review is closed; all active implementation requirements target v0.1. Grenslan is adopted under AD-433. Revision 16 supersedes Revision 15 (Checkpoint 014) as the implementation baseline. It amends the internal Provider Contract (revision 06, PC-036), approved by the maintainer on 2026-12-02, so that an operator may approve a private certificate authority for a browser provider through `browser.private_ca_ref`, with acceptance criterion T-514. It adds and changes no decision, and the Tool Contract stays at revision 08. Revision 15 supersedes Revision 14 (Checkpoint 013). It amends AD-435, approved by the maintainer on 2026-12-02, so that an inline `artifact_get` answer made after a release, complete or partial, reports the artifact's availability as `released`, with acceptance criterion T-513; no other requirement is changed. Revision 14 added AD-435, explicit artifact release, approved by the maintainer on 2026-12-02, with acceptance criteria T-508–512 and the `artifact_release` tool (Tool Contract TC-058). Revision 13 added AD-434, resolver selection and secure DNS, with T-504–507. Historical IDs remain reserved, not implementation requirements. Acceptance criteria remain unexecuted until implementation and recorded validation; their status is recorded in `docs/implementation/ACCEPTANCE-STATUS.md`.
 
 | Item | Count or identifier |
 |---|---|
 | Active accepted decisions | 71 (AD-365–435) |
 | Pending architectural decisions | 0 |
-| Active acceptance criteria | 130 (T-384–513) |
+| Active acceptance criteria | 131 (T-384–514) |
 | Next decision | AD-436 |
-| Next test | T-514 |
+| Next test | T-515 |
 | Next activity | Continue PRP-002 (retrieval) implementation |

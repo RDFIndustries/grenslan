@@ -1,8 +1,8 @@
 # Architecture acceptance status
 
-This file records the status of every active acceptance criterion in `docs/ARCHITECTURE.md` (T-384 to T-513). The criterion text is copied from there unchanged; a test checks that it stays identical. `ARCHITECTURE.md` itself is not edited to record status.
+This file records the status of every active acceptance criterion in `docs/ARCHITECTURE.md` (T-384 to T-514). The criterion text is copied from there unchanged; a test checks that it stays identical. `ARCHITECTURE.md` itself is not edited to record status.
 
-Verified: 12 · Partial: 81 · Unverified: 37 (of 130)
+Verified: 12 · Partial: 81 · Unverified: 38 (of 131)
 
 Statuses:
 
@@ -144,3 +144,4 @@ Evidence names the foundation gates (PRP-001 §8), the retrieval gates (PRP-002 
 | T-511 | repeating a release while the released record is remembered answers released; once it is forgotten, the answer is not found. | partial | R-G19: `tests/unit/service/test_artifacts.py`, `tests/unit/service/test_artifact_tools.py`, `tests/integration/ingress/test_artifacts_http.py`, `tests/integration/ingress/test_artifacts_mcp.py` | Shown for a repeat while remembered, after the keeping time and when pushed out of the bounded memory. Remaining: R-G11, R-G19 and R-G22 are NOT RUN in `RETRIEVAL-GATES-2026-12-03-partial.md` (every listed test that ran passed; their other criteria await the producers R05.2, R06 and R08, and the browser session tests need the browser runtime). |
 | T-512 | released bytes return to the artifact storage budget at once, or when the last active reader ends. | partial | R-G22: `tests/unit/service/test_artifacts.py`, `tests/unit/service/test_artifact_tools.py`, `tests/integration/ingress/test_artifacts_http.py` | Shown at once for an unread artifact and at the end of an HTTPS download in progress. Remaining: R-G11, R-G19 and R-G22 are NOT RUN in `RETRIEVAL-GATES-2026-12-03-partial.md` (every listed test that ran passed; their other criteria await the producers R05.2, R06 and R08, and the browser session tests need the browser runtime). |
 | T-513 | an inline `artifact_get` answer made after its artifact was released, complete or partial, reports the artifact's availability as `released`. | partial | R-G19: `tests/unit/service/test_artifact_tools.py` | Shown for a full inline answer and an over-limit partial answer whose artifact was released while its bytes were verified, and for a partial answer released while its bytes were read. Remaining: R-G19 is NOT RUN in `RETRIEVAL-GATES-2026-12-03-partial-3.md` (every listed test that ran passed; its other criteria await the producers R05.2, R06 and R08, and the browser session tests need the browser runtime). |
+| T-514 | a browser provider configured with an approved private CA reaches an HTTPS destination whose certificate it issued; the same destination fails certificate validation without it; an unreadable or non-CA reference fails configuration. | unverified |  | Needs the browser gate run. |

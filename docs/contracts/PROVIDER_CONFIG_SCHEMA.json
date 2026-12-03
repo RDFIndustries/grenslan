@@ -410,6 +410,10 @@
         "default_profile": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        },
+        "private_ca_ref": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
         }
       },
       "required": [

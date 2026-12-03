@@ -6,11 +6,11 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 2 of 6 |
-| Architecture | v0.1, Revision 15, Documentation Checkpoint 014 |
+| Architecture | v0.1, Revision 16, Documentation Checkpoint 015 |
 | Architecture decisions | AD-365 through AD-435 (71) |
-| Architecture acceptance criteria | T-384 through T-513 (130) |
+| Architecture acceptance criteria | T-384 through T-514 (131) |
 | Tool Contract | Revision 08; wire 1.0; TC-001 through TC-058 |
-| Provider Contract | Revision 05; internal 1.0; PC-001 through PC-066 |
+| Provider Contract | Revision 06; internal 1.0; PC-001 through PC-066 |
 | Prerequisite | PRP-001-FOUNDATION adopted; supplied handoff reports all 20 foundation gates passed on selected host; formal implementation acceptance and raw evidence review remain prerequisites |
 | Status | Adopted by maintainer, 2026-11-28 |
 | Scope | Direct HTTP(S) acquisition, browser execution, scoped interaction, traversal, isolation, bounded execution and minimum retained-resource delivery |
@@ -265,7 +265,7 @@ The following R-G labels are milestone evidence labels, not new architecture acc
 | R-G03 | JS-dependent fixture: direct route differs from rendered DOM; authorized Chromium/Playwright browser rendering produces actual observed script-generated elements; auto selects route transparently, explicit HTTP/browser respected; no challenge bypass | T-392, T-396–397, T-453 |
 | R-G04 | Single/batch web_open partial item failures (success, timeout, denial, access challenge, provider failure); source snippets not captured evidence; batch cannot multiply download/time budgets | T-386 (portion), T-397, T-411, T-444, T-493 |
 | R-G05 | Authorized fixed and randomized-approved profiles remain consistent within session lifetime; different independently created sessions maintain isolated identity and state; unsupported options explicit | T-393, T-424 |
-| R-G06 | Create/navigate/observe/close; bounded load/dom_ready/selector fixtures including perpetual background work; explicit incomplete observation; independent context/session IDs and lifecycle expiry | T-394, T-396, T-420, T-424 |
+| R-G06 | Create/navigate/observe/close; bounded load/dom_ready/selector fixtures including perpetual background work; explicit incomplete observation; independent context/session IDs and lifecycle expiry | T-394, T-396, T-420, T-424, T-514 |
 | R-G07 | Dynamic mutation/navigation invalidates relevant page/element state; stale/forged handles and wrong session/context rejected; conflicting same-session actions serialized/rejected without applying to wrong element | T-394, T-420–421 |
 | R-G08 | Read-only scroll/expand/search fixture permitted only with scoped effect/disclosure; form submission, purchase, message, external write, authentication and unknown effect without separate permission denied; sentinel confirms no state change; arbitrary script rejected | T-395, T-431 |
 | R-G09 | Bounded viewport/full-page/region/element screenshots with actual state/size/provenance; URI and approved bounded inline form; correct bytes/hash, incompatible selectors/oversize denied or partial; text-only client not forced image binary | T-394, T-413, T-417, T-488 |
@@ -298,7 +298,7 @@ For each gate/test record:
 - Actual negative assertions and independent sentinel evidence, including observed outbound traffic and process/filesystem tests where applicable.
 - Scope of criterion measured, outstanding pieces, reproduction and fix/retest notes.
 
-Maintain the full conformance ledger (130 criteria since the AD-435 amendment). Report actual cumulative counts only from executed evidence; no bootstrap, schema or preflight check alone establishes runtime T compliance.
+Maintain the full conformance ledger (131 criteria since the Revision 16 amendment). Report actual cumulative counts only from executed evidence; no bootstrap, schema or preflight check alone establishes runtime T compliance.
 
 ## 8. Security stop conditions
 
@@ -363,6 +363,8 @@ The maintainer amended this PRP on 2026-12-02, after adopting AD-435 (explicit a
 - Gates R-G11, R-G19 and R-G22 measure it, mapped to T-508 to T-512, and the conformance ledger counts 129 criteria.
 
 The maintainer amended AD-435 on 2026-12-02 (Revision 15): an inline `artifact_get` answer made after its artifact was released, complete or partial, reports the artifact's availability as `released` (Tool Contract TC-058, revision 08). Gate R-G19 measures it, mapped to T-513, and the conformance ledger counts 130 criteria.
+
+The maintainer amended the Provider Contract on 2026-12-02 (Revision 16): an operator may approve a private certificate authority for a browser provider through `browser.private_ca_ref` (PC-036), so a browser can reach an internal HTTPS destination whose certificate a private CA issued. It is an internal-contract amendment and changes no decision. Gate R-G06 measures it, mapped to T-514, and the conformance ledger counts 131 criteria.
 
 The text below is the proposal as reviewed.
 
