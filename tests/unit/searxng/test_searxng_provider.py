@@ -38,14 +38,14 @@ DISCLOSURE = {
 ENGINE_SCOPE = {
     "public_web": False,
     "allow_outbound_http": False,
-    "destinations": [{"scheme": "https", "host": "en.wikipedia.org", "port": 443}],
+    "destinations": [{"scheme": "https", "host": "search.brave.com", "port": 443}],
 }
 
 
 def instance(
     *,
     deployment: str = "internal",
-    engines: tuple[str, ...] = ("wikipedia", "duckduckgo"),
+    engines: tuple[str, ...] = ("brave", "duckduckgo"),
     adapter: Mapping[str, Any] | None = None,
     network_scope: Mapping[str, Any] | None = ENGINE_SCOPE,
     disclosure: Mapping[str, Any] | None = DISCLOSURE,
@@ -172,7 +172,7 @@ def reply(results: list[Any], unresponsive: list[Any] | None = None, status: int
     return Reply(status, (), json.dumps(body).encode())
 
 
-def result(url: str, *, engine: str = "wikipedia", category: str = "general", **extra: Any) -> dict[str, Any]:
+def result(url: str, *, engine: str = "brave", category: str = "general", **extra: Any) -> dict[str, Any]:
     return {"url": url, "title": f"title {url}", "content": "snippet", "engine": engine, "category": category, **extra}
 
 
@@ -200,7 +200,7 @@ def context(timeout: float = 5.0, cancellation: _Cancellation | None = None) -> 
 
 
 def provider(transport: ScriptedTransport, categories: tuple[Any, ...] = ("general", "images")) -> SearxngProvider:
-    return SearxngProvider(("wikipedia", "duckduckgo"), categories, transport, max_bytes=1_000_000)
+    return SearxngProvider(("brave", "duckduckgo"), categories, transport, max_bytes=1_000_000)
 
 
 def search(**kwargs: Any) -> SearchRequest:
@@ -214,14 +214,14 @@ async def test_the_query_goes_only_to_the_configured_engines() -> None:
     await provider(transport).search(search(language="en-GB", safe_search="strict"), context())
     (form,) = transport.forms
     assert form == {
-        "q": ["grenslan test"], "format": ["json"], "engines": ["wikipedia,duckduckgo"], "pageno": ["1"],
+        "q": ["grenslan test"], "format": ["json"], "engines": ["brave,duckduckgo"], "pageno": ["1"],
         "language": ["en-GB"], "safesearch": ["2"],
     }  # fmt: skip
 
 
 async def test_results_keep_their_rank_and_upstream_attribution() -> None:
     results = [
-        result("https://a.test/", engines=["wikipedia", "duckduckgo"], publishedDate="2026-01-02"),
+        result("https://a.test/", engines=["brave", "duckduckgo"], publishedDate="2026-01-02"),
         result("https://news.test/", category="news"),
         result("https://b.test/", engine="duckduckgo"),
     ]
@@ -229,8 +229,8 @@ async def test_results_keep_their_rank_and_upstream_attribution() -> None:
     assert outcome.outcome == "completed"
     assert outcome.value is not None
     first, second = outcome.value.items
-    assert (first.original_rank, first.url, first.upstream_engine) == (1, "https://a.test/", "wikipedia")
-    assert dict(first.category_metadata) == {"upstream_engines": "duckduckgo,wikipedia"}
+    assert (first.original_rank, first.url, first.upstream_engine) == (1, "https://a.test/", "brave")
+    assert dict(first.category_metadata) == {"upstream_engines": "brave,duckduckgo"}
     assert first.metadata is not None
     assert first.metadata.published_at == "2026-01-02"
     assert (second.original_rank, second.upstream_engine) == (3, "duckduckgo")
@@ -294,7 +294,7 @@ async def test_some_unresponsive_engines_make_the_result_partial() -> None:
 
 
 async def test_all_engines_unresponsive_without_results_is_a_failure() -> None:
-    unresponsive = [["wikipedia", "HTTP connection error"], ["duckduckgo", "timeout"]]
+    unresponsive = [["brave", "HTTP connection error"], ["duckduckgo", "timeout"]]
     outcome = await provider(ScriptedTransport(reply([], unresponsive))).search(search(), context())
     assert (outcome.outcome, outcome.value) == ("failed", None)
     assert len(outcome.issues) == 2
@@ -442,7 +442,7 @@ def test_the_provider_configuration_sample_passes_check_config() -> None:
 
 def defaulted(transport: ScriptedTransport, **defaults: str) -> SearxngProvider:
     return SearxngProvider(
-        ("wikipedia", "duckduckgo"),
+        ("brave", "duckduckgo"),
         ("general",),
         transport,
         max_bytes=1_000_000,

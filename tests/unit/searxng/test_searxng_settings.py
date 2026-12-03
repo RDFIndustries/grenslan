@@ -14,7 +14,7 @@ pytestmark = pytest.mark.gate("F-G06")
 
 def rendered(**overrides: Any) -> dict[str, Any]:
     options: dict[str, Any] = {
-        "engines": ["wikipedia", "google cse"],
+        "engines": ["duckduckgo", "google cse"],
         "secret_key": "fixture-secret-not-a-credential",
         "relay_port": 3128,
         "request_timeout": 3.0,
@@ -25,7 +25,7 @@ def rendered(**overrides: Any) -> dict[str, Any]:
 
 
 def test_only_the_configured_engines_are_kept() -> None:
-    assert rendered()["use_default_settings"] == {"engines": {"keep_only": ["wikipedia", "google cse"]}}
+    assert rendered()["use_default_settings"] == {"engines": {"keep_only": ["duckduckgo", "google cse"]}}
 
 
 @pytest.mark.gate("F-G19")
@@ -51,9 +51,9 @@ def test_only_json_is_served_and_public_features_are_off() -> None:
     "overrides",
     [
         pytest.param({"engines": []}, id="no-engines"),
-        pytest.param({"engines": ["wikipedia", "wikipedia"]}, id="duplicate"),
+        pytest.param({"engines": ["duckduckgo", "duckduckgo"]}, id="duplicate"),
         pytest.param({"engines": ["wiki\n  disabled: true"]}, id="newline"),
-        pytest.param({"engines": ["Wikipedia"]}, id="upper-case"),
+        pytest.param({"engines": ["DuckDuckGo"]}, id="upper-case"),
         pytest.param({"request_timeout": 0}, id="zero-timeout"),
         pytest.param({"request_timeout": 7.0}, id="timeout-above-maximum"),
     ],

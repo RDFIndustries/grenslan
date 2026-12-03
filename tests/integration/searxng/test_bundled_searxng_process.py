@@ -41,15 +41,15 @@ async def test_searxng_reaches_only_approved_destinations_through_the_proxy(
     policy = NetworkPolicy.from_scope(
         {
             "destinations": [
-                {"scheme": "https", "host": "en.wikipedia.org", "port": 443, "allow_private_address": True}
+                {"scheme": "https", "host": "search.brave.com", "port": 443, "allow_private_address": True}
             ],
             "public_web": False,
             "allow_outbound_http": False,
         }
     )
-    resolver = StaticResolver({"en.wikipedia.org": ["127.0.0.1"], "html.duckduckgo.com": ["127.0.0.1"]})
+    resolver = StaticResolver({"search.brave.com": ["127.0.0.1"], "html.duckduckgo.com": ["127.0.0.1"]})
     settings = BundledSettings(
-        install_prefix=prefix, engines=("wikipedia", "duckduckgo"), request_timeout=2.0, max_request_timeout=4.0,
+        install_prefix=prefix, engines=("brave", "duckduckgo"), request_timeout=2.0, max_request_timeout=4.0,
         threads=4, startup_timeout=60.0, tunnel_connect_timeout=2.0, tunnel_idle_timeout=5.0, max_tunnels=8,
         runtime_parent=tmp_path,
     )  # fmt: skip
@@ -66,15 +66,17 @@ async def test_searxng_reaches_only_approved_destinations_through_the_proxy(
         assert oct(runtime.stat().st_mode & 0o777) == "0o700"
         async with httpcore2.AsyncConnectionPool(uds=str(bundled.socket_path)) as pool:
             with anyio.fail_after(30):
-                response = await pool.request("GET", "http://searxng/search?q=grenslan+probe&format=json")
+                response = await pool.request(
+                    "GET", "http://searxng/search?q=grenslan+probe&format=json&engines=brave,duckduckgo"
+                )
         body = json.loads(response.content)
         assert response.status == 200
-        assert {name for name, _ in body["unresponsive_engines"]} == {"wikipedia", "duckduckgo"}
+        assert {name for name, _ in body["unresponsive_engines"]} == {"brave", "duckduckgo"}
     finally:
         await bundled.stop()
     # The approved host was resolved by the proxy: the tunnel passed the policy.
     # The unapproved engine's host never was: its tunnel was refused first.
-    assert "en.wikipedia.org" in resolver.lookups
+    assert "search.brave.com" in resolver.lookups
     assert "html.duckduckgo.com" not in resolver.lookups
     assert "html.duckduckgo.com:443 denied" in caplog.text
     assert list(tmp_path.iterdir()) == []

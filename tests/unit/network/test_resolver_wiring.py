@@ -57,11 +57,11 @@ def searxng_instance(deployment: str, resolver: Any) -> InstanceSettings:
         "implementation": "searxng",
         "enabled": True,
         "limits": {},
-        "search": {"deployment": deployment, "upstream_engines": ["wikipedia"]},
+        "search": {"deployment": deployment, "upstream_engines": ["brave"]},
     }
     if deployment == "internal":
         adapter |= {"install_prefix": "/opt/searxng", "startup_timeout_ms": 5000}
-        host = "en.wikipedia.org"
+        host = "search.brave.com"
     else:
         settings["endpoint"] = {"url": "https://searx.example/"}
         host = "searx.example"

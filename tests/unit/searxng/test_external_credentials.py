@@ -47,7 +47,9 @@ DISCLOSURE = {
     "allow_external": True,
 }
 OPEN_BUDGET = InvocationBudget(deadline=0.0, download_bytes=1 << 40, output_bytes=1)
-PAGE = json.dumps({"results": [{"url": "https://a.test/", "title": "A", "engine": "wikipedia", "category": "general"}]})
+PAGE = json.dumps(
+    {"results": [{"url": "https://a.test/", "title": "A", "engine": "duckduckgo", "category": "general"}]}
+)
 
 
 def _fresh(directory: Path) -> Path:
@@ -98,7 +100,7 @@ def provider(
         "implementation": "searxng",
         "enabled": True,
         "limits": {},
-        "search": {"deployment": "external", "upstream_engines": ["wikipedia"]},
+        "search": {"deployment": "external", "upstream_engines": ["duckduckgo"]},
         "adapter_settings": {"categories": ["general"], "engine_timeout_ms": 3000},
         "endpoint": endpoint,
     }
@@ -266,7 +268,7 @@ def configured(server: FixtureServer) -> dict[str, Any]:
             "network_scope": "external_searxng",
             "disclosure_scope": "search_queries_with_credentials",
             "limits": {"timeout_ms": 10_000},
-            "search": {"deployment": "external", "upstream_engines": ["wikipedia"]},
+            "search": {"deployment": "external", "upstream_engines": ["duckduckgo"]},
             "adapter_settings": {"categories": ["general"], "engine_timeout_ms": 3000},
         }
     }

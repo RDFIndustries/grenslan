@@ -72,7 +72,7 @@ from grenslan.service.execution import LEDGER, BudgetExhausted
 IMPLEMENTATION_ID = "searxng"
 MANIFEST = Path(__file__).with_name("manifest.json")
 # The SearXNG build this provider is written for; packaging/searxng/SOURCE.
-SEARXNG_COMMIT = "df67eb6c2608c5b2f909ed7c42b0a4bd3823f78f"
+SEARXNG_COMMIT = "21ec6283bd8708c3a8c732a6e3d2bcc232957bba"
 
 # Grenslan category to the SearXNG category its results carry.
 CATEGORIES: Mapping[str, str] = {

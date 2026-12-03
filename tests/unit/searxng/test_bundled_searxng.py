@@ -21,7 +21,7 @@ POLICY = NetworkPolicy.from_scope({"destinations": [], "public_web": False, "all
 
 def settings(prefix: Path, runtime_parent: Path) -> BundledSettings:
     return BundledSettings(
-        install_prefix=prefix, engines=("wikipedia",), request_timeout=2.0, max_request_timeout=4.0, threads=4,
+        install_prefix=prefix, engines=("duckduckgo",), request_timeout=2.0, max_request_timeout=4.0, threads=4,
         startup_timeout=30.0, tunnel_connect_timeout=2.0, tunnel_idle_timeout=5.0, max_tunnels=4,
         runtime_parent=runtime_parent,
     )  # fmt: skip

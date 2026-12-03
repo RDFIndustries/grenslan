@@ -51,7 +51,7 @@ PAGE = {
         {
             "url": "https://synthetic.example/clean",
             "title": "Clean install result",
-            "engine": "wikipedia",
+            "engine": "duckduckgo",
             "category": "general",
         }
     ]
@@ -153,7 +153,7 @@ def provider_config(searxng: FixtureServer) -> dict[str, Any]:
             "network_scope": "external_searxng",
             "disclosure_scope": "search_queries",
             "limits": {"timeout_ms": 10_000},
-            "search": {"deployment": "external", "upstream_engines": ["wikipedia"]},
+            "search": {"deployment": "external", "upstream_engines": ["duckduckgo"]},
             "adapter_settings": {"categories": ["general"], "engine_timeout_ms": 3000},
         }
     }

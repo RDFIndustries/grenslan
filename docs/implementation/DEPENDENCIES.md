@@ -142,7 +142,7 @@ The directory holds `data.min.json`, `SOURCE.json` (the record above, which the 
 `packaging/notices/` holds the notices for all compiled code in both environments:
 - `native.lock`: each native library, the source archive its licence files come from (by hash), and the exact wheel versions that embed it. It also lists the compiled wheels that contain only their own code (markupsafe, msgspec, setproctitle).
 - `native/`: those licence files, extracted from the verified archives.
-- `crates.txt`: the licence files of every Rust crate in the installed wheels' SBOMs (272 crates across granian, cryptography, pydantic-core and rpds-py), with texts that repeat referenced instead of duplicated.
+- `crates.txt`: the licence files of every Rust crate in the installed wheels' SBOMs (274 crates across granian, cryptography, pydantic-core and rpds-py), with texts that repeat referenced instead of duplicated.
   - Each crate download is verified against the SBOM's hash where it has one. Otherwise it is verified against the `Cargo.lock` in the wheel's PyPI source distribution, itself verified against PyPI's hash.
   - The SBOMs list every platform's dependencies, so a few crates are never compiled on Linux. Two of those (`r-efi`, `wit-bindgen-rt`) ship no licence file; their declared licence is recorded instead.
 - `notices.py`:
@@ -156,64 +156,70 @@ The image installs all of this under `/usr/share/doc/grenslan/`, described by `d
 
 SearXNG is a separately managed component (AD-423). It is not a Grenslan dependency, and nothing in Grenslan imports it. `packaging/searxng/install.sh` installs its complete source at the pinned commit (`packaging/searxng/SOURCE`) and its own virtual environment from `packaging/searxng/requirements.lock`. The lock is hash-verified, Linux-only, and identical for x86_64 and aarch64, and every version equals the official image of the same commit. Grenslan runs SearXNG only as a confined child process, through its HTTP interface on a Unix socket.
 
-SearXNG itself: version `2026.9.21+df67eb6c2`, commit `df67eb6c2608c5b2f909ed7c42b0a4bd3823f78f`, licence AGPL-3.0-or-later. The installed tree keeps the full source, including `LICENSE`, as the corresponding source for the bundled build (S6).
+SearXNG itself: version `2026.12.1+21ec6283b`, commit `21ec6283bd8708c3a8c732a6e3d2bcc232957bba`, licence AGPL-3.0-or-later. The installed tree keeps the full source, including `LICENSE`, as the corresponding source for the bundled build (S6).
 
-Its environment, from installed metadata on 2026-11-27 (Python 3.12.3, Linux x86_64):
+Its environment, from installed metadata on 2026-12-03 (Python 3.15.2, Linux x86_64). Every version equals the official image `searxng/searxng@sha256:d33fb80abb0cfc1fcb131d2d6eb85f9de0db11c6b0c37b173f2131611cc5566e`, which runs the same commit on Python 3.14.8. Upstream SearXNG tests Python 3.11 to 3.14; on 3.15 it is verified only by Grenslan's own SearXNG tests and gates.
 
 | Package | Version | Declared licence |
 |---|---|---|
-| annotated-doc | 0.0.5 | MIT |
+| annotated-doc | 0.0.7 | MIT |
+| annotated-types | 0.8.0 | MIT |
 | babel | 2.18.0 | BSD-3-Clause |
 | blinker | 1.9.0 | MIT License |
-| certifi | 2026.7.22 | MPL-2.0 |
+| certifi | 2026.11.20 | MPL-2.0 |
 | cffi | 2.1.1 | MIT-0 |
-| click | 8.5.0 | BSD-3-Clause |
-| curl_cffi | 0.16.3 | MIT |
+| click | 8.5.1 | BSD-3-Clause |
+| curl_cffi | 0.17.0 | MIT |
 | flask | 3.1.3 | BSD-3-Clause |
 | flask-babel | 4.0.0 | BSD-3-Clause |
-| granian | 2.8.3 | BSD-3-Clause |
+| granian | 2.8.9 | BSD-3-Clause |
 | isodate | 0.7.2 | BSD License |
 | itsdangerous | 2.2.0 | BSD License |
 | jinja2 | 3.1.6 | BSD License |
 | lxml | 6.1.3 | BSD-3-Clause |
-| markdown-it-py | 4.2.0 | MIT License |
-| markupsafe | 3.0.3 | BSD-3-Clause |
+| markdown-it-py | 4.3.0 | MIT License |
+| markupsafe | 3.0.4 | BSD-3-Clause |
 | mdurl | 0.1.2 | MIT License |
-| msgspec | 0.21.1 | BSD-3-Clause |
-| pycparser | 3.0 | BSD-3-Clause |
+| msgspec | 0.22.0 | BSD-3-Clause |
+| pycparser | 3.12 | BSD-3-Clause |
+| pydantic | 2.14.4 | MIT |
+| pydantic_core | 2.50.5 | MIT |
 | pygments | 2.21.0 | BSD-2-Clause |
-| python-dateutil | 2.9.0.post0 | Dual License |
-| pytz | 2026.3.post1 | MIT |
-| pyyaml | 6.0.3 | MIT |
+| python-dateutil | 3.0.0 | Dual License |
+| pytz | 2026.6 | MIT |
+| pyyaml | 6.0.4 | MIT |
 | rich | 15.0.0 | MIT |
-| setproctitle | 1.3.7 | BSD-3-Clause |
+| setproctitle | 1.3.8 | BSD-3-Clause |
 | shellingham | 1.5.4 | ISC License |
 | six | 1.17.0 | MIT |
-| typer | 0.27.2 | MIT |
+| typer | 0.29.1 | MIT |
+| typing-inspection | 0.4.5 | MIT |
 | typing_extensions | 4.16.0 | PSF-2.0 |
+| tzdata | 2026.6 | Apache-2.0 |
 | valkey | 6.1.1 | MIT |
-| werkzeug | 3.1.8 | BSD-3-Clause |
+| werkzeug | 3.1.9 | BSD-3-Clause |
 | whitenoise | 6.12.0 | MIT |
 
 ### Libraries compiled into SearXNG's wheels
 
-Several wheels in the lock contain compiled third-party libraries, statically linked, with no separate shared objects. Each extension module links only the system C runtime dynamically (`libc`, `libm`, `libpthread`, `librt`, `libdl`, `libgcc_s`). The libraries below were identified on 2026-11-27 by three means:
+Several wheels in the lock contain compiled third-party libraries, statically linked, with no separate shared objects. Each extension module links only the system C runtime dynamically (`libc`, `libm`, `libpthread`, `librt`, `libdl`, `libgcc_s`). The libraries below were identified on 2026-11-27, and again for the wheels that changed with SearXNG 2026.12.1 on 2026-12-03 (the cp315 builds), by three means:
 - the build paths, version strings and exported symbols in the installed x86_64 binaries;
 - the wheels' own licence files and SBOM;
 - the build pins of the releases they come from.
 
-**curl_cffi 0.16.3:** `_wrapper.abi3.so` is libcurl-impersonate v2.2.2 (github.com/lexiforest/curl-impersonate), pinned in curl_cffi's `Makefile`. The wheel ships only curl_cffi's own MIT `LICENSE`.
+**curl_cffi 0.17.0:** `_wrapper.abi3t-x86_64-linux-gnu.so` (from the `cp315-abi3.abi3t` wheel) is libcurl-impersonate v2.3.1 (github.com/lexiforest/curl-impersonate), pinned in curl_cffi's `Makefile` and `scripts/build.py`. The wheel ships only curl_cffi's own MIT `LICENSE`.
 
 | Library | Version | Licence |
 |---|---|---|
-| curl (with curl-impersonate patches) | 8.21.0 | curl (MIT-style) |
+| curl (with curl-impersonate patches) | 8.23.0 | curl (MIT-style) |
 | BoringSSL | commit `156c7b75ae9b8c3b3f847acf264f17594c3859fb` | Apache-2.0, with ISC and OpenSSL/SSLeay-derived portions |
 | nghttp2 | 1.63.0 | MIT |
 | ngtcp2 | 1.20.0 | MIT |
 | nghttp3 | 1.15.0 | MIT |
-| brotli | 1.2.0 | MIT |
+| brotli | 1.2.1 | MIT |
 | zstd | 1.5.7 | BSD-3-Clause (dual with GPL-2.0; used under BSD) |
 | zlib | 1.3.1 | Zlib |
+| c-ares | 1.34.9 | MIT |
 | libidn2 | 2.3.7 | LGPL-3.0-or-later OR GPL-2.0-or-later |
 | libunistring subset, embedded in libidn2 | from libidn2 2.3.7 | LGPL-3.0-or-later OR GPL-2.0-or-later |
 
@@ -230,8 +236,9 @@ Several wheels in the lock contain compiled third-party libraries, statically li
 
 | Wheel | Bundled library | Licence |
 |---|---|---|
-| granian 2.8.3 | 147 Rust crates, listed in the wheel's CycloneDX SBOM (`granian-2.8.3.dist-info/sboms/`) | All permissive: MIT and/or Apache-2.0 (most), plus BSD-2-Clause, BSD-3-Clause, ISC, 0BSD, Unlicense-or-MIT, Unicode-3.0 and Apache-2.0 WITH LLVM-exception. Every crate declares a licence. |
-| pyyaml 6.0.3 | libyaml 0.2.5 | MIT |
+| granian 2.8.9 | 145 Rust crates, listed in the wheel's CycloneDX SBOM (`granian-2.8.9.dist-info/sboms/`) | All permissive: MIT and/or Apache-2.0 (most), plus BSD-2-Clause, BSD-3-Clause, ISC, 0BSD, Unlicense-or-MIT, Unicode-3.0 and Apache-2.0 WITH LLVM-exception. Every crate declares a licence. |
+| pyyaml 6.0.4 | libyaml 0.2.6 | MIT |
+| pydantic-core 2.50.5 | 101 Rust crates, from its SBOM (the same wheel version as in Grenslan's environment) | Permissive |
 | cffi 2.1.1 | libffi 3.4.6, the version cffi's Linux release workflow builds | MIT |
 
 msgspec, markupsafe and setproctitle contain only their own code.
@@ -268,18 +275,18 @@ SearXNG's own source is installed with it (S6). Everything else is pinned by URL
 
 | Directory | Lock | Contents |
 |---|---|---|
-| `native/` | `sources.lock`, maintained by hand | Libraries compiled into the wheels: libcurl-impersonate v2.2.2 with curl, BoringSSL, nghttp2, ngtcp2, nghttp3, brotli, zstd, zlib and libidn2 (whose archive includes its libunistring subset); libxml2, libxslt, zlib and GNU libiconv for lxml; libyaml and libffi |
+| `native/` | `sources.lock`, maintained by hand | Libraries compiled into the wheels: libcurl-impersonate v2.3.1 with curl, BoringSSL, nghttp2, ngtcp2, nghttp3, brotli, zstd, zlib, c-ares and libidn2 (whose archive includes its libunistring subset); libxml2, libxslt, zlib and GNU libiconv for lxml; libyaml and libffi |
 | `python/` | `sources-python.lock`, generated | The PyPI source distribution of every package in `requirements.lock` |
-| `crates/` | `sources-crates.lock`, generated | Every crate in Granian's `Cargo.lock` (190), the same set `cargo vendor` uses, so Granian can be rebuilt on any platform |
+| `crates/` | `sources-crates.lock`, generated | Every crate in Granian's `Cargo.lock` (188), the same set `cargo vendor` uses, so Granian can be rebuilt on any platform |
 
 `lock-sources.py` regenerates the two generated locks from `requirements.lock` and Granian's source distribution. Run it whenever the SearXNG pin changes.
 
 Where each hash comes from:
 - Python packages: PyPI's published hashes.
 - Registry crates: the checksums in `Cargo.lock`.
-- curl-impersonate's dependencies: its own `CMakeLists.txt`.
+- curl-impersonate's dependencies: its own `CMakeLists.txt`, and for libidn2 its `scripts/build-libidn2.sh`.
 - libidn2 and libiconv: computed after checking their GNU signatures with `gpgv`. They were signed by Simon Josefsson and Bruno Haible respectively.
-- The remaining native archives and the two git-sourced crates (`interprocess`, `tls-listener`): computed from GitHub archives of their release tag or locked commit. GitHub does not guarantee that such archives stay byte-identical. If one ever changes, the fetch fails and its hash must be checked again.
+- The remaining native archives and the three git-sourced crates (`interprocess`, `pyo3-log`, `tls-listener`): computed from GitHub archives of their release tag or locked commit. GitHub does not guarantee that such archives stay byte-identical. If one ever changes, the fetch fails and its hash must be checked again.
 
 pip is not pinned. It comes with whichever Python creates the environment, and container packaging deals with it.
 
@@ -293,6 +300,8 @@ Verification on 2026-11-27:
   - an unknown directory;
   - a malformed hash;
   - an `http` URL.
+
+Verification on 2026-12-03, for SearXNG 2026.12.1: `fetch-sources.sh` downloaded all 242 archives (17 native, 103 MB; 37 Python, 30 MB; 188 crates, 43 MB), and each matched its hash. `SHA256SUMS` rechecked clean. The new native archives (curl-impersonate v2.3.1, curl 8.23.0, brotli 1.2.1, c-ares 1.34.9) were checked against the hashes in curl-impersonate's `CMakeLists.txt` at v2.3.1, except curl-impersonate's own archive, which is hashed from the GitHub tag archive. `notices.py collect` run a second time produced identical output, and `notices.py check` passed for both 3.15 environments.
 
 ## Security advisory reviews
 

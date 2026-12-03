@@ -72,3 +72,33 @@ The behaviour, limits and command are described in SERVICE-CONFIGURATION.md §7b
 - The launcher that confines SearXNG (S1) moved from `grenslan.searxng.confine` to `grenslan.workers.confine`, because the browser worker uses it too. SearXNG's confinement is unchanged: new user and network namespaces with only loopback, and the relay to the egress proxy. F-G17 passes with the launcher at its new path (`evidence/FOUNDATION-GATES-2026-12-01-partial.md`). FOUNDATION-VALIDATION's records keep the module name that ran then. The browser worker adds options SearXNG does not use (a control channel, a data-segment limit, and a private root with its own PID namespace and sized in-memory directories; RETRIEVAL-VALIDATION §7.5).
 - The seccomp profile of S2 now also carries the browser worker's rules (`docker/README.md`). SearXNG is still started with exactly `unshare(CLONE_NEWUSER | CLONE_NEWNET)`.
 - For hosts that enforce AppArmor, Grenslan ships `docker/grenslan.apparmor`, which adds `userns,` to Docker's default profile so that SearXNG's confinement can start under Ubuntu 23.10 and later. It is unverified: no host with AppArmor was available (RETRIEVAL-VALIDATION §7.8).
+
+## 6. SearXNG 2026.12.1 (2026-12-03)
+
+The bundled build moved to `2026.12.1+21ec6283b` (commit `21ec6283bd8708c3a8c732a6e3d2bcc232957bba`), the official image `searxng/searxng@sha256:d33fb80abb0cfc1fcb131d2d6eb85f9de0db11c6b0c37b173f2131611cc5566e`. Grenslan runs it on Python 3.15.2, the image's interpreter; the official image uses Python 3.14.8. Section 1 is the record for the earlier build and is not repeated here.
+
+**Method.** The same `run.sh` and the same four settings files, unchanged, against the new official image. Executed 2026-12-03.
+
+| Run | Startup traffic | Search traffic |
+|---|---|---|
+| direct | DNS and TLS to `cdn.jsdelivr.net`, `rules1.clearurls.xyz`, `rules2.clearurls.xyz`; DNS for `all.api.radio-browser.info` | DNS and TLS to `html.duckduckgo.com` and `www.google.com` only |
+| proxied | Same as direct: bypasses the proxy | `CONNECT html.duckduckgo.com:443` and `CONNECT www.google.com:443` through the proxy, with no local DNS lookup |
+| restricted | DNS and TLS for the three ClearURLs hosts, still outside the proxy. No DNS for `all.api.radio-browser.info`. | As proxied |
+| allowlisted | **None** | As proxied; nothing else |
+
+Findings:
+
+- **Unchanged.** Findings 1, 3 and 4 of Section 1 still hold:
+  - the tracker plugin downloads its rules at startup outside the proxy;
+  - with an explicit engine list and `plugins: {}`, nothing is contacted at startup;
+  - every engine request is a proxy `CONNECT` with no DNS resolution by SearXNG.
+
+  The settings Grenslan generates (S3) need no change for this.
+- **Radio browser.** In the restricted run, the radio browser engine with `disabled: true` made no DNS lookup. Section 1 recorded one for the earlier build. Grenslan's settings remove unlisted engines with `keep_only` either way.
+- **Brave.** It is now `disabled: true` in SearXNG's defaults, so a search that does not name it skips it. Grenslan's adapter always names its engines in the `engines` parameter, so this does not affect Grenslan.
+- **Engines that need a contact address.** The `wikipedia`, `wikidata` and `openstreetmap` engines now require `general.contact_url`, which SearXNG adds to their User-Agent. Without it:
+  - their setup fails and SearXNG logs, for example, `wikipedia engine requires general.contact_url`;
+  - the engine is not registered;
+  - a search that names it ignores it without reporting it as unresponsive.
+
+  Grenslan's generated settings do not set `general.contact_url`. A configured `wikipedia` engine is therefore silently absent: the bundled provider reports `partial` with only the other engines' failures. Setting `general.contact_url` restores the earlier behaviour: Wikipedia is tried through the egress proxy, and the proxy resolves `en.wikipedia.org`. This was checked against the bundled process on Python 3.15.2. Grenslan does not yet supply a contact address or report configured engines that SearXNG did not register. Until an operator contact address can be configured, `wikipedia`, `wikidata` and `openstreetmap` are left out of Grenslan's example configuration, test fixtures and smoke test, which use `duckduckgo` and `brave` instead.

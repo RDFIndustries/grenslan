@@ -34,7 +34,10 @@ providers:
     search:
       deployment: internal
       # Only these engines are loaded. Each needs its hosts in the network scope.
-      upstream_engines: [wikipedia, duckduckgo, brave]
+      # wikipedia, wikidata and openstreetmap are left out: SearXNG 2026.12.1
+      # loads them only with an operator contact address, which Grenslan does
+      # not configure yet (SEARXNG-EGRESS.md §6).
+      upstream_engines: [duckduckgo, brave]
     adapter_settings:
       categories: [general]
       engine_timeout_ms: 3000
@@ -56,7 +59,7 @@ providers:
   #   network_scope: external_searxng
   #   disclosure_scope: search_queries
   #   limits: {timeout_ms: 10000}
-  #   search: {deployment: external, upstream_engines: [wikipedia, duckduckgo]}
+  #   search: {deployment: external, upstream_engines: [duckduckgo, brave]}
   #   adapter_settings: {categories: [general], engine_timeout_ms: 3000}
   # Specialized discovery over hosted APIs. Each sends the query to its API.
   arxiv:
@@ -138,12 +141,12 @@ routing:
   intelligence: []
 network_scopes:
   # The hosts these engines contacted when searching, observed on 2026-11-27
-  # (docs/implementation/SEARXNG-EGRESS.md). Other engines need their own hosts.
+  # and 2026-12-03 (docs/implementation/SEARXNG-EGRESS.md). Other engines need
+  # their own hosts.
   searxng_engines:
     public_web: false
     allow_outbound_http: false
     destinations:
-      - {scheme: https, host: en.wikipedia.org, port: 443}
       - {scheme: https, host: html.duckduckgo.com, port: 443}
       - {scheme: https, host: search.brave.com, port: 443}
   arxiv_api:

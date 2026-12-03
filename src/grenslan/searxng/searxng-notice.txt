@@ -6,7 +6,7 @@ Grenslan runs SearXNG as a separately managed process and communicates with
 it only through its HTTP interface. Grenslan does not incorporate SearXNG
 source code.
 
-Bundled build: commit df67eb6c2608c5b2f909ed7c42b0a4bd3823f78f (version 2026.9.21+df67eb6c2),
+Bundled build: commit 21ec6283bd8708c3a8c732a6e3d2bcc232957bba (version 2026.12.1+21ec6283b),
 from https://github.com/searxng/searxng.
 
 Corresponding source: the complete source of the bundled build, including

@@ -50,7 +50,7 @@ def configuration(prefix: Path) -> dict[str, Any]:
             "network_scope": "searxng_engines",
             "disclosure_scope": "search_queries",
             "limits": {"timeout_ms": 10_000},
-            "search": {"deployment": "internal", "upstream_engines": ["wikipedia", "duckduckgo"]},
+            "search": {"deployment": "internal", "upstream_engines": ["brave", "duckduckgo"]},
             "adapter_settings": {
                 "categories": ["general"],
                 "engine_timeout_ms": 3000,
@@ -92,5 +92,5 @@ async def test_the_configured_provider_starts_searches_and_reports_unreachable_e
     finally:
         await providers.shutdown()
     assert outcome.outcome == "failed"
-    assert sorted(issue.message.split("'")[1] for issue in outcome.issues) == ["duckduckgo", "wikipedia"]
+    assert sorted(issue.message.split("'")[1] for issue in outcome.issues) == ["brave", "duckduckgo"]
     assert {issue.code for issue in outcome.issues} == {"network_error"}

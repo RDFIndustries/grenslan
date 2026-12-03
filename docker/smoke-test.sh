@@ -206,11 +206,11 @@ import glob, httpcore2, json
 socket_path = glob.glob("/tmp/grenslan-searxng-*/searxng.sock")[0]
 with httpcore2.ConnectionPool(uds=socket_path) as pool:
     response = pool.request("POST", "http://searxng/search", headers={"Content-Type": "application/x-www-form-urlencoded"},
-        content=b"q=grenslan+smoke&format=json&engines=wikipedia,duckduckgo,brave&pageno=1")
+        content=b"q=grenslan+smoke&format=json&engines=duckduckgo,brave&pageno=1")
 body = json.loads(response.content)
 assert response.status == 200, response.status
 assert not body["results"], body["results"][:1]
-assert {name for name, _ in body["unresponsive_engines"]} == {"wikipedia", "duckduckgo", "brave"}, body["unresponsive_engines"]
+assert {name for name, _ in body["unresponsive_engines"]} == {"duckduckgo", "brave"}, body["unresponsive_engines"]
 '
 result $? "a search reaches SearXNG over its socket; every engine fails, since the network has no route out"
 docker exec "$server" python -I -c '
@@ -225,16 +225,16 @@ def tunnel(authority):
     client.close()
     return int(status)
 results = {authority: tunnel(authority) for authority in (
-    "example.com:443", "169.254.169.254:443", "127.0.0.1:8443", "grenslan:8443", "en.wikipedia.org:80", "en.wikipedia.org:443")}
+    "example.com:443", "169.254.169.254:443", "127.0.0.1:8443", "grenslan:8443", "search.brave.com:80", "search.brave.com:443")}
 expected = {"example.com:443": 403, "169.254.169.254:443": 403, "127.0.0.1:8443": 403, "grenslan:8443": 403,
-    "en.wikipedia.org:80": 403, "en.wikipedia.org:443": 502}
+    "search.brave.com:80": 403, "search.brave.com:443": 502}
 assert results == expected, results
 '
 result $? "the egress proxy refuses unlisted hosts, metadata, loopback and Grenslan itself (403); a listed host passes policy and fails only for lack of a route (502)"
 docker exec "$server" python -I -c '
 import socket
 try:
-    socket.getaddrinfo("en.wikipedia.org", 443)
+    socket.getaddrinfo("search.brave.com", 443)
 except OSError:
     pass
 else:
