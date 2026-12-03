@@ -1,0 +1,295 @@
+"""Navigation of a browser session's one page over the real confined Chromium (gate R-G06).
+
+These tests need the pinned headless browser and run only in the browser test
+image (``scripts/browser-gates.sh``). Each runs in the lab of
+``test_browser_provider``: a private user and network namespace with an HTTPS
+fixture at ``allowed.test:8443`` and a sentinel at a private address that must
+stay untouched. A session is opened through ``BrowserProvider`` and its page
+driven through ``PlaywrightController.navigate``.
+
+Readiness is bounded by the navigation deadline: ``load`` and ``dom_ready``
+follow the page's own load states, and ``selector`` polls a fixed CSS query
+in the main frame. Refusals are named from the network policy over every
+main-frame hop, and no issue message carries Playwright's error text.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import time
+from typing import Any, Literal
+
+import pytest
+from outbound_fixtures import add_redirect
+from test_browser_provider import (
+    FIXED,
+    FORBIDDEN,
+    HTML,
+    ORIGIN,
+    Lab,
+    execution,
+    in_lab,
+    lifecycle,
+    open_session,
+)
+
+from grenslan.network.policy import NetworkPolicy
+from grenslan.providers.contract import Navigation
+
+from browser_fixtures import refusal_log
+
+pytestmark = pytest.mark.browser
+
+# A port of allowed.test that the scope admits but where nothing listens, so a load there fails on the network.
+CLOSED_PORT = 8444
+CLOSED_POLICY = NetworkPolicy.from_scope(
+    {
+        "destinations": [
+            {"scheme": "https", "host": "allowed.test", "port": 8443},
+            {"scheme": "https", "host": "allowed.test", "port": CLOSED_PORT},
+        ],
+        "public_web": False,
+        "allow_outbound_http": False,
+    },
+    retrieval=True,
+)
+# A request to this path is held this long before its headers are sent.
+STALL_SECONDS = 20.0
+SHORT_DEADLINE_S = 3.0
+LATE_ELEMENT = b"""<!doctype html><title>late</title><body><script>
+setTimeout(() => { const p = document.createElement('p'); p.id = 'late'; document.body.appendChild(p); }, 500);
+</script></body>"""
+HELLO = b"<!doctype html><title>hello</title><body><p>Hello</p></body>"
+INTERNAL_DETAIL = ("net::", "ERR_", "proxy", "127.0.0.1", "10.0.0.5", "9.9.9.10", "Error", "Timeout")
+
+
+async def navigate_once(
+    lab: Lab,
+    url: str,
+    wait_until: Literal["dom_ready", "load", "selector"] = "load",
+    selector: str | None = None,
+    *,
+    seconds: float | None = None,
+) -> dict[str, Any]:
+    """Open a session, navigate it once and report the result, its duration and the pages left open."""
+    provider, _, controller = lab.provider([FIXED])
+    try:
+        started = await provider.initialize(lifecycle())
+        assert started.outcome == "completed", started.issues
+        session = await open_session(provider, FIXED)
+        context = execution()
+        if seconds is not None:
+            context = dataclasses.replace(context, deadline_monotonic=time.monotonic() + seconds)
+        begun = time.monotonic()
+        result = await controller.navigate(Navigation(session.handle, url, wait_until, selector), context)
+        elapsed = time.monotonic() - begun
+        return {
+            "outcome": result.outcome,
+            "codes": [issue.code for issue in result.issues],
+            "messages": [issue.message for issue in result.issues],
+            "page": result.value,
+            "seconds": elapsed,
+            "pages": len(controller.context(session.handle).pages),
+            "handle": session.handle,
+        }
+    finally:
+        await provider.shutdown(lifecycle())
+
+
+@pytest.mark.gate("R-G06")
+def test_load_readiness_completes() -> None:
+    """Waiting for ``load`` on a plain page completes with its final URL and title."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await navigate_once(lab, lab.page("/plain"))
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("completed", [])
+    page = result["page"]
+    assert (page.url, page.title, page.complete) == (f"{ORIGIN}/plain", "page", True)
+    assert page.observed_at.endswith("Z")
+
+
+@pytest.mark.gate("R-G06")
+def test_dom_ready_does_not_wait_for_a_slow_image() -> None:
+    """``dom_ready`` completes while an image of the page is still held back by the server."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        lab.server.routes.slow["/stall.png"] = (STALL_SECONDS, 0.0)
+        url = lab.page("/with-image", b'<!doctype html><title>image</title><img src="/stall.png">')
+        return await navigate_once(lab, url, "dom_ready")
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("completed", [])
+    assert result["page"].complete is True
+    assert result["seconds"] < 10
+
+
+@pytest.mark.gate("R-G06")
+def test_selector_readiness_waits_for_a_late_element() -> None:
+    """Selector readiness completes once a script adds the element half a second after load."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await navigate_once(lab, lab.page("/late", LATE_ELEMENT), "selector", "body > p#late")
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("completed", [])
+    assert (result["page"].title, result["page"].complete) == ("late", True)
+
+
+@pytest.mark.gate("R-G06")
+def test_a_selector_that_never_matches_is_partial_at_the_deadline() -> None:
+    """A selector nothing matches gives the page as incomplete, with a timeout issue, at the deadline."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await navigate_once(lab, lab.page("/late", LATE_ELEMENT), "selector", "#never", seconds=SHORT_DEADLINE_S)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("partial", ["timeout"])
+    assert result["page"].complete is False
+    assert result["page"].url == f"{ORIGIN}/late"
+    assert result["seconds"] < 6
+
+
+@pytest.mark.gate("R-G06")
+def test_perpetual_background_work_cannot_block_past_the_deadline() -> None:
+    """A page that never finishes loading and keeps fetching answers incomplete by the deadline."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        lab.server.routes.slow["/stall.png"] = (STALL_SECONDS, 0.0)
+        body = (
+            b"<!doctype html><title>busy</title><img src='/stall.png'>"
+            b"<script>setInterval(() => fetch('/tick').catch(() => {}), 50);</script>"
+        )
+        return await navigate_once(lab, lab.page("/busy", body), "load", seconds=SHORT_DEADLINE_S)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("partial", ["timeout"])
+    assert result["page"].complete is False
+    assert result["seconds"] < 6
+
+
+@pytest.mark.gate("R-G06")
+def test_playwright_selector_engines_are_plain_css() -> None:
+    """``text=Hello`` is not Playwright's text engine but invalid CSS, even on a page containing Hello."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await navigate_once(lab, lab.page("/hello", HELLO), "selector", "text=Hello")
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["page"], result["codes"]) == ("failed", None, ["invalid_request"])
+
+
+@pytest.mark.gate("R-G06")
+def test_an_invalid_selector_is_invalid_request() -> None:
+    """A selector the browser cannot parse fails as an invalid request."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await navigate_once(lab, lab.page("/hello", HELLO), "selector", "div[")
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["page"], result["codes"]) == ("failed", None, ["invalid_request"])
+    assert result["messages"] == ["the selector is not valid CSS"]
+
+
+@pytest.mark.gate("R-G06")
+def test_a_restricted_status_is_access_restricted() -> None:
+    """A final HTTP 403 gives the page with an access-restricted issue, never a completed navigation."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        lab.server.routes.responses["/forbidden"] = (403, HTML, b"<!doctype html><title>denied</title>")
+        return await navigate_once(lab, f"{ORIGIN}/forbidden")
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("partial", ["access_restricted"])
+    assert (result["page"].url, result["page"].title) == (f"{ORIGIN}/forbidden", "denied")
+
+
+@pytest.mark.gate("R-G06")
+def test_an_error_status_is_retrieval_failed() -> None:
+    """A final HTTP 404 gives the page with a retrieval-failed issue naming the status."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        lab.server.routes.responses["/missing"] = (404, HTML, b"<!doctype html><title>missing</title>")
+        return await navigate_once(lab, f"{ORIGIN}/missing")
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("partial", ["retrieval_failed"])
+    assert "404" in result["messages"][0]
+    assert result["page"].url == f"{ORIGIN}/missing"
+
+
+@pytest.mark.gate("R-G06")
+def test_a_refused_destination_is_access_restricted() -> None:
+    """A loopback destination is refused by the egress proxy and reported access-restricted with no page."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        with refusal_log() as log:
+            result = await navigate_once(lab, "https://127.0.0.1/")
+            result["refused"] = [refusal.host for refusal in log.refusals]
+        return result
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["page"], result["codes"]) == ("failed", None, ["access_restricted"])
+    assert "127.0.0.1" in result["refused"]
+
+
+@pytest.mark.gate("R-G06")
+def test_a_redirect_to_a_refused_destination_is_access_restricted() -> None:
+    """A redirect from an allowed page to the sentinel's private address is refused and reported with no page."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        port = lab.watch.endpoint(FORBIDDEN)[1]
+        add_redirect(lab.server.routes, "/away", f"https://{FORBIDDEN}:{port}/")
+        return await navigate_once(lab, f"{ORIGIN}/away")
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["page"], result["codes"]) == ("failed", None, ["access_restricted"])
+
+
+@pytest.mark.gate("R-G06")
+def test_a_popup_is_closed_and_reported() -> None:
+    """A window the page opens is closed, the session keeps one page and the navigation is incomplete."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        lab.page("/popup", b"<!doctype html><title>popup</title>")
+        # The page's load waits for this image, by which time the popup has been announced.
+        lab.server.routes.slow["/later.png"] = (1.0, 0.0)
+        body = b"<!doctype html><title>opener</title><script>window.open('/popup');</script><img src='/later.png'>"
+        return await navigate_once(lab, lab.page("/opener", body))
+
+    result = in_lab(scenario)
+    assert result["pages"] == 1
+    assert (result["outcome"], result["codes"]) == ("partial", ["unsupported_capability"])
+    assert result["page"].complete is False
+    assert result["page"].title == "opener"
+
+
+@pytest.mark.gate("R-G06")
+def test_navigation_errors_carry_no_internal_detail() -> None:
+    """Refused and failed loads are reported with fixed messages: no browser error text, address or proxy."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        provider, _, controller = lab.provider([FIXED], policy=CLOSED_POLICY)
+        try:
+            started = await provider.initialize(lifecycle())
+            assert started.outcome == "completed", started.issues
+            session = await open_session(provider, FIXED)
+            results = {}
+            for name, url in (
+                ("refused", "https://127.0.0.1/"),
+                ("network", f"https://allowed.test:{CLOSED_PORT}/"),
+            ):
+                result = await controller.navigate(Navigation(session.handle, url, "load"), execution())
+                results[name] = (result.outcome, [(issue.code, issue.message) for issue in result.issues])
+            return {"results": results, "handle": session.handle}
+        finally:
+            await provider.shutdown(lifecycle())
+
+    result = in_lab(scenario)
+    assert result["results"]["refused"] == ("failed", [("access_restricted", "the destination is not permitted")])
+    assert result["results"]["network"] == ("failed", [("network_error", "the page could not be loaded")])
+    for _, issues in result["results"].values():
+        for _, message in issues:
+            assert not any(detail in message for detail in INTERNAL_DETAIL), message
+            assert result["handle"] not in message

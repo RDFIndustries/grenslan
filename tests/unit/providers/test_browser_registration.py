@@ -108,6 +108,14 @@ def test_builtin_registry_registers_the_browser_provider_from_config() -> None:
 
 
 @pytest.mark.usefixtures("pinned_files_left_out")
+def test_the_controller_classifies_with_the_instance_policy_and_navigation_timeout() -> None:
+    provider, _ = create(with_browser())
+    controller = provider._controller
+    assert controller._policy is provider._engine._policy
+    assert controller._navigation_timeout_s == provider._engine._settings.navigation_timeout_s
+
+
+@pytest.mark.usefixtures("pinned_files_left_out")
 @pytest.mark.parametrize(
     ("browser", "location"),
     [

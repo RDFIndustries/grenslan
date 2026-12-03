@@ -15,9 +15,8 @@ with:
 Most tests build ``BrowserProvider`` directly from ``ChromiumEngine`` and
 ``PlaywrightController`` so the engine can trust the test CA. The tests named
 ``via_registry`` create the provider from configuration through
-``builtin_registry()``, as the service does. The provider offers no
-navigation yet, so pages are opened through the controller's context of a
-session.
+``builtin_registry()``, as the service does. Pages are opened through the
+controller's context of a session, so each test drives them directly.
 
 The measurement test records each session's startup time and memory, and the
 user-agent test records whether Chromium's brands follow an overridden user
@@ -138,8 +137,8 @@ class Lab:
     resolver: StaticResolver
     watch: Sentinel
 
-    def engine(self) -> ChromiumEngine:
-        return ChromiumEngine(WorkerSettings(trust_anchors=(self.tls.ca_file,)), POLICY, resolver=self.resolver)
+    def engine(self, policy: NetworkPolicy = POLICY) -> ChromiumEngine:
+        return ChromiumEngine(WorkerSettings(trust_anchors=(self.tls.ca_file,)), policy, resolver=self.resolver)
 
     def provider(
         self,
@@ -147,9 +146,13 @@ class Lab:
         *,
         selection: str = "default",
         max_sessions: int = 2,
+        policy: NetworkPolicy = POLICY,
     ) -> tuple[BrowserProvider, ChromiumEngine, PlaywrightController]:
-        engine = self.engine()
-        controller = PlaywrightController(engine)
+        """A provider over ``profiles`` whose engine and controller both use ``policy``."""
+        engine = self.engine(policy)
+        controller = PlaywrightController(
+            engine, policy=policy, navigation_timeout_s=WorkerSettings(trust_anchors=()).navigation_timeout_s
+        )
         provider = BrowserProvider(
             settings=browser_settings(
                 allowed=[profile.profile_id for profile in profiles],

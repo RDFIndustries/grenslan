@@ -24,6 +24,7 @@ from grenslan.browser.engine import ChromiumEngine
 from grenslan.browser.profiles import ObservedIdentity, ProfileNotAllowed
 from grenslan.browser.provider import BrowserProvider
 from grenslan.config.secrets import SecretUnavailable
+from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
     BrowserProfile,
     BrowserSession,
@@ -44,6 +45,10 @@ CHROME_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gec
 DEFAULT = BrowserProfile("default", "chromium", (1280, 800))
 CHROME = BrowserProfile("chrome", "chromium", (1366, 768), user_agent=CHROME_UA, locale="en-US")
 PROFILES = {"default": DEFAULT, "chrome": CHROME}
+
+POLICY = NetworkPolicy.from_scope(
+    {"destinations": [], "public_web": True, "allow_outbound_http": False}, retrieval=True
+)
 
 
 def settings(**overrides: Any) -> dict[str, Any]:
@@ -571,7 +576,7 @@ class BrowsingEngine(FakeEngine):
 
 async def test_a_close_whose_context_close_hangs_ends_within_the_bound_and_terminates_the_worker() -> None:
     engine = BrowsingEngine()
-    controller = PlaywrightController(cast(ChromiumEngine, engine))
+    controller = PlaywrightController(cast(ChromiumEngine, engine), policy=POLICY, navigation_timeout_s=30)
     controller.close_seconds = 0.1
     provider = BrowserProvider(
         settings=settings(allowed_profiles=["default"], max_sessions=1),

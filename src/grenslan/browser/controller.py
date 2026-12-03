@@ -6,6 +6,16 @@ on it. Client hints, platform and brands are never rewritten: the context
 options carry only the profile properties Playwright applies natively, and
 ``identity`` reports what a real page observes so callers can check it.
 
+``navigate`` drives the one page a handle has, created on its first
+navigation; popups and new windows are closed as they open and reported on
+the next navigation. Readiness is waited for only until the navigation
+deadline, the request's deadline capped by ``navigation_timeout_s``. A refused
+destination is named from the instance's ``NetworkPolicy`` over every
+main-frame hop, because the worker's egress proxy, the only enforcement,
+answers every refused or failed tunnel to Chromium the same way. Issue
+messages never carry Playwright's error text, which can name internal
+addresses or the proxy.
+
 Playwright is imported only for type checking, so this module imports
 without the optional ``browser`` extra.
 """
@@ -13,10 +23,17 @@ without the optional ``browser`` extra.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
-from typing import TYPE_CHECKING, Any, cast
+import time
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Literal, cast
+from urllib.parse import urlsplit
 
+from grenslan.browser.navigation import refused_hop, remaining, status_issue
 from grenslan.browser.profiles import ObservedIdentity
+from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
     MAX_ISSUE_MESSAGE_CHARS,
     BrowserPage,
@@ -40,7 +57,7 @@ from grenslan.providers.contract import (
 )
 
 if TYPE_CHECKING:
-    from playwright.async_api import BrowserContext, Route
+    from playwright.async_api import BrowserContext, Page, Request, Route
 
     from grenslan.browser.engine import ChromiumEngine
 
@@ -60,6 +77,23 @@ _IDENTITY_SCRIPT = (
     "{brands: navigator.userAgentData.brands, platform: navigator.userAgentData.platform, "
     "mobile: navigator.userAgentData.mobile} : null})"
 )
+
+
+# Selector readiness never goes through Playwright's selector engines: the selector is standard CSS, passed as an
+# argument to these fixed functions and parsed by the browser in the page's main frame.
+_SELECTOR_VALID = "(s) => { try { document.querySelector(s); return true } catch { return false } }"
+_SELECTOR_MATCHES = "(s) => document.querySelector(s) !== null"
+_LOAD_STATES: dict[str, Literal["domcontentloaded", "load"]] = {"dom_ready": "domcontentloaded", "load": "load"}
+# How often selector readiness is polled, in milliseconds.
+SELECTOR_POLL_MS = 100
+# The part of the navigation deadline kept back from the readiness wait for reading the title: at most this many
+# seconds and at most TITLE_RESERVE_SHARE of the time left.
+TITLE_RESERVE_S = 0.5
+TITLE_RESERVE_SHARE = 0.1
+WEB_SCHEMES = frozenset({"http", "https"})
+POPUP_MESSAGE = "the page opened a popup window, which was closed; a browser session has one page"
+
+Readiness = Literal["ready", "timeout", "invalid", "failed"]
 
 
 def context_options(profile: BrowserProfile) -> dict[str, object]:
@@ -89,6 +123,42 @@ def _unsupported(operation: str) -> ProviderResult[Any]:
     return _failed("unsupported_capability", f"{operation} is not implemented by this controller")
 
 
+def _lost() -> ProviderResult[Any]:
+    return _failed("interrupted", "the browser session's browser was lost", "interrupted")
+
+
+def _refused() -> ProviderResult[Any]:
+    return _failed("access_restricted", "the destination is not permitted")
+
+
+def _is_web(url: str) -> bool:
+    try:
+        return urlsplit(url).scheme.lower() in WEB_SCHEMES
+    except ValueError:
+        return False
+
+
+def _web(urls: Sequence[str]) -> list[str]:
+    """The http(s) URLs of ``urls``; any other scheme is no network destination and is classified separately."""
+    return [url for url in urls if _is_web(url)]
+
+
+def _milliseconds(seconds: float) -> float:
+    """A Playwright timeout for ``seconds``; never 0, which Playwright reads as no timeout at all."""
+    return max(1.0, seconds * 1000)
+
+
+def _now_utc() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+async def _close_quietly(page: Page) -> None:
+    try:
+        await page.close()
+    except Exception as error:  # noqa: BLE001 - a popup that cannot be closed goes with its context
+        logger.warning("a popup could not be closed (%s)", type(error).__name__)
+
+
 async def _serve_identity_page(route: Route) -> None:
     await route.fulfill(status=200, content_type="text/html", body=_IDENTITY_PAGE)
 
@@ -96,11 +166,24 @@ async def _serve_identity_page(route: Route) -> None:
 class PlaywrightController:
     """Holds one Playwright context per attached engine handle."""
 
-    def __init__(self, engine: ChromiumEngine, *, close_seconds: float | None = None) -> None:
+    def __init__(
+        self,
+        engine: ChromiumEngine,
+        *,
+        policy: NetworkPolicy,
+        navigation_timeout_s: float,
+        close_seconds: float | None = None,
+    ) -> None:
         self._engine = engine
+        self._policy = policy
+        self._navigation_timeout_s = navigation_timeout_s
         self._close_seconds = close_seconds
         self._contexts: dict[str, BrowserContext] = {}
         self._attaching: set[str] = set()
+        self._pages: dict[str, Page] = {}
+        self._popups: set[str] = set()
+        self._closing: dict[str, set[asyncio.Task[None]]] = {}
+        self._page_states = itertools.count(1)
 
     @property
     def close_seconds(self) -> float:
@@ -164,6 +247,9 @@ class PlaywrightController:
         ``context`` is not used, so a lifecycle call or a background cleanup passes ``None``.
         """
         created = self._contexts.pop(session, None)
+        self._pages.pop(session, None)
+        self._popups.discard(session)
+        self._closing.pop(session, None)
         if created is not None:
             try:
                 await asyncio.wait_for(created.close(), self.close_seconds)
@@ -172,7 +258,185 @@ class PlaywrightController:
         return ProviderResult("completed", None)
 
     async def navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]:
-        return _unsupported("navigate")
+        """Load ``request.url`` in the handle's page and wait for the requested readiness until the deadline."""
+        handle = request.session
+        created = self._contexts.get(handle)
+        if created is None:
+            return _lost()
+        started = time.monotonic()
+        end = started + remaining(context.deadline_monotonic, self._navigation_timeout_s, started)
+        try:
+            page = await asyncio.wait_for(self._page(handle, created), max(0.0, end - time.monotonic()))
+        except TimeoutError:
+            return _failed("timeout", "the page could not be opened before the deadline", "timed_out")
+        except Exception as error:  # noqa: BLE001 - reported without its text
+            if self._is_lost(handle, None):
+                return _lost()
+            logger.warning("a browser page could not be opened (%s)", type(error).__name__)
+            return _failed("provider_unavailable", "the browser session could not open a page")
+        if page.is_closed():
+            return _lost()
+        hops: list[str] = []
+
+        def record(sent: Request) -> None:
+            try:
+                if sent.frame == page.main_frame and sent.is_navigation_request():
+                    hops.append(sent.url)
+            except Exception:  # noqa: BLE001, S110 - a request without a frame (a service worker's) is no hop
+                pass
+
+        page.on("request", record)
+        try:
+            return await self._load(handle, page, request, hops, end)
+        finally:
+            page.remove_listener("request", record)
+
+    async def _page(self, handle: str, created: BrowserContext) -> Page:
+        """The handle's one page, created on first use; every other page the context opens is closed."""
+        page = self._pages.get(handle)
+        if page is not None:
+            return page
+        if handle not in self._closing:
+            self._closing[handle] = set()
+
+            def on_page(opened: Page) -> None:
+                # The session's own page is announced before new_page returns, while no page is recorded yet.
+                if self._pages.get(handle) in (None, opened):
+                    return
+                self._popups.add(handle)
+                closing = self._closing.setdefault(handle, set())
+                task = asyncio.ensure_future(_close_quietly(opened))
+                closing.add(task)
+                task.add_done_callback(closing.discard)
+
+            created.on("page", on_page)
+        # A creation cut off by an earlier deadline may still have opened the page; it is adopted, not duplicated.
+        opened = [candidate for candidate in created.pages if not candidate.is_closed()]
+        page = opened[0] if opened else await created.new_page()
+        self._pages[handle] = page
+        return page
+
+    def _is_lost(self, handle: str, page: Page | None) -> bool:
+        """True when the handle was detached, its page closed or its browser disconnected."""
+        created = self._contexts.get(handle)
+        if created is None or (page is not None and page.is_closed()):
+            return True
+        try:
+            browser = created.browser
+            return browser is None or not browser.is_connected()
+        except Exception:  # noqa: BLE001 - a browser that cannot be asked is gone
+            return True
+
+    async def _load(
+        self, handle: str, page: Page, request: Navigation, hops: list[str], end: float
+    ) -> ProviderResult[BrowserPage]:
+        from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+        if end <= time.monotonic():
+            return _failed("timeout", "no response was committed before the navigation deadline", "timed_out")
+        try:
+            response = await page.goto(request.url, wait_until="commit", timeout=_milliseconds(end - time.monotonic()))
+        except PlaywrightTimeoutError:
+            return _failed("timeout", "no response was committed before the navigation deadline", "timed_out")
+        except Exception as error:  # noqa: BLE001 - classified from the policy, never from the error text
+            if self._is_lost(handle, page):
+                return _lost()
+            if refused_hop(self._policy, _web([request.url, *hops])):
+                return _refused()
+            logger.info("a browser navigation failed (%s)", type(error).__name__)
+            return _failed("network_error", "the page could not be loaded")
+        if refused_hop(self._policy, _web([request.url, *hops, page.url])):
+            return _refused()
+
+        now = time.monotonic()
+        ready_by = end - min(TITLE_RESERVE_S, (end - now) * TITLE_RESERVE_SHARE)
+        readiness = await self._ready(page, request, ready_by)
+        if readiness == "invalid":
+            return _failed("invalid_request", "the selector is not valid CSS")
+        if self._is_lost(handle, page):
+            return _lost()
+        url = page.url
+        if refused_hop(self._policy, _web([request.url, *hops, url])):
+            return _refused()
+        if not _is_web(url):
+            return _failed("retrieval_failed", "the page's final address is not an http(s) URL")
+
+        issues: list[Issue] = []
+        if readiness == "timeout":
+            issues.append(Issue("timeout", "the page did not become ready before the deadline"))
+        elif readiness == "failed":
+            issues.append(Issue("extraction_failed", "the page's readiness could not be checked"))
+        if response is not None:
+            found = status_issue(response.status)
+            if found is not None:
+                issues.append(found)
+        title = await self._title(page, end)
+        await self._settle_popups(handle, end)
+        popup = handle in self._popups
+        if popup:
+            self._popups.discard(handle)
+            issues.append(Issue("unsupported_capability", POPUP_MESSAGE))
+        complete = readiness == "ready" and not popup
+        state = BrowserPage(
+            session=handle,
+            page_state=f"p{next(self._page_states)}",
+            url=url,
+            observed_at=_now_utc(),
+            complete=complete,
+            title=title,
+        )
+        return ProviderResult("partial" if issues else "completed", state, tuple(issues))
+
+    async def _ready(self, page: Page, request: Navigation, ready_by: float) -> Readiness:
+        """Wait for the requested readiness until ``ready_by``."""
+        from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+        try:
+            if request.wait_until == "selector":
+                if request.selector is None:
+                    return "invalid"
+                valid = await asyncio.wait_for(
+                    page.evaluate(_SELECTOR_VALID, request.selector), max(0.0, ready_by - time.monotonic())
+                )
+                if valid is not True:
+                    return "invalid"
+                found = await page.wait_for_function(
+                    _SELECTOR_MATCHES,
+                    arg=request.selector,
+                    polling=SELECTOR_POLL_MS,
+                    timeout=_milliseconds(ready_by - time.monotonic()),
+                )
+                try:
+                    await found.dispose()
+                except Exception as error:  # noqa: BLE001 - readiness was reached; the handle goes with the page
+                    logger.info("a readiness handle could not be released (%s)", type(error).__name__)
+            else:
+                await page.wait_for_load_state(
+                    _LOAD_STATES[request.wait_until], timeout=_milliseconds(ready_by - time.monotonic())
+                )
+        except (TimeoutError, PlaywrightTimeoutError):
+            return "timeout"
+        except Exception as error:  # noqa: BLE001 - the page's own scripts can make the check fail
+            logger.info("a browser readiness check failed (%s)", type(error).__name__)
+            return "failed"
+        return "ready"
+
+    async def _title(self, page: Page, end: float) -> str | None:
+        """The page's title, or None when it is empty or cannot be read before ``end``."""
+        left = end - time.monotonic()
+        if left <= 0:
+            return None
+        try:
+            title = await asyncio.wait_for(page.title(), left)
+        except Exception:  # noqa: BLE001 - a page that does not answer in time has no title to report
+            return None
+        return title or None
+
+    async def _settle_popups(self, handle: str, end: float) -> None:
+        """Wait, until ``end`` at most, for the popups being closed for ``handle``."""
+        closing = self._closing.get(handle)
+        if closing:
+            await asyncio.wait(set(closing), timeout=max(0.0, end - time.monotonic()))
 
     async def observe(
         self, request: ObservationRequest, context: ProviderExecutionContext

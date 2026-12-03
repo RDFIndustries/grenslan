@@ -465,16 +465,15 @@ def create(instance: InstanceSettings) -> BrowserProvider:
     profiles = {
         name: profile_from_config(name, instance.browser_profiles[name]) for name in settings["allowed_profiles"]
     }
-    engine = engine_class(
-        WorkerSettings(trust_anchors=(), local_data_bytes=int(instance.limits["max_temp_bytes"])),
-        NetworkPolicy.from_scope(instance.network_scope, retrieval=True),
-        resolver=instance.resolver,
-    )
+    worker_settings = WorkerSettings(trust_anchors=(), local_data_bytes=int(instance.limits["max_temp_bytes"]))
+    policy = NetworkPolicy.from_scope(instance.network_scope, retrieval=True)
+    engine = engine_class(worker_settings, policy, resolver=instance.resolver)
+    controller = PlaywrightController(engine, policy=policy, navigation_timeout_s=worker_settings.navigation_timeout_s)
     return BrowserProvider(
         settings=settings,
         profiles=profiles,
         engine=engine,
-        controller=PlaywrightController(engine),
+        controller=controller,
         private_ca=instance.private_ca,
     )
 

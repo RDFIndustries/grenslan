@@ -10,6 +10,8 @@ import asyncio
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -24,6 +26,7 @@ from grenslan.browser.controller import (
 )
 from grenslan.browser.engine import ChromiumEngine
 from grenslan.browser.profiles import ObservedIdentity
+from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
     BrowserController,
     BrowserProfile,
@@ -52,6 +55,15 @@ HEADLESS_UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/141.0.0.0 Safari/537.36"
 )
 CONTEXT = cast(ProviderExecutionContext, None)
+ALLOWED = "https://allowed.test:8443"
+POLICY = NetworkPolicy.from_scope(
+    {
+        "destinations": [{"scheme": "https", "host": "allowed.test", "port": 8443}],
+        "public_web": False,
+        "allow_outbound_http": False,
+    },
+    retrieval=True,
+)
 
 
 class FakePage:
@@ -120,15 +132,15 @@ class FakeBrowser:
 
 
 class FakeEngine:
-    def __init__(self, **browsers: FakeBrowser) -> None:
+    def __init__(self, **browsers: Any) -> None:
         self.browsers = browsers
 
-    def browser(self, handle: str) -> FakeBrowser:
+    def browser(self, handle: str) -> Any:
         return self.browsers[handle]
 
 
-def controller_for(**browsers: FakeBrowser) -> PlaywrightController:
-    return PlaywrightController(cast(ChromiumEngine, FakeEngine(**browsers)))
+def controller_for(**browsers: Any) -> PlaywrightController:
+    return PlaywrightController(cast(ChromiumEngine, FakeEngine(**browsers)), policy=POLICY, navigation_timeout_s=30)
 
 
 def request(profile: BrowserProfile = MINIMAL) -> BrowserSessionRequest:
@@ -291,12 +303,11 @@ async def test_identity_closes_the_page_when_the_evaluation_fails() -> None:
 async def test_unimplemented_operations_report_unsupported_capability() -> None:
     controller = controller_for()
     results: list[ProviderResult[Any]] = [
-        await controller.navigate(Navigation("h1", "https://example.test/", "load"), CONTEXT),
         await controller.observe(cast(ObservationRequest, object()), CONTEXT),
         await controller.interact(cast(InteractionRequest, object()), CONTEXT),
         await controller.screenshot(cast(ScreenshotRequest, object()), CONTEXT),
     ]
-    for name, result in zip(["navigate", "observe", "interact", "screenshot"], results, strict=True):
+    for name, result in zip(["observe", "interact", "screenshot"], results, strict=True):
         assert (result.outcome, result.value) == ("failed", None)
         assert [i.code for i in result.issues] == ["unsupported_capability"]
         assert result.issues[0].message == f"{name} is not implemented by this controller"
@@ -313,3 +324,408 @@ def test_importing_the_controller_needs_no_playwright() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False
     )
     assert completed.returncode == 0, completed.stderr
+
+
+# Navigation, against a scripted page: each navigation sends its hops as main-frame requests, then commits or fails.
+
+
+class FakeRequest:
+    def __init__(self, url: str, frame: object, navigation: bool = True) -> None:
+        self.url = url
+        self.frame = frame
+        self.navigation = navigation
+
+    def is_navigation_request(self) -> bool:
+        return self.navigation
+
+
+class FakeResponse:
+    def __init__(self, status: int) -> None:
+        self.status = status
+
+
+class FakeHandle:
+    def __init__(self) -> None:
+        self.disposed = False
+
+    async def dispose(self) -> None:
+        self.disposed = True
+
+
+class ScriptedPage:
+    """A page whose next navigation follows ``hops`` and then commits with ``status`` or raises ``failure``."""
+
+    def __init__(self, browser: ScriptedBrowser) -> None:
+        self.browser = browser
+        self.main_frame = object()
+        self.url = "about:blank"
+        self.closed = False
+        self.listeners: dict[str, list[Any]] = {}
+        self.hops: list[str] | None = None
+        self.final: str | None = None
+        self.status: int | None = 200
+        self.failure: Exception | None = None
+        self.title_text = "page"
+        self.selector_valid: object = True
+        self.readiness_failure: Exception | None = None
+        self.gotos: list[tuple[str, dict[str, Any]]] = []
+        self.waits: list[tuple[str, dict[str, Any]]] = []
+        self.evaluated: list[tuple[str, object]] = []
+        self.handles: list[FakeHandle] = []
+
+    def on(self, event: str, listener: Any) -> None:
+        self.listeners.setdefault(event, []).append(listener)
+
+    def remove_listener(self, event: str, listener: Any) -> None:
+        self.listeners[event].remove(listener)
+
+    def is_closed(self) -> bool:
+        return self.closed
+
+    async def goto(self, url: str, **options: Any) -> FakeResponse | None:
+        self.gotos.append((url, options))
+        for hop in [url] if self.hops is None else self.hops:
+            for listener in list(self.listeners.get("request", [])):
+                listener(FakeRequest(hop, self.main_frame))
+        # A subresource request is no hop, even to a refused destination.
+        for listener in list(self.listeners.get("request", [])):
+            listener(FakeRequest("https://127.0.0.1/pixel.png", self.main_frame, navigation=False))
+        if self.failure is not None:
+            raise self.failure
+        self.url = self.final or url
+        return None if self.status is None else FakeResponse(self.status)
+
+    async def wait_for_load_state(self, state: str, **options: Any) -> None:
+        self.waits.append((state, options))
+        if self.readiness_failure is not None:
+            raise self.readiness_failure
+
+    async def evaluate(self, script: str, arg: object = None) -> object:
+        self.evaluated.append((script, arg))
+        return self.selector_valid
+
+    async def wait_for_function(self, script: str, **options: Any) -> FakeHandle:
+        self.waits.append((script, options))
+        if self.readiness_failure is not None:
+            raise self.readiness_failure
+        handle = FakeHandle()
+        self.handles.append(handle)
+        return handle
+
+    async def title(self) -> str:
+        return self.title_text
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class ScriptedContext:
+    def __init__(self, browser: ScriptedBrowser) -> None:
+        self.browser = browser
+        self.pages: list[ScriptedPage] = []
+        self.listeners: list[Any] = []
+
+    def on(self, event: str, listener: Any) -> None:
+        assert event == "page"
+        self.listeners.append(listener)
+
+    async def new_page(self) -> ScriptedPage:
+        return self.open()
+
+    def open(self) -> ScriptedPage:
+        page = ScriptedPage(self.browser)
+        self.pages.append(page)
+        for listener in self.listeners:
+            listener(page)
+        return page
+
+    async def close(self) -> None:
+        pass
+
+
+class ScriptedBrowser:
+    def __init__(self) -> None:
+        self.connected = True
+        self.contexts: list[ScriptedContext] = []
+
+    def is_connected(self) -> bool:
+        return self.connected
+
+    async def new_context(self, **options: Any) -> ScriptedContext:
+        created = ScriptedContext(self)
+        self.contexts.append(created)
+        return created
+
+
+def execution(seconds: float = 60) -> ProviderExecutionContext:
+    return cast(ProviderExecutionContext, SimpleNamespace(deadline_monotonic=time.monotonic() + seconds))
+
+
+async def attached(timeout_s: float = 30) -> tuple[PlaywrightController, ScriptedBrowser]:
+    browser = ScriptedBrowser()
+    controller = PlaywrightController(
+        cast(ChromiumEngine, FakeEngine(h1=browser)), policy=POLICY, navigation_timeout_s=timeout_s
+    )
+    await controller.attach(EngineHandle("h1"), request(), CONTEXT)
+    return controller, browser
+
+
+async def first_page(controller: PlaywrightController, browser: ScriptedBrowser) -> ScriptedPage:
+    """The session's page, created by a first navigation that loads the allowed origin."""
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/first", "load"), execution())
+    assert result.outcome == "completed", result.issues
+    return browser.contexts[0].pages[0]
+
+
+def codes(result: ProviderResult[Any]) -> list[str]:
+    return [issue.code for issue in result.issues]
+
+
+async def test_navigate_without_a_context_is_interrupted() -> None:
+    result = await controller_for().navigate(Navigation("h1", f"{ALLOWED}/", "load"), execution())
+    assert (result.outcome, result.value, codes(result)) == ("interrupted", None, ["interrupted"])
+    assert result.issues[0].message == "the browser session's browser was lost"
+
+
+async def test_a_navigation_reaching_load_completes_with_a_new_page_state() -> None:
+    controller, browser = await attached()
+    before = datetime.now(UTC).replace(microsecond=0)
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    again = await controller.navigate(Navigation("h1", f"{ALLOWED}/b", "load"), execution())
+
+    assert (result.outcome, result.issues) == ("completed", ())
+    assert result.value is not None
+    assert (result.value.session, result.value.url, result.value.title) == ("h1", f"{ALLOWED}/a", "page")
+    assert result.value.complete is True
+    assert result.value.observed_at.endswith("Z")
+    assert datetime.fromisoformat(result.value.observed_at) >= before
+    assert again.value is not None
+    assert (result.value.page_state, again.value.page_state) == ("p1", "p2")
+    # One page serves every navigation of the session, and each commits before readiness is waited for.
+    page = browser.contexts[0].pages[0]
+    assert len(browser.contexts[0].pages) == 1
+    assert [(url, options["wait_until"]) for url, options in page.gotos] == [
+        (f"{ALLOWED}/a", "commit"),
+        (f"{ALLOWED}/b", "commit"),
+    ]
+    assert [state for state, _ in page.waits] == ["load", "load"]
+    assert page.listeners["request"] == []
+
+
+async def test_page_states_are_never_reused_across_sessions_of_a_controller() -> None:
+    controller, browser = await attached()
+    await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    await controller.detach("h1", CONTEXT)
+    await controller.attach(EngineHandle("h1"), request(), CONTEXT)
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert result.value.page_state == "p2"
+    # Detaching dropped the old page; the new context has a page of its own.
+    assert [len(created.pages) for created in browser.contexts] == [1, 1]
+
+
+async def test_dom_ready_waits_for_dom_content_loaded() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "dom_ready"), execution())
+    assert result.outcome == "completed"
+    assert page.waits[-1][0] == "domcontentloaded"
+
+
+async def test_an_empty_title_is_none() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.title_text = ""
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert result.value.title is None
+
+
+async def test_the_navigation_deadline_is_capped_by_the_navigation_timeout() -> None:
+    controller, browser = await attached(timeout_s=2)
+    page = await first_page(controller, browser)
+    await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution(seconds=600))
+    assert 0 < page.gotos[-1][1]["timeout"] <= 2000
+    assert 0 < page.waits[-1][1]["timeout"] <= 2000
+    await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution(seconds=1))
+    assert 0 < page.gotos[-1][1]["timeout"] <= 1000
+
+
+async def test_a_deadline_already_passed_times_out_without_navigating() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution(seconds=-1))
+    assert (result.outcome, codes(result)) == ("timed_out", ["timeout"])
+    assert len(page.gotos) == 1
+
+
+async def test_no_commit_before_the_deadline_is_timed_out() -> None:
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.failure = PlaywrightTimeoutError("Timeout 30000ms exceeded. navigating to https://10.0.0.5/")
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/slow", "load"), execution())
+    assert (result.outcome, result.value, codes(result)) == ("timed_out", None, ["timeout"])
+    assert "10.0.0.5" not in result.issues[0].message
+
+
+async def test_a_failed_load_through_a_refused_hop_is_access_restricted_without_the_error_text() -> None:
+    from playwright.async_api import Error
+
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.hops = [f"{ALLOWED}/redirect", "https://10.0.0.5:9443/"]
+    page.failure = Error("net::ERR_TUNNEL_CONNECTION_FAILED at https://10.0.0.5:9443/")
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/redirect", "load"), execution())
+    assert (result.outcome, result.value, codes(result)) == ("failed", None, ["access_restricted"])
+    assert result.issues[0].message == "the destination is not permitted"
+
+
+async def test_any_other_failed_load_is_a_network_error_without_the_error_text() -> None:
+    from playwright.async_api import Error
+
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.failure = Error("net::ERR_CONNECTION_REFUSED at https://allowed.test:8443/ via proxy 127.0.0.1:41000")
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/down", "load"), execution())
+    assert (result.outcome, result.value, codes(result)) == ("failed", None, ["network_error"])
+    assert result.issues[0].message == "the page could not be loaded"
+
+
+async def test_a_failed_load_after_the_browser_disconnected_is_interrupted() -> None:
+    from playwright.async_api import Error
+
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.failure = Error("Target page, context or browser has been closed")
+    browser.connected = False
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert (result.outcome, codes(result)) == ("interrupted", ["interrupted"])
+
+
+async def test_a_closed_page_is_interrupted() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.closed = True
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert (result.outcome, codes(result)) == ("interrupted", ["interrupted"])
+
+
+async def test_a_committed_redirect_to_a_refused_destination_is_access_restricted() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.hops = [f"{ALLOWED}/redirect", "https://127.0.0.1/"]
+    page.final = "https://127.0.0.1/"
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/redirect", "load"), execution())
+    assert (result.outcome, result.value, codes(result)) == ("failed", None, ["access_restricted"])
+
+
+async def test_a_subresource_request_is_not_a_hop() -> None:
+    controller, browser = await attached()
+    await first_page(controller, browser)
+    # Every scripted navigation also requests https://127.0.0.1/pixel.png as a subresource.
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.outcome == "completed"
+
+
+async def test_a_final_address_that_is_not_http_fails() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.hops = []
+    page.final = "about:blank"
+    page.status = None
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert (result.outcome, result.value, codes(result)) == ("failed", None, ["retrieval_failed"])
+
+
+@pytest.mark.parametrize(
+    ("status", "code"), [(401, "access_restricted"), (429, "access_restricted"), (404, "retrieval_failed")]
+)
+async def test_an_error_status_is_partial_with_the_page(status: int, code: str) -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = status
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert (result.outcome, codes(result)) == ("partial", [code])
+    assert result.value is not None
+    assert result.value.url == f"{ALLOWED}/a"
+
+
+async def test_selector_readiness_polls_the_fixed_function_with_the_selector_as_argument() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "selector", "main > p.late"), execution())
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert result.value.complete is True
+    script, options = page.waits[-1]
+    assert script == "(s) => document.querySelector(s) !== null"
+    assert (options["arg"], options["polling"]) == ("main > p.late", 100)
+    assert page.evaluated == [
+        ("(s) => { try { document.querySelector(s); return true } catch { return false } }", "main > p.late")
+    ]
+    assert page.handles[0].disposed is True
+
+
+async def test_a_selector_the_browser_rejects_is_invalid_request() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.selector_valid = False
+    waits = len(page.waits)
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "selector", "div["), execution())
+    assert (result.outcome, result.value, codes(result)) == ("failed", None, ["invalid_request"])
+    assert result.issues[0].message == "the selector is not valid CSS"
+    assert len(page.waits) == waits
+
+
+async def test_readiness_not_reached_by_the_deadline_is_partial_and_incomplete() -> None:
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.readiness_failure = PlaywrightTimeoutError("Timeout 3000ms exceeded.")
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "selector", "#never"), execution())
+    assert (result.outcome, codes(result)) == ("partial", ["timeout"])
+    assert result.value is not None
+    assert result.value.complete is False
+    assert result.issues[0].message == "the page did not become ready before the deadline"
+
+
+async def test_a_readiness_check_the_page_breaks_is_partial_and_incomplete() -> None:
+    from playwright.async_api import Error
+
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.readiness_failure = Error("TypeError: document.querySelector is not a function")
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "selector", "#x"), execution())
+    assert (result.outcome, codes(result)) == ("partial", ["extraction_failed"])
+    assert result.value is not None
+    assert result.value.complete is False
+    assert "querySelector" not in result.issues[0].message
+
+
+async def test_a_popup_is_closed_and_reported_once() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    popup = browser.contexts[0].open()
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    later = await controller.navigate(Navigation("h1", f"{ALLOWED}/b", "load"), execution())
+
+    assert popup.closed is True
+    assert page.closed is False
+    assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability"])
+    assert result.value is not None
+    assert result.value.complete is False
+    assert "popup" in result.issues[0].message
+    assert (later.outcome, later.issues) == ("completed", ())
+
+
+async def test_a_page_already_open_in_the_context_is_adopted_rather_than_duplicated() -> None:
+    controller, browser = await attached()
+    # As left by a page creation that an earlier deadline cut off after the browser had opened the page.
+    left = browser.contexts[0].open()
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert (result.outcome, result.issues) == ("completed", ())
+    assert browser.contexts[0].pages == [left]
+    assert left.gotos[0][0] == f"{ALLOWED}/a"
