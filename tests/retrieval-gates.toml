@@ -183,6 +183,14 @@ asserts = "another application, agent or instance, and a forged session ID, get 
 ref = "T-394"
 reason = "stale and forged element handles are rejected where a handle is used: browser_interact and browser_screenshot (R06); observe issues handles in R05.2b"
 
+[[R-G07.unverified]]
+ref = "T-420"
+reason = "a navigate on another context's session is not_found; another context's page states and element handles need browser_observe (R05.2b) and their use browser_interact and browser_screenshot (R06)"
+
+[[R-G07.unverified]]
+ref = "T-421"
+reason = "guessed or forged page-state IDs and element handles cannot be presented until browser_observe issues handles (R05.2b) and browser_interact and browser_screenshot take them (R06)"
+
 [R-G08]
 title = "Read-only scroll/expand/search fixture permitted only with scoped effect/disclosure; form submission, purchase, message, external write, authentication and unknown effect without separate permission denied; sentinel confirms no state change; arbitrary script rejected"
 t_refs = ["T-395", "T-431"]
