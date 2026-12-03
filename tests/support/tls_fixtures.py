@@ -51,6 +51,7 @@ def _make_ca(
             ),
             critical=True,
         )
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
         .sign(ca_key, hashes.SHA256())
     )  # fmt: skip
     return ca_key, ca_cert
@@ -72,6 +73,7 @@ def make_tls_material(
     expired: bool = False,
     not_yet_valid: bool = False,
     self_signed: bool = False,
+    with_authority_key_identifier: bool = True,
 ) -> TlsMaterial:
     """Write a CA, a server certificate for ``hostnames`` and ``ip_addresses``, and its key.
 
@@ -79,6 +81,13 @@ def make_tls_material(
     ``not_yet_valid`` makes it start in an hour. ``self_signed`` signs the
     server certificate with its own key, so the CA in ``ca_file`` did not
     issue it and verification against that CA fails.
+
+    Every certificate carries a Subject Key Identifier, and the server
+    certificate an Authority Key Identifier naming its issuer's key, because
+    Python's strict X.509 verification requires them. With
+    ``with_authority_key_identifier=False`` the CA issues the server
+    certificate without an Authority Key Identifier, as some older private CAs
+    do, so strict verification refuses it.
     """
     if expired and not_yet_valid:
         raise ValueError("a certificate cannot be both expired and not yet valid")
@@ -93,7 +102,8 @@ def make_tls_material(
     server_key = ec.generate_private_key(ec.SECP256R1())
     alt_names: list[x509.GeneralName] = [x509.DNSName(name) for name in hostnames]
     alt_names += [x509.IPAddress(ipaddress.ip_address(address)) for address in ip_addresses]
-    server_cert = (
+    issuer_key = server_key if self_signed else ca_key
+    builder = (
         x509.CertificateBuilder()
         .subject_name(_name(hostnames[0]))
         .issuer_name(_name(hostnames[0]) if self_signed else ca_cert.subject)
@@ -104,8 +114,13 @@ def make_tls_material(
         .add_extension(x509.SubjectAlternativeName(alt_names), critical=False)
         .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-        .sign(server_key if self_signed else ca_key, hashes.SHA256())
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(server_key.public_key()), critical=False)
     )
+    if with_authority_key_identifier:
+        builder = builder.add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()), critical=False
+        )
+    server_cert = builder.sign(issuer_key, hashes.SHA256())
     material = TlsMaterial(directory / "ca.pem", directory / "server.pem", directory / "server.key")
     material.ca_file.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
     material.cert_file.write_bytes(server_cert.public_bytes(serialization.Encoding.PEM))

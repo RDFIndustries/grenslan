@@ -17,6 +17,7 @@ from typing import Any
 
 import anyio
 import pytest
+from cryptography import x509
 from outbound_fixtures import FixtureServer, fixture_server
 
 from grenslan.config.loader import read_config_data
@@ -165,6 +166,27 @@ async def test_a_different_ca_does_not_verify_the_instance(server: FixtureServer
     assert outcome.outcome == "failed"
     assert outcome.issues[0].message == "TLS verification of the SearXNG instance failed"
     assert server.routes.seen == []
+
+
+async def test_a_private_ca_without_authority_key_identifier_is_refused(tmp_path: Path) -> None:
+    """Strict X.509 verification refuses a certificate that lacks an Authority Key Identifier.
+
+    The private CA is otherwise correct, so the refusal comes only from the
+    missing extension. It is reported as a TLS verification failure, not raised.
+    """
+    lacking = make_tls_material(tmp_path, with_authority_key_identifier=False)
+    leaf = x509.load_pem_x509_certificate(lacking.cert_file.read_bytes())
+    with pytest.raises(x509.ExtensionNotFound):
+        leaf.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier)
+    pem = lacking.ca_file.read_text()
+    with fixture_server(tls=lacking) as instance:
+        instance.routes.responses["/searxng/search"] = (200, [("Content-Type", "application/json")], PAGE.encode())
+        instance.routes.responses["/searxng/healthz"] = (200, [], b"OK")
+        _, outcome = await searched(provider(instance, private_ca=lambda: pem))
+        assert not any(seen.path == "/searxng/search" for seen in instance.routes.seen)
+    assert outcome.outcome == "failed"
+    assert [issue.code for issue in outcome.issues] == ["network_error"]
+    assert outcome.issues[0].message == "TLS verification of the SearXNG instance failed"
 
 
 async def test_the_credential_is_sent_only_to_the_instance(server: FixtureServer, material: TlsMaterial) -> None:
