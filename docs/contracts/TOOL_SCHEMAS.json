@@ -10358,7 +10358,8 @@
         "T-487",
         "T-490",
         "T-497",
-        "T-498"
+        "T-498",
+        "T-513"
       ]
     },
     "artifact_release": {
@@ -10562,5 +10563,5 @@
       "$ref": "#/$defs/UploadResult"
     }
   },
-  "amendment": "TC-058 accepted: explicit artifact release (artifact_release). Adds artifact_release_input, artifact_release_result, artifact_release_output and the artifact_release tool record; no other definitions or tools changed. TC-057 accepted: explicit optional translation and model-assisted OCR, material configuration attribution."
+  "amendment": "TC-058 accepted: explicit artifact release (artifact_release). Adds artifact_release_input, artifact_release_result, artifact_release_output and the artifact_release tool record, and adds released to Artifact availability; no other definitions or tools changed. TC-057 accepted: explicit optional translation and model-assisted OCR, material configuration attribution."
 }

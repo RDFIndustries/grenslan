@@ -296,7 +296,7 @@ ref = "T-399"
 reason = "capture IDs are shown for published artifacts only; the producers that assign them to retrieved pages are R05.2, R06 and R08"
 
 [R-G19]
-title = "Authorized artifact_get + HTTPS binary GET + applicable MCP resource reads return exact retained original/screenshot bytes; ID guessing/cross-context denied, no secret URLs; expire/corrupt/missing resource explicit, active authorized read protected from ordinary eviction; owner-only artifact_release hides the artifact on every path, lets a transfer in progress complete and repeats idempotently; an inline answer completed after a release reports it released"
+title = "Authorized artifact_get + HTTPS binary GET + applicable MCP resource reads return exact retained original/screenshot bytes; ID guessing/cross-context denied, no secret URLs; expire/corrupt/missing resource explicit, active authorized read protected from ordinary eviction; owner-only artifact_release hides the artifact on every path, lets a transfer in progress complete and repeats idempotently; an inline answer made after a release reports it released"
 t_refs = ["T-413", "T-417", "T-421–422", "T-439–440", "T-487", "T-490", "T-497–498", "T-508–511", "T-513"]
 
 [[R-G19.negative]]

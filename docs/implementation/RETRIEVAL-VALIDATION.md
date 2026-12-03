@@ -1639,7 +1639,7 @@ T-508 to T-512 are recorded `partial` in `ACCEPTANCE-STATUS.md`: their portion i
 
 | Attribute | Value |
 |---|---|
-| Status | Adopted by the maintainer on 2026-12-02 |
+| Status | Adopted by the maintainer on 2026-12-02, for the complete and the partial inline answer, with the registry's amendment note and `artifact_get` traceability updated |
 | Baseline | Architecture and decision register Revision 15, Documentation Checkpoint 014; Tool Contract revision 08; wire contract 1.0 unchanged |
 | Identifiers | AD-435 amended; acceptance criterion T-513; next unused test ID T-514 |
 
