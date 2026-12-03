@@ -96,7 +96,7 @@ class _Listener:
         while not self._stop.is_set():
             try:
                 ready, _, _ = select.select([self.socket], [], [], 0.1)
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 return
             if not ready:
                 continue

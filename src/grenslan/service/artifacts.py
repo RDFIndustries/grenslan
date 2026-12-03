@@ -339,7 +339,7 @@ class _Artifact:
 def _process_exists(pid: int) -> bool:
     try:
         os.kill(pid, 0)
-    except (ProcessLookupError, OverflowError, ValueError):
+    except ProcessLookupError, OverflowError, ValueError:
         # A pid too large for the platform cannot belong to a running process.
         return False
     except PermissionError:

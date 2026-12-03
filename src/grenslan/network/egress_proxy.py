@@ -54,7 +54,7 @@ def _authority(line: bytes) -> tuple[str, int]:
     """Host and port from a ``CONNECT host:port HTTP/1.x`` request line."""
     try:
         method, authority, version = line.decode("ascii").split(" ")
-    except (UnicodeDecodeError, ValueError):
+    except UnicodeDecodeError, ValueError:
         raise _Refused(400) from None
     if version not in ("HTTP/1.1", "HTTP/1.0"):
         raise _Refused(400)
@@ -110,7 +110,7 @@ class EgressProxy:
                 await self._tunnel(client)
             except _Refused as refusal:
                 await self._refuse(client, refusal.status)
-            except (anyio.EndOfStream, anyio.BrokenResourceError, anyio.ClosedResourceError):
+            except anyio.EndOfStream, anyio.BrokenResourceError, anyio.ClosedResourceError:
                 pass
             finally:
                 self._active -= 1
@@ -146,7 +146,7 @@ class EgressProxy:
             raise _Refused(403) from None
         except TimeoutError:
             raise _Refused(504) from None
-        except (OutboundError, httpcore2.ConnectError, httpcore2.ConnectTimeout):
+        except OutboundError, httpcore2.ConnectError, httpcore2.ConnectTimeout:
             raise _Refused(502) from None
 
     async def _tunnel(self, client: SocketStream) -> None:
@@ -188,7 +188,7 @@ class EgressProxy:
                 while True:
                     try:
                         chunk = await client.receive(READ_BYTES)
-                    except (anyio.EndOfStream, anyio.BrokenResourceError):
+                    except anyio.EndOfStream, anyio.BrokenResourceError:
                         break
                     active()
                     if not await self._send_upstream(upstream, chunk):
@@ -207,5 +207,5 @@ class EgressProxy:
                     if both_ways:
                         tasks.start_soon(outward)
                     tasks.start_soon(inward)
-            except* (httpcore2.ReadError, httpcore2.WriteError, anyio.BrokenResourceError, anyio.ClosedResourceError):
+            except* httpcore2.ReadError, httpcore2.WriteError, anyio.BrokenResourceError, anyio.ClosedResourceError:
                 pass

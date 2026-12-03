@@ -104,7 +104,7 @@ def _load_ca(certificate_path: Path, key_path: Path) -> tuple[CertificateIssuerP
     try:
         certificate = x509.load_pem_x509_certificate(certificate_path.read_bytes())
         key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
-    except (OSError, ValueError, TypeError):
+    except OSError, ValueError, TypeError:
         raise TlsIssueError("the CA certificate or key cannot be read as unencrypted PEM") from None
     if not isinstance(key, ec.EllipticCurvePrivateKey | rsa.RSAPrivateKey):
         raise TlsIssueError("the CA key must be an EC or RSA key")

@@ -71,7 +71,7 @@ class SecretStore:
         try:
             text = raw.decode("ascii")
             loaded = ssl.create_default_context(cadata=text).cert_store_stats()["x509_ca"] if text else 0
-        except (UnicodeDecodeError, ssl.SSLError, ValueError):
+        except UnicodeDecodeError, ssl.SSLError, ValueError:
             loaded = 0
         if loaded == 0:
             raise SecretUnavailable(f"the CA bundle {ca_ref!r} is not PEM CA certificates")

@@ -245,5 +245,5 @@ def legacy_tls_version(host: str, port: int) -> str | None:
     try:
         with socket.create_connection((host, port), timeout=3) as raw, context.wrap_socket(raw) as secured:
             return secured.version()
-    except (OSError, ssl.SSLError):
+    except OSError, ssl.SSLError:
         return None

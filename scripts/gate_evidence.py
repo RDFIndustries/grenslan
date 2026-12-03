@@ -289,7 +289,7 @@ def read_results(path: Path) -> list[TestResult]:
     try:
         entries = json.loads(path.read_text(encoding="utf-8"))
         return [TestResult(str(e["node_id"]), Outcome(e["outcome"]), str(e["doc"])) for e in entries]
-    except (OSError, ValueError, KeyError, TypeError):
+    except OSError, ValueError, KeyError, TypeError:
         return [TestResult("<test run>", Outcome.FAIL, "the test run produced no readable results")]
 
 
@@ -339,7 +339,7 @@ def read_imported(path: Path) -> list[tuple[TestResult, frozenset[str] | None]]:
                 parsed.append((unreadable, None))
                 continue
             parsed.append((result, frozenset(gates)))
-    except (OSError, ValueError, KeyError, TypeError):
+    except OSError, ValueError, KeyError, TypeError:
         return [(TestResult("<imported run>", Outcome.FAIL, "the imported results are missing or unreadable"), None)]
     return parsed
 
@@ -355,7 +355,7 @@ def read_import_environment(path: Path) -> dict[str, str] | None:
         if "seccomp profile" in record:
             found["seccomp profile"] = str(record["seccomp profile"])
         return found
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except OSError, ValueError, KeyError, TypeError, AttributeError:
         return None
 
 
@@ -371,7 +371,7 @@ def _imported_for_gate(gate_id: str, imported: Sequence[tuple[TestResult, frozen
 def _run(command: Sequence[str], timeout: float = 60) -> str:
     try:
         completed = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=timeout, check=False)  # noqa: S603
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError, subprocess.TimeoutExpired:
         return "unavailable"
     return completed.stdout.strip() if completed.returncode == 0 else "unavailable"
 

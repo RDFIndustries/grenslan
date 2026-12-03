@@ -73,7 +73,7 @@ async def read_all(stream: SocketStream) -> bytes:
         try:
             while True:
                 data += await stream.receive()
-        except (anyio.EndOfStream, anyio.BrokenResourceError):
+        except anyio.EndOfStream, anyio.BrokenResourceError:
             return data
 
 
@@ -284,7 +284,7 @@ async def test_a_tunnel_sending_data_outlives_the_idle_timeout(tmp_path: Path) -
             try:
                 while True:
                     received.extend(await connection.receive())
-            except (anyio.EndOfStream, anyio.BrokenResourceError):
+            except anyio.EndOfStream, anyio.BrokenResourceError:
                 done.set()
 
     async with upstream(sink) as port, running_proxy(tmp_path, tunnel_proxy(port)) as path:

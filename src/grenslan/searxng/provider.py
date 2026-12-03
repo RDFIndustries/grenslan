@@ -261,7 +261,7 @@ class ExternalTransport:
             response = await self._require().request(
                 "GET", f"{self._base}/healthz", timeout=self._timeout, credential=self._credential
             )
-        except (OutboundError, TransportFailure):
+        except OutboundError, TransportFailure:
             return False
         return response.status == 200
 
@@ -509,7 +509,7 @@ class SearxngProvider:
             return self._failed("provider_unavailable", f"SearXNG answered with status {reply.status}", retryable=True)
         try:
             data = json.loads(reply.body)
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except UnicodeDecodeError, json.JSONDecodeError:
             return self._failed("provider_unavailable", "SearXNG returned a response that is not JSON")
         if not isinstance(data, dict) or not isinstance(data.get("results"), list):
             return self._failed("provider_unavailable", "SearXNG returned an unexpected response")

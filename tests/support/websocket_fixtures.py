@@ -234,7 +234,7 @@ class _Handler(socketserver.BaseRequestHandler):
                 stream = self.server.tls.wrap_socket(stream, server_side=True)
             if _handshake(stream):
                 _serve_frames(stream, echo)
-        except (OSError, EOFError, ValueError):
+        except OSError, EOFError, ValueError:
             pass
         finally:
             stream.close()

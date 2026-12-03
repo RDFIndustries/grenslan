@@ -25,6 +25,6 @@ def server_ssl_context(cert_file: Path, key_file: Path) -> ssl.SSLContext:
         raise TlsConfigError("TLS private key file is not readable")
     try:
         context.load_cert_chain(certfile=cert_file, keyfile=key_file)
-    except (OSError, ssl.SSLError):
+    except OSError, ssl.SSLError:
         raise TlsConfigError("TLS certificate and private key cannot be loaded as a matching pair") from None
     return context

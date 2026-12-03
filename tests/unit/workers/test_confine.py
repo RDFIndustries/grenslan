@@ -138,7 +138,7 @@ def read_from_socket(path: Path, *, until_data: bool = False) -> bytes:
             if received or not until_data:
                 return received
             time.sleep(0.05)
-        except (FileNotFoundError, ConnectionRefusedError):
+        except FileNotFoundError, ConnectionRefusedError:
             time.sleep(0.05)
     raise AssertionError("the control socket never appeared")
 
@@ -187,7 +187,7 @@ def _is_running(pid: int) -> bool:
     """False once the process is gone or is a zombie, which an orphan stays under a PID 1 that never reaps."""
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
-    except (FileNotFoundError, ProcessLookupError):
+    except FileNotFoundError, ProcessLookupError:
         return False
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
 

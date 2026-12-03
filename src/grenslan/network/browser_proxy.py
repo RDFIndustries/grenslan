@@ -386,7 +386,7 @@ class BrowserEgressProxy(EgressProxy):
             if scheme == "http" and not await self._upgraded(client, upstream, host, port):
                 return
             await self._relay_counted(client, upstream, (scheme, host, port), both_ways=True)
-        except (httpcore2.ReadError, httpcore2.WriteError):
+        except httpcore2.ReadError, httpcore2.WriteError:
             pass
         finally:
             await upstream.aclose()
@@ -472,7 +472,7 @@ class BrowserEgressProxy(EgressProxy):
         line, _, header_block = head.partition(b"\r\n")
         try:
             method, target, version = line.decode("ascii").split(" ")
-        except (UnicodeDecodeError, ValueError):
+        except UnicodeDecodeError, ValueError:
             raise _Refused(400) from None
         if method not in FORWARDED_METHODS:
             raise _Refused(405)
@@ -513,7 +513,7 @@ class BrowserEgressProxy(EgressProxy):
             await self._relay_counted(client, upstream, ("http", host, port), both_ways=False)
         except TimeoutError:
             raise _Refused(408) from None  # the request body stalled; nothing has been returned yet
-        except (httpcore2.ReadError, httpcore2.WriteError):
+        except httpcore2.ReadError, httpcore2.WriteError:
             pass
         finally:
             await upstream.aclose()

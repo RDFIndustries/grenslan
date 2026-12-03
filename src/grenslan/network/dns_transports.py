@@ -93,7 +93,7 @@ class _DotTransport:
             reused = self._stream is not None
             try:
                 return await self._round_trip(wire)
-            except (_ConnectionClosed, httpcore2.ReadError, httpcore2.WriteError, OSError):
+            except _ConnectionClosed, httpcore2.ReadError, httpcore2.WriteError, OSError:
                 await self._drop()
                 if not reused:
                     raise

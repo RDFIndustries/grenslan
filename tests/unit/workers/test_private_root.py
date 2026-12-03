@@ -200,7 +200,7 @@ def _is_running(pid: int) -> bool:
     """False once the process is gone or is a zombie (an orphan can stay one under a PID 1 that never reaps)."""
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
-    except (FileNotFoundError, ProcessLookupError):
+    except FileNotFoundError, ProcessLookupError:
         return False
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
@@ -308,7 +308,7 @@ def _children(parent: int) -> list[int]:
         try:
             if entry.name.isdigit() and (entry / "stat").read_text().rsplit(")", 1)[1].split()[1] == str(parent):
                 found.append(int(entry.name))
-        except (OSError, IndexError):
+        except OSError, IndexError:
             continue
     return found
 

@@ -178,7 +178,7 @@ def _group_in_namespace(group: int, namespace: str | None) -> bool:
                 continue
             if os.readlink(entry / "ns" / "pid") == namespace:
                 return True
-        except (OSError, IndexError, ValueError):
+        except OSError, IndexError, ValueError:
             continue
     return False
 
@@ -193,7 +193,7 @@ def _namespace_alive(namespace: str) -> bool:
                 continue
             if (entry / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
                 return True
-        except (OSError, IndexError):
+        except OSError, IndexError:
             continue
     return False
 
@@ -378,7 +378,7 @@ class BrowserWorker:
             process.stdin.write(json.dumps(self._launch_options(deadline)).encode())
             await process.stdin.drain()
             process.stdin.close()
-        except (BrokenPipeError, ConnectionResetError):
+        except BrokenPipeError, ConnectionResetError:
             pass  # the launcher exited before reading; its status is reported below
         await self._await_server(process, process.stdout, deadline)
         self.pid_namespace = _children_pid_namespace(process.pid)

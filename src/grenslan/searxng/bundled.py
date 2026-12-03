@@ -249,7 +249,7 @@ class BundledSearxng:
             async with httpcore2.AsyncConnectionPool(uds=str(self.socket_path)) as pool:
                 with anyio.fail_after(5):
                     response = await pool.request("GET", "http://searxng/healthz")
-        except (httpcore2.NetworkError, httpcore2.ProtocolError, httpcore2.TimeoutException, TimeoutError, OSError):
+        except httpcore2.NetworkError, httpcore2.ProtocolError, httpcore2.TimeoutException, TimeoutError, OSError:
             return False
         return response.status == 200
 

@@ -479,7 +479,7 @@ class PlaywrightController:
                 await page.wait_for_load_state(
                     _LOAD_STATES[request.wait_until], timeout=_milliseconds(ready_by - time.monotonic())
                 )
-        except (TimeoutError, PlaywrightTimeoutError):
+        except TimeoutError, PlaywrightTimeoutError:
             return "timeout"
         except Exception as error:  # noqa: BLE001 - the page's own scripts can make the check fail
             logger.info("a browser readiness check failed (%s)", type(error).__name__)

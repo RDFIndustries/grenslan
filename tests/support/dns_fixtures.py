@@ -143,7 +143,7 @@ async def _framed(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, zo
             reply = answer(await reader.readexactly(length), zone, running.log)
             writer.write(struct.pack("!H", len(reply)) + reply)
             await writer.drain()
-    except (asyncio.IncompleteReadError, ConnectionError, ssl.SSLError, OSError):
+    except asyncio.IncompleteReadError, ConnectionError, ssl.SSLError, OSError:
         pass
     finally:
         writer.close()
@@ -242,7 +242,7 @@ async def doh_server(
                         + reply
                     )
                 await writer.drain()
-        except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError, ssl.SSLError, OSError):
+        except asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError, ssl.SSLError, OSError:
             pass
         finally:
             writer.close()

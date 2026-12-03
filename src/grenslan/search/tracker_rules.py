@@ -100,7 +100,7 @@ def parse_rules(raw: bytes, *, description: str) -> RuleSet:
         raise TrackerRulesError(f"the rules file exceeds {MAX_RULES_BYTES} bytes")
     try:
         document = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_no_constants)
-    except (UnicodeDecodeError, ValueError):
+    except UnicodeDecodeError, ValueError:
         raise TrackerRulesError("the rules file is not strict UTF-8 JSON") from None
     if not isinstance(document, dict) or set(document) != {"providers"} or not isinstance(document["providers"], dict):
         raise TrackerRulesError('the rules file must be one object with a "providers" object')

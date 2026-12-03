@@ -82,7 +82,7 @@ def read_processes(group: int, *, proc: Path = Path("/proc")) -> list[ProcessInf
                     no_sandbox=any(a == NO_SANDBOX or a.startswith(NO_SANDBOX + "=") for a in arguments),
                 )
             )
-        except (OSError, KeyError, ValueError):
+        except OSError, KeyError, ValueError:
             continue
     return sorted(found, key=lambda process: process.pid)
 
@@ -106,7 +106,7 @@ def browser_group(launcher: int, *, proc: Path = Path("/proc")) -> int | None:
             pid = int(entry.name)
             parents[pid] = int(fields["PPid"])
             groups[pid] = int(fields["NSpgid"].split()[0])
-        except (OSError, KeyError, ValueError, IndexError):
+        except OSError, KeyError, ValueError, IndexError:
             continue
         if _kind(_arguments(raw)) == "browser":
             browsers.append(pid)

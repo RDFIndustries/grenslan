@@ -362,7 +362,7 @@ async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
         while chunk := await reader.read(RELAY_BYTES):
             writer.write(chunk)
             await writer.drain()
-    except (ConnectionError, OSError):
+    except ConnectionError, OSError:
         pass
     finally:
         with contextlib.suppress(ConnectionError, OSError):

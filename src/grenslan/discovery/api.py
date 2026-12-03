@@ -266,7 +266,7 @@ def retry_seconds(reply: Reply, clock: Callable[[], float] = time.time) -> float
         return float(int(value))
     try:
         moment = email.utils.parsedate_to_datetime(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
     return max(0.0, moment.timestamp() - clock())
 
@@ -633,7 +633,7 @@ def _failed(failure: ApiFailure) -> ProviderResult[SearchResult]:
 def json_object(reply: Reply) -> dict[str, Any]:
     try:
         data = json.loads(reply.body)
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except UnicodeDecodeError, json.JSONDecodeError:
         raise ApiFailure("provider_unavailable", "the provider returned a response that is not JSON") from None
     if not isinstance(data, dict):
         raise ApiFailure("provider_unavailable", "the provider returned an unexpected response")

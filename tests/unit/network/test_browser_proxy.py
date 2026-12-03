@@ -125,7 +125,7 @@ async def read_all(stream: SocketStream, *, seconds: float = 5) -> bytes:
         try:
             while True:
                 data += await stream.receive()
-        except (anyio.EndOfStream, anyio.BrokenResourceError):
+        except anyio.EndOfStream, anyio.BrokenResourceError:
             return data
 
 
@@ -172,7 +172,7 @@ async def tls_exchange(
     async def fill() -> bool:
         try:
             data = await stream.receive()
-        except (anyio.EndOfStream, anyio.BrokenResourceError):
+        except anyio.EndOfStream, anyio.BrokenResourceError:
             incoming.write_eof()
             return False
         if prefix and b"\r\n\r\n" not in reply:
@@ -205,7 +205,7 @@ async def tls_exchange(
                 if not await fill():
                     break
                 continue
-            except (ssl.SSLZeroReturnError, ssl.SSLEOFError):
+            except ssl.SSLZeroReturnError, ssl.SSLEOFError:
                 break
             if not chunk:
                 break
@@ -218,7 +218,7 @@ async def websocket_round_trip(stream: SocketStream, host: str, message: str) ->
     await stream.send(upgrade_request(host, "/echo", key=new_key()))
     try:
         head = await read_head(stream)
-    except (anyio.EndOfStream, anyio.BrokenResourceError):
+    except anyio.EndOfStream, anyio.BrokenResourceError:
         return b"", None
     await stream.send(text_frame(message))
     data = head.partition(b"\r\n\r\n")[2]
@@ -424,7 +424,7 @@ async def keep_alive_upstream(request_lines: list[str]) -> AsyncIterator[None]:
                     head, _, buffered = buffered.partition(b"\r\n\r\n")
                     request_lines.append(head.split(b"\r\n", 1)[0].decode())
                     await connection.send(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok")
-            except (anyio.EndOfStream, anyio.BrokenResourceError):
+            except anyio.EndOfStream, anyio.BrokenResourceError:
                 pass
 
     listener = await anyio.create_tcp_listener(local_host=PLAIN, local_port=80)
@@ -962,7 +962,7 @@ async def _dribble(lab: Lab) -> dict[str, Any]:
                     if time.monotonic() - started > 4:
                         break
                 rest = await read_all(stream)
-            except (anyio.BrokenResourceError, anyio.ClosedResourceError):
+            except anyio.BrokenResourceError, anyio.ClosedResourceError:
                 rest = b""
             closed_after = time.monotonic() - started
         return {"head": head, "rest": rest, "closed_after": closed_after, "connections": echo.connections}

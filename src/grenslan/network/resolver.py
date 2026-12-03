@@ -124,7 +124,7 @@ def canonical_name(name: str) -> str:
     """
     try:
         parsed = dns.name.from_text(name)
-    except (dns.exception.DNSException, UnicodeError):
+    except dns.exception.DNSException, UnicodeError:
         raise ValueError("the name is not a valid DNS name") from None
     if len(parsed.labels) == 0 or parsed == dns.name.root:
         raise ValueError("the name is not a valid DNS name")
