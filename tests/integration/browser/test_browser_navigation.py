@@ -293,3 +293,34 @@ def test_navigation_errors_carry_no_internal_detail() -> None:
         for _, message in issues:
             assert not any(detail in message for detail in INTERNAL_DETAIL), message
             assert result["handle"] not in message
+
+
+@pytest.mark.gate("R-G06")
+def test_a_navigation_after_a_failed_one_loads() -> None:
+    """After a refused load and a network failure, the session's next navigation still completes.
+
+    Chromium commits its own error page after a failed load; a navigation started before that commit would be
+    interrupted by it and fail.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        provider, _, controller = lab.provider([FIXED], policy=CLOSED_POLICY)
+        try:
+            started = await provider.initialize(lifecycle())
+            assert started.outcome == "completed", started.issues
+            session = await open_session(provider, FIXED)
+            outcomes = []
+            for url in ("https://127.0.0.1/", f"https://allowed.test:{CLOSED_PORT}/", lab.page("/after")):
+                result = await controller.navigate(Navigation(session.handle, url, "load"), execution())
+                outcomes.append((result.outcome, [issue.code for issue in result.issues]))
+            return {"outcomes": outcomes, "seen": lab.count("/after")}
+        finally:
+            await provider.shutdown(lifecycle())
+
+    result = in_lab(scenario)
+    assert result["outcomes"] == [
+        ("failed", ["access_restricted"]),
+        ("failed", ["network_error"]),
+        ("completed", []),
+    ]
+    assert result["seen"] == 1

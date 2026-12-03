@@ -18,6 +18,7 @@ import pytest
 
 from grenslan.browser.controller import (
     CONTROLLER_ID,
+    ERROR_PAGE_WAIT_S,
     IDENTITY_URL,
     SUPPORTED_ENGINES,
     SUPPORTED_PROFILE_PROPERTIES,
@@ -352,12 +353,22 @@ class FakeHandle:
         self.disposed = True
 
 
+class FakeFrame:
+    def __init__(self, url: str = "about:blank") -> None:
+        self.url = url
+
+
 class ScriptedPage:
-    """A page whose next navigation follows ``hops`` and then commits with ``status`` or raises ``failure``."""
+    """A page whose next navigation follows ``hops`` and then commits with ``status`` or raises ``failure``.
+
+    After a ``failure`` the main frame commits Chromium's error page ``error_page_after`` seconds later, as the
+    browser does after a failed load, or never when that is None.
+    """
 
     def __init__(self, browser: ScriptedBrowser) -> None:
         self.browser = browser
-        self.main_frame = object()
+        self.main_frame = FakeFrame()
+        self.error_page_after: float | None = 0.0
         self.url = "about:blank"
         self.closed = False
         self.listeners: dict[str, list[Any]] = {}
@@ -391,9 +402,16 @@ class ScriptedPage:
         for listener in list(self.listeners.get("request", [])):
             listener(FakeRequest("https://127.0.0.1/pixel.png", self.main_frame, navigation=False))
         if self.failure is not None:
+            if self.error_page_after is not None:
+                asyncio.get_running_loop().call_later(self.error_page_after, self.commit_error_page)
             raise self.failure
         self.url = self.final or url
         return None if self.status is None else FakeResponse(self.status)
+
+    def commit_error_page(self) -> None:
+        self.url = self.main_frame.url = "chrome-error://chromewebdata/"
+        for listener in list(self.listeners.get("framenavigated", [])):
+            listener(self.main_frame)
 
     async def wait_for_load_state(self, state: str, **options: Any) -> None:
         self.waits.append((state, options))
@@ -591,6 +609,34 @@ async def test_any_other_failed_load_is_a_network_error_without_the_error_text()
     result = await controller.navigate(Navigation("h1", f"{ALLOWED}/down", "load"), execution())
     assert (result.outcome, result.value, codes(result)) == ("failed", None, ["network_error"])
     assert result.issues[0].message == "the page could not be loaded"
+
+
+async def test_a_failed_load_answers_once_the_error_page_is_committed() -> None:
+    """The error page Chromium commits after a failed load arrives before the answer, so it cannot interrupt the
+    session's next navigation."""
+    from playwright.async_api import Error
+
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.failure = Error("net::ERR_TUNNEL_CONNECTION_FAILED")
+    page.error_page_after = 0.3
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/down", "load"), execution())
+    assert codes(result) == ["network_error"]
+    assert page.url.startswith("chrome-error:")
+    assert page.listeners["framenavigated"] == []
+
+
+async def test_a_failed_load_without_an_error_page_waits_only_the_bound() -> None:
+    from playwright.async_api import Error
+
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.failure = Error("net::ERR_ABORTED")
+    page.error_page_after = None
+    began = time.monotonic()
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/down", "load"), execution())
+    assert codes(result) == ["network_error"]
+    assert time.monotonic() - began < ERROR_PAGE_WAIT_S + 0.5
 
 
 async def test_a_failed_load_after_the_browser_disconnected_is_interrupted() -> None:

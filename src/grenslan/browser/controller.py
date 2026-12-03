@@ -23,6 +23,7 @@ without the optional ``browser`` extra.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import logging
 import time
@@ -57,7 +58,7 @@ from grenslan.providers.contract import (
 )
 
 if TYPE_CHECKING:
-    from playwright.async_api import BrowserContext, Page, Request, Route
+    from playwright.async_api import BrowserContext, Frame, Page, Request, Route
 
     from grenslan.browser.engine import ChromiumEngine
 
@@ -91,6 +92,11 @@ SELECTOR_POLL_MS = 100
 TITLE_RESERVE_S = 0.5
 TITLE_RESERVE_SHARE = 0.1
 WEB_SCHEMES = frozenset({"http", "https"})
+# After a failed load Chromium commits its own error page to the main frame, after the navigation has already been
+# reported failed. A navigation started before that commit is interrupted by it, so a failed navigation waits for the
+# commit, at most this many seconds and never past its deadline.
+ERROR_PAGE_PREFIX = "chrome-error:"
+ERROR_PAGE_WAIT_S = 1.0
 POPUP_MESSAGE = "the page opened a popup window, which was closed; a browser session has one page"
 
 Readiness = Literal["ready", "timeout", "invalid", "failed"]
@@ -141,6 +147,18 @@ def _is_web(url: str) -> bool:
 def _web(urls: Sequence[str]) -> list[str]:
     """The http(s) URLs of ``urls``; any other scheme is no network destination and is classified separately."""
     return [url for url in urls if _is_web(url)]
+
+
+async def _await_error_page(committed: asyncio.Event, end: float) -> None:
+    """Wait until Chromium has committed its error page for a failed load, at most ``ERROR_PAGE_WAIT_S`` and ``end``.
+
+    A load that fails without an error page, such as an aborted one, costs that bounded wait and nothing else.
+    """
+    left = min(ERROR_PAGE_WAIT_S, end - time.monotonic())
+    if left <= 0:
+        return
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(committed.wait(), left)
 
 
 def _milliseconds(seconds: float) -> float:
@@ -285,11 +303,22 @@ class PlaywrightController:
             except Exception:  # noqa: BLE001, S110 - a request without a frame (a service worker's) is no hop
                 pass
 
+        error_page = asyncio.Event()
+
+        def committed(frame: Frame) -> None:
+            try:
+                if frame == page.main_frame and frame.url.startswith(ERROR_PAGE_PREFIX):
+                    error_page.set()
+            except Exception:  # noqa: BLE001, S110 - a frame that cannot be read is no error page
+                pass
+
         page.on("request", record)
+        page.on("framenavigated", committed)
         try:
-            return await self._load(handle, page, request, hops, end)
+            return await self._load(handle, page, request, hops, end, error_page)
         finally:
             page.remove_listener("request", record)
+            page.remove_listener("framenavigated", committed)
 
     async def _page(self, handle: str, created: BrowserContext) -> Page:
         """The handle's one page, created on first use; every other page the context opens is closed."""
@@ -328,7 +357,7 @@ class PlaywrightController:
             return True
 
     async def _load(
-        self, handle: str, page: Page, request: Navigation, hops: list[str], end: float
+        self, handle: str, page: Page, request: Navigation, hops: list[str], end: float, error_page: asyncio.Event
     ) -> ProviderResult[BrowserPage]:
         from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
@@ -341,6 +370,7 @@ class PlaywrightController:
         except Exception as error:  # noqa: BLE001 - classified from the policy, never from the error text
             if self._is_lost(handle, page):
                 return _lost()
+            await _await_error_page(error_page, end)
             if refused_hop(self._policy, _web([request.url, *hops])):
                 return _refused()
             logger.info("a browser navigation failed (%s)", type(error).__name__)
