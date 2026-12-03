@@ -953,8 +953,10 @@ async def test_a_revoked_caller_s_navigate_is_not_found(providers_and_fake: Any)
 
 
 async def test_a_disconnect_during_navigate_is_forwarded_to_the_provider(providers_and_fake: Any) -> None:
+    """A provider that honours the forwarded cancellation answers at once; the session is free again."""
     h = build(providers_and_fake)
     session_id = await h.open()
+    h.fake.honour_cancellation = True
     h.fake.navigate_gate = asyncio.Event()
     disconnecting = invocation(caller(), tool="browser_navigate")
     navigating = asyncio.ensure_future(
@@ -963,11 +965,65 @@ async def test_a_disconnect_during_navigate_is_forwarded_to_the_provider(provide
     await until(lambda: len(h.fake.navigations) == 1)
     disconnecting.cancellation.cancel(CancelReason.DISCONNECTED)
     [(_, context)] = h.fake.navigations
-    await until(context.cancellation.requested)
-    h.fake.navigate_gate.set()
-    assert_page(await navigating, session_id)
+    answer = await asyncio.wait_for(navigating, 5)
+    assert context.cancellation.requested()
+    assert (answer.outcome, answer.page) == ("cancelled", None)
+    assert [issue.to_wire() for issue in answer.issues] == [
+        {"code": "cancelled", "message": "the work was cancelled because the client disconnected", "retryable": True}
+    ]
+    # The gate was never opened: the session is no longer busy, so the next navigate is no conflict.
     h.fake.navigate_gate = None
     assert_page(await h.navigate(session_id), session_id)
+    assert h.fake.closed == []
+
+
+async def test_a_disconnect_reaching_a_provider_that_ignores_it_is_bounded_by_the_timeout(
+    providers_and_fake: Any,
+) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    h.fake.navigate_gate = asyncio.Event()
+    disconnecting = invocation(caller(), tool="browser_navigate", deadline=time.monotonic() + 0.2)
+    navigating = asyncio.ensure_future(
+        h.store.navigate(disconnecting, session_id, NavigationRequest(PAGE_URL, "load", None))
+    )
+    await until(lambda: len(h.fake.navigations) == 1)
+    disconnecting.cancellation.cancel(CancelReason.DISCONNECTED)
+    [(_, context)] = h.fake.navigations
+    await until(context.cancellation.requested)
+    answer = await asyncio.wait_for(navigating, 5)
+    assert (answer.outcome, answer.page) == ("cancelled", None)
+    assert [issue.code for issue in answer.issues] == [IssueCode.CANCELLED]
+    h.fake.navigate_gate = None
+    assert_page(await h.navigate(session_id), session_id)
+
+
+async def test_a_long_page_title_is_omitted(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    h.fake.page_title = "t" * 100_000
+    answer = await h.navigate(session_id)
+    assert answer.outcome == "completed"
+    assert answer.page is not None
+    assert answer.page.title is None
+
+
+async def test_a_page_title_with_a_control_character_is_omitted(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    h.fake.page_title = "Fixture \x1b[31mpage"
+    answer = await h.navigate(session_id)
+    assert answer.page is not None
+    assert answer.page.title is None
+
+
+async def test_a_page_title_of_the_limit_is_kept(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    h.fake.page_title = "t" * 1024
+    answer = await h.navigate(session_id)
+    assert answer.page is not None
+    assert answer.page.title == "t" * 1024
 
 
 @pytest.mark.parametrize(

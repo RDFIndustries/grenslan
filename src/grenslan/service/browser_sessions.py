@@ -47,10 +47,17 @@ still reaches carries on. A create in progress for a context no authority
 reaches any more answers ``unauthorized``, whatever the provider answers.
 
 Pages. A navigate mints a new opaque ``page_state_id`` on every answer that
-carries a page; the provider's own page state is never exposed. Only one
+carries a page; the provider's own page state is never exposed. A page title
+longer than 1024 characters or containing a control character is omitted, as
+is an empty one, so the page state then has no title. Only one
 navigate runs on a session at a time: another arriving meanwhile is refused
 with a retryable ``conflict`` issue, never queued. A close is never refused:
 it ends the session and the navigate in flight answers ``interrupted``.
+A caller that disconnects or cancels has that cancellation forwarded to the
+provider; a provider that honours it answers at once, the navigate answers as
+any cancelled invocation does (``cancellation_outcome``) and the session is
+free for the next action. A provider that ignores it is bounded by its
+timeout.
 
 Crash. A lost browser is never replaced. The core learns of the loss when it
 next acts on the session, from the provider's answer, and reports an
@@ -69,6 +76,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import secrets
 import time
 import urllib.parse
@@ -111,6 +119,11 @@ SESSION_TOOL = "browser_session_create"
 """The tool whose reach keeps a session alive across credential replacements."""
 
 _SHUTDOWN_POLL_SECONDS = 0.01
+# A page title is page-controlled text: like the response metadata of the direct retrieval provider
+# (grenslan.retrieval.http, _METADATA_TEXT_LIMIT and _CONTROL), one longer than this or carrying a control
+# character is omitted rather than passed on.
+_TITLE_LIMIT = 1024
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 AnswerOutcome = Literal["completed", "failed", "timed_out", "cancelled", "interrupted"]
 PageOutcome = Literal["completed", "partial", "failed", "timed_out", "cancelled", "interrupted"]
@@ -352,6 +365,13 @@ def _valid_page(page: object) -> bool:
         and urllib.parse.urlsplit(page.url).scheme in ("http", "https")
         and _observed_at(page.observed_at) is not None
     )
+
+
+def _page_title(title: str | None) -> str | None:
+    """The provider's page title if it is fit to pass on: not empty, at most ``_TITLE_LIMIT`` long, no controls."""
+    if not title or len(title) > _TITLE_LIMIT or _CONTROL.search(title):
+        return None
+    return title
 
 
 def _report_ending(task: asyncio.Task[None], provider_id: str) -> None:
@@ -658,7 +678,7 @@ class BrowserSessionStore:
             session_id=session.session_id,
             page_state_id=session.page_state_id,
             url=page.url,
-            title=page.title,
+            title=_page_title(page.title),
             observed_at=observed_at,
             complete=page.complete,
         )

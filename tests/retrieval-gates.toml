@@ -137,7 +137,7 @@ asserts = "browser_navigate through its handler loads a lab page in a public ses
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_navigate_cannot_reach_prohibited_addresses"
-asserts = "loopback, private, link-local and metadata URLs, including http://2130706433/ and https://[::ffff:127.0.0.1]/, fail access_restricted under a lab and a public-web scope, the provider is asked for no navigation, and the sentinel is untouched"
+asserts = "loopback, private, link-local and metadata URLs, including https://[::ffff:127.0.0.1]/, fail access_restricted under a lab and a public-web scope, the provider is asked for no navigation, and the sentinel is untouched; http://2130706433/ is refused too, for its scheme, since the scope does not permit plain http (the non-canonical https forms are covered by test_a_non_canonical_ip_literal_is_access_restricted)"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_a_non_canonical_ip_literal_is_access_restricted"
@@ -146,6 +146,26 @@ asserts = "under a public-web scope https://2130706433/ and https://127.1/ pass 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_a_script_request_to_a_prohibited_address_is_refused"
 asserts = "a page's fetch of the sentinel's private address fails, the egress proxy logs the refusal for that address and worker, and the sentinel is never contacted"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_a_huge_page_title_with_control_characters_is_omitted"
+asserts = "a title a script sets to about 100 000 characters including control characters is omitted from the PageState, while an ordinary title is kept"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_a_disconnect_stops_a_real_navigation_and_frees_the_session"
+asserts = "a caller disconnecting while the browser waits for a stalled response ends the navigate cancelled within 5 s, not at the navigation deadline, and the session's next navigate completes instead of a conflict"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_a_long_page_title_is_omitted"
+asserts = "a provider page title longer than 1024 characters is omitted from the page state"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_a_page_title_with_a_control_character_is_omitted"
+asserts = "a provider page title containing an escape character is omitted from the page state"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_a_cancellation_during_the_load_answers_cancelled_long_before_the_deadline"
+asserts = "a cancellation requested mid-load answers cancelled within seconds of a 60 s deadline, removes the navigation's listeners and leaves the page usable for the next navigation"
 
 [[R-G06.unverified]]
 ref = "T-394"

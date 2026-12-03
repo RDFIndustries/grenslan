@@ -9,7 +9,10 @@ options carry only the profile properties Playwright applies natively, and
 ``navigate`` drives the one page a handle has, created on its first
 navigation; popups and new windows are closed as they open and reported on
 the next navigation. Readiness is waited for only until the navigation
-deadline, the request's deadline capped by ``navigation_timeout_s``. A refused
+deadline, the request's deadline capped by ``navigation_timeout_s``. A
+navigation whose ``context.cancellation`` is requested stops waiting at once
+and answers ``cancelled``; the page stays the session's page, and the
+browser's own load of it is replaced by the session's next navigation. A refused
 destination is named from the instance's ``NetworkPolicy`` over every
 main-frame hop, because the worker's egress proxy, the only enforcement,
 answers every refused or failed tunnel to Chromium the same way. Issue
@@ -133,6 +136,10 @@ def _lost() -> ProviderResult[Any]:
     return _failed("interrupted", "the browser session's browser was lost", "interrupted")
 
 
+def _cancelled() -> ProviderResult[Any]:
+    return _failed("cancelled", "the navigation was cancelled", "cancelled")
+
+
 def _refused() -> ProviderResult[Any]:
     return _failed("access_restricted", "the destination is not permitted")
 
@@ -159,6 +166,12 @@ async def _await_error_page(committed: asyncio.Event, end: float) -> None:
         return
     with contextlib.suppress(TimeoutError):
         await asyncio.wait_for(committed.wait(), left)
+
+
+def _retrieve(task: asyncio.Task[Any]) -> None:
+    """Retrieve the outcome of a navigation stopped by cancellation, so a late failure is logged, never unretrieved."""
+    if not task.cancelled() and task.exception() is not None:
+        logger.info("a cancelled browser navigation failed (%s)", type(task.exception()).__name__)
 
 
 def _milliseconds(seconds: float) -> float:
@@ -276,7 +289,29 @@ class PlaywrightController:
         return ProviderResult("completed", None)
 
     async def navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]:
-        """Load ``request.url`` in the handle's page and wait for the requested readiness until the deadline."""
+        """Load ``request.url`` in the handle's page and wait for the requested readiness until the deadline.
+
+        The navigation races ``context.cancellation``: once it is requested, the navigation is stopped where it
+        is, its listeners removed, and the answer is ``cancelled``.
+        """
+        if context.cancellation.requested():
+            return _cancelled()
+        navigating = asyncio.ensure_future(self._navigate(request, context))
+        stopping = asyncio.ensure_future(context.cancellation.wait())
+        try:
+            await asyncio.wait((navigating, stopping), return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stopping.cancel()
+            if not navigating.done():
+                navigating.cancel()
+                navigating.add_done_callback(_retrieve)
+        if navigating.cancelled() or not navigating.done():
+            # Its cleanup, the listener removal, runs as it unwinds; that takes no time and is waited for.
+            await asyncio.wait((navigating,))
+            return _cancelled()
+        return navigating.result()
+
+    async def _navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]:
         handle = request.session
         created = self._contexts.get(handle)
         if created is None:

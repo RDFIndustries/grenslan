@@ -383,6 +383,7 @@ class ScriptedPage:
         self.waits: list[tuple[str, dict[str, Any]]] = []
         self.evaluated: list[tuple[str, object]] = []
         self.handles: list[FakeHandle] = []
+        self.hold: asyncio.Event | None = None
 
     def on(self, event: str, listener: Any) -> None:
         self.listeners.setdefault(event, []).append(listener)
@@ -401,6 +402,8 @@ class ScriptedPage:
         # A subresource request is no hop, even to a refused destination.
         for listener in list(self.listeners.get("request", [])):
             listener(FakeRequest("https://127.0.0.1/pixel.png", self.main_frame, navigation=False))
+        if self.hold is not None:
+            await self.hold.wait()
         if self.failure is not None:
             if self.error_page_after is not None:
                 asyncio.get_running_loop().call_later(self.error_page_after, self.commit_error_page)
@@ -475,8 +478,30 @@ class ScriptedBrowser:
         return created
 
 
-def execution(seconds: float = 60) -> ProviderExecutionContext:
-    return cast(ProviderExecutionContext, SimpleNamespace(deadline_monotonic=time.monotonic() + seconds))
+class Cancel:
+    """A provider call's cancellation signal, set by the test."""
+
+    def __init__(self) -> None:
+        self.event = asyncio.Event()
+
+    def requested(self) -> bool:
+        return self.event.is_set()
+
+    async def wait(self) -> None:
+        await self.event.wait()
+
+    def cancel(self) -> None:
+        self.event.set()
+
+
+def execution(seconds: float = 60, cancellation: Cancel | None = None) -> ProviderExecutionContext:
+    return cast(
+        ProviderExecutionContext,
+        SimpleNamespace(
+            deadline_monotonic=time.monotonic() + seconds,
+            cancellation=Cancel() if cancellation is None else cancellation,
+        ),
+    )
 
 
 async def attached(timeout_s: float = 30) -> tuple[PlaywrightController, ScriptedBrowser]:
@@ -775,3 +800,37 @@ async def test_a_page_already_open_in_the_context_is_adopted_rather_than_duplica
     assert (result.outcome, result.issues) == ("completed", ())
     assert browser.contexts[0].pages == [left]
     assert left.gotos[0][0] == f"{ALLOWED}/a"
+
+
+async def test_a_cancellation_during_the_load_answers_cancelled_long_before_the_deadline() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.hold = asyncio.Event()
+    stop = Cancel()
+    began = time.monotonic()
+    navigating = asyncio.ensure_future(
+        controller.navigate(Navigation("h1", f"{ALLOWED}/slow", "load"), execution(seconds=60, cancellation=stop))
+    )
+    while len(page.gotos) < 2:
+        await asyncio.sleep(0.005)
+    stop.cancel()
+    result = await asyncio.wait_for(navigating, 5)
+    assert (result.outcome, result.value, codes(result)) == ("cancelled", None, ["cancelled"])
+    assert result.issues[0].message == "the navigation was cancelled"
+    assert time.monotonic() - began < 5
+    assert (page.listeners["request"], page.listeners["framenavigated"]) == ([], [])
+    # The page stays the session's page and serves the next navigation.
+    page.hold = None
+    again = await controller.navigate(Navigation("h1", f"{ALLOWED}/b", "load"), execution())
+    assert (again.outcome, again.issues) == ("completed", ())
+    assert browser.contexts[0].pages == [page]
+
+
+async def test_a_navigation_already_cancelled_does_not_load() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    stop = Cancel()
+    stop.cancel()
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution(cancellation=stop))
+    assert (result.outcome, result.value, codes(result)) == ("cancelled", None, ["cancelled"])
+    assert len(page.gotos) == 1

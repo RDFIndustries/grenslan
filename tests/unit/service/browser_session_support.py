@@ -34,7 +34,8 @@ class FakeBrowser:
     A navigation answers with the requested URL as a fully rendered page, or an incomplete one with
     ``incomplete_pages``, titled ``page_title``; one on a handle in ``lost`` answers ``interrupted``.
 
-    With ``honour_cancellation`` a held create also ends, as ``cancelled``, when its cancellation is requested.
+    With ``honour_cancellation`` a held create or navigate also ends, as ``cancelled``, when its cancellation is
+    requested.
     """
 
     def __init__(self) -> None:
@@ -106,7 +107,12 @@ class FakeBrowser:
     ) -> pc.ProviderResult[pc.BrowserPage]:
         self.navigations.append((request, context))
         if self.navigate_gate is not None:
-            await self.navigate_gate.wait()
+            if self.honour_cancellation:
+                await _first(self.navigate_gate.wait, context.cancellation.wait)
+            else:
+                await self.navigate_gate.wait()
+        if self.honour_cancellation and context.cancellation.requested():
+            return pc.ProviderResult("cancelled", None, (pc.Issue("cancelled", "the fake browser was stopped"),))
         if request.session in self.lost:
             return pc.ProviderResult("interrupted", None, (pc.Issue("interrupted", "the fake browser was lost"),))
         page = pc.BrowserPage(

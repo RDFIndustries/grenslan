@@ -21,11 +21,13 @@ once it has added an element with the ID ``done``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import secrets
 import signal
 import tempfile
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
@@ -59,6 +61,7 @@ from grenslan.service.browser_sessions import BrowserSessionStore, SessionAnswer
 from grenslan.service.browser_tools import BrowserNavigateHandler
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
+from grenslan.service.execution import CancelReason
 
 from browser_fixtures import live_browsers, refusal_log
 
@@ -863,3 +866,74 @@ def test_a_script_request_to_a_prohibited_address_is_refused() -> None:
     assert result["refusals"]
     port = result["refusals"][0][2]
     assert set(result["refusals"]) == {(result["worker"], FORBIDDEN, port)}
+
+
+# Sets a title of about 100 000 characters, control characters among them, then marks itself done.
+HUGE_TITLE = b"""<!doctype html><title>short</title><body><script>
+document.title = 'x'.repeat(50000) + '\\u001b[31m\\u0007' + 'y'.repeat(50000);
+const done = document.createElement('p'); done.id = 'done'; document.body.appendChild(done);
+</script></body>"""
+
+
+@pytest.mark.gate("R-G06")
+def test_a_huge_page_title_with_control_characters_is_omitted() -> None:
+    """A page title is page-controlled: one a script sets to about 100 000 characters including control characters
+    is left out of the page state, while a page with an ordinary title keeps it.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        huge = lab.page("/huge-title", HUGE_TITLE)
+        plain = lab.page("/plain-title", b"<!doctype html><title>plain</title><p>Plain</p>")
+        async with service(lab, navigable=True) as running:
+            session_id = await running.open(APP_A)
+            omitted = await running.navigate(APP_A, session_id, huge)
+            kept = await running.navigate(APP_A, session_id, plain, selector=None)
+            return {"omitted": omitted, "kept": kept}
+
+    result = in_lab(scenario)
+    omitted, kept = result["omitted"], result["kept"]
+    assert (omitted["status"], omitted["issues"]) == ("completed", [])
+    assert omitted["page"]["url"] == f"{ORIGIN}/huge-title"
+    assert "title" not in omitted["page"]
+    assert (kept["status"], kept["page"]["title"]) == ("completed", "plain")
+
+
+# Long enough that only the cancellation, not the server or the navigation deadline, can end the load in the test.
+STALLED_SECONDS = 25.0
+
+
+@pytest.mark.gate("R-G06")
+def test_a_disconnect_stops_a_real_navigation_and_frees_the_session() -> None:
+    """A caller disconnecting while the browser waits for a stalled response ends the navigate ``cancelled`` within
+    seconds rather than at the navigation deadline; the session is no longer busy and loads the next page.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        lab.server.routes.slow["/stalled"] = (STALLED_SECONDS, 0.0)
+        stalled = lab.page("/stalled")
+        async with service(lab, navigable=True) as running:
+            session_id = await running.open(APP_A)
+            arguments = {"browser_session_id": session_id, "url": stalled}
+            call = invocation(APP_A, "browser_navigate", arguments=arguments)
+            navigating = asyncio.ensure_future(BrowserNavigateHandler(running.store, running.config)(call))
+            assert await wait_until(lambda: running.navigated == [stalled])
+            assert await wait_until(lambda: lab.count("/stalled") == 1)
+            began = time.monotonic()
+            call.cancellation.cancel(CancelReason.DISCONNECTED)
+            outcome = await asyncio.wait_for(navigating, STALLED_SECONDS)
+            seconds = time.monotonic() - began
+            after = await running.navigate(APP_A, session_id, lab.page("/after"), selector=None)
+            return {
+                "status": outcome.status.value,
+                "issues": [issue.to_wire() for issue in outcome.issues],
+                "seconds": seconds,
+                "after": after,
+            }
+
+    result = in_lab(scenario)
+    assert result["status"] == "cancelled"
+    assert result["issues"] == [
+        {"code": "cancelled", "message": "the work was cancelled because the client disconnected", "retryable": True}
+    ]
+    assert result["seconds"] < 5
+    assert (result["after"]["status"], result["after"]["issues"]) == ("completed", [])
