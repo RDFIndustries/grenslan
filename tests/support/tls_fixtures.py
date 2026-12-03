@@ -23,7 +23,7 @@ class TlsMaterial:
     def client_context(self) -> ssl.SSLContext:
         """A verifying client context that trusts only the test CA."""
         context = ssl.create_default_context(cafile=str(self.ca_file))
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
         return context
 
 

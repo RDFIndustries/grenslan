@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import re
+import ssl
 from pathlib import Path
 
 import pytest
@@ -77,6 +78,20 @@ def test_check_config_loads_the_tls_pair(tmp_path: Path) -> None:
     err = io.StringIO()
     assert check_config(environ, io.StringIO(), err) == 1
     assert "TLS" in err.getvalue()
+
+
+def test_check_config_reports_a_runtime_without_hybrid_groups(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(self: ssl.SSLContext, groups: str) -> None:
+        raise ssl.SSLError("no such group")
+
+    environ = environment(tmp_path)
+    monkeypatch.setattr(ssl.SSLContext, "set_groups", refuse)
+    out, err = io.StringIO(), io.StringIO()
+    assert check_config(environ, out, err) == 1
+    report = err.getvalue()
+    assert ssl.OPENSSL_VERSION in report
+    assert len(report.strip().splitlines()) == 1
+    assert "Traceback" not in report
 
 
 @pytest.mark.gate("F-G15")

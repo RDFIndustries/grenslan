@@ -33,7 +33,7 @@ class IndependentClient:
 
     def _context(self) -> ssl.SSLContext:
         context = ssl.create_default_context(cafile=str(self._ca_file))
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
         return context
 
     async def __aenter__(self) -> IndependentClient:
