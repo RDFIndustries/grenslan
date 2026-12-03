@@ -42,14 +42,22 @@ as ``not_found``.
 Revocation. With a ``Reach``, every credential or token replacement re-checks
 each session for ``browser_session_create``. A session no current authority
 reaches is closed and forgotten at once, so its ID reads as ``not_found`` to
-everyone; one a rotated credential still reaches carries on. A create in
-progress for a context no authority reaches any more answers ``unauthorized``,
-whatever the provider answers.
+everyone, including a navigate in progress on it; one a rotated credential
+still reaches carries on. A create in progress for a context no authority
+reaches any more answers ``unauthorized``, whatever the provider answers.
 
-Crash. A lost browser is never replaced. The core learns of the loss only when
-it next acts on the session, from the provider's answer, and reports an
-``interrupted`` issue. Until then a lost session keeps its slot, until it is
-closed or expires; the core does not poll providers.
+Pages. A navigate mints a new opaque ``page_state_id`` on every answer that
+carries a page; the provider's own page state is never exposed. Only one
+navigate runs on a session at a time: another arriving meanwhile is refused
+with a retryable ``conflict`` issue, never queued. A close is never refused:
+it ends the session and the navigate in flight answers ``interrupted``.
+
+Crash. A lost browser is never replaced. The core learns of the loss when it
+next acts on the session, from the provider's answer, and reports an
+``interrupted`` issue. A navigate that finds the browser lost closes the
+session at once, which frees its slot; the session then reads as ``closed``
+and ``interrupted``. A lost session the core has not acted on keeps its slot
+until it is closed or expires; the core does not poll providers.
 
 Shutdown refuses new sessions with ``provider_unavailable`` and closes every
 open session, within a bound derived from the providers' timeouts. A create in
@@ -63,6 +71,7 @@ import asyncio
 import logging
 import secrets
 import time
+import urllib.parse
 from collections import Counter, OrderedDict
 from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Mapping
 from dataclasses import dataclass, field, fields, replace
@@ -84,6 +93,9 @@ __all__ = [
     "ENDED_KEPT",
     "BrowserLimits",
     "BrowserSessionStore",
+    "NavigateAnswer",
+    "NavigationRequest",
+    "PageView",
     "SessionAnswer",
     "SessionView",
     "browser_limits",
@@ -101,6 +113,8 @@ SESSION_TOOL = "browser_session_create"
 _SHUTDOWN_POLL_SECONDS = 0.01
 
 AnswerOutcome = Literal["completed", "failed", "timed_out", "cancelled", "interrupted"]
+PageOutcome = Literal["completed", "partial", "failed", "timed_out", "cancelled", "interrupted"]
+"""A page answer's outcome: a page that was not completely reached is ``partial``."""
 _STOPPED_OUTCOMES: dict[Status, AnswerOutcome] = {
     Status.CANCELLED: "cancelled",
     Status.TIMED_OUT: "timed_out",
@@ -113,6 +127,7 @@ _NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no browser session with this ID is avai
 _INTERRUPTED = Issue(
     IssueCode.INTERRUPTED, "the session's browser had already ended; it was not replaced", retryable=False
 )
+_BUSY = Issue(IssueCode.CONFLICT, "another action is in progress on this browser session", retryable=True)
 _REVOKED = Issue(
     IssueCode.UNAUTHORIZED, "the authenticated context may no longer create browser sessions", retryable=False
 )
@@ -201,6 +216,32 @@ class SessionAnswer:
     issues: tuple[Issue, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class NavigationRequest:
+    url: str
+    wait_until: Literal["dom_ready", "load", "selector"]
+    selector: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class PageView:
+    session_id: str
+    page_state_id: str
+    """Minted by the core for this answer; the provider's own page state is never exposed."""
+    url: str
+    title: str | None
+    observed_at: datetime
+    """Aware, UTC."""
+    complete: bool
+
+
+@dataclass(frozen=True, slots=True)
+class NavigateAnswer:
+    outcome: PageOutcome
+    page: PageView | None
+    issues: tuple[Issue, ...]
+
+
 class _Cancellation:
     """A provider call's cancellation signal."""
 
@@ -247,6 +288,11 @@ class _Session:
     timer: asyncio.TimerHandle | None = None
     ending: asyncio.Task[None] | None = None
     forget_at: float | None = None
+    page_state_id: str | None = None
+    page_url: str | None = None
+    busy: asyncio.Task[Any] | None = None
+    """The provider call of the action in progress on this session; a second action meanwhile is a conflict."""
+    busy_cancellation: _Cancellation | None = None
 
 
 def _failed(issue: Issue, outcome: AnswerOutcome = "failed") -> SessionAnswer:
@@ -267,13 +313,14 @@ async def _outlast(
     Once cancelled, the wait goes on in a shielded cancel scope: an anyio cancel
     scope re-delivers its cancellation on every event loop cycle, so catching it
     and waiting again would spin. The caller re-raises the returned cancellation
-    itself, so the scope that sent it recognises it.
+    itself, so the scope that sent it recognises it. ``future`` being cancelled
+    itself only ends the wait: ``asyncio.wait`` does not re-raise it.
     """
     cancelled: asyncio.CancelledError | None = None
     while not future.done():
         try:
             if cancelled is None:
-                await asyncio.shield(future)
+                await asyncio.wait((future,))
             else:
                 with anyio.CancelScope(shield=True):
                     await asyncio.wait((future,))
@@ -282,6 +329,29 @@ async def _outlast(
             if on_cancel is not None:
                 on_cancel()
     return cancelled
+
+
+def _no_page(issue: Issue, outcome: PageOutcome = "failed") -> NavigateAnswer:
+    return NavigateAnswer(outcome, None, (issue,))
+
+
+def _observed_at(text: str) -> datetime | None:
+    """A provider's ISO-8601 observation time as an aware UTC datetime, or None when it is not one."""
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        return None
+    return moment.astimezone(UTC)
+
+
+def _valid_page(page: object) -> bool:
+    return (
+        isinstance(page, pc.BrowserPage)
+        and urllib.parse.urlsplit(page.url).scheme in ("http", "https")
+        and _observed_at(page.observed_at) is not None
+    )
 
 
 def _report_ending(task: asyncio.Task[None], provider_id: str) -> None:
@@ -472,7 +542,7 @@ class BrowserSessionStore:
 
     async def _settle(
         self,
-        call: asyncio.Future[pc.ProviderResult[pc.BrowserSession]],
+        call: asyncio.Future[Any],
         source: InvocationCancellation,
         target: _Cancellation,
     ) -> asyncio.CancelledError | None:
@@ -498,6 +568,129 @@ class BrowserSessionStore:
         cancelled = await _outlast(task)
         if cancelled is not None:
             raise cancelled
+
+    # Navigation
+
+    def provider_of(self, invocation: Invocation, session_id: str) -> str | None:
+        """The provider instance of the caller's own open session, or None."""
+        self.expire()
+        session = self._find(session_id, owner_of(invocation.context))
+        if session is None or session.state != _OPEN or session.ending is not None:
+            return None
+        return session.provider_id
+
+    async def navigate(self, invocation: Invocation, session_id: str, navigation: NavigationRequest) -> NavigateAnswer:
+        """Navigate the caller's own open session and return its new page state."""
+        self.expire()
+        session = self._find(session_id, owner_of(invocation.context))
+        if session is None or session.state != _OPEN or session.ending is not None or session.handle is None:
+            return _no_page(_NOT_FOUND)
+        if session.busy is not None:
+            return _no_page(_BUSY)
+        provider_id = session.provider_id
+        try:
+            provider = self._providers.provider(provider_id)
+        except LookupError:
+            issue = Issue(IssueCode.PROVIDER_UNAVAILABLE, "the browser provider is not available", provider=provider_id)
+            return _no_page(issue)
+        seconds = self._providers.timeout_seconds(provider_id)
+        if invocation.deadline is not None:
+            seconds = min(seconds, invocation.deadline - time.monotonic())
+        if seconds <= 0:
+            status, issue = cancellation_outcome(CancelReason.TIMEOUT)
+            return _no_page(issue, _STOPPED_OUTCOMES[status])
+        request = pc.Navigation(session.handle, navigation.url, navigation.wait_until, navigation.selector)
+        cancellation = _Cancellation()
+        execution = self._context(invocation.request_id, provider_id, seconds, cancellation)
+        # The session is marked busy here, before the first await.
+        call = asyncio.ensure_future(self._call_navigate(provider, request, execution, cancellation, seconds))
+        session.busy, session.busy_cancellation = call, cancellation
+        try:
+            outer_cancelled = await self._settle(call, invocation.cancellation, cancellation)
+        finally:
+            session.busy, session.busy_cancellation = None, None
+        answer = await self._page_answer(session, call, invocation.cancellation.reason)
+        if outer_cancelled is not None:
+            raise outer_cancelled
+        return answer
+
+    async def _page_answer(
+        self,
+        session: _Session,
+        call: asyncio.Future[pc.ProviderResult[pc.BrowserPage]],
+        reason: CancelReason | None,
+    ) -> NavigateAnswer:
+        """Record the page a finished provider call reached and answer for it."""
+        provider_id = session.provider_id
+        if session.discarded:
+            return _no_page(_NOT_FOUND)
+        if session.ending is not None or call.cancelled():
+            # Closed, expired or shut down while the provider was navigating.
+            return _no_page(_INTERRUPTED, "interrupted")
+        result = call.result()
+        if result.outcome == "interrupted":
+            # The browser was lost: close the session now so its slot is freed.
+            session.interrupted = True
+            await asyncio.shield(self._end(session, "closed"))
+            return _no_page(_INTERRUPTED, "interrupted")
+        issues = tuple(_public(issue, provider_id) for issue in result.issues)
+        page = result.value
+        if result.outcome not in ("completed", "partial") or page is None:
+            if reason is not None:
+                status, issue = cancellation_outcome(reason)
+                return _no_page(issue, _STOPPED_OUTCOMES[status])
+            if not issues:
+                issues = (Issue(IssueCode.INTERNAL_ERROR, "the provider failed", provider=provider_id),)
+            outcome: PageOutcome = result.outcome if result.outcome != "partial" else "failed"
+            return NavigateAnswer(outcome, None, issues)
+        outcome = result.outcome
+        if outcome == "completed" and not page.complete:
+            outcome = "partial"
+            issues += (Issue(IssueCode.TIMEOUT, "the page was not completely rendered", provider=provider_id),)
+        observed_at = _observed_at(page.observed_at)
+        if observed_at is None:  # already refused by _call_navigate
+            return _no_page(
+                Issue(IssueCode.INTERNAL_ERROR, "the provider returned an invalid result", provider=provider_id)
+            )
+        session.page_state_id = "ps_" + secrets.token_hex(16)
+        session.page_url = page.url
+        view = PageView(
+            session_id=session.session_id,
+            page_state_id=session.page_state_id,
+            url=page.url,
+            title=page.title,
+            observed_at=observed_at,
+            complete=page.complete,
+        )
+        return NavigateAnswer(outcome, view, issues)
+
+    async def _call_navigate(
+        self,
+        provider: Any,
+        request: pc.Navigation,
+        context: pc.ProviderExecutionContext,
+        cancellation: _Cancellation,
+        seconds: float,
+    ) -> pc.ProviderResult[pc.BrowserPage]:
+        """The provider's navigate, bounded and contained; its exceptions and invalid answers become failures."""
+        provider_id = context.provider_id
+        try:
+            async with asyncio.timeout(seconds):
+                result = await provider.navigate(request, context)
+        except TimeoutError:
+            cancellation.cancel()
+            issue = pc.Issue("timeout", "the provider did not answer in time", retryable=True)
+            return pc.ProviderResult("timed_out", None, (issue,))
+        except Exception as error:  # noqa: BLE001 - provider failures are contained, never surfaced raw
+            _LOGGER.warning("provider %s: browser navigation failed (%s)", provider_id, type(error).__name__)
+            return pc.ProviderResult("failed", None, (pc.Issue("internal_error", "the provider failed"),))
+        if not isinstance(result, pc.ProviderResult) or (
+            result.outcome in ("completed", "partial") and not _valid_page(result.value)
+        ):
+            _LOGGER.warning("provider %s: browser navigation returned an invalid result", provider_id)
+            issue = pc.Issue("internal_error", "the provider returned an invalid result")
+            return pc.ProviderResult("failed", None, (issue,))
+        return result
 
     # Close and expiry
 
@@ -551,6 +744,11 @@ class BrowserSessionStore:
             if session.timer is not None:
                 session.timer.cancel()
                 session.timer = None
+            if session.busy is not None:
+                # The action in progress answers interrupted; the provider is told to stop it.
+                if session.busy_cancellation is not None:
+                    session.busy_cancellation.cancel()
+                session.busy.cancel()
             session.ending = self._track(self._finish(session, state, request_id or "req_" + secrets.token_hex(16)))
             session.ending.add_done_callback(lambda task: _report_ending(task, session.provider_id))
         return session.ending

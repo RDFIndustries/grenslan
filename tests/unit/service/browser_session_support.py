@@ -21,12 +21,18 @@ FIXTURE_BROWSER = "fixture_browser"
 FIXTURE_BROWSER_MANIFEST = Path(__file__).parents[2] / "support" / "manifests" / "fixture_browser.json"
 PROVIDER = "browser_a"
 PROFILE = pc.BrowserProfile("desktop", "chromium", (1280, 800))
+PAGE_STATE = "p1"
+"""The provider-internal page state every fake navigation answers with."""
+OBSERVED_AT = "2026-12-02T10:00:00Z"
 LIFETIME_MS = 300_000
 WALL = 1_800_000_000.0
 
 
 class FakeBrowser:
     """A browser provider that records its calls and can be held, failed, made to report a lost browser or not ready.
+
+    A navigation answers with the requested URL as a fully rendered page, or an incomplete one with
+    ``incomplete_pages``; one on a handle in ``lost`` answers ``interrupted``.
 
     With ``honour_cancellation`` a held create also ends, as ``cancelled``, when its cancellation is requested.
     """
@@ -38,6 +44,9 @@ class FakeBrowser:
         self.lost: set[str] = set()
         self.create_gate: asyncio.Event | None = None
         self.close_gate: asyncio.Event | None = None
+        self.navigations: list[tuple[pc.Navigation, pc.ProviderExecutionContext]] = []
+        self.navigate_gate: asyncio.Event | None = None
+        self.incomplete_pages = False
         self.fail_create = False
         self.fail_close = False
         self.honour_cancellation = False
@@ -90,6 +99,19 @@ class FakeBrowser:
             raise RuntimeError("the fake browser could not close the session")
         state: Literal["closed", "interrupted"] = "interrupted" if session in self.lost else "closed"
         return pc.ProviderResult("completed", pc.BrowserSession(session, state, PROFILE.profile_id))
+
+    async def navigate(
+        self, request: pc.Navigation, context: pc.ProviderExecutionContext
+    ) -> pc.ProviderResult[pc.BrowserPage]:
+        self.navigations.append((request, context))
+        if self.navigate_gate is not None:
+            await self.navigate_gate.wait()
+        if request.session in self.lost:
+            return pc.ProviderResult("interrupted", None, (pc.Issue("interrupted", "the fake browser was lost"),))
+        page = pc.BrowserPage(
+            request.session, PAGE_STATE, request.url, OBSERVED_AT, not self.incomplete_pages, "Fixture page"
+        )
+        return pc.ProviderResult("completed", page)
 
 
 async def _first(*waits: Callable[[], Awaitable[object]]) -> None:

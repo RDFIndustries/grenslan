@@ -16,6 +16,7 @@ import anyio
 import pytest
 from browser_session_support import (
     LIFETIME_MS,
+    PAGE_STATE,
     PROFILE,
     PROVIDER,
     WALL,
@@ -36,6 +37,8 @@ from grenslan.service.browser_sessions import (
     ENDED_KEPT,
     BrowserLimits,
     BrowserSessionStore,
+    NavigateAnswer,
+    NavigationRequest,
     SessionAnswer,
     browser_limits,
     limits_statement,
@@ -43,6 +46,8 @@ from grenslan.service.browser_sessions import (
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
 from grenslan.service.execution import CancelReason
+
+PAGE_URL = "https://example.test/page"
 
 
 class Clock:
@@ -73,6 +78,23 @@ class Harness:
 
     async def close(self, session_id: str, context: InvocationContext | None = None) -> SessionAnswer:
         return await self.store.close(invocation(context or caller(), tool="browser_session_close"), session_id)
+
+    async def navigate(
+        self,
+        session_id: str,
+        context: InvocationContext | None = None,
+        *,
+        url: str = PAGE_URL,
+        deadline: float | None = None,
+    ) -> NavigateAnswer:
+        navigation = NavigationRequest(url, "load", None)
+        call = invocation(context or caller(), tool="browser_navigate", deadline=deadline)
+        return await self.store.navigate(call, session_id, navigation)
+
+    def navigating(self, session_id: str, context: InvocationContext | None = None) -> asyncio.Future[NavigateAnswer]:
+        """Start a navigate the fake provider holds until ``fake.navigate_gate`` is set."""
+        self.fake.navigate_gate = asyncio.Event()
+        return asyncio.ensure_future(self.navigate(session_id, context))
 
 
 def caller(
@@ -748,3 +770,238 @@ def test_browser_limits_reads_each_browser_provider() -> None:
         "browser_a": BrowserLimits(6, 4, 2, LIFETIME_MS),
         "browser_b": BrowserLimits(3, None, None, 60_000),
     }
+
+
+# Navigation
+
+
+def assert_page(answer: NavigateAnswer, session_id: str, url: str = PAGE_URL) -> str:
+    """Check a completed navigate's page and return its page state ID."""
+    assert answer.outcome == "completed", answer.issues
+    assert answer.issues == ()
+    page = answer.page
+    assert page is not None
+    assert page.session_id == session_id
+    assert page.url == url
+    assert page.title == "Fixture page"
+    assert page.complete is True
+    assert page.observed_at == datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
+    return page.page_state_id
+
+
+def assert_only_issue(answer: NavigateAnswer, outcome: str, code: IssueCode) -> None:
+    assert answer.outcome == outcome
+    assert answer.page is None
+    assert [issue.code for issue in answer.issues] == [code]
+
+
+async def test_navigate_returns_a_core_page_state_not_the_provider_s(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    page_state_id = assert_page(await h.navigate(session_id), session_id)
+    assert page_state_id.startswith("ps_")
+    assert page_state_id != PAGE_STATE
+    assert PAGE_STATE not in page_state_id[3:]
+    [(request, _)] = h.fake.navigations
+    assert request.session == h.fake.handles[0]
+    assert (request.url, request.wait_until, request.selector) == (PAGE_URL, "load", None)
+
+
+async def test_every_navigate_mints_a_new_page_state(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    first = assert_page(await h.navigate(session_id), session_id)
+    second = assert_page(await h.navigate(session_id), session_id)
+    assert first != second
+
+
+async def test_navigate_on_another_context_s_session_is_not_found(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open(caller(application="app-a"))
+    unknown = await not_found_issues(h)
+    for context in (caller(application="app-b"), caller(agent="agent-2"), caller(instance="i-2")):
+        answer = await h.navigate(session_id, context)
+        assert answer.outcome == "failed"
+        assert answer.page is None
+        assert answer.issues == unknown
+        assert h.store.provider_of(invocation(context), session_id) is None
+    assert (await h.navigate("bs_" + secrets.token_urlsafe(32))).issues == unknown
+    assert h.fake.navigations == []
+    assert h.store.provider_of(invocation(caller(application="app-a")), session_id) == PROVIDER
+
+
+async def test_navigate_on_a_closed_session_is_not_found(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    unknown = await not_found_issues(h)
+    await h.close(session_id)
+    assert (await h.navigate(session_id)).issues == unknown
+    assert h.store.provider_of(invocation(caller()), session_id) is None
+    assert h.fake.navigations == []
+
+
+async def test_a_second_action_during_navigate_is_a_conflict(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    first = h.navigating(session_id)
+    await until(lambda: len(h.fake.navigations) == 1)
+    second = await h.navigate(session_id)
+    assert_only_issue(second, "failed", IssueCode.CONFLICT)
+    assert [issue.to_wire() for issue in second.issues] == [
+        {"code": "conflict", "message": "another action is in progress on this browser session", "retryable": True}
+    ]
+    assert len(h.fake.navigations) == 1
+    assert h.fake.navigate_gate is not None
+    h.fake.navigate_gate.set()
+    assert_page(await first, session_id)
+
+
+async def test_the_conflict_clears_when_the_first_navigate_ends(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    first = h.navigating(session_id)
+    await until(lambda: len(h.fake.navigations) == 1)
+    assert_only_issue(await h.navigate(session_id), "failed", IssueCode.CONFLICT)
+    assert h.fake.navigate_gate is not None
+    h.fake.navigate_gate.set()
+    await first
+    assert_page(await h.navigate(session_id), session_id)
+    assert len(h.fake.navigations) == 2
+
+
+async def test_close_during_navigate_interrupts_it(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    navigating = h.navigating(session_id)
+    await until(lambda: len(h.fake.navigations) == 1)
+    closed = await h.close(session_id)
+    assert closed.outcome == "completed"
+    assert closed.issues == ()
+    assert closed.session is not None
+    assert closed.session.state == "closed"
+    assert not closed.session.interrupted
+    answer = await navigating
+    assert_only_issue(answer, "interrupted", IssueCode.INTERRUPTED)
+    [(_, context)] = h.fake.navigations
+    assert context.cancellation.requested()
+    assert h.fake.closed == h.fake.handles
+    assert len(h.fake.closed) == 1
+
+
+async def test_a_lost_browser_frees_the_session_slot(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake, limits(max_sessions=1))
+    session_id = await h.open()
+    h.fake.lost.add(h.fake.handles[0])
+    answer = await h.navigate(session_id)
+    assert_only_issue(answer, "interrupted", IssueCode.INTERRUPTED)
+    assert answer.issues[0].message == "the session's browser had already ended; it was not replaced"
+    assert h.fake.closed == [h.fake.handles[0]]
+    closed = await h.close(session_id)
+    assert closed.session is not None
+    assert closed.session.state == "closed"
+    assert closed.session.interrupted
+    assert len(h.fake.closed) == 1
+    await h.open()
+
+
+async def test_a_navigate_past_the_provider_timeout_is_timed_out(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    h.fake.navigate_gate = asyncio.Event()
+    answer = await h.navigate(session_id, deadline=time.monotonic() + 0.05)
+    assert_only_issue(answer, "timed_out", IssueCode.TIMEOUT)
+    [(_, context)] = h.fake.navigations
+    assert context.cancellation.requested()
+    assert context.deadline_monotonic <= time.monotonic()
+    h.fake.navigate_gate = None
+    assert_page(await h.navigate(session_id), session_id)
+    assert h.fake.closed == []
+
+
+async def test_an_incomplete_completed_page_is_reported_partial(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    h.fake.incomplete_pages = True
+    answer = await h.navigate(session_id)
+    assert answer.outcome == "partial"
+    assert answer.page is not None
+    assert answer.page.complete is False
+    assert answer.page.page_state_id.startswith("ps_")
+    assert [issue.to_wire() for issue in answer.issues] == [
+        {"code": "timeout", "message": "the page was not completely rendered", "provider": PROVIDER}
+    ]
+
+
+async def test_a_revoked_caller_s_navigate_is_not_found(providers_and_fake: Any) -> None:
+    original = credential("a")
+    credentials = CredentialStore([original])
+    h = build(providers_and_fake, reach=Authenticator(credentials))
+    context = caller(instance=None)
+    session_id = await h.open(context, principal=original)
+    unknown = await not_found_issues(h)
+    navigating = h.navigating(session_id, context)
+    await until(lambda: len(h.fake.navigations) == 1)
+    credentials.replace([])
+    assert (await navigating).issues == unknown
+    assert (await h.navigate(session_id, context)).issues == unknown
+    await until(lambda: h.fake.closed == h.fake.handles)
+    assert len(h.fake.navigations) == 1
+
+
+async def test_a_disconnect_during_navigate_is_forwarded_to_the_provider(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    h.fake.navigate_gate = asyncio.Event()
+    disconnecting = invocation(caller(), tool="browser_navigate")
+    navigating = asyncio.ensure_future(
+        h.store.navigate(disconnecting, session_id, NavigationRequest(PAGE_URL, "load", None))
+    )
+    await until(lambda: len(h.fake.navigations) == 1)
+    disconnecting.cancellation.cancel(CancelReason.DISCONNECTED)
+    [(_, context)] = h.fake.navigations
+    await until(context.cancellation.requested)
+    h.fake.navigate_gate.set()
+    assert_page(await navigating, session_id)
+    h.fake.navigate_gate = None
+    assert_page(await h.navigate(session_id), session_id)
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        pc.BrowserPage("h", PAGE_STATE, "about:blank", "2026-12-02T10:00:00Z", True),
+        pc.BrowserPage("h", PAGE_STATE, PAGE_URL, "not a time", True),
+        pc.BrowserPage("h", PAGE_STATE, PAGE_URL, "2026-12-02T10:00:00", True),
+    ],
+    ids=["not_http", "unparsable_time", "naive_time"],
+)
+async def test_an_invalid_provider_page_is_an_internal_error(
+    providers_and_fake: Any, monkeypatch: pytest.MonkeyPatch, page: pc.BrowserPage
+) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+
+    async def answer(request: pc.Navigation, context: pc.ProviderExecutionContext) -> Any:
+        return pc.ProviderResult("completed", page)
+
+    monkeypatch.setattr(h.fake, "navigate", answer)
+    result = await h.navigate(session_id)
+    assert_only_issue(result, "failed", IssueCode.INTERNAL_ERROR)
+    assert result.issues[0].message == "the provider returned an invalid result"
+
+
+async def test_a_raising_provider_navigate_is_an_internal_error(
+    providers_and_fake: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+
+    async def explode(request: pc.Navigation, context: pc.ProviderExecutionContext) -> Any:
+        raise RuntimeError("secret playwright detail at 10.0.0.1")
+
+    monkeypatch.setattr(h.fake, "navigate", explode)
+    result = await h.navigate(session_id)
+    assert_only_issue(result, "failed", IssueCode.INTERNAL_ERROR)
+    assert result.issues[0].message == "the provider failed"
+    monkeypatch.undo()
+    assert_page(await h.navigate(session_id), session_id)
