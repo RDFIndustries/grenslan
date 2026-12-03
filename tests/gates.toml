@@ -17,11 +17,11 @@ precondition = "docker-image"
 
 [F-G02]
 title = "Actual HTTPS MCP current revision discover/invoke and REST equivalent deterministic fixture; rejects unsupported revision/legacy transport/plaintext; no listening plaintext consumer port"
-t_refs = ["T-385 (portion)", "T-481–482", "T-496", "T-499–500"]
+t_refs = ["T-385 (portion)", "T-481–482", "T-496", "T-499–500", "T-515 (endpoint portion)"]
 
 [F-G03]
 title = "Valid trusted CA succeeds, invalid/untrusted/expired/wrong hostname rejects; test-only private CA; no verification disable or insecure fallback; replace mounted test certificate and controlled restart without image rebuild"
-t_refs = ["T-429", "T-501 (private CA portion)", "T-502 (foundation clients)", "T-503 (foundation smoke)"]
+t_refs = ["T-429", "T-501 (private CA portion)", "T-502 (foundation clients)", "T-503 (foundation smoke)", "T-515–517"]
 
 [[F-G03.external]]
 name = "certificate replacement in the container"

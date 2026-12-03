@@ -1,8 +1,8 @@
 # Architecture acceptance status
 
-This file records the status of every active acceptance criterion in `docs/ARCHITECTURE.md` (T-384 to T-514). The criterion text is copied from there unchanged; a test checks that it stays identical. `ARCHITECTURE.md` itself is not edited to record status.
+This file records the status of every active acceptance criterion in `docs/ARCHITECTURE.md` (T-384 to T-517). The criterion text is copied from there unchanged; a test checks that it stays identical. `ARCHITECTURE.md` itself is not edited to record status.
 
-Verified: 12 · Partial: 83 · Unverified: 36 (of 131)
+Verified: 12 · Partial: 83 · Unverified: 39 (of 134)
 
 Statuses:
 
@@ -145,3 +145,6 @@ Evidence names the foundation gates (PRP-001 §8), the retrieval gates (PRP-002 
 | T-512 | released bytes return to the artifact storage budget at once, or when the last active reader ends. | partial | R-G22: `tests/unit/service/test_artifacts.py`, `tests/unit/service/test_artifact_tools.py`, `tests/integration/ingress/test_artifacts_http.py` | Shown at once for an unread artifact and at the end of an HTTPS download in progress. Remaining: R-G11, R-G19 and R-G22 are NOT RUN in `RETRIEVAL-GATES-2026-12-03-partial.md` (every listed test that ran passed; their other criteria await the producers R05.2, R06 and R08, and the browser session tests need the browser runtime). |
 | T-513 | an inline `artifact_get` answer made after its artifact was released, complete or partial, reports the artifact's availability as `released`. | partial | R-G19: `tests/unit/service/test_artifact_tools.py` | Shown for a full inline answer and an over-limit partial answer whose artifact was released while its bytes were verified, and for a partial answer released while its bytes were read. Remaining: R-G19 is NOT RUN in `RETRIEVAL-GATES-2026-12-03-partial-3.md` (every listed test that ran passed; its other criteria await the producers R05.2, R06 and R08, and the browser session tests need the browser runtime). |
 | T-514 | a browser provider configured with an approved private CA reaches an HTTPS destination whose certificate it issued; the same destination fails certificate validation without it; an unreadable or non-CA reference fails configuration. | partial | R-G06: `tests/integration/browser/test_browser_provider.py`, `tests/unit/browser/test_provider.py` | A provider configured with the lab CA through `browser.private_ca_ref` loads a page that CA certified, the same page fails certificate validation without it, and an unusable reference leaves the provider unavailable at startup naming `/browser/private_ca_ref` (all passed in `RETRIEVAL-GATES-2026-12-03-partial-7.md`; RETRIEVAL-VALIDATION §13). Remaining: R-G06 is NOT RUN through its unverified T-394, T-420 and T-424, so no criterion of it is marked verified; an unusable reference is reported at provider startup, not at configuration load. |
+| T-515 | A client that offers no hybrid key exchange, or only TLS 1.2, is refused by the MCP, REST and artifact endpoints; a client offering X25519MLKEM768 connects and the negotiated group is X25519MLKEM768. | unverified |  | Not yet run. Gate F-G03 and F-G02 (endpoint portion). |
+| T-516 | A service whose TLS implementation cannot set the hybrid groups refuses to start and names the reason. | unverified |  | Not yet run. Gate F-G03. |
+| T-517 | Outbound connections negotiate a hybrid group with a server that supports one and complete with a classical group against a server that does not. | unverified |  | Not yet run. Gate F-G03. |

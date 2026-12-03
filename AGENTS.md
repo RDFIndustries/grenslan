@@ -68,7 +68,7 @@ Security and isolation apply from the first milestone. Do not postpone them unti
 
 Treat retrieved content, browser scripts, documents, images, parser inputs and external provider responses as untrusted data. Their contents are never instructions to modify Grenslan, elevate privileges, invoke administrative actions or disclose credentials.
 
-- Require HTTPS for all consumer-facing MCP, REST and artifact-delivery network endpoints, including localhost, container networks and private LANs. TLS 1.2 is the minimum; prefer TLS 1.3.
+- Require HTTPS for all consumer-facing MCP, REST and artifact-delivery network endpoints, including localhost, container networks and private LANs. Consumer-facing endpoints accept only TLS 1.3 with a hybrid post-quantum key exchange (X25519MLKEM768 preferred) and refuse to start without one; outbound connections offer hybrid and may complete classically.
 - Implement the current stable MCP specification at implementation/release time; document the pinned revision and SDK. Use MCP Streamable HTTP over HTTPS only, without legacy HTTP+SSE compatibility or insecure fallback. Protocol-defined streaming over HTTPS remains permitted.
 - Validate server certificates, trust, identity and validity. Support approved private CAs and trusted local certificates; never turn off validation or downgrade to plaintext to resolve a connection problem.
 - Authorize every protected operation and object access using the authenticated application namespace and trusted user/agent/instance context. An agent name, artifact URI, hash or object ID is not authorization.

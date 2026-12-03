@@ -5,11 +5,11 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product version | 0.1 |
-| Document revision | 16 |
-| Documentation checkpoint | 015 |
-| Date | 2026-12-02 |
+| Document revision | 17 |
+| Documentation checkpoint | 016 |
+| Date | 2026-12-03 |
 | License | Apache-2.0 (original Grenslan code) |
-| Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted; explicit artifact release adopted and amended for released availability; browser private CA reference added to the Provider Contract |
+| Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted; explicit artifact release adopted and amended for released availability; browser private CA reference added to the Provider Contract; AD-428 amended to require TLS 1.3 with a hybrid post-quantum key exchange |
 
 ## 1. Implementation authority
 
@@ -517,7 +517,7 @@ Provide lightweight liveness, readiness, capability and basic resource reporting
 
 Use the current stable MCP specification at implementation/release and record its exact revision and compatible SDK version. The reference network transport is MCP Streamable HTTP over HTTPS; the official transport name is Streamable HTTP, even when secured by TLS. Do not implement the deprecated HTTP+SSE transport or legacy compatibility fallback. SSE framing within the pinned modern transport, where applicable, remains permissible over HTTPS. Follow the pinned specification for protocol negotiation, unsupported revision errors, required headers and authorization. Apply required Origin validation and host/DNS-rebinding protections. Do not rely on an MCP session identifier as authentication or authorization. No persistent MCP session database is required.
 
-HTTPS is mandatory for every consumer-facing network interface: MCP, REST and binary artifact delivery. No loopback, same-machine, Docker-network or private-LAN exception. TLS 1.2 minimum; prefer TLS 1.3. Support public and enterprise/private CA certificates and locally generated certificates explicitly trusted by the client. Grenslan-provided clients validate certificate identity, validity and trust and reject invalid/untrusted certificates without plaintext fallback. Configure TLS through deployment settings and protected mounted files. Certificate replacement must not require rebuilding the container; a controlled restart is sufficient. Mutual TLS is optional. Direct TLS in the single primary container is the reference deployment; no external proxy, CA management service or public CA is required. An approved reverse proxy may be used only while preserving encryption of consumer-facing network communication and preventing access to bypass endpoints. Internal in-process/Unix-socket IPC and authorized outbound HTTP web retrieval are not prohibited by this client-ingress requirement; previously accepted egress restrictions remain in effect.
+HTTPS is mandatory for every consumer-facing network interface: MCP, REST and binary artifact delivery. No loopback, same-machine, Docker-network or private-LAN exception. Consumer-facing endpoints accept only TLS 1.3 with a hybrid post-quantum key exchange (X25519MLKEM768 preferred), and a service whose TLS implementation cannot provide it refuses to start. Outbound connections offer a hybrid key exchange where the peer supports it and may complete with TLS 1.2 or later otherwise. Support public and enterprise/private CA certificates and locally generated certificates explicitly trusted by the client. Grenslan-provided clients validate certificate identity, validity and trust and reject invalid/untrusted certificates without plaintext fallback. Configure TLS through deployment settings and protected mounted files. Certificate replacement must not require rebuilding the container; a controlled restart is sufficient. Mutual TLS is optional. Direct TLS in the single primary container is the reference deployment; no external proxy, CA management service or public CA is required. An approved reverse proxy may be used only while preserving encryption of consumer-facing network communication and preventing access to bypass endpoints. Internal in-process/Unix-socket IPC and authorized outbound HTTP web retrieval are not prohibited by this client-ingress requirement; previously accepted egress restrictions remain in effect.
 
 Illustrative endpoints: `https://grenslan.example.internal:8443/mcp`, `https://grenslan.example.internal:8443/api/v1/...`. Names, route paths, and port are provisional. Any optional local stdio forwarding client is only a client of the secured Grenslan service, not a separate unprotected research ingress.
 
@@ -585,6 +585,9 @@ Synchronous is the default; explicit bounded async operations return an authoriz
 - [ ] T-512: released bytes return to the artifact storage budget at once, or when the last active reader ends.
 - [ ] T-513: an inline `artifact_get` answer made after its artifact was released, complete or partial, reports the artifact's availability as `released`.
 - [ ] T-514: a browser provider configured with an approved private CA reaches an HTTPS destination whose certificate it issued; the same destination fails certificate validation without it; an unreadable or non-CA reference fails configuration.
+- [ ] T-515: A client that offers no hybrid key exchange, or only TLS 1.2, is refused by the MCP, REST and artifact endpoints; a client offering X25519MLKEM768 connects and the negotiated group is X25519MLKEM768.
+- [ ] T-516: A service whose TLS implementation cannot set the hybrid groups refuses to start and names the reason.
+- [ ] T-517: Outbound connections negotiate a hybrid group with a server that supports one and complete with a classical group against a server that does not.
 
 ## 18. Project identity and naming
 
@@ -626,15 +629,15 @@ A consumer that has what it needs from a retained artifact can release it with `
 |---|---|
 | AD-435 | Explicit artifact release |
 
-## 21. Documentation checkpoint 015
+## 21. Documentation checkpoint 016
 
-Round 10 remains adopted with current MCP compatibility only, URI-first large-artifact delivery and mandatory HTTPS for all consumer-facing network interfaces. The foundational architectural review is closed; all active implementation requirements target v0.1. Grenslan is adopted under AD-433. Revision 16 supersedes Revision 15 (Checkpoint 014) as the implementation baseline. It amends the internal Provider Contract (revision 06, PC-036), approved by the maintainer on 2026-12-02, so that an operator may approve a private certificate authority for a browser provider through `browser.private_ca_ref`, with acceptance criterion T-514. It adds and changes no decision, and the Tool Contract stays at revision 08. Revision 15 supersedes Revision 14 (Checkpoint 013). It amends AD-435, approved by the maintainer on 2026-12-02, so that an inline `artifact_get` answer made after a release, complete or partial, reports the artifact's availability as `released`, with acceptance criterion T-513; no other requirement is changed. Revision 14 added AD-435, explicit artifact release, approved by the maintainer on 2026-12-02, with acceptance criteria T-508–512 and the `artifact_release` tool (Tool Contract TC-058). Revision 13 added AD-434, resolver selection and secure DNS, with T-504–507. Historical IDs remain reserved, not implementation requirements. Acceptance criteria remain unexecuted until implementation and recorded validation; their status is recorded in `docs/implementation/ACCEPTANCE-STATUS.md`.
+Round 10 remains adopted with current MCP compatibility only, URI-first large-artifact delivery and mandatory HTTPS for all consumer-facing network interfaces. The foundational architectural review is closed; all active implementation requirements target v0.1. Grenslan is adopted under AD-433. Revision 17 supersedes Revision 16 (Checkpoint 015) as the implementation baseline. It amends AD-428, approved by the maintainer on 2026-12-03, so that consumer-facing endpoints accept only TLS 1.3 with a hybrid post-quantum key exchange (X25519MLKEM768 preferred) and refuse to start without one, and outbound connections offer a hybrid key exchange, with acceptance criteria T-515–517; no other decision is changed, the Tool Contract stays at revision 08 and the Provider Contract revision is unchanged. Revision 16 supersedes Revision 15 (Checkpoint 014). It amends the internal Provider Contract (revision 06, PC-036), approved by the maintainer on 2026-12-02, so that an operator may approve a private certificate authority for a browser provider through `browser.private_ca_ref`, with acceptance criterion T-514. It adds and changes no decision, and the Tool Contract stays at revision 08. Revision 15 supersedes Revision 14 (Checkpoint 013). It amends AD-435, approved by the maintainer on 2026-12-02, so that an inline `artifact_get` answer made after a release, complete or partial, reports the artifact's availability as `released`, with acceptance criterion T-513; no other requirement is changed. Revision 14 added AD-435, explicit artifact release, approved by the maintainer on 2026-12-02, with acceptance criteria T-508–512 and the `artifact_release` tool (Tool Contract TC-058). Revision 13 added AD-434, resolver selection and secure DNS, with T-504–507. Historical IDs remain reserved, not implementation requirements. Acceptance criteria remain unexecuted until implementation and recorded validation; their status is recorded in `docs/implementation/ACCEPTANCE-STATUS.md`.
 
 | Item | Count or identifier |
 |---|---|
 | Active accepted decisions | 71 (AD-365–435) |
 | Pending architectural decisions | 0 |
-| Active acceptance criteria | 131 (T-384–514) |
+| Active acceptance criteria | 134 (T-384–517) |
 | Next decision | AD-436 |
-| Next test | T-515 |
+| Next test | T-518 |
 | Next activity | Continue PRP-002 (retrieval) implementation |

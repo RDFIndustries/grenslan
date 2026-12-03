@@ -6,9 +6,9 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1 |
-| Baseline | Architecture Revision 16, Documentation Checkpoint 015 |
+| Baseline | Architecture Revision 17, Documentation Checkpoint 016 |
 | Active decisions | AD-365 through AD-435 (71) |
-| Acceptance criteria | T-384 through T-514 (131) |
+| Acceptance criteria | T-384 through T-517 (134) |
 | Status | Adopted implementation roadmap; subordinate PRP-001 adopted 2026-11-26 |
 | Scope | Coordination, sequencing, implementation gates and validation |
 

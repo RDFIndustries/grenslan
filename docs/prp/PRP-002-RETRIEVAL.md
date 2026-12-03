@@ -6,9 +6,9 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 2 of 6 |
-| Architecture | v0.1, Revision 16, Documentation Checkpoint 015 |
+| Architecture | v0.1, Revision 17, Documentation Checkpoint 016 |
 | Architecture decisions | AD-365 through AD-435 (71) |
-| Architecture acceptance criteria | T-384 through T-514 (131) |
+| Architecture acceptance criteria | T-384 through T-517 (134) |
 | Tool Contract | Revision 08; wire 1.0; TC-001 through TC-058 |
 | Provider Contract | Revision 06; internal 1.0; PC-001 through PC-066 |
 | Prerequisite | PRP-001-FOUNDATION adopted; supplied handoff reports all 20 foundation gates passed on selected host; formal implementation acceptance and raw evidence review remain prerequisites |
@@ -118,7 +118,7 @@ The product's reference target remains Linux x86-64 and ARM64 where compatible. 
 
 ### 4.1 HTTPS and outbound policy (explicit)
 
-All consumer-facing endpoints, including MCP, REST, resource reads and binary artifact delivery, remain HTTPS-only, including localhost, same-host, container networks and LAN. TLS minimum 1.2; prefer 1.3. Preserve certificate identity, validity and trust verification; configure approved private CAs. No plaintext client ingress, no legacy MCP/HTTP+SSE, no certificate-error fallback to insecure transport.
+All consumer-facing endpoints, including MCP, REST, resource reads and binary artifact delivery, remain HTTPS-only, including localhost, same-host, container networks and LAN. TLS 1.3 only, with a hybrid post-quantum key exchange (X25519MLKEM768 preferred); a service that cannot provide it refuses to start (AD-428, Revision 17). Preserve certificate identity, validity and trust verification; configure approved private CAs. No plaintext client ingress, no legacy MCP/HTTP+SSE, no certificate-error fallback to insecure transport.
 
 Per AD-428, an explicitly authorized outbound HTTP-only research source may be retrieved. This does not permit insecure client ingress. Validate every outbound URL scheme, actual destination and applicable disclosure/credential scope. Do not automatically downgrade failed HTTPS to HTTP. Treat HTTPS-to-HTTP redirect as a policy-sensitive transition; deny by default unless the operator's explicit outbound policy permits that destination/transition and no protected credential or content is disclosed. Invalid/untrusted HTTPS upstream certificates produce explicit failure, not a browser-engine workaround. Any decision to prohibit outbound HTTP altogether would be a distinct maintainer policy/architecture choice, not assumed from this PRP.
 
@@ -298,7 +298,7 @@ For each gate/test record:
 - Actual negative assertions and independent sentinel evidence, including observed outbound traffic and process/filesystem tests where applicable.
 - Scope of criterion measured, outstanding pieces, reproduction and fix/retest notes.
 
-Maintain the full conformance ledger (131 criteria since the Revision 16 amendment). Report actual cumulative counts only from executed evidence; no bootstrap, schema or preflight check alone establishes runtime T compliance.
+Maintain the full conformance ledger (134 criteria since the Revision 17 amendment). Report actual cumulative counts only from executed evidence; no bootstrap, schema or preflight check alone establishes runtime T compliance.
 
 ## 8. Security stop conditions
 
@@ -365,6 +365,8 @@ The maintainer amended this PRP on 2026-12-02, after adopting AD-435 (explicit a
 The maintainer amended AD-435 on 2026-12-02 (Revision 15): an inline `artifact_get` answer made after its artifact was released, complete or partial, reports the artifact's availability as `released` (Tool Contract TC-058, revision 08). Gate R-G19 measures it, mapped to T-513, and the conformance ledger counts 130 criteria.
 
 The maintainer amended the Provider Contract on 2026-12-02 (Revision 16): an operator may approve a private certificate authority for a browser provider through `browser.private_ca_ref` (PC-036), so a browser can reach an internal HTTPS destination whose certificate a private CA issued. It is an internal-contract amendment and changes no decision. Gate R-G06 measures it, mapped to T-514, and the conformance ledger counts 131 criteria.
+
+The maintainer amended AD-428 on 2026-12-03 (Revision 17): consumer-facing endpoints accept only TLS 1.3 with a hybrid post-quantum key exchange, and outbound connections offer one and may complete classically otherwise. Gates F-G02 and F-G03 measure it, mapped to T-515 to T-517, and the conformance ledger counts 134 criteria. For the client-reference package, its Python clients need Python 3.15 with OpenSSL 3.5 or later, because the endpoint requires hybrid key exchange (AD-428, Revision 17).
 
 The text below is the proposal as reviewed.
 
