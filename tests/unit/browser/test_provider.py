@@ -793,6 +793,7 @@ async def test_without_a_private_ca_nothing_is_trusted_beyond_the_defaults() -> 
     await provider.shutdown(lifecycle())
 
 
+@pytest.mark.gate("R-G06")
 async def test_an_unusable_private_ca_leaves_the_provider_unavailable() -> None:
     def unreadable() -> str:
         raise SecretUnavailable("the CA bundle 'lab-ca' is not PEM CA certificates")

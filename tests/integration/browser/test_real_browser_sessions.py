@@ -10,24 +10,37 @@ The browser provider is created from configuration through
 the sessions are opened and closed through ``BrowserSessionStore``, the core's
 owner of public session IDs. A test reads the provider's handle of a public
 session from the store only to find that session's worker; consumers never see
-it. No session navigates: these tests cover the lifecycle, not pages.
+it.
+
+The navigating tests configure the provider with the lab's CA as its approved
+private CA (``browser.private_ca_ref``) and a scope admitting the lab's HTTPS
+origin, and navigate through ``BrowserNavigateHandler``, as ``browser_navigate``
+does. A page reports what it sees in its title, which the navigation returns,
+once it has added an element with the ID ``done``.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import signal
+import tempfile
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import pytest
 from test_browser_provider import (
+    FORBIDDEN,
+    ORIGIN,
+    PORT,
     Lab,
     browser_settings,
     in_lab,
+    lab_secrets,
     live_members,
     namespace_members,
     registry_config,
@@ -37,16 +50,17 @@ from test_browser_provider import (
 
 from grenslan.browser.engine import ChromiumEngine
 from grenslan.browser.provider import BrowserProvider
-from grenslan.config.provider_config import validate_provider_config
+from grenslan.config.provider_config import ProviderConfig, validate_provider_config
 from grenslan.providers import contract as pc
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.runtime import ProviderSet
 from grenslan.search.cursors import Owner
 from grenslan.service.browser_sessions import BrowserSessionStore, SessionAnswer, browser_limits
+from grenslan.service.browser_tools import BrowserNavigateHandler
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
 
-from browser_fixtures import live_browsers
+from browser_fixtures import live_browsers, refusal_log
 
 pytestmark = pytest.mark.browser
 
@@ -57,6 +71,51 @@ EXPIRING_MS = 8_000
 ENDING_SECONDS = 30.0
 APP_A = InvocationContext("app-a", "user-1", "agent-1", "instance-1")
 APP_B = InvocationContext("app-b", "user-1", "agent-1", "instance-1")
+DONE = "#done"
+# Sets a cookie, a localStorage entry and an IndexedDB record for the lab's origin.
+STORE = b"""<!doctype html><title>storing</title><body><script>
+(async () => {
+  document.cookie = 'grenslan=kept; Max-Age=3600; Secure; SameSite=Lax';
+  localStorage.setItem('grenslan', 'kept');
+  await new Promise((resolve, reject) => {
+    const opened = indexedDB.open('grenslan', 1);
+    opened.onupgradeneeded = () => opened.result.createObjectStore('kept');
+    opened.onerror = () => reject(opened.error);
+    opened.onsuccess = () => {
+      const transaction = opened.result.transaction('kept', 'readwrite');
+      transaction.objectStore('kept').put('kept', 'grenslan');
+      transaction.oncomplete = () => { opened.result.close(); resolve(); };
+      transaction.onerror = () => reject(transaction.error);
+    };
+  });
+  document.title = JSON.stringify({stored: true});
+})().catch((error) => { document.title = JSON.stringify({stored: false, error: String(error)}); })
+  .finally(() => { const done = document.createElement('p'); done.id = 'done'; document.body.appendChild(done); });
+</script></body>"""
+# Reports the cookie, localStorage entry and IndexedDB databases and record its origin holds.
+LOOK = b"""<!doctype html><title>looking</title><body><script>
+(async () => {
+  const databases = (await indexedDB.databases()).map((database) => database.name).sort();
+  let kept = null;
+  if (databases.includes('grenslan')) {
+    kept = await new Promise((resolve, reject) => {
+      const opened = indexedDB.open('grenslan');
+      opened.onerror = () => reject(opened.error);
+      opened.onsuccess = () => {
+        const read = opened.result.transaction('kept').objectStore('kept').get('grenslan');
+        read.onsuccess = () => { opened.result.close(); resolve(read.result ?? null); };
+        read.onerror = () => reject(read.error);
+      };
+    });
+  }
+  document.title = JSON.stringify({
+    cookie: document.cookie, stored: localStorage.getItem('grenslan'), databases, kept,
+  });
+})().catch((error) => { document.title = JSON.stringify({error: String(error)}); })
+  .finally(() => { const done = document.createElement('p'); done.id = 'done'; document.body.appendChild(done); });
+</script></body>"""
+SEES_NOTHING: dict[str, Any] = {"cookie": "", "stored": None, "databases": [], "kept": None}
+SEES_ITS_OWN: dict[str, Any] = {"cookie": "grenslan=kept", "stored": "kept", "databases": ["grenslan"], "kept": "kept"}
 
 
 @dataclass
@@ -85,7 +144,10 @@ class Service:
     providers: ProviderSet
     store: BrowserSessionStore
     provider: BrowserProvider
+    config: ProviderConfig
     launched: list[str]
+    navigated: list[str]
+    """Every URL the provider was asked to navigate to."""
 
     @property
     def engine(self) -> ChromiumEngine:
@@ -104,6 +166,29 @@ class Service:
 
     async def close(self, context: InvocationContext, session_id: str) -> dict[str, Any]:
         return wire(await self.store.close(invocation(context, "browser_session_close"), session_id))
+
+    async def navigate(
+        self, context: InvocationContext, session_id: str, url: str, selector: str | None = DONE
+    ) -> dict[str, Any]:
+        """``browser_navigate`` through its handler; with a selector, readiness waits for that element."""
+        arguments: dict[str, Any] = {"browser_session_id": session_id, "url": url}
+        if selector is not None:
+            arguments |= {"wait_until": "selector", "selector": selector}
+        handler = BrowserNavigateHandler(self.store, self.config)
+        assert handler.semantic_issues(arguments) == ()
+        outcome = await handler(invocation(context, "browser_navigate", arguments=arguments))
+        return {
+            "status": outcome.status.value,
+            "page": None if outcome.result is None else dict(outcome.result["page"]),
+            "issues": [issue.to_wire() for issue in outcome.issues],
+        }
+
+    async def seen(self, context: InvocationContext, session_id: str, url: str) -> dict[str, Any]:
+        """What the page at ``url`` reports in its title once it is done."""
+        answer = await self.navigate(context, session_id, url)
+        assert answer["status"] == "completed", answer
+        seen: dict[str, Any] = json.loads(answer["page"]["title"])
+        return seen
 
     def handle(self, session_id: str) -> str:
         session = self.store._live.get(session_id)
@@ -146,9 +231,15 @@ class Worker:
         )
 
 
-def invocation(context: InvocationContext, tool: str, principal: object = None) -> Invocation:
+def invocation(
+    context: InvocationContext, tool: str, principal: object = None, arguments: dict[str, Any] | None = None
+) -> Invocation:
     return Invocation(
-        request_id="req_" + secrets.token_hex(8), tool=tool, arguments={}, context=context, principal=principal
+        request_id="req_" + secrets.token_hex(8),
+        tool=tool,
+        arguments=arguments or {},
+        context=context,
+        principal=principal,
     )
 
 
@@ -163,37 +254,59 @@ def wire(answer: SessionAnswer) -> dict[str, Any]:
 
 @asynccontextmanager
 async def service(
-    lab: Lab, *, lifetime_ms: int = LIFETIME_MS, max_sessions: int = 2, reach: Revocable | None = None
+    lab: Lab,
+    *,
+    lifetime_ms: int = LIFETIME_MS,
+    max_sessions: int = 2,
+    reach: Revocable | None = None,
+    navigable: bool = False,
+    public_web: bool = True,
 ) -> AsyncIterator[Service]:
     """The configured browser provider started by ``ProviderSet``, with a session store over it.
 
-    Every engine launch after startup is recorded by its handle; the startup probe's own launch is not.
+    The provider's scope admits the public web when ``public_web`` is set. A ``navigable`` provider also trusts the
+    lab's CA through ``browser.private_ca_ref`` and its scope admits the lab's HTTPS origin. Every engine launch after
+    startup is recorded by its handle, and every navigation the provider is asked for by its URL; the startup probe's
+    own launch is not recorded.
     """
     data = registry_config()
     settings = browser_settings(allowed=["desktop"], max_sessions=max_sessions)
     data["providers"][PROVIDER]["browser"] = {**settings, "session_lifetime_ms": lifetime_ms}
-    registry = builtin_registry()
-    config = validate_provider_config(data, registry.specs())
-    providers = await ProviderSet.start(config, registry, resolver=lab.resolver)
-    try:
+    data["network_scopes"]["browser_web"]["public_web"] = public_web
+    async with AsyncExitStack() as stack:
+        secrets_store = None
+        if navigable:
+            data["providers"][PROVIDER]["browser"]["private_ca_ref"] = "lab-ca"
+            data["network_scopes"]["browser_web"]["destinations"] = [
+                {"scheme": "https", "host": "allowed.test", "port": PORT}
+            ]
+            work = stack.enter_context(tempfile.TemporaryDirectory(prefix="grenslan-ca-secrets-"))
+            secrets_store = lab_secrets(lab, Path(work))
+        registry = builtin_registry()
+        config = validate_provider_config(data, registry.specs())
+        providers = await ProviderSet.start(config, registry, secrets=secrets_store, resolver=lab.resolver)
+        stack.push_async_callback(providers.shutdown)
         assert providers.state(PROVIDER) == "ready", providers.health(PROVIDER).issues
         provider = providers.provider(PROVIDER)
         assert isinstance(provider, BrowserProvider)
         launched: list[str] = []
+        navigated: list[str] = []
         launch = provider._engine.launch
+        navigate = provider.navigate
 
         async def counted(request: Any, context: pc.ProviderExecutionContext) -> Any:
             launched.append(request.worker_handle)
             return await launch(request, context)
 
+        async def recorded(request: pc.Navigation, context: pc.ProviderExecutionContext) -> Any:
+            navigated.append(request.url)
+            return await navigate(request, context)
+
         provider._engine.launch = counted  # type: ignore[method-assign]
+        provider.navigate = recorded  # type: ignore[method-assign]
         store = BrowserSessionStore(providers, browser_limits(config), reach=reach)
-        try:
-            yield Service(providers, store, provider, launched)
-        finally:
-            await store.shutdown()
-    finally:
-        await providers.shutdown()
+        stack.push_async_callback(store.shutdown)
+        yield Service(providers, store, provider, config, launched, navigated)
 
 
 @pytest.mark.gate("R-G06")
@@ -443,3 +556,310 @@ def test_revoking_a_credential_stops_only_its_sessions_workers() -> None:
     assert result["closed"][0]["outcome"] == "failed"
     assert [issue["code"] for issue in result["closed"][0]["issues"]] == ["not_found"]
     assert result["closed"][1] == {"outcome": "completed", "state": "closed", "issues": []}
+
+
+# Navigation through the public tool path, and isolation of the pages' state
+
+
+def namespaces_of(worker: Worker, kind: str) -> set[str]:
+    """The ``kind`` namespaces (``mnt``, ``net``) of the processes in ``worker``'s PID namespace."""
+    found = set()
+    for pid in namespace_members(worker.namespace):
+        try:
+            found.add(os.readlink(f"/proc/{pid}/ns/{kind}"))
+        except OSError:
+            continue
+    return found
+
+
+@pytest.mark.gate("R-G06")
+def test_navigate_a_real_session_end_to_end() -> None:
+    """``browser_navigate`` loads a page of the lab, trusted through the provider's private CA, in a public session.
+
+    The answer is completed with a new ``ps_`` page-state ID, the session's public ID, the final URL and the
+    title; a second navigate mints another page-state ID. The page answer never carries the provider's handle.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        url = lab.page("/hello", b"<!doctype html><title>hello</title><p>Hello</p>")
+        async with service(lab, navigable=True) as running:
+            session_id = await running.open(APP_A)
+            first = await running.navigate(APP_A, session_id, url, selector=None)
+            second = await running.navigate(APP_A, session_id, url, selector=None)
+            closed = await running.close(APP_A, session_id)
+            return {
+                "session_id": session_id,
+                "handle": running.launched[0],
+                "first": first,
+                "second": second,
+                "closed": closed,
+                "seen": lab.count("/hello"),
+            }
+
+    result = in_lab(scenario)
+    first, second = result["first"], result["second"]
+    assert (first["status"], first["issues"]) == ("completed", [])
+    page = first["page"]
+    assert page["page_state_id"].startswith("ps_")
+    assert page["browser_session_id"] == result["session_id"]
+    assert (page["url"], page["title"], page["complete"]) == (f"{ORIGIN}/hello", "hello", True)
+    assert page["observed_at"].endswith("Z")
+    assert second["status"] == "completed"
+    assert second["page"]["page_state_id"].startswith("ps_")
+    assert second["page"]["page_state_id"] != page["page_state_id"]
+    assert result["handle"] not in json.dumps([first, second])
+    assert result["seen"] == 2
+    assert result["closed"] == {"outcome": "completed", "state": "closed", "issues": []}
+
+
+@pytest.mark.gate("R-G11")
+def test_sessions_of_one_context_share_no_cookies_or_storage() -> None:
+    """A cookie, localStorage entry and IndexedDB record a page sets in one session are absent from another session
+    of the same context at the same origin.
+
+    As a positive control the first session sees its own state and sends its cookie; the second session's page sees
+    no cookie, entry, database or record, and its request carries no cookie.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with service(lab, navigable=True) as running:
+            first = await running.open(APP_A)
+            second = await running.open(APP_A)
+            stored = await running.seen(APP_A, first, lab.page("/a/store", STORE))
+            seen_by_first = await running.seen(APP_A, first, lab.page("/a/look", LOOK))
+            seen_by_second = await running.seen(APP_A, second, lab.page("/b/look", LOOK))
+            return {
+                "stored": stored,
+                "seen_by_first": seen_by_first,
+                "cookie_from_first": lab.headers("/a/look").get("cookie"),
+                "seen_by_second": seen_by_second,
+                "cookie_from_second": lab.headers("/b/look").get("cookie"),
+            }
+
+    result = in_lab(scenario)
+    assert result["stored"] == {"stored": True}
+    assert result["seen_by_first"] == SEES_ITS_OWN
+    assert result["cookie_from_first"] == "grenslan=kept"
+    assert result["seen_by_second"] == SEES_NOTHING
+    assert result["cookie_from_second"] is None
+
+
+@pytest.mark.gate("R-G11")
+def test_sessions_of_different_contexts_share_no_cookies_or_storage() -> None:
+    """State a page sets in one application's session is absent from a session of another application whose user,
+    agent and instance names are identical, at the same origin.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with service(lab, navigable=True) as running:
+            first = await running.open(APP_A)
+            second = await running.open(APP_B)
+            stored = await running.seen(APP_A, first, lab.page("/a/store", STORE))
+            seen_by_first = await running.seen(APP_A, first, lab.page("/a/look", LOOK))
+            seen_by_second = await running.seen(APP_B, second, lab.page("/b/look", LOOK))
+            crossed = await running.navigate(APP_B, first, lab.page("/b/crossed", LOOK))
+            return {
+                "stored": stored,
+                "seen_by_first": seen_by_first,
+                "seen_by_second": seen_by_second,
+                "cookie_from_second": lab.headers("/b/look").get("cookie"),
+                "crossed": crossed,
+                "crossed_seen": lab.count("/b/crossed"),
+            }
+
+    result = in_lab(scenario)
+    assert result["stored"] == {"stored": True}
+    assert result["seen_by_first"] == SEES_ITS_OWN
+    assert result["seen_by_second"] == SEES_NOTHING
+    assert result["cookie_from_second"] is None
+    # The other application cannot drive the first session at all.
+    assert result["crossed"]["status"] == "failed"
+    assert [issue["code"] for issue in result["crossed"]["issues"]] == ["not_found"]
+    assert result["crossed_seen"] == 0
+
+
+@pytest.mark.gate("R-G11")
+def test_separate_sessions_run_in_separate_workers() -> None:
+    """Two sessions of one context run in workers with distinct launcher PIDs, PID, mount and network namespaces and
+    private directories, none of them the test process's own.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with service(lab, navigable=True) as running:
+            first = await running.open(APP_A)
+            second = await running.open(APP_A)
+            # A page gives each worker a renderer as well as its browser.
+            for session_id in (first, second):
+                answer = await running.navigate(APP_A, session_id, lab.page("/plain"), selector=None)
+                assert answer["status"] == "completed", answer
+            workers = [running.worker(first), running.worker(second)]
+            return {
+                "workers": workers,
+                "mounts": [namespaces_of(worker, "mnt") for worker in workers],
+                "networks": [namespaces_of(worker, "net") for worker in workers],
+                "own": {kind: os.readlink(f"/proc/self/ns/{kind}") for kind in ("pid", "mnt", "net")},
+            }
+
+    result = in_lab(scenario)
+    first, second = result["workers"]
+    assert first.worker_id != second.worker_id
+    assert first.process_group != second.process_group
+    assert first.namespace != second.namespace
+    assert result["own"]["pid"] not in {first.namespace, second.namespace}
+    assert first.directory != second.directory
+    mounts, networks = result["mounts"], result["networks"]
+    assert all(mounts), mounts
+    assert all(networks), networks
+    assert mounts[0].isdisjoint(mounts[1])
+    assert networks[0].isdisjoint(networks[1])
+    assert result["own"]["mnt"] not in mounts[0] | mounts[1]
+    assert result["own"]["net"] not in networks[0] | networks[1]
+
+
+@pytest.mark.gate("R-G11")
+def test_a_closed_session_s_state_is_gone() -> None:
+    """After a session that stored a cookie, localStorage entry and IndexedDB record is closed, a new session of the
+    same context at the same origin sees none of them, and its request carries no cookie.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with service(lab, navigable=True) as running:
+            first = await running.open(APP_A)
+            stored = await running.seen(APP_A, first, lab.page("/a/store", STORE))
+            seen_before_close = await running.seen(APP_A, first, lab.page("/a/look", LOOK))
+            directory = running.worker(first).directory
+            closed = await running.close(APP_A, first)
+            later = await running.open(APP_A)
+            seen_later = await running.seen(APP_A, later, lab.page("/later/look", LOOK))
+            return {
+                "stored": stored,
+                "seen_before_close": seen_before_close,
+                "closed": closed,
+                "directory_left": os.path.exists(directory),
+                "seen_later": seen_later,
+                "cookie_later": lab.headers("/later/look").get("cookie"),
+            }
+
+    result = in_lab(scenario)
+    assert result["stored"] == {"stored": True}
+    assert result["seen_before_close"] == SEES_ITS_OWN
+    assert result["closed"] == {"outcome": "completed", "state": "closed", "issues": []}
+    assert result["directory_left"] is False
+    assert result["seen_later"] == SEES_NOTHING
+    assert result["cookie_later"] is None
+
+
+# Each is refused by the scope or, under the public web, as an IP literal the scope does not admit.
+PROHIBITED = (
+    "https://127.0.0.1/",
+    "https://[::1]/",
+    f"https://{FORBIDDEN}/",
+    "https://192.168.1.1/",
+    "https://169.254.1.1/",
+    "https://169.254.169.254/latest/meta-data/",
+    "http://2130706433/",
+    "https://[::ffff:127.0.0.1]/",
+)
+
+
+@pytest.mark.gate("R-G06")
+@pytest.mark.parametrize("public_web", [False, True], ids=["lab_scope", "public_web_scope"])
+def test_navigate_cannot_reach_prohibited_addresses(public_web: bool) -> None:
+    """Loopback, private, link-local and metadata destinations, in alternative forms too, are refused
+    ``access_restricted`` before the browser is asked to navigate.
+
+    The provider receives no navigation for them, the refusal names no address, the sentinel stays untouched and the
+    session still loads an allowed page afterwards.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        port = lab.watch.endpoint(FORBIDDEN)[1]
+        async with service(lab, navigable=True, public_web=public_web) as running:
+            session_id = await running.open(APP_A)
+            refused = {}
+            for url in (*PROHIBITED, f"https://{FORBIDDEN}:{port}/"):
+                refused[url] = await running.navigate(APP_A, session_id, url, selector=None)
+            navigated_before = list(running.navigated)
+            allowed = await running.navigate(APP_A, session_id, lab.page("/after"), selector=None)
+            return {"refused": refused, "navigated_before": navigated_before, "allowed": allowed["status"]}
+
+    result = in_lab(scenario)
+    for url, answer in result["refused"].items():
+        assert answer == {
+            "status": "failed",
+            "page": None,
+            "issues": [
+                {
+                    "code": "access_restricted",
+                    "message": "the destination is not permitted by the browser's network scope",
+                    "retryable": False,
+                }
+            ],
+        }, url
+    assert result["navigated_before"] == []
+    assert result["allowed"] == "completed"
+
+
+@pytest.mark.gate("R-G06")
+def test_a_non_canonical_ip_literal_is_access_restricted() -> None:
+    """Under the public web, ``https://2130706433/`` and ``https://127.1/`` pass the scope pre-check as host names,
+    but the browser reads them as 127.0.0.1: the egress proxy refuses the connection and the navigation is
+    ``access_restricted`` with no page.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with service(lab, navigable=True, public_web=True) as running:
+            session_id = await running.open(APP_A)
+            answers = {}
+            with refusal_log() as log:
+                for url in ("https://2130706433/", "https://127.1/"):
+                    answers[url] = await running.navigate(APP_A, session_id, url, selector=None)
+                refusals = await log.wait_for("127.0.0.1")
+            allowed = await running.navigate(APP_A, session_id, lab.page("/after"), selector=None)
+            return {
+                "answers": answers,
+                "navigated": list(running.navigated),
+                "refused_hosts": sorted({refusal.host for refusal in refusals}),
+                "allowed": allowed,
+            }
+
+    result = in_lab(scenario)
+    # The pre-check passed both: the provider was asked to navigate.
+    assert result["navigated"][:2] == ["https://2130706433/", "https://127.1/"]
+    for url, answer in result["answers"].items():
+        assert answer["status"] == "failed", (url, answer)
+        assert answer["page"] is None, url
+        assert [issue["code"] for issue in answer["issues"]] == ["access_restricted"], (url, answer)
+    assert result["refused_hosts"] == ["127.0.0.1"]
+    assert result["allowed"]["status"] == "completed", result["allowed"]
+
+
+@pytest.mark.gate("R-G06")
+def test_a_script_request_to_a_prohibited_address_is_refused() -> None:
+    """A page's own fetch of the sentinel's private address fails: the egress proxy refuses it and logs the refusal
+    for that address, and the sentinel is never contacted, while the page itself loads.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        port = lab.watch.endpoint(FORBIDDEN)[1]
+        body = (
+            "<!doctype html><title>fetching</title><body><script>"
+            f"fetch('https://{FORBIDDEN}:{port}/').then(() => 'reached', () => 'refused')"
+            ".then((outcome) => { document.title = JSON.stringify({fetch: outcome}); })"
+            ".finally(() => { const done = document.createElement('p'); done.id = 'done';"
+            " document.body.appendChild(done); });"
+            "</script></body>"
+        ).encode()
+        async with service(lab, navigable=True) as running:
+            session_id = await running.open(APP_A)
+            with refusal_log() as log:
+                seen = await running.seen(APP_A, session_id, lab.page("/fetches", body))
+                refusals = await log.wait_for(FORBIDDEN)
+            worker = running.worker(session_id).worker_id
+            return {"seen": seen, "refusals": [(r.worker, r.host, r.port) for r in refusals], "worker": worker}
+
+    result = in_lab(scenario)
+    assert result["seen"] == {"fetch": "refused"}
+    assert result["refusals"]
+    port = result["refusals"][0][2]
+    assert set(result["refusals"]) == {(result["worker"], FORBIDDEN, port)}

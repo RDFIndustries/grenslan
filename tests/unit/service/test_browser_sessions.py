@@ -807,6 +807,7 @@ async def test_navigate_returns_a_core_page_state_not_the_provider_s(providers_a
     assert (request.url, request.wait_until, request.selector) == (PAGE_URL, "load", None)
 
 
+@pytest.mark.gate("R-G07")
 async def test_every_navigate_mints_a_new_page_state(providers_and_fake: Any) -> None:
     h = build(providers_and_fake)
     session_id = await h.open()
@@ -815,6 +816,7 @@ async def test_every_navigate_mints_a_new_page_state(providers_and_fake: Any) ->
     assert first != second
 
 
+@pytest.mark.gate("R-G07")
 async def test_navigate_on_another_context_s_session_is_not_found(providers_and_fake: Any) -> None:
     h = build(providers_and_fake)
     session_id = await h.open(caller(application="app-a"))
@@ -840,6 +842,7 @@ async def test_navigate_on_a_closed_session_is_not_found(providers_and_fake: Any
     assert h.fake.navigations == []
 
 
+@pytest.mark.gate("R-G07")
 async def test_a_second_action_during_navigate_is_a_conflict(providers_and_fake: Any) -> None:
     h = build(providers_and_fake)
     session_id = await h.open()
@@ -869,6 +872,7 @@ async def test_the_conflict_clears_when_the_first_navigate_ends(providers_and_fa
     assert len(h.fake.navigations) == 2
 
 
+@pytest.mark.gate("R-G07")
 async def test_close_during_navigate_interrupts_it(providers_and_fake: Any) -> None:
     h = build(providers_and_fake)
     session_id = await h.open()

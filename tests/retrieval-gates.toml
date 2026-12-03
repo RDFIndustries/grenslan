@@ -63,25 +63,125 @@ asserts = "the public session ID does not contain the provider's handle, and a c
 test = "tests/integration/browser/test_real_browser_sessions.py::test_a_real_session_expires_and_its_worker_stops"
 asserts = "at its lifetime the session's worker stops without any close, leaves no process or directory, and the session is not relaunched"
 
-[[R-G06.unverified]]
-ref = "T-394"
-reason = "structured observations, links and stale element handles need browser_navigate and browser_observe (R05.2); screenshots are R06/R07"
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_navigation.py::test_load_readiness_completes"
+asserts = "waiting for load on a plain page completes with the page's final URL and title, marked complete, and no issue"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_navigation.py::test_dom_ready_does_not_wait_for_a_slow_image"
+asserts = "dom_ready completes, marked complete, in under 10 s while the server holds an image of the page back for 20 s"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_navigation.py::test_selector_readiness_waits_for_a_late_element"
+asserts = "selector readiness completes only once a script adds the element half a second after load"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_navigation.py::test_a_selector_that_never_matches_is_partial_at_the_deadline"
+asserts = "a selector nothing matches is never reported complete: the answer is partial with a timeout issue and complete false, within 6 s of a 3 s deadline"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_navigation.py::test_perpetual_background_work_cannot_block_past_the_deadline"
+asserts = "a page that never finishes loading and fetches every 50 ms answers partial with a timeout issue and complete false within 6 s of a 3 s deadline"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_navigation.py::test_playwright_selector_engines_are_plain_css"
+asserts = "text=Hello is not run as Playwright's text engine on a page containing Hello: it is refused as invalid CSS with no page"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_navigation.py::test_an_invalid_selector_is_invalid_request"
+asserts = "a selector the browser cannot parse fails invalid_request with a fixed message and no page"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_navigation.py::test_a_restricted_status_is_access_restricted"
+asserts = "a final HTTP 403 is never completed: the page is returned partial with an access_restricted issue"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_navigation.py::test_an_error_status_is_retrieval_failed"
+asserts = "a final HTTP 404 is never completed: the page is returned partial with a retrieval_failed issue naming 404"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_navigation.py::test_a_refused_destination_is_access_restricted"
+asserts = "a loopback destination fails access_restricted with no page, and the egress proxy logs its refusal"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_navigation.py::test_a_redirect_to_a_refused_destination_is_access_restricted"
+asserts = "a redirect from an allowed page to the sentinel's private address fails access_restricted with no page, and the sentinel is never contacted"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_navigation.py::test_a_popup_is_closed_and_reported"
+asserts = "a window the page opens is closed, the session keeps one page, and the navigation is partial with an unsupported_capability issue and complete false"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_navigation.py::test_navigation_errors_carry_no_internal_detail"
+asserts = "refused and failed loads carry only fixed messages: no browser error text, internal address, proxy detail or provider handle"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_navigation.py::test_a_navigation_after_a_failed_one_loads"
+asserts = "after a refused load and a network failure, the session's next navigation completes instead of being interrupted by the error page the browser commits for the failure"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_provider.py::test_a_registered_provider_trusts_its_private_ca"
+asserts = "with browser.private_ca_ref naming the lab CA, the provider created from configuration loads a page whose certificate that CA issued (HTTP 200, one request served)"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_provider.py::test_without_the_private_ca_the_lab_certificate_is_refused"
+asserts = "without browser.private_ca_ref the same page fails certificate validation and the server receives no request for it"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_provider.py::test_an_unusable_private_ca_leaves_the_provider_unavailable"
+asserts = "a private CA reference that cannot be read as CA certificates leaves the provider unavailable at startup, naming /browser/private_ca_ref; no worker is launched, nothing is trusted, and a session is refused provider_unavailable"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_navigate_a_real_session_end_to_end"
+asserts = "browser_navigate through its handler loads a lab page in a public session completed with a new ps_ page-state ID per navigate, the final URL and title, and no answer carries the provider's handle"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_navigate_cannot_reach_prohibited_addresses"
+asserts = "loopback, private, link-local and metadata URLs, including http://2130706433/ and https://[::ffff:127.0.0.1]/, fail access_restricted under a lab and a public-web scope, the provider is asked for no navigation, and the sentinel is untouched"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_a_non_canonical_ip_literal_is_access_restricted"
+asserts = "under a public-web scope https://2130706433/ and https://127.1/ pass the pre-check, are refused by the egress proxy as 127.0.0.1, and fail access_restricted with no page"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_a_script_request_to_a_prohibited_address_is_refused"
+asserts = "a page's fetch of the sentinel's private address fails, the egress proxy logs the refusal for that address and worker, and the sentinel is never contacted"
 
 [[R-G06.unverified]]
-ref = "T-396"
-reason = "bounded load/dom_ready/selector readiness and explicit incomplete observation need navigation and observation (R05.2); traversal limits are R08/R09"
+ref = "T-394"
+reason = "structured observations and links need browser_observe (R05.2b); screenshots and the rejection of stale element handles where they are used are R06"
 
 [[R-G06.unverified]]
 ref = "T-420"
-reason = "only session IDs and session state are shown to be owner-scoped; per-context page observations are R05.2 and artifacts R06/R07"
+reason = "session IDs, session state and navigation are shown to be owner-scoped; per-context page observations are R05.2b and artifacts produced from sessions R05.2b and R06/R07"
 
 [[R-G06.unverified]]
 ref = "T-424"
-reason = "public sessions cannot load pages until navigation (R05.2), so their cookies and storage are not exercised under this gate; temporary files of downloads are R06/R07"
+reason = "cookies, localStorage and IndexedDB through the public tools are shown under R-G11; temporary files of downloads are R06/R07"
 
 [R-G07]
 title = "Dynamic mutation/navigation invalidates relevant page/element state; stale/forged handles and wrong session/context rejected; conflicting same-session actions serialized/rejected without applying to wrong element"
 t_refs = ["T-394", "T-420–421"]
+
+[[R-G07.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_a_second_action_during_navigate_is_a_conflict"
+asserts = "a second navigate while one is in progress fails with a retryable conflict issue and never reaches the provider; the first completes"
+
+[[R-G07.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_close_during_navigate_interrupts_it"
+asserts = "a close during a navigate completes with state closed, the navigate answers interrupted, its provider call is cancelled and the provider session is closed once"
+
+[[R-G07.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_every_navigate_mints_a_new_page_state"
+asserts = "two navigates of one session never return the same page-state ID"
+
+[[R-G07.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_navigate_on_another_context_s_session_is_not_found"
+asserts = "another application, agent or instance, and a forged session ID, get the same not_found as an unknown ID, and the provider is asked for no navigation"
+
+[[R-G07.unverified]]
+ref = "T-394"
+reason = "stale and forged element handles are rejected where a handle is used: browser_interact and browser_screenshot (R06); observe issues handles in R05.2b"
 
 [R-G08]
 title = "Read-only scroll/expand/search fixture permitted only with scoped effect/disclosure; form submission, purchase, message, external write, authentication and unknown effect without separate permission denied; sentinel confirms no state change; arbitrary script rejected"
@@ -143,13 +243,29 @@ asserts = "over HTTPS, a credential permitted only artifact_release gets 403 for
 test = "tests/unit/service/test_artifact_tools.py::test_release_of_malformed_uris_is_not_found"
 asserts = "every malformed artifact URI is refused with the same not_found or as an invalid request, and the artifact stays"
 
-[[R-G11.unverified]]
-ref = "T-420"
-reason = "only session IDs and session state are shown to be owner-scoped across applications; page observations and handles are R05.2, downloads and artifacts R06/R07"
+[[R-G11.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_sessions_of_one_context_share_no_cookies_or_storage"
+asserts = "a cookie, localStorage entry and IndexedDB record a page sets in one session are absent from another session of the same context at the same origin, whose request carries no cookie, while the first session sees its own"
+
+[[R-G11.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_sessions_of_different_contexts_share_no_cookies_or_storage"
+asserts = "state a page sets in one application's session is absent from a session of another application with identical user, agent and instance names, and that application's navigate of the first session is not_found without any request"
+
+[[R-G11.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_separate_sessions_run_in_separate_workers"
+asserts = "two sessions of one context share no worker, launcher process, PID, mount or network namespace or directory, and none of those namespaces is the test process's own"
+
+[[R-G11.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_a_closed_session_s_state_is_gone"
+asserts = "after a session that stored a cookie, localStorage entry and IndexedDB record is closed, its directory is gone and a new session of the same context at the same origin sees none of them and sends no cookie"
 
 [[R-G11.unverified]]
-ref = "T-424–425"
-reason = "cookies, storage and page handles across applications need navigation (R05.2); downloads and temporary files are R06/R07; selecting stronger isolation for mutually untrusted trust domains is session work left to R05.2"
+ref = "T-420"
+reason = "session IDs, session state and navigation are shown to be owner-scoped across applications; page observations and handles are R05.2b, downloads and artifacts R06/R07"
+
+[[R-G11.unverified]]
+ref = "T-424"
+reason = "cookies, localStorage and IndexedDB are shown not to cross sessions, contexts or a closed session; downloads and temporary files are R06/R07"
 
 [[R-G11.unverified]]
 ref = "T-432"
@@ -223,6 +339,7 @@ asserts = "under the worker's own launcher options no secret, SearXNG socket, ot
 test = "tests/integration/browser/test_browser_isolation.py::test_internal_service_ports_are_unreachable_from_the_page_and_namespace"
 asserts = "the inference and database ports are refused by the egress proxy from a page and get ECONNREFUSED inside the confinement, and their listeners, which accept the test process, record no other contact"
 
+# T-425: a worker whose required sandbox is missing fails explicitly instead of running unconfined.
 [[R-G15.negative]]
 test = "tests/integration/browser/test_browser_isolation.py::test_without_the_sandbox_rules_the_worker_fails_closed"
 asserts = "under a seccomp profile without Chromium's sandbox rules the launcher still confines but the worker fails to start with the browser's no-usable-sandbox report and leaves no browser process"
