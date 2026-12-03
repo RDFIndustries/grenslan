@@ -457,6 +457,33 @@ async def test_an_over_limit_inline_get_released_during_hashing_reports_released
 
 
 @pytest.mark.gate("R-G19")
+async def test_an_over_limit_inline_get_released_while_its_bytes_are_read_reports_released(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Released after verification, while the bytes are read: the answer is taken after that, not when hashed.
+    reading = asyncio.Event()
+    resume = asyncio.Event()
+    read_all = artifacts.Delivery.read_all
+
+    async def held_read_all(delivery: artifacts.Delivery) -> bytes:
+        reading.set()
+        await resume.wait()
+        return await read_all(delivery)
+
+    monkeypatch.setattr(artifacts.Delivery, "read_all", held_read_all)
+    descriptor = await publish(harness, b"\xff" * (MAX_OUTPUT_BYTES - 100))
+    getting = asyncio.create_task(get(harness, descriptor["uri"], delivery="inline"))
+    await asyncio.wait_for(reading.wait(), 10)
+    completed(await release(harness, descriptor["uri"]))
+    resume.set()
+    result = await asyncio.wait_for(getting, 10)
+    assert result.envelope is not None
+    assert REGISTRY.output_errors("artifact_get", result.envelope) == []
+    assert result.envelope["status"] == "partial", result.envelope
+    assert result.envelope["result"]["artifact"]["availability"] == "released"
+
+
+@pytest.mark.gate("R-G19")
 async def test_an_inline_get_whose_caller_disconnects_during_hashing_is_not_a_delivery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

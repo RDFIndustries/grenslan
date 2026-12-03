@@ -7,7 +7,7 @@
 | Architecture | v0.1, Revision 12, Checkpoint 011 during this preflight; Revision 13, Checkpoint 012 adds AD-434 (§3.8); Revision 14, Checkpoint 013 adds AD-435 (§11); Revision 15, Checkpoint 014 amends it (§12) |
 | PRP-002 | Adopted by the maintainer, 2026-11-28 (§10) |
 | Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2), direct HTTP(S) acquisition (§3; proposals in §3.8 approved) and browser runtime (§5; proposals in §5.9 approved). Deferred by the maintainer until the rest of PRP-002 is complete: alternative browser evaluation (PRP-002 §10). Adopted by the maintainer on 2026-12-02: the explicit artifact release contract amendment (§11), implemented in §11.9 |
-| Runtime acceptance | 12 verified, 80 partial, 37 unverified, of 129, after explicit artifact release (§11.9): T-508 to T-512 are partial; T-504 to T-507 stay partial: the browser provider (R04) passes the instance resolver to its workers, but no gate test yet shows the provider's use of it, and the inference endpoints (PRP-005) do not use it yet; T-425, T-428 and T-432 are partial ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
+| Runtime acceptance | 12 verified, 81 partial, 37 unverified, of 130, after explicit artifact release (§11.9) and released availability (§12): T-508 to T-513 are partial; T-504 to T-507 stay partial: the browser provider (R04) passes the instance resolver to its workers, but no gate test yet shows the provider's use of it, and the inference endpoints (PRP-005) do not use it yet; T-425, T-428 and T-432 are partial ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
 
 ## 1. Foundation checkpoint (R-G01)
 
@@ -1647,11 +1647,12 @@ An inline `artifact_get` that completes after its owner released the artifact du
 
 The `Artifact` schema's `availability` enum gains `released` in both copies of `TOOL_SCHEMAS.json`. The rule that an `available` artifact carries its media type, size and digest is unchanged; a released answer carries them too, from the descriptor the delivery found. `Citation` availability is unchanged: a citation of a released artifact resolves as not found.
 
-The store builds the answer's descriptor in `Delivery.current()` (`src/grenslan/service/artifacts.py`); the inline handler takes it after the re-check that follows hashing, for both the full and the partial answer (`src/grenslan/service/artifact_tools.py`).
+The store builds the answer's descriptor when it is asked for, so a release that lands while the bytes are read is reported too (`src/grenslan/service/artifacts.py`): the full answer takes it from `Delivery.complete()`, and the partial answer from `Delivery.current()`, both after the re-check that follows hashing (`src/grenslan/service/artifact_tools.py`).
 
 | Test | Shows |
 |---|---|
 | `tests/unit/service/test_artifact_tools.py::test_inline_get_released_during_hashing_still_returns_the_verified_bytes` | the full inline answer carries the verified bytes and `availability: released`, and validates against the output schema; the next lookup is `not_found` |
 | `tests/unit/service/test_artifact_tools.py::test_an_over_limit_inline_get_released_during_hashing_reports_released` | the over-limit answer is `partial`, omits the content and reports `availability: released` |
+| `tests/unit/service/test_artifact_tools.py::test_an_over_limit_inline_get_released_while_its_bytes_are_read_reports_released` | a release after verification, while the bytes are read, is reported as `released` in the partial answer |
 
 Validation at `5472c34` on this host: `uv run pytest tests/unit --ignore=tests/unit/network` 2216 passed; `uv run pytest tests/unit/network` 372 passed, 1 skipped; `uv run pytest tests/integration` 200 passed, 65 skipped; ruff and mypy clean. `scripts/gate-evidence.sh --milestone retrieval --gate R-G11 --gate R-G19 --gate R-G22 --gate R-G18` on a clean tree wrote `evidence/RETRIEVAL-GATES-2026-12-03-partial-2.md`: R-G11 12/0/1, R-G19 78/0/0, R-G22 24/0/4 and R-G18 1/0/0 (pass/fail/not run), each NOT RUN only through its recorded unverified entries; the tests not run need the browser runtime. T-513 is partial.

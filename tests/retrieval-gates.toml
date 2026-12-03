@@ -316,6 +316,10 @@ test = "tests/unit/service/test_artifact_tools.py::test_an_over_limit_inline_get
 asserts = "an over-limit inline artifact_get whose artifact its owner released while the bytes were verified answers partial with the descriptor reporting availability released"
 
 [[R-G19.negative]]
+test = "tests/unit/service/test_artifact_tools.py::test_an_over_limit_inline_get_released_while_its_bytes_are_read_reports_released"
+asserts = "an over-limit inline artifact_get whose artifact its owner released after verification, while the bytes were read, answers partial with the descriptor reporting availability released"
+
+[[R-G19.negative]]
 test = "tests/integration/ingress/test_artifacts_http.py::test_revocation_of_the_caller_during_hashing_of_an_over_limit_artifact_returns_no_descriptor"
 asserts = "a REST caller revoked while an over-limit artifact is verified gets 401 without the artifact's descriptor, while an authorized credential of the same owner gets the partial answer"
 
