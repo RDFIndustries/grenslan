@@ -8,8 +8,10 @@ Configuration (provider configuration schema, ``search`` and ``adapter_settings`
   are not used.
 - ``search.contact_url``: optional, bundled mode only. A value of the
   operator's choosing, passed unchanged to SearXNG's ``general.contact_url``,
-  which SearXNG puts in the User-Agent of engines that require a contact value
-  (``CONTACT_ENGINES``). Without it SearXNG does not load those engines.
+  which SearXNG appends to its own User-Agent. Every configured engine that
+  sends that User-Agent carries it (the list for the pinned build is in
+  ``grenslan.searxng.settings``). Without it SearXNG does not load the
+  engines in ``CONTACT_ENGINES``.
 - ``adapter_settings.categories``: the Grenslan categories these engines serve.
   Results are kept only if SearXNG reports the requested category for them.
 - ``adapter_settings.engine_timeout_ms``: SearXNG's per-engine timeout. It must
@@ -96,8 +98,9 @@ CATEGORIES: Mapping[str, str] = {
     "software": "it",
     "maps": "map",
 }
-# Engines that SearXNG loads only when general.contact_url is set (searx/engines/wikipedia.py,
-# wikidata.py and openstreetmap.py in the pinned build).
+# Engines that SearXNG refuses to load unless general.contact_url is set (their setup functions in
+# searx/engines/wikipedia.py, wikidata.py and openstreetmap.py in the pinned build). Other engines
+# also send the value, in SearXNG's own User-Agent, but load without it.
 CONTACT_ENGINES = frozenset({"wikipedia", "wikidata", "openstreetmap"})
 CONTACT_REASON = "the engine requires an operator contact (search.contact_url)"
 NOT_LOADED_REASON = "the search instance did not load this engine"

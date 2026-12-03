@@ -92,7 +92,20 @@ def test_a_contact_value_cannot_change_the_document_structure() -> None:
     assert settings["plugins"] == {}
 
 
-@pytest.mark.parametrize("value", ["", "x" * 513, "ops\r\nX-Injected: 1", "ops\x00", "ops\n"])
+UNUSABLE_CONTACTS = [
+    "",
+    "x" * 513,
+    "ops\r\nX-Injected: 1",
+    "ops\x00",
+    "ops\n",
+    "op\u00e9",
+    "ops\x85",
+    "ops\u00a0x",
+    "\U0001f600",
+]
+
+
+@pytest.mark.parametrize("value", UNUSABLE_CONTACTS)
 def test_an_unusable_contact_value_is_refused(value: str) -> None:
     with pytest.raises(ValueError, match="contact"):
         rendered(contact_url=value)

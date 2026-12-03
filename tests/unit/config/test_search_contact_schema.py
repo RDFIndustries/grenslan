@@ -36,7 +36,7 @@ def search_config(contact_url: str, *, deployment: str = "internal") -> dict[str
         "x" * 512,
     ],
 )
-def test_a_bundled_deployment_accepts_any_printable_contact_value(value: str) -> None:
+def test_a_bundled_deployment_accepts_any_printable_ascii_contact_value(value: str) -> None:
     validated = validate_provider_config(search_config(value), IMPLEMENTATIONS)
     assert validated.providers["searxng_local"]["search"]["contact_url"] == value
 
@@ -68,9 +68,13 @@ def test_an_external_deployment_without_a_contact_value_remains_valid() -> None:
         pytest.param("ops\texample", id="tab"),
         pytest.param("ops\x7fexample", id="delete"),
         pytest.param("ops@example.org\n", id="trailing-newline"),
+        pytest.param("op\u00e9rateur", id="accented-letter"),
+        pytest.param("ops\x85example", id="c1-control"),
+        pytest.param("ops\u00a0example", id="no-break-space"),
+        pytest.param("ops \U0001f600", id="emoji"),
     ],
 )
-def test_an_empty_overlong_or_control_character_value_is_rejected(value: str) -> None:
+def test_an_empty_overlong_or_non_ascii_value_is_rejected(value: str) -> None:
     with pytest.raises(ConfigValidationError) as excinfo:
         validate_provider_config(search_config(value), IMPLEMENTATIONS)
     assert {problem.location for problem in excinfo.value.problems} == {LOCATION}

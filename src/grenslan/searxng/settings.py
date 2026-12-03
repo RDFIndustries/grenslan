@@ -8,10 +8,15 @@ start), serves the JSON format only, turns off the limiter, image proxy and
 metrics, and sends all outgoing requests to the confined process's relay.
 
 ``contact_url`` is the operator's ``search.contact_url`` (PC-013). It becomes
-``general.contact_url``, which SearXNG appends to the User-Agent of engines
-that require a contact value (Wikipedia, Wikidata, OpenStreetMap); without it
-SearXNG does not load those engines. It is set only when configured: Grenslan
-never supplies a contact value of its own.
+``general.contact_url``, which SearXNG appends to its own User-Agent
+(``SearXNG/<version> <value>``). Every configured engine that sends that
+User-Agent carries it; in the bundled 2026.12.1 build these are
+``wikipedia``, ``wikidata``, ``base``, ``sourcehut``, ``photon``, ``marginalia``,
+``readerfunded``, ``unsplash``, ``archlinux`` and ``mwmbl``, and
+``openstreetmap`` on its Wikidata queries; ``keenable`` sends the same
+text in an ``X-Keenable-Title`` header. Wikipedia, Wikidata and OpenStreetMap are not loaded without it.
+It is set only when configured: Grenslan never supplies a contact value of
+its own.
 """
 
 from __future__ import annotations
@@ -21,8 +26,9 @@ import re
 from collections.abc import Sequence
 
 ENGINE_NAME = re.compile(r"^[a-z0-9][a-z0-9 ._-]{0,63}$")
-# The configuration schema's rule for search.contact_url: it is sent in an HTTP header.
-CONTACT_VALUE = re.compile(r"^[^\x00-\x1f\x7f]{1,512}$")
+# The configuration schema's rule for search.contact_url: printable ASCII and space, because it is
+# sent in an HTTP header.
+CONTACT_VALUE = re.compile(r"^[\x20-\x7e]{1,512}$")
 
 
 def render_settings(
@@ -46,7 +52,7 @@ def render_settings(
     general: dict[str, object] = {"enable_metrics": False}
     if contact_url is not None:
         if not CONTACT_VALUE.fullmatch(contact_url):
-            raise ValueError("the contact value must be 1 to 512 characters without control characters")
+            raise ValueError("the contact value must be 1 to 512 printable ASCII characters")
         general["contact_url"] = contact_url
     settings = {
         "use_default_settings": {"engines": {"keep_only": list(engines)}},
