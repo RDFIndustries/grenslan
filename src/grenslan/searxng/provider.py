@@ -11,7 +11,10 @@ Configuration (provider configuration schema, ``search`` and ``adapter_settings`
   which SearXNG appends to its own User-Agent. Every configured engine that
   sends that User-Agent carries it (the list for the pinned build is in
   ``grenslan.searxng.settings``). Without it SearXNG does not load the
-  engines in ``CONTACT_ENGINES``.
+  engines in ``CONTACT_ENGINES``. SearXNG strips a leading ``mailto:`` and
+  surrounding whitespace, so a value that is empty after that counts as absent
+  when the reason an engine did not load is chosen. The value is still
+  accepted and passed on unchanged.
 - ``adapter_settings.categories``: the Grenslan categories these engines serve.
   Results are kept only if SearXNG reports the requested category for them.
 - ``adapter_settings.engine_timeout_ms``: SearXNG's per-engine timeout. It must
@@ -26,8 +29,9 @@ Configuration (provider configuration schema, ``search`` and ``adapter_settings`
   network scope listing the engines' https destinations, without
   ``public_web``.
 
-In bundled mode, every health check reads the engines the instance actually
-loaded (PC-013). A configured engine it did not load is reported by name and
+In bundled mode, the engines the instance actually loaded are read at startup
+and on every explicit health refresh (PC-013); the service does not schedule
+health refreshes. A configured engine it did not load is reported by name and
 reason: as an issue of the health report (``degraded``), as a limitation of the
 ``search.query`` declaration and as an issue of every search, which then
 answers ``partial`` at best and is sent only to the loaded engines. With no
@@ -688,7 +692,7 @@ def create(instance: InstanceSettings) -> SearxngProvider:
         max_bytes,
         default_safe_search=adapter.get("default_safe_search"),
         default_language=adapter.get("default_language"),
-        contact_configured=contact_url is not None,
+        contact_configured=contact_url is not None and bool(contact_url.removeprefix("mailto:").strip()),
     )
 
 

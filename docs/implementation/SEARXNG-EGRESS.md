@@ -75,7 +75,7 @@ The behaviour, limits and command are described in SERVICE-CONFIGURATION.md §7b
 
 ## 6. SearXNG 2026.12.1 (2026-12-03)
 
-The bundled build moved to `2026.12.1+21ec6283b` (commit `21ec6283bd8708c3a8c732a6e3d2bcc232957bba`), the official image `searxng/searxng@sha256:d33fb80abb0cfc1fcb131d2d6eb85f9de0db11c6b0c37b173f2131611cc5566e`. Grenslan runs it on Python 3.15.2, the image's interpreter; the official image uses Python 3.14.8. Section 1 is the record for the earlier build and is not repeated here.
+The bundled build moved to `2026.12.1+21ec6283b` (commit `21ec6283bd8708c3a8c732a6e3d2bcc232957bba`), the official image `searxng/searxng@sha256:d33fb80abb0cfc1fcb131d2d6eb85f9de0db11c6b0c37b173f2131611cc5566e`. Grenslan runs it on Python 3.15.2, the interpreter of Grenslan's own image; SearXNG's official image uses Python 3.14.8. Section 1 is the record for the earlier build and is not repeated here.
 
 **Method.** The same `run.sh` and the same four settings files, unchanged, against the new official image. Executed 2026-12-03.
 

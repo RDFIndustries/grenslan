@@ -715,6 +715,14 @@ def test_a_bundled_deployment_passes_the_operator_contact_to_searxng() -> None:
     assert created._contact_configured is True
 
 
+@pytest.mark.parametrize("value", ["mailto:", "   ", "mailto:  "])
+def test_a_contact_that_searxng_reduces_to_nothing_counts_as_absent_for_the_reason(value: str) -> None:
+    created = searxng.create(instance(engines=("wikipedia",), extra_search={"contact_url": value}))
+    bundled = created._transport._bundled  # type: ignore[attr-defined]
+    assert bundled._settings.contact_url == value
+    assert created._contact_configured is False
+
+
 def test_a_bundled_deployment_without_a_contact_passes_none() -> None:
     created = searxng.create(instance())
     assert created._transport._bundled._settings.contact_url is None  # type: ignore[attr-defined]

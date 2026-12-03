@@ -158,7 +158,7 @@ SearXNG is a separately managed component (AD-423). It is not a Grenslan depende
 
 SearXNG itself: version `2026.12.1+21ec6283b`, commit `21ec6283bd8708c3a8c732a6e3d2bcc232957bba`, licence AGPL-3.0-or-later. The installed tree keeps the full source, including `LICENSE`, as the corresponding source for the bundled build (S6).
 
-Its environment, from installed metadata on 2026-12-03 (Python 3.15.2, Linux x86_64). Every version equals the official image `searxng/searxng@sha256:d33fb80abb0cfc1fcb131d2d6eb85f9de0db11c6b0c37b173f2131611cc5566e`, which runs the same commit on Python 3.14.8. Upstream SearXNG tests Python 3.11 to 3.14; on 3.15 it is verified only by Grenslan's own SearXNG tests and gates.
+Its environment, from installed metadata on 2026-12-03 (Python 3.15.2, Linux x86_64). Every version equals the official image `searxng/searxng@sha256:d33fb80abb0cfc1fcb131d2d6eb85f9de0db11c6b0c37b173f2131611cc5566e`, which runs the same commit on Python 3.14.8. SearXNG's own CI (`local/searxng/src/.github/workflows/integration.yml`) runs its tests on a matrix of Python 3.11, 3.12, 3.13 and 3.14, and its `setup.py` declares `python_requires=">=3.10"` with classifiers up to 3.13; on 3.15 it is verified only by Grenslan's own SearXNG tests and gates.
 
 | Package | Version | Declared licence |
 |---|---|---|
