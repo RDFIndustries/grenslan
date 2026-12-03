@@ -3,7 +3,9 @@
 Each test starts the HTTPS service under uvicorn and connects to its port.
 A client that offers only a classical group, or only TLS 1.2, is refused
 during the handshake; a refusal leaves the listener serving the next client
-and writes no warning or error trace to the server's logs.
+and writes no warning or error trace to the server's logs. The listener
+closes a refused handshake without sending a TLS alert, so a plain ``ssl``
+client reports an unexpected end of file (``ssl.SSLEOFError``).
 """
 
 from __future__ import annotations
@@ -83,7 +85,7 @@ async def test_a_classical_only_client_is_refused_at_the_handshake(
 ) -> None:
     classical = server.material.client_context()
     classical.set_groups("X25519")
-    with pytest.raises(ssl.SSLError):
+    with pytest.raises(ssl.SSLEOFError):
         await negotiated_group(server.port, classical)
     await assert_listener_serves(server)
     assert_no_warning_or_trace(server_logs)
@@ -94,7 +96,7 @@ async def test_a_tls_1_2_client_is_refused_at_the_handshake(
 ) -> None:
     tls_1_2 = ssl.create_default_context(cafile=str(server.material.ca_file))
     tls_1_2.maximum_version = ssl.TLSVersion.TLSv1_2
-    with pytest.raises(ssl.SSLError):
+    with pytest.raises(ssl.SSLEOFError):
         await negotiated_group(server.port, tls_1_2)
     await assert_listener_serves(server)
     assert_no_warning_or_trace(server_logs)

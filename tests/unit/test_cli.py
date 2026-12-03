@@ -9,9 +9,10 @@ import ssl
 from pathlib import Path
 
 import pytest
+import uvicorn
 import yaml
 
-from grenslan.cli import check_config, credential_new, main
+from grenslan.cli import check_config, credential_new, main, serve
 from grenslan.network.resolver import MAX_HOSTS_BYTES
 
 from fixture_providers import fixture_config
@@ -80,6 +81,7 @@ def test_check_config_loads_the_tls_pair(tmp_path: Path) -> None:
     assert "TLS" in err.getvalue()
 
 
+@pytest.mark.gate("F-G03")
 def test_check_config_reports_a_runtime_without_hybrid_groups(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(self: ssl.SSLContext, groups: str) -> None:
         raise ssl.SSLError("no such group")
@@ -88,6 +90,26 @@ def test_check_config_reports_a_runtime_without_hybrid_groups(tmp_path: Path, mo
     monkeypatch.setattr(ssl.SSLContext, "set_groups", refuse)
     out, err = io.StringIO(), io.StringIO()
     assert check_config(environ, out, err) == 1
+    report = err.getvalue()
+    assert ssl.OPENSSL_VERSION in report
+    assert len(report.strip().splitlines()) == 1
+    assert "Traceback" not in report
+
+
+@pytest.mark.gate("F-G03")
+def test_serve_refuses_to_start_on_a_runtime_without_hybrid_groups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(self: ssl.SSLContext, groups: str) -> None:
+        raise ssl.SSLError("no such group")
+
+    async def never_listen(self: uvicorn.Server, sockets: object = None) -> None:
+        raise AssertionError("the server started listening")
+
+    monkeypatch.setattr(ssl.SSLContext, "set_groups", refuse)
+    monkeypatch.setattr(uvicorn.Server, "startup", never_listen)
+    err = io.StringIO()
+    assert serve(environment(tmp_path), err) == 1
     report = err.getvalue()
     assert ssl.OPENSSL_VERSION in report
     assert len(report.strip().splitlines()) == 1
