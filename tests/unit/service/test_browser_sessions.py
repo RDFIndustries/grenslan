@@ -998,6 +998,7 @@ async def test_a_disconnect_reaching_a_provider_that_ignores_it_is_bounded_by_th
     assert_page(await h.navigate(session_id), session_id)
 
 
+@pytest.mark.gate("R-G06")
 async def test_a_long_page_title_is_omitted(providers_and_fake: Any) -> None:
     h = build(providers_and_fake)
     session_id = await h.open()
@@ -1008,6 +1009,7 @@ async def test_a_long_page_title_is_omitted(providers_and_fake: Any) -> None:
     assert answer.page.title is None
 
 
+@pytest.mark.gate("R-G06")
 async def test_a_page_title_with_a_control_character_is_omitted(providers_and_fake: Any) -> None:
     h = build(providers_and_fake)
     session_id = await h.open()

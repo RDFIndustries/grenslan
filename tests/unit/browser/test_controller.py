@@ -802,6 +802,7 @@ async def test_a_page_already_open_in_the_context_is_adopted_rather_than_duplica
     assert left.gotos[0][0] == f"{ALLOWED}/a"
 
 
+@pytest.mark.gate("R-G06")
 async def test_a_cancellation_during_the_load_answers_cancelled_long_before_the_deadline() -> None:
     controller, browser = await attached()
     page = await first_page(controller, browser)
