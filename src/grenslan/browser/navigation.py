@@ -9,10 +9,11 @@ browser's error; ``refused_hop`` names the outcome from the instance's
 
 from __future__ import annotations
 
+import ipaddress
 from collections.abc import Sequence
 
 from grenslan.network.errors import DestinationDenied
-from grenslan.network.policy import NetworkPolicy
+from grenslan.network.policy import NetworkPolicy, parse_origin
 from grenslan.providers.contract import Issue
 
 # Final statuses meaning access is restricted; the restriction is reported, never evaded.
@@ -28,14 +29,29 @@ def status_issue(status: int) -> Issue | None:
     return None
 
 
+def refused(policy: NetworkPolicy, url: str) -> bool:
+    """True when ``policy`` refuses ``url``, judging an IP-literal host by its address too.
+
+    ``check_url`` admits any host on port 443 under the public web, so a
+    literal such as ``https://127.0.0.1/`` passes it; the connection would
+    still be refused for its address. A literal is held to the address rule a
+    connection to it would get. Host names are not resolved.
+    """
+    try:
+        policy.check_url(url)
+        _, host, port = parse_origin(url)
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        return not NetworkPolicy.address_allowed(address, policy.connection_rule(host, port))
+    except DestinationDenied:
+        return True
+
+
 def refused_hop(policy: NetworkPolicy, urls: Sequence[str]) -> bool:
     """True when ``policy`` refuses any of ``urls``."""
-    for url in urls:
-        try:
-            policy.check_url(url)
-        except DestinationDenied:
-            return True
-    return False
+    return any(refused(policy, url) for url in urls)
 
 
 def remaining(deadline_monotonic: float, cap_s: float, now: float) -> float:

@@ -17,6 +17,7 @@ from typing import Any, Literal
 from grenslan.config.provider_config import validate_provider_config
 from grenslan.network.backend import system_resolver
 from grenslan.providers.contract import (
+    BrowserPage,
     BrowserSession,
     BrowserSessionRequest,
     CapabilityDeclaration,
@@ -26,6 +27,7 @@ from grenslan.providers.contract import (
     Health,
     Issue,
     LifecycleContext,
+    Navigation,
     Outcome,
     ProviderDescription,
     ProviderExecutionContext,
@@ -286,22 +288,30 @@ class FixtureBrowserProvider:
 
     ``events`` records session opens and closes and the provider's shutdown in
     order. ``lose(handle)`` makes a session behave as if its browser had crashed.
+    With ``navigating`` it also declares ``browser.navigate``: a navigation
+    answers the requested URL as a rendered page, after ``navigate_gate`` is set
+    when one is given.
     """
 
-    def __init__(self, provider_id: str, state: ProviderState = "ready") -> None:
+    def __init__(self, provider_id: str, state: ProviderState = "ready", *, navigating: bool = False) -> None:
         self.provider_id = provider_id
         self.state = state
+        self.navigating = navigating
         self.events: list[tuple[str, str]] = []
         self.open: set[str] = set()
         self.lost: set[str] = set()
+        self.navigate_gate: asyncio.Event | None = None
 
     def describe(self) -> ProviderDescription:
+        capabilities = [CapabilityDeclaration(capability="browser.session")]
+        if self.navigating:
+            capabilities.append(CapabilityDeclaration(capability="browser.navigate"))
         return ProviderDescription(
             implementation_id=FIXTURE_BROWSER_IMPLEMENTATION,
             family="browser",
             contract_version="1.0",
             implementation_version="0-test",
-            capabilities=(CapabilityDeclaration(capability="browser.session"),),
+            capabilities=tuple(capabilities),
             supported_platforms=("any",),
             dependency_manifest_id=FIXTURE_BROWSER_IMPLEMENTATION,
         )
@@ -330,6 +340,13 @@ class FixtureBrowserProvider:
         state: Literal["closed", "interrupted"] = "interrupted" if session in self.lost else "closed"
         return ProviderResult(outcome="completed", value=BrowserSession(session, state, "desktop"))
 
+    async def navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]:
+        self.events.append(("navigate", request.session))
+        if self.navigate_gate is not None:
+            await self.navigate_gate.wait()
+        page = BrowserPage(request.session, secrets.token_hex(8), request.url, "2026-12-02T10:00:00Z", True)
+        return ProviderResult(outcome="completed", value=page)
+
     def lose(self, handle: str) -> None:
         """Make ``handle``'s browser end as if it had crashed."""
         self.lost.add(handle)
@@ -341,16 +358,22 @@ class FixtureBrowserProvider:
 
 @dataclass
 class FixtureBrowsers:
-    """The fixture browser instances a registry creates, by provider ID; ``states`` sets an instance's health."""
+    """The fixture browser instances a registry creates, by provider ID; ``states`` sets an instance's health.
+
+    With ``navigating`` every instance also declares ``browser.navigate``.
+    """
 
     instances: dict[str, FixtureBrowserProvider] = field(default_factory=dict)
     states: dict[str, ProviderState] = field(default_factory=dict)
+    navigating: bool = False
 
     def implementation(self) -> Implementation:
         def create(settings: InstanceSettings) -> FixtureBrowserProvider:
             provider_id = settings.provider_id
             state = self.states.get(provider_id, "ready")
-            return self.instances.setdefault(provider_id, FixtureBrowserProvider(provider_id, state))
+            return self.instances.setdefault(
+                provider_id, FixtureBrowserProvider(provider_id, state, navigating=self.navigating)
+            )
 
         return Implementation(
             implementation_id=FIXTURE_BROWSER_IMPLEMENTATION,

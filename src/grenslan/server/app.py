@@ -73,6 +73,7 @@ _STATUS_BY_KIND = {
     DispatchKind.RATE_LIMITED: 429,
     DispatchKind.UNAVAILABLE: 503,
     DispatchKind.NOT_FOUND: 404,
+    DispatchKind.CONFLICT: 409,
 }
 
 

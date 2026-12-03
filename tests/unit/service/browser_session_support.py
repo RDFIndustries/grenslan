@@ -32,7 +32,7 @@ class FakeBrowser:
     """A browser provider that records its calls and can be held, failed, made to report a lost browser or not ready.
 
     A navigation answers with the requested URL as a fully rendered page, or an incomplete one with
-    ``incomplete_pages``; one on a handle in ``lost`` answers ``interrupted``.
+    ``incomplete_pages``, titled ``page_title``; one on a handle in ``lost`` answers ``interrupted``.
 
     With ``honour_cancellation`` a held create also ends, as ``cancelled``, when its cancellation is requested.
     """
@@ -47,6 +47,7 @@ class FakeBrowser:
         self.navigations: list[tuple[pc.Navigation, pc.ProviderExecutionContext]] = []
         self.navigate_gate: asyncio.Event | None = None
         self.incomplete_pages = False
+        self.page_title: str | None = "Fixture page"
         self.fail_create = False
         self.fail_close = False
         self.honour_cancellation = False
@@ -109,7 +110,7 @@ class FakeBrowser:
         if request.session in self.lost:
             return pc.ProviderResult("interrupted", None, (pc.Issue("interrupted", "the fake browser was lost"),))
         page = pc.BrowserPage(
-            request.session, PAGE_STATE, request.url, OBSERVED_AT, not self.incomplete_pages, "Fixture page"
+            request.session, PAGE_STATE, request.url, OBSERVED_AT, not self.incomplete_pages, self.page_title
         )
         return pc.ProviderResult("completed", page)
 

@@ -53,9 +53,11 @@ _NO_ASYNC = Issue(IssueCode.UNSUPPORTED_CAPABILITY, "asynchronous execution is n
 _DRAIN_POLL_SECONDS = 0.01
 # The tools whose not_found means an unknown or undisclosable object, answered as REST 404.
 _OBJECT_TOOLS = frozenset({
-    "operation_status", "operation_results", "operation_cancel", "browser_session_close", "artifact_get",
-    "artifact_release",
+    "operation_status", "operation_results", "operation_cancel", "browser_session_close", "browser_navigate",
+    "artifact_get", "artifact_release",
 })  # fmt: skip
+# Issues meaning the object's current state conflicts with the request, answered as REST 409.
+_CONFLICT_CODES = frozenset({IssueCode.CONFLICT, IssueCode.STALE_HANDLE})
 
 
 class AuthorizationPolicy(Protocol):
@@ -114,6 +116,7 @@ class DispatchKind(Enum):
     RATE_LIMITED = "rate_limited"
     UNAVAILABLE = "unavailable"
     NOT_FOUND = "not_found"
+    CONFLICT = "conflict"
 
 
 @dataclass(frozen=True, slots=True)
@@ -420,6 +423,12 @@ class ToolDispatcher:
             and all(issue.code is IssueCode.NOT_FOUND for issue in outcome.issues)
         ):
             kind = DispatchKind.NOT_FOUND
+        elif (
+            outcome.status is Status.FAILED
+            and outcome.issues
+            and all(issue.code in _CONFLICT_CODES for issue in outcome.issues)
+        ):
+            kind = DispatchKind.CONFLICT
         return DispatchResult(kind, request_id, self._envelope(tool, request_id, outcome))
 
     def _submit(self, tool: str, invocation: Invocation, principal: object | None) -> DispatchResult:

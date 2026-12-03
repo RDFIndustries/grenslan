@@ -393,6 +393,38 @@ async def test_not_found_close_maps_to_not_found_dispatch_kind(registry: ToolReg
     assert registry.output_errors("browser_session_close", outcome.envelope) == []
 
 
+NAVIGATION = {"browser_session_id": "bs_1", "url": "https://example.com/"}
+BUSY = Issue(IssueCode.CONFLICT, "another action is in progress on this browser session", retryable=True)
+STALE = Issue(IssueCode.STALE_HANDLE, "the page has changed")
+
+
+@pytest.mark.parametrize(
+    ("issues", "kind"),
+    [
+        ([BUSY], DispatchKind.CONFLICT),
+        ([STALE], DispatchKind.CONFLICT),
+        ([BUSY, STALE], DispatchKind.CONFLICT),
+        ([BUSY, Issue(IssueCode.PROVIDER_UNAVAILABLE, "the browser provider is not available")], DispatchKind.OUTCOME),
+        ([Issue(IssueCode.NOT_FOUND, "no such browser session")], DispatchKind.NOT_FOUND),
+    ],
+)
+async def test_conflict_outcomes_dispatch_as_conflict(
+    registry: ToolRegistry, issues: list[Issue], kind: DispatchKind
+) -> None:
+    handler = RecordingHandler(outcome=ToolOutcome(status=Status.FAILED, issues=issues))
+    outcome = await make(registry, {"browser_navigate": handler}).invoke("browser_navigate", NAVIGATION, CONTEXT)
+    assert outcome.kind is kind
+    assert outcome.envelope is not None
+    assert outcome.envelope["status"] == "failed"
+    assert registry.output_errors("browser_navigate", outcome.envelope) == []
+
+
+async def test_a_conflict_that_did_not_fail_is_an_ordinary_outcome(registry: ToolRegistry) -> None:
+    handler = RecordingHandler(outcome=ToolOutcome(status=Status.INTERRUPTED, issues=[BUSY]))
+    outcome = await make(registry, {"browser_navigate": handler}).invoke("browser_navigate", NAVIGATION, CONTEXT)
+    assert outcome.kind is DispatchKind.OUTCOME
+
+
 def test_admitted_sync_tool_without_a_handler_is_rejected_at_construction(registry: ToolRegistry) -> None:
     with pytest.raises(ValueError, match="admitted"):
         ToolDispatcher(

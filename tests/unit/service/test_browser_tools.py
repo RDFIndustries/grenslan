@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
 from browser_session_support import (
+    OBSERVED_AT,
+    PAGE_STATE,
     PROVIDER,
     FakeBrowser,
     browser_config,
@@ -19,9 +22,13 @@ from grenslan.contracts.registry import ToolRegistry
 from grenslan.network.backend import system_resolver
 from grenslan.providers.runtime import ProviderSet
 from grenslan.service.browser_sessions import BrowserSessionStore, browser_limits
-from grenslan.service.browser_tools import BrowserSessionCloseHandler, BrowserSessionCreateHandler
+from grenslan.service.browser_tools import (
+    BrowserNavigateHandler,
+    BrowserSessionCloseHandler,
+    BrowserSessionCreateHandler,
+)
 from grenslan.service.context import InvocationContext
-from grenslan.service.dispatch import ArgumentLimits, ToolDispatcher
+from grenslan.service.dispatch import ArgumentLimits, DispatchKind, ToolDispatcher
 from grenslan.service.profiles import profile_tools
 
 CONTEXT = InvocationContext(
@@ -29,7 +36,7 @@ CONTEXT = InvocationContext(
     user_id="user",
     agent_id="agent",
     instance_id="i-1",
-    permissions=frozenset({"browser_session_create", "browser_session_close"}),
+    permissions=frozenset({"browser_session_create", "browser_session_close", "browser_navigate"}),
 )
 
 
@@ -63,6 +70,7 @@ async def build(
         handlers={
             "browser_session_create": BrowserSessionCreateHandler(store, providers, config),
             "browser_session_close": BrowserSessionCloseHandler(store),
+            "browser_navigate": BrowserNavigateHandler(store, config),
         },
         policy=type("Allow", (), {"permits": lambda self, context, tool: True})(),
         profile=profile_tools("full"),
@@ -239,3 +247,125 @@ async def test_no_browser_provider_is_provider_unavailable() -> None:
         assert issue_codes(envelope) == ["provider_unavailable"]
     finally:
         await providers.shutdown()
+
+
+# browser_navigate
+
+
+async def open_session(setup: Setup) -> str:
+    created = await setup.call("browser_session_create", {})
+    return str(created["result"]["session"]["browser_session_id"])
+
+
+async def test_navigate_returns_the_canonical_page_shape(tools: Setup) -> None:
+    session_id = await open_session(tools)
+    envelope = await tools.call("browser_navigate", {"browser_session_id": session_id, "url": "https://example.com/a"})
+    assert envelope["status"] == "completed"
+    page = envelope["result"]["page"]
+    assert page["browser_session_id"] == session_id
+    assert page["url"] == "https://example.com/a"
+    assert page["title"] == "Fixture page"
+    assert page["observed_at"] == OBSERVED_AT.replace("Z", ".000Z")
+    assert page["complete"] is True
+    assert page["page_state_id"].startswith("ps_")
+    assert page["page_state_id"] != PAGE_STATE
+    assert "capture" not in page
+    assert tools.fake.handles[0] not in str(envelope)
+
+
+async def test_the_page_result_omits_an_empty_title(tools: Setup) -> None:
+    tools.fake.page_title = None
+    session_id = await open_session(tools)
+    envelope = await tools.call("browser_navigate", {"browser_session_id": session_id, "url": "https://example.com/"})
+    assert envelope["status"] == "completed"
+    assert "title" not in envelope["result"]["page"]
+
+
+async def test_wait_until_defaults_to_load(tools: Setup) -> None:
+    session_id = await open_session(tools)
+    await tools.call("browser_navigate", {"browser_session_id": session_id, "url": "https://example.com/"})
+    await tools.call(
+        "browser_navigate",
+        {"browser_session_id": session_id, "url": "https://example.com/", "wait_until": "selector", "selector": "#a"},
+    )
+    assert [(request.wait_until, request.selector) for request, _ in tools.fake.navigations] == [
+        ("load", None),
+        ("selector", "#a"),
+    ]
+
+
+@pytest.mark.parametrize("wait_until", [None, "load", "dom_ready"])
+async def test_a_selector_without_selector_readiness_is_invalid(tools: Setup, wait_until: str | None) -> None:
+    session_id = await open_session(tools)
+    arguments: dict[str, Any] = {"browser_session_id": session_id, "url": "https://example.com/", "selector": "#a"}
+    if wait_until is not None:
+        arguments["wait_until"] = wait_until
+    envelope = await tools.call("browser_navigate", arguments)
+    assert envelope["status"] == "failed"
+    assert [(i["code"], i["message"]) for i in envelope["issues"]] == [
+        ("invalid_request", "a selector applies only with wait_until selector")
+    ]
+    assert tools.fake.navigations == []
+
+
+async def test_a_selector_over_1024_characters_is_invalid(tools: Setup) -> None:
+    session_id = await open_session(tools)
+
+    def arguments(selector: str) -> dict[str, Any]:
+        return {
+            "browser_session_id": session_id,
+            "url": "https://example.com/",
+            "wait_until": "selector",
+            "selector": selector,
+        }
+
+    accepted = await tools.call("browser_navigate", arguments("a" * 1024))
+    assert accepted["status"] == "completed"
+    refused = await tools.call("browser_navigate", arguments("a" * 1025))
+    assert refused["status"] == "failed"
+    assert [(i["code"], i["message"]) for i in refused["issues"]] == [
+        ("invalid_request", "the selector is longer than 1024 characters")
+    ]
+    assert len(tools.fake.navigations) == 1
+
+
+@pytest.mark.parametrize("url", ["https://example.com:8443/", "https://127.0.0.1/", "https://[::ffff:127.0.0.1]/"])
+async def test_a_url_outside_the_network_scope_is_refused_before_the_browser(tools: Setup, url: str) -> None:
+    session_id = await open_session(tools)
+    envelope = await tools.call("browser_navigate", {"browser_session_id": session_id, "url": url})
+    assert envelope["status"] == "failed"
+    assert [(i["code"], i["message"]) for i in envelope["issues"]] == [
+        ("access_restricted", "the destination is not permitted by the browser's network scope")
+    ]
+    assert tools.fake.navigations == []
+
+
+async def test_navigate_of_an_unknown_session_is_not_found(tools: Setup) -> None:
+    result = await tools.dispatcher.invoke(
+        "browser_navigate", {"browser_session_id": "bs_unknown", "url": "https://example.com/"}, CONTEXT
+    )
+    assert result.kind is DispatchKind.NOT_FOUND
+    assert result.envelope is not None
+    closed = await tools.call("browser_session_close", {"browser_session_id": "bs_unknown"})
+    assert result.envelope["issues"] == closed["issues"]
+    assert issue_codes(result.envelope) == ["not_found"]
+    assert tools.fake.navigations == []
+
+
+async def test_a_navigation_during_another_is_a_conflict(tools: Setup) -> None:
+    session_id = await open_session(tools)
+    tools.fake.navigate_gate = asyncio.Event()
+    arguments = {"browser_session_id": session_id, "url": "https://example.com/"}
+    first = asyncio.ensure_future(tools.dispatcher.invoke("browser_navigate", arguments, CONTEXT))
+    while not tools.fake.navigations:
+        await asyncio.sleep(0)
+    second = await tools.dispatcher.invoke("browser_navigate", arguments, CONTEXT)
+    tools.fake.navigate_gate.set()
+    finished = await first
+    assert second.kind is DispatchKind.CONFLICT
+    assert second.envelope is not None
+    assert second.envelope["status"] == "failed"
+    assert issue_codes(second.envelope) == ["conflict"]
+    assert ToolRegistry.load().output_errors("browser_navigate", second.envelope) == []
+    assert finished.kind is DispatchKind.OUTCOME
+    assert len(tools.fake.navigations) == 1

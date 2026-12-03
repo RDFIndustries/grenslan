@@ -67,7 +67,12 @@ from grenslan.service.admission import Admission
 from grenslan.service.artifact_tools import ArtifactGetHandler, ArtifactReleaseHandler, artifacts_note, release_note
 from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactSettings, ArtifactStore
 from grenslan.service.browser_sessions import BrowserSessionStore, browser_limits, session_limits_note
-from grenslan.service.browser_tools import BrowserSessionCloseHandler, BrowserSessionCreateHandler
+from grenslan.service.browser_tools import (
+    BrowserNavigateHandler,
+    BrowserSessionCloseHandler,
+    BrowserSessionCreateHandler,
+    navigation_note,
+)
 from grenslan.service.budget import ByteBudget
 from grenslan.service.capabilities import CapabilitiesHandler, public_limits
 from grenslan.service.context import InvocationContext
@@ -87,13 +92,14 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "operation_cancel": (),
     "browser_session_create": ("browser.session",),
     "browser_session_close": ("browser.session",),
+    "browser_navigate": ("browser.navigate",),
     "artifact_get": (),
     "artifact_release": (),
 }
 ASYNC_TOOLS = frozenset({"web_search", "image_search"})
 # Synchronous tools that still take an admission slot, a deadline and drain tracking.
 ADMITTED_SYNC_TOOLS = frozenset({
-    "browser_session_create", "browser_session_close", "artifact_get", "artifact_release",
+    "browser_session_create", "browser_session_close", "browser_navigate", "artifact_get", "artifact_release",
 })  # fmt: skip
 
 
@@ -238,6 +244,7 @@ async def run_service(
                     "image_search": cleaner.statement,
                     "browser_session_create": session_note,
                     "browser_session_close": session_note,
+                    "browser_navigate": navigation_note,
                     "artifact_get": artifact_note,
                     "artifact_release": release_note,
                 },
@@ -275,6 +282,7 @@ async def run_service(
                 "operation_cancel": OperationCancelHandler(operations),
                 "browser_session_create": BrowserSessionCreateHandler(sessions, providers, validated.providers),
                 "browser_session_close": BrowserSessionCloseHandler(sessions),
+                "browser_navigate": BrowserNavigateHandler(sessions, validated.providers),
                 "artifact_get": ArtifactGetHandler(artifacts, limits),
                 "artifact_release": ArtifactReleaseHandler(artifacts),
             }

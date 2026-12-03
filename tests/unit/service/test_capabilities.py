@@ -14,6 +14,7 @@ from grenslan.network.backend import system_resolver
 from grenslan.providers.contract import CapabilityDeclaration
 from grenslan.providers.registry import ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
+from grenslan.server.runner import TOOL_REQUIREMENTS
 from grenslan.service.browser_sessions import browser_limits, session_limits_note
 from grenslan.service.capabilities import ASYNC_SUPPORTED, CapabilitiesHandler, public_limits
 from grenslan.service.context import InvocationContext
@@ -267,10 +268,11 @@ def test_every_handler_needs_declared_requirements() -> None:
 
 
 async def browsers_for(
-    browsers: dict[str, dict[str, Any]], *, disabled: tuple[str, ...] = ()
+    browsers: dict[str, dict[str, Any]], *, disabled: tuple[str, ...] = (), navigating: bool = False
 ) -> tuple[ProviderSet, Any]:
     fixtures = FixtureSet()
-    registry = ImplementationRegistry([fixtures.implementation(), FixtureBrowsers().implementation()])
+    browser_implementation = FixtureBrowsers(navigating=navigating).implementation()
+    registry = ImplementationRegistry([fixtures.implementation(), browser_implementation])
     raw = with_fixture_browsers(fixture_config("primary"), browsers, disabled=disabled)
     config = validate_provider_config(raw, registry.specs())
     return await ProviderSet.start(config, registry, resolver=system_resolver), config
@@ -328,3 +330,20 @@ async def test_advertised_leaves_out_only_tools_no_enabled_provider_declares() -
     assert handler.advertised("web_search")
     assert not handler.advertised("image_search")
     assert not handler.advertised("web_open")
+
+
+@pytest.mark.gate("F-G16", "R-G24")
+@pytest.mark.parametrize("navigating", [False, True])
+async def test_browser_navigate_is_advertised_only_with_a_navigating_provider(navigating: bool) -> None:
+    providers, config = await browsers_for({"browser_a": fixture_browser_settings()}, navigating=navigating)
+    handler = CapabilitiesHandler(
+        registry=REGISTRY,
+        providers=providers,
+        requirements=TOOL_REQUIREMENTS,
+        profile_name="full",
+        profile=profile_tools("full"),
+        limits=public_limits(config),
+    )
+    assert handler.advertised("browser_session_create")
+    assert handler.advertised("browser_navigate") is navigating
+    await providers.shutdown()

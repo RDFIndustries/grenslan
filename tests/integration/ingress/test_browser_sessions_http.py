@@ -2,8 +2,8 @@
 
 The service is started from files on disk with a fixture browser provider that
 keeps its sessions in memory, so these tests cover the wiring of the session
-store, the two tools, capability discovery, revocation and shutdown without
-starting a browser.
+store, the session and navigation tools, capability discovery, conflicts,
+revocation and shutdown without starting a browser.
 """
 
 from __future__ import annotations
@@ -42,8 +42,8 @@ pytestmark = pytest.mark.integration
 MCP_VERSION = "2026-07-28"
 BROWSER = "browser_a"
 SESSION_TOOLS = ("browser_session_create", "browser_session_close")
-# browser_navigate is granted to show that a permitted but unimplemented browser tool is not advertised.
-PERMISSIONS = ["capabilities_get", "browser_navigate", *SESSION_TOOLS]
+NAVIGATE = "browser_navigate"
+PERMISSIONS = ["capabilities_get", NAVIGATE, *SESSION_TOOLS]
 REGISTRY = ToolRegistry.load()
 
 
@@ -65,10 +65,10 @@ CREDENTIALS = {"app-x": credential("app-x"), "app-y": credential("app-y")}
 
 
 def deployment(
-    tmp_path: Path, *, browser: bool = True, state: ProviderState = "ready"
+    tmp_path: Path, *, browser: bool = True, state: ProviderState = "ready", navigating: bool = False
 ) -> tuple[Deployment, FixtureBrowsers]:
     tmp_path.mkdir(parents=True, exist_ok=True)
-    browsers = FixtureBrowsers(states={BROWSER: state})
+    browsers = FixtureBrowsers(states={BROWSER: state}, navigating=navigating)
     running = Deployment(tmp_path, FixtureSet(), implementations=[browsers.implementation()])
     settings = fixture_browser_settings(max_sessions=16, max_sessions_per_application=8, max_sessions_per_context=4)
     running.write_providers(with_fixture_browsers(fixture_config(), {BROWSER: settings} if browser else {}))
@@ -256,8 +256,9 @@ async def test_browser_tools_are_listed_only_when_a_browser_provider_is_configur
         listed, entries = await discovered(with_browser)
     assert set(SESSION_TOOLS) <= set(listed)
     assert all(entries[tool]["status"] == "enabled" for tool in SESSION_TOOLS)
-    assert "browser_navigate" not in listed
-    assert entries["browser_navigate"]["status"] == "unsupported"
+    # The provider does not declare browser.navigate, so navigation is not offered.
+    assert NAVIGATE not in listed
+    assert entries[NAVIGATE]["status"] == "disabled"
 
     without_browser, _ = deployment(tmp_path / "without", browser=False)
     async with without_browser.running():
@@ -315,3 +316,77 @@ async def test_shutdown_closes_open_sessions_before_providers_stop(tmp_path: Pat
     assert events[-1] == ("shutdown", "")
     assert {handle for event, handle in events[:-1] if event == "close"} == handles
     assert provider(browsers).open == set()
+
+
+NAVIGATION_NOTE = (
+    "Navigation waits for load unless wait_until says otherwise; selectors are standard CSS matched in the main "
+    "frame (at most 1024 characters); each session has one page; navigation is bounded by the request deadline and "
+    "the browser's navigation timeout."
+)
+
+
+@pytest.mark.gate("R-G24")
+async def test_browser_navigate_is_listed_with_a_navigating_provider(tmp_path: Path) -> None:
+    service, _ = deployment(tmp_path, navigating=True)
+    async with service.running():
+        listed, entries = await discovered(service)
+    assert NAVIGATE in listed
+    assert entries[NAVIGATE]["status"] == "enabled"
+    assert NAVIGATION_NOTE in entries[NAVIGATE]["limitations"]
+
+
+async def navigation_started(browsers: FixtureBrowsers) -> None:
+    async with asyncio.timeout(5):
+        while not any(event == "navigate" for event, _ in provider(browsers).events):
+            await asyncio.sleep(0.01)
+
+
+def conflict_issues(envelope: dict[str, Any]) -> list[tuple[str, str]]:
+    return [(issue["code"], issue["message"]) for issue in envelope["issues"]]
+
+
+BUSY = [("conflict", "another action is in progress on this browser session")]
+
+
+@pytest.mark.gate("R-G06")
+async def test_rest_answers_409_for_a_conflict(tmp_path: Path) -> None:
+    service, browsers = deployment(tmp_path, navigating=True)
+    async with service.running() as http:
+        session_id = await create(http, "app-x")
+        provider(browsers).navigate_gate = gate = asyncio.Event()
+        arguments = {"browser_session_id": session_id, "url": "https://example.com/"}
+        first = asyncio.create_task(call(http, "app-x", NAVIGATE, arguments))
+        await navigation_started(browsers)
+        second = await call(http, "app-x", NAVIGATE, arguments)
+        gate.set()
+        finished = await first
+    assert second.status_code == 409
+    assert second.json()["status"] == "failed"
+    assert conflict_issues(second.json()) == BUSY
+    assert finished.status_code == 200
+    page = finished.json()["result"]["page"]
+    assert (page["browser_session_id"], page["url"], page["complete"]) == (session_id, "https://example.com/", True)
+
+
+@pytest.mark.gate("R-G06")
+async def test_mcp_answers_a_conflict_as_a_tool_result(tmp_path: Path) -> None:
+    service, browsers = deployment(tmp_path, navigating=True)
+    async with service.running(), mcp(service, "app-x") as client:
+        created = await client.call_tool("browser_session_create", {})
+        assert created.structured_content is not None
+        session_id = created.structured_content["result"]["session"]["browser_session_id"]
+        provider(browsers).navigate_gate = gate = asyncio.Event()
+        arguments = {"browser_session_id": session_id, "url": "https://example.com/"}
+        first = asyncio.create_task(client.call_tool(NAVIGATE, arguments))
+        await navigation_started(browsers)
+        second = await client.call_tool(NAVIGATE, arguments)
+        gate.set()
+        finished = await first
+    envelope = second.structured_content
+    assert envelope is not None
+    assert REGISTRY.output_errors(NAVIGATE, envelope) == []
+    assert second.is_error is True
+    assert envelope["status"] == "failed"
+    assert conflict_issues(envelope) == BUSY
+    assert finished.structured_content is not None
+    assert finished.structured_content["status"] == "completed"
