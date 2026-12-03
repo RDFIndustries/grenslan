@@ -10,7 +10,7 @@ Configuration is fixture configuration only; no secrets are recorded.
 
 | Fact | Value |
 |---|---|
-| timestamp_utc | 2026-12-02T23:41:23Z |
+| timestamp_utc | 2026-12-03T00:04:45Z |
 | os | Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39 |
 | kernel | 5.15.167.4-microsoft-standard-WSL2 |
 | python | 3.12.3 |
@@ -22,7 +22,7 @@ Configuration is fixture configuration only; no secrets are recorded.
 | httpx2 | 2.16.2 |
 | mcp_protocol_revision | 2026-07-28 |
 | searxng_build | 2026.9.21+df67eb6c2 |
-| git_commit | 4479114c5bbefe01c0a239414e3e89cceb81bdc3 |
+| git_commit | 472e84ea0dc8e7f22f22ef6b871e22bc1b5e4046 |
 | git_tree_clean | yes |
 
 ## Summary
@@ -31,7 +31,7 @@ Configuration is fixture configuration only; no secrets are recorded.
 |---|---|---|---|
 | R-G11 | NOT RUN | 12 / 0 / 1 | T-420: NOT RUN (unverified), T-424–425: NOT RUN (unverified), T-432: NOT RUN (unverified) |
 | R-G18 | NOT RUN | 1 / 0 / 0 | T-437–438: NOT RUN (unverified), T-399: NOT RUN (unverified) |
-| R-G19 | NOT RUN | 73 / 0 / 0 | T-417: NOT RUN (unverified), T-439–440: NOT RUN (unverified), T-497–498: NOT RUN (unverified) |
+| R-G19 | NOT RUN | 77 / 0 / 0 | T-417: NOT RUN (unverified), T-439–440: NOT RUN (unverified), T-497–498: NOT RUN (unverified) |
 | R-G22 | NOT RUN | 24 / 0 / 4 | T-424: NOT RUN (unverified), T-436: NOT RUN (unverified), T-439–440: NOT RUN (unverified), T-445: NOT RUN (unverified) |
 
 ## R-G11: NOT RUN
@@ -143,6 +143,7 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/integration/ingress/test_artifacts_http.py::test_a_stalled_get_is_aborted_but_a_slow_one_has_no_total_deadline` | PASS | — |
 | `tests/integration/ingress/test_artifacts_http.py::test_revocation_during_hashing_is_answered_before_any_bytes` | PASS | — |
 | `tests/integration/ingress/test_artifacts_http.py::test_revocation_of_the_caller_during_inline_hashing_returns_no_bytes` | PASS | — |
+| `tests/integration/ingress/test_artifacts_http.py::test_revocation_of_the_caller_during_hashing_of_an_over_limit_artifact_returns_no_descriptor` | PASS | — |
 | `tests/integration/ingress/test_artifacts_http.py::test_an_artifact_that_expires_during_hashing_is_answered_as_expired` | PASS | — |
 | `tests/integration/ingress/test_artifacts_http.py::test_rest_release_is_owner_only_and_hides_the_artifact_on_every_path` | PASS | — |
 | `tests/integration/ingress/test_artifacts_http.py::test_release_during_an_https_download_lets_it_finish` | PASS | — |
@@ -178,6 +179,9 @@ Tests (the description states what each asserts, including what must not happen)
 | `tests/unit/service/test_artifact_tools.py::test_inline_get_released_during_hashing_still_returns_the_verified_bytes` | PASS | — |
 | `tests/unit/service/test_artifact_tools.py::test_inline_get_ended_during_hashing_is_refused_without_bytes[expired-issue0]` | PASS | — |
 | `tests/unit/service/test_artifact_tools.py::test_inline_get_ended_during_hashing_is_refused_without_bytes[revoked-issue1]` | PASS | — |
+| `tests/unit/service/test_artifact_tools.py::test_an_over_limit_inline_get_ended_during_hashing_returns_no_descriptor[expired-issue0]` | PASS | — |
+| `tests/unit/service/test_artifact_tools.py::test_an_over_limit_inline_get_ended_during_hashing_returns_no_descriptor[revoked-issue1]` | PASS | — |
+| `tests/unit/service/test_artifact_tools.py::test_an_inline_get_whose_caller_disconnects_during_hashing_is_not_a_delivery` | PASS | — |
 | `tests/unit/service/test_artifact_tools.py::test_only_the_owner_releases_and_others_see_not_found` | PASS | — |
 | `tests/unit/service/test_artifact_tools.py::test_released_artifact_is_not_found_on_every_path[reference]` | PASS | — |
 | `tests/unit/service/test_artifact_tools.py::test_released_artifact_is_not_found_on_every_path[inline]` | PASS | — |
@@ -210,6 +214,9 @@ Tests (the description states what each asserts, including what must not happen)
 
 Negative assertions (tests asserting that something must not happen):
 
+- `tests/unit/service/test_artifact_tools.py::test_an_inline_get_whose_caller_disconnects_during_hashing_is_not_a_delivery`: an inline artifact_get whose caller goes away while the bytes are verified is not completed and is not counted as a delivery: with no grace, the artifact is still available (PASS)
+- `tests/unit/service/test_artifact_tools.py::test_an_over_limit_inline_get_ended_during_hashing_returns_no_descriptor`: an over-limit inline artifact_get whose artifact expired or was removed while its bytes were verified answers the expiry or not_found issue, not a partial answer with the descriptor (PASS)
+- `tests/integration/ingress/test_artifacts_http.py::test_revocation_of_the_caller_during_hashing_of_an_over_limit_artifact_returns_no_descriptor`: a REST caller revoked while an over-limit artifact is verified gets 401 without the artifact's descriptor, while an authorized credential of the same owner gets the partial answer (PASS)
 - `tests/integration/ingress/test_artifacts_http.py::test_revocation_of_the_caller_during_inline_hashing_returns_no_bytes`: a REST caller of inline artifact_get revoked while the bytes are verified gets 401 with no bytes and no delivery counted, while an authorized credential of the same owner gets the text (PASS)
 - `tests/integration/ingress/test_artifacts_mcp.py::test_revocation_of_the_caller_during_inline_hashing_returns_no_bytes`: an MCP tools/call of inline artifact_get whose caller is revoked while the bytes are verified answers the revocation error with no bytes, while an authorized credential of the same owner gets the text (PASS)
 - `tests/integration/ingress/test_artifacts_http.py::test_get_by_another_application_or_user_or_unknown_id_is_the_same_404`: another application's artifact, another user's, an unknown ID and a forged ID answer the same 404 over HTTPS (PASS)
