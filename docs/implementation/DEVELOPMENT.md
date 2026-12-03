@@ -5,7 +5,7 @@ This describes the local development workflow for the v0.1 foundation milestone.
 ## Requirements
 
 - Linux (the foundation reference environment is Ubuntu 24.04, x86_64).
-- Python 3.12. `pyproject.toml` declares `requires-python = ">=3.12,<3.13"`.
+- Python 3.15.2 with OpenSSL 3.5.9 or later. `pyproject.toml` declares `requires-python = ">=3.15,<3.16"`, and the repository's `.python-version` file selects 3.15.2. uv's managed CPython carries its own OpenSSL, so `uv python install 3.15.2` provides both without changing the system Python or OpenSSL. Check them with `.venv/bin/python -c "import ssl, sys; print(sys.version.split()[0], ssl.OPENSSL_VERSION)"`.
 - uv 0.13.10 or a later 0.13 release. `pyproject.toml` enforces this through `[tool.uv] required-version`, so an older uv refuses to operate on the project. Upgrade a standalone uv installation with `uv self update`.
 - OpenSSL command-line tool, only for the preflight scripts that create throwaway test certificates.
 
@@ -56,7 +56,7 @@ An existing report is never overwritten. A second run on the same date writes `.
 Integration tests of the bundled SearXNG process need SearXNG installed in a separate environment, and unprivileged user and network namespaces:
 
 ```sh
-packaging/searxng/install.sh local/searxng /usr/bin/python3.12   # fetches the pinned commit and locked dependencies
+packaging/searxng/install.sh local/searxng python3.15   # fetches the pinned commit and locked dependencies
 unshare -rn true && echo "namespaces available"
 ```
 
@@ -75,7 +75,7 @@ When a package with compiled code changes, refresh the notices from a runtime-on
 
 ```sh
 python3 -I packaging/notices/notices.py collect --cache ~/.cache/grenslan-notices \
-  --site-packages RUNTIME_VENV/lib/python3.12/site-packages local/searxng/venv/lib/python3.12/site-packages
+  --site-packages RUNTIME_VENV/lib/python3.15/site-packages local/searxng/venv/lib/python3.15/site-packages
 ```
 
 ## Running the service

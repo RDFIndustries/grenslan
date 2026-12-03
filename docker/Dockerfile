@@ -8,7 +8,7 @@
 #
 # Run it with Grenslan's seccomp profile; see docker/README.md.
 
-ARG PYTHON_IMAGE=python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+ARG PYTHON_IMAGE=python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f
 
 FROM ${UV_IMAGE} AS uv
@@ -37,18 +37,18 @@ RUN uv export --frozen --no-dev --no-emit-project --format requirements-txt --ou
     && uv pip install --python /opt/grenslan/venv/bin/python --no-deps --compile-bytecode /tmp/wheel/grenslan-*.whl
 
 # SearXNG: pinned source and hash-locked environment, as a separate component. pip is removed afterwards.
-RUN packaging/searxng/install.sh /opt/grenslan/searxng /usr/local/bin/python3.12 \
+RUN packaging/searxng/install.sh /opt/grenslan/searxng /usr/local/bin/python3.15 \
     && /opt/grenslan/searxng/venv/bin/python -m pip uninstall --yes --quiet pip
 
 # Notices: fail the build unless the committed notices cover exactly what is installed.
 RUN python3 -I packaging/notices/notices.py check --site-packages \
-        /opt/grenslan/venv/lib/python3.12/site-packages \
-        /opt/grenslan/searxng/venv/lib/python3.12/site-packages \
+        /opt/grenslan/venv/lib/python3.15/site-packages \
+        /opt/grenslan/searxng/venv/lib/python3.15/site-packages \
     && doc=/opt/doc \
     && python3 -I packaging/notices/notices.py copy-python \
-        --site-packages /opt/grenslan/venv/lib/python3.12/site-packages --output $doc/python/grenslan \
+        --site-packages /opt/grenslan/venv/lib/python3.15/site-packages --output $doc/python/grenslan \
     && python3 -I packaging/notices/notices.py copy-python \
-        --site-packages /opt/grenslan/searxng/venv/lib/python3.12/site-packages --output $doc/python/searxng \
+        --site-packages /opt/grenslan/searxng/venv/lib/python3.15/site-packages --output $doc/python/searxng \
     && cp -r packaging/notices/native packaging/notices/crates.txt $doc/ \
     && mkdir $doc/searxng \
     && cp /opt/grenslan/searxng/src/LICENSE /opt/grenslan/searxng/SOURCE $doc/searxng/ \

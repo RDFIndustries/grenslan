@@ -6,11 +6,11 @@ readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "RDF Industries, Inc." }]
-requires-python = ">=3.12,<3.13"
+requires-python = ">=3.15,<3.16"
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Operating System :: POSIX :: Linux",
-    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.15",
     "Typing :: Typed",
 ]
 # Direct runtime dependencies are pinned exactly; versions and licences are
@@ -79,7 +79,7 @@ xfail_strict = true
 
 [tool.ruff]
 line-length = 120
-target-version = "py312"
+target-version = "py315"
 src = ["src", "tests"]
 # docs/ holds adopted declaration files and disposable preflight scripts, not package code.
 extend-exclude = ["docs"]
@@ -96,6 +96,6 @@ known-local-folder = ["minimal_requests", "config_fixtures", "tls_fixtures", "in
 "src/grenslan/providers/contract.py" = ["UP040"]
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.15"
 strict = true
 files = ["src", "tests", "scripts"]

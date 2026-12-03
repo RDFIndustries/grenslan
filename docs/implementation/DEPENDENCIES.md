@@ -1,6 +1,6 @@
 # Grenslan dependency inventory
 
-Generated 2026-11-26 from the installed metadata of a `uv sync --locked` environment (Python 3.12.3, Linux x86_64) at the commit that introduced `uv.lock`, and updated when a dependency changes. Licences are as declared in each package's metadata (`License-Expression`, else trove classifiers). Declared metadata is a starting point for licence review, not a substitute for it.
+Generated from the installed metadata of a `uv sync --locked` environment, first on 2026-11-26 at the commit that introduced `uv.lock`, and updated when a dependency changes. Last regenerated 2026-12-03 on Python 3.15.2, Linux x86_64; every version and declared licence was unchanged from the Python 3.12.3 environment. Licences are as declared in each package's metadata (`License-Expression`, else trove classifiers). Declared metadata is a starting point for licence review, not a substitute for it.
 
 Runtime packages are those `uv export --no-dev` includes. Dev packages are needed only for linting, type checking and tests and are not distributed with the service.
 
@@ -72,7 +72,7 @@ Runtime packages are those `uv export --no-dev` includes. Dev packages are neede
 - `typing_extensions` is PSF-2.0.
 - `cryptography` is a direct runtime dependency: `grenslan tls new` uses it to issue a private CA and server certificate, and tests use it for throwaway TLS material. It was already locked at the same version through `mcp` and `pyjwt[crypto]`, so no package was added.
 - `httpx2` is also declared as a direct dev dependency, at the version already locked for runtime. Tests use it as the HTTPS and MCP client. It adds no package to the lock.
-- `pyyaml` (added for the operator configuration loader, PC-059) has no dependencies and ships CPython 3.12 manylinux wheels for x86_64 and aarch64. Only its safe loader is used, behind `grenslan.config.yaml_loader`, which additionally rejects duplicate keys, every explicit tag, anchors, aliases and merge keys.
+- `pyyaml` (added for the operator configuration loader, PC-059) has no dependencies and ships CPython 3.15 manylinux wheels for x86_64 and aarch64. Only its safe loader is used, behind `grenslan.config.yaml_loader`, which additionally rejects duplicate keys, every explicit tag, anchors, aliases and merge keys.
 - `pyjwt` (with its `crypto` extra, which uses `cryptography`) is a direct dependency for validating OAuth access tokens. It was already locked at the same version through `mcp`, so no package was added. Only the RS256 and ES256 verification paths are used, with keys supplied as configuration; PyJWT's key-set fetching client is not used.
 - SearXNG (AGPL-3.0) is not a Python dependency of this package. Its distribution and corresponding-source obligations are tracked separately in the validation record.
 - Not yet reviewed: licence texts and notice files that must ship in the container, and security advisories for each pinned version.

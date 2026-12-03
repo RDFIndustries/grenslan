@@ -123,7 +123,7 @@ def installed(directory: Path) -> Path:
     if built.returncode != 0:
         pytest.skip(f"BLOCKED: the wheel could not be built offline: {built.stderr.strip()[-300:]}")
     venv = directory / "venv"
-    created = run(["uv", "venv", "--offline", "--python", "3.12", str(venv)])
+    created = run(["uv", "venv", "--offline", "--python", "3.15", str(venv)])
     assert created.returncode == 0, created.stderr
     python = str(venv / "bin" / "python")
     dependencies = run(

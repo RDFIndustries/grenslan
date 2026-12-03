@@ -62,12 +62,12 @@ docker run --rm --network none "${as_me[@]}" -e UV_OFFLINE=1 "$tools" sh -euc '
 result $? "Grenslan installs with no network from the hash-verified wheelhouse"
 
 docker run --rm --network none "${as_me[@]}" -e SEARXNG_GIT_URL=/work/searxng.git -e PIP_NO_INDEX=1 \
-    -e PIP_FIND_LINKS=/work/wheels/searxng "$tools" packaging/searxng/install.sh /work/opt/searxng /usr/local/bin/python3.12 \
+    -e PIP_FIND_LINKS=/work/wheels/searxng "$tools" packaging/searxng/install.sh /work/opt/searxng /usr/local/bin/python3.15 \
     >/dev/null
 result $? "SearXNG installs with no network from the local mirror (commit verified) and wheelhouse (hashes verified)"
 
 docker run --rm --network none "${as_me[@]}" "$tools" python3 -I packaging/notices/notices.py check --site-packages \
-    /work/opt/venv/lib/python3.12/site-packages /work/opt/searxng/venv/lib/python3.12/site-packages >/dev/null
+    /work/opt/venv/lib/python3.15/site-packages /work/opt/searxng/venv/lib/python3.15/site-packages >/dev/null
 result $? "the committed notices match the offline-installed packages"
 
 docker run --rm --network none "${as_me[@]}" "$tools" sh -euc '

@@ -13,7 +13,7 @@
 # local directory (their hashes are still verified).
 set -eu
 prefix=$1
-python=${2:-python3.12}
+python=${2:-python3.15}
 here=$(cd "$(dirname "$0")" && pwd)
 repository=$(sed -n 's/^repository=//p' "$here/SOURCE")
 commit=$(sed -n 's/^commit=//p' "$here/SOURCE")
