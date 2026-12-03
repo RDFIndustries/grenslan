@@ -139,6 +139,14 @@ asserts = "a certificate for another host name is not accepted"
 test = "tests/unit/network/test_outbound.py::test_a_context_without_verification_is_refused"
 asserts = "an outbound TLS context without verification cannot be used"
 
+[[F-G03.negative]]
+test = "tests/integration/ingress/test_hybrid_tls.py::test_a_classical_only_client_is_refused_at_the_handshake"
+asserts = "a client offering only a classical key exchange is refused by the listener, which then serves the next client"
+
+[[F-G03.negative]]
+test = "tests/integration/ingress/test_hybrid_tls.py::test_a_tls_1_2_client_is_refused_at_the_handshake"
+asserts = "a TLS 1.2 client is refused by the listener, which then serves the next client"
+
 [[F-G04.negative]]
 test = "tests/integration/ingress/test_rest.py::test_wrong_credential_returns_401"
 asserts = "a wrong credential gets no access"
