@@ -146,7 +146,7 @@ The authoritative schema files remain in `docs/contracts/`. Package or generate 
 
 ### F03. Secure ingress and trusted context
 
-- Implement directly served HTTPS (TLS 1.2 minimum, prefer 1.3), certificate/key/approved CA settings via protected mounted files. No plaintext client-facing listener, insecure fallback or disabled certificate validation.
+- Implement directly served HTTPS: TLS 1.3 only, with a hybrid post-quantum key exchange (X25519MLKEM768 preferred), and refuse to start without one (AD-428 as amended in Revision 17; Revision 12 set a TLS 1.2 minimum). Certificate/key/approved CA settings via protected mounted files. No plaintext client-facing listener, insecure fallback or disabled certificate validation.
 - Implement `POST /mcp`, permitted protocol-defined additional HTTP methods/streaming, initialization/version negotiation, discovery and invocation according to the verified pinned current stable revision; no legacy transport.
 - Implement `POST /api/v1/tools/{tool_name}` and exact status/envelope mapping. Future protected resource/upload endpoints remain unavailable until their milestones; no access-bypass placeholder.
 - Support operator-issued application credentials and configured standards-compatible MCP authorization. Validate bearer credential scope; no mandatory external identity system for controlled integrations. Use a local test authorization fixture to exercise the configured interoperability path without a mandatory hosted IdP.
