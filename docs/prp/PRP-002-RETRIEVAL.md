@@ -368,7 +368,7 @@ The maintainer amended the Provider Contract on 2026-12-02 (Revision 16): an ope
 
 The maintainer amended AD-428 on 2026-12-03 (Revision 17): consumer-facing endpoints accept only TLS 1.3 with a hybrid post-quantum key exchange, and outbound connections offer one and may complete classically otherwise. Gates F-G02 and F-G03 measure it, mapped to T-515 to T-517, and the conformance ledger counts 134 criteria. For the client-reference package, its Python clients need Python 3.15 to set the groups themselves, or any interpreter built against OpenSSL 3.5, whose defaults offer X25519MLKEM768, because the endpoint requires hybrid key exchange (AD-428, Revision 17).
 
-The maintainer amended the Provider Contract on 2026-12-03 (Revision 18): an operator may set `search.contact_url` for the bundled SearXNG, which passes it to upstream engines that require a contact value, and every configured bundled engine that the instance did not load is reported as unavailable by name and reason (PC-013). It is an internal-contract amendment and changes no decision. Gate F-G06 measures it, mapped to T-518 and T-519, and the conformance ledger counts 136 criteria.
+The maintainer amended the Provider Contract on 2026-12-03 (Revision 18): an operator may set `search.contact_url` for the bundled SearXNG, which passes it to engines that use SearXNG's own User-Agent, including those that require a contact value, and every configured bundled engine that the instance did not load is reported as unavailable by name and reason (PC-013). It is an internal-contract amendment and changes no decision. Gate F-G06 measures it, mapped to T-518 and T-519, and the conformance ledger counts 136 criteria.
 
 The text below is the proposal as reviewed.
 
