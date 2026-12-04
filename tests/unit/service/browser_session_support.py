@@ -22,7 +22,7 @@ FIXTURE_BROWSER = "fixture_browser"
 FIXTURE_BROWSER_MANIFEST = Path(__file__).parents[2] / "support" / "manifests" / "fixture_browser.json"
 PROVIDER = "browser_a"
 PROFILE = pc.BrowserProfile("desktop", "chromium", (1280, 800))
-PAGE_STATE = "p1"
+PAGE_STATE = "provider.page.1"
 """The provider-internal page state every fake navigation answers with."""
 OBSERVED_AT = "2026-12-02T10:00:00Z"
 OBSERVED_PAGE_STATE = "provider.page.2"
