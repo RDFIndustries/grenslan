@@ -179,12 +179,6 @@ _STALE = Issue(
 _NO_PAGE = Issue(IssueCode.INVALID_REQUEST, "the session has no page", retryable=False)
 # Provider issues meaning part of the page was not observed or reported.
 _OMITTING_CODES = frozenset({IssueCode.RESOURCE_LIMIT, IssueCode.UNSUPPORTED_CAPABILITY, IssueCode.EXTRACTION_FAILED})
-_MOVED = Issue(
-    IssueCode.RETRIEVAL_FAILED,
-    "the page's address changed since it was last reported; its dom and screenshot were not kept, "
-    "observe again to capture them",
-    retryable=False,
-)
 _REVOKED = Issue(
     IssueCode.UNAUTHORIZED, "the authenticated context may no longer create browser sessions", retryable=False
 )
@@ -994,14 +988,15 @@ class BrowserSessionStore:
         unkept = False
         if staging is not None:
             if observed.page.url != staging.final_url:
-                staging.release_all()
-                issues += (_MOVED,)
-                unkept = True
+                unkept_issues = staging.moved(provider_id=provider_id)
             else:
-                artifacts, refusals = staging.reconcile(observed.staged, provider_id=provider_id)
-                issues += refusals
-                unkept = bool(refusals)
+                artifacts, unkept_issues = staging.reconcile(observed.staged, provider_id=provider_id)
                 capture = staging.capture_wire()
+            issues += unkept_issues
+            unkept = bool(unkept_issues)
+            # An output the core refused for a limit or a failed transfer was not reported, as when the provider
+            # refuses it.
+            omitted = omitted or any(issue.code in _OMITTING_CODES for issue in staging.refusals)
         complete = observed.page.complete and not omitted and not cleaned.missing and not unkept
         if not complete and not issues:
             issues = (Issue(IssueCode.EXTRACTION_FAILED, "the page was not completely observed", provider=provider_id),)
@@ -1016,6 +1011,17 @@ class BrowserSessionStore:
             issues,
             omitted=omitted,
         )
+
+    def release_artifacts(self, invocation: Invocation, artifacts: Iterable[Mapping[str, Any]]) -> None:
+        """Release artifacts an observe answered with that cannot be delivered to ``invocation``'s caller.
+
+        Each is released as its owner, the caller's context; one not found is
+        already gone.
+        """
+        if self._artifacts is None:
+            return
+        for artifact in artifacts:
+            self._artifacts.release(invocation.context, str(artifact["artifact_id"]))
 
     def element_handle(
         self, invocation: Invocation, session_id: str, page_state_id: str, element_id: str

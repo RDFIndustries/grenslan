@@ -57,6 +57,7 @@ from grenslan.service.browser_sessions import (
     ObserveAnswer,
     ObserveRequest,
 )
+from grenslan.service.browser_tools import BrowserObserveHandler
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
 
@@ -301,6 +302,7 @@ async def test_a_dom_over_the_artifact_budget_is_refused_and_the_screenshot_kept
         live = list(store._live.values())
         used = r.artifacts.budget.used
     assert answer.outcome == "partial"
+    assert answer.omitted is True
     assert answer.page is not None
     assert answer.page.complete is False
     assert answer.content is not None
@@ -518,6 +520,97 @@ async def test_a_cancelled_observe_after_staging_keeps_nothing(tmp_path: Path) -
         assert r.artifacts.budget.used == 0
 
 
+async def test_a_dom_refused_by_the_provider_also_sets_omitted(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.fake.observation = default_observation(NAVIGATED, complete=False)
+        r.fake.observation_issues = (pc.Issue("resource_limit", "the rendered DOM is larger than the DOM limit"),)
+        answer = await r.observe(session_id, ("text", "dom"))
+    assert answer.outcome == "partial"
+    assert answer.omitted is True
+    assert answer.page is not None
+    assert answer.page.complete is False
+    assert codes(answer) == ["resource_limit", "extraction_failed"]
+
+
+async def test_a_moved_page_names_only_the_outputs_it_released(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.fake.observation = default_observation(MOVED)
+        r.stage(("text/html", stream(DOM)))
+        answer = await r.observe(session_id, ("text", "dom"))
+        assert r.artifacts.store._live == {}
+        assert r.files() == []
+    assert answer.outcome == "partial"
+    assert answer.artifacts == ()
+    assert [issue.to_wire() for issue in answer.issues] == [
+        {
+            "code": "retrieval_failed",
+            "message": "the page's address changed since it was last reported; its dom was not kept, "
+            "observe again to capture them",
+            "retryable": False,
+        }
+    ]
+
+
+async def test_a_moved_page_keeps_the_recorded_refusal_of_an_output_never_published(tmp_path: Path) -> None:
+    large = b"<p>" + b"x" * 1400 + b"</p>"
+    async with rig(tmp_path, total_bytes=1000) as r:
+        session_id = await r.open()
+        r.fake.observation = default_observation(MOVED)
+        r.stage(("text/html", stream(large)), ("image/png", stream(PNG)))
+        answer = await r.observe(session_id)
+        assert r.artifacts.store._live == {}
+        assert r.files() == []
+        assert r.artifacts.budget.used == 0
+    assert answer.outcome == "partial"
+    assert answer.omitted is True
+    assert answer.artifacts == ()
+    assert answer.page is not None
+    assert answer.page.capture is None
+    assert [issue.to_wire() for issue in answer.issues] == [
+        {
+            "code": "resource_limit",
+            "message": "the dom was not published: the artifact storage limit is reached; retry later",
+            "retryable": True,
+        },
+        {
+            "code": "retrieval_failed",
+            "message": "the page's address changed since it was last reported; its screenshot was not kept, "
+            "observe again to capture them",
+            "retryable": False,
+        },
+    ]
+
+
+async def test_an_observation_the_output_limit_refuses_keeps_no_artifacts(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.stage(("text/html", stream(DOM)), ("image/png", stream(PNG)))
+        handler = BrowserObserveHandler(r.sessions, {"max_output_bytes": 1_000_000})
+        arguments = {
+            "browser_session_id": session_id,
+            "include": ["text", "dom", "screenshot"],
+            "execution": {"max_output_bytes": 64},
+        }
+        invocation = Invocation(
+            request_id="req_" + secrets.token_hex(8),
+            tool="browser_observe",
+            arguments=arguments,
+            context=FETCHER,
+            principal=PRINCIPAL,
+        )
+        outcome = await handler(invocation)
+        assert len(r.fake.stage_results) == 2
+        assert all(isinstance(result, pc.StagedResource) for result in r.fake.stage_results)
+        assert r.artifacts.store._live == {}
+        assert r.files() == []
+        assert r.artifacts.budget.used == 0
+    assert [(issue.code.value, issue.message) for issue in outcome.issues] == [
+        ("resource_limit", "the observation does not fit the output limit even with every part removed")
+    ]
+
+
 # The staging itself
 
 
@@ -583,7 +676,7 @@ async def test_a_second_stage_of_one_output_is_refused_unread(tmp_path: Path) ->
     assert len(d.artifacts.store._live) == 1
 
 
-async def test_chunks_that_fail_are_reported_as_unreadable_and_re_raised(tmp_path: Path) -> None:
+async def test_chunks_that_fail_are_reported_as_a_stopped_transfer_and_re_raised(tmp_path: Path) -> None:
     d = direct(tmp_path, frozenset({"dom"}))
 
     async def failing() -> AsyncIterator[bytes]:
@@ -594,7 +687,11 @@ async def test_chunks_that_fail_are_reported_as_unreadable_and_re_raised(tmp_pat
         await d.staging.stage(failing(), "text/html")
     _, issues = d.staging.reconcile(())
     assert [issue.to_wire() for issue in issues] == [
-        {"code": "extraction_failed", "message": "the dom could not be read from the browser", "retryable": False}
+        {
+            "code": "extraction_failed",
+            "message": "the dom was not kept: its transfer from the browser stopped",
+            "retryable": False,
+        }
     ]
     assert d.artifacts.store._live == {}
     assert d.artifacts.budget.used == 0
@@ -632,3 +729,25 @@ def test_staging_has_no_input_resources(tmp_path: Path) -> None:
     d = direct(tmp_path)
     with pytest.raises(PermissionError):
         d.staging.read(pc.InputResource("res_1", "text/plain", 1, "0" * 64))
+
+
+async def test_a_stage_after_reconcile_is_refused_unread(tmp_path: Path) -> None:
+    d = direct(tmp_path)
+    d.staging.reconcile(())
+    read: list[bytes] = []
+    with pytest.raises(StagingRefused):
+        await d.staging.stage(stream(DOM, read=read), "text/html")
+    assert read == []
+    assert d.artifacts.store._live == {}
+
+
+async def test_a_stage_after_release_all_is_refused_unread(tmp_path: Path) -> None:
+    d = direct(tmp_path)
+    await d.staging.stage(stream(DOM), "text/html")
+    d.staging.release_all()
+    read: list[bytes] = []
+    with pytest.raises(StagingRefused):
+        await d.staging.stage(stream(PNG, read=read), "image/png")
+    assert read == []
+    assert d.artifacts.store._live == {}
+    assert d.artifacts.budget.used == 0

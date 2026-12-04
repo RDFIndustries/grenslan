@@ -339,7 +339,9 @@ class BrowserObserveHandler:
             )
             status = Status.PARTIAL
         if output_size(result) > limit:
-            # The page state alone is over the limit, and it is never cut.
+            # The page state and artifact references alone are over the limit, and they are never cut. The
+            # artifacts could never be fetched by reference, so they are released.
+            self._store.release_artifacts(invocation, answer.artifacts)
             return _refused(
                 IssueCode.RESOURCE_LIMIT, "the observation does not fit the output limit even with every part removed"
             )

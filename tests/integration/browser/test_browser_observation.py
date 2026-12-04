@@ -588,9 +588,16 @@ def test_a_dom_refused_for_its_size_is_reported_by_whichever_limit_refused_it() 
             "retryable": True,
         }
     ]
-    # The staging limit is the smaller: the provider refuses before anything is staged, and says so.
+    # The staging limit is the smaller: the provider refuses before anything is staged, and says why. The core,
+    # which never received the DOM, says only that it was not produced, which cannot contradict the provider.
     controller = result["staging limit"]
     assert (controller["outcome"], controller["provider"]) == ("partial", [("resource_limit", DOM_LIMIT_MESSAGE)])
-    assert [issue["code"] for issue in controller["core"]] == ["extraction_failed"]
+    assert controller["core"] == [
+        {
+            "code": "extraction_failed",
+            "message": "the dom was requested but the browser did not produce it",
+            "provider": "browser",
+        }
+    ]
     for run in (core, controller):
         assert (run["artifacts"], run["live"], run["used"], run["files"]) == (0, 0, 0, [])

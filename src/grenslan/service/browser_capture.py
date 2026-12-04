@@ -8,16 +8,19 @@ browser capture; its ``captured_at`` is that moment, because the provider
 stages before it answers with its own observation time.
 
 Only the outputs the caller asked for are accepted, once each, and only with
-their own media types; anything else is refused before a byte is read. A
+their own media types, and only until the call is settled by ``reconcile``,
+``moved`` or ``release_all``; anything else is refused before a byte is read. A
 refusal by the store (stopping, a context that may not fetch artifacts, a byte
 or record limit) or a failure of the provider's chunks is recorded for the
 output, so a requested output that is not kept is always reported, even by a
 provider that adds no issue of its own.
 
 After the provider answers, ``reconcile`` keeps the published outputs whose
-handles the provider listed and releases the rest; ``release_all`` releases
-everything the call published, for a call that did not complete or whose page
-moved. Published artifacts outlive the session (T-424).
+handles the provider listed and releases the rest. ``moved`` releases what was
+published for a page found at another address than the capture's, and
+``release_all`` everything the call published, for a call that did not
+complete or whose answer could not be delivered. Published artifacts outlive
+the session (T-424).
 """
 
 from __future__ import annotations
@@ -133,6 +136,13 @@ class CaptureStaging:
         self._published: dict[str, _Kept] = {}
         self._issues: dict[str, Issue] = {}
         self._kept: set[str] = set()
+        self._settled = False
+        self._refusals: list[Issue] = []
+
+    @property
+    def refusals(self) -> tuple[Issue, ...]:
+        """The issues recorded at staging for requested outputs that were not kept, as last answered."""
+        return tuple(self._refusals)
 
     def read(self, resource: pc.InputResource) -> AsyncIterator[bytes]:
         raise PermissionError("browser observations have no input resources")
@@ -140,7 +150,7 @@ class CaptureStaging:
     async def stage(self, chunks: AsyncIterator[bytes], media_type: str) -> pc.StagedResource:
         """Publish ``chunks`` as the output ``media_type`` stands for; ``StagingRefused`` when it is not kept."""
         output = OUTPUT_MEDIA_TYPES.get(media_type)
-        if output is None or output not in self._outputs or output in self._attempted:
+        if self._settled or output is None or output not in self._outputs or output in self._attempted:
             await _close(chunks)
             raise StagingRefused("this output is not accepted for this observation")
         # Marked before the first await, so a second stage of the same output is refused even meanwhile.
@@ -159,7 +169,8 @@ class CaptureStaging:
             )
         except Exception as error:
             if producer.failed:
-                message = f"the {output} could not be read from the browser"
+                # Neutral about the cause: the provider may report why its transfer stopped.
+                message = f"the {output} was not kept: its transfer from the browser stopped"
             else:
                 _LOGGER.warning("a browser %s could not be published (%s)", output, type(error).__name__)
                 message = f"the {output} could not be published"
@@ -188,6 +199,8 @@ class CaptureStaging:
         the issue recorded when it was staged, or else an ``extraction_failed``
         issue attributed to ``provider_id`` saying the browser did not produce it.
         """
+        self._settled = True
+        self._refusals = []
         listed = {
             item.staged.handle
             for item in staged
@@ -205,18 +218,39 @@ class CaptureStaging:
                 continue
             if kept is not None:
                 self._release(output)
-            issue = self._issues.get(output)
-            if issue is None:
-                issue = Issue(
-                    IssueCode.EXTRACTION_FAILED,
-                    f"the {output} was requested but the browser did not produce it",
-                    provider=provider_id,
-                )
-            issues.append(issue)
+            issues.append(self._unkept(output, provider_id))
         return tuple(artifacts), tuple(issues)
 
+    def moved(self, *, provider_id: str | None = None) -> tuple[Issue, ...]:
+        """Release everything published for a page found at another address, and say what was not kept.
+
+        Outputs that were published are named in one ``retrieval_failed``
+        issue; an output that was never published keeps the issue recorded
+        when it was staged, or the one saying the browser did not produce it.
+        """
+        self._settled = True
+        self._refusals = []
+        released = [output for output in OUTPUT_ORDER if output in self._published]
+        issues = [
+            self._unkept(output, provider_id) for output in OUTPUT_ORDER if output in self._outputs - set(released)
+        ]
+        self.release_all()
+        if released:
+            issues.append(
+                Issue(
+                    IssueCode.RETRIEVAL_FAILED,
+                    "the page's address changed since it was last reported; its "
+                    + " and ".join(released)
+                    + (" were" if len(released) > 1 else " was")
+                    + " not kept, observe again to capture them",
+                    retryable=False,
+                )
+            )
+        return tuple(issues)
+
     def release_all(self) -> None:
-        """Release every artifact this call published and still holds, kept or not."""
+        """Release every artifact this call published and still holds, kept or not; later stages are refused."""
+        self._settled = True
         for output in list(self._published):
             self._release(output)
 
@@ -225,6 +259,18 @@ class CaptureStaging:
         if self._capture is None or not self._kept:
             return None
         return self._capture.to_wire(cache_status="live")
+
+    def _unkept(self, output: str, provider_id: str | None) -> Issue:
+        """The issue for a requested output without an artifact: its recorded one, or that it was not produced."""
+        issue = self._issues.get(output)
+        if issue is not None:
+            self._refusals.append(issue)
+            return issue
+        return Issue(
+            IssueCode.EXTRACTION_FAILED,
+            f"the {output} was requested but the browser did not produce it",
+            provider=provider_id,
+        )
 
     def _release(self, output: str) -> None:
         kept = self._published.pop(output)
