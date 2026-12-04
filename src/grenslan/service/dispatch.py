@@ -54,7 +54,7 @@ _DRAIN_POLL_SECONDS = 0.01
 # The tools whose not_found means an unknown or undisclosable object, answered as REST 404.
 _OBJECT_TOOLS = frozenset({
     "operation_status", "operation_results", "operation_cancel", "browser_session_close", "browser_navigate",
-    "artifact_get", "artifact_release",
+    "browser_observe", "artifact_get", "artifact_release",
 })  # fmt: skip
 # Issues meaning the object's current state conflicts with the request, answered as REST 409.
 _CONFLICT_CODES = frozenset({IssueCode.CONFLICT, IssueCode.STALE_HANDLE})

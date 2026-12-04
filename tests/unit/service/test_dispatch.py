@@ -381,16 +381,15 @@ async def test_sync_invocation_carries_the_principal(registry: ToolRegistry) -> 
     assert call.principal is principal
 
 
-async def test_not_found_close_maps_to_not_found_dispatch_kind(registry: ToolRegistry) -> None:
+@pytest.mark.parametrize("tool", ["browser_session_close", "browser_observe"])
+async def test_not_found_session_tools_map_to_not_found_dispatch_kind(registry: ToolRegistry, tool: str) -> None:
     missing = Issue(IssueCode.NOT_FOUND, "no such browser session")
     handler = RecordingHandler(outcome=ToolOutcome(status=Status.FAILED, issues=[missing]))
-    outcome = await make(registry, {"browser_session_close": handler}).invoke(
-        "browser_session_close", {"browser_session_id": "bs_1"}, CONTEXT
-    )
+    outcome = await make(registry, {tool: handler}).invoke(tool, {"browser_session_id": "bs_1"}, CONTEXT)
     assert outcome.kind is DispatchKind.NOT_FOUND
     assert outcome.envelope is not None
     assert outcome.envelope["status"] == "failed"
-    assert registry.output_errors("browser_session_close", outcome.envelope) == []
+    assert registry.output_errors(tool, outcome.envelope) == []
 
 
 NAVIGATION = {"browser_session_id": "bs_1", "url": "https://example.com/"}

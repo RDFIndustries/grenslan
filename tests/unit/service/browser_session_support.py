@@ -24,6 +24,8 @@ PROFILE = pc.BrowserProfile("desktop", "chromium", (1280, 800))
 PAGE_STATE = "p1"
 """The provider-internal page state every fake navigation answers with."""
 OBSERVED_AT = "2026-12-02T10:00:00Z"
+OBSERVED_PAGE_STATE = "p2"
+"""The provider-internal page state of the fake's default observation."""
 LIFETIME_MS = 300_000
 WALL = 1_800_000_000.0
 
@@ -34,8 +36,12 @@ class FakeBrowser:
     A navigation answers with the requested URL as a fully rendered page, or an incomplete one with
     ``incomplete_pages``, titled ``page_title``; one on a handle in ``lost`` answers ``interrupted``.
 
-    With ``honour_cancellation`` a held create or navigate also ends, as ``cancelled``, when its cancellation is
-    requested.
+    An observation answers ``observation`` when one is set, with ``observation_issues`` making it partial;
+    otherwise it answers ``default_observation`` of the page last navigated to. It is held while ``observe_gate``
+    is set and not yet released.
+
+    With ``honour_cancellation`` a held create, navigate or observe also ends, as ``cancelled``, when its
+    cancellation is requested.
     """
 
     def __init__(self) -> None:
@@ -47,6 +53,11 @@ class FakeBrowser:
         self.close_gate: asyncio.Event | None = None
         self.navigations: list[tuple[pc.Navigation, pc.ProviderExecutionContext]] = []
         self.navigate_gate: asyncio.Event | None = None
+        self.observations: list[tuple[pc.ObservationRequest, pc.ProviderExecutionContext]] = []
+        self.observe_gate: asyncio.Event | None = None
+        self.observation: pc.Observation | None = None
+        self.observation_issues: tuple[pc.Issue, ...] = ()
+        self.page_urls: dict[str, str] = {}
         self.incomplete_pages = False
         self.page_title: str | None = "Fixture page"
         self.fail_create = False
@@ -118,7 +129,45 @@ class FakeBrowser:
         page = pc.BrowserPage(
             request.session, PAGE_STATE, request.url, OBSERVED_AT, not self.incomplete_pages, self.page_title
         )
+        self.page_urls[request.session] = request.url
         return pc.ProviderResult("completed", page)
+
+    async def observe(
+        self, request: pc.ObservationRequest, context: pc.ProviderExecutionContext
+    ) -> pc.ProviderResult[pc.Observation]:
+        self.observations.append((request, context))
+        if self.observe_gate is not None:
+            if self.honour_cancellation:
+                await _first(self.observe_gate.wait, context.cancellation.wait)
+            else:
+                await self.observe_gate.wait()
+        if self.honour_cancellation and context.cancellation.requested():
+            return pc.ProviderResult("cancelled", None, (pc.Issue("cancelled", "the fake browser was stopped"),))
+        if request.session in self.lost:
+            return pc.ProviderResult("interrupted", None, (pc.Issue("interrupted", "the fake browser was lost"),))
+        if request.session not in self.page_urls:
+            return pc.ProviderResult("failed", None, (pc.Issue("invalid_request", "the session has no page"),))
+        observation = self.observation or default_observation(self.page_urls[request.session], self.page_title)
+        return pc.ProviderResult(
+            "partial" if self.observation_issues else "completed", observation, self.observation_issues
+        )
+
+
+def default_observation(url: str, title: str | None = "Fixture page", *, complete: bool = True) -> pc.Observation:
+    """A small observation of ``url``: text, one heading, two links and two elements."""
+    return pc.Observation(
+        page=pc.BrowserPage("handle", OBSERVED_PAGE_STATE, url, OBSERVED_AT, complete, title),
+        text="Fixture text",
+        headings=(pc.Heading("Fixture heading", pc.Locator(type="element"), 1),),
+        links=(
+            pc.Link("/next", "https://example.test/next", "unknown", "Next"),
+            pc.Link("https://other.test/", "https://other.test/", "unknown", "Elsewhere"),
+        ),
+        elements=(
+            pc.Element(f"{OBSERVED_PAGE_STATE}:e1", "link", "Next", "Next", ("click",)),
+            pc.Element(f"{OBSERVED_PAGE_STATE}:e2", "textbox", "Query", None, ("fill", "press")),
+        ),
+    )
 
 
 async def _first(*waits: Callable[[], Awaitable[object]]) -> None:

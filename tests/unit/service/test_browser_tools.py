@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -14,16 +16,19 @@ from browser_session_support import (
     FakeBrowser,
     browser_config,
     browser_settings,
+    default_observation,
     registry,
     validated,
 )
 
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.network.backend import system_resolver
+from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
 from grenslan.service.browser_sessions import BrowserSessionStore, browser_limits
 from grenslan.service.browser_tools import (
     BrowserNavigateHandler,
+    BrowserObserveHandler,
     BrowserSessionCloseHandler,
     BrowserSessionCreateHandler,
 )
@@ -31,12 +36,14 @@ from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ArgumentLimits, DispatchKind, ToolDispatcher
 from grenslan.service.profiles import profile_tools
 
+from config_fixtures import connected_config
+
 CONTEXT = InvocationContext(
     application_id="app",
     user_id="user",
     agent_id="agent",
     instance_id="i-1",
-    permissions=frozenset({"browser_session_create", "browser_session_close", "browser_navigate"}),
+    permissions=frozenset({"browser_session_create", "browser_session_close", "browser_navigate", "browser_observe"}),
 )
 
 
@@ -71,6 +78,7 @@ async def build(
             "browser_session_create": BrowserSessionCreateHandler(store, providers, config),
             "browser_session_close": BrowserSessionCloseHandler(store),
             "browser_navigate": BrowserNavigateHandler(store, config),
+            "browser_observe": BrowserObserveHandler(store, config.data["limits"]),
         },
         policy=type("Allow", (), {"permits": lambda self, context, tool: True})(),
         profile=profile_tools("full"),
@@ -369,3 +377,197 @@ async def test_a_navigation_during_another_is_a_conflict(tools: Setup) -> None:
     assert ToolRegistry.load().output_errors("browser_navigate", second.envelope) == []
     assert finished.kind is DispatchKind.OUTCOME
     assert len(tools.fake.navigations) == 1
+
+
+# Observation
+
+OBSERVE = "browser_observe"
+
+
+async def navigated_session(setup: Setup, url: str = "https://example.test/a") -> str:
+    session_id = await open_session(setup)
+    navigated = await setup.call("browser_navigate", {"browser_session_id": session_id, "url": url})
+    assert navigated["status"] == "completed"
+    return session_id
+
+
+@pytest.mark.gate("R-G06")
+async def test_observe_returns_the_canonical_observation_shape(tools: Setup) -> None:
+    session_id = await navigated_session(tools)
+    envelope = await tools.call(OBSERVE, {"browser_session_id": session_id})
+    assert envelope["status"] == "completed"
+    result = envelope["result"]
+    assert set(result) == {"page", "text", "headings", "links", "elements"}
+    assert result["page"]["page_state_id"].startswith("ps_")
+    assert result["page"]["complete"] is True
+    assert "capture" not in result["page"]
+    assert result["text"] == "Fixture text"
+    assert result["headings"] == [{"text": "Fixture heading", "level": 1}]
+    assert result["links"] == [
+        {
+            "original_url": "/next",
+            "resolved_url": "https://example.test/next",
+            "anchor_text": "Next",
+            "relation": "internal",
+        },
+        {
+            "original_url": "https://other.test/",
+            "resolved_url": "https://other.test/",
+            "anchor_text": "Elsewhere",
+            "relation": "external",
+        },
+    ]
+    first, second = result["elements"]
+    assert first["element_id"].startswith("el_")
+    assert {key: value for key, value in first.items() if key != "element_id"} == {
+        "role": "link",
+        "name": "Next",
+        "text": "Next",
+        "actions": ["click"],
+    }
+    assert {key: value for key, value in second.items() if key != "element_id"} == {
+        "role": "textbox",
+        "name": "Query",
+        "actions": ["fill", "press"],
+    }
+    assert tools.fake.handles[0] not in str(envelope)
+    assert ":e1" not in str(envelope)
+
+
+@pytest.mark.gate("R-G06")
+async def test_include_defaults_and_duplicates_are_ignored(tools: Setup) -> None:
+    session_id = await navigated_session(tools)
+    await tools.call(OBSERVE, {"browser_session_id": session_id})
+    envelope = await tools.call(OBSERVE, {"browser_session_id": session_id, "include": ["links", "links"]})
+    assert set(envelope["result"]) == {"page", "links"}
+    await tools.call(OBSERVE, {"browser_session_id": session_id, "include": ["elements", "text", "elements"]})
+    assert [(request.include, request.max_chars) for request, _ in tools.fake.observations] == [
+        (("text", "headings", "links", "elements"), 16_000),
+        (("links",), 16_000),
+        (("elements", "text"), 16_000),
+    ]
+
+
+@pytest.mark.gate("R-G06")
+async def test_continuation_is_unsupported(tools: Setup) -> None:
+    envelope = await tools.call(OBSERVE, {"browser_session_id": "bs_unknown", "continuation": "c_1"})
+    assert envelope["status"] == "failed"
+    assert [(i["code"], i["message"]) for i in envelope["issues"]] == [
+        ("unsupported_capability", "observation continuation is not supported")
+    ]
+    assert tools.fake.observations == []
+
+
+@pytest.mark.gate("R-G06")
+async def test_observe_of_an_unknown_session_is_not_found(tools: Setup) -> None:
+    result = await tools.dispatcher.invoke(OBSERVE, {"browser_session_id": "bs_unknown"}, CONTEXT)
+    assert result.kind is DispatchKind.NOT_FOUND
+    assert result.envelope is not None
+    closed = await tools.call("browser_session_close", {"browser_session_id": "bs_unknown"})
+    assert result.envelope["issues"] == closed["issues"]
+
+
+@pytest.mark.gate("R-G06")
+async def test_an_observe_during_a_navigate_is_a_conflict(tools: Setup) -> None:
+    session_id = await navigated_session(tools)
+    tools.fake.navigate_gate = asyncio.Event()
+    first = asyncio.ensure_future(
+        tools.dispatcher.invoke(
+            "browser_navigate", {"browser_session_id": session_id, "url": "https://example.test/"}, CONTEXT
+        )
+    )
+    while len(tools.fake.navigations) < 2:
+        await asyncio.sleep(0)
+    second = await tools.dispatcher.invoke(OBSERVE, {"browser_session_id": session_id}, CONTEXT)
+    tools.fake.navigate_gate.set()
+    await first
+    assert second.kind is DispatchKind.CONFLICT
+    assert second.envelope is not None
+    assert issue_codes(second.envelope) == ["conflict"]
+    assert ToolRegistry.load().output_errors(OBSERVE, second.envelope) == []
+    assert tools.fake.observations == []
+
+
+def big_observation(url: str, text_chars: int = 1_000_000) -> pc.Observation:
+    return replace(
+        default_observation(url),
+        text="x" * text_chars,
+        links=tuple(pc.Link(f"/l{i}", f"https://example.test/l{i}", "unknown", f"link {i}") for i in range(500)),
+    )
+
+
+@pytest.mark.gate("R-G06")
+async def test_the_result_fits_the_output_limit_and_says_what_was_cut(tools: Setup) -> None:
+    session_id = await navigated_session(tools)
+    tools.fake.observation = big_observation("https://example.test/a")
+    limit = 8192
+    arguments = {"browser_session_id": session_id, "max_chars": 2_000_000, "execution": {"max_output_bytes": limit}}
+    envelope = await tools.call(OBSERVE, arguments)
+    assert envelope["status"] == "partial"
+    result = envelope["result"]
+    assert len(json.dumps(result, ensure_ascii=False).encode()) <= limit
+    assert result["omitted"] is True
+    assert result["page"]["complete"] is False
+    assert result["elements"] == []
+    assert result["links"] == []
+    assert 0 < len(result["text"]) < 1_000_000
+    assert [(i["code"], i["message"]) for i in envelope["issues"]] == [
+        ("resource_limit", "the observation was cut to stay within its limits: links beyond 200"),
+        (
+            "resource_limit",
+            "the observation was cut to stay within the output limit: elements, links, headings, text",
+        ),
+    ]
+
+
+@pytest.mark.gate("R-G06")
+async def test_the_operator_output_limit_bounds_a_larger_request(tools: Setup) -> None:
+    session_id = await navigated_session(tools)
+    limit = int(connected_config()["limits"]["max_output_bytes"])
+    tools.fake.observation = big_observation("https://example.test/a", text_chars=limit + 1)
+    arguments = {"browser_session_id": session_id, "max_chars": 2 * limit, "execution": {"max_output_bytes": 4 * limit}}
+    envelope = await tools.call(OBSERVE, arguments)
+    assert len(json.dumps(envelope["result"], ensure_ascii=False).encode()) <= limit
+    assert envelope["result"]["omitted"] is True
+    assert issue_codes(envelope) == ["resource_limit", "resource_limit"]
+
+
+@pytest.mark.gate("R-G06")
+async def test_observe_envelopes_match_the_adopted_schema(tools: Setup) -> None:
+    registry = ToolRegistry.load()
+    session_id = await open_session(tools)
+    failed = await tools.dispatcher.invoke(OBSERVE, {"browser_session_id": session_id}, CONTEXT)
+    assert failed.envelope is not None
+    assert failed.envelope["status"] == "failed"
+    assert [(i["code"], i["message"]) for i in failed.envelope["issues"]] == [
+        ("invalid_request", "the session has no page")
+    ]
+    navigated = await tools.call("browser_navigate", {"browser_session_id": session_id, "url": "https://example.test/"})
+    assert navigated["status"] == "completed"
+    completed = await tools.dispatcher.invoke(OBSERVE, {"browser_session_id": session_id}, CONTEXT)
+    partial = await tools.dispatcher.invoke(
+        OBSERVE, {"browser_session_id": session_id, "include": ["text", "screenshot"]}, CONTEXT
+    )
+    tools.fake.observation = replace(
+        default_observation("https://example.test/"),
+        text="",
+        headings=(),
+        links=(pc.Link("javascript:void(0)", "javascript:void(0)", "unknown", ""),),
+        elements=(pc.Element("p2:e1", "button", "", "", ("click",)),),
+    )
+    sparse = await tools.dispatcher.invoke(OBSERVE, {"browser_session_id": session_id}, CONTEXT)
+    for dispatched, status in (
+        (failed, "failed"),
+        (completed, "completed"),
+        (partial, "partial"),
+        (sparse, "completed"),
+    ):
+        assert dispatched.envelope is not None
+        assert dispatched.envelope["status"] == status
+        assert registry.output_errors(OBSERVE, dispatched.envelope) == []
+    assert partial.envelope is not None
+    assert issue_codes(partial.envelope) == ["extraction_failed"]
+    assert sparse.envelope is not None
+    assert sparse.envelope["result"]["links"] == [{"original_url": "javascript:void(0)", "relation": "unknown"}]
+    [element] = sparse.envelope["result"]["elements"]
+    assert set(element) == {"element_id", "role", "actions"}

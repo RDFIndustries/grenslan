@@ -1,0 +1,247 @@
+"""The core's rules for a browser observation: inert, bounded strings, link relations, counts and output size
+(R-G06)."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from grenslan.providers import contract as pc
+from grenslan.service.browser_observation import (
+    DEFAULT_INCLUDE,
+    MAX_ITEMS,
+    NAME_LIMIT,
+    URL_LIMIT,
+    ElementView,
+    bound_output,
+    clean,
+    inert,
+    relation,
+)
+
+PAGE_URL = "https://example.test/page"
+EVERYTHING = frozenset(DEFAULT_INCLUDE)
+
+
+def page(url: str = PAGE_URL) -> pc.BrowserPage:
+    return pc.BrowserPage("handle", "p1", url, "2026-12-03T10:00:00Z", True, "Title")
+
+
+def heading(text: str, level: int | None = 1) -> pc.Heading:
+    return pc.Heading(text, pc.Locator(type="element"), level)
+
+
+def link(original: str, resolved: str | None, text: str | None = "anchor") -> pc.Link:
+    return pc.Link(original, resolved, "unknown", text)
+
+
+def observed(**parts: Any) -> pc.Observation:
+    return pc.Observation(page=page(), **parts)
+
+
+@pytest.mark.gate("R-G06")
+def test_observation_strings_are_inert_and_bounded() -> None:
+    assert inert("\x00a\x1bb\x85c\td\ne") == "abc\td\ne"
+    assert inert("\x7f\x9f\x0b\x0c\r") == ""
+    cleaned = clean(
+        observed(
+            text="body\x00 text\x9b",
+            headings=(heading("Head\x1bing" + "h" * 600, 2),),
+            links=(link("/a\x00", "https://example.test/a", "an\x85chor" + "a" * 600),),
+            elements=(pc.Element("p1:e1", "button", "n\x07" + "n" * 600, "t\x01" + "t" * 600, ("click",)),),
+        ),
+        page_url=PAGE_URL,
+        include=EVERYTHING,
+        max_chars=100,
+    )
+    assert cleaned.text == "body text"
+    [text_heading] = cleaned.headings
+    assert text_heading.text == ("Heading" + "h" * 600)[:NAME_LIMIT]
+    assert text_heading.level == 2
+    [kept_link] = cleaned.links
+    assert kept_link.original_url == "/a"
+    assert kept_link.anchor_text == ("anchor" + "a" * 600)[:NAME_LIMIT]
+    [(handle, element)] = cleaned.elements
+    assert handle == "p1:e1"
+    assert element.element_id == ""
+    assert element.name == ("n" + "n" * 600)[:NAME_LIMIT]
+    assert element.text == ("t" + "t" * 600)[:NAME_LIMIT]
+    assert len(element.name) == NAME_LIMIT
+    assert cleaned.cut == ()
+
+
+@pytest.mark.gate("R-G06")
+def test_text_beyond_max_chars_is_cut_and_reported() -> None:
+    cleaned = clean(observed(text="x" * 101), page_url=PAGE_URL, include=EVERYTHING, max_chars=100)
+    assert cleaned.text == "x" * 100
+    assert cleaned.cut == ("text beyond 100 characters",)
+    exact = clean(observed(text="x" * 100), page_url=PAGE_URL, include=EVERYTHING, max_chars=100)
+    assert exact.cut == ()
+
+
+@pytest.mark.gate("R-G06")
+def test_link_schemes_lengths_and_relations() -> None:
+    assert relation("javascript:alert(1)", PAGE_URL) == "unknown"
+    assert relation("mailto:a@example.test", PAGE_URL) == "unknown"
+    assert relation(None, PAGE_URL) == "unknown"
+    assert relation("https://EXAMPLE.test/other", PAGE_URL) == "internal"
+    assert relation("http://example.test:8080/x", PAGE_URL) == "internal"
+    assert relation("https://other.test/", PAGE_URL) == "external"
+    assert relation("https://sub.example.test/", PAGE_URL) == "external"
+
+    long_original = "/" + "a" * URL_LIMIT
+    long_resolved = "https://example.test/" + "b" * URL_LIMIT
+    cleaned = clean(
+        observed(
+            links=(
+                link("javascript:alert(1)", "javascript:alert(1)"),
+                link("mailto:a@example.test", "mailto:a@example.test"),
+                link("/in", "https://example.test/in"),
+                link("https://other.test/", "https://other.test/"),
+                link(long_original, "https://example.test/long"),
+                link("", "https://example.test/"),
+                link("\x00", "https://example.test/"),
+                link("/long-resolved", long_resolved),
+                link("/spaced", "https://example.test/a b"),
+            )
+        ),
+        page_url=PAGE_URL,
+        include=EVERYTHING,
+        max_chars=100,
+    )
+    assert [(item.original_url, item.resolved_url, item.relation) for item in cleaned.links] == [
+        ("javascript:alert(1)", None, "unknown"),
+        ("mailto:a@example.test", None, "unknown"),
+        ("/in", "https://example.test/in", "internal"),
+        ("https://other.test/", "https://other.test/", "external"),
+        ("/long-resolved", None, "unknown"),
+        ("/spaced", None, "unknown"),
+    ]
+    assert len(long_original) == URL_LIMIT + 1
+    kept = clean(
+        observed(links=(link("/" + "a" * (URL_LIMIT - 1), "https://example.test/x"),)),
+        page_url=PAGE_URL,
+        include=EVERYTHING,
+        max_chars=100,
+    )
+    assert len(kept.links) == 1
+
+
+@pytest.mark.gate("R-G06")
+def test_counts_over_200_are_cut_and_reported() -> None:
+    links = tuple(link(f"/l{i}", f"https://example.test/l{i}") for i in range(MAX_ITEMS + 1))
+    cleaned = clean(observed(links=links), page_url=PAGE_URL, include=EVERYTHING, max_chars=100)
+    assert len(cleaned.links) == MAX_ITEMS
+    assert cleaned.links[-1].original_url == f"/l{MAX_ITEMS - 1}"
+    assert cleaned.cut == ("links beyond 200",)
+
+    everything = clean(
+        observed(
+            text="x" * 11,
+            headings=tuple(heading(f"h{i}") for i in range(MAX_ITEMS + 1)),
+            links=links,
+            elements=tuple(pc.Element(f"p1:e{i}", "button", "b", None, ("click",)) for i in range(MAX_ITEMS + 1)),
+        ),
+        page_url=PAGE_URL,
+        include=EVERYTHING,
+        max_chars=10,
+    )
+    assert everything.cut == (
+        "text beyond 10 characters",
+        "headings beyond 200",
+        "links beyond 200",
+        "elements beyond 200",
+    )
+    assert (len(everything.headings), len(everything.links), len(everything.elements)) == (200, 200, 200)
+
+
+@pytest.mark.gate("R-G06")
+def test_only_included_parts_are_kept() -> None:
+    cleaned = clean(
+        observed(
+            text="body",
+            headings=(heading("h"),),
+            links=(link("/a", "https://example.test/a"),),
+            elements=(pc.Element("p1:e1", "button", "b", None, ("click",)),),
+        ),
+        page_url=PAGE_URL,
+        include=frozenset({"links"}),
+        max_chars=100,
+    )
+    assert (cleaned.text, cleaned.headings, cleaned.elements) == (None, (), ())
+    assert len(cleaned.links) == 1
+
+
+@pytest.mark.gate("R-G06")
+def test_unknown_roles_and_disallowed_actions_are_dropped() -> None:
+    elements = (
+        pc.Element("p1:e1", "button", "Go", None, ("click", "fill")),
+        pc.Element("p1:e2", "textbox", "Query", "typed", ("press", "fill", "select")),
+        pc.Element("p1:e3", "iframe", "Frame", None, ("click",)),
+        pc.Element("p1:e4", None, "No role", None, ()),
+        pc.Element("p1:e5", "option", "One", None, ("click",)),
+        pc.Element("p1:e6", "combobox", "", "chosen", ("select",)),
+        pc.Element("p1:e7", "link", "\x00\x01", None, ("click",)),
+    )
+    cleaned = clean(observed(elements=elements), page_url=PAGE_URL, include=EVERYTHING, max_chars=100)
+    assert [(handle, view) for handle, view in cleaned.elements] == [
+        ("p1:e1", ElementView("", "button", "Go", None, ("click",))),
+        ("p1:e2", ElementView("", "textbox", "Query", "typed", ("fill", "press"))),
+        ("p1:e5", ElementView("", "option", "One", None, ())),
+        ("p1:e6", ElementView("", "combobox", None, "chosen", ("select",))),
+        ("p1:e7", ElementView("", "link", None, None, ("click",))),
+    ]
+
+
+@pytest.mark.gate("R-G06")
+def test_headings_without_a_valid_level_are_dropped() -> None:
+    cleaned = clean(
+        observed(headings=(heading("ok", 6), heading("none", None), heading("zero", 0), heading("seven", 7))),
+        page_url=PAGE_URL,
+        include=EVERYTHING,
+        max_chars=100,
+    )
+    assert [(item.text, item.level) for item in cleaned.headings] == [("ok", 6)]
+
+
+def result_of(text: str, links: int, elements: int) -> dict[str, Any]:
+    return {
+        "page": {"browser_session_id": "bs_1", "page_state_id": "ps_1", "url": PAGE_URL, "complete": True},
+        "text": text,
+        "headings": [{"text": "h", "level": 1}],
+        "links": [{"original_url": f"/l{i}", "relation": "unknown"} for i in range(links)],
+        "elements": [{"element_id": f"el_{i}", "role": "button", "actions": ["click"]} for i in range(elements)],
+    }
+
+
+def size(result: dict[str, Any]) -> int:
+    return len(json.dumps(result, ensure_ascii=False).encode())
+
+
+@pytest.mark.gate("R-G06")
+def test_bound_output_drops_elements_first_and_reports_it() -> None:
+    result = result_of("t" * 100, links=10, elements=10)
+    limit = size(result) - 20
+    assert bound_output(result, limit) == ("elements",)
+    assert size(result) <= limit
+    assert len(result["elements"]) == 9
+    assert len(result["links"]) == 10
+    assert result["text"] == "t" * 100
+
+
+@pytest.mark.gate("R-G06")
+def test_bound_output_cuts_in_order_until_it_fits() -> None:
+    result = result_of("é" * 100_000, links=500, elements=200)
+    limit = 4096
+    assert bound_output(result, limit) == ("elements", "links", "headings", "text")
+    assert size(result) <= limit
+    assert result["elements"] == []
+    assert result["links"] == []
+    assert result["headings"] == []
+    assert 0 < len(result["text"]) < 100_000
+
+    untouched = result_of("t", links=1, elements=1)
+    assert bound_output(untouched, size(untouched)) == ()
+    assert untouched == result_of("t", links=1, elements=1)

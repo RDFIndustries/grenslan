@@ -17,6 +17,7 @@ from grenslan.providers.registry import ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
 from grenslan.server.runner import TOOL_REQUIREMENTS
 from grenslan.service.browser_sessions import browser_limits, session_limits_note
+from grenslan.service.browser_tools import observation_note
 from grenslan.service.capabilities import ASYNC_SUPPORTED, CapabilitiesHandler, public_limits
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ArgumentLimits, DispatchKind, ToolDispatcher
@@ -330,10 +331,14 @@ def test_every_handler_needs_declared_requirements() -> None:
 
 
 async def browsers_for(
-    browsers: dict[str, dict[str, Any]], *, disabled: tuple[str, ...] = (), navigating: bool = False
+    browsers: dict[str, dict[str, Any]],
+    *,
+    disabled: tuple[str, ...] = (),
+    navigating: bool = False,
+    observing: bool = False,
 ) -> tuple[ProviderSet, Any]:
     fixtures = FixtureSet()
-    browser_implementation = FixtureBrowsers(navigating=navigating).implementation()
+    browser_implementation = FixtureBrowsers(navigating=navigating, observing=observing).implementation()
     registry = ImplementationRegistry([fixtures.implementation(), browser_implementation])
     raw = with_fixture_browsers(fixture_config("primary"), browsers, disabled=disabled)
     config = validate_provider_config(raw, registry.specs())
@@ -409,3 +414,32 @@ async def test_browser_navigate_is_advertised_only_with_a_navigating_provider(na
     assert handler.advertised("browser_session_create")
     assert handler.advertised("browser_navigate") is navigating
     await providers.shutdown()
+
+
+@pytest.mark.gate("F-G16", "R-G06", "R-G24")
+@pytest.mark.parametrize("observing", [False, True])
+async def test_browser_observe_is_advertised_only_with_an_observing_provider(observing: bool) -> None:
+    providers, config = await browsers_for(
+        {"browser_a": fixture_browser_settings()}, navigating=True, observing=observing
+    )
+    handler = CapabilitiesHandler(
+        registry=REGISTRY,
+        providers=providers,
+        requirements=TOOL_REQUIREMENTS,
+        profile_name="full",
+        profile=profile_tools("full"),
+        limits=public_limits(config),
+    )
+    assert handler.advertised("browser_navigate")
+    assert handler.advertised("browser_observe") is observing
+    await providers.shutdown()
+
+
+@pytest.mark.gate("F-G16", "R-G06")
+def test_the_observation_note_states_its_bounds() -> None:
+    assert observation_note() == (
+        "Observation returns at most 200 headings, links and elements each and max_chars characters of text "
+        "(default 16000); names and texts are cut to 512 characters and longer URLs are dropped; frames and shadow "
+        "roots are not entered; dom and screenshot are published as artifacts of one browser capture, the screenshot "
+        "full page and clipped to the browser's limits; continuation is not supported."
+    )

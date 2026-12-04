@@ -8,7 +8,7 @@ import logging
 import secrets
 import time
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -16,6 +16,7 @@ import anyio
 import pytest
 from browser_session_support import (
     LIFETIME_MS,
+    OBSERVED_PAGE_STATE,
     PAGE_STATE,
     PROFILE,
     PROVIDER,
@@ -23,11 +24,12 @@ from browser_session_support import (
     FakeBrowser,
     browser_config,
     browser_settings,
+    default_observation,
     registry,
     validated,
 )
 
-from grenslan.contracts.envelope import IssueCode
+from grenslan.contracts.envelope import Issue, IssueCode
 from grenslan.network.backend import system_resolver
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
@@ -39,6 +41,9 @@ from grenslan.service.browser_sessions import (
     BrowserSessionStore,
     NavigateAnswer,
     NavigationRequest,
+    ObserveAnswer,
+    ObservedContent,
+    ObserveRequest,
     SessionAnswer,
     browser_limits,
     limits_statement,
@@ -1067,3 +1072,304 @@ async def test_a_raising_provider_navigate_is_an_internal_error(
     assert result.issues[0].message == "the provider failed"
     monkeypatch.undo()
     assert_page(await h.navigate(session_id), session_id)
+
+
+# Observation
+
+EVERYTHING = ("text", "headings", "links", "elements")
+
+
+async def observe(
+    h: Harness,
+    session_id: str,
+    context: InvocationContext | None = None,
+    *,
+    include: tuple[str, ...] = EVERYTHING,
+    max_chars: int = 16_000,
+) -> ObserveAnswer:
+    call = invocation(context or caller(), tool="browser_observe")
+    return await h.store.observe(call, session_id, ObserveRequest(include, max_chars))
+
+
+def observing(h: Harness, session_id: str) -> asyncio.Future[ObserveAnswer]:
+    """Start an observe the fake provider holds until ``fake.observe_gate`` is set."""
+    h.fake.observe_gate = asyncio.Event()
+    return asyncio.ensure_future(observe(h, session_id))
+
+
+def assert_observation(answer: ObserveAnswer, session_id: str) -> ObservedContent:
+    assert answer.outcome == "completed", answer.issues
+    assert answer.issues == ()
+    assert answer.page is not None
+    assert answer.page.session_id == session_id
+    assert answer.page.complete is True
+    assert answer.omitted is False
+    assert answer.content is not None
+    return answer.content
+
+
+def assert_no_observation(answer: ObserveAnswer, outcome: str, code: IssueCode) -> None:
+    assert answer.outcome == outcome
+    assert (answer.page, answer.content) == (None, None)
+    assert [issue.code for issue in answer.issues] == [code]
+
+
+@pytest.mark.gate("R-G07")
+async def test_observe_mints_a_new_page_state_and_new_element_ids(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    navigated = assert_page(await h.navigate(session_id), session_id)
+    first = await observe(h, session_id)
+    content = assert_observation(first, session_id)
+    assert first.page is not None
+    assert first.page.page_state_id.startswith("ps_")
+    assert first.page.page_state_id != navigated
+    assert first.page.url == PAGE_URL
+    assert content.text == "Fixture text"
+    assert [(item.text, item.level) for item in content.headings] == [("Fixture heading", 1)]
+    assert [(item.original_url, item.relation) for item in content.links] == [
+        ("/next", "internal"),
+        ("https://other.test/", "external"),
+    ]
+    ids = [element.element_id for element in content.elements]
+    assert [element.role for element in content.elements] == ["link", "textbox"]
+    assert all(element_id.startswith("el_") for element_id in ids)
+    assert len(set(ids)) == 2
+    assert OBSERVED_PAGE_STATE not in str(content)
+    [(request, _)] = h.fake.observations
+    assert (request.session, request.include, request.max_chars) == (h.fake.handles[0], EVERYTHING, 16_000)
+
+    second = await observe(h, session_id)
+    second_content = assert_observation(second, session_id)
+    assert second.page is not None
+    assert second.page.page_state_id not in (navigated, first.page.page_state_id)
+    assert not {element.element_id for element in second_content.elements} & set(ids)
+
+
+@pytest.mark.gate("R-G06")
+async def test_observe_before_any_navigate_is_invalid_request(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    answer = await observe(h, session_id)
+    assert_no_observation(answer, "failed", IssueCode.INVALID_REQUEST)
+    assert answer.issues[0].message == "the session has no page"
+    assert h.fake.observations == []
+
+
+@pytest.mark.gate("R-G07", "R-G11")
+async def test_observe_on_another_context_s_session_is_not_found(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open(caller(application="app-a"))
+    assert_page(await h.navigate(session_id), session_id)
+    unknown = await not_found_issues(h)
+    for context in (caller(application="app-b"), caller(agent="agent-2"), caller(instance="i-2")):
+        answer = await observe(h, session_id, context)
+        assert_no_observation(answer, "failed", IssueCode.NOT_FOUND)
+        assert answer.issues == unknown
+    assert (await observe(h, "bs_" + secrets.token_urlsafe(32))).issues == unknown
+    assert h.fake.observations == []
+
+
+@pytest.mark.gate("R-G07")
+async def test_a_second_action_during_observe_is_a_conflict(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+    first = observing(h, session_id)
+    await until(lambda: len(h.fake.observations) == 1)
+    for second in (await h.navigate(session_id), await observe(h, session_id)):
+        assert second.outcome == "failed"
+        assert second.page is None
+        assert [issue.to_wire() for issue in second.issues] == [
+            {"code": "conflict", "message": "another action is in progress on this browser session", "retryable": True}
+        ]
+    assert h.fake.observe_gate is not None
+    h.fake.observe_gate.set()
+    assert_observation(await first, session_id)
+    assert len(h.fake.observations) == 1
+    assert len(h.fake.navigations) == 1
+
+    navigating = h.navigating(session_id)
+    await until(lambda: len(h.fake.navigations) == 2)
+    during = await observe(h, session_id)
+    assert_no_observation(during, "failed", IssueCode.CONFLICT)
+    assert h.fake.navigate_gate is not None
+    h.fake.navigate_gate.set()
+    assert_page(await navigating, session_id)
+    assert len(h.fake.observations) == 1
+
+
+@pytest.mark.gate("R-G07")
+async def test_close_during_observe_interrupts_it(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+    observation = observing(h, session_id)
+    await until(lambda: len(h.fake.observations) == 1)
+    closed = await h.close(session_id)
+    assert closed.outcome == "completed"
+    assert closed.session is not None
+    assert closed.session.state == "closed"
+    assert_no_observation(await observation, "interrupted", IssueCode.INTERRUPTED)
+    [(_, context)] = h.fake.observations
+    assert context.cancellation.requested()
+    assert h.fake.closed == h.fake.handles
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_lost_browser_during_observe_frees_the_session_slot(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake, limits(max_sessions=1))
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+    h.fake.lost.add(h.fake.handles[0])
+    answer = await observe(h, session_id)
+    assert_no_observation(answer, "interrupted", IssueCode.INTERRUPTED)
+    assert answer.issues[0].message == "the session's browser had already ended; it was not replaced"
+    assert h.fake.closed == [h.fake.handles[0]]
+    closed = await h.close(session_id)
+    assert closed.session is not None
+    assert closed.session.interrupted
+    await h.open()
+
+
+@pytest.mark.gate("R-G07")
+async def test_element_lookup_rejects_stale_forged_and_foreign_handles(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    mine = await h.open()
+    other = await h.open()
+    for session_id in (mine, other):
+        assert_page(await h.navigate(session_id), session_id)
+    previous = await observe(h, mine)
+    assert previous.content is not None
+    stale_id = previous.content.elements[0].element_id
+    other_answer = await observe(h, other)
+    assert other_answer.content is not None
+    foreign_id = other_answer.content.elements[0].element_id
+    current = await observe(h, mine)
+    assert current.page is not None
+    assert current.content is not None
+    page_state_id = current.page.page_state_id
+    current_id = current.content.elements[0].element_id
+
+    call = invocation(caller(), tool="browser_interact")
+    assert h.store.element_handle(call, mine, page_state_id, current_id) == f"{OBSERVED_PAGE_STATE}:e1"
+    rejections = [
+        h.store.element_handle(call, mine, page_state_id, element_id) for element_id in (stale_id, "el_x", foreign_id)
+    ]
+    assert previous.page is not None
+    rejections.append(h.store.element_handle(call, mine, previous.page.page_state_id, current_id))
+    for rejection in rejections:
+        assert isinstance(rejection, Issue)
+        assert rejection.to_wire() == {
+            "code": "stale_handle",
+            "message": "the element handle is not valid for the session's current page state; observe the page again",
+            "retryable": False,
+        }
+
+    unknown = await not_found_issues(h)
+    foreign_context = invocation(caller(application="app-b"), tool="browser_interact")
+    assert (h.store.element_handle(foreign_context, mine, page_state_id, current_id),) == unknown
+    assert (h.store.element_handle(call, "bs_" + secrets.token_urlsafe(32), page_state_id, current_id),) == unknown
+
+
+@pytest.mark.gate("R-G07")
+async def test_navigate_invalidates_the_element_map(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+    observed = await observe(h, session_id)
+    assert observed.content is not None
+    element_id = observed.content.elements[0].element_id
+    page_state_id = assert_page(await h.navigate(session_id), session_id)
+    call = invocation(caller(), tool="browser_interact")
+    rejection = h.store.element_handle(call, session_id, page_state_id, element_id)
+    assert isinstance(rejection, Issue)
+    assert rejection.code is IssueCode.STALE_HANDLE
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_provider_frames_issue_sets_omitted_and_incomplete(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+    h.fake.observation = default_observation(PAGE_URL, complete=False)
+    frames = pc.Issue("unsupported_capability", "content in frames or shadow roots was not observed")
+    h.fake.observation_issues = (frames,)
+    answer = await observe(h, session_id)
+    assert answer.outcome == "partial"
+    assert answer.omitted is True
+    assert answer.page is not None
+    assert answer.page.complete is False
+    assert answer.content is not None
+    assert answer.content.text == "Fixture text"
+    assert [issue.to_wire() for issue in answer.issues] == [
+        {
+            "code": "unsupported_capability",
+            "message": "content in frames or shadow roots was not observed",
+            "retryable": False,
+            "provider": PROVIDER,
+        }
+    ]
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_requested_dom_that_is_not_produced_is_reported(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+    answer = await observe(h, session_id, include=("text", "dom"))
+    assert answer.outcome == "partial"
+    assert answer.page is not None
+    assert answer.page.complete is False
+    assert answer.omitted is False
+    assert answer.artifacts == ()
+    assert answer.content is not None
+    assert answer.content.text == "Fixture text"
+    assert answer.content.links == ()
+    assert [issue.to_wire() for issue in answer.issues] == [
+        {
+            "code": "extraction_failed",
+            "message": "the dom was requested but the browser did not produce it",
+            "provider": PROVIDER,
+        }
+    ]
+
+
+@pytest.mark.gate("R-G06")
+async def test_an_observation_over_its_bounds_is_cut_and_reported(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+    links = tuple(pc.Link(f"/l{i}", f"https://example.test/l{i}", "unknown", "l") for i in range(201))
+    h.fake.observation = replace(default_observation(PAGE_URL), text="x" * 11, links=links)
+    answer = await observe(h, session_id, max_chars=10)
+    assert answer.outcome == "partial"
+    assert answer.omitted is True
+    assert answer.page is not None
+    assert answer.page.complete is False
+    assert answer.content is not None
+    assert (answer.content.text, len(answer.content.links)) == ("x" * 10, 200)
+    assert [issue.to_wire() for issue in answer.issues] == [
+        {
+            "code": "resource_limit",
+            "message": "the observation was cut to stay within its limits: text beyond 10 characters; links beyond 200",
+            "retryable": False,
+        }
+    ]
+
+
+@pytest.mark.gate("R-G06")
+async def test_an_invalid_provider_observation_is_an_internal_error(
+    providers_and_fake: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+
+    async def answer(request: pc.ObservationRequest, context: pc.ProviderExecutionContext) -> Any:
+        return pc.ProviderResult("completed", default_observation("about:blank"))
+
+    monkeypatch.setattr(h.fake, "observe", answer)
+    result = await observe(h, session_id)
+    assert_no_observation(result, "failed", IssueCode.INTERNAL_ERROR)
+    assert result.issues[0].message == "the provider returned an invalid result"

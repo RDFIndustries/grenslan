@@ -1,5 +1,5 @@
-"""``browser_session_create``, ``browser_session_close`` and ``browser_navigate`` (TOOL_CONTRACT browser sessions,
-TC-019; R-G06, R-G11).
+"""``browser_session_create``, ``browser_session_close``, ``browser_navigate`` and ``browser_observe``
+(TOOL_CONTRACT browser sessions, TC-019, TC-020; R-G06, R-G07, R-G11).
 
 The handlers choose the provider instance and the browser profile, refuse
 what the operator's configuration does not offer, and hand the rest to the
@@ -13,6 +13,13 @@ provider network scope refuses it, or when its host is an IP address literal
 the scope does not admit. Every other destination, such as a host name that
 resolves to a prohibited address, is enforced by the worker's egress proxy,
 which checks every connection.
+
+An observation is bounded twice: the core's observation rules cut each part
+(``browser_observation``), and the whole result is then cut to the effective
+output limit, the lower of the request's ``execution.max_output_bytes`` and
+the operator's. Either cut marks the result ``omitted``, its page state
+incomplete and the answer ``partial``, with a ``resource_limit`` issue naming
+what was cut. Observation continuation is not supported.
 """
 
 from __future__ import annotations
@@ -28,10 +35,13 @@ from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
+from grenslan.service.browser_observation import DEFAULT_INCLUDE, DEFAULT_MAX_CHARS, bound_output
 from grenslan.service.browser_sessions import (
     BrowserSessionStore,
     NavigateAnswer,
     NavigationRequest,
+    ObserveAnswer,
+    ObserveRequest,
     PageView,
     SessionAnswer,
     SessionView,
@@ -40,9 +50,12 @@ from grenslan.service.dispatch import Invocation, ToolOutcome
 
 __all__ = [
     "BrowserNavigateHandler",
+    "BrowserObserveHandler",
     "BrowserSessionCloseHandler",
     "BrowserSessionCreateHandler",
     "navigation_note",
+    "observation_note",
+    "observation_result",
     "page_result",
     "session_result",
 ]
@@ -56,6 +69,12 @@ _NAVIGATION_NOTE = (
     "Navigation waits for load unless wait_until says otherwise; selectors are standard CSS matched in the main "
     "frame (at most 1024 characters); each session has one page; navigation is bounded by the request deadline and "
     "the browser's navigation timeout."
+)
+_OBSERVATION_NOTE = (
+    "Observation returns at most 200 headings, links and elements each and max_chars characters of text "
+    "(default 16000); names and texts are cut to 512 characters and longer URLs are dropped; frames and shadow "
+    "roots are not entered; dom and screenshot are published as artifacts of one browser capture, the screenshot "
+    "full page and clipped to the browser's limits; continuation is not supported."
 )
 
 
@@ -74,7 +93,7 @@ def session_result(view: SessionView) -> dict[str, Any]:
 
 
 def page_result(view: PageView) -> dict[str, Any]:
-    """The public ``PageState`` shape of ``view``; a page without a title has none, and no capture is attached."""
+    """The public ``PageState`` shape of ``view``; a page without a title or a capture has none."""
     page: dict[str, Any] = {
         "browser_session_id": view.session_id,
         "page_state_id": view.page_state_id,
@@ -84,12 +103,63 @@ def page_result(view: PageView) -> dict[str, Any]:
     }
     if view.title is not None:
         page["title"] = view.title
+    if view.capture is not None:
+        page["capture"] = dict(view.capture)
     return page
+
+
+def observation_result(answer: ObserveAnswer) -> dict[str, Any]:
+    """The public ``browser_observe_result`` shape of an answer that carries a page.
+
+    Empty names, texts and resolved URLs are left out, as are locators; ``artifacts`` appears only when there
+    are some, and ``omitted`` only when true.
+    """
+    if answer.page is None:
+        raise ValueError("an observation result needs a page")
+    result: dict[str, Any] = {"page": page_result(answer.page)}
+    content = answer.content
+    if content is not None:
+        if content.text is not None:
+            result["text"] = content.text
+        if content.headings:
+            result["headings"] = [{"text": heading.text, "level": heading.level} for heading in content.headings]
+        if content.links:
+            links: list[dict[str, Any]] = []
+            for link in content.links:
+                item: dict[str, Any] = {"original_url": link.original_url}
+                if link.resolved_url:
+                    item["resolved_url"] = link.resolved_url
+                if link.anchor_text:
+                    item["anchor_text"] = link.anchor_text
+                item["relation"] = link.relation
+                links.append(item)
+            result["links"] = links
+        if content.elements:
+            elements: list[dict[str, Any]] = []
+            for element in content.elements:
+                entry: dict[str, Any] = {"element_id": element.element_id, "role": element.role}
+                if element.name:
+                    entry["name"] = element.name
+                if element.text:
+                    entry["text"] = element.text
+                entry["actions"] = list(element.actions)
+                elements.append(entry)
+            result["elements"] = elements
+    if answer.artifacts:
+        result["artifacts"] = [dict(artifact) for artifact in answer.artifacts]
+    if answer.omitted:
+        result["omitted"] = True
+    return result
 
 
 def navigation_note() -> str:
     """The capabilities note for ``browser_navigate``: readiness, selectors, the single page and its bounds."""
     return _NAVIGATION_NOTE
+
+
+def observation_note() -> str:
+    """The capabilities note for ``browser_observe``: its bounds, what it does not enter and its artifacts."""
+    return _OBSERVATION_NOTE
 
 
 def _outcome(answer: SessionAnswer) -> ToolOutcome:
@@ -222,3 +292,50 @@ class BrowserNavigateHandler:
             scope = self._config.data["network_scopes"][self._config.providers[provider_id]["network_scope"]]
             policy = self._policies[provider_id] = NetworkPolicy.from_scope(scope, retrieval=True)
         return policy
+
+
+class BrowserObserveHandler:
+    """``browser_observe``: the caller's own open session's page, bounded by the effective output limit."""
+
+    def __init__(self, store: BrowserSessionStore, limits: Mapping[str, Any]) -> None:
+        """``limits`` is the operator's global provider limits; its ``max_output_bytes`` caps every result."""
+        self._store = store
+        self._max_output_bytes = int(limits["max_output_bytes"])
+
+    def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
+        return ()
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        arguments = invocation.arguments
+        if arguments.get("continuation") is not None:
+            return _refused(IssueCode.UNSUPPORTED_CAPABILITY, "observation continuation is not supported")
+        include = tuple(dict.fromkeys(arguments.get("include", DEFAULT_INCLUDE)))
+        max_chars = int(arguments.get("max_chars", DEFAULT_MAX_CHARS))
+        answer = await self._store.observe(
+            invocation, arguments["browser_session_id"], ObserveRequest(include, max_chars)
+        )
+        if answer.page is None or answer.outcome not in ("completed", "partial"):
+            return ToolOutcome(Status(answer.outcome), issues=answer.issues)
+        result = observation_result(answer)
+        issues = list(answer.issues)
+        status = Status(answer.outcome)
+        limit = self._limit(arguments)
+        cut = bound_output(result, limit)
+        if cut:
+            # Marking the result can lengthen it, so it is bounded once more.
+            result["omitted"] = True
+            result["page"]["complete"] = False
+            cut = tuple(dict.fromkeys((*cut, *bound_output(result, limit))))
+            issues.append(
+                Issue(
+                    IssueCode.RESOURCE_LIMIT,
+                    "the observation was cut to stay within the output limit: " + ", ".join(cut),
+                    retryable=False,
+                )
+            )
+            status = Status.PARTIAL
+        return ToolOutcome(status, result=result, issues=issues)
+
+    def _limit(self, arguments: Mapping[str, Any]) -> int:
+        requested = arguments.get("execution", {}).get("max_output_bytes")
+        return self._max_output_bytes if requested is None else min(int(requested), self._max_output_bytes)

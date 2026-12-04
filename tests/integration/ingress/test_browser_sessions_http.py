@@ -43,7 +43,8 @@ MCP_VERSION = "2026-07-28"
 BROWSER = "browser_a"
 SESSION_TOOLS = ("browser_session_create", "browser_session_close")
 NAVIGATE = "browser_navigate"
-PERMISSIONS = ["capabilities_get", NAVIGATE, *SESSION_TOOLS]
+OBSERVE = "browser_observe"
+PERMISSIONS = ["capabilities_get", NAVIGATE, OBSERVE, *SESSION_TOOLS]
 REGISTRY = ToolRegistry.load()
 
 
@@ -65,10 +66,15 @@ CREDENTIALS = {"app-x": credential("app-x"), "app-y": credential("app-y")}
 
 
 def deployment(
-    tmp_path: Path, *, browser: bool = True, state: ProviderState = "ready", navigating: bool = False
+    tmp_path: Path,
+    *,
+    browser: bool = True,
+    state: ProviderState = "ready",
+    navigating: bool = False,
+    observing: bool = False,
 ) -> tuple[Deployment, FixtureBrowsers]:
     tmp_path.mkdir(parents=True, exist_ok=True)
-    browsers = FixtureBrowsers(states={BROWSER: state}, navigating=navigating)
+    browsers = FixtureBrowsers(states={BROWSER: state}, navigating=navigating, observing=observing)
     running = Deployment(tmp_path, FixtureSet(), implementations=[browsers.implementation()])
     settings = fixture_browser_settings(max_sessions=16, max_sessions_per_application=8, max_sessions_per_context=4)
     running.write_providers(with_fixture_browsers(fixture_config(), {BROWSER: settings} if browser else {}))
@@ -390,3 +396,89 @@ async def test_mcp_answers_a_conflict_as_a_tool_result(tmp_path: Path) -> None:
     assert conflict_issues(envelope) == BUSY
     assert finished.structured_content is not None
     assert finished.structured_content["status"] == "completed"
+
+
+OBSERVATION_NOTE = (
+    "Observation returns at most 200 headings, links and elements each and max_chars characters of text "
+    "(default 16000); names and texts are cut to 512 characters and longer URLs are dropped; frames and shadow "
+    "roots are not entered; dom and screenshot are published as artifacts of one browser capture, the screenshot "
+    "full page and clipped to the browser's limits; continuation is not supported."
+)
+
+
+@pytest.mark.gate("R-G24")
+async def test_browser_observe_is_listed_with_an_observing_provider(tmp_path: Path) -> None:
+    navigating, _ = deployment(tmp_path / "navigating", navigating=True)
+    async with navigating.running():
+        listed, entries = await discovered(navigating)
+    assert OBSERVE not in listed
+    assert entries[OBSERVE]["status"] == "disabled"
+
+    observing, _ = deployment(tmp_path / "observing", navigating=True, observing=True)
+    async with observing.running():
+        listed, entries = await discovered(observing)
+    assert OBSERVE in listed
+    assert entries[OBSERVE]["status"] == "enabled"
+    assert OBSERVATION_NOTE in entries[OBSERVE]["limitations"]
+
+
+@pytest.mark.gate("R-G06")
+async def test_rest_observe_during_a_navigate_answers_409(tmp_path: Path) -> None:
+    service, browsers = deployment(tmp_path, navigating=True, observing=True)
+    async with service.running() as http:
+        session_id = await create(http, "app-x")
+        provider(browsers).navigate_gate = gate = asyncio.Event()
+        navigation = {"browser_session_id": session_id, "url": "https://example.com/"}
+        first = asyncio.create_task(call(http, "app-x", NAVIGATE, navigation))
+        await navigation_started(browsers)
+        observed = await call(http, "app-x", OBSERVE, {"browser_session_id": session_id})
+        gate.set()
+        finished = await first
+        after = await call(http, "app-x", OBSERVE, {"browser_session_id": session_id})
+    assert observed.status_code == 409
+    assert observed.json()["status"] == "failed"
+    assert conflict_issues(observed.json()) == BUSY
+    assert finished.status_code == 200
+    assert after.status_code == 200
+    assert after.json()["status"] == "completed"
+    assert [event for event, _ in provider(browsers).events].count("observe") == 1
+
+
+@pytest.mark.gate("R-G06")
+async def test_mcp_observe_round_trip(tmp_path: Path) -> None:
+    service, browsers = deployment(tmp_path, navigating=True, observing=True)
+    async with service.running(), mcp(service, "app-x") as client:
+        created = await client.call_tool("browser_session_create", {})
+        assert created.structured_content is not None
+        session_id = created.structured_content["result"]["session"]["browser_session_id"]
+        navigated = await client.call_tool(NAVIGATE, {"browser_session_id": session_id, "url": "https://example.com/a"})
+        assert navigated.structured_content is not None
+        navigated_state = navigated.structured_content["result"]["page"]["page_state_id"]
+        observed = await client.call_tool(OBSERVE, {"browser_session_id": session_id})
+        unknown = await client.call_tool(OBSERVE, {"browser_session_id": "bs_unknown"})
+        (handle,) = provider(browsers).open
+    envelope = observed.structured_content
+    assert envelope is not None
+    assert REGISTRY.output_errors(OBSERVE, envelope) == []
+    assert observed.is_error is False
+    assert envelope["status"] == "completed"
+    result = envelope["result"]
+    assert result["page"]["page_state_id"].startswith("ps_")
+    assert result["page"]["page_state_id"] != navigated_state
+    assert result["page"]["url"] == "https://example.com/a"
+    assert result["text"] == "Fixture text"
+    assert result["links"] == [
+        {
+            "original_url": "/next",
+            "resolved_url": "https://example.com/next",
+            "anchor_text": "Next",
+            "relation": "internal",
+        }
+    ]
+    [element] = result["elements"]
+    assert element["element_id"].startswith("el_")
+    assert (element["role"], element["name"], element["actions"]) == ("button", "Go", ["click"])
+    assert handle not in json.dumps(envelope)
+    assert unknown.structured_content is not None
+    assert unknown.is_error is True
+    assert [issue["code"] for issue in unknown.structured_content["issues"]] == ["not_found"]

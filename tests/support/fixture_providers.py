@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import secrets
+import urllib.parse
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,10 +25,16 @@ from grenslan.providers.contract import (
     Category,
     ConstraintDisposition,
     Discovery,
+    Element,
+    Heading,
     Health,
     Issue,
     LifecycleContext,
+    Link,
+    Locator,
     Navigation,
+    Observation,
+    ObservationRequest,
     Outcome,
     ProviderDescription,
     ProviderExecutionContext,
@@ -290,13 +297,19 @@ class FixtureBrowserProvider:
     order. ``lose(handle)`` makes a session behave as if its browser had crashed.
     With ``navigating`` it also declares ``browser.navigate``: a navigation
     answers the requested URL as a rendered page, after ``navigate_gate`` is set
-    when one is given.
+    when one is given. With ``observing`` it also declares ``browser.observe``:
+    an observation of a navigated session answers a small fixed page of text,
+    one heading, one link and one button.
     """
 
-    def __init__(self, provider_id: str, state: ProviderState = "ready", *, navigating: bool = False) -> None:
+    def __init__(
+        self, provider_id: str, state: ProviderState = "ready", *, navigating: bool = False, observing: bool = False
+    ) -> None:
         self.provider_id = provider_id
         self.state = state
         self.navigating = navigating
+        self.observing = observing
+        self.pages: dict[str, str] = {}
         self.events: list[tuple[str, str]] = []
         self.open: set[str] = set()
         self.lost: set[str] = set()
@@ -306,6 +319,8 @@ class FixtureBrowserProvider:
         capabilities = [CapabilityDeclaration(capability="browser.session")]
         if self.navigating:
             capabilities.append(CapabilityDeclaration(capability="browser.navigate"))
+        if self.observing:
+            capabilities.append(CapabilityDeclaration(capability="browser.observe"))
         return ProviderDescription(
             implementation_id=FIXTURE_BROWSER_IMPLEMENTATION,
             family="browser",
@@ -345,7 +360,32 @@ class FixtureBrowserProvider:
         if self.navigate_gate is not None:
             await self.navigate_gate.wait()
         page = BrowserPage(request.session, secrets.token_hex(8), request.url, "2026-12-02T10:00:00Z", True)
+        self.pages[request.session] = request.url
         return ProviderResult(outcome="completed", value=page)
+
+    async def observe(
+        self, request: ObservationRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[Observation]:
+        self.events.append(("observe", request.session))
+        url = self.pages.get(request.session)
+        if url is None:
+            return ProviderResult(
+                outcome="failed", value=None, issues=(Issue("invalid_request", "the session has no page"),)
+            )
+        page_state = secrets.token_hex(8)
+        page = BrowserPage(request.session, page_state, url, "2026-12-02T10:00:01Z", True, "Fixture page")
+        observation = Observation(
+            page=page,
+            text="Fixture text" if "text" in request.include else None,
+            headings=(Heading("Fixture heading", Locator(type="element"), 1),) if "headings" in request.include else (),
+            links=(Link("/next", urllib.parse.urljoin(url, "/next"), "unknown", "Next"),)
+            if "links" in request.include
+            else (),
+            elements=(Element(f"{page_state}:e1", "button", "Go", None, ("click",)),)
+            if "elements" in request.include
+            else (),
+        )
+        return ProviderResult(outcome="completed", value=observation)
 
     def lose(self, handle: str) -> None:
         """Make ``handle``'s browser end as if it had crashed."""
@@ -360,19 +400,21 @@ class FixtureBrowserProvider:
 class FixtureBrowsers:
     """The fixture browser instances a registry creates, by provider ID; ``states`` sets an instance's health.
 
-    With ``navigating`` every instance also declares ``browser.navigate``.
+    With ``navigating`` every instance also declares ``browser.navigate``, and with ``observing`` ``browser.observe``.
     """
 
     instances: dict[str, FixtureBrowserProvider] = field(default_factory=dict)
     states: dict[str, ProviderState] = field(default_factory=dict)
     navigating: bool = False
+    observing: bool = False
 
     def implementation(self) -> Implementation:
         def create(settings: InstanceSettings) -> FixtureBrowserProvider:
             provider_id = settings.provider_id
             state = self.states.get(provider_id, "ready")
             return self.instances.setdefault(
-                provider_id, FixtureBrowserProvider(provider_id, state, navigating=self.navigating)
+                provider_id,
+                FixtureBrowserProvider(provider_id, state, navigating=self.navigating, observing=self.observing),
             )
 
         return Implementation(
