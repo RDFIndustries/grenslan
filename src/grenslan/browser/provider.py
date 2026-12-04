@@ -74,6 +74,8 @@ from grenslan.providers.contract import (
     IssueCode,
     LifecycleContext,
     Navigation,
+    Observation,
+    ObservationRequest,
     Outcome,
     ProviderDescription,
     ProviderExecutionContext,
@@ -98,6 +100,12 @@ KNOWN_LIMITATIONS = (
 NAVIGATION_LIMITATIONS = (
     "A browser session has one page; a popup the page opens is closed and reported.",
     "Selector readiness looks only in the main frame, never inside frames or shadow roots.",
+)
+OBSERVATION_LIMITATIONS = (
+    "Observation does not enter frames or shadow roots; a page that has them is reported as partially observed.",
+    "Password fields are listed without their value and without a fill action.",
+    "The extraction runs in an isolated JavaScript world that shares the page's document but not its scripts; "
+    "the page still controls its own document.",
 )
 SETTINGS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": False, "properties": {}}
 
@@ -178,7 +186,8 @@ class _Session:
 
 
 class BrowserProvider:
-    """A ``BrowserProvider`` offering ``browser.session`` and ``browser.navigate`` over one engine and controller."""
+    """A ``BrowserProvider`` offering ``browser.session``, ``browser.navigate`` and ``browser.observe`` over one
+    engine and controller."""
 
     def __init__(
         self,
@@ -214,6 +223,7 @@ class BrowserProvider:
             capabilities=(
                 CapabilityDeclaration(capability="browser.session", limitations=KNOWN_LIMITATIONS),
                 CapabilityDeclaration(capability="browser.navigate", limitations=NAVIGATION_LIMITATIONS),
+                CapabilityDeclaration(capability="browser.observe", limitations=OBSERVATION_LIMITATIONS),
             ),
             supported_platforms=SUPPORTED_PLATFORMS,
             dependency_manifest_id=IMPLEMENTATION_ID,
@@ -287,9 +297,26 @@ class BrowserProvider:
         return ProviderResult("completed", await _wait_out(self._end(record, "closed")))
 
     async def navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]:
-        record = self._sessions.get(request.session)
+        return await self._forward(
+            request.session, lambda: self._controller.navigate(request, context), "the browser navigation"
+        )
+
+    async def observe(
+        self, request: ObservationRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[Observation]:
+        return await self._forward(
+            request.session, lambda: self._controller.observe(request, context), "the browser observation"
+        )
+
+    async def _forward[T](
+        self, session: str, call: Callable[[], Awaitable[ProviderResult[T]]], failure: str
+    ) -> ProviderResult[T]:
+        """Run ``call`` for an open session. An unknown, closed or still launching session is ``not_found``, one
+        whose browser was lost ``interrupted``; a controller failure is contained as ``internal_error`` naming
+        ``failure``, without its text."""
+        record = self._sessions.get(session)
         if record is None:
-            final = self._final.get(request.session)
+            final = self._final.get(session)
             if final is not None and final.state == "interrupted":
                 return _ended()
             return _failed("not_found", "no open browser session has this handle")
@@ -298,10 +325,10 @@ class BrowserProvider:
         if record.ending is not None:
             return _ended()
         try:
-            return await self._controller.navigate(request, context)
+            return await call()
         except Exception as error:  # noqa: BLE001 - controller failures are contained
-            logger.warning("browser navigation failed (%s)", type(error).__name__)
-            return _failed("internal_error", "the browser navigation failed unexpectedly")
+            logger.warning("%s failed (%s)", failure, type(error).__name__)
+            return _failed("internal_error", f"{failure} failed unexpectedly")
 
     def _refusal(self, request: BrowserSessionRequest) -> ProviderResult[BrowserSession] | None:
         if self._closed:

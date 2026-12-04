@@ -765,7 +765,11 @@ def registered(
     config = validate_provider_config(data or registry_config(), registry.specs())
     provider, description = registry.create("browser", config, secrets, resolver=lab.resolver)
     assert isinstance(provider, BrowserProvider)
-    assert [capability.capability for capability in description.capabilities] == ["browser.session", "browser.navigate"]
+    assert [capability.capability for capability in description.capabilities] == [
+        "browser.session",
+        "browser.navigate",
+        "browser.observe",
+    ]
     return provider, provider.profile_selection(None)
 
 

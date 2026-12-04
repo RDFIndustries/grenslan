@@ -1,0 +1,254 @@
+"""What a browser observation reads from a page, and how its answer is checked.
+
+``EXTRACTION_SCRIPT`` is the one function the controller runs to observe a
+page. It runs in an isolated JavaScript world of the main frame, which shares
+the page's document but not its scripts, so a page cannot redefine the
+built-ins it calls. The page still controls its own document, so everything
+the function returns is parsed here as untrusted: ``parse_extraction`` drops
+any entry of the wrong shape, any role outside ``ROLE_ACTIONS`` and any action
+the role does not allow. Strings are not cut or cleaned here; the core does
+that, and decides each link's relation.
+
+``has_shadow_roots`` reads a CDP ``DOM.getDocument(depth=-1, pierce=True)``
+tree, which also shows closed shadow roots that no page script can see.
+
+This module needs neither Playwright nor a browser.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+# At most this many headings, links and elements are reported. One more is collected, so the core can tell that
+# a page had more than it may report.
+MAX_ITEMS = 200
+COLLECT_LIMIT = MAX_ITEMS + 1
+# Every string but the page text is cut to this many characters in the page, before it is transferred. That is
+# well above the core's own bounds (512 for names and texts, 2048 for URLs, 1024 for titles), so the core still
+# sees which values exceed them; it only keeps a hostile page from sending arbitrarily long strings.
+STRING_CHARS = 8192
+
+ROLE_ACTIONS: Mapping[str, tuple[str, ...]] = {
+    "link": ("click",),
+    "button": ("click",),
+    "textbox": ("fill", "press"),
+    "searchbox": ("fill", "press"),
+    "combobox": ("select",),
+    "checkbox": ("click",),
+    "radio": ("click",),
+    "switch": ("click",),
+    "option": (),
+    "menuitem": (),
+    "tab": (),
+}
+
+_HEADING_LEVELS = range(1, 7)
+
+# Called with Runtime.callFunctionOn in the isolated world, with one argument {max_chars, limit}. It returns
+# {data, nodes}: data is plain JSON, read back by value; nodes are the listed elements, aligned with
+# data.elements, read back by reference so the controller can keep each one's backendNodeId.
+EXTRACTION_SCRIPT = """function (args) {
+  const ROLE_ACTIONS = __ROLE_ACTIONS__;
+  const STRING_CHARS = __STRING_CHARS__;
+  const INPUT_ROLES = {
+    text: "textbox", email: "textbox", tel: "textbox", url: "textbox", password: "textbox",
+    search: "searchbox", checkbox: "checkbox", radio: "radio",
+    button: "button", submit: "button", reset: "button", image: "button",
+  };
+  const VALUE_NAMED = ["button", "submit", "reset"];
+  const limit = args.limit;
+  const cut = (value) => (typeof value === "string" ? value.slice(0, STRING_CHARS) : null);
+  const textOf = (el) => (typeof el.innerText === "string" ? el.innerText.trim() : "");
+  const hidden = (el) =>
+    !el.checkVisibility({ visibilityProperty: true }) || el.closest('[aria-hidden="true"]') !== null;
+  const disabled = (el) =>
+    el.disabled === true || el.matches(":disabled") || el.getAttribute("aria-disabled") === "true";
+  const roleOf = (el) => {
+    const explicit = (el.getAttribute("role") || "").trim().split(/\\s+/)[0].toLowerCase();
+    if (Object.hasOwn(ROLE_ACTIONS, explicit)) return explicit;
+    switch (el.localName) {
+      case "a": return el.hasAttribute("href") ? "link" : null;
+      case "button": return "button";
+      case "select": return "combobox";
+      case "textarea": return "textbox";
+      case "input": return Object.hasOwn(INPUT_ROLES, el.type) ? INPUT_ROLES[el.type] : null;
+      default: return null;
+    }
+  };
+  const isPassword = (el) => el instanceof HTMLInputElement && el.type === "password";
+  const nameOf = (el) => {
+    const candidates = [el.getAttribute("aria-label")];
+    const labelledBy = el.getAttribute("aria-labelledby");
+    if (labelledBy) {
+      candidates.push(labelledBy.trim().split(/\\s+/)
+        .map((id) => document.getElementById(id)).filter((ref) => ref !== null)
+        .map((ref) => textOf(ref)).join(" "));
+    }
+    if (el.labels && el.labels.length > 0) candidates.push(textOf(el.labels[0]));
+    candidates.push(el.getAttribute("placeholder"), el.getAttribute("title"), textOf(el));
+    if (el instanceof HTMLInputElement && VALUE_NAMED.includes(el.type)) candidates.push(el.value);
+    for (const candidate of candidates) {
+      if (typeof candidate === "string" && candidate.trim() !== "") return candidate.trim();
+    }
+    return null;
+  };
+  const textFor = (el, role) => {
+    if (isPassword(el)) return null;
+    if (el instanceof HTMLInputElement) {
+      return VALUE_NAMED.includes(el.type) || role === "textbox" || role === "searchbox" ? el.value : null;
+    }
+    if (el instanceof HTMLTextAreaElement) return el.value;
+    if (el instanceof HTMLSelectElement) {
+      const selected = el.selectedOptions[0];
+      return selected ? selected.text : null;
+    }
+    const text = textOf(el);
+    return text === "" ? null : text;
+  };
+
+  const headings = [];
+  for (const heading of document.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
+    if (headings.length >= limit) break;
+    headings.push({ level: Number(heading.localName.slice(1)), text: cut(textOf(heading)) });
+  }
+  const links = [];
+  for (const link of document.querySelectorAll("a[href]")) {
+    if (links.length >= limit) break;
+    if (!(link instanceof HTMLAnchorElement)) continue;
+    links.push({ href: cut(link.getAttribute("href")), resolved: cut(link.href), text: cut(textOf(link)) });
+  }
+  const elements = [];
+  const nodes = [];
+  for (const el of document.querySelectorAll("a[href], button, input, select, textarea, [role]")) {
+    if (elements.length >= limit) break;
+    if (!(el instanceof HTMLElement)) continue;
+    const role = roleOf(el);
+    if (role === null || hidden(el) || disabled(el)) continue;
+    elements.push({
+      role,
+      name: cut(nameOf(el)),
+      text: cut(textFor(el, role)),
+      actions: ROLE_ACTIONS[role].slice(),
+      password: isPassword(el),
+    });
+    nodes.push(el);
+  }
+  const body = document.body ? document.body.innerText : "";
+  return {
+    data: {
+      title: cut(document.title),
+      text: typeof body === "string" ? body.slice(0, args.max_chars + 1) : "",
+      headings,
+      links,
+      elements,
+    },
+    nodes,
+  };
+}""".replace("__ROLE_ACTIONS__", json.dumps({role: list(actions) for role, actions in ROLE_ACTIONS.items()})).replace(
+    "__STRING_CHARS__", str(STRING_CHARS)
+)
+
+_KEYS = frozenset({"title", "text", "headings", "links", "elements"})
+
+
+@dataclass(frozen=True)
+class Extraction:
+    """The parsed extraction. Element tuples are ``(node_index, role, name, text, actions)``, where ``node_index``
+    is the element's position in the extraction's node list."""
+
+    title: str | None
+    text: str
+    headings: tuple[tuple[int, str], ...]
+    links: tuple[tuple[str, str | None, str], ...]
+    elements: tuple[tuple[int, str, str | None, str | None, tuple[str, ...]], ...]
+
+
+def _optional_str(value: object) -> tuple[bool, str | None]:
+    """Whether ``value`` is a string or None, and the value if so."""
+    if value is None or isinstance(value, str):
+        return True, value
+    return False, None
+
+
+def _heading(entry: object) -> tuple[int, str] | None:
+    if not isinstance(entry, Mapping):
+        return None
+    level, text = entry.get("level"), entry.get("text")
+    if type(level) is not int or level not in _HEADING_LEVELS or not isinstance(text, str):
+        return None
+    return level, text
+
+
+def _link(entry: object) -> tuple[str, str | None, str] | None:
+    if not isinstance(entry, Mapping):
+        return None
+    href, text = entry.get("href"), entry.get("text")
+    valid, resolved = _optional_str(entry.get("resolved"))
+    if not isinstance(href, str) or not isinstance(text, str) or not valid:
+        return None
+    return href, resolved, text
+
+
+def _element(index: int, entry: object) -> tuple[int, str, str | None, str | None, tuple[str, ...]] | None:
+    if not isinstance(entry, Mapping):
+        return None
+    role = entry.get("role")
+    if not isinstance(role, str) or role not in ROLE_ACTIONS:
+        return None
+    named, name = _optional_str(entry.get("name"))
+    texted, text = _optional_str(entry.get("text"))
+    claimed = entry.get("actions", [])
+    password = entry.get("password", False)
+    if not named or not texted or not isinstance(claimed, list) or not isinstance(password, bool):
+        return None
+    actions = tuple(action for action in ROLE_ACTIONS[role] if action in claimed)
+    if password:
+        # A password field is never shown with its value and cannot be filled.
+        text = None
+        actions = tuple(action for action in actions if action != "fill")
+    return index, role, name, text, actions
+
+
+def parse_extraction(data: object) -> Extraction | None:
+    """The extraction's data as an ``Extraction``, or None when it is not the expected mapping.
+
+    Malformed entries are dropped one by one; the elements keep their positions in the node list.
+    """
+    if not isinstance(data, Mapping) or not all(key in data for key in _KEYS):
+        return None
+    title_valid, title = _optional_str(data["title"])
+    text, headings, links, elements = data["text"], data["headings"], data["links"], data["elements"]
+    if not title_valid or not isinstance(text, str):
+        return None
+    if not isinstance(headings, list) or not isinstance(links, list) or not isinstance(elements, list):
+        return None
+    return Extraction(
+        title=title,
+        text=text,
+        headings=tuple(found for found in map(_heading, headings) if found is not None),
+        links=tuple(found for found in map(_link, links) if found is not None),
+        elements=tuple(found for found in (_element(i, e) for i, e in enumerate(elements)) if found is not None),
+    )
+
+
+def has_shadow_roots(document: Mapping[str, Any]) -> bool:
+    """True when a CDP document tree has an open or closed shadow root; the browser's own (user-agent) roots,
+    such as those of form controls, do not count. The tree is walked iteratively, so its depth is no concern."""
+    pending: list[object] = [document]
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, Mapping):
+            continue
+        if node.get("shadowRootType") in ("open", "closed"):
+            return True
+        for key in ("children", "shadowRoots"):
+            nested = node.get(key)
+            if isinstance(nested, list):
+                pending.extend(nested)
+        content = node.get("contentDocument")
+        if content is not None:
+            pending.append(content)
+    return False

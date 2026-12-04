@@ -26,6 +26,7 @@ from grenslan.browser.controller import (
     context_options,
 )
 from grenslan.browser.engine import ChromiumEngine
+from grenslan.browser.observation import COLLECT_LIMIT, EXTRACTION_SCRIPT
 from grenslan.browser.profiles import ObservedIdentity
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
@@ -33,7 +34,10 @@ from grenslan.providers.contract import (
     BrowserProfile,
     BrowserSessionRequest,
     EngineHandle,
+    Heading,
     InteractionRequest,
+    Link,
+    Locator,
     Navigation,
     ObservationRequest,
     ProviderExecutionContext,
@@ -304,11 +308,10 @@ async def test_identity_closes_the_page_when_the_evaluation_fails() -> None:
 async def test_unimplemented_operations_report_unsupported_capability() -> None:
     controller = controller_for()
     results: list[ProviderResult[Any]] = [
-        await controller.observe(cast(ObservationRequest, object()), CONTEXT),
         await controller.interact(cast(InteractionRequest, object()), CONTEXT),
         await controller.screenshot(cast(ScreenshotRequest, object()), CONTEXT),
     ]
-    for name, result in zip(["observe", "interact", "screenshot"], results, strict=True):
+    for name, result in zip(["interact", "screenshot"], results, strict=True):
         assert (result.outcome, result.value) == ("failed", None)
         assert [i.code for i in result.issues] == ["unsupported_capability"]
         assert result.issues[0].message == f"{name} is not implemented by this controller"
@@ -358,6 +361,76 @@ class FakeFrame:
         self.url = url
 
 
+def extraction() -> dict[str, Any]:
+    """What the extraction function returns for a small page, by value."""
+    return {
+        "title": "obs",
+        "text": "One\nNext\nGo",
+        "headings": [{"level": 1, "text": "One"}],
+        "links": [{"href": "/next", "resolved": f"{ALLOWED}/next", "text": "Next"}],
+        "elements": [
+            {"role": "link", "name": "Next", "text": "Next", "actions": ["click"], "password": False},
+            {"role": "button", "name": "Go", "text": "Go", "actions": ["click"], "password": False},
+        ],
+    }
+
+
+class FakeCdp:
+    """A CDP session of a scripted page that answers the calls of an observation as Chromium does.
+
+    The page's ``cdp_failure`` names a method that raises, with text that must never reach an issue,
+    ``cdp_hang`` one that never answers and ``cdp_disconnects`` one during which the browser disconnects.
+    """
+
+    def __init__(self, page: ScriptedPage) -> None:
+        self.page = page
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+        self.detached = False
+
+    async def send(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        params = params or {}
+        self.sent.append((method, params))
+        page = self.page
+        if method == page.cdp_disconnects:
+            page.browser.connected = False
+        if method == page.cdp_hang:
+            await asyncio.Event().wait()
+        if method == page.cdp_failure:
+            raise RuntimeError("Protocol error: secret 10.0.0.1 <p>page text</p>")
+        if method == "Page.getFrameTree":
+            return {"frameTree": {"frame": {"id": "MAIN", "url": page.url}, "childFrames": []}}
+        if method == "Page.createIsolatedWorld":
+            return {"executionContextId": 7}
+        if method == "Runtime.callFunctionOn":
+            if "executionContextId" in params:
+                if page.script_error:
+                    return {"result": {"type": "object"}, "exceptionDetails": {"text": "Uncaught secret page text"}}
+                return {"result": {"type": "object", "objectId": "extracted"}}
+            if "this.data" in params["functionDeclaration"]:
+                return {"result": {"type": "object", "value": page.extraction}}
+            return {"result": {"type": "object", "subtype": "array", "objectId": "nodes"}}
+        if method == "Runtime.getProperties":
+            entries = [
+                {"name": str(index), "value": {"type": "object", "objectId": f"node-{index}"}}
+                for index in range(len(page.backend_nodes))
+            ]
+            return {"result": [*entries, {"name": "length", "value": {"type": "number", "value": len(entries)}}]}
+        if method == "DOM.describeNode":
+            index = int(params["objectId"].removeprefix("node-"))
+            return {"node": {"nodeId": 0, "backendNodeId": page.backend_nodes[index]}}
+        if method == "DOM.getDocument":
+            return {"root": page.document}
+        if method == "Runtime.releaseObjectGroup":
+            return {}
+        raise AssertionError(f"unexpected CDP call {method}")
+
+    async def detach(self) -> None:
+        self.detached = True
+
+    def methods(self) -> list[str]:
+        return [method for method, _ in self.sent]
+
+
 class ScriptedPage:
     """A page whose next navigation follows ``hops`` and then commits with ``status`` or raises ``failure``.
 
@@ -384,6 +457,17 @@ class ScriptedPage:
         self.evaluated: list[tuple[str, object]] = []
         self.handles: list[FakeHandle] = []
         self.hold: asyncio.Event | None = None
+        self.context: ScriptedContext | None = None
+        self.frames: list[FakeFrame] = [self.main_frame]
+        # What the CDP sessions of this page answer; see FakeCdp.
+        self.extraction: dict[str, Any] = extraction()
+        self.backend_nodes: list[int] = [101, 102]
+        self.document: dict[str, Any] = {"nodeName": "#document", "children": []}
+        self.script_error = False
+        self.cdp_failure: str | None = None
+        self.cdp_hang: str | None = None
+        self.cdp_disconnects: str | None = None
+        self.cdp_sessions: list[FakeCdp] = []
 
     def on(self, event: str, listener: Any) -> None:
         self.listeners.setdefault(event, []).append(listener)
@@ -453,8 +537,14 @@ class ScriptedContext:
     async def new_page(self) -> ScriptedPage:
         return self.open()
 
+    async def new_cdp_session(self, page: ScriptedPage) -> FakeCdp:
+        session = FakeCdp(page)
+        page.cdp_sessions.append(session)
+        return session
+
     def open(self) -> ScriptedPage:
         page = ScriptedPage(self.browser)
+        page.context = self
         self.pages.append(page)
         for listener in self.listeners:
             listener(page)
@@ -835,3 +925,300 @@ async def test_a_navigation_already_cancelled_does_not_load() -> None:
     result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution(cancellation=stop))
     assert (result.outcome, result.value, codes(result)) == ("cancelled", None, ["cancelled"])
     assert len(page.gotos) == 1
+
+
+# Observation, against the scripted page and its CDP sessions.
+
+EVERYTHING: tuple[Any, ...] = ("text", "headings", "links", "elements")
+INTERNAL = ("secret", "10.0.0.1", "page text", "Protocol", "Uncaught", "RuntimeError")
+
+
+def observation(include: tuple[Any, ...] = EVERYTHING, max_chars: int = 16000) -> ObservationRequest:
+    return ObservationRequest("h1", include, max_chars)
+
+
+def assert_no_internal_detail(result: ProviderResult[Any]) -> None:
+    for issue in result.issues:
+        assert not any(detail in issue.message for detail in INTERNAL), issue.message
+
+
+async def test_observe_without_a_context_is_interrupted() -> None:
+    result = await controller_for().observe(observation(), execution())
+    assert (result.outcome, result.value, codes(result)) == ("interrupted", None, ["interrupted"])
+
+
+async def test_observe_without_a_page_is_invalid_request() -> None:
+    controller, _ = await attached()
+    result = await controller.observe(observation(), execution())
+    assert (result.outcome, result.value, codes(result)) == ("failed", None, ["invalid_request"])
+    assert result.issues[0].message == "the session has no page"
+
+
+async def test_observe_reports_the_page_s_title_text_headings_links_and_elements() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    result = await controller.observe(observation(), execution())
+
+    assert (result.outcome, result.issues) == ("completed", ())
+    observed = result.value
+    assert observed is not None
+    state = observed.page
+    assert (state.session, state.url, state.title, state.complete) == ("h1", f"{ALLOWED}/first", "obs", True)
+    assert state.observed_at.endswith("Z")
+    assert observed.text == "One\nNext\nGo"
+    assert observed.headings == (Heading("One", Locator(type="element"), 1),)
+    assert observed.links == (Link("/next", f"{ALLOWED}/next", "unknown", "Next"),)
+    assert [(e.handle, e.role, e.name, e.text, e.actions) for e in observed.elements] == [
+        (f"{state.page_state}:e1", "link", "Next", "Next", ("click",)),
+        (f"{state.page_state}:e2", "button", "Go", "Go", ("click",)),
+    ]
+    assert controller._elements["h1"] == {f"{state.page_state}:e1": 101, f"{state.page_state}:e2": 102}
+    assert observed.staged == ()
+    assert page.cdp_sessions[0].detached is True
+
+
+async def test_observe_returns_only_what_was_included() -> None:
+    controller, browser = await attached()
+    await first_page(controller, browser)
+    result = await controller.observe(observation(("headings",)), execution())
+    assert result.value is not None
+    assert (result.value.text, result.value.links, result.value.elements) == (None, (), ())
+    assert len(result.value.headings) == 1
+    assert controller._elements.get("h1", {}) == {}
+
+
+async def test_observe_mints_a_new_controller_page_state_and_drops_the_previous_handles() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    first = await controller.observe(observation(), execution())
+    page.backend_nodes = [201, 202]
+    second = await controller.observe(observation(), execution())
+
+    assert first.value is not None
+    assert second.value is not None
+    assert first.value.page.page_state != second.value.page.page_state
+    before = {element.handle for element in first.value.elements}
+    after = {element.handle for element in second.value.elements}
+    assert before.isdisjoint(after)
+    assert controller._elements["h1"] == dict(zip(sorted(after), [201, 202], strict=True))
+
+
+async def test_a_navigation_drops_the_observed_handles() -> None:
+    controller, browser = await attached()
+    await first_page(controller, browser)
+    observed = await controller.observe(observation(), execution())
+    assert observed.value is not None
+    assert controller._elements["h1"]
+    navigated = await controller.navigate(Navigation("h1", f"{ALLOWED}/b", "load"), execution())
+    assert navigated.outcome == "completed"
+    assert controller._elements.get("h1", {}) == {}
+
+
+async def test_detach_drops_the_observed_handles() -> None:
+    controller, browser = await attached()
+    await first_page(controller, browser)
+    await controller.observe(observation(), execution())
+    await controller.detach("h1", CONTEXT)
+    assert "h1" not in controller._elements
+
+
+async def test_extraction_runs_in_the_isolated_world_of_the_main_frame() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    evaluated = len(page.evaluated)
+    await controller.observe(observation(max_chars=500), execution())
+
+    cdp = page.cdp_sessions[0]
+    worlds = [params for method, params in cdp.sent if method == "Page.createIsolatedWorld"]
+    assert worlds == [{"frameId": "MAIN", "worldName": "grenslan-observe", "grantUniveralAccess": False}]
+    script = next(params for method, params in cdp.sent if method == "Runtime.callFunctionOn")
+    assert script["functionDeclaration"] == EXTRACTION_SCRIPT
+    assert script["executionContextId"] == 7
+    assert script["arguments"] == [{"value": {"max_chars": 500, "limit": COLLECT_LIMIT}}]
+    assert script["objectGroup"] == "grenslan-observe"
+    assert script["returnByValue"] is False
+    # Nothing runs in the page's own world, and nothing is evaluated by expression.
+    assert len(page.evaluated) == evaluated
+    assert "Runtime.evaluate" not in cdp.methods()
+    by_reference = [params for method, params in cdp.sent if method == "Runtime.callFunctionOn"][1:]
+    assert all("executionContextId" not in params and params["objectId"] for params in by_reference)
+
+
+async def test_the_object_group_is_released_and_the_cdp_session_detached_on_every_path() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    completed = await controller.observe(observation(), execution())
+    page.script_error = True
+    failed = await controller.observe(observation(), execution())
+    page.script_error = False
+    page.cdp_hang = "Runtime.getProperties"
+    timed_out = await controller.observe(observation(), execution(seconds=0.3))
+
+    assert [completed.outcome, failed.outcome, timed_out.outcome] == ["completed", "partial", "timed_out"]
+    assert len(page.cdp_sessions) == 3
+    for cdp in page.cdp_sessions:
+        assert ("Runtime.releaseObjectGroup", {"objectGroup": "grenslan-observe"}) in cdp.sent
+        assert cdp.detached is True
+
+
+async def test_an_observation_past_its_deadline_is_timed_out() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.cdp_hang = "Runtime.callFunctionOn"
+    began = time.monotonic()
+    result = await controller.observe(observation(), execution(seconds=0.3))
+    assert (result.outcome, result.value, codes(result)) == ("timed_out", None, ["timeout"])
+    assert result.issues[0].message == "the page was not observed before the deadline"
+    assert time.monotonic() - began < 3
+
+
+async def test_the_observation_deadline_is_capped_by_the_navigation_timeout() -> None:
+    controller, browser = await attached(timeout_s=0.3)
+    page = await first_page(controller, browser)
+    page.cdp_hang = "Page.createIsolatedWorld"
+    result = await asyncio.wait_for(controller.observe(observation(), execution(seconds=60)), 5)
+    assert (result.outcome, codes(result)) == ("timed_out", ["timeout"])
+
+
+async def test_an_extraction_error_is_partial_extraction_failed() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.script_error = True
+    result = await controller.observe(observation(), execution())
+
+    assert (result.outcome, codes(result)) == ("partial", ["extraction_failed"])
+    assert result.issues[0].message == "the page's contents could not be extracted"
+    observed = result.value
+    assert observed is not None
+    assert observed.page.complete is False
+    assert (observed.text, observed.headings, observed.links, observed.elements) == (None, (), (), ())
+    assert_no_internal_detail(result)
+
+
+async def test_a_cdp_error_or_malformed_data_is_partial_extraction_failed() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.cdp_failure = "DOM.describeNode"
+    failed = await controller.observe(observation(), execution())
+    page.cdp_failure = None
+    page.extraction = {"title": "only a title"}
+    malformed = await controller.observe(observation(), execution())
+
+    for result in (failed, malformed):
+        assert (result.outcome, codes(result)) == ("partial", ["extraction_failed"])
+        assert result.value is not None
+        assert result.value.elements == ()
+        assert_no_internal_detail(result)
+    assert controller._elements.get("h1", {}) == {}
+
+
+async def test_a_page_with_frames_is_reported_partially_observed() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.frames = [page.main_frame, FakeFrame(f"{ALLOWED}/framed")]
+    result = await controller.observe(observation(), execution())
+
+    assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability"])
+    assert result.issues[0].message == "content in frames or shadow roots was not observed"
+    assert result.value is not None
+    assert result.value.page.complete is False
+    assert result.value.text == "One\nNext\nGo"
+
+
+async def test_a_page_with_a_shadow_root_is_reported_partially_observed() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.document = {
+        "nodeName": "#document",
+        "children": [{"nodeName": "DIV", "shadowRoots": [{"shadowRootType": "closed", "children": []}]}],
+    }
+    result = await controller.observe(observation(), execution())
+
+    assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability"])
+    assert result.issues[0].message == "content in frames or shadow roots was not observed"
+    assert result.value is not None
+    assert result.value.page.complete is False
+    getdocument = [params for method, params in page.cdp_sessions[0].sent if method == "DOM.getDocument"]
+    assert getdocument == [{"depth": -1, "pierce": True}]
+
+
+async def test_a_cdp_failure_is_reported_as_undetermined() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.cdp_failure = "DOM.getDocument"
+    result = await controller.observe(observation(), execution())
+
+    assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability"])
+    assert result.issues[0].message == "whether the page has content in shadow roots could not be determined"
+    assert result.value is not None
+    assert result.value.page.complete is False
+    assert len(result.value.elements) == 2
+    assert_no_internal_detail(result)
+
+
+async def test_a_popup_is_reported_by_the_next_observation() -> None:
+    controller, browser = await attached()
+    await first_page(controller, browser)
+    popup = browser.contexts[0].open()
+    result = await controller.observe(observation(), execution())
+    assert popup.closed is True
+    assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability"])
+    assert "popup" in result.issues[0].message
+    assert result.value is not None
+    assert result.value.page.complete is False
+
+
+async def test_a_cancellation_during_observe_answers_cancelled() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.cdp_hang = "Runtime.getProperties"
+    stop = Cancel()
+    observing = asyncio.ensure_future(controller.observe(observation(), execution(seconds=60, cancellation=stop)))
+
+    async def reached() -> None:
+        while not page.cdp_sessions or "Runtime.getProperties" not in page.cdp_sessions[0].methods():
+            await asyncio.sleep(0.005)
+
+    await asyncio.wait({observing, asyncio.ensure_future(reached())}, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+    stop.cancel()
+    result = await asyncio.wait_for(observing, 5)
+
+    assert (result.outcome, result.value, codes(result)) == ("cancelled", None, ["cancelled"])
+    assert result.issues[0].message == "the observation was cancelled"
+    assert page.cdp_sessions[0].detached is True
+    assert ("Runtime.releaseObjectGroup", {"objectGroup": "grenslan-observe"}) in page.cdp_sessions[0].sent
+
+
+async def test_an_observation_already_cancelled_does_not_extract() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    stop = Cancel()
+    stop.cancel()
+    result = await controller.observe(observation(), execution(cancellation=stop))
+    assert (result.outcome, codes(result)) == ("cancelled", ["cancelled"])
+    assert page.cdp_sessions == []
+
+
+async def test_observe_after_the_browser_disconnected_is_interrupted() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    browser.connected = False
+    result = await controller.observe(observation(), execution())
+    assert (result.outcome, result.value, codes(result)) == ("interrupted", None, ["interrupted"])
+    assert page.cdp_sessions == []
+
+
+async def test_a_cdp_error_after_the_browser_disconnected_is_interrupted() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.cdp_failure = page.cdp_disconnects = "Page.createIsolatedWorld"
+    result = await controller.observe(observation(), execution())
+    assert (result.outcome, result.value, codes(result)) == ("interrupted", None, ["interrupted"])
+
+
+async def test_a_closed_page_is_interrupted_on_observe() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.closed = True
+    result = await controller.observe(observation(), execution())
+    assert (result.outcome, codes(result)) == ("interrupted", ["interrupted"])

@@ -35,6 +35,8 @@ from grenslan.providers.contract import (
     Issue,
     LifecycleContext,
     Navigation,
+    Observation,
+    ObservationRequest,
     ProviderExecutionContext,
     ProviderResult,
 )
@@ -175,6 +177,17 @@ class FakeController:
         self.detaching = asyncio.Event()
         self.navigations: list[Navigation] = []
         self.navigate_error: Exception | None = None
+        self.observations: list[ObservationRequest] = []
+        self.observe_error: Exception | None = None
+
+    async def observe(
+        self, request: ObservationRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[Observation]:
+        self.observations.append(request)
+        if self.observe_error is not None:
+            raise self.observe_error
+        page = BrowserPage(request.session, "2", "https://example.test/", "2026-01-01T00:00:00Z", True)
+        return ProviderResult("completed", Observation(page, text="hello"))
 
     async def navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]:
         self.navigations.append(request)
@@ -289,7 +302,7 @@ def test_describes_the_browser_session_capability_with_its_limitations() -> None
 def test_describe_declares_navigation() -> None:
     provider, _, _ = build()
     capabilities = {item.capability: item for item in provider.describe().capabilities}
-    assert list(capabilities) == ["browser.session", "browser.navigate"]
+    assert list(capabilities) == ["browser.session", "browser.navigate", "browser.observe"]
     limitations = " ".join(capabilities["browser.navigate"].limitations)
     assert "one page" in limitations
     assert "popup" in limitations
@@ -350,6 +363,57 @@ async def test_a_controller_exception_is_internal_error_without_its_text() -> No
     assert result.issues[0].code == "internal_error"
     assert "secret" not in result.issues[0].message
     assert handle not in result.issues[0].message
+
+
+def test_describe_declares_observation() -> None:
+    provider, _, _ = build()
+    capabilities = {item.capability: item for item in provider.describe().capabilities}
+    assert list(capabilities) == ["browser.session", "browser.navigate", "browser.observe"]
+    assert capabilities["browser.observe"].limitations == browser_provider.OBSERVATION_LIMITATIONS
+    limitations = " ".join(capabilities["browser.observe"].limitations)
+    assert "frames or shadow roots" in limitations
+    assert "Password fields" in limitations
+    assert "isolated JavaScript world" in limitations
+
+
+def observation_of(handle: str) -> ObservationRequest:
+    return ObservationRequest(handle, ("text",), 16000)
+
+
+async def test_observe_forwards_for_an_open_session_and_refuses_unknown_and_ended_ones() -> None:
+    provider, engine, controller = await ready()
+    handle = await open_session(provider)
+    forwarded = await provider.observe(observation_of(handle), execution())
+    assert forwarded.outcome == "completed"
+    assert forwarded.value is not None
+    assert forwarded.value.text == "hello"
+    assert controller.observations == [observation_of(handle)]
+
+    unknown = await provider.observe(observation_of("0" * 32), execution())
+    assert (unknown.outcome, unknown.issues[0].code) == ("failed", "not_found")
+
+    await provider.close_session(handle, execution())
+    closed = await provider.observe(observation_of(handle), execution())
+    assert (closed.outcome, closed.issues[0].code) == ("failed", "not_found")
+
+    lost = await open_session(provider)
+    engine.lose(lost)
+    during = await provider.observe(observation_of(lost), execution())
+    await provider.close_session(lost, execution())
+    after = await provider.observe(observation_of(lost), execution())
+    for result in (during, after):
+        assert (result.outcome, result.issues[0].code) == ("interrupted", "interrupted")
+    assert controller.observations == [observation_of(handle)]
+
+
+async def test_an_observe_exception_is_internal_error_without_its_text() -> None:
+    controller = FakeController()
+    controller.observe_error = RuntimeError("secret proxy 10.0.0.1")
+    provider, _, _ = await ready(controller=controller)
+    handle = await open_session(provider)
+    result = await provider.observe(observation_of(handle), execution())
+    assert (result.outcome, result.issues[0].code) == ("failed", "internal_error")
+    assert result.issues[0].message == "the browser observation failed unexpectedly"
 
 
 def test_profile_selection_follows_the_instance_settings() -> None:

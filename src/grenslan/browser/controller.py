@@ -19,6 +19,17 @@ answers every refused or failed tunnel to Chromium the same way. Issue
 messages never carry Playwright's error text, which can name internal
 addresses or the proxy.
 
+``observe`` reads the page through the fixed ``EXTRACTION_SCRIPT``, run over
+one CDP session in an isolated JavaScript world of the main frame
+(``Page.createIsolatedWorld``), never in the page's own world, so the page
+cannot redefine the built-ins the extraction calls. Each listed element is
+kept as its CDP ``backendNodeId``, which holds no reference in the page,
+under an element handle ID valid until the session's next page state. The
+remote objects of the extraction are released and the CDP session detached
+before ``observe`` answers. Frames and shadow roots are not entered; a page
+that has them is reported partially observed. Observation has the same
+deadline and cancellation as navigation.
+
 Playwright is imported only for type checking, so this module imports
 without the optional ``browser`` extra.
 """
@@ -30,12 +41,22 @@ import contextlib
 import itertools
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Coroutine, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
 
+import anyio
+
 from grenslan.browser.navigation import refused_hop, remaining, status_issue
+from grenslan.browser.observation import (
+    COLLECT_LIMIT,
+    EXTRACTION_SCRIPT,
+    Extraction,
+    has_shadow_roots,
+    parse_extraction,
+)
 from grenslan.browser.profiles import ObservedIdentity
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
@@ -44,12 +65,16 @@ from grenslan.providers.contract import (
     BrowserProfile,
     BrowserSession,
     BrowserSessionRequest,
+    Element,
     EngineHandle,
+    Heading,
     Identifier,
     InteractionRequest,
     InteractionResult,
     Issue,
     IssueCode,
+    Link,
+    Locator,
     Navigation,
     Observation,
     ObservationRequest,
@@ -61,7 +86,7 @@ from grenslan.providers.contract import (
 )
 
 if TYPE_CHECKING:
-    from playwright.async_api import BrowserContext, Frame, Page, Request, Route
+    from playwright.async_api import BrowserContext, CDPSession, Frame, Page, Request, Route
 
     from grenslan.browser.engine import ChromiumEngine
 
@@ -101,6 +126,16 @@ WEB_SCHEMES = frozenset({"http", "https"})
 ERROR_PAGE_PREFIX = "chrome-error:"
 ERROR_PAGE_WAIT_S = 1.0
 POPUP_MESSAGE = "the page opened a popup window, which was closed; a browser session has one page"
+# The isolated world the extraction runs in, and the CDP object group its remote objects are held in.
+OBSERVE_WORLD = "grenslan-observe"
+OBJECT_GROUP = "grenslan-observe"
+# How long each cleanup call of an observation (releasing its objects, detaching its CDP session) may take; the
+# browser drops a detached session's objects anyway.
+CDP_CLEANUP_S = 1.0
+UNOBSERVED_MESSAGE = "content in frames or shadow roots was not observed"
+UNDETERMINED_MESSAGE = "whether the page has content in shadow roots could not be determined"
+_DATA = "function () { return this.data; }"
+_NODES = "function () { return this.nodes; }"
 
 Readiness = Literal["ready", "timeout", "invalid", "failed"]
 
@@ -136,8 +171,8 @@ def _lost() -> ProviderResult[Any]:
     return _failed("interrupted", "the browser session's browser was lost", "interrupted")
 
 
-def _cancelled() -> ProviderResult[Any]:
-    return _failed("cancelled", "the navigation was cancelled", "cancelled")
+def _cancelled(message: str) -> ProviderResult[Any]:
+    return _failed("cancelled", message, "cancelled")
 
 
 def _refused() -> ProviderResult[Any]:
@@ -169,9 +204,153 @@ async def _await_error_page(committed: asyncio.Event, end: float) -> None:
 
 
 def _retrieve(task: asyncio.Task[Any]) -> None:
-    """Retrieve the outcome of a navigation stopped by cancellation, so a late failure is logged, never unretrieved."""
+    """Retrieve the outcome of a call stopped by cancellation, so a late failure is logged, never unretrieved."""
     if not task.cancelled() and task.exception() is not None:
-        logger.info("a cancelled browser navigation failed (%s)", type(task.exception()).__name__)
+        logger.info("a cancelled browser call failed (%s)", type(task.exception()).__name__)
+
+
+async def _race[T](
+    work: Coroutine[Any, Any, ProviderResult[T]], context: ProviderExecutionContext, cancelled: str
+) -> ProviderResult[T]:
+    """Run ``work`` until it answers or ``context.cancellation`` is requested, which answers ``cancelled``.
+
+    A cancelled ``work`` is stopped where it is; its cleanup runs as it unwinds and is waited for.
+    """
+    if context.cancellation.requested():
+        work.close()
+        return _cancelled(cancelled)
+    working = asyncio.ensure_future(work)
+    stopping = asyncio.ensure_future(context.cancellation.wait())
+    try:
+        await asyncio.wait((working, stopping), return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        stopping.cancel()
+        if not working.done():
+            working.cancel()
+            working.add_done_callback(_retrieve)
+    if working.cancelled() or not working.done():
+        await asyncio.wait((working,))
+        return _cancelled(cancelled)
+    return working.result()
+
+
+async def _send(cdp: CDPSession, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    return cast("dict[str, Any]", await cdp.send(method, params))
+
+
+async def _cleanup(cdp: CDPSession) -> None:
+    """Release the observation's remote objects and detach its CDP session, each within ``CDP_CLEANUP_S``.
+
+    It also runs while the observation unwinds from a deadline or a cancellation, so it is waited out even if
+    this task is cancelled meanwhile, and that cancellation is re-raised afterwards. Once cancelled, the wait goes
+    on in a shielded cancel scope, because an anyio cancel scope re-delivers its cancellation on every event loop
+    cycle. A step that fails or takes too long is logged and the next one still runs; the browser drops a
+    detached session's objects in any case.
+    """
+
+    async def steps() -> None:
+        calls = (
+            (
+                "release the observation's objects",
+                lambda: cdp.send("Runtime.releaseObjectGroup", {"objectGroup": OBJECT_GROUP}),
+            ),
+            ("detach the observation's CDP session", cdp.detach),
+        )
+        for step, call in calls:
+            try:
+                await asyncio.wait_for(call(), CDP_CLEANUP_S)
+            except Exception as error:  # noqa: BLE001 - cleanup goes on; a closed page took the objects with it
+                logger.info("browser observation: could not %s (%s)", step, type(error).__name__)
+
+    task = asyncio.ensure_future(steps())
+    cancelled: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            if cancelled is None:
+                await asyncio.shield(task)
+            else:
+                with anyio.CancelScope(shield=True):
+                    await asyncio.wait((task,))
+        except asyncio.CancelledError as error:
+            cancelled = cancelled or error
+    if cancelled is not None:
+        raise cancelled
+
+
+class _ExtractionFailed(Exception):
+    """The extraction function threw, or the browser answered in a shape the observation cannot use."""
+
+
+@dataclass(frozen=True)
+class _Extracted:
+    """The extraction's data by value, each listed node's backendNodeId, and whether the page has shadow roots
+    (None when that could not be determined)."""
+
+    data: object
+    nodes: list[int]
+    shadow: bool | None
+
+
+async def _evaluate(cdp: CDPSession, request_args: dict[str, int]) -> tuple[object, list[int]]:
+    """Run ``EXTRACTION_SCRIPT`` in an isolated world of the main frame: its data by value, its nodes' IDs."""
+    tree = await _send(cdp, "Page.getFrameTree")
+    frame = tree["frameTree"]["frame"]["id"]
+    world = await _send(
+        cdp, "Page.createIsolatedWorld", {"frameId": frame, "worldName": OBSERVE_WORLD, "grantUniveralAccess": False}
+    )
+    called = await _send(
+        cdp,
+        "Runtime.callFunctionOn",
+        {
+            "functionDeclaration": EXTRACTION_SCRIPT,
+            "executionContextId": world["executionContextId"],
+            "arguments": [{"value": request_args}],
+            "returnByValue": False,
+            "objectGroup": OBJECT_GROUP,
+        },
+    )
+    if "exceptionDetails" in called or "objectId" not in called.get("result", {}):
+        raise _ExtractionFailed
+    extracted = called["result"]["objectId"]
+    data = await _send(
+        cdp,
+        "Runtime.callFunctionOn",
+        {"functionDeclaration": _DATA, "objectId": extracted, "returnByValue": True, "objectGroup": OBJECT_GROUP},
+    )
+    listed = await _send(
+        cdp,
+        "Runtime.callFunctionOn",
+        {"functionDeclaration": _NODES, "objectId": extracted, "returnByValue": False, "objectGroup": OBJECT_GROUP},
+    )
+    if "exceptionDetails" in data or "exceptionDetails" in listed or "objectId" not in listed.get("result", {}):
+        raise _ExtractionFailed
+    properties = await _send(
+        cdp, "Runtime.getProperties", {"objectId": listed["result"]["objectId"], "ownProperties": True}
+    )
+    indexed = sorted(
+        (int(entry["name"]), entry["value"]["objectId"])
+        for entry in properties["result"]
+        if entry["name"].isdigit() and "objectId" in entry.get("value", {})
+    )
+    nodes: list[int] = []
+    for _, object_id in indexed:
+        described = await _send(cdp, "DOM.describeNode", {"objectId": object_id})
+        backend = described["node"]["backendNodeId"]
+        if type(backend) is not int:
+            raise _ExtractionFailed
+        nodes.append(backend)
+    return data["result"].get("value"), nodes
+
+
+async def _shadow_roots(cdp: CDPSession, end: float) -> bool | None:
+    """Whether the page has open or closed shadow roots, asked of the browser; None when it does not answer."""
+    try:
+        async with asyncio.timeout(max(0.0, end - time.monotonic())):
+            document = await _send(cdp, "DOM.getDocument", {"depth": -1, "pierce": True})
+        return has_shadow_roots(document["root"])
+    except Exception as error:  # noqa: BLE001 - reported as undetermined, without the error's text
+        logger.info("browser observation: shadow roots could not be determined (%s)", type(error).__name__)
+        return None
 
 
 def _milliseconds(seconds: float) -> float:
@@ -215,6 +394,8 @@ class PlaywrightController:
         self._popups: set[str] = set()
         self._closing: dict[str, set[asyncio.Task[None]]] = {}
         self._page_states = itertools.count(1)
+        # Per engine handle: element handle ID -> backendNodeId, for the handle's current page state only.
+        self._elements: dict[str, dict[str, int]] = {}
 
     @property
     def close_seconds(self) -> float:
@@ -281,6 +462,7 @@ class PlaywrightController:
         self._pages.pop(session, None)
         self._popups.discard(session)
         self._closing.pop(session, None)
+        self._drop_elements(session)
         if created is not None:
             try:
                 await asyncio.wait_for(created.close(), self.close_seconds)
@@ -294,22 +476,7 @@ class PlaywrightController:
         The navigation races ``context.cancellation``: once it is requested, the navigation is stopped where it
         is, its listeners removed, and the answer is ``cancelled``.
         """
-        if context.cancellation.requested():
-            return _cancelled()
-        navigating = asyncio.ensure_future(self._navigate(request, context))
-        stopping = asyncio.ensure_future(context.cancellation.wait())
-        try:
-            await asyncio.wait((navigating, stopping), return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            stopping.cancel()
-            if not navigating.done():
-                navigating.cancel()
-                navigating.add_done_callback(_retrieve)
-        if navigating.cancelled() or not navigating.done():
-            # Its cleanup, the listener removal, runs as it unwinds; that takes no time and is waited for.
-            await asyncio.wait((navigating,))
-            return _cancelled()
-        return navigating.result()
+        return await _race(self._navigate(request, context), context, "the navigation was cancelled")
 
     async def _navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]:
         handle = request.session
@@ -444,7 +611,7 @@ class PlaywrightController:
         complete = readiness == "ready" and not popup
         state = BrowserPage(
             session=handle,
-            page_state=f"p{next(self._page_states)}",
+            page_state=self._next_page_state(handle),
             url=url,
             observed_at=_now_utc(),
             complete=complete,
@@ -503,10 +670,123 @@ class PlaywrightController:
         if closing:
             await asyncio.wait(set(closing), timeout=max(0.0, end - time.monotonic()))
 
+    def _next_page_state(self, handle: str) -> str:
+        """A new page state for ``handle``; the element handles of the previous one are dropped first."""
+        self._drop_elements(handle)
+        return f"p{next(self._page_states)}"
+
+    def _drop_elements(self, handle: str) -> None:
+        self._elements.pop(handle, None)
+
     async def observe(
         self, request: ObservationRequest, context: ProviderExecutionContext
     ) -> ProviderResult[Observation]:
-        return _unsupported("observe")
+        """Read the page's title, text, headings, links and elements, as ``request.include`` asks.
+
+        ``dom`` and ``screenshot`` are not produced here. The observation races ``context.cancellation`` as a
+        navigation does.
+        """
+        return await _race(self._observe(request, context), context, "the observation was cancelled")
+
+    async def _observe(
+        self, request: ObservationRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[Observation]:
+        handle = request.session
+        if self._is_lost(handle, None):
+            return _lost()
+        page = self._pages.get(handle)
+        if page is None:
+            return _failed("invalid_request", "the session has no page")
+        if self._is_lost(handle, page):
+            return _lost()
+        started = time.monotonic()
+        end = started + remaining(context.deadline_monotonic, self._navigation_timeout_s, started)
+        try:
+            extracted = await self._extract(page, {"max_chars": request.max_chars, "limit": COLLECT_LIMIT}, end)
+        except TimeoutError:
+            if self._is_lost(handle, page):
+                return _lost()
+            return _failed("timeout", "the page was not observed before the deadline", "timed_out")
+        if self._is_lost(handle, page):
+            return _lost()
+
+        issues: list[Issue] = []
+        parsed = parse_extraction(extracted.data) if extracted is not None else None
+        if extracted is None or parsed is None:
+            issues.append(Issue("extraction_failed", "the page's contents could not be extracted"))
+        elif len(page.frames) > 1 or extracted.shadow is True:
+            issues.append(Issue("unsupported_capability", UNOBSERVED_MESSAGE))
+        elif extracted.shadow is None:
+            issues.append(Issue("unsupported_capability", UNDETERMINED_MESSAGE))
+        await self._settle_popups(handle, end)
+        if handle in self._popups:
+            self._popups.discard(handle)
+            issues.append(Issue("unsupported_capability", POPUP_MESSAGE))
+
+        page_state = self._next_page_state(handle)
+        state = BrowserPage(
+            session=handle,
+            page_state=page_state,
+            url=page.url,
+            observed_at=_now_utc(),
+            complete=not issues,
+            title=(parsed.title or None) if parsed is not None else None,
+        )
+        if parsed is None or extracted is None:
+            observed = Observation(page=state)
+        else:
+            observed = self._observation(handle, state, parsed, extracted.nodes, request.include)
+        return ProviderResult("partial" if issues else "completed", observed, tuple(issues))
+
+    def _observation(
+        self, handle: str, state: BrowserPage, parsed: Extraction, nodes: list[int], include: Sequence[str]
+    ) -> Observation:
+        """The parsed extraction as an ``Observation`` of ``include``, recording the listed elements' nodes."""
+        elements: list[Element] = []
+        if "elements" in include:
+            mapped: dict[str, int] = {}
+            for node_index, role, name, text, actions in parsed.elements:
+                if node_index >= len(nodes):
+                    continue
+                element_id = f"{state.page_state}:e{len(mapped) + 1}"
+                mapped[element_id] = nodes[node_index]
+                elements.append(Element(element_id, role, name, text, cast("Any", actions)))
+            if mapped:
+                self._elements[handle] = mapped
+        return Observation(
+            page=state,
+            text=parsed.text if "text" in include else None,
+            headings=tuple(Heading(text, Locator(type="element"), level) for level, text in parsed.headings)
+            if "headings" in include
+            else (),
+            links=tuple(Link(href, resolved, "unknown", text) for href, resolved, text in parsed.links)
+            if "links" in include
+            else (),
+            elements=tuple(elements),
+        )
+
+    async def _extract(self, page: Page, request_args: dict[str, int], deadline: float) -> _Extracted | None:
+        """Run the extraction over one CDP session of ``page`` and ask whether the page has shadow roots.
+
+        None when the browser or the extraction failed; ``TimeoutError`` when the extraction did not answer by
+        ``deadline``. Whatever happens, the extraction's remote objects are released and the session detached.
+        """
+        cdp: CDPSession | None = None
+        try:
+            try:
+                async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+                    cdp = await page.context.new_cdp_session(page)
+                    data, nodes = await _evaluate(cdp, request_args)
+            except TimeoutError:
+                raise
+            except Exception as error:  # noqa: BLE001 - reported as extraction_failed, without the error's text
+                logger.info("a browser observation failed (%s)", type(error).__name__)
+                return None
+            shadow = await _shadow_roots(cdp, deadline)
+            return _Extracted(data, nodes, shadow)
+        finally:
+            if cdp is not None:
+                await _cleanup(cdp)
 
     async def interact(
         self, request: InteractionRequest, context: ProviderExecutionContext

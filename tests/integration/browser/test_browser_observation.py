@@ -1,0 +1,259 @@
+"""Observation of a browser session's page over the real confined Chromium (gates R-G06 and R-G07).
+
+These tests need the pinned headless browser and run only in the browser test
+image (``scripts/browser-gates.sh``). Each runs in the lab of
+``test_browser_provider``: a private user and network namespace with an HTTPS
+fixture at ``allowed.test:8443`` and a sentinel at a private address that must
+stay untouched. A session is opened through ``BrowserProvider``, its page loaded
+through ``PlaywrightController.navigate`` and then read through
+``PlaywrightController.observe``.
+
+The extraction runs in an isolated JavaScript world of the main frame, so a
+page that replaces the built-ins it calls is still read correctly; a page that
+blocks its own main thread is cut off by the deadline.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import time
+from typing import Any
+
+import pytest
+from test_browser_provider import FIXED, Lab, execution, in_lab, lifecycle, open_session
+
+from grenslan.browser.controller import UNOBSERVED_MESSAGE
+from grenslan.browser.observation import ROLE_ACTIONS
+from grenslan.providers.contract import Navigation, Observation, ObservationRequest
+
+pytestmark = pytest.mark.browser
+
+EVERYTHING: tuple[Any, ...] = ("text", "headings", "links", "elements")
+SHORT_DEADLINE_S = 3.0
+PASSWORD = "hunter2-secret"  # noqa: S105 - a fixture value the observation must never show
+
+
+async def observe(
+    lab: Lab, body: bytes, *, seconds: float | None = None, again_after: float | None = None
+) -> dict[str, Any]:
+    """Open a session, load ``body`` and observe it, a second time after ``again_after`` seconds if given."""
+    provider, _, controller = lab.provider([FIXED])
+    try:
+        started = await provider.initialize(lifecycle())
+        assert started.outcome == "completed", started.issues
+        session = await open_session(provider, FIXED)
+        loaded = await controller.navigate(Navigation(session.handle, lab.page("/observed", body), "load"), execution())
+        assert loaded.value is not None, loaded.issues
+        request = ObservationRequest(session.handle, EVERYTHING, 16000)
+        context = execution()
+        if seconds is not None:
+            context = dataclasses.replace(context, deadline_monotonic=time.monotonic() + seconds)
+        begun = time.monotonic()
+        result = await controller.observe(request, context)
+        elapsed = time.monotonic() - begun
+        observed: dict[str, Any] = {
+            "outcome": result.outcome,
+            "codes": [issue.code for issue in result.issues],
+            "messages": [issue.message for issue in result.issues],
+            "observation": result.value,
+            "seconds": elapsed,
+            "elements": dict(controller._elements.get(session.handle, {})),
+        }
+        if again_after is not None:
+            await asyncio.sleep(again_after)
+            later = await controller.observe(request, execution())
+            observed["later"] = later.value
+            observed["later_elements"] = dict(controller._elements.get(session.handle, {}))
+        return observed
+    finally:
+        await provider.shutdown(lifecycle())
+
+
+def elements_of(observation: Observation) -> list[tuple[str | None, str | None, str | None, tuple[str, ...]]]:
+    return [(element.role, element.name, element.text, element.actions) for element in observation.elements]
+
+
+@pytest.mark.gate("R-G06")
+def test_observe_returns_title_text_headings_links_and_elements() -> None:
+    body = (
+        b'<!doctype html><title>obs</title><body><h1>One</h1><h3>Three</h3><a href="/next">Next</a>'
+        b'<button>Go</button><input aria-label="Query" type="search">'
+        b'<select aria-label="Pick"><option>a</option></select></body>'
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        observed = await observe(lab, body)
+        observed["next"] = lab.page("/next")
+        return observed
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("completed", [])
+    observation: Observation = result["observation"]
+    assert observation.page.complete is True
+    assert observation.page.title == "obs"
+    assert observation.text is not None
+    assert "One" in observation.text
+    assert [(heading.level, heading.title) for heading in observation.headings] == [(1, "One"), (3, "Three")]
+    assert [(link.original_url, link.resolved_url, link.anchor_text) for link in observation.links] == [
+        ("/next", result["next"], "Next")
+    ]
+    roles = {element.role or "": element for element in observation.elements}
+    assert set(roles) == {"button", "searchbox", "combobox", "link"}
+    for role, element in roles.items():
+        assert element.actions == ROLE_ACTIONS[role]
+    assert (roles["searchbox"].name, roles["combobox"].name, roles["button"].name) == ("Query", "Pick", "Go")
+    # Each listed element has a handle of this page state, kept by the controller as a backendNodeId.
+    handles = [element.handle for element in observation.elements]
+    assert set(result["elements"]) == set(handles)
+    assert all(handle.startswith(f"{observation.page.page_state}:") for handle in handles)
+    assert all(isinstance(node, int) for node in result["elements"].values())
+
+
+@pytest.mark.gate("R-G06")
+def test_hidden_and_disabled_elements_are_skipped() -> None:
+    body = (
+        b"<!doctype html><title>hidden</title><body>"
+        b'<button style="display:none">None</button><button style="visibility:hidden">Invisible</button>'
+        b'<div aria-hidden="true"><button>AriaHidden</button></div><button disabled>Disabled</button>'
+        b'<button aria-disabled="true">AriaDisabled</button><fieldset disabled><button>InFieldset</button></fieldset>'
+        b"<button>Shown</button></body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body)
+
+    result = in_lab(scenario)
+    assert result["outcome"] == "completed", result["messages"]
+    assert [element.name for element in result["observation"].elements] == ["Shown"]
+
+
+@pytest.mark.gate("R-G06")
+def test_password_fields_never_show_a_value() -> None:
+    body = (
+        b'<!doctype html><title>login</title><body><input type="password" id="pw" aria-label="Password">'
+        b"<script>document.getElementById('pw').value = '" + PASSWORD.encode() + b"';</script></body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body)
+
+    result = in_lab(scenario)
+    assert result["outcome"] == "completed", result["messages"]
+    observation = result["observation"]
+    assert PASSWORD not in repr(observation)
+    assert elements_of(observation) == [("textbox", "Password", None, ("press",))]
+
+
+@pytest.mark.gate("R-G06")
+def test_a_page_with_an_iframe_is_partially_observed() -> None:
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        lab.page("/inner", b"<!doctype html><title>inner</title><body><button>Inside</button></body>")
+        return await observe(
+            lab, b'<!doctype html><title>outer</title><body><p>Outer</p><iframe src="/inner"></iframe></body>'
+        )
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("partial", ["unsupported_capability"])
+    assert result["messages"] == [UNOBSERVED_MESSAGE]
+    observation = result["observation"]
+    assert observation.page.complete is False
+    assert "Outer" in observation.text
+    assert "Inside" not in repr(observation)
+
+
+@pytest.mark.gate("R-G06")
+def test_a_closed_shadow_root_is_reported() -> None:
+    body = (
+        b'<!doctype html><title>shadow</title><body><p>Light</p><div id="host"></div><script>'
+        b"document.getElementById('host').attachShadow({mode: 'closed'}).innerHTML = '<button>Hidden away</button>';"
+        b"</script></body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("partial", ["unsupported_capability"])
+    assert result["messages"] == [UNOBSERVED_MESSAGE]
+    assert result["observation"].page.complete is False
+
+
+@pytest.mark.gate("R-G06")
+def test_a_page_that_overrides_built_ins_is_still_observed_correctly() -> None:
+    body = (
+        b"<!doctype html><title>tampered</title><body><h1>Heading</h1><p>Real text</p>"
+        b'<a href="/elsewhere">Elsewhere</a><button>Go</button>'
+        b'<input type="password" id="pw" aria-label="Password"><script>'
+        b"document.getElementById('pw').value = '" + PASSWORD.encode() + b"';"
+        b"Document.prototype.querySelectorAll = function () { throw new Error('refused'); };"
+        b"Element.prototype.querySelectorAll = function () { throw new Error('refused'); };"
+        b"Object.defineProperty(HTMLElement.prototype, 'innerText', {get() { return 'FAKE'; }, configurable: true});"
+        b"Element.prototype.getAttribute = function () { return null; };"
+        b"const type = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'type');"
+        b"Object.defineProperty(HTMLInputElement.prototype, 'type', "
+        b"{get() { return 'text'; }, set: type.set, configurable: true});"
+        b"</script></body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        observed = await observe(lab, body)
+        observed["elsewhere"] = lab.page("/elsewhere")
+        return observed
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("completed", [])
+    observation = result["observation"]
+    assert "FAKE" not in repr(observation)
+    assert PASSWORD not in repr(observation)
+    assert "Real text" in observation.text
+    assert [(heading.level, heading.title) for heading in observation.headings] == [(1, "Heading")]
+    assert [(link.original_url, link.resolved_url) for link in observation.links] == [
+        ("/elsewhere", result["elsewhere"])
+    ]
+    assert elements_of(observation) == [
+        ("link", "Elsewhere", "Elsewhere", ("click",)),
+        ("button", "Go", "Go", ("click",)),
+        ("textbox", "Password", None, ("press",)),
+    ]
+
+
+@pytest.mark.gate("R-G06")
+def test_a_page_that_blocks_its_main_thread_is_cut_off_by_the_deadline() -> None:
+    body = (
+        b"<!doctype html><title>busy</title><body><p>Busy</p><script>"
+        b"addEventListener('load', () => setTimeout(() => { while (true) {} }, 0));"
+        b"</script></body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body, seconds=SHORT_DEADLINE_S)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("timed_out", ["timeout"])
+    assert result["observation"] is None
+    assert result["seconds"] < 2 * SHORT_DEADLINE_S
+
+
+@pytest.mark.gate("R-G07")
+def test_a_mutation_then_observe_gives_a_new_page_state() -> None:
+    body = (
+        b"<!doctype html><title>late</title><body><button>Early</button><script>"
+        b"addEventListener('load', () => setTimeout(() => { const b = document.createElement('button');"
+        b" b.textContent = 'Late'; document.body.appendChild(b); }, 2000));"
+        b"</script></body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body, again_after=3.0)
+
+    result = in_lab(scenario)
+    first, later = result["observation"], result["later"]
+    assert first.page.page_state != later.page.page_state
+    assert [element.name for element in first.elements] == ["Early"]
+    assert [element.name for element in later.elements] == ["Early", "Late"]
+    first_handles = {element.handle for element in first.elements}
+    later_handles = {element.handle for element in later.elements}
+    assert first_handles.isdisjoint(later_handles)
+    # Only the current page state's handles are kept.
+    assert set(result["later_elements"]) == later_handles
