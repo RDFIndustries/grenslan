@@ -167,13 +167,245 @@ asserts = "a provider page title containing an escape character is omitted from 
 test = "tests/unit/browser/test_controller.py::test_a_cancellation_during_the_load_answers_cancelled_long_before_the_deadline"
 asserts = "a cancellation requested mid-load answers cancelled within seconds of a 60 s deadline, removes the navigation's listeners and leaves the page usable for the next navigation"
 
+[[R-G06.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_observe_a_real_session_end_to_end"
+asserts = "browser_observe through its handler answers completed with every part, a new ps_ page state and distinct el_ element IDs; the DOM and the screenshot are originals of the page state's browser capture, artifact_get returns bytes whose sha256 and size match each artifact, the PNG is within the screenshot size and pixel limits, and no answer carries the provider's handle"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_hostile_page_text_stays_inert_and_bounded"
+asserts = "a 1 MB page with control characters, script-looking text and 500 links observed with max_chars 1000 answers partial with resource_limit: the text has at most 1000 characters, no string of the result carries a control character, script-looking text stays text, 200 links are listed, omitted is true, the page state is incomplete and the result fits max_output_bytes"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page"
+asserts = "a 100 000-node page and a 2 000-level-deep page, each in its own session, are observed under the default deadline and answer before that deadline plus the cleanup reserve, no issue message carries CDP or Playwright text, and a new session then observes a small page completed"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_observe_returns_title_text_headings_links_and_elements"
+asserts = "the controller returns the page's title, text, headings with levels, resolved links and the button, searchbox, combobox and link elements with exactly their role's actions, and keeps a backendNodeId for each listed element under the current page state"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_hidden_and_disabled_elements_are_skipped"
+asserts = "buttons hidden by display, visibility or aria-hidden, and disabled by attribute, aria-disabled or a disabled fieldset, are not listed; only the shown one is"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_password_fields_never_show_a_value"
+asserts = "a password field with a script-set value is listed as a textbox with no text and only press, and the value appears nowhere in the observation"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_a_page_with_an_iframe_is_partially_observed"
+asserts = "a page with an iframe answers partial with one unsupported_capability issue and complete false, and nothing from inside the frame is observed"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_a_closed_shadow_root_is_reported"
+asserts = "a page with a closed shadow root answers partial with one unsupported_capability issue saying content in shadow roots was not observed, and complete false"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_a_page_that_overrides_built_ins_is_still_observed_correctly"
+asserts = "a page that replaces querySelectorAll, innerText, getAttribute and the input type getter is still read correctly in the isolated world: real text, heading, link and elements, no FAKE text, and its password field listed as a textbox with no value"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_a_page_that_blocks_its_main_thread_is_cut_off_by_the_deadline"
+asserts = "a page whose script loops forever answers timed_out with a timeout issue and no observation, within twice its 3 s deadline"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_a_password_input_with_another_role_is_still_a_textbox"
+asserts = "a password input with role searchbox is listed as a textbox with only press, and its value appears nowhere"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_hidden_headings_and_links_are_not_reported"
+asserts = "a heading hidden by display and links hidden by visibility or aria-hidden are not reported, while the shown heading and link are"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_masked_and_password_autocomplete_fields_never_show_a_value"
+asserts = "inputs whose autocomplete lists current-password or new-password, and one masked by -webkit-text-security, are textboxes with no text and only press, and none of their values appears"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_the_dom_is_the_rendered_dom"
+asserts = "the staged DOM is text/html holding the element a script inserted after the server's response as well as the served text"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_the_screenshot_is_a_png_clipped_to_the_limits"
+asserts = "a 30 000 px tall page under a 4 000 000-pixel limit is staged as a 1280x3125 PNG, and the answer is partial with a resource_limit issue and complete false"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_a_password_value_is_not_in_the_dom"
+asserts = "the staged DOM of a page whose password field holds a script-set value contains the field but not the value"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_a_dom_of_many_slices_is_byte_identical_to_the_pages_own_serialization"
+asserts = "a DOM of several 64 Ki-unit slices, with a surrogate pair straddling the first boundary, is staged byte for byte as the page's own serialization"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_a_page_script_changing_the_dom_during_the_transfer_does_not_change_the_staged_bytes"
+asserts = "a page change made after the first DOM chunk is read does not reach the staged bytes, which hold the original text, although the page itself did change"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_a_screenshot_of_a_scaled_profile_stays_within_both_limits_in_device_pixels"
+asserts = "a 3000x30000 px page under a device scale factor of 2 gives a PNG at most 1280 px wide, 16 384 px high and 4 000 000 pixels in device pixels, with a resource_limit issue"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_a_page_script_that_removes_the_root_element_does_not_stop_the_extraction"
+asserts = "a page that removes its root element gives empty text and headings, stages no DOM or screenshot, and reports two extraction_failed issues: no root element to serialize and a page size that could not be read"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_a_dom_refused_for_its_size_is_reported_by_whichever_limit_refused_it"
+asserts = "a DOM over the artifact budget is refused by the core with resource_limit, and one over the staging limit is refused by the controller before transfer with only a not-produced issue from the core; neither leaves a record, reserved byte or file"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_observation_rules.py::test_observation_strings_are_inert_and_bounded"
+asserts = "C0 and C1 control characters other than tab and newline are removed from text, headings, anchor texts and element names and texts, which are cut to 512 characters"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_observation_rules.py::test_text_beyond_max_chars_is_cut_and_reported"
+asserts = "text one character over max_chars is cut to max_chars and reported as cut; text exactly at max_chars is not"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_observation_rules.py::test_link_schemes_lengths_and_relations"
+asserts = "javascript:, mailto: and invalid resolved URLs lose resolved_url and are unknown, links whose URLs exceed 2048 characters are dropped or lose resolved_url, and relation is internal only for the page's host"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_observation_rules.py::test_counts_over_200_are_cut_and_reported"
+asserts = "more than 200 headings, links or elements are cut to the first 200 and each cut, with text over max_chars, is reported"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_observation_rules.py::test_only_included_parts_are_kept"
+asserts = "parts not included are absent even when the provider returned them"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_observation_rules.py::test_unknown_roles_and_disallowed_actions_are_dropped"
+asserts = "elements of unknown or no role are dropped, and actions outside the role table are removed, leaving option with none"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_observation_rules.py::test_headings_without_a_valid_level_are_dropped"
+asserts = "headings without a level from 1 to 6 are dropped"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_observation_rules.py::test_bound_output_drops_elements_first_and_reports_it"
+asserts = "a result slightly over the output limit loses trailing elements first, fits the limit and reports elements as cut"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_observation_rules.py::test_bound_output_cuts_in_order_until_it_fits"
+asserts = "a large result is cut elements, links, headings and then text until it fits 4096 bytes, and a result within the limit is untouched"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_observation_rules.py::test_a_trailing_dot_does_not_make_a_host_external"
+asserts = "a host differing from the page's only by a trailing dot or case is internal"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_observation_rules.py::test_requested_parts_the_provider_did_not_return_are_reported_missing"
+asserts = "requested parts the provider did not return are answered empty and reported missing; unrequested ones are not"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_observe_before_any_navigate_is_invalid_request"
+asserts = "an observe of a session with no page fails invalid_request with \"the session has no page\" and reaches no provider"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_a_lost_browser_during_observe_frees_the_session_slot"
+asserts = "a browser lost during an observe answers interrupted, closes the provider session once and marks the session interrupted"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_a_provider_frames_issue_sets_omitted_and_incomplete"
+asserts = "a provider issue that frames were not observed makes the answer partial with omitted true and the page state incomplete, while the text is kept"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_a_requested_dom_that_is_not_produced_is_reported"
+asserts = "a requested DOM the provider did not stage gives partial with an extraction_failed issue, no artifact and an incomplete page state"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_an_observation_over_its_bounds_is_cut_and_reported"
+asserts = "an observation over max_chars and 200 links is cut to them, partial with one resource_limit issue naming the cuts, omitted and incomplete"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_an_invalid_provider_observation_is_an_internal_error"
+asserts = "an observation the provider returns in an invalid shape fails internal_error with a fixed message"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_an_action_past_its_deadline_before_it_starts_names_no_provider"
+asserts = "an observe whose deadline has passed before it starts answers timed_out without a provider attribution and reaches no provider"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_an_action_on_an_unavailable_provider_keeps_its_wire_shape"
+asserts = "an observe on an unavailable provider fails provider_unavailable with its fixed wire shape"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_observe_returns_the_canonical_observation_shape"
+asserts = "the observe envelope carries exactly the default parts, a ps_ page state without a capture, el_ element IDs, and neither the provider's session handle nor its element handles"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_include_defaults_and_duplicates_are_ignored"
+asserts = "duplicates in include are ignored, keeping the first occurrence, and an omitted include asks the provider for text, headings, links and elements with max_chars 16000"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_continuation_is_unsupported"
+asserts = "an observe with a continuation fails unsupported_capability and reaches no provider"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_observe_of_an_unknown_session_is_not_found"
+asserts = "an observe of an unknown session dispatches as not_found with the same issues as a close of that ID"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_an_observe_during_a_navigate_is_a_conflict"
+asserts = "an observe during a navigate dispatches as a schema-valid conflict and reaches no provider"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_the_result_fits_the_output_limit_and_says_what_was_cut"
+asserts = "1 MB of text and 500 links under a small max_output_bytes give a result within the limit, omitted true, complete false and one resource_limit issue naming what was cut"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_the_operator_output_limit_bounds_a_larger_request"
+asserts = "a request asking for more output than the operator's max_output_bytes is bounded by the operator's limit"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_observe_envelopes_match_the_adopted_schema"
+asserts = "failed, completed, partial and sparse observe envelopes all validate against the adopted browser_observe output schema"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_requested_empty_parts_are_present_and_empty"
+asserts = "a page with no text, headings, links or elements answers them as empty values, completed, without omitted"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_parts_not_requested_are_absent"
+asserts = "an observe asking for none of the content parts answers only the page state"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_a_requested_part_the_provider_did_not_return_is_reported"
+asserts = "a requested part the provider did not return is answered empty, the page state is incomplete and an extraction_failed issue names it"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_a_page_state_alone_over_the_output_limit_fails"
+asserts = "an output limit smaller than the page state alone fails resource_limit with no result"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_capture.py::test_dom_and_screenshot_are_originals_of_one_capture"
+asserts = "the DOM and screenshot are schema-valid original artifacts of the page state's one browser capture, with the DOM's exact size and digest, the screenshot's digest and the pinned descriptions"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_capabilities.py::test_browser_observe_is_advertised_only_with_an_observing_provider"
+asserts = "browser_observe is advertised only when an enabled browser provider declares browser.observe"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_capabilities.py::test_the_observation_note_states_its_bounds"
+asserts = "the capabilities note for browser_observe states its exact limits"
+
+[[R-G06.negative]]
+test = "tests/integration/ingress/test_browser_sessions_http.py::test_rest_observe_during_a_navigate_answers_409"
+asserts = "over HTTPS an observe during a navigate answers 409 with the conflict issue, and the session's next observe completes"
+
+[[R-G06.negative]]
+test = "tests/integration/ingress/test_browser_sessions_http.py::test_mcp_observe_round_trip"
+asserts = "over MCP an observe of a navigated session is a schema-valid completed result with a new page state and el_ element IDs and no provider handle, and an unknown session is a tool error with not_found"
+
+[[R-G06.negative]]
+test = "tests/integration/ingress/test_browser_sessions_http.py::test_rest_observe_with_dom_and_screenshot_then_artifact_get"
+asserts = "over HTTPS the DOM and screenshot of an observe are originals of one browser capture whose downloads after the session's close return the exact bytes, another application gets 404 for them, and a context without artifact_get gets partial with artifact_unavailable and no artifacts"
+
 [[R-G06.unverified]]
 ref = "T-394"
-reason = "structured observations and links need browser_observe (R05.2b); screenshots and the rejection of stale element handles where they are used are R06"
+reason = "browser_screenshot's variants and the rejection of a stale element handle at a public input (browser_interact) are R06"
 
 [[R-G06.unverified]]
 ref = "T-420"
-reason = "session IDs, session state and navigation are shown to be owner-scoped; per-context page observations are R05.2b and artifacts produced from sessions R05.2b and R06/R07"
+reason = "observations and their artifacts are shown owner-scoped; artifacts from browser_screenshot and downloads are R06/R07"
 
 [[R-G06.unverified]]
 ref = "T-424"
@@ -199,17 +431,53 @@ asserts = "two navigates of one session never return the same page-state ID"
 test = "tests/unit/service/test_browser_sessions.py::test_navigate_on_another_context_s_session_is_not_found"
 asserts = "another application, agent or instance, and a forged session ID, get the same not_found as an unknown ID, and the provider is asked for no navigation"
 
+[[R-G07.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_a_mutation_invalidates_the_previous_element_ids"
+asserts = "after a page adds an element by setTimeout and is observed again, the first observation's element ID is stale_handle with either page state, while each of the second observation's IDs resolves to a distinct handle"
+
+[[R-G07.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_another_context_cannot_observe_or_use_a_session_s_elements"
+asserts = "another application with identical user, agent and instance names gets not_found for an observe of the session and a lookup of its element IDs, identical to an unknown session's answer, while the owner's IDs still resolve"
+
+[[R-G07.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_a_mutation_then_observe_gives_a_new_page_state"
+asserts = "an observe after the page adds an element gives a new page state listing it, with handles disjoint from the first state's, and the controller keeps only the current state's handles"
+
+[[R-G07.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_observe_mints_a_new_page_state_and_new_element_ids"
+asserts = "each observe mints a page state differing from the navigate's and the previous observe's, with new el_ IDs that never carry the provider's page state"
+
+[[R-G07.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_observe_on_another_context_s_session_is_not_found"
+asserts = "another application, agent or instance, and a forged session ID, get the same not_found for an observe as an unknown ID, and no observation reaches the provider"
+
+[[R-G07.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_a_second_action_during_observe_is_a_conflict"
+asserts = "an observe or navigate while another action is in progress fails with a retryable conflict and never reaches the provider; the first action completes"
+
+[[R-G07.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_close_during_observe_interrupts_it"
+asserts = "a close during an observe completes closed, the observe answers interrupted and its provider call is cancelled"
+
+[[R-G07.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_element_lookup_rejects_stale_forged_and_foreign_handles"
+asserts = "an element ID of an older page state, a forged one and another session's are each the same stale_handle in the caller's own session, while another context and an unknown session get not_found; only the current ID resolves"
+
+[[R-G07.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_navigate_invalidates_the_element_map"
+asserts = "after a navigate, an element ID of the earlier observation is stale_handle"
+
 [[R-G07.unverified]]
 ref = "T-394"
-reason = "stale and forged element handles are rejected where a handle is used: browser_interact and browser_screenshot (R06); observe issues handles in R05.2b"
+reason = "element IDs are issued by browser_observe and rejected by the core's lookup when stale, forged, of another session or of another context; their rejection where a public input takes them is browser_interact and browser_screenshot (R06)"
 
 [[R-G07.unverified]]
 ref = "T-420"
-reason = "a navigate on another context's session is not_found; another context's page states and element handles need browser_observe (R05.2b) and their use browser_interact and browser_screenshot (R06)"
+reason = "element IDs are issued by browser_observe and rejected by the core's lookup when stale, forged, of another session or of another context; their rejection where a public input takes them is browser_interact and browser_screenshot (R06)"
 
 [[R-G07.unverified]]
 ref = "T-421"
-reason = "guessed or forged page-state IDs and element handles cannot be presented until browser_observe issues handles (R05.2b) and browser_interact and browser_screenshot take them (R06)"
+reason = "element IDs are issued by browser_observe and rejected by the core's lookup when stale, forged, of another session or of another context; their rejection where a public input takes them is browser_interact and browser_screenshot (R06)"
 
 [R-G08]
 title = "Read-only scroll/expand/search fixture permitted only with scoped effect/disclosure; form submission, purchase, message, external write, authentication and unknown effect without separate permission denied; sentinel confirms no state change; arbitrary script rejected"
@@ -287,9 +555,17 @@ asserts = "two sessions of one context share no worker, launcher process, PID, m
 test = "tests/integration/browser/test_real_browser_sessions.py::test_a_closed_session_s_state_is_gone"
 asserts = "after a session that stored a cookie, localStorage entry and IndexedDB record is closed, its directory is gone and a new session of the same context at the same origin sees none of them and sends no cookie"
 
+[[R-G11.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_another_context_cannot_observe_or_use_a_session_s_elements"
+asserts = "an application with identical user, agent and instance names cannot observe another application's session or resolve its element IDs: both are not_found, identical to an unknown session"
+
+[[R-G11.negative]]
+test = "tests/unit/service/test_browser_sessions.py::test_observe_on_another_context_s_session_is_not_found"
+asserts = "another application, agent or instance gets the same not_found for an observe as an unknown ID, and its observe reaches no provider"
+
 [[R-G11.unverified]]
 ref = "T-420"
-reason = "session IDs, session state and navigation are shown to be owner-scoped across applications; page observations and handles are R05.2b, downloads and artifacts R06/R07"
+reason = "session IDs, session state, navigation, observations and element IDs are shown to be owner-scoped across applications; downloads and artifacts from browser_screenshot are R06/R07"
 
 [[R-G11.unverified]]
 ref = "T-424"
@@ -432,13 +708,17 @@ t_refs = ["T-399", "T-412", "T-437–438", "T-446 (if enabled)"]
 test = "tests/unit/service/test_artifacts.py::test_two_observations_of_identical_bytes_get_distinct_capture_ids_and_one_source_id"
 asserts = "two publications of identical bytes under one source receive distinct capture IDs and the same source ID, and a capture is never shared with another owner"
 
+[[R-G18.negative]]
+test = "tests/unit/service/test_browser_capture.py::test_two_observations_of_identical_bytes_get_distinct_capture_ids"
+asserts = "two observations of one page with identical DOM bytes get distinct capture IDs and artifact IDs under one source ID"
+
 [[R-G18.unverified]]
 ref = "T-437–438"
 reason = "the hit, revalidate, cache_only and fresh_independent outcomes of retrieved pages need web_open and its freshness modes (R08)"
 
 [[R-G18.unverified]]
 ref = "T-399"
-reason = "capture IDs are shown for published artifacts only; the producers that assign them to retrieved pages are R05.2, R06 and R08"
+reason = "capture IDs are shown for published artifacts and browser observations; the producers that assign them to retrieved pages are web_open (R08) and browser_screenshot (R06)"
 
 [R-G19]
 title = "Authorized artifact_get + HTTPS binary GET + applicable MCP resource reads return exact retained original/screenshot bytes; ID guessing/cross-context denied, no secret URLs; expire/corrupt/missing resource explicit, active authorized read protected from ordinary eviction; owner-only artifact_release hides the artifact on every path, lets a transfer in progress complete and repeats idempotently; an inline answer made after a release reports it released"
@@ -560,17 +840,33 @@ asserts = "an HTTPS download released while its bytes are being verified still s
 test = "tests/integration/ingress/test_artifacts_mcp.py::test_release_during_hashing_still_returns_the_verified_bytes"
 asserts = "an MCP read released while its bytes are being verified still returns the complete verified bytes, and a new read is resource-not-found"
 
+[[R-G19.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_observe_a_real_session_end_to_end"
+asserts = "the DOM and screenshot a real browser observation published are returned by artifact_get inline with bytes whose sha256 and size match their artifacts"
+
+[[R-G19.negative]]
+test = "tests/unit/service/test_browser_capture.py::test_artifact_get_returns_the_exact_staged_bytes"
+asserts = "the bytes of an observed DOM delivered by the store are exactly the staged bytes with the artifact's sha256, and another owner's lookup is not_found"
+
+[[R-G19.negative]]
+test = "tests/unit/service/test_browser_capture.py::test_a_context_that_cannot_fetch_artifacts_gets_artifact_unavailable_without_reading"
+asserts = "a context that may not artifact_get asking for a DOM gets partial with artifact_unavailable, no capture or artifact, and the provider's chunks are never read, while its other parts are answered"
+
+[[R-G19.negative]]
+test = "tests/integration/ingress/test_browser_sessions_http.py::test_rest_observe_with_dom_and_screenshot_then_artifact_get"
+asserts = "over HTTPS the observed DOM and screenshot download with exactly the fixture bytes and digests, another application gets 404 for them, and a context without artifact_get is refused artifact_unavailable"
+
 [[R-G19.unverified]]
 ref = "T-417"
-reason = "artifacts exist only when a producer publishes them; the original-bytes producer for browser and direct retrieval is R05.2 and R06, and for web_open originals R08"
+reason = "artifacts exist only when a producer publishes them; the original-bytes producers for browser_screenshot and direct retrieval are R06, and for web_open originals R08"
 
 [[R-G19.unverified]]
 ref = "T-439–440"
-reason = "concurrent writes, interrupted staging, storage exhaustion and cleanup are shown with test-supplied bytes; with real producers they are R05.2 and R06"
+reason = "concurrent writes, interrupted staging, storage exhaustion and cleanup are shown with test-supplied bytes and with browser_observe's DOM and screenshot; with downloads (R06) and retrieved pages (R08) they are not yet shown"
 
 [[R-G19.unverified]]
 ref = "T-497–498"
-reason = "artifact delivery is shown with test-supplied bytes, not with bytes retrieved by web_open (R08) or captured by a browser (R05.2, R06)"
+reason = "artifact delivery is shown with test-supplied bytes and bytes captured by browser_observe, not with bytes retrieved by web_open (R08) or captured by browser_screenshot (R06)"
 
 [R-G20]
 title = "Queue/global/provider/application/browser/byte/time/worker limits under concurrent retrieval; lightweight search progresses; nested subrequests and traversal cannot multiply allocation; bounded Retry-After/retry and cancellation"
@@ -600,9 +896,33 @@ asserts = "a session no current authority reaches has its worker stopped at once
 test = "tests/integration/ingress/test_browser_sessions_http.py::test_revoking_the_creating_credential_closes_its_sessions"
 asserts = "over HTTPS, replacing the credentials closes the revoked credential's session, and a new credential for the same context cannot reach it"
 
+[[R-G22.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_a_retained_screenshot_outlives_the_session"
+asserts = "a screenshot a real observation published is still returned available by artifact_get, byte for byte with its sha256, after its session is closed and the worker is gone"
+
+[[R-G22.negative]]
+test = "tests/unit/service/test_browser_capture.py::test_an_artifact_outlives_the_session_s_close"
+asserts = "an observed DOM and screenshot stay available, and the DOM readable, after the session that captured it is closed"
+
+[[R-G22.negative]]
+test = "tests/unit/service/test_browser_capture.py::test_a_dom_over_the_artifact_budget_is_refused_and_the_screenshot_kept"
+asserts = "a DOM over the artifact budget is refused resource_limit naming no path and leaves no file, while the screenshot is published and the answer is partial, omitted and incomplete"
+
+[[R-G22.negative]]
+test = "tests/unit/service/test_browser_capture.py::test_close_while_staging_publishes_nothing"
+asserts = "a close while the DOM streams into the store answers the observe interrupted with no page or artifact, leaves no record, file or reserved byte, and frees the session's slot for a new session"
+
+[[R-G22.negative]]
+test = "tests/unit/service/test_browser_capture.py::test_a_browser_lost_mid_stream_publishes_nothing"
+asserts = "a browser lost while the screenshot streams answers interrupted, releases the DOM already published and leaves no record, file or reserved byte"
+
+[[R-G22.negative]]
+test = "tests/integration/ingress/test_browser_sessions_http.py::test_rest_observe_with_dom_and_screenshot_then_artifact_get"
+asserts = "over HTTPS the observed DOM and screenshot are downloaded with their exact bytes after the session that captured them is closed"
+
 [[R-G22.unverified]]
 ref = "T-424"
-reason = "cleanup after a crash, expiry and shutdown is shown, but session state that could leak through worker reuse needs pages (navigation, R05.2) and downloads (R06/R07); that a retained artifact outlives the closure of the session that captured it needs a producer that publishes from a session (R05.2)"
+reason = "cleanup after a crash, expiry and shutdown is shown, but session state that could leak through worker reuse needs downloads (R06/R07)"
 
 [[R-G22.unverified]]
 ref = "T-436"
@@ -662,7 +982,7 @@ asserts = "the released artifact's file stays while a download is in progress an
 
 [[R-G22.unverified]]
 ref = "T-439–440"
-reason = "quota refusal and cleanup at startup and shutdown are shown with test-supplied bytes; interrupted staging by a real producer and staging of downloads are R05.2 and R06"
+reason = "quota refusal and cleanup at startup and shutdown are shown with test-supplied bytes, and interrupted staging with browser_observe's DOM and screenshot; staging of downloads is R06"
 
 [[R-G22.unverified]]
 ref = "T-445"
@@ -703,6 +1023,10 @@ asserts = "without a browser provider, browser_session_create is refused provide
 [[R-G24.negative]]
 test = "tests/unit/service/test_dispatch.py::test_exposed_tools_leave_out_tools_the_served_predicate_rejects"
 asserts = "a tool that no enabled provider serves is left out of the exposed tools"
+
+[[R-G24.negative]]
+test = "tests/integration/ingress/test_browser_sessions_http.py::test_browser_observe_is_listed_with_an_observing_provider"
+asserts = "browser_observe is not listed and reports disabled without an observing browser provider, and is listed enabled with the observation note when one is configured"
 
 [[R-G24.unverified]]
 ref = "T-385 (portion)"

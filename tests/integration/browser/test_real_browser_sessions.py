@@ -1,4 +1,4 @@
-"""Public browser sessions of the core over the real confined Chromium (gates R-G06, R-G11, R-G22).
+"""Public browser sessions of the core over the real confined Chromium (gates R-G06, R-G07, R-G11, R-G19, R-G22).
 
 These tests need the pinned headless browser and run only in the browser test
 image (``scripts/browser-gates.sh``). Each runs in the lab of
@@ -17,13 +17,24 @@ private CA (``browser.private_ca_ref``) and a scope admitting the lab's HTTPS
 origin, and navigate through ``BrowserNavigateHandler``, as ``browser_navigate``
 does. A page reports what it sees in its title, which the navigation returns,
 once it has added an element with the ID ``done``.
+
+The observing tests read a page through ``BrowserObserveHandler``, as
+``browser_observe`` does, into an ``ArtifactStore`` of the service's
+configuration, and fetch its DOM and screenshot through ``ArtifactGetHandler``,
+as ``artifact_get`` does. Element IDs are looked up through the store's
+``element_handle``, the core's only lookup of them until a public tool takes
+one.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
 import os
+import re
+import resource
 import secrets
 import signal
 import tempfile
@@ -50,6 +61,7 @@ from test_browser_provider import (
     worker_of,
 )
 
+from grenslan.browser.controller import CDP_CLEANUP_S, UNDETERMINED_MESSAGE
 from grenslan.browser.engine import ChromiumEngine
 from grenslan.browser.provider import BrowserProvider
 from grenslan.config.provider_config import ProviderConfig, validate_provider_config
@@ -57,13 +69,16 @@ from grenslan.providers import contract as pc
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.runtime import ProviderSet
 from grenslan.search.cursors import Owner
+from grenslan.service.artifact_tools import ArtifactGetHandler
+from grenslan.service.artifacts import ArtifactSettings, ArtifactStore
 from grenslan.service.browser_sessions import BrowserSessionStore, SessionAnswer, browser_limits
-from grenslan.service.browser_tools import BrowserNavigateHandler
+from grenslan.service.browser_tools import BrowserNavigateHandler, BrowserObserveHandler
+from grenslan.service.budget import ByteBudget
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
 from grenslan.service.execution import CancelReason
 
-from browser_fixtures import live_browsers, refusal_log
+from browser_fixtures import live_browsers, png_size, refusal_log
 
 pytestmark = pytest.mark.browser
 
@@ -74,6 +89,8 @@ EXPIRING_MS = 8_000
 ENDING_SECONDS = 30.0
 APP_A = InvocationContext("app-a", "user-1", "agent-1", "instance-1")
 APP_B = InvocationContext("app-b", "user-1", "agent-1", "instance-1")
+# The authenticated credential an observe is made with.
+PRINCIPAL = "credential"
 DONE = "#done"
 # Sets a cookie, a localStorage entry and an IndexedDB record for the lab's origin.
 STORE = b"""<!doctype html><title>storing</title><body><script>
@@ -151,6 +168,7 @@ class Service:
     launched: list[str]
     navigated: list[str]
     """Every URL the provider was asked to navigate to."""
+    artifacts: ArtifactStore
 
     @property
     def engine(self) -> ChromiumEngine:
@@ -192,6 +210,54 @@ class Service:
         assert answer["status"] == "completed", answer
         seen: dict[str, Any] = json.loads(answer["page"]["title"])
         return seen
+
+    async def observe(
+        self,
+        context: InvocationContext,
+        session_id: str,
+        include: tuple[str, ...] | None = None,
+        max_chars: int | None = None,
+    ) -> dict[str, Any]:
+        """``browser_observe`` through its handler, as plain data.
+
+        The call carries a principal, as an authenticated request does, since artifacts are published only for one.
+        """
+        arguments: dict[str, Any] = {"browser_session_id": session_id}
+        if include is not None:
+            arguments["include"] = list(include)
+        if max_chars is not None:
+            arguments["max_chars"] = max_chars
+        handler = BrowserObserveHandler(self.store, self.config.data["limits"])
+        assert handler.semantic_issues(arguments) == ()
+        outcome = await handler(invocation(context, "browser_observe", PRINCIPAL, arguments))
+        return {
+            "status": outcome.status.value,
+            "result": None if outcome.result is None else json.loads(json.dumps(outcome.result)),
+            "issues": [issue.to_wire() for issue in outcome.issues],
+        }
+
+    async def artifact_bytes(self, context: InvocationContext, uri: str) -> dict[str, Any]:
+        """``artifact_get`` of ``uri`` delivered inline through its handler, with the bytes it returned."""
+        arguments = {"artifact_uri": uri, "delivery": "inline"}
+        handler = ArtifactGetHandler(self.artifacts, self.config.data["limits"])
+        outcome = await handler(invocation(context, "artifact_get", arguments=arguments))
+        data: bytes | None = None
+        if outcome.result is not None and outcome.result.get("content"):
+            (item,) = outcome.result["content"]
+            data = item["text"].encode() if "text" in item else base64.b64decode(item["inline_base64"])
+        return {
+            "status": outcome.status.value,
+            "issues": [issue.to_wire() for issue in outcome.issues],
+            "artifact": None if outcome.result is None else json.loads(json.dumps(outcome.result["artifact"])),
+            "data": data,
+        }
+
+    def element(self, context: InvocationContext, session_id: str, page_state_id: str, element_id: str) -> Any:
+        """The core's lookup of an element ID: the provider handle, or the issue's wire form."""
+        found = self.store.element_handle(
+            invocation(context, "browser_interact"), session_id, page_state_id, element_id
+        )
+        return found if isinstance(found, str) else found.to_wire()
 
     def handle(self, session_id: str) -> str:
         session = self.store._live.get(session_id)
@@ -264,8 +330,12 @@ async def service(
     reach: Revocable | None = None,
     navigable: bool = False,
     public_web: bool = True,
+    fetchable: Callable[[InvocationContext], bool] = lambda _: True,
 ) -> AsyncIterator[Service]:
     """The configured browser provider started by ``ProviderSet``, with a session store over it.
+
+    The store publishes observed DOMs and screenshots into an artifact store of the configuration's ``cache``
+    settings; ``fetchable`` says which contexts may ``artifact_get``.
 
     The provider's scope admits the public web when ``public_web`` is set. A ``navigable`` provider also trusts the
     lab's CA through ``browser.private_ca_ref`` and its scope admits the lab's HTTPS origin. Every engine launch after
@@ -307,9 +377,19 @@ async def service(
 
         provider._engine.launch = counted  # type: ignore[method-assign]
         provider.navigate = recorded  # type: ignore[method-assign]
-        store = BrowserSessionStore(providers, browser_limits(config), reach=reach)
+        settings_of_artifacts = ArtifactSettings.from_cache(config.data["cache"])
+        artifact_root = stack.enter_context(tempfile.TemporaryDirectory(prefix="grenslan-artifacts-"))
+        artifacts = ArtifactStore(
+            ByteBudget(settings_of_artifacts.max_bytes),
+            settings_of_artifacts,
+            fetchable=fetchable,
+            root=Path(artifact_root),
+        )
+        # Pushed before the session store's shutdown, so it runs after it.
+        stack.push_async_callback(artifacts.shutdown, drain_seconds=0)
+        store = BrowserSessionStore(providers, browser_limits(config), reach=reach, artifacts=artifacts)
         stack.push_async_callback(store.shutdown)
-        yield Service(providers, store, provider, config, launched, navigated)
+        yield Service(providers, store, provider, config, launched, navigated, artifacts)
 
 
 @pytest.mark.gate("R-G06")
@@ -937,3 +1017,344 @@ def test_a_disconnect_stops_a_real_navigation_and_frees_the_session() -> None:
     ]
     assert result["seconds"] < 5
     assert (result["after"]["status"], result["after"]["issues"]) == ("completed", [])
+
+
+# Observation through the public tool path, its element IDs and its artifacts
+
+EVERY_PART = ("text", "headings", "links", "elements", "dom", "screenshot")
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+OBSERVED_PAGE = (
+    b"<!doctype html><title>observed</title><body><h1>Observed</h1><p>Some text.</p>"
+    b'<a href="/next">Next</a><button>Go</button><input aria-label="Query" type="search"></body>'
+)
+
+
+def strings_in(value: Any) -> list[str]:
+    """Every string in a JSON value, keys included."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [text for key, item in value.items() for text in (key, *strings_in(item))]
+    if isinstance(value, list):
+        return [text for item in value for text in strings_in(item)]
+    return []
+
+
+@pytest.mark.gate("R-G06", "R-G19")
+def test_observe_a_real_session_end_to_end() -> None:
+    """``browser_observe`` of a navigated page answers every part, and its DOM and screenshot are fetched exactly.
+
+    The answer is completed with a new ``ps_`` page state and ``el_`` element IDs. The DOM and the screenshot are
+    originals of the page state's browser capture, and ``artifact_get`` returns bytes whose sha256 is the one each
+    artifact names. The screenshot stays within the worker's screenshot size and the provider's pixel limit.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        url = lab.page("/observed", OBSERVED_PAGE)
+        async with service(lab, navigable=True) as running:
+            session_id = await running.open(APP_A)
+            navigated = await running.navigate(APP_A, session_id, url, selector=None)
+            observed = await running.observe(APP_A, session_id, include=EVERY_PART)
+            fetched = [
+                await running.artifact_bytes(APP_A, artifact["uri"])
+                for artifact in (observed["result"] or {}).get("artifacts", [])
+            ]
+            controller = running.provider._controller
+            return {
+                "session_id": session_id,
+                "handle": running.launched[0],
+                "url": url,
+                "navigated": navigated,
+                "observed": observed,
+                "fetched": fetched,
+                "screenshot_max": controller._screenshot_max,
+                "max_pixels": controller._max_screenshot_pixels,
+            }
+
+    result = in_lab(scenario)
+    observed = result["observed"]
+    assert (observed["status"], observed["issues"]) == ("completed", []), observed
+    observation = observed["result"]
+    page = observation["page"]
+    assert page["page_state_id"].startswith("ps_")
+    assert page["page_state_id"] != result["navigated"]["page"]["page_state_id"]
+    assert (page["browser_session_id"], page["url"], page["complete"]) == (result["session_id"], result["url"], True)
+    assert "Some text." in observation["text"]
+    assert observation["headings"] == [{"text": "Observed", "level": 1}]
+    assert [link["original_url"] for link in observation["links"]] == ["/next"]
+    elements = observation["elements"]
+    assert [element["role"] for element in elements] == ["link", "button", "searchbox"]
+    assert all(element["element_id"].startswith("el_") for element in elements)
+    assert len({element["element_id"] for element in elements}) == len(elements)
+    capture = page["capture"]
+    assert (capture["method"], capture["cache_status"]) == ("browser", "live")
+    assert capture["requested_url"] == capture["final_url"] == result["url"]
+    dom, screenshot = observation["artifacts"]
+    assert [dom["media_type"], screenshot["media_type"]] == ["text/html", "image/png"]
+    assert [dom["representation"], screenshot["representation"]] == ["original", "original"]
+    assert {dom["capture_id"], screenshot["capture_id"]} == {capture["capture_id"]}
+    fetched_dom, fetched_screenshot = result["fetched"]
+    for artifact, fetched in ((dom, fetched_dom), (screenshot, fetched_screenshot)):
+        assert (fetched["status"], fetched["issues"]) == ("completed", [])
+        assert hashlib.sha256(fetched["data"]).hexdigest() == artifact["sha256"]
+        assert len(fetched["data"]) == artifact["size_bytes"]
+    assert b"<h1>Observed</h1>" in fetched_dom["data"]
+    width, height = png_size(fetched_screenshot["data"])
+    max_width, max_height = result["screenshot_max"]
+    assert 0 < width <= max_width
+    assert 0 < height <= max_height
+    assert width * height <= result["max_pixels"]
+    assert result["handle"] not in json.dumps(observed)
+
+
+def hostile_page() -> bytes:
+    """About 1 MB of text that starts with control characters and script-looking text, and 500 links."""
+    head = (
+        "<!doctype html><title>hostile</title><body>"
+        "<p>\x01\x1b[31m\x07\u0085\u009b&lt;script&gt;alert(1)&lt;/script&gt;"
+    )
+    links = "".join(f'<a href="/l{index}">link\x07 {index}</a> ' for index in range(500))
+    return (head + "word " * 200_000 + "</p>" + links + "</body>").encode()
+
+
+@pytest.mark.gate("R-G06")
+def test_hostile_page_text_stays_inert_and_bounded() -> None:
+    """A page of about 1 MB with control characters, script-looking text and 500 links, observed with
+    ``max_chars`` 1000, answers partial with a ``resource_limit`` issue: its text has at most 1000 characters,
+    no string carries a control character, 200 links are listed and ``omitted`` is true.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        url = lab.page("/hostile", hostile_page())
+        async with service(lab, navigable=True) as running:
+            session_id = await running.open(APP_A)
+            navigated = await running.navigate(APP_A, session_id, url, selector=None)
+            assert navigated["status"] == "completed", navigated
+            observed = await running.observe(APP_A, session_id, max_chars=1000)
+            return {"observed": observed, "limit": running.config.data["limits"]["max_output_bytes"]}
+
+    result = in_lab(scenario)
+    observed = result["observed"]
+    assert observed["status"] == "partial"
+    assert "resource_limit" in [issue["code"] for issue in observed["issues"]]
+    observation = observed["result"]
+    assert len(observation["text"]) <= 1000
+    assert "<script>alert(1)</script>" in observation["text"]
+    assert len(observation["links"]) == 200
+    assert observation["omitted"] is True
+    assert observation["page"]["complete"] is False
+    assert [text for text in strings_in(observation) if CONTROL.search(text)] == []
+    assert len(json.dumps(observation).encode()) <= result["limit"]
+
+
+# Adds a button two seconds after load, once the first observation has been made.
+MUTATING_PAGE = (
+    b"<!doctype html><title>mutating</title><body><button>Early</button><script>"
+    b"addEventListener('load', () => setTimeout(() => { const b = document.createElement('button');"
+    b" b.textContent = 'Late'; document.body.appendChild(b); }, 2000));"
+    b"</script></body>"
+)
+MUTATION_WAIT_S = 3.0
+
+
+@pytest.mark.gate("R-G07")
+def test_a_mutation_invalidates_the_previous_element_ids() -> None:
+    """After the page changes itself and is observed again, the first observation's element IDs are
+    ``stale_handle``, presented with either page state, while the second observation's resolve to a handle.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        url = lab.page("/mutating", MUTATING_PAGE)
+        async with service(lab, navigable=True) as running:
+            session_id = await running.open(APP_A)
+            navigated = await running.navigate(APP_A, session_id, url, selector=None)
+            assert navigated["status"] == "completed", navigated
+            first = await running.observe(APP_A, session_id)
+            await asyncio.sleep(MUTATION_WAIT_S)
+            second = await running.observe(APP_A, session_id)
+            first_state, second_state = (
+                first["result"]["page"]["page_state_id"],
+                second["result"]["page"]["page_state_id"],
+            )
+            first_id = first["result"]["elements"][0]["element_id"]
+            second_ids = [element["element_id"] for element in second["result"]["elements"]]
+            return {
+                "first": first,
+                "second": second,
+                "old_with_old_state": running.element(APP_A, session_id, first_state, first_id),
+                "old_with_new_state": running.element(APP_A, session_id, second_state, first_id),
+                "new": [running.element(APP_A, session_id, second_state, element_id) for element_id in second_ids],
+            }
+
+    result = in_lab(scenario)
+    first, second = result["first"]["result"], result["second"]["result"]
+    assert [element.get("name") for element in first["elements"]] == ["Early"]
+    assert [element.get("name") for element in second["elements"]] == ["Early", "Late"]
+    assert first["page"]["page_state_id"] != second["page"]["page_state_id"]
+    stale = {
+        "code": "stale_handle",
+        "message": "the element handle is not valid for the session's current page state; observe the page again",
+        "retryable": False,
+    }
+    assert result["old_with_old_state"] == stale
+    assert result["old_with_new_state"] == stale
+    assert len(result["new"]) == 2
+    assert all(isinstance(handle, str) and handle for handle in result["new"])
+    assert len(set(result["new"])) == 2
+
+
+@pytest.mark.gate("R-G07", "R-G11")
+def test_another_context_cannot_observe_or_use_a_session_s_elements() -> None:
+    """Another application with identical user, agent and instance names gets ``not_found`` for an observe of the
+    first application's session and for a lookup of its element IDs, identical to an unknown session's answer, and
+    the owner's element IDs still resolve afterwards.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        url = lab.page("/owned", OBSERVED_PAGE)
+        async with service(lab, navigable=True) as running:
+            session_id = await running.open(APP_A)
+            navigated = await running.navigate(APP_A, session_id, url, selector=None)
+            assert navigated["status"] == "completed", navigated
+            owned = await running.observe(APP_A, session_id)
+            state = owned["result"]["page"]["page_state_id"]
+            element_id = owned["result"]["elements"][0]["element_id"]
+            unknown = "bs_" + secrets.token_urlsafe(16)
+            return {
+                "crossed_observe": await running.observe(APP_B, session_id),
+                "unknown_observe": await running.observe(APP_B, unknown),
+                "crossed_element": running.element(APP_B, session_id, state, element_id),
+                "unknown_element": running.element(APP_B, unknown, state, element_id),
+                "owner_element": running.element(APP_A, session_id, state, element_id),
+            }
+
+    result = in_lab(scenario)
+    not_found = {
+        "code": "not_found",
+        "message": "no browser session with this ID is available to this context",
+        "retryable": False,
+    }
+    assert result["crossed_observe"] == {"status": "failed", "result": None, "issues": [not_found]}
+    assert result["crossed_observe"] == result["unknown_observe"]
+    assert result["crossed_element"] == not_found
+    assert result["crossed_element"] == result["unknown_element"]
+    assert isinstance(result["owner_element"], str)
+
+
+@pytest.mark.gate("R-G22")
+def test_a_retained_screenshot_outlives_the_session() -> None:
+    """A screenshot published by an observation is still returned by ``artifact_get``, byte for byte, after the
+    session that captured it is closed and its worker is gone.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        url = lab.page("/retained", OBSERVED_PAGE)
+        async with service(lab, navigable=True) as running:
+            session_id = await running.open(APP_A)
+            navigated = await running.navigate(APP_A, session_id, url, selector=None)
+            assert navigated["status"] == "completed", navigated
+            worker = running.worker(session_id)
+            observed = await running.observe(APP_A, session_id, include=("screenshot",))
+            before = await running.artifact_bytes(APP_A, observed["result"]["artifacts"][0]["uri"])
+            closed = await running.close(APP_A, session_id)
+            gone = await wait_until(worker.gone, ENDING_SECONDS)
+            after = await running.artifact_bytes(APP_A, observed["result"]["artifacts"][0]["uri"])
+            return {"observed": observed, "before": before, "closed": closed, "gone": gone, "after": after}
+
+    result = in_lab(scenario)
+    assert result["observed"]["status"] == "completed", result["observed"]
+    (screenshot,) = result["observed"]["result"]["artifacts"]
+    assert result["closed"] == {"outcome": "completed", "state": "closed", "issues": []}
+    assert result["gone"] is True
+    after = result["after"]
+    assert (after["status"], after["issues"]) == ("completed", [])
+    assert after["artifact"]["availability"] == "available"
+    assert after["data"] == result["before"]["data"]
+    assert hashlib.sha256(after["data"]).hexdigest() == screenshot["sha256"]
+    assert png_size(after["data"])[0] > 0
+
+
+# A script builds each page as it is parsed, so the page is complete at load; the shadow-root check reads the whole
+# document from the browser.
+WIDE_PAGE = b"""<!doctype html><title>wide</title><body><script>
+const nodes = document.createDocumentFragment();
+for (let index = 0; index < 100000; index++) nodes.appendChild(document.createElement('div'));
+document.body.appendChild(nodes);
+</script></body>"""
+DEEP_PAGE = b"""<!doctype html><title>deep</title><body><script>
+let parent = document.body;
+for (let level = 0; level < 2000; level++) {
+  const div = document.createElement('div'); parent.appendChild(div); parent = div;
+}
+</script></body>"""
+# Text that would show CDP or Playwright error detail in an issue message.
+INTERNAL_TEXT = ("Protocol error", "DOM.", "Runtime.", "Page.", "CDP", "Target", "backendNodeId", "Playwright")
+# After the deadline an observation may still release its objects and detach its CDP session, each bounded.
+CLEANUP_RESERVE_S = 2 * CDP_CLEANUP_S
+
+
+@pytest.mark.gate("R-G06")
+def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
+    """Pages of 100 000 ``div`` nodes and of ``div``s nested 2 000 levels deep, each in its own session, are observed
+    with the default deadline, which each answers before the deadline plus the cleanup reserve, with no CDP text in
+    any issue; a new session then observes a small page completed.
+
+    For each page the navigation and observe outcomes, whether the shadow-root check answered (or no observation was
+    returned at all), the observe's duration, the change in this process's peak RSS and what the same session answers
+    for a small page afterwards are printed for the record.
+    """
+
+    async def probe(running: Service, url: str, small: str) -> dict[str, Any]:
+        session_id = await running.open(APP_A)
+        navigated = await running.navigate(APP_A, session_id, url, selector=None)
+        peak_before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        began = time.monotonic()
+        observed = await running.observe(APP_A, session_id)
+        seconds = time.monotonic() - began
+        peak_after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        renavigated = await running.navigate(APP_A, session_id, small, selector=None)
+        reobserved = await running.observe(APP_A, session_id)
+        await running.close(APP_A, session_id)
+        messages = [issue["message"] for issue in observed["issues"]]
+        if observed["result"] is None:
+            shadow_check = "no observation"
+        elif UNDETERMINED_MESSAGE in messages:
+            shadow_check = "could not be determined"
+        else:
+            shadow_check = "answered"
+        return {
+            "navigate": navigated["status"],
+            "observe": observed["status"],
+            "codes": [issue["code"] for issue in observed["issues"]],
+            "messages": messages,
+            "shadow_check": shadow_check,
+            "seconds": round(seconds, 3),
+            "peak_rss_kib_before": peak_before,
+            "peak_rss_kib_change": peak_after - peak_before,
+            "same_session_then": [renavigated["status"], reobserved["status"]],
+        }
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        wide, deep = lab.page("/wide", WIDE_PAGE), lab.page("/deep", DEEP_PAGE)
+        small = lab.page("/small", OBSERVED_PAGE)
+        async with service(lab, navigable=True) as running:
+            deadline = min(
+                running.providers.timeout_seconds(PROVIDER), running.provider._controller._navigation_timeout_s
+            )
+            probes = {"100000 nodes": await probe(running, wide, small)}
+            probes["2000 levels"] = await probe(running, deep, small)
+            session_id = await running.open(APP_A)
+            navigated = await running.navigate(APP_A, session_id, small, selector=None)
+            following = await running.observe(APP_A, session_id)
+            return {"deadline": deadline, "probes": probes, "navigated": navigated, "following": following}
+
+    result = in_lab(scenario)
+    print(f"shadow-root check probe, default deadline {result['deadline']} s:")
+    for page, measured in result["probes"].items():
+        print(f"  {page}: {json.dumps(measured)}")
+    for page, measured in result["probes"].items():
+        assert measured["seconds"] < result["deadline"] + CLEANUP_RESERVE_S, (page, measured)
+        leaked = [message for message in measured["messages"] if any(text in message for text in INTERNAL_TEXT)]
+        assert leaked == [], (page, measured)
+    assert result["navigated"]["status"] == "completed", result["navigated"]
+    assert (result["following"]["status"], result["following"]["issues"]) == ("completed", []), result["following"]
