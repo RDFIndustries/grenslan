@@ -35,8 +35,10 @@ from grenslan.browser.observation import (
     DOM_SLICE_SCRIPT,
     DOM_SLICE_UNITS,
     EXTRACTION_SCRIPT,
+    SHADOW_CHECK_MAX_CHARS,
     SHADOW_CHECK_MAX_DEPTH,
     SHADOW_CHECK_MAX_ELEMENTS,
+    SHADOW_CHECK_MAX_NODES,
 )
 from grenslan.browser.profiles import ObservedIdentity
 from grenslan.network.policy import NetworkPolicy
@@ -395,7 +397,7 @@ def extraction() -> dict[str, Any]:
             {"role": "button", "name": "Go", "text": "Go", "actions": ["click"], "password": False},
         ],
         "size": [1024, 2000],
-        "tree": {"elements": 12, "depth": 5},
+        "tree": {"elements": 12, "depth": 5, "nodes": 30, "chars": 400},
     }
 
 
@@ -1254,6 +1256,7 @@ async def test_a_page_with_frames_is_reported_partially_observed() -> None:
     assert result.value.text == "One\nNext\nGo"
 
 
+@pytest.mark.gate("R-G06")
 async def test_a_page_with_frames_is_never_read_whole() -> None:
     controller, browser = await attached()
     page = await first_page(controller, browser)
@@ -1291,12 +1294,23 @@ async def test_a_page_with_a_shadow_root_is_reported_partially_observed() -> Non
 @pytest.mark.parametrize(
     "tree",
     [
-        {"elements": SHADOW_CHECK_MAX_ELEMENTS + 1, "depth": 3},
-        {"elements": 300, "depth": SHADOW_CHECK_MAX_DEPTH + 1},
-        {"elements": "many", "depth": 3},
+        {"elements": SHADOW_CHECK_MAX_ELEMENTS + 1, "depth": 3, "nodes": 30_000, "chars": 400},
+        {"elements": 300, "depth": SHADOW_CHECK_MAX_DEPTH + 1, "nodes": 600, "chars": 400},
+        {"elements": 1, "depth": 1, "nodes": SHADOW_CHECK_MAX_NODES + 1, "chars": 400},
+        {"elements": 1, "depth": 1, "nodes": 3, "chars": SHADOW_CHECK_MAX_CHARS + 1},
+        {"elements": "many", "depth": 3, "nodes": 30, "chars": 400},
+        {"elements": 12, "depth": 5},
         None,
     ],
-    ids=["over_the_element_bound", "over_the_depth_bound", "malformed_count", "no_count"],
+    ids=[
+        "over_the_element_bound",
+        "over_the_depth_bound",
+        "over_the_node_bound",
+        "over_the_character_bound",
+        "malformed_count",
+        "no_node_or_character_count",
+        "no_count",
+    ],
 )
 async def test_a_page_beyond_the_shadow_check_s_bounds_is_never_read_whole(tree: dict[str, Any] | None) -> None:
     controller, browser = await attached()
@@ -1322,7 +1336,12 @@ async def test_a_page_at_the_shadow_check_s_bounds_is_read_whole() -> None:
     page = await first_page(controller, browser)
     page.extraction = {
         **extraction(),
-        "tree": {"elements": SHADOW_CHECK_MAX_ELEMENTS, "depth": SHADOW_CHECK_MAX_DEPTH},
+        "tree": {
+            "elements": SHADOW_CHECK_MAX_ELEMENTS,
+            "depth": SHADOW_CHECK_MAX_DEPTH,
+            "nodes": SHADOW_CHECK_MAX_NODES,
+            "chars": SHADOW_CHECK_MAX_CHARS,
+        },
     }
     page.document = {
         "nodeName": "#document",
@@ -1470,6 +1489,33 @@ async def test_a_crash_during_a_navigate_stops_its_wait() -> None:
     assert time.monotonic() - began < 1.0
     assert page.listeners.get("request") == []
     assert page.listeners.get("framenavigated") == []
+
+
+async def test_no_crash_record_is_made_for_a_detached_or_unknown_handle() -> None:
+    controller, browser = await attached()
+    await first_page(controller, browser)
+    assert (await controller.detach("h1", None)).outcome == "completed"
+    for handle in ("h1", "h-unknown"):
+        observed = await controller.observe(ObservationRequest(handle, EVERYTHING, 16000), execution())
+        navigated = await controller.navigate(Navigation(handle, f"{ALLOWED}/a", "load"), execution())
+        assert (observed.outcome, navigated.outcome) == ("interrupted", "interrupted")
+    assert controller._crashes == {}
+
+
+@pytest.mark.gate("R-G06")
+@pytest.mark.parametrize("url", ["about:blank", "blob:https://allowed.test/0b5e", "chrome-error://chromewebdata/"])
+async def test_a_page_that_left_the_web_is_not_observed(url: str) -> None:
+    """A page can navigate itself away from the web after the session's last navigation; it is not observed,
+    and the answer says so instead of carrying a page that is not a web page."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.url = url
+    result = await controller.observe(observation(), execution())
+    assert (result.outcome, result.value) == ("failed", None)
+    assert [(issue.code, issue.message) for issue in result.issues] == [
+        ("retrieval_failed", "the session's page is not a web page; navigate it to observe it")
+    ]
+    assert page.cdp_sessions == []
 
 
 async def test_a_cdp_session_created_after_the_deadline_is_detached() -> None:

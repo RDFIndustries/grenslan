@@ -185,6 +185,11 @@ class CaptureStaging:
             )
             raise StagingRefused("the output was not published")
         descriptor = published.artifact
+        if self._settled:
+            # The call was settled while the store published (a close, or the provider's answer): nothing may be
+            # kept for it any more, so the output is released at once.
+            self._artifacts.release(self._invocation.context, str(descriptor["artifact_id"]))
+            raise StagingRefused("the observation was settled while this output was published")
         handle = "stg_" + secrets.token_hex(8)
         self._published[output] = _Kept(handle, str(descriptor["artifact_id"]), descriptor)
         return pc.StagedResource(handle, media_type, int(descriptor["size_bytes"]), str(descriptor["sha256"]))
@@ -243,7 +248,7 @@ class CaptureStaging:
                     + " and ".join(released)
                     + (" were" if len(released) > 1 else " was")
                     + " not kept, observe again to capture them",
-                    retryable=False,
+                    retryable=True,
                 )
             )
         return tuple(issues)

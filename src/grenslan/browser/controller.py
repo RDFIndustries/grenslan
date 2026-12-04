@@ -26,10 +26,12 @@ cannot redefine the built-ins the extraction calls. Each listed element is
 kept as its CDP ``backendNodeId``, which holds no reference in the page,
 under an element handle ID valid until the session's next page state. The
 remote objects of the extraction are released and the CDP session detached
-before ``observe`` answers. ``dom`` and ``screenshot`` are read with Playwright's ``content`` and
-``screenshot``, which run no page-controlled code, and staged through the context's resources. Frames and shadow
-roots are not entered; a page that has them is reported partially observed. Observation has the same deadline and
-cancellation as navigation.
+before ``observe`` answers. ``dom`` is serialized in an isolated world as well (``DOM_SERIALIZE_SCRIPT``), held
+there as one string and read out in slices; ``screenshot`` is taken with Playwright's ``screenshot``, which runs no
+page-controlled code. Both are staged through the context's resources. Frames and shadow roots are not entered; a
+page that has them is reported partially observed. A page that has left the web (``about:blank``, a ``blob:`` or
+an error page, after navigating itself) is not observed. Observation has the same deadline and cancellation as
+navigation.
 
 A page whose renderer crashed is lost, as is one whose browser disconnected: the page's ``crash`` event is
 recorded, a navigation or observation in progress stops waiting and answers ``interrupted`` at once, and so does
@@ -195,6 +197,10 @@ def _lost() -> ProviderResult[Any]:
 
 def _cancelled(message: str) -> ProviderResult[Any]:
     return _failed("cancelled", message, "cancelled")
+
+
+def _not_web() -> ProviderResult[Any]:
+    return _failed("retrieval_failed", "the session's page is not a web page; navigate it to observe it")
 
 
 def _refused() -> ProviderResult[Any]:
@@ -703,7 +709,13 @@ class PlaywrightController:
         return page
 
     def _crash_event(self, handle: str) -> asyncio.Event:
-        """The event set when the handle's page reports that its renderer crashed."""
+        """The event set when the handle's page reports that its renderer crashed.
+
+        Only an attached handle's event is recorded. A detached or unknown handle gets a new event that is never
+        recorded or set, so a call on it leaves nothing behind; that call answers that the browser was lost anyway.
+        """
+        if handle not in self._contexts:
+            return asyncio.Event()
         return self._crashes.setdefault(handle, asyncio.Event())
 
     def _is_lost(self, handle: str, page: Page | None) -> bool:
@@ -846,9 +858,10 @@ class PlaywrightController:
         """Read the page's title, text, headings, links and elements, as ``request.include`` asks.
 
         ``dom`` stages the browser's serialization of the rendered DOM as ``text/html`` and ``screenshot`` a
-        full-page PNG clipped to the screenshot limits, through ``context.resources``; a refused or failed stage
-        drops that output without an issue, because the caller records what it published. The observation races
-        ``context.cancellation`` as a navigation does.
+        full-page PNG clipped to the screenshot limits, through ``context.resources``. An output the browser
+        could not produce, one over the DOM limit, one clipped and one whose transfer stopped at the deadline each
+        add an issue; one the resources refused is left out without an issue of its own, because the caller
+        records what it refused. The observation races ``context.cancellation`` as a navigation does.
         """
         crashed = self._crash_event(request.session)
         return await _race(self._observe(request, context), context, "the observation was cancelled", crashed)
@@ -864,6 +877,8 @@ class PlaywrightController:
             return _failed("invalid_request", "the session has no page")
         if self._is_lost(handle, page):
             return _lost()
+        if not _is_web(page.url):
+            return _not_web()
         started = time.monotonic()
         end = started + remaining(context.deadline_monotonic, self._navigation_timeout_s, started)
         try:
@@ -893,11 +908,14 @@ class PlaywrightController:
             self._popups.discard(handle)
             issues.append(Issue("unsupported_capability", POPUP_MESSAGE))
 
+        url = page.url
+        if not _is_web(url):
+            return _not_web()
         page_state = self._next_page_state(handle)
         state = BrowserPage(
             session=handle,
             page_state=page_state,
-            url=page.url,
+            url=url,
             observed_at=_now_utc(),
             complete=not issues,
             title=(parsed.title or None) if parsed is not None else None,

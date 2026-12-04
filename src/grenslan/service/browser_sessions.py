@@ -119,7 +119,14 @@ from grenslan.providers.runtime import ProviderSet
 from grenslan.search.cursors import Owner, owner_of
 from grenslan.service.artifacts import ArtifactStore
 from grenslan.service.browser_capture import OUTPUT_ORDER, CaptureStaging
-from grenslan.service.browser_observation import Cleaned, ElementView, HeadingView, LinkView, clean
+from grenslan.service.browser_observation import (
+    Cleaned,
+    ElementView,
+    HeadingView,
+    LinkView,
+    clean,
+    without_surrogates,
+)
 from grenslan.service.dispatch import Invocation
 from grenslan.service.execution import CancelReason, InvocationCancellation, cancellation_outcome
 from grenslan.service.operations import Reach
@@ -300,6 +307,9 @@ class ObserveRequest:
     include: tuple[str, ...]
     """Without duplicates."""
     max_chars: int
+    """The caller's text limit; the core cuts the text to it."""
+    provider_max_chars: int | None = None
+    """The text limit the provider is asked for, when lower than ``max_chars``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -458,6 +468,7 @@ def _valid_page(page: object) -> bool:
     return (
         isinstance(page, pc.BrowserPage)
         and isinstance(page.url, str)
+        and without_surrogates(page.url) == page.url
         and urllib.parse.urlsplit(page.url).scheme in ("http", "https")
         and isinstance(page.observed_at, str)
         and _observed_at(page.observed_at) is not None
@@ -469,10 +480,11 @@ def _valid_observation(observation: object) -> bool:
 
 
 def _page_title(title: str | None) -> str | None:
-    """The provider's page title if it is fit to pass on: not empty, at most ``_TITLE_LIMIT`` long, no controls."""
+    """The provider's page title if it is fit to pass on: not empty, at most ``_TITLE_LIMIT`` long, no controls.
+    A lone surrogate, which has no UTF-8 encoding, is passed on as U+FFFD."""
     if not title or len(title) > _TITLE_LIMIT or _CONTROL.search(title):
         return None
-    return title
+    return without_surrogates(title)
 
 
 def _report_ending(task: asyncio.Task[None], provider_id: str) -> None:
@@ -893,7 +905,8 @@ class BrowserSessionStore:
         if session.page_state_id is None:
             return _no_observation(_NO_PAGE)
         include = tuple(dict.fromkeys(request.include))
-        observation = pc.ObservationRequest(session.handle or "", cast("Any", include), request.max_chars)
+        asked = request.max_chars if request.provider_max_chars is None else request.provider_max_chars
+        observation = pc.ObservationRequest(session.handle or "", cast("Any", include), min(request.max_chars, asked))
         outputs = frozenset(output for output in OUTPUT_ORDER if output in include)
         staging: CaptureStaging | None = None
         if outputs:

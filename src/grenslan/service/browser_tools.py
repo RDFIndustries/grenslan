@@ -315,15 +315,25 @@ class BrowserObserveHandler:
             return _refused(IssueCode.UNSUPPORTED_CAPABILITY, "observation continuation is not supported")
         include = tuple(dict.fromkeys(arguments.get("include", DEFAULT_INCLUDE)))
         max_chars = int(arguments.get("max_chars", DEFAULT_MAX_CHARS))
-        answer = await self._store.observe(
-            invocation, arguments["browser_session_id"], ObserveRequest(include, max_chars)
-        )
+        limit = self._limit(arguments)
+        # Every character takes at least one byte of the result, so the provider is never asked for more text
+        # than the output limit could carry; what it returns past the limit is cut and reported below.
+        request = ObserveRequest(include, max_chars, provider_max_chars=min(max_chars, limit))
+        answer = await self._store.observe(invocation, arguments["browser_session_id"], request)
         if answer.page is None or answer.outcome not in ("completed", "partial"):
             return ToolOutcome(Status(answer.outcome), issues=answer.issues)
+        try:
+            return self._bounded(invocation, answer, limit)
+        except BaseException:
+            # A result that cannot be built is never delivered, so its artifacts could never be fetched.
+            self._store.release_artifacts(invocation, answer.artifacts)
+            raise
+
+    def _bounded(self, invocation: Invocation, answer: ObserveAnswer, limit: int) -> ToolOutcome:
+        """The answer as a result within ``limit`` bytes, saying what was cut, or a refusal when it cannot fit."""
         result = observation_result(answer)
         issues = list(answer.issues)
         status = Status(answer.outcome)
-        limit = self._limit(arguments)
         cut = bound_output(result, limit)
         if cut:
             # Marking the result can lengthen it, so it is bounded once more.

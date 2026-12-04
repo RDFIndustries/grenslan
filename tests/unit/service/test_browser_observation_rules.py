@@ -18,6 +18,7 @@ from grenslan.service.browser_observation import (
     bound_output,
     clean,
     inert,
+    output_size,
     relation,
 )
 
@@ -271,3 +272,35 @@ def test_requested_parts_the_provider_did_not_return_are_reported_missing() -> N
     assert (unrequested.text, unrequested.headings, unrequested.elements) == (None, None, None)
     assert unrequested.links == ()
     assert unrequested.missing == ()
+
+
+@pytest.mark.gate("R-G06")
+def test_lone_surrogates_become_replacement_characters() -> None:
+    """A page can make a string holding half of a UTF-16 surrogate pair, which has no UTF-8 encoding. Every string
+    of the observation carries U+FFFD in its place, so the result can always be encoded; a valid pair is kept."""
+    assert inert("a\ud800b\udfffc") == "a\ufffdb\ufffdc"
+    assert inert("\U0001f600") == "\U0001f600"
+    cleaned = clean(
+        observed(
+            text="body\ud800",
+            headings=(heading("Head\udc00ing", 2),),
+            links=(link("/a\ud800", "https://example.test/a", "an\udfffchor"),),
+            elements=(pc.Element("p1:e1", "button", "na\ud800me", "te\udbffxt", ("click",)),),
+        ),
+        page_url=PAGE_URL,
+        include=EVERYTHING,
+        max_chars=100,
+    )
+    assert cleaned.text == "body\ufffd"
+    assert got(cleaned.headings)[0].text == "Head\ufffding"
+    (only_link,) = got(cleaned.links)
+    assert (only_link.original_url, only_link.anchor_text) == ("/a\ufffd", "an\ufffdchor")
+    ((_, element),) = got(cleaned.elements)
+    assert (element.name, element.text) == ("na\ufffdme", "te\ufffdxt")
+    parts = {
+        "text": cleaned.text,
+        "headings": [heading.text for heading in got(cleaned.headings)],
+        "links": [only_link.original_url, only_link.anchor_text],
+        "elements": [element.name, element.text],
+    }
+    assert output_size(parts) > 0

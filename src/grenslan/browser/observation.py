@@ -17,10 +17,12 @@ computed ``-webkit-text-security`` masks it; its value is never read.
 
 ``has_shadow_roots`` reads a CDP ``DOM.getDocument(depth=-1, pierce=True)``
 tree, which also shows closed shadow roots that no page script can see. That
-read returns the whole document at once, so it is made only for a page within
-``SHADOW_CHECK_MAX_ELEMENTS`` and ``SHADOW_CHECK_MAX_DEPTH``: the extraction
-counts the page's elements and their deepest nesting with a walk that stops as
-soon as either bound is passed, and ``shadow_check_bounded`` reads that count.
+read returns the whole document at once, every text and comment node and every
+attribute value included, so it is made only for a page within
+``SHADOW_CHECK_MAX_ELEMENTS`` elements, ``SHADOW_CHECK_MAX_DEPTH`` levels,
+``SHADOW_CHECK_MAX_NODES`` nodes of any kind and ``SHADOW_CHECK_MAX_CHARS``
+characters: the extraction counts them with a walk that stops as soon as any
+bound is passed, and ``shadow_check_bounded`` reads that count.
 
 This module needs neither Playwright nor a browser.
 """
@@ -43,12 +45,17 @@ COLLECT_LIMIT = MAX_ITEMS + 1
 STRING_CHARS = 8192
 
 # The whole-document shadow-root check is made only for a page of at most this many elements, nested at most this
-# many levels deep (the root element is level 1), because the browser answers the read in one message the service
-# parses: the read of a page of 100 000 elements took about 114 MiB of the service's memory. Above either bound the
-# check is not made and the observation reports that it could not determine whether there are shadow roots. (A
-# page nested about 1 800 levels deep also crashes its renderer, whether or not it is read; that is a lost page.)
+# many levels deep (the root element is level 1), of at most this many nodes of any kind (elements, text, comments,
+# the doctype, shadow roots and template contents) and at most this many characters (element and attribute names,
+# attribute values and the data of text, comment and other character nodes), because the browser answers the read
+# in one message the service parses: the read of a page of 100 000 elements took about 114 MiB of the service's
+# memory, and text, comments and attribute values are returned in full. Above any bound the check is not made and
+# the observation reports that it could not determine whether there are shadow roots. (A page nested about 1 800
+# levels deep also crashes its renderer, whether or not it is read; that is a lost page.)
 SHADOW_CHECK_MAX_ELEMENTS = 25_000
 SHADOW_CHECK_MAX_DEPTH = 256
+SHADOW_CHECK_MAX_NODES = 50_000
+SHADOW_CHECK_MAX_CHARS = 8 * 1024 * 1024
 
 ROLE_ACTIONS: Mapping[str, tuple[str, ...]] = {
     "link": ("click",),
@@ -75,6 +82,8 @@ EXTRACTION_SCRIPT = (
   const STRING_CHARS = __STRING_CHARS__;
   const TREE_MAX_ELEMENTS = __TREE_MAX_ELEMENTS__;
   const TREE_MAX_DEPTH = __TREE_MAX_DEPTH__;
+  const TREE_MAX_NODES = __TREE_MAX_NODES__;
+  const TREE_MAX_CHARS = __TREE_MAX_CHARS__;
   const INPUT_ROLES = {
     text: "textbox", email: "textbox", tel: "textbox", url: "textbox", password: "textbox",
     search: "searchbox", checkbox: "checkbox", radio: "radio",
@@ -170,28 +179,47 @@ EXTRACTION_SCRIPT = (
     });
     nodes.push(el);
   }
-  // The page's elements, its open shadow roots' included, counted with their deepest nesting. The walk counts
-  // an element when it is queued and stops as soon as either bound is passed, so it never visits more than
-  // TREE_MAX_ELEMENTS + 1 elements however large the page is.
-  const treeOf = (root) => {
-    if (root === null) return { elements: 0, depth: 0 };
-    let elements = 1;
-    let deepest = 1;
-    const pending = [[root, 1]];
+  // Everything the whole-document read would return, counted from the document down: nodes of every kind, the
+  // contents of open shadow roots and templates included, the elements among them and their deepest nesting, and
+  // the characters of element and attribute names, attribute values and character data. Each node is counted when
+  // it is queued and the walk stops as soon as any bound is passed, so it never visits more than TREE_MAX_NODES + 1
+  // nodes, nor reads more than one attribute past TREE_MAX_CHARS, however large the page is.
+  const treeOf = () => {
+    const tree = { elements: 0, depth: 0, nodes: 0, chars: 0 };
+    const over = () =>
+      tree.elements > TREE_MAX_ELEMENTS || tree.depth > TREE_MAX_DEPTH ||
+      tree.nodes > TREE_MAX_NODES || tree.chars > TREE_MAX_CHARS;
+    const pending = [[document, 0]];
     while (pending.length > 0) {
-      const [el, depth] = pending.pop();
-      if (depth > deepest) deepest = depth;
-      if (deepest > TREE_MAX_DEPTH) break;
-      const parents = el.shadowRoot ? [el.shadowRoot, el] : [el];
-      for (const parent of parents) {
-        for (let child = parent.firstElementChild; child !== null; child = child.nextElementSibling) {
-          elements += 1;
-          if (elements > TREE_MAX_ELEMENTS) return { elements, depth: deepest };
+      const [parent, depth] = pending.pop();
+      for (let child = parent.firstChild; child !== null; child = child.nextSibling) {
+        tree.nodes += 1;
+        if (child.nodeType === Node.ELEMENT_NODE) {
+          tree.elements += 1;
+          if (depth + 1 > tree.depth) tree.depth = depth + 1;
+          tree.chars += child.localName.length;
+          const attributes = child.attributes;
+          for (let index = 0; index < attributes.length && !over(); index++) {
+            tree.chars += attributes[index].name.length + attributes[index].value.length;
+          }
           pending.push([child, depth + 1]);
+          if (child.shadowRoot) {
+            tree.nodes += 1;
+            pending.push([child.shadowRoot, depth + 1]);
+          }
+          if (child instanceof HTMLTemplateElement) {
+            tree.nodes += 1;
+            pending.push([child.content, depth + 1]);
+          }
+        } else if (child.nodeType === Node.DOCUMENT_TYPE_NODE) {
+          tree.chars += child.name.length + child.publicId.length + child.systemId.length;
+        } else if (typeof child.nodeValue === "string") {
+          tree.chars += child.nodeValue.length;
         }
+        if (over()) return tree;
       }
     }
-    return { elements, depth: deepest };
+    return tree;
   };
   const body = document.body ? document.body.innerText : "";
   const root = document.documentElement;
@@ -203,7 +231,7 @@ EXTRACTION_SCRIPT = (
       links,
       elements,
       size: root ? [root.scrollWidth, root.scrollHeight] : null,
-      tree: treeOf(root),
+      tree: treeOf(),
     },
     nodes,
   };
@@ -211,6 +239,8 @@ EXTRACTION_SCRIPT = (
     .replace("__STRING_CHARS__", str(STRING_CHARS))
     .replace("__TREE_MAX_ELEMENTS__", str(SHADOW_CHECK_MAX_ELEMENTS))
     .replace("__TREE_MAX_DEPTH__", str(SHADOW_CHECK_MAX_DEPTH))
+    .replace("__TREE_MAX_NODES__", str(SHADOW_CHECK_MAX_NODES))
+    .replace("__TREE_MAX_CHARS__", str(SHADOW_CHECK_MAX_CHARS))
 )
 
 # The rendered DOM is serialized in the isolated world as the doctype followed by the root element's outerHTML,
@@ -361,15 +391,23 @@ def parse_extraction(data: object) -> Extraction | None:
 
 
 def shadow_check_bounded(data: object) -> bool:
-    """Whether the extraction's ``data`` reports a page within ``SHADOW_CHECK_MAX_ELEMENTS`` elements and
-    ``SHADOW_CHECK_MAX_DEPTH`` levels. Anything else, a missing or malformed count included, is not within them."""
+    """Whether the extraction's ``data`` reports a page within ``SHADOW_CHECK_MAX_ELEMENTS`` elements,
+    ``SHADOW_CHECK_MAX_DEPTH`` levels, ``SHADOW_CHECK_MAX_NODES`` nodes and ``SHADOW_CHECK_MAX_CHARS`` characters.
+    Anything else, a missing or malformed count included, is not within them."""
     tree = data.get("tree") if isinstance(data, Mapping) else None
     if not isinstance(tree, Mapping):
         return False
-    elements, depth = tree.get("elements"), tree.get("depth")
-    if type(elements) is not int or type(depth) is not int:
-        return False
-    return 0 <= elements <= SHADOW_CHECK_MAX_ELEMENTS and 0 <= depth <= SHADOW_CHECK_MAX_DEPTH
+    bounds = (
+        ("elements", SHADOW_CHECK_MAX_ELEMENTS),
+        ("depth", SHADOW_CHECK_MAX_DEPTH),
+        ("nodes", SHADOW_CHECK_MAX_NODES),
+        ("chars", SHADOW_CHECK_MAX_CHARS),
+    )
+    for key, bound in bounds:
+        count = tree.get(key)
+        if type(count) is not int or not 0 <= count <= bound:
+            return False
+    return True
 
 
 def has_shadow_roots(document: Mapping[str, Any]) -> bool:

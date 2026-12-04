@@ -29,7 +29,13 @@ from retrieval_fixtures import limits
 from test_browser_provider import FIXED, Lab, execution, in_lab, lifecycle, open_session
 
 from grenslan.browser.controller import DOM_LIMIT_MESSAGE, UNDETERMINED_MESSAGE, UNOBSERVED_MESSAGE
-from grenslan.browser.observation import ROLE_ACTIONS, SHADOW_CHECK_MAX_DEPTH, SHADOW_CHECK_MAX_ELEMENTS
+from grenslan.browser.observation import (
+    ROLE_ACTIONS,
+    SHADOW_CHECK_MAX_CHARS,
+    SHADOW_CHECK_MAX_DEPTH,
+    SHADOW_CHECK_MAX_ELEMENTS,
+    SHADOW_CHECK_MAX_NODES,
+)
 from grenslan.providers.contract import (
     BrowserProfile,
     Navigation,
@@ -258,6 +264,99 @@ def test_a_closed_shadow_root_is_found_up_to_the_check_s_bounds(wide: int, deep:
         logged.addHandler(handler)
         try:
             observed = await observe(lab, body, include=("text",))
+        finally:
+            logged.removeHandler(handler)
+        observed["logs"] = records
+        return observed
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("partial", ["unsupported_capability"])
+    assert result["messages"] == [message]
+    assert result["observation"].page.complete is False
+    assert "Hidden away" not in repr(result["observation"])
+    assert any(NOT_READ_LOG in line for line in result["logs"]) is not read, result["logs"]
+
+
+# The parser makes nine nodes of this page before its script runs: the doctype, html, head, title and its text,
+# body, the host, and the script and its text. The script then appends ``comments`` empty comments to the body,
+# sets a ``data-x`` attribute of ``attribute`` characters on the body when ``attribute`` is positive, appends a
+# text node of ``text`` characters when ``text`` is positive, and gives the host a closed shadow root, whose content
+# the walk cannot see. COUNTED_CHARS gives the characters the walk counts before any of those additions.
+COUNTED_SCRIPT = """
+const comments = {comments}, attribute = {attribute}, text = {text};
+for (let i = 0; i < comments; i++) document.body.appendChild(document.createComment(""));
+if (attribute > 0) document.body.setAttribute("data-x", "a".repeat(attribute));
+if (text > 0) document.body.appendChild(document.createTextNode("a".repeat(text)));
+document.getElementById("host").attachShadow({{mode: "closed"}}).innerHTML = "<button>Hidden away</button>";
+"""
+PARSED_NODES = 9
+
+
+def counted_page(*, comments: int = 0, attribute: int = 0, text: int = 0) -> bytes:
+    script = COUNTED_SCRIPT.format(comments=comments, attribute=attribute, text=text)
+    return f'<!doctype html><title>counted</title><body><div id="host"></div><script>{script}</script></body>'.encode()
+
+
+def counted_chars(script: str) -> int:
+    """The characters the walk counts for ``counted_page`` before its script adds anything: the doctype's name,
+    the element names html, head, title, body, div and script, the title's text, the host's ``id`` attribute and
+    the script's text."""
+    return len("html") + len("htmlheadtitlebodydivscript") + len("counted") + len("idhost") + len(script)
+
+
+def script_of(**counts: int) -> str:
+    return COUNTED_SCRIPT.format(**{"comments": 0, "attribute": 0, "text": 0, **counts})
+
+
+# The attribute's name, data-x, is counted with its value; the text node is counted by its data alone. The digits
+# of each count are part of the script's text, so each value is sized against the script that carries it.
+AT_THE_CHARACTER_BOUND_BY_ATTRIBUTE = (
+    SHADOW_CHECK_MAX_CHARS - len("data-x") - counted_chars(script_of(attribute=8_000_000))
+)
+AT_THE_CHARACTER_BOUND_BY_TEXT = SHADOW_CHECK_MAX_CHARS - counted_chars(script_of(text=8_000_000))
+
+
+@pytest.mark.gate("R-G06")
+@pytest.mark.parametrize(
+    ("counts", "message", "read"),
+    [
+        ({"comments": SHADOW_CHECK_MAX_NODES - PARSED_NODES}, UNOBSERVED_MESSAGE, True),
+        ({"comments": SHADOW_CHECK_MAX_NODES - PARSED_NODES + 1}, UNDETERMINED_MESSAGE, False),
+        ({"attribute": AT_THE_CHARACTER_BOUND_BY_ATTRIBUTE}, UNOBSERVED_MESSAGE, True),
+        ({"attribute": AT_THE_CHARACTER_BOUND_BY_ATTRIBUTE + 1}, UNDETERMINED_MESSAGE, False),
+        ({"text": AT_THE_CHARACTER_BOUND_BY_TEXT}, UNOBSERVED_MESSAGE, True),
+        ({"text": AT_THE_CHARACTER_BOUND_BY_TEXT + 1}, UNDETERMINED_MESSAGE, False),
+    ],
+    ids=[
+        "comments_at_the_node_bound",
+        "comments_one_node_over",
+        "attribute_at_the_character_bound",
+        "attribute_one_character_over",
+        "text_at_the_character_bound",
+        "text_one_character_over",
+    ],
+)
+def test_comments_attributes_and_text_count_toward_the_shadow_root_check_s_bounds(
+    counts: dict[str, int], message: str, read: bool
+) -> None:
+    """A page of one element and many comments, or of one very large attribute or text node, is read whole and its
+    closed shadow root reported unobserved up to ``SHADOW_CHECK_MAX_NODES`` nodes and ``SHADOW_CHECK_MAX_CHARS``
+    characters; one node or one character more and the read is not made and the check is reported undetermined.
+    Whether the read was made is taken from the controller's log."""
+    body = counted_page(**counts)
+    if "comments" not in counts:
+        # The sizes above assume a count of seven digits in the script.
+        assert counted_chars(script_of(**counts)) == counted_chars(script_of(attribute=8_000_000)), counts
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        records: list[str] = []
+        handler = logging.Handler(logging.INFO)
+        handler.emit = lambda record: records.append(record.getMessage())  # type: ignore[method-assign]
+        logged = logging.getLogger("grenslan.browser.controller")
+        logged.setLevel(logging.INFO)
+        logged.addHandler(handler)
+        try:
+            observed = await observe(lab, body, include=("headings",))
         finally:
             logged.removeHandler(handler)
         observed["logs"] = records

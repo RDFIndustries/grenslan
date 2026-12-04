@@ -177,7 +177,7 @@ asserts = "a 1 MB page whose rendered text, read in the browser, starts with con
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page"
-asserts = "a 100 000-node page, a 1 000-level-deep page and a 2 000-level-deep page, each in its own session, are observed under the default deadline and answer before that deadline plus the cleanup reserve with no CDP or Playwright text in any issue, and a new session then observes a small page completed; the first two answer partial with the shadow-root check reported undetermined and their sessions then observe a small page completed; the 2 000-level page, whose renderer crashes, has its navigation or observation answer interrupted, each within a tenth of the deadline"
+asserts = "a 100 000-node page, a page of 1 000 000 comments, a page with one 64 Mi-character attribute, a 1 000-level-deep page and a 2 000-level-deep page, each in its own session, are observed under the default deadline and answer before that deadline plus the cleanup reserve with no CDP or Playwright text in any issue, and a new session then observes a small page completed; the first four answer partial with the shadow-root check reported undetermined and their sessions then observe a small page completed, the comment and attribute pages within a tenth of the deadline and with the service's peak RSS grown by less than 32 MiB; the 2 000-level page, whose renderer crashes, has its navigation or observation answer interrupted, the navigation within a third of the deadline and the observation within a tenth"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_observation.py::test_observe_returns_title_text_headings_links_and_elements"
@@ -204,6 +204,10 @@ test = "tests/integration/browser/test_browser_observation.py::test_a_closed_sha
 asserts = "a page of exactly 25 000 elements, or whose closed shadow root's host is 103 levels deep, is read whole and its closed shadow root reported unobserved; with one element more, or a host 257 levels deep, the read is not made and the check is reported undetermined; a host exactly 256 levels deep is read but the browser cannot serialize the tree, so it is undetermined too; each is partial and incomplete and the shadow content never appears"
 
 [[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_comments_attributes_and_text_count_toward_the_shadow_root_check_s_bounds"
+asserts = "a page of one element of its own and comments up to exactly 50 000 nodes, or with one attribute or one text node bringing it to exactly 8 388 608 characters, is read whole and its closed shadow root reported unobserved; with one comment or one character more the read is not made and the check is reported undetermined; each is partial and incomplete and the shadow content never appears"
+
+[[R-G06.negative]]
 test = "tests/unit/browser/test_controller.py::test_a_crashed_page_is_interrupted_at_once_and_its_handle_can_be_detached"
 asserts = "after the page reports a renderer crash, an observe and a navigate each answer interrupted at once without opening a CDP session or loading, the handle detaches, and a later observe is still interrupted"
 
@@ -217,7 +221,15 @@ asserts = "a renderer crash while a navigation waits on a load that never ends a
 
 [[R-G06.negative]]
 test = "tests/unit/browser/test_controller.py::test_a_page_beyond_the_shadow_check_s_bounds_is_never_read_whole"
-asserts = "an extraction reporting more than 25 000 elements or more than 256 levels, or a malformed or missing count, never sends DOM.getDocument even when the document has a closed shadow root, and answers partial with the shadow-root check undetermined"
+asserts = "an extraction reporting more than 25 000 elements, 256 levels, 50 000 nodes or 8 388 608 characters, or a malformed or missing count, never sends DOM.getDocument even when the document has a closed shadow root, and answers partial with the shadow-root check undetermined"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_a_page_with_frames_is_never_read_whole"
+asserts = "a page with a frame and a closed shadow root never sends DOM.getDocument, answers partial with one unsupported_capability issue saying content in frames or shadow roots was not observed, and detaches its CDP session"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_a_page_that_left_the_web_is_not_observed"
+asserts = "a session whose page has become about:blank, a blob: URL or Chromium's error page answers failed with one retrieval_failed issue saying the page is not a web page, with no observation and no CDP session opened"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_observation.py::test_a_page_that_overrides_built_ins_is_still_observed_correctly"
@@ -274,6 +286,10 @@ asserts = "a DOM over the artifact budget is refused by the core with resource_l
 [[R-G06.negative]]
 test = "tests/unit/service/test_browser_observation_rules.py::test_observation_strings_are_inert_and_bounded"
 asserts = "C0 and C1 control characters other than tab and newline are removed from text, headings, anchor texts and element names and texts, which are cut to 512 characters"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_observation_rules.py::test_lone_surrogates_become_replacement_characters"
+asserts = "a lone surrogate in the text, a heading, a link's URL or anchor text, or an element's name or text is replaced by U+FFFD, a valid pair is kept, and the cleaned parts encode as UTF-8"
 
 [[R-G06.negative]]
 test = "tests/unit/service/test_browser_observation_rules.py::test_text_beyond_max_chars_is_cut_and_reported"
@@ -370,6 +386,18 @@ asserts = "an observe during a navigate dispatches as a schema-valid conflict an
 [[R-G06.negative]]
 test = "tests/unit/service/test_browser_tools.py::test_the_result_fits_the_output_limit_and_says_what_was_cut"
 asserts = "1 MB of text and 500 links under a small max_output_bytes give a result within the limit, omitted true, complete false and one resource_limit issue naming what was cut"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_lone_surrogates_anywhere_in_the_page_are_answered_as_replacement_characters"
+asserts = "an observation whose title, text, heading, link and element strings carry lone surrogates answers completed with each replaced by U+FFFD, and the envelope encodes as UTF-8"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_a_lone_surrogate_in_a_navigated_page_s_title_is_answered_as_a_replacement_character"
+asserts = "a navigated page whose title carries a lone surrogate answers completed with the title's surrogate replaced by U+FFFD"
+
+[[R-G06.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_the_provider_is_asked_for_no_more_text_than_the_output_limit_can_carry"
+asserts = "a max_chars of 2^40 reaches the provider as the operator's max_output_bytes, or as a smaller requested max_output_bytes, while a smaller max_chars reaches it unchanged"
 
 [[R-G06.negative]]
 test = "tests/unit/service/test_browser_tools.py::test_the_operator_output_limit_bounds_a_larger_request"
@@ -931,6 +959,18 @@ asserts = "a DOM over the artifact budget is refused resource_limit naming no pa
 [[R-G22.negative]]
 test = "tests/unit/service/test_browser_capture.py::test_close_while_staging_publishes_nothing"
 asserts = "a close while the DOM streams into the store answers the observe interrupted with no page or artifact, leaves no record, file or reserved byte, and frees the session's slot for a new session"
+
+[[R-G22.negative]]
+test = "tests/unit/service/test_browser_capture.py::test_a_page_whose_address_changed_keeps_no_artifacts_until_observed_again"
+asserts = "an observation of a page found at another address than the capture's releases its DOM and screenshot, leaving no record, file or reserved byte, answers partial with one retryable retrieval_failed issue naming both, and the next observation keeps them under a capture of the new address"
+
+[[R-G22.negative]]
+test = "tests/unit/service/test_browser_capture.py::test_an_observation_whose_result_cannot_be_built_keeps_no_artifacts"
+asserts = "when the observe result cannot be built after the DOM and screenshot were published, the error is raised and both artifacts are released, leaving no live record, file or reserved byte"
+
+[[R-G22.negative]]
+test = "tests/unit/service/test_browser_capture.py::test_an_output_published_after_the_call_was_settled_is_released_and_refused"
+asserts = "an output whose publication completes after the call was settled is released at once and the stage refused, leaving no record, file or reserved byte"
 
 [[R-G22.negative]]
 test = "tests/unit/service/test_browser_capture.py::test_a_browser_lost_mid_stream_publishes_nothing"

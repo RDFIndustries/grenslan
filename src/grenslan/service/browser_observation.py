@@ -4,7 +4,8 @@ A provider's observation is page-controlled data. Before it reaches a consumer
 the core re-checks it, whatever the provider already did:
 
 - every string is made inert by removing C0 and C1 control characters other
-  than ``\\n`` and ``\\t``;
+  than ``\\n`` and ``\\t``, and by replacing each lone UTF-16 surrogate, which
+  a page script can make and which has no UTF-8 encoding, with U+FFFD;
 - the text is cut to ``max_chars``; heading text, link anchor text and element
   names and texts to ``NAME_LIMIT`` characters;
 - at most ``MAX_ITEMS`` headings, links and elements are kept;
@@ -51,6 +52,7 @@ __all__ = [
     "inert",
     "output_size",
     "relation",
+    "without_surrogates",
 ]
 
 DEFAULT_INCLUDE = ("text", "headings", "links", "elements")
@@ -75,6 +77,9 @@ ROLE_ACTIONS: Mapping[str, tuple[str, ...]] = {
 
 _HEADING_LEVELS = range(1, 7)
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# A code point in the surrogate range can only be half of a UTF-16 pair that lost its other half; Python strings
+# hold valid pairs as single code points.
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 # The characters RFC 3986 allows in a URI. A browser's serialized URL percent-encodes everything else, so a
 # resolved URL with any other character did not come from one and is not passed on.
 _URI = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
@@ -123,9 +128,14 @@ class Cleaned:
     """The requested parts the provider did not return, such as ``"text"``."""
 
 
+def without_surrogates(text: str) -> str:
+    """``text`` with each lone surrogate replaced by U+FFFD, so that it always has a UTF-8 encoding."""
+    return _SURROGATE.sub("\ufffd", text)
+
+
 def inert(text: str) -> str:
-    """``text`` without C0 and C1 control characters, keeping ``\\n`` and ``\\t``."""
-    return _CONTROL.sub("", text)
+    """``text`` without C0 and C1 control characters, keeping ``\\n`` and ``\\t``, and without lone surrogates."""
+    return without_surrogates(_CONTROL.sub("", text))
 
 
 def _bounded(text: str | None) -> str | None:

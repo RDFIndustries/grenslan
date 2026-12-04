@@ -371,6 +371,7 @@ async def test_a_browser_lost_mid_stream_publishes_nothing(tmp_path: Path) -> No
     assert r.fake.closed == [handle]
 
 
+@pytest.mark.gate("R-G22")
 async def test_a_page_whose_address_changed_keeps_no_artifacts_until_observed_again(tmp_path: Path) -> None:
     async with rig(tmp_path) as r:
         session_id = await r.open()
@@ -395,7 +396,7 @@ async def test_a_page_whose_address_changed_keeps_no_artifacts_until_observed_ag
             "code": "retrieval_failed",
             "message": "the page's address changed since it was last reported; its dom and screenshot were not "
             "kept, observe again to capture them",
-            "retryable": False,
+            "retryable": True,
         }
     ]
     assert again.outcome == "completed", again.issues
@@ -548,7 +549,7 @@ async def test_a_moved_page_names_only_the_outputs_it_released(tmp_path: Path) -
             "code": "retrieval_failed",
             "message": "the page's address changed since it was last reported; its dom was not kept, "
             "observe again to capture them",
-            "retryable": False,
+            "retryable": True,
         }
     ]
 
@@ -578,7 +579,7 @@ async def test_a_moved_page_keeps_the_recorded_refusal_of_an_output_never_publis
             "code": "retrieval_failed",
             "message": "the page's address changed since it was last reported; its screenshot was not kept, "
             "observe again to capture them",
-            "retryable": False,
+            "retryable": True,
         },
     ]
 
@@ -609,6 +610,35 @@ async def test_an_observation_the_output_limit_refuses_keeps_no_artifacts(tmp_pa
     assert [(issue.code.value, issue.message) for issue in outcome.issues] == [
         ("resource_limit", "the observation does not fit the output limit even with every part removed")
     ]
+
+
+@pytest.mark.gate("R-G22")
+async def test_an_observation_whose_result_cannot_be_built_keeps_no_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(answer: ObserveAnswer) -> dict[str, Any]:
+        raise UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed")
+
+    monkeypatch.setattr("grenslan.service.browser_tools.observation_result", broken)
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.stage(("text/html", stream(DOM)), ("image/png", stream(PNG)))
+        handler = BrowserObserveHandler(r.sessions, {"max_output_bytes": 1_000_000})
+        invocation = Invocation(
+            request_id="req_" + secrets.token_hex(8),
+            tool="browser_observe",
+            arguments={"browser_session_id": session_id, "include": ["text", "dom", "screenshot"]},
+            context=FETCHER,
+            principal=PRINCIPAL,
+        )
+        with pytest.raises(UnicodeEncodeError):
+            await handler(invocation)
+        assert all(isinstance(result, pc.StagedResource) for result in r.fake.stage_results)
+        assert len(r.fake.stage_results) == 2
+        assert r.artifacts.store._live == {}
+        assert r.files() == []
+        assert r.artifacts.budget.used == 0
+        assert [record.availability for record in r.artifacts.store._expired.values()] == ["released", "released"]
 
 
 # The staging itself
@@ -739,6 +769,28 @@ async def test_a_stage_after_reconcile_is_refused_unread(tmp_path: Path) -> None
         await d.staging.stage(stream(DOM, read=read), "text/html")
     assert read == []
     assert d.artifacts.store._live == {}
+
+
+@pytest.mark.gate("R-G22")
+async def test_an_output_published_after_the_call_was_settled_is_released_and_refused(tmp_path: Path) -> None:
+    """The call can be settled while the store publishes an output, by a close or the provider's answer; the
+    output is then released, never left behind, and the stage is refused."""
+    d = direct(tmp_path, frozenset({"dom"}))
+    publish = d.artifacts.store.publish
+
+    async def settled_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        published = await publish(*args, **kwargs)
+        d.staging.release_all()
+        return published
+
+    d.artifacts.store.publish = settled_meanwhile  # type: ignore[method-assign]
+    with pytest.raises(StagingRefused):
+        await d.staging.stage(stream(DOM), "text/html")
+    assert d.artifacts.store._live == {}
+    assert d.artifacts.budget.used == 0
+    assert list(d.artifacts.directory.iterdir()) == []
+    _, issues = d.staging.reconcile(())
+    assert [issue.code for issue in issues] == [IssueCode.EXTRACTION_FAILED]
 
 
 async def test_a_stage_after_release_all_is_refused_unread(tmp_path: Path) -> None:

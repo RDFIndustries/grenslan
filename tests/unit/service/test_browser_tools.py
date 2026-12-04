@@ -621,3 +621,49 @@ async def test_a_page_state_alone_over_the_output_limit_fails(tools: Setup) -> N
     assert [(i["code"], i["message"]) for i in envelope["issues"]] == [
         ("resource_limit", "the observation does not fit the output limit even with every part removed")
     ]
+
+
+@pytest.mark.gate("R-G06")
+async def test_lone_surrogates_anywhere_in_the_page_are_answered_as_replacement_characters(tools: Setup) -> None:
+    session_id = await navigated_session(tools)
+    tools.fake.observation = pc.Observation(
+        page=pc.BrowserPage("handle", "p1", "https://example.test/a", OBSERVED_AT, True, "Ti\ud800tle"),
+        text="Body \udc00 text",
+        headings=(pc.Heading("Head\udbffing", pc.Locator(type="element"), 1),),
+        links=(pc.Link("/n\ud800ext", "https://example.test/next", "unknown", "Ne\udfffxt"),),
+        elements=(pc.Element("p1:e1", "button", "Na\ud800me", "Te\udc00xt", ("click",)),),
+    )
+    envelope = await tools.call(OBSERVE, {"browser_session_id": session_id})
+    assert envelope["status"] == "completed", envelope
+    result = envelope["result"]
+    assert result["page"]["title"] == "Ti\ufffdtle"
+    assert result["text"] == "Body \ufffd text"
+    assert result["headings"] == [{"text": "Head\ufffding", "level": 1}]
+    assert [(link["original_url"], link["anchor_text"]) for link in result["links"]] == [("/n\ufffdext", "Ne\ufffdxt")]
+    assert [(element["name"], element["text"]) for element in result["elements"]] == [("Na\ufffdme", "Te\ufffdxt")]
+    json.dumps(envelope, ensure_ascii=False).encode()
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_lone_surrogate_in_a_navigated_page_s_title_is_answered_as_a_replacement_character(
+    tools: Setup,
+) -> None:
+    session_id = await open_session(tools)
+    tools.fake.page_title = "Ti\udfff"
+    envelope = await tools.call("browser_navigate", {"browser_session_id": session_id, "url": "https://example.test/"})
+    assert envelope["status"] == "completed", envelope
+    assert envelope["result"]["page"]["title"] == "Ti\ufffd"
+
+
+@pytest.mark.gate("R-G06")
+async def test_the_provider_is_asked_for_no_more_text_than_the_output_limit_can_carry(tools: Setup) -> None:
+    session_id = await navigated_session(tools)
+    limit = int(connected_config()["limits"]["max_output_bytes"])
+    await tools.call(OBSERVE, {"browser_session_id": session_id, "max_chars": 2**40})
+    await tools.call(
+        OBSERVE, {"browser_session_id": session_id, "max_chars": 2**40, "execution": {"max_output_bytes": 4096}}
+    )
+    await tools.call(
+        OBSERVE, {"browser_session_id": session_id, "max_chars": 100, "execution": {"max_output_bytes": 4096}}
+    )
+    assert [request.max_chars for request, _ in tools.fake.observations] == [limit, 4096, 100]

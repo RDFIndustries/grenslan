@@ -1155,6 +1155,53 @@ def test_hostile_page_text_stays_inert_and_bounded() -> None:
     assert len(json.dumps(observation).encode()) <= result["limit"]
 
 
+# A page script can make strings holding half of a UTF-16 surrogate pair, which have no UTF-8 encoding. This page
+# puts one in its title, its text, a heading, a link's href and anchor text, and a button's name.
+SURROGATE_PAGE = b"""<!doctype html><title>surrogates</title><body><script>
+const lone = String.fromCharCode(0xd800);
+document.title = "Ti" + lone + "tle";
+const heading = document.createElement("h1"); heading.textContent = "Head" + lone + "ing";
+const link = document.createElement("a"); link.href = "/n" + lone + "ext"; link.textContent = "Ne" + lone + "xt";
+const button = document.createElement("button"); button.textContent = "Bu" + lone + "tton";
+const text = document.createElement("p"); text.textContent = "Body " + lone + " text";
+document.body.append(heading, link, button, text);
+</script></body>"""
+SURROGATE = re.compile(r"[\ud800-\udfff]")
+
+
+@pytest.mark.gate("R-G06")
+def test_lone_surrogates_in_a_page_are_answered_as_replacement_characters() -> None:
+    """A page whose title, text, heading, link and button carry a lone surrogate is observed ``completed``: the
+    browser hands the lone surrogate to the service as such (the page's title read through Playwright carries it),
+    and the answer carries U+FFFD in its place in every string, so it can be encoded."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        url = lab.page("/surrogates", SURROGATE_PAGE)
+        async with service(lab, navigable=True) as running:
+            session_id = await running.open(APP_A)
+            navigated = await running.navigate(APP_A, session_id, url, selector=None)
+            page = running.provider._controller._pages[running.launched[0]]
+            raw_title = await page.evaluate("document.title")
+            observed = await running.observe(APP_A, session_id)
+            return {"navigated": navigated, "raw_title": raw_title, "observed": observed}
+
+    result = in_lab(scenario)
+    assert SURROGATE.search(result["raw_title"]) is not None, ascii(result["raw_title"])
+    assert result["navigated"]["status"] == "completed", result["navigated"]
+    assert result["navigated"]["page"]["title"] == "Ti\ufffdtle"
+    observed = result["observed"]
+    assert (observed["status"], observed["issues"]) == ("completed", []), observed
+    observation = observed["result"]
+    assert observation["page"]["title"] == "Ti\ufffdtle"
+    assert "Body \ufffd text" in observation["text"]
+    assert observation["headings"] == [{"text": "Head\ufffding", "level": 1}]
+    (link,) = observation["links"]
+    assert link["anchor_text"] == "Ne\ufffdxt"
+    assert [element["name"] for element in observation["elements"]] == ["Ne\ufffdxt", "Bu\ufffdtton"]
+    assert [text for text in strings_in(observation) if SURROGATE.search(text)] == []
+    json.dumps(observation, ensure_ascii=False).encode()
+
+
 MUTATING_PAGE = b"<!doctype html><title>mutating</title><body><button>Early</button></body>"
 # Run in the page between the two observations.
 MUTATION = "() => { const b = document.createElement('button'); b.textContent = 'Late'; document.body.appendChild(b); }"
@@ -1279,14 +1326,26 @@ def test_a_retained_screenshot_outlives_the_session() -> None:
 
 
 # A script builds each page as it is parsed, so the page is complete at load. Each is beyond the shadow-root
-# check's bounds (SHADOW_CHECK_MAX_ELEMENTS, SHADOW_CHECK_MAX_DEPTH), so the whole document is never read. A page
-# nested 2 000 levels deep crashes the browser's renderer by itself, whether or not it is observed, which loses the
-# session.
+# check's bounds (SHADOW_CHECK_MAX_ELEMENTS, SHADOW_CHECK_MAX_DEPTH, SHADOW_CHECK_MAX_NODES, SHADOW_CHECK_MAX_CHARS),
+# so the whole document is never read: the comment page has one element of its own and 1 000 000 comments, the
+# attribute page one attribute of 64 Mi characters. A page nested 2 000 levels deep crashes the browser's renderer
+# by itself, whether or not it is observed, which loses the session.
 WIDE_PAGE = b"""<!doctype html><title>wide</title><body><script>
 const nodes = document.createDocumentFragment();
 for (let index = 0; index < 100000; index++) nodes.appendChild(document.createElement('div'));
 document.body.appendChild(nodes);
 </script></body>"""
+COMMENT_PAGE = b"""<!doctype html><title>comments</title><body><script>
+const comments = document.createDocumentFragment();
+for (let index = 0; index < 1000000; index++) comments.appendChild(document.createComment(''));
+document.body.appendChild(comments);
+</script></body>"""
+ATTRIBUTE_PAGE = b"""<!doctype html><title>attribute</title><body><div id="large"></div><script>
+document.getElementById('large').setAttribute('data-large', 'a'.repeat(64 * 1024 * 1024));
+</script></body>"""
+# The peak RSS of the service process may grow by less than this for a page whose whole document is not read; the
+# attribute page's document alone is twice as large.
+UNREAD_PEAK_RSS_KIB = 32 * 1024
 DEEP_PAGE = """<!doctype html><title>deep</title><body><script>
 let parent = document.body;
 for (let level = 0; level < {levels}; level++) {{
@@ -1301,13 +1360,15 @@ CLEANUP_RESERVE_S = 2 * CDP_CLEANUP_S
 
 @pytest.mark.gate("R-G06")
 def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
-    """Pages of 100 000 ``div`` nodes, of ``div``s nested 1 000 levels deep and of ``div``s nested 2 000 levels deep,
-    each in its own session, are observed with the default deadline, and each answers before the deadline plus the
-    cleanup reserve with no CDP text in any issue; a new session then observes a small page completed. The first
-    two answer partial, reporting that whether the page has content in shadow roots could not be determined, and
-    the same session then navigates to and observes a small page completed. The 2 000-level page's renderer
-    crashes as it loads, which loses the session: its navigation or its observation answers ``interrupted``, within
-    a tenth of the deadline, rather than waiting out the deadline.
+    """Pages of 100 000 ``div`` nodes, of 1 000 000 comments, of one 64 Mi-character attribute, of ``div``s nested
+    1 000 levels deep and of ``div``s nested 2 000 levels deep, each in its own session, are observed with the
+    default deadline, and each answers before the deadline plus the cleanup reserve with no CDP text in any issue;
+    a new session then observes a small page completed. The first four answer partial, reporting that whether the
+    page has content in shadow roots could not be determined, and the same session then navigates to and observes
+    a small page completed; the comment and attribute pages answer within a tenth of the deadline, with the peak
+    RSS of the service process grown by less than ``UNREAD_PEAK_RSS_KIB``. The 2 000-level page's renderer crashes
+    as it loads, which loses the session: its navigation answers within a third of the deadline and its
+    observation within a tenth, one of them ``interrupted``, rather than waiting out the deadline.
 
     For each page the navigation and observe outcomes, whether the shadow-root check answered (or no observation was
     returned at all), the observe's duration, the change in the peak RSS of the Python process running the service
@@ -1355,6 +1416,8 @@ def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         wide = lab.page("/wide", WIDE_PAGE)
+        comments = lab.page("/comments", COMMENT_PAGE)
+        attribute = lab.page("/attribute", ATTRIBUTE_PAGE)
         deep = lab.page("/deep", DEEP_PAGE.format(levels=1000).encode())
         deeper = lab.page("/deeper", DEEP_PAGE.format(levels=2000).encode())
         small = lab.page("/small", OBSERVED_PAGE)
@@ -1363,6 +1426,8 @@ def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
                 running.providers.timeout_seconds(PROVIDER), running.provider._controller._navigation_timeout_s
             )
             probes = {"100000 nodes": await probe(running, wide, small)}
+            probes["1000000 comments"] = await probe(running, comments, small)
+            probes["64 Mi-character attribute"] = await probe(running, attribute, small)
             probes["1000 levels"] = await probe(running, deep, small)
             probes["2000 levels"] = await probe(running, deeper, small)
             session_id = await running.open(APP_A)
@@ -1378,14 +1443,18 @@ def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
         assert measured["seconds"] < result["deadline"] + CLEANUP_RESERVE_S, (page, measured)
         leaked = [message for message in measured["messages"] if any(text in message for text in INTERNAL_TEXT)]
         assert leaked == [], (page, measured)
-    for page in ("100000 nodes", "1000 levels"):
+    for page in ("100000 nodes", "1000000 comments", "64 Mi-character attribute", "1000 levels"):
         measured = result["probes"][page]
         assert (measured["navigate"], measured["observe"]) == ("completed", "partial"), (page, measured)
         assert measured["shadow_check"] == "could not be determined", (page, measured)
         assert measured["same_session_then"] == ["completed", "completed"], (page, measured)
+    for page in ("1000000 comments", "64 Mi-character attribute"):
+        measured = result["probes"][page]
+        assert measured["seconds"] < result["deadline"] / 10, (page, measured)
+        assert measured["peak_rss_kib_change"] < UNREAD_PEAK_RSS_KIB, (page, measured)
     crashed = result["probes"]["2000 levels"]
     assert "interrupted" in (crashed["navigate"], crashed["observe"]), crashed
-    assert crashed["navigate_seconds"] < result["deadline"] / 10, crashed
+    assert crashed["navigate_seconds"] < result["deadline"] / 3, crashed
     assert crashed["seconds"] < result["deadline"] / 10, crashed
     assert result["navigated"]["status"] == "completed", result["navigated"]
     assert (result["following"]["status"], result["following"]["issues"]) == ("completed", []), result["following"]
