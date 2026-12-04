@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -23,6 +23,12 @@ from grenslan.service.browser_observation import (
 
 PAGE_URL = "https://example.test/page"
 EVERYTHING = frozenset(DEFAULT_INCLUDE)
+
+
+def got[T](part: T | None) -> T:
+    """A requested part, which is never None."""
+    assert part is not None
+    return part
 
 
 def page(url: str = PAGE_URL) -> pc.BrowserPage:
@@ -57,13 +63,13 @@ def test_observation_strings_are_inert_and_bounded() -> None:
         max_chars=100,
     )
     assert cleaned.text == "body text"
-    [text_heading] = cleaned.headings
+    [text_heading] = got(cleaned.headings)
     assert text_heading.text == ("Heading" + "h" * 600)[:NAME_LIMIT]
     assert text_heading.level == 2
-    [kept_link] = cleaned.links
+    [kept_link] = got(cleaned.links)
     assert kept_link.original_url == "/a"
     assert kept_link.anchor_text == ("anchor" + "a" * 600)[:NAME_LIMIT]
-    [(handle, element)] = cleaned.elements
+    [(handle, element)] = got(cleaned.elements)
     assert handle == "p1:e1"
     assert element.element_id == ""
     assert element.name == ("n" + "n" * 600)[:NAME_LIMIT]
@@ -111,7 +117,7 @@ def test_link_schemes_lengths_and_relations() -> None:
         include=EVERYTHING,
         max_chars=100,
     )
-    assert [(item.original_url, item.resolved_url, item.relation) for item in cleaned.links] == [
+    assert [(item.original_url, item.resolved_url, item.relation) for item in got(cleaned.links)] == [
         ("javascript:alert(1)", None, "unknown"),
         ("mailto:a@example.test", None, "unknown"),
         ("/in", "https://example.test/in", "internal"),
@@ -126,15 +132,15 @@ def test_link_schemes_lengths_and_relations() -> None:
         include=EVERYTHING,
         max_chars=100,
     )
-    assert len(kept.links) == 1
+    assert len(got(kept.links)) == 1
 
 
 @pytest.mark.gate("R-G06")
 def test_counts_over_200_are_cut_and_reported() -> None:
     links = tuple(link(f"/l{i}", f"https://example.test/l{i}") for i in range(MAX_ITEMS + 1))
     cleaned = clean(observed(links=links), page_url=PAGE_URL, include=EVERYTHING, max_chars=100)
-    assert len(cleaned.links) == MAX_ITEMS
-    assert cleaned.links[-1].original_url == f"/l{MAX_ITEMS - 1}"
+    assert len(got(cleaned.links)) == MAX_ITEMS
+    assert got(cleaned.links)[-1].original_url == f"/l{MAX_ITEMS - 1}"
     assert cleaned.cut == ("links beyond 200",)
 
     everything = clean(
@@ -154,7 +160,7 @@ def test_counts_over_200_are_cut_and_reported() -> None:
         "links beyond 200",
         "elements beyond 200",
     )
-    assert (len(everything.headings), len(everything.links), len(everything.elements)) == (200, 200, 200)
+    assert (len(got(everything.headings)), len(got(everything.links)), len(got(everything.elements))) == (200, 200, 200)
 
 
 @pytest.mark.gate("R-G06")
@@ -170,7 +176,8 @@ def test_only_included_parts_are_kept() -> None:
         include=frozenset({"links"}),
         max_chars=100,
     )
-    assert (cleaned.text, cleaned.headings, cleaned.elements) == (None, (), ())
+    assert (cleaned.text, cleaned.headings, cleaned.elements) == (None, None, None)
+    assert cleaned.links is not None
     assert len(cleaned.links) == 1
 
 
@@ -186,7 +193,7 @@ def test_unknown_roles_and_disallowed_actions_are_dropped() -> None:
         pc.Element("p1:e7", "link", "\x00\x01", None, ("click",)),
     )
     cleaned = clean(observed(elements=elements), page_url=PAGE_URL, include=EVERYTHING, max_chars=100)
-    assert [(handle, view) for handle, view in cleaned.elements] == [
+    assert [(handle, view) for handle, view in got(cleaned.elements)] == [
         ("p1:e1", ElementView("", "button", "Go", None, ("click",))),
         ("p1:e2", ElementView("", "textbox", "Query", "typed", ("fill", "press"))),
         ("p1:e5", ElementView("", "option", "One", None, ())),
@@ -203,7 +210,7 @@ def test_headings_without_a_valid_level_are_dropped() -> None:
         include=EVERYTHING,
         max_chars=100,
     )
-    assert [(item.text, item.level) for item in cleaned.headings] == [("ok", 6)]
+    assert [(item.text, item.level) for item in got(cleaned.headings)] == [("ok", 6)]
 
 
 def result_of(text: str, links: int, elements: int) -> dict[str, Any]:
@@ -245,3 +252,22 @@ def test_bound_output_cuts_in_order_until_it_fits() -> None:
     untouched = result_of("t", links=1, elements=1)
     assert bound_output(untouched, size(untouched)) == ()
     assert untouched == result_of("t", links=1, elements=1)
+
+
+@pytest.mark.gate("R-G06")
+def test_a_trailing_dot_does_not_make_a_host_external() -> None:
+    assert relation("https://example.test./a", PAGE_URL) == "internal"
+    assert relation("https://example.test/a", "https://Example.Test./page") == "internal"
+    assert relation("https://other.test./a", PAGE_URL) == "external"
+
+
+@pytest.mark.gate("R-G06")
+def test_requested_parts_the_provider_did_not_return_are_reported_missing() -> None:
+    returned = pc.Observation(page=page(), text=None, headings=cast("Any", None), links=(), elements=())
+    cleaned = clean(returned, page_url=PAGE_URL, include=EVERYTHING, max_chars=100)
+    assert (cleaned.text, cleaned.headings, cleaned.links, cleaned.elements) == ("", (), (), ())
+    assert cleaned.missing == ("text", "headings")
+    unrequested = clean(returned, page_url=PAGE_URL, include=frozenset({"links"}), max_chars=100)
+    assert (unrequested.text, unrequested.headings, unrequested.elements) == (None, None, None)
+    assert unrequested.links == ()
+    assert unrequested.missing == ()

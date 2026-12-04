@@ -1079,6 +1079,12 @@ async def test_a_raising_provider_navigate_is_an_internal_error(
 EVERYTHING = ("text", "headings", "links", "elements")
 
 
+def got[T](part: T | None) -> T:
+    """A requested part, which is never None."""
+    assert part is not None
+    return part
+
+
 async def observe(
     h: Harness,
     session_id: str,
@@ -1126,13 +1132,13 @@ async def test_observe_mints_a_new_page_state_and_new_element_ids(providers_and_
     assert first.page.page_state_id != navigated
     assert first.page.url == PAGE_URL
     assert content.text == "Fixture text"
-    assert [(item.text, item.level) for item in content.headings] == [("Fixture heading", 1)]
-    assert [(item.original_url, item.relation) for item in content.links] == [
+    assert [(item.text, item.level) for item in got(content.headings)] == [("Fixture heading", 1)]
+    assert [(item.original_url, item.relation) for item in got(content.links)] == [
         ("/next", "internal"),
         ("https://other.test/", "external"),
     ]
-    ids = [element.element_id for element in content.elements]
-    assert [element.role for element in content.elements] == ["link", "textbox"]
+    ids = [element.element_id for element in got(content.elements)]
+    assert [element.role for element in got(content.elements)] == ["link", "textbox"]
     assert all(element_id.startswith("el_") for element_id in ids)
     assert len(set(ids)) == 2
     assert OBSERVED_PAGE_STATE not in str(content)
@@ -1143,7 +1149,7 @@ async def test_observe_mints_a_new_page_state_and_new_element_ids(providers_and_
     second_content = assert_observation(second, session_id)
     assert second.page is not None
     assert second.page.page_state_id not in (navigated, first.page.page_state_id)
-    assert not {element.element_id for element in second_content.elements} & set(ids)
+    assert not {element.element_id for element in got(second_content.elements)} & set(ids)
 
 
 @pytest.mark.gate("R-G06")
@@ -1241,15 +1247,15 @@ async def test_element_lookup_rejects_stale_forged_and_foreign_handles(providers
         assert_page(await h.navigate(session_id), session_id)
     previous = await observe(h, mine)
     assert previous.content is not None
-    stale_id = previous.content.elements[0].element_id
+    stale_id = got(previous.content.elements)[0].element_id
     other_answer = await observe(h, other)
     assert other_answer.content is not None
-    foreign_id = other_answer.content.elements[0].element_id
+    foreign_id = got(other_answer.content.elements)[0].element_id
     current = await observe(h, mine)
     assert current.page is not None
     assert current.content is not None
     page_state_id = current.page.page_state_id
-    current_id = current.content.elements[0].element_id
+    current_id = got(current.content.elements)[0].element_id
 
     call = invocation(caller(), tool="browser_interact")
     assert h.store.element_handle(call, mine, page_state_id, current_id) == f"{OBSERVED_PAGE_STATE}:e1"
@@ -1279,7 +1285,7 @@ async def test_navigate_invalidates_the_element_map(providers_and_fake: Any) -> 
     assert_page(await h.navigate(session_id), session_id)
     observed = await observe(h, session_id)
     assert observed.content is not None
-    element_id = observed.content.elements[0].element_id
+    element_id = got(observed.content.elements)[0].element_id
     page_state_id = assert_page(await h.navigate(session_id), session_id)
     call = invocation(caller(), tool="browser_interact")
     rejection = h.store.element_handle(call, session_id, page_state_id, element_id)
@@ -1325,7 +1331,7 @@ async def test_a_requested_dom_that_is_not_produced_is_reported(providers_and_fa
     assert answer.artifacts == ()
     assert answer.content is not None
     assert answer.content.text == "Fixture text"
-    assert answer.content.links == ()
+    assert answer.content.links is None
     assert [issue.to_wire() for issue in answer.issues] == [
         {
             "code": "extraction_failed",
@@ -1348,7 +1354,7 @@ async def test_an_observation_over_its_bounds_is_cut_and_reported(providers_and_
     assert answer.page is not None
     assert answer.page.complete is False
     assert answer.content is not None
-    assert (answer.content.text, len(answer.content.links)) == ("x" * 10, 200)
+    assert (answer.content.text, len(got(answer.content.links))) == ("x" * 10, 200)
     assert [issue.to_wire() for issue in answer.issues] == [
         {
             "code": "resource_limit",
@@ -1373,3 +1379,48 @@ async def test_an_invalid_provider_observation_is_an_internal_error(
     result = await observe(h, session_id)
     assert_no_observation(result, "failed", IssueCode.INTERNAL_ERROR)
     assert result.issues[0].message == "the provider returned an invalid result"
+
+
+@pytest.mark.gate("R-G06")
+@pytest.mark.parametrize("action", ["navigate", "observe"])
+async def test_an_action_past_its_deadline_before_it_starts_names_no_provider(
+    providers_and_fake: Any, action: str
+) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+    call = invocation(caller(), tool=f"browser_{action}", deadline=time.monotonic() - 1)
+    if action == "navigate":
+        answer: Any = await h.store.navigate(call, session_id, NavigationRequest(PAGE_URL, "load", None))
+    else:
+        answer = await h.store.observe(call, session_id, ObserveRequest(EVERYTHING, 16_000))
+    assert answer.outcome == "timed_out"
+    assert [issue.to_wire() for issue in answer.issues] == [
+        {"code": "timeout", "message": "the work did not finish before its deadline", "retryable": True}
+    ]
+    assert len(h.fake.navigations) == 1
+    assert h.fake.observations == []
+
+
+@pytest.mark.gate("R-G06")
+@pytest.mark.parametrize("action", ["navigate", "observe"])
+async def test_an_action_on_an_unavailable_provider_keeps_its_wire_shape(
+    providers_and_fake: Any, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    providers, _ = providers_and_fake
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+
+    def gone(provider_id: str) -> Any:
+        raise LookupError(provider_id)
+
+    monkeypatch.setattr(providers, "provider", gone)
+    if action == "navigate":
+        answer: Any = await h.navigate(session_id)
+    else:
+        answer = await observe(h, session_id)
+    assert answer.outcome == "failed"
+    assert [issue.to_wire() for issue in answer.issues] == [
+        {"code": "provider_unavailable", "message": "the browser provider is not available", "provider": PROVIDER}
+    ]

@@ -440,6 +440,7 @@ async def test_include_defaults_and_duplicates_are_ignored(tools: Setup) -> None
     await tools.call(OBSERVE, {"browser_session_id": session_id})
     envelope = await tools.call(OBSERVE, {"browser_session_id": session_id, "include": ["links", "links"]})
     assert set(envelope["result"]) == {"page", "links"}
+    assert len(envelope["result"]["links"]) == 2
     await tools.call(OBSERVE, {"browser_session_id": session_id, "include": ["elements", "text", "elements"]})
     assert [(request.include, request.max_chars) for request, _ in tools.fake.observations] == [
         (("text", "headings", "links", "elements"), 16_000),
@@ -515,7 +516,7 @@ async def test_the_result_fits_the_output_limit_and_says_what_was_cut(tools: Set
         ("resource_limit", "the observation was cut to stay within its limits: links beyond 200"),
         (
             "resource_limit",
-            "the observation was cut to stay within the output limit: elements, links, headings, text",
+            "the observation was cut to stay within the output limit: elements; links; headings; text",
         ),
     ]
 
@@ -568,6 +569,55 @@ async def test_observe_envelopes_match_the_adopted_schema(tools: Setup) -> None:
     assert partial.envelope is not None
     assert issue_codes(partial.envelope) == ["extraction_failed"]
     assert sparse.envelope is not None
+    assert sparse.envelope["result"]["text"] == ""
+    assert sparse.envelope["result"]["headings"] == []
     assert sparse.envelope["result"]["links"] == [{"original_url": "javascript:void(0)", "relation": "unknown"}]
     [element] = sparse.envelope["result"]["elements"]
     assert set(element) == {"element_id", "role", "actions"}
+
+
+@pytest.mark.gate("R-G06")
+async def test_requested_empty_parts_are_present_and_empty(tools: Setup) -> None:
+    session_id = await navigated_session(tools)
+    tools.fake.observation = replace(
+        default_observation("https://example.test/a"), text="", headings=(), links=(), elements=()
+    )
+    envelope = await tools.call(OBSERVE, {"browser_session_id": session_id})
+    assert envelope["status"] == "completed"
+    assert envelope["issues"] == []
+    result = envelope["result"]
+    assert (result["text"], result["headings"], result["links"], result["elements"]) == ("", [], [], [])
+    assert "omitted" not in result
+
+
+@pytest.mark.gate("R-G06")
+async def test_parts_not_requested_are_absent(tools: Setup) -> None:
+    session_id = await navigated_session(tools)
+    envelope = await tools.call(OBSERVE, {"browser_session_id": session_id, "include": []})
+    assert envelope["status"] == "completed"
+    assert set(envelope["result"]) == {"page"}
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_requested_part_the_provider_did_not_return_is_reported(tools: Setup) -> None:
+    session_id = await navigated_session(tools)
+    tools.fake.observation = replace(default_observation("https://example.test/a"), text=None)
+    envelope = await tools.call(OBSERVE, {"browser_session_id": session_id, "include": ["text", "links"]})
+    assert envelope["status"] == "partial"
+    assert envelope["result"]["text"] == ""
+    assert envelope["result"]["page"]["complete"] is False
+    assert [(i["code"], i["message"]) for i in envelope["issues"]] == [
+        ("extraction_failed", "the text was requested but the browser did not return it")
+    ]
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_page_state_alone_over_the_output_limit_fails(tools: Setup) -> None:
+    session_id = await navigated_session(tools)
+    arguments = {"browser_session_id": session_id, "execution": {"max_output_bytes": 64}}
+    envelope = await tools.call(OBSERVE, arguments)
+    assert envelope["status"] == "failed"
+    assert "result" not in envelope
+    assert [(i["code"], i["message"]) for i in envelope["issues"]] == [
+        ("resource_limit", "the observation does not fit the output limit even with every part removed")
+    ]

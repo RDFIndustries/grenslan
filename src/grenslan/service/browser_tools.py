@@ -14,12 +14,15 @@ the scope does not admit. Every other destination, such as a host name that
 resolves to a prohibited address, is enforced by the worker's egress proxy,
 which checks every connection.
 
-An observation is bounded twice: the core's observation rules cut each part
+An observation reports every requested part, empty when the page had none of
+it, and leaves out every part that was not requested. It is bounded twice: the core's observation rules cut each part
 (``browser_observation``), and the whole result is then cut to the effective
 output limit, the lower of the request's ``execution.max_output_bytes`` and
 the operator's. Either cut marks the result ``omitted``, its page state
 incomplete and the answer ``partial``, with a ``resource_limit`` issue naming
-what was cut. Observation continuation is not supported.
+what was cut. A result that stays over the limit with every part removed, which
+only its page state can cause, fails with ``resource_limit``. Observation
+continuation is not supported.
 """
 
 from __future__ import annotations
@@ -35,7 +38,7 @@ from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
-from grenslan.service.browser_observation import DEFAULT_INCLUDE, DEFAULT_MAX_CHARS, bound_output
+from grenslan.service.browser_observation import DEFAULT_INCLUDE, DEFAULT_MAX_CHARS, bound_output, output_size
 from grenslan.service.browser_sessions import (
     BrowserSessionStore,
     NavigateAnswer,
@@ -111,8 +114,9 @@ def page_result(view: PageView) -> dict[str, Any]:
 def observation_result(answer: ObserveAnswer) -> dict[str, Any]:
     """The public ``browser_observe_result`` shape of an answer that carries a page.
 
-    Empty names, texts and resolved URLs are left out, as are locators; ``artifacts`` appears only when there
-    are some, and ``omitted`` only when true.
+    Every requested part is present, as ``""`` or ``[]`` when the page had none of it, and every part that was
+    not requested is absent. Empty element names and texts, empty anchor texts and missing resolved URLs are
+    left out, as are locators; ``artifacts`` appears only when there are some, and ``omitted`` only when true.
     """
     if answer.page is None:
         raise ValueError("an observation result needs a page")
@@ -121,9 +125,9 @@ def observation_result(answer: ObserveAnswer) -> dict[str, Any]:
     if content is not None:
         if content.text is not None:
             result["text"] = content.text
-        if content.headings:
+        if content.headings is not None:
             result["headings"] = [{"text": heading.text, "level": heading.level} for heading in content.headings]
-        if content.links:
+        if content.links is not None:
             links: list[dict[str, Any]] = []
             for link in content.links:
                 item: dict[str, Any] = {"original_url": link.original_url}
@@ -134,7 +138,7 @@ def observation_result(answer: ObserveAnswer) -> dict[str, Any]:
                 item["relation"] = link.relation
                 links.append(item)
             result["links"] = links
-        if content.elements:
+        if content.elements is not None:
             elements: list[dict[str, Any]] = []
             for element in content.elements:
                 entry: dict[str, Any] = {"element_id": element.element_id, "role": element.role}
@@ -329,11 +333,16 @@ class BrowserObserveHandler:
             issues.append(
                 Issue(
                     IssueCode.RESOURCE_LIMIT,
-                    "the observation was cut to stay within the output limit: " + ", ".join(cut),
+                    "the observation was cut to stay within the output limit: " + "; ".join(cut),
                     retryable=False,
                 )
             )
             status = Status.PARTIAL
+        if output_size(result) > limit:
+            # The page state alone is over the limit, and it is never cut.
+            return _refused(
+                IssueCode.RESOURCE_LIMIT, "the observation does not fit the output limit even with every part removed"
+            )
         return ToolOutcome(status, result=result, issues=issues)
 
     def _limit(self, arguments: Mapping[str, Any]) -> int:

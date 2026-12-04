@@ -292,12 +292,15 @@ class ObserveRequest:
 
 @dataclass(frozen=True, slots=True)
 class ObservedContent:
-    """What an observe reports of the page; elements carry the core's IDs, never the provider's handles."""
+    """What an observe reports of the page; elements carry the core's IDs, never the provider's handles.
+
+    A part that was not requested is None; a requested part is present, and empty when there was none of it.
+    """
 
     text: str | None
-    headings: tuple[HeadingView, ...]
-    links: tuple[LinkView, ...]
-    elements: tuple[ElementView, ...]
+    headings: tuple[HeadingView, ...] | None
+    links: tuple[LinkView, ...] | None
+    elements: tuple[ElementView, ...] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,10 +416,18 @@ def _no_observation(issue: Issue, outcome: PageOutcome = "failed") -> ObserveAns
     return ObserveAnswer(outcome, None, None, (), (issue,), omitted=False)
 
 
-def _answered[T](result: pc.ProviderResult[T]) -> asyncio.Future[pc.ProviderResult[T]]:
-    """A provider call that was never started, already answered with ``result``."""
-    future: asyncio.Future[pc.ProviderResult[T]] = asyncio.get_running_loop().create_future()
-    future.set_result(result)
+@dataclass(frozen=True, slots=True)
+class _Refused:
+    """The core's own answer for an action whose provider was never called."""
+
+    outcome: PageOutcome
+    issue: Issue
+
+
+def _refused(outcome: PageOutcome, issue: Issue) -> asyncio.Future[pc.ProviderResult[Any] | _Refused]:
+    """A provider call that was never started, already answered by the core."""
+    future: asyncio.Future[pc.ProviderResult[Any] | _Refused] = asyncio.get_running_loop().create_future()
+    future.set_result(_Refused(outcome, issue))
     return future
 
 
@@ -714,7 +725,7 @@ class BrowserSessionStore:
             [pc.ProviderExecutionContext, _Cancellation, float], Coroutine[Any, Any, pc.ProviderResult[Any]]
         ],
         resources: pc.ResourceAccess,
-    ) -> tuple[asyncio.Future[pc.ProviderResult[Any]], asyncio.CancelledError | None]:
+    ) -> tuple[asyncio.Future[pc.ProviderResult[Any] | _Refused], asyncio.CancelledError | None]:
         """Run one provider action on ``session`` and return its finished call and this task's cancellation.
 
         The session's element map is dropped and the session marked busy before
@@ -730,15 +741,14 @@ class BrowserSessionStore:
         try:
             self._providers.provider(provider_id)
         except LookupError:
-            issue = pc.Issue("provider_unavailable", "the browser provider is not available")
-            return _answered(pc.ProviderResult("failed", None, (issue,))), None
+            issue = Issue(IssueCode.PROVIDER_UNAVAILABLE, "the browser provider is not available", provider=provider_id)
+            return _refused("failed", issue), None
         seconds = self._providers.timeout_seconds(provider_id)
         if invocation.deadline is not None:
             seconds = min(seconds, invocation.deadline - time.monotonic())
         if seconds <= 0:
-            _, stopped = cancellation_outcome(CancelReason.TIMEOUT)
-            issue = pc.Issue("timeout", stopped.message, retryable=stopped.retryable is True)
-            return _answered(pc.ProviderResult("timed_out", None, (issue,))), None
+            status, stopped = cancellation_outcome(CancelReason.TIMEOUT)
+            return _refused(_STOPPED_OUTCOMES[status], stopped), None
         cancellation = _Cancellation()
         context = self._context(invocation.request_id, provider_id, seconds, cancellation, resources)
         call = asyncio.ensure_future(start(context, cancellation, seconds))
@@ -751,14 +761,15 @@ class BrowserSessionStore:
             not session.discarded
             and session.ending is None
             and not call.cancelled()
+            and isinstance(call.result(), pc.ProviderResult)
             and call.result().outcome == "interrupted"
         ):
             session.interrupted = True
             await asyncio.shield(self._end(session, "closed"))
-        return call, outer_cancelled
+        return cast("asyncio.Future[pc.ProviderResult[Any] | _Refused]", call), outer_cancelled
 
     def _stopped_answer(
-        self, session: _Session, call: asyncio.Future[pc.ProviderResult[Any]], reason: CancelReason | None
+        self, session: _Session, call: asyncio.Future[pc.ProviderResult[Any] | _Refused], reason: CancelReason | None
     ) -> tuple[PageOutcome, tuple[Issue, ...]] | None:
         """The outcome and issues of an action that reached no page, or None when its provider answered one."""
         provider_id = session.provider_id
@@ -768,6 +779,8 @@ class BrowserSessionStore:
             # Closed, expired, shut down or lost while the provider was acting.
             return "interrupted", (_INTERRUPTED,)
         result = call.result()
+        if isinstance(result, _Refused):
+            return result.outcome, (result.issue,)
         if result.outcome in ("completed", "partial") and result.value is not None:
             return None
         if reason is not None:
@@ -782,7 +795,7 @@ class BrowserSessionStore:
     def _page_answer(
         self,
         session: _Session,
-        call: asyncio.Future[pc.ProviderResult[pc.BrowserPage]],
+        call: asyncio.Future[pc.ProviderResult[Any] | _Refused],
         reason: CancelReason | None,
         requested_url: str,
     ) -> NavigateAnswer:
@@ -791,6 +804,8 @@ class BrowserSessionStore:
         if stopped is not None:
             return NavigateAnswer(stopped[0], None, stopped[1])
         result = call.result()
+        if isinstance(result, _Refused):  # _stopped_answer answers every refusal
+            raise ValueError("a refused navigate has no page answer")
         provider_id = session.provider_id
         issues = tuple(_public(issue, provider_id) for issue in result.issues)
         page = result.value
@@ -878,7 +893,7 @@ class BrowserSessionStore:
     def _observe_answer(
         self,
         session: _Session,
-        call: asyncio.Future[pc.ProviderResult[pc.Observation]],
+        call: asyncio.Future[pc.ProviderResult[Any] | _Refused],
         reason: CancelReason | None,
         include: tuple[str, ...],
         max_chars: int,
@@ -888,6 +903,8 @@ class BrowserSessionStore:
         if stopped is not None:
             return ObserveAnswer(stopped[0], None, None, (), stopped[1], omitted=False)
         result = call.result()
+        if isinstance(result, _Refused):  # _stopped_answer answers every refusal
+            raise ValueError("a refused observe has no observation answer")
         provider_id = session.provider_id
         observed = result.value
         if observed is None:  # _stopped_answer answers every call without an observation
@@ -895,11 +912,13 @@ class BrowserSessionStore:
         issues = tuple(_public(issue, provider_id) for issue in result.issues)
         cleaned: Cleaned = clean(observed, page_url=observed.page.url, include=frozenset(include), max_chars=max_chars)
         view = self._record_page(session, observed.page)
-        elements: list[ElementView] = []
-        for handle, element in cleaned.elements:
-            element_id = "el_" + secrets.token_urlsafe(16)
-            session.elements[element_id] = handle
-            elements.append(replace(element, element_id=element_id))
+        elements: list[ElementView] | None = None
+        if cleaned.elements is not None:
+            elements = []
+            for handle, element in cleaned.elements:
+                element_id = "el_" + secrets.token_urlsafe(16)
+                session.elements[element_id] = handle
+                elements.append(replace(element, element_id=element_id))
 
         omitted = bool(cleaned.cut) or any(issue.code in _OMITTING_CODES for issue in issues)
         if cleaned.cut:
@@ -910,8 +929,16 @@ class BrowserSessionStore:
                     retryable=False,
                 ),
             )
-        missing = [output for output in _PRODUCED_OUTPUTS if output in include]
-        for output in missing:
+        for part in cleaned.missing:
+            issues += (
+                Issue(
+                    IssueCode.EXTRACTION_FAILED,
+                    f"the {part} was requested but the browser did not return it",
+                    provider=provider_id,
+                ),
+            )
+        missing = [*cleaned.missing, *(output for output in _PRODUCED_OUTPUTS if output in include)]
+        for output in missing[len(cleaned.missing) :]:
             issues += (
                 Issue(
                     IssueCode.EXTRACTION_FAILED,
@@ -922,7 +949,9 @@ class BrowserSessionStore:
         complete = observed.page.complete and not omitted and not missing
         if not complete and not issues:
             issues = (Issue(IssueCode.EXTRACTION_FAILED, "the page was not completely observed", provider=provider_id),)
-        content = ObservedContent(cleaned.text, cleaned.headings, cleaned.links, tuple(elements))
+        content = ObservedContent(
+            cleaned.text, cleaned.headings, cleaned.links, None if elements is None else tuple(elements)
+        )
         return ObserveAnswer(
             "partial" if issues else "completed",
             replace(view, complete=complete),

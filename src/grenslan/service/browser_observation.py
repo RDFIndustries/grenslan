@@ -16,8 +16,12 @@ the core re-checks it, whatever the provider already did:
   browser package's table, because the core does not depend on that optional
   package.
 
-Every bound that cuts something is reported in ``Cleaned.cut``.
-``bound_output`` then keeps a whole result within the effective output limit.
+A part that was not requested is None. A requested part is always present,
+empty when the page had none of it; a requested part the provider did not
+return at all is also empty, and is named in ``Cleaned.missing``. Every bound
+that cuts something is reported in ``Cleaned.cut``. ``bound_output`` then keeps
+a whole result within the effective output limit, leaving a part it cuts to
+nothing present and empty.
 """
 
 from __future__ import annotations
@@ -45,6 +49,7 @@ __all__ = [
     "bound_output",
     "clean",
     "inert",
+    "output_size",
     "relation",
 ]
 
@@ -105,13 +110,17 @@ class ElementView:
 
 @dataclass(frozen=True, slots=True)
 class Cleaned:
+    """The parts of an observation; a part that was not requested is None."""
+
     text: str | None
-    headings: tuple[HeadingView, ...]
-    links: tuple[LinkView, ...]
-    elements: tuple[tuple[str, ElementView], ...]
+    headings: tuple[HeadingView, ...] | None
+    links: tuple[LinkView, ...] | None
+    elements: tuple[tuple[str, ElementView], ...] | None
     """Each kept element as (provider handle, view)."""
     cut: tuple[str, ...]
     """One entry per bound that cut something, such as ``"links beyond 200"``."""
+    missing: tuple[str, ...] = ()
+    """The requested parts the provider did not return, such as ``"text"``."""
 
 
 def inert(text: str) -> str:
@@ -142,12 +151,19 @@ def relation(resolved: str | None, page_url: str) -> Relation:
     checked = _web_url(resolved)
     if checked is None:
         return "unknown"
-    host = urllib.parse.urlsplit(checked).hostname
+    host = _host(urllib.parse.urlsplit(checked).hostname)
     try:
-        page_host = urllib.parse.urlsplit(page_url).hostname
+        page_host = _host(urllib.parse.urlsplit(page_url).hostname)
     except ValueError:
         page_host = None
     return "internal" if host is not None and host == page_host else "external"
+
+
+def _host(hostname: str | None) -> str | None:
+    """``hostname`` without one trailing dot: ``example.test.`` and ``example.test`` are the same host."""
+    if hostname is None:
+        return None
+    return hostname.removesuffix(".") or None
 
 
 def _capped[T](items: list[T], name: str, cut: list[str]) -> tuple[T, ...]:
@@ -192,28 +208,45 @@ def _element(element: object) -> tuple[str, ElementView] | None:
 def clean(observation: pc.Observation, *, page_url: str, include: frozenset[str], max_chars: int) -> Cleaned:
     """The included parts of ``observation``, made inert and bounded, with what the bounds cut."""
     cut: list[str] = []
+    missing: list[str] = []
     text: str | None = None
-    if "text" in include and isinstance(observation.text, str):
-        text = inert(observation.text)
-        if len(text) > max_chars:
-            cut.append(f"text beyond {max_chars} characters")
-            text = text[:max_chars]
-    headings: tuple[HeadingView, ...] = ()
+    if "text" in include:
+        if isinstance(observation.text, str):
+            text = inert(observation.text)
+            if len(text) > max_chars:
+                cut.append(f"text beyond {max_chars} characters")
+                text = text[:max_chars]
+        else:
+            missing.append("text")
+            text = ""
+    headings: tuple[HeadingView, ...] | None = None
     if "headings" in include:
-        found_headings = [view for view in map(_heading, observation.headings) if view is not None]
+        returned_headings = _returned(observation.headings, "headings", missing)
+        found_headings = [view for view in map(_heading, returned_headings) if view is not None]
         headings = _capped(found_headings, "headings", cut)
-    links: tuple[LinkView, ...] = ()
+    links: tuple[LinkView, ...] | None = None
     if "links" in include:
-        found_links = [view for view in (_link(link, page_url) for link in observation.links) if view is not None]
+        returned_links = _returned(observation.links, "links", missing)
+        found_links = [view for view in (_link(link, page_url) for link in returned_links) if view is not None]
         links = _capped(found_links, "links", cut)
-    elements: tuple[tuple[str, ElementView], ...] = ()
+    elements: tuple[tuple[str, ElementView], ...] | None = None
     if "elements" in include:
-        found_elements = [pair for pair in map(_element, observation.elements) if pair is not None]
+        returned_elements = _returned(observation.elements, "elements", missing)
+        found_elements = [pair for pair in map(_element, returned_elements) if pair is not None]
         elements = _capped(found_elements, "elements", cut)
-    return Cleaned(text, headings, links, elements, tuple(cut))
+    return Cleaned(text, headings, links, elements, tuple(cut), tuple(missing))
 
 
-def _size(value: object) -> int:
+def _returned(items: object, name: str, missing: list[str]) -> tuple[object, ...]:
+    """``items`` when the provider returned a list of them; otherwise none, with ``name`` recorded as missing."""
+    if isinstance(items, (tuple, list)):
+        return tuple(items)
+    missing.append(name)
+    return ()
+
+
+def output_size(value: object) -> int:
+    """The size in bytes of ``value``'s JSON encoding, as ``bound_output`` measures it."""
     return len(json.dumps(value, ensure_ascii=False).encode())
 
 
@@ -221,11 +254,12 @@ def bound_output(result: dict[str, Any], limit: int) -> tuple[str, ...]:
     """Cut ``result`` in place until its JSON encoding is at most ``limit`` bytes; returns the parts cut.
 
     Trailing ``elements`` go first, then ``links``, then ``headings``; then
-    ``text`` is halved until it fits. The page itself is never cut, so a
-    result whose page alone exceeds ``limit`` stays over it.
+    ``text`` is halved until it fits. A part cut to nothing stays present and
+    empty. The page itself is never cut, so a result whose page alone exceeds
+    ``limit`` stays over it; the caller checks ``output_size`` afterwards.
     """
     cut: list[str] = []
-    size = _size(result)
+    size = output_size(result)
     while size > limit:
         part = next((name for name in _CUT_ORDER if result.get(name)), None)
         if part is not None:
@@ -234,7 +268,7 @@ def bound_output(result: dict[str, Any], limit: int) -> tuple[str, ...]:
             # Each removed item takes its own encoding and its ", " separator with it; the whole result is
             # measured again afterwards, so this estimate only decides how many to drop at once.
             while items and excess > 0:
-                excess -= _size(items.pop()) + 2
+                excess -= output_size(items.pop()) + 2
         elif result.get("text"):
             part = "text"
             result["text"] = result["text"][: len(result["text"]) // 2]
@@ -242,5 +276,5 @@ def bound_output(result: dict[str, Any], limit: int) -> tuple[str, ...]:
             break
         if part not in cut:
             cut.append(part)
-        size = _size(result)
+        size = output_size(result)
     return tuple(cut)
