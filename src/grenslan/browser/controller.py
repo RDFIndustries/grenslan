@@ -143,10 +143,10 @@ OBJECT_GROUP = "grenslan-observe"
 CDP_CLEANUP_S = 1.0
 UNOBSERVED_MESSAGE = "content in frames or shadow roots was not observed"
 UNDETERMINED_MESSAGE = "whether the page has content in shadow roots could not be determined"
-# The rendered DOM is staged in chunks of this many bytes.
+# The screenshot is staged in chunks of this many bytes; the DOM goes in slices of DOM_SLICE_UNITS units.
 STAGE_CHUNK_BYTES = 64 * 1024
 DOM_FAILED_MESSAGE = "the dom could not be serialized"
-NO_ROOT_MESSAGE = "the rendered DOM could not be serialized"
+NO_ROOT_MESSAGE = "the page has no root element, so its DOM could not be serialized"
 DOM_LIMIT_MESSAGE = "the rendered DOM is larger than the DOM limit"
 SIZE_UNKNOWN_MESSAGE = "the page size could not be read"
 CLIPPED_MESSAGE = "the screenshot was clipped to {width}x{height} CSS pixels by the browser's screenshot limits"
@@ -364,11 +364,12 @@ class _DomTooLarge(Exception):
 
 
 @dataclass
-class _DomTransfer:
-    """Why a DOM transfer ended early, for the caller that sees only that staging failed."""
+class _Transfer:
+    """Why a transfer to staging ended early, for the caller that sees only that staging failed."""
 
     exceeded: bool = False
     failed: bool = False
+    timed_out: bool = False
 
 
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
@@ -421,7 +422,7 @@ async def _hold_dom(cdp: CDPSession) -> tuple[str, int, int] | None:
 
 
 async def _dom_chunks(
-    cdp: CDPSession, holder: str, length: int, limit: int, transfer: _DomTransfer
+    cdp: CDPSession, holder: str, length: int, limit: int, transfer: _Transfer
 ) -> AsyncIterator[bytes]:
     """The held DOM as UTF-8, one slice of the browser's string at a time, never more than ``limit`` bytes in all."""
     start = 0
@@ -915,8 +916,12 @@ class PlaywrightController:
                 logger.info("a browser screenshot failed (%s)", type(error).__name__)
                 issues.append(Issue("extraction_failed", SCREENSHOT_FAILED_MESSAGE))
             else:
-                found = await self._stage(context, _chunks(image), "image/png", end)
-                if found is not None:
+                transfer = _Transfer()
+                found = await self._stage(context, _chunks(image), "image/png", end, transfer)
+                if found is None:
+                    if transfer.timed_out:
+                        issues.append(Issue("extraction_failed", SCREENSHOT_FAILED_MESSAGE))
+                else:
                     staged.append(BrowserRepresentation("image", found))
                     if cut:
                         issues.append(Issue("resource_limit", CLIPPED_MESSAGE.format(width=width, height=height)))
@@ -932,7 +937,7 @@ class PlaywrightController:
         whose UTF-8 size exceeds the limit is refused before anything is transferred.
         """
         limit = context.limits.max_temp_bytes
-        transfer = _DomTransfer()
+        transfer = _Transfer()
         cdp: CDPSession | None = None
         try:
             try:
@@ -950,11 +955,13 @@ class PlaywrightController:
             if size > limit:
                 issues.append(Issue("resource_limit", DOM_LIMIT_MESSAGE))
                 return None
-            found = await self._stage(context, _dom_chunks(cdp, holder, length, limit, transfer), "text/html", end)
+            found = await self._stage(
+                context, _dom_chunks(cdp, holder, length, limit, transfer), "text/html", end, transfer
+            )
             if found is None:
                 if transfer.exceeded:
                     issues.append(Issue("resource_limit", DOM_LIMIT_MESSAGE))
-                elif transfer.failed:
+                elif transfer.failed or transfer.timed_out:
                     issues.append(Issue("extraction_failed", DOM_FAILED_MESSAGE))
             return found
         finally:
@@ -962,12 +969,25 @@ class PlaywrightController:
                 await _cleanup(cdp)
 
     async def _stage(
-        self, context: ProviderExecutionContext, chunks: AsyncIterator[bytes], media_type: str, end: float
+        self,
+        context: ProviderExecutionContext,
+        chunks: AsyncIterator[bytes],
+        media_type: str,
+        end: float,
+        transfer: _Transfer,
     ) -> StagedResource | None:
-        """``chunks`` staged through the context's resources before ``end``; None when staging refused or failed."""
+        """``chunks`` staged through the context's resources before ``end``; None when staging refused or failed.
+
+        ``transfer.timed_out`` says the deadline cut the staging short. A cancellation of the observation itself
+        is not caught here.
+        """
         try:
             async with asyncio.timeout(max(0.0, end - time.monotonic())):
                 return await context.resources.stage(chunks, media_type)
+        except TimeoutError:
+            transfer.timed_out = True
+            logger.info("staging a browser output reached the deadline")
+            return None
         except Exception as error:  # noqa: BLE001 - the caller records what it published; no text is kept
             logger.info("staging a browser output failed (%s)", type(error).__name__)
             return None

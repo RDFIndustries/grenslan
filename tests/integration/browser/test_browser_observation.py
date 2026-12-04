@@ -511,7 +511,7 @@ def test_a_page_script_that_removes_the_root_element_does_not_stop_the_extractio
     assert result["staged"] == []
     assert sorted(result["codes"]) == ["extraction_failed", "extraction_failed"]
     assert sorted(result["messages"]) == [
+        "the page has no root element, so its DOM could not be serialized",
         "the page size could not be read",
-        "the rendered DOM could not be serialized",
     ]
     assert observation.page.complete is False

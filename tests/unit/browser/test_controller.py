@@ -456,6 +456,8 @@ class FakeCdp:
                 return {"result": {"type": "object", "value": size}}
             if declaration == DOM_SLICE_SCRIPT:
                 page.dom_calls.append("slice")
+                if page.dom_failure == "slice_hang":
+                    await asyncio.Event().wait()
                 if page.dom_failure == "slice":
                     raise RuntimeError("Protocol error: secret 10.0.0.1 <p>page text</p>")
                 assert page.dom_html is not None
@@ -1687,7 +1689,7 @@ async def test_a_document_without_a_root_element_has_no_dom() -> None:
     result = await controller.observe(observation(("dom",)), execution(resources=resources))
     assert result.outcome == "partial"
     assert [(issue.code, issue.message) for issue in result.issues] == [
-        ("extraction_failed", "the rendered DOM could not be serialized")
+        ("extraction_failed", "the page has no root element, so its DOM could not be serialized")
     ]
     assert resources.staged == []
     assert "slice" not in page.dom_calls
@@ -1720,3 +1722,71 @@ async def test_an_unknown_page_size_is_not_a_one_pixel_screenshot() -> None:
     assert [(issue.code, issue.message) for issue in result.issues] == [
         ("extraction_failed", "the page size could not be read")
     ]
+
+
+class HangingResources(CollectingResources):
+    """Resources whose stage never finishes."""
+
+    async def stage(self, chunks: AsyncIterator[bytes], media_type: str) -> StagedResource:
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+
+async def test_a_deadline_during_the_dom_transfer_is_reported() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.dom_failure = "slice_hang"
+    resources = CollectingResources()
+    result = await controller.observe(observation(("dom",)), execution(seconds=1, resources=resources))
+
+    assert result.outcome == "partial"
+    assert [(issue.code, issue.message) for issue in result.issues] == [
+        ("extraction_failed", "the dom could not be serialized")
+    ]
+    assert resources.staged == []
+    assert result.value is not None
+    assert (result.value.staged, result.value.page.complete) == ((), False)
+    assert all(session.detached for session in page.cdp_sessions)
+
+
+async def test_a_deadline_while_a_screenshot_is_staged_is_reported() -> None:
+    controller, browser = await attached()
+    await first_page(controller, browser)
+    result = await controller.observe(observation(("screenshot",)), execution(seconds=1, resources=HangingResources()))
+
+    assert result.outcome == "partial"
+    assert [(issue.code, issue.message) for issue in result.issues] == [
+        ("extraction_failed", "the screenshot could not be taken")
+    ]
+    assert result.value is not None
+    assert (result.value.staged, result.value.page.complete) == ((), False)
+
+
+async def test_a_deadline_before_the_screenshot_is_taken_is_reported() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+
+    async def slow(**options: Any) -> bytes:
+        await asyncio.Event().wait()
+        return b""
+
+    cast(Any, page).screenshot = slow
+    result = await controller.observe(
+        observation(("screenshot",)), execution(seconds=1, resources=CollectingResources())
+    )
+    assert [(issue.code, issue.message) for issue in result.issues] == [
+        ("extraction_failed", "the screenshot could not be taken")
+    ]
+
+
+async def test_a_cancellation_during_the_dom_transfer_still_cancels_the_observation() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.dom_failure = "slice_hang"
+    stop = Cancel()
+    asyncio.get_running_loop().call_later(0.3, stop.cancel)
+    result = await controller.observe(
+        observation(("dom",)), execution(resources=CollectingResources(), cancellation=stop)
+    )
+    assert (result.outcome, result.value, codes(result)) == ("cancelled", None, ["cancelled"])
+    assert all(session.detached for session in page.cdp_sessions)
