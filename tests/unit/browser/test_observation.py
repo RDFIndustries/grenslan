@@ -11,6 +11,7 @@ from typing import Any
 
 from grenslan.browser.observation import (
     COLLECT_LIMIT,
+    EXTRACTION_SCRIPT,
     MAX_ITEMS,
     ROLE_ACTIONS,
     Extraction,
@@ -131,3 +132,51 @@ def test_user_agent_shadow_roots_do_not_count() -> None:
     assert has_shadow_roots(tree("user-agent", nested="closed")) is True
     assert has_shadow_roots(tree("open")) is True
     assert has_shadow_roots(tree("closed")) is True
+
+
+def test_a_password_entry_is_always_a_textbox() -> None:
+    parsed = parse_extraction(
+        payload(elements=[{"role": "searchbox", "password": True, "text": "hunter2", "actions": ["fill", "press"]}])
+    )
+    assert parsed is not None
+    assert parsed.elements == ((0, "textbox", None, None, ("press",)),)
+
+
+def test_the_script_lists_a_password_input_as_a_textbox_whatever_its_role() -> None:
+    assert 'const role = password ? "textbox" : roleOf(el);' in EXTRACTION_SCRIPT
+
+
+def test_lists_longer_than_the_collect_limit_are_cut() -> None:
+    many = COLLECT_LIMIT + 50
+    parsed = parse_extraction(
+        payload(
+            headings=[{"level": 1, "text": "h"}] * many,
+            links=[{"href": "/a", "resolved": None, "text": "a"}] * many,
+            elements=[{"role": "button", "name": "b", "text": None, "actions": ["click"], "password": False}] * many,
+        )
+    )
+    assert parsed is not None
+    assert (len(parsed.headings), len(parsed.links), len(parsed.elements)) == (COLLECT_LIMIT,) * 3
+
+
+def test_a_password_entry_keeps_its_name_and_only_press() -> None:
+    parsed = parse_extraction(
+        payload(
+            elements=[
+                {"role": "textbox", "name": "Password", "text": None, "actions": ["fill", "press"], "password": True},
+                {"role": "textbox", "name": "User", "text": "me", "actions": ["fill", "press"], "password": False},
+            ]
+        )
+    )
+    assert parsed is not None
+    assert parsed.elements == (
+        (0, "textbox", "Password", None, ("press",)),
+        (1, "textbox", "User", "me", ("fill", "press")),
+    )
+
+
+def test_the_script_skips_hidden_headings_and_links_and_recognises_masked_password_fields() -> None:
+    assert "if (hidden(heading)) continue;" in EXTRACTION_SCRIPT
+    assert "!(link instanceof HTMLAnchorElement) || hidden(link)" in EXTRACTION_SCRIPT
+    for marker in ("current-password", "new-password", "-webkit-text-security"):
+        assert marker in EXTRACTION_SCRIPT

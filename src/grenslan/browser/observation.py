@@ -9,6 +9,12 @@ any entry of the wrong shape, any role outside ``ROLE_ACTIONS`` and any action
 the role does not allow. Strings are not cut or cleaned here; the core does
 that, and decides each link's relation.
 
+Headings, links and elements that are hidden from people (not rendered,
+``visibility: hidden`` or under ``aria-hidden="true"``) are not collected. A
+password field is a ``type=password`` input, a text-entry input whose
+``autocomplete`` names ``current-password`` or ``new-password``, or one whose
+computed ``-webkit-text-security`` masks it; its value is never read.
+
 ``has_shadow_roots`` reads a CDP ``DOM.getDocument(depth=-1, pierce=True)``
 tree, which also shows closed shadow roots that no page script can see.
 
@@ -78,7 +84,17 @@ EXTRACTION_SCRIPT = """function (args) {
       default: return null;
     }
   };
-  const isPassword = (el) => el instanceof HTMLInputElement && el.type === "password";
+  const NOT_TEXT_ENTRY = [
+    "checkbox", "radio", "button", "submit", "reset", "image", "hidden", "file", "range", "color",
+  ];
+  const isPassword = (el) => {
+    if (!(el instanceof HTMLInputElement) || NOT_TEXT_ENTRY.includes(el.type)) return false;
+    if (el.type === "password") return true;
+    const tokens = (el.getAttribute("autocomplete") || "").toLowerCase().trim().split(/\\s+/);
+    if (tokens.includes("current-password") || tokens.includes("new-password")) return true;
+    const security = getComputedStyle(el).getPropertyValue("-webkit-text-security").trim();
+    return security !== "" && security !== "none";
+  };
   const nameOf = (el) => {
     const candidates = [el.getAttribute("aria-label")];
     const labelledBy = el.getAttribute("aria-labelledby");
@@ -112,12 +128,13 @@ EXTRACTION_SCRIPT = """function (args) {
   const headings = [];
   for (const heading of document.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
     if (headings.length >= limit) break;
+    if (hidden(heading)) continue;
     headings.push({ level: Number(heading.localName.slice(1)), text: cut(textOf(heading)) });
   }
   const links = [];
   for (const link of document.querySelectorAll("a[href]")) {
     if (links.length >= limit) break;
-    if (!(link instanceof HTMLAnchorElement)) continue;
+    if (!(link instanceof HTMLAnchorElement) || hidden(link)) continue;
     links.push({ href: cut(link.getAttribute("href")), resolved: cut(link.href), text: cut(textOf(link)) });
   }
   const elements = [];
@@ -125,14 +142,15 @@ EXTRACTION_SCRIPT = """function (args) {
   for (const el of document.querySelectorAll("a[href], button, input, select, textarea, [role]")) {
     if (elements.length >= limit) break;
     if (!(el instanceof HTMLElement)) continue;
-    const role = roleOf(el);
+    const password = isPassword(el);
+    const role = password ? "textbox" : roleOf(el);
     if (role === null || hidden(el) || disabled(el)) continue;
     elements.push({
       role,
       name: cut(nameOf(el)),
       text: cut(textFor(el, role)),
       actions: ROLE_ACTIONS[role].slice(),
-      password: isPassword(el),
+      password,
     });
     nodes.push(el);
   }
@@ -206,16 +224,18 @@ def _element(index: int, entry: object) -> tuple[int, str, str | None, str | Non
         return None
     actions = tuple(action for action in ROLE_ACTIONS[role] if action in claimed)
     if password:
-        # A password field is never shown with its value and cannot be filled.
+        # A password field is always a textbox, never shown with its value, and cannot be filled.
+        role = "textbox"
         text = None
-        actions = tuple(action for action in actions if action != "fill")
+        actions = tuple(action for action in ROLE_ACTIONS[role] if action in claimed and action != "fill")
     return index, role, name, text, actions
 
 
 def parse_extraction(data: object) -> Extraction | None:
     """The extraction's data as an ``Extraction``, or None when it is not the expected mapping.
 
-    Malformed entries are dropped one by one; the elements keep their positions in the node list.
+    Each list is cut to ``COLLECT_LIMIT`` entries before it is read, whatever the page sent. Malformed entries
+    are dropped one by one; the elements keep their positions in the node list.
     """
     if not isinstance(data, Mapping) or not all(key in data for key in _KEYS):
         return None
@@ -228,9 +248,11 @@ def parse_extraction(data: object) -> Extraction | None:
     return Extraction(
         title=title,
         text=text,
-        headings=tuple(found for found in map(_heading, headings) if found is not None),
-        links=tuple(found for found in map(_link, links) if found is not None),
-        elements=tuple(found for found in (_element(i, e) for i, e in enumerate(elements)) if found is not None),
+        headings=tuple(found for found in map(_heading, headings[:COLLECT_LIMIT]) if found is not None),
+        links=tuple(found for found in map(_link, links[:COLLECT_LIMIT]) if found is not None),
+        elements=tuple(
+            found for found in (_element(i, e) for i, e in enumerate(elements[:COLLECT_LIMIT])) if found is not None
+        ),
     )
 
 

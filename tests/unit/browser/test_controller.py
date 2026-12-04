@@ -467,6 +467,8 @@ class ScriptedPage:
         self.cdp_failure: str | None = None
         self.cdp_hang: str | None = None
         self.cdp_disconnects: str | None = None
+        # Seconds the browser takes to create a CDP session for this page.
+        self.cdp_session_delay = 0.0
         self.cdp_sessions: list[FakeCdp] = []
 
     def on(self, event: str, listener: Any) -> None:
@@ -538,6 +540,9 @@ class ScriptedContext:
         return self.open()
 
     async def new_cdp_session(self, page: ScriptedPage) -> FakeCdp:
+        if page.cdp_session_delay:
+            # The browser creates the session even if the caller stops waiting for it.
+            await asyncio.shield(asyncio.sleep(page.cdp_session_delay))
         session = FakeCdp(page)
         page.cdp_sessions.append(session)
         return session
@@ -1014,6 +1019,35 @@ async def test_a_navigation_drops_the_observed_handles() -> None:
     assert controller._elements.get("h1", {}) == {}
 
 
+async def test_a_failed_navigation_drops_the_observed_handles() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    await controller.observe(observation(), execution())
+    assert controller._elements["h1"]
+    page.failure = RuntimeError("net::ERR_CONNECTION_REFUSED")
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/b", "load"), execution())
+    assert (result.outcome, codes(result)) == ("failed", ["network_error"])
+    assert controller._elements.get("h1", {}) == {}
+
+
+async def test_a_cancelled_navigation_drops_the_observed_handles() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    await controller.observe(observation(), execution())
+    assert controller._elements["h1"]
+    page.hold = asyncio.Event()
+    stop = Cancel()
+    navigating = asyncio.ensure_future(
+        controller.navigate(Navigation("h1", f"{ALLOWED}/slow", "load"), execution(cancellation=stop))
+    )
+    while len(page.gotos) < 2:
+        await asyncio.sleep(0.005)
+    stop.cancel()
+    result = await asyncio.wait_for(navigating, 5)
+    assert result.outcome == "cancelled"
+    assert controller._elements.get("h1", {}) == {}
+
+
 async def test_detach_drops_the_observed_handles() -> None:
     controller, browser = await attached()
     await first_page(controller, browser)
@@ -1222,3 +1256,68 @@ async def test_a_closed_page_is_interrupted_on_observe() -> None:
     page.closed = True
     result = await controller.observe(observation(), execution())
     assert (result.outcome, codes(result)) == ("interrupted", ["interrupted"])
+
+
+async def test_a_cdp_session_created_after_the_deadline_is_detached() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.cdp_session_delay = 0.4
+    result = await controller.observe(observation(), execution(seconds=0.1))
+    assert (result.outcome, codes(result)) == ("timed_out", ["timeout"])
+    await asyncio.sleep(0.8)
+    assert len(page.cdp_sessions) == 1
+    assert page.cdp_sessions[0].detached is True
+    assert "Page.getFrameTree" not in page.cdp_sessions[0].methods()
+
+
+async def test_a_cdp_session_created_after_a_cancellation_is_detached() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.cdp_session_delay = 0.4
+    stop = Cancel()
+    observing = asyncio.ensure_future(controller.observe(observation(), execution(cancellation=stop)))
+    await asyncio.sleep(0.1)
+    stop.cancel()
+    result = await asyncio.wait_for(observing, 5)
+    assert result.outcome == "cancelled"
+    await asyncio.sleep(0.8)
+    assert len(page.cdp_sessions) == 1
+    assert page.cdp_sessions[0].detached is True
+
+
+async def test_no_more_than_the_collect_limit_is_read_or_returned() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    many = 1000
+    page.backend_nodes = list(range(1, many + 1))
+    page.extraction = {
+        "title": "many",
+        "text": "x",
+        "headings": [{"level": 2, "text": f"h{i}"} for i in range(many)],
+        "links": [{"href": f"/l{i}", "resolved": f"{ALLOWED}/l{i}", "text": "l"} for i in range(many)],
+        "elements": [
+            {"role": "button", "name": f"b{i}", "text": None, "actions": ["click"], "password": False}
+            for i in range(many)
+        ],
+    }
+    result = await controller.observe(observation(), execution())
+    observed = result.value
+    assert observed is not None
+    assert page.cdp_sessions[0].methods().count("DOM.describeNode") <= COLLECT_LIMIT
+    assert len(observed.headings) <= COLLECT_LIMIT
+    assert len(observed.links) <= COLLECT_LIMIT
+    assert len(observed.elements) <= COLLECT_LIMIT
+    assert len(controller._elements["h1"]) <= COLLECT_LIMIT
+
+
+async def test_a_shadow_check_past_the_deadline_is_reported_as_undetermined() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.cdp_hang = "DOM.getDocument"
+    result = await asyncio.wait_for(controller.observe(observation(), execution(seconds=0.5)), 5)
+    assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability"])
+    assert result.issues[0].message == "whether the page has content in shadow roots could not be determined"
+    assert result.value is not None
+    assert result.value.page.complete is False
+    assert len(result.value.elements) == 2
+    assert page.cdp_sessions[0].detached is True

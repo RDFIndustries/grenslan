@@ -333,7 +333,7 @@ async def _evaluate(cdp: CDPSession, request_args: dict[str, int]) -> tuple[obje
         if entry["name"].isdigit() and "objectId" in entry.get("value", {})
     )
     nodes: list[int] = []
-    for _, object_id in indexed:
+    for _, object_id in indexed[:COLLECT_LIMIT]:
         described = await _send(cdp, "DOM.describeNode", {"objectId": object_id})
         backend = described["node"]["backendNodeId"]
         if type(backend) is not int:
@@ -396,6 +396,8 @@ class PlaywrightController:
         self._page_states = itertools.count(1)
         # Per engine handle: element handle ID -> backendNodeId, for the handle's current page state only.
         self._elements: dict[str, dict[str, int]] = {}
+        # Detaches of CDP sessions the browser created after their observation stopped waiting for them.
+        self._late_detaches: set[asyncio.Task[None]] = set()
 
     @property
     def close_seconds(self) -> float:
@@ -480,6 +482,9 @@ class PlaywrightController:
 
     async def _navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]:
         handle = request.session
+        # Whatever this navigation ends with, the page may show another document, so the element handles of
+        # the previous page state cannot be taken to name its nodes.
+        self._drop_elements(handle)
         created = self._contexts.get(handle)
         if created is None:
             return _lost()
@@ -775,7 +780,7 @@ class PlaywrightController:
         try:
             try:
                 async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
-                    cdp = await page.context.new_cdp_session(page)
+                    cdp = await self._new_cdp_session(page)
                     data, nodes = await _evaluate(cdp, request_args)
             except TimeoutError:
                 raise
@@ -787,6 +792,23 @@ class PlaywrightController:
         finally:
             if cdp is not None:
                 await _cleanup(cdp)
+
+    async def _new_cdp_session(self, page: Page) -> CDPSession:
+        """A CDP session of ``page``. One the browser creates after the caller stopped waiting is detached."""
+        creating = asyncio.ensure_future(page.context.new_cdp_session(page))
+        try:
+            return await asyncio.shield(creating)
+        except BaseException:
+            if not creating.done():
+                creating.add_done_callback(self._detach_late)
+            raise
+
+    def _detach_late(self, creating: asyncio.Future[CDPSession]) -> None:
+        if creating.cancelled() or creating.exception() is not None:
+            return
+        task = asyncio.ensure_future(_cleanup(creating.result()))
+        self._late_detaches.add(task)
+        task.add_done_callback(self._late_detaches.discard)
 
     async def interact(
         self, request: InteractionRequest, context: ProviderExecutionContext

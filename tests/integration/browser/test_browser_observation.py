@@ -257,3 +257,73 @@ def test_a_mutation_then_observe_gives_a_new_page_state() -> None:
     assert first_handles.isdisjoint(later_handles)
     # Only the current page state's handles are kept.
     assert set(result["later_elements"]) == later_handles
+
+
+@pytest.mark.gate("R-G06")
+def test_a_password_input_with_another_role_is_still_a_textbox() -> None:
+    body = (
+        b'<!doctype html><title>role</title><body><input type="password" role="searchbox" id="pw" aria-label="Secret">'
+        b"<script>document.getElementById('pw').value = '" + PASSWORD.encode() + b"';</script></body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body)
+
+    result = in_lab(scenario)
+    assert result["outcome"] == "completed", result["messages"]
+    assert PASSWORD not in repr(result["observation"])
+    assert elements_of(result["observation"]) == [("textbox", "Secret", None, ("press",))]
+
+
+@pytest.mark.gate("R-G06")
+def test_hidden_headings_and_links_are_not_reported() -> None:
+    body = (
+        b"<!doctype html><title>hidden</title><body>"
+        b'<h1>Shown heading</h1><h2 style="display:none">Hidden heading</h2>'
+        b'<a href="/shown">Shown link</a><a href="/invisible" style="visibility:hidden">Invisible link</a>'
+        b'<div aria-hidden="true"><a href="/aria">Aria link</a></div>'
+        b'<a href="/offscreen" style="position:absolute; left:-10000px">Offscreen link</a>'
+        b"</body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body)
+
+    result = in_lab(scenario)
+    assert result["outcome"] == "completed", result["messages"]
+    observation = result["observation"]
+    assert [heading.title for heading in observation.headings] == ["Shown heading"]
+    hrefs = [link.original_url for link in observation.links]
+    assert "/shown" in hrefs
+    assert not {"/invisible", "/aria"} & set(hrefs)
+    # checkVisibility does not count an off-screen element as hidden; the run records which way it went.
+    print("offscreen link reported:", "/offscreen" in hrefs)
+
+
+@pytest.mark.gate("R-G06")
+def test_masked_and_password_autocomplete_fields_never_show_a_value() -> None:
+    secrets = [f"{PASSWORD}-{n}" for n in range(3)]
+    body = (
+        b"<!doctype html><title>masked</title><body>"
+        b'<input type="text" id="a" aria-label="Current" autocomplete="current-password">'
+        b'<input id="b" aria-label="New" autocomplete="username new-password">'
+        b'<input type="text" id="c" aria-label="Masked" style="-webkit-text-security:disc">'
+        b"<script>"
+        + "".join(
+            f"document.getElementById('{key}').value = '{secret}';" for key, secret in zip("abc", secrets, strict=True)
+        ).encode()
+        + b"</script></body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body)
+
+    result = in_lab(scenario)
+    assert result["outcome"] == "completed", result["messages"]
+    observation = result["observation"]
+    assert not any(secret in repr(observation) for secret in secrets)
+    assert elements_of(observation) == [
+        ("textbox", "Current", None, ("press",)),
+        ("textbox", "New", None, ("press",)),
+        ("textbox", "Masked", None, ("press",)),
+    ]
