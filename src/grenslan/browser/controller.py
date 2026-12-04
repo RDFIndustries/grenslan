@@ -22,11 +22,20 @@ addresses or the proxy.
 ``observe`` reads the page through the fixed ``EXTRACTION_SCRIPT``, run over
 one CDP session in an isolated JavaScript world of the main frame
 (``Page.createIsolatedWorld``), never in the page's own world, so the page
-cannot redefine the built-ins the extraction calls. Each listed element is
-kept as its CDP ``backendNodeId``, which holds no reference in the page,
-under an element handle ID valid until the session's next page state. The
-remote objects of the extraction are released and the CDP session detached
-before ``observe`` answers. ``dom`` is serialized in an isolated world as well (``DOM_SERIALIZE_SCRIPT``), held
+cannot redefine the built-ins the extraction calls. The extraction wraps each
+listed element in a plain object of the isolated world, and the element's
+handle is that wrapper's remote object ID: the CDP replies that name a wrapper
+describe it only as "Object", so no reply carries the element's attributes, id,
+class list or text, and no DOM command is ever sent. The wrappers live in
+their own object group (``ELEMENT_GROUP``) of the extraction's CDP session,
+which is kept, under element handle IDs, until the session's next page state
+replaces them or the session is detached; then the group is released and the
+CDP session detached. A wrapper from a world the page has since destroyed is
+stale. The extraction's other remote objects are released before ``observe``
+answers, and a CDP session that holds no handle is detached. The main frame
+is named by the page target's ID (``Target.getTargetInfo``), whose reply the
+browser bounds, never by the frame tree, which carries every frame's name and
+URL. ``dom`` is serialized in an isolated world as well (``DOM_SERIALIZE_SCRIPT``), held
 there as one string and read out in slices; ``screenshot`` is taken with Playwright's ``screenshot``, which runs no
 page-controlled code. Both are staged through the context's resources. Frames and shadow roots are not entered; a
 page that has frames or an open shadow root is reported partially observed, and every other page partially observed
@@ -143,9 +152,11 @@ WEB_SCHEMES = frozenset({"http", "https"})
 ERROR_PAGE_PREFIX = "chrome-error:"
 ERROR_PAGE_WAIT_S = 1.0
 POPUP_MESSAGE = "the page opened a popup window, which was closed; a browser session has one page"
-# The isolated world the extraction runs in, and the CDP object group its remote objects are held in.
+# The isolated world the extraction runs in, the CDP object group its remote objects are held in, and the group
+# that holds the wrappers of the listed elements, kept while they are the current page state's handles.
 OBSERVE_WORLD = "grenslan-observe"
 OBJECT_GROUP = "grenslan-observe"
+ELEMENT_GROUP = "grenslan-elements"
 # How long each cleanup call of an observation (releasing its objects, detaching its CDP session) may take; the
 # browser drops a detached session's objects anyway.
 CDP_CLEANUP_S = 1.0
@@ -277,7 +288,8 @@ async def _send(cdp: CDPSession, method: str, params: dict[str, Any] | None = No
 
 
 async def _cleanup(cdp: CDPSession) -> None:
-    """Release the observation's remote objects and detach its CDP session, each within ``CDP_CLEANUP_S``.
+    """Release the observation's remote objects, the listed elements' wrappers included, and detach its CDP
+    session, each step within ``CDP_CLEANUP_S``.
 
     It also runs while the observation unwinds from a deadline or a cancellation, so it is waited out even if
     this task is cancelled meanwhile, and that cancellation is re-raised afterwards. Once cancelled, the wait goes
@@ -287,11 +299,15 @@ async def _cleanup(cdp: CDPSession) -> None:
     """
 
     async def steps() -> None:
+        async def release() -> None:
+            # Both groups in one step, so the cleanup takes two bounded steps however a blocked page answers.
+            await asyncio.gather(
+                cdp.send("Runtime.releaseObjectGroup", {"objectGroup": OBJECT_GROUP}),
+                cdp.send("Runtime.releaseObjectGroup", {"objectGroup": ELEMENT_GROUP}),
+            )
+
         calls = (
-            (
-                "release the observation's objects",
-                lambda: cdp.send("Runtime.releaseObjectGroup", {"objectGroup": OBJECT_GROUP}),
-            ),
+            ("release the observation's objects and the listed elements' wrappers", release),
             ("detach the observation's CDP session", cdp.detach),
         )
         for step, call in calls:
@@ -315,33 +331,66 @@ async def _cleanup(cdp: CDPSession) -> None:
         raise cancelled
 
 
+async def _release_group(cdp: CDPSession, group: str) -> None:
+    """Release one object group of ``cdp`` within ``CDP_CLEANUP_S``; a failure is logged, not raised."""
+    try:
+        await asyncio.wait_for(cdp.send("Runtime.releaseObjectGroup", {"objectGroup": group}), CDP_CLEANUP_S)
+    except Exception as error:  # noqa: BLE001 - the group goes with the session when it is detached
+        logger.info("browser observation: could not release an object group (%s)", type(error).__name__)
+
+
 class _ExtractionFailed(Exception):
     """The extraction function threw, or the browser answered in a shape the observation cannot use."""
 
 
 @dataclass(frozen=True)
 class _Extracted:
-    """The extraction's data by value, each listed node's backendNodeId, and whether the extraction found an open
-    shadow root."""
+    """The extraction's data by value, the remote object ID of each listed element's wrapper, whether the
+    extraction found an open shadow root, and the CDP session that holds the wrappers."""
 
     data: object
-    nodes: list[int]
+    handles: list[str]
     open_shadow: bool
+    session: CDPSession
 
 
-async def _evaluate(cdp: CDPSession, request_args: dict[str, int]) -> tuple[object, list[int]]:
-    """Run ``EXTRACTION_SCRIPT`` in an isolated world of the main frame: its data by value, its nodes' IDs."""
-    tree = await _send(cdp, "Page.getFrameTree")
-    frame = tree["frameTree"]["frame"]["id"]
+async def _main_world(cdp: CDPSession) -> int:
+    """A new isolated world of the page's main frame: its execution context ID.
+
+    The main frame's ID is the page target's ID. ``Target.getTargetInfo`` names it with the target's type, title
+    and URL, which the browser caps (4 096 title characters; a URL over 2 MiB characters is reported as the
+    document's earlier one), whereas
+    ``Page.getFrameTree`` carries the name and URL of every frame of the page, as many and as long as the page
+    makes them.
+    """
+    info = await _send(cdp, "Target.getTargetInfo")
+    frame = info["targetInfo"]["targetId"]
+    if not isinstance(frame, str):
+        raise _ExtractionFailed
     world = await _send(
         cdp, "Page.createIsolatedWorld", {"frameId": frame, "worldName": OBSERVE_WORLD, "grantUniveralAccess": False}
     )
+    context_id = world["executionContextId"]
+    if type(context_id) is not int:
+        raise _ExtractionFailed
+    return context_id
+
+
+async def _evaluate(cdp: CDPSession, request_args: dict[str, int]) -> tuple[object, list[str]]:
+    """Run ``EXTRACTION_SCRIPT`` in an isolated world of the main frame: its data by value, and the remote object
+    IDs of the listed elements' wrappers, in order, held in ``ELEMENT_GROUP``.
+
+    The wrapper list is read without previews, and each wrapper is a plain object whose element sits in a
+    non-enumerable property, so every reply names a wrapper only as "Object". The wrappers themselves are never
+    inspected: their own properties would describe the element, attributes included.
+    """
+    context_id = await _main_world(cdp)
     called = await _send(
         cdp,
         "Runtime.callFunctionOn",
         {
             "functionDeclaration": EXTRACTION_SCRIPT,
-            "executionContextId": world["executionContextId"],
+            "executionContextId": context_id,
             "arguments": [{"value": request_args}],
             "returnByValue": False,
             "objectGroup": OBJECT_GROUP,
@@ -358,26 +407,37 @@ async def _evaluate(cdp: CDPSession, request_args: dict[str, int]) -> tuple[obje
     listed = await _send(
         cdp,
         "Runtime.callFunctionOn",
-        {"functionDeclaration": _NODES, "objectId": extracted, "returnByValue": False, "objectGroup": OBJECT_GROUP},
+        {
+            "functionDeclaration": _NODES,
+            "objectId": extracted,
+            "returnByValue": False,
+            "generatePreview": False,
+            "objectGroup": ELEMENT_GROUP,
+        },
     )
     if "exceptionDetails" in data or "exceptionDetails" in listed or "objectId" not in listed.get("result", {}):
         raise _ExtractionFailed
+    # The values Runtime.getProperties returns join the object group of the object it is asked about, so the
+    # wrappers are held in ELEMENT_GROUP with their list.
     properties = await _send(
-        cdp, "Runtime.getProperties", {"objectId": listed["result"]["objectId"], "ownProperties": True}
+        cdp,
+        "Runtime.getProperties",
+        {"objectId": listed["result"]["objectId"], "ownProperties": True, "generatePreview": False},
     )
-    indexed = sorted(
-        (int(entry["name"]), entry["value"]["objectId"])
-        for entry in properties["result"]
-        if entry["name"].isdigit() and "objectId" in entry.get("value", {})
-    )
-    nodes: list[int] = []
-    for _, object_id in indexed[:COLLECT_LIMIT]:
-        described = await _send(cdp, "DOM.describeNode", {"objectId": object_id})
-        backend = described["node"]["backendNodeId"]
-        if type(backend) is not int:
+    wrappers: dict[int, str] = {}
+    for entry in properties["result"]:
+        name = entry.get("name")
+        if not isinstance(name, str) or not name.isdigit():
+            continue
+        value = entry.get("value", {})
+        object_id = value.get("objectId")
+        if value.get("type") != "object" or not isinstance(object_id, str):
             raise _ExtractionFailed
-        nodes.append(backend)
-    return data["result"].get("value"), nodes
+        wrappers[int(name)] = object_id
+    count = min(len(wrappers), COLLECT_LIMIT)
+    if any(index not in wrappers for index in range(count)):
+        raise _ExtractionFailed
+    return data["result"].get("value"), [wrappers[index] for index in range(count)]
 
 
 class _DomTooLarge(Exception):
@@ -405,18 +465,13 @@ def _utf8(text: str) -> bytes:
 async def _hold_dom(cdp: CDPSession) -> tuple[str, int, int] | None:
     """Serialize the DOM in an isolated world and hold it there: its object ID, its length in UTF-16 units and
     its UTF-8 size in bytes. None when the document has no root element."""
-    tree = await _send(cdp, "Page.getFrameTree")
-    world = await _send(
-        cdp,
-        "Page.createIsolatedWorld",
-        {"frameId": tree["frameTree"]["frame"]["id"], "worldName": OBSERVE_WORLD, "grantUniveralAccess": False},
-    )
+    context_id = await _main_world(cdp)
     held = await _send(
         cdp,
         "Runtime.callFunctionOn",
         {
             "functionDeclaration": DOM_SERIALIZE_SCRIPT,
-            "executionContextId": world["executionContextId"],
+            "executionContextId": context_id,
             "returnByValue": False,
             "objectGroup": OBJECT_GROUP,
         },
@@ -534,10 +589,13 @@ class PlaywrightController:
         self._crashes: dict[str, asyncio.Event] = {}
         self._closing: dict[str, set[asyncio.Task[None]]] = {}
         self._page_states = itertools.count(1)
-        # Per engine handle: element handle ID -> backendNodeId, for the handle's current page state only.
-        self._elements: dict[str, dict[str, int]] = {}
-        # Detaches of CDP sessions the browser created after their observation stopped waiting for them.
-        self._late_detaches: set[asyncio.Task[None]] = set()
+        # Per engine handle: element handle ID -> the remote object ID of the element's wrapper, for the handle's
+        # current page state only, and the CDP session whose ELEMENT_GROUP holds those wrappers.
+        self._elements: dict[str, dict[str, str]] = {}
+        self._element_sessions: dict[str, CDPSession] = {}
+        # Releases of CDP sessions in the background: those of replaced page states, and those the browser created
+        # after their observation stopped waiting for them.
+        self._releases: set[asyncio.Task[None]] = set()
 
     @property
     def close_seconds(self) -> float:
@@ -840,7 +898,16 @@ class PlaywrightController:
         return f"p{next(self._page_states)}"
 
     def _drop_elements(self, handle: str) -> None:
+        """Drop the element handles of ``handle``'s page state, and release their wrappers and CDP session."""
         self._elements.pop(handle, None)
+        session = self._element_sessions.pop(handle, None)
+        if session is not None:
+            self._release_later(session)
+
+    def _release_later(self, cdp: CDPSession) -> None:
+        task = asyncio.ensure_future(_cleanup(cdp))
+        self._releases.add(task)
+        task.add_done_callback(self._releases.discard)
 
     async def observe(
         self, request: ObservationRequest, context: ProviderExecutionContext
@@ -877,6 +944,25 @@ class PlaywrightController:
             if self._is_lost(handle, page):
                 return _lost()
             return _failed("timeout", "the page was not observed before the deadline", "timed_out")
+        # The extraction's CDP session holds the listed elements' wrappers; it is kept only when they become the
+        # new page state's handles, and released on every other path.
+        kept = extracted.session if extracted is not None else None
+        try:
+            return await self._answer(handle, page, request, context, end, extracted)
+        finally:
+            if kept is not None and self._element_sessions.get(handle) is not kept:
+                await _cleanup(kept)
+
+    async def _answer(
+        self,
+        handle: str,
+        page: Page,
+        request: ObservationRequest,
+        context: ProviderExecutionContext,
+        end: float,
+        extracted: _Extracted | None,
+    ) -> ProviderResult[Observation]:
+        """The observation of an extracted page: its outputs staged and its new page state minted."""
         if self._is_lost(handle, page):
             return _lost()
 
@@ -911,7 +997,9 @@ class PlaywrightController:
         if parsed is None or extracted is None:
             observed = Observation(page=state)
         else:
-            observed = self._observation(handle, state, parsed, extracted.nodes, request.include)
+            observed = self._observation(handle, state, parsed, extracted.handles, request.include)
+            if self._elements.get(handle):
+                self._element_sessions[handle] = extracted.session
         observed = replace(observed, staged=staged)
         return ProviderResult("partial" if issues else "completed", observed, tuple(issues))
 
@@ -1029,17 +1117,17 @@ class PlaywrightController:
             return None
 
     def _observation(
-        self, handle: str, state: BrowserPage, parsed: Extraction, nodes: list[int], include: Sequence[str]
+        self, handle: str, state: BrowserPage, parsed: Extraction, wrappers: list[str], include: Sequence[str]
     ) -> Observation:
-        """The parsed extraction as an ``Observation`` of ``include``, recording the listed elements' nodes."""
+        """The parsed extraction as an ``Observation`` of ``include``, recording the listed elements' wrappers."""
         elements: list[Element] = []
         if "elements" in include:
-            mapped: dict[str, int] = {}
+            mapped: dict[str, str] = {}
             for node_index, role, name, text, actions in parsed.elements:
-                if node_index >= len(nodes):
+                if node_index >= len(wrappers):
                     continue
                 element_id = f"{state.page_state}:e{len(mapped) + 1}"
-                mapped[element_id] = nodes[node_index]
+                mapped[element_id] = wrappers[node_index]
                 elements.append(Element(element_id, role, name, text, cast("Any", actions)))
             if mapped:
                 self._elements[handle] = mapped
@@ -1059,22 +1147,27 @@ class PlaywrightController:
         """Run the extraction over one CDP session of ``page``.
 
         None when the browser or the extraction failed; ``TimeoutError`` when the extraction did not answer by
-        ``deadline``. Whatever happens, the extraction's remote objects are released and the session detached.
+        ``deadline``. The extraction's own remote objects are released before it answers. Its CDP session, which
+        holds the listed elements' wrappers in ``ELEMENT_GROUP``, is handed to the caller with the answer; on every
+        other path its objects are released and it is detached here.
         """
         cdp: CDPSession | None = None
+        handed = False
         try:
             try:
                 async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
                     cdp = await self._new_cdp_session(page)
-                    data, nodes = await _evaluate(cdp, request_args)
+                    data, handles = await _evaluate(cdp, request_args)
+                    await _release_group(cdp, OBJECT_GROUP)
             except TimeoutError:
                 raise
             except Exception as error:  # noqa: BLE001 - reported as extraction_failed, without the error's text
                 logger.info("a browser observation failed (%s)", type(error).__name__)
                 return None
-            return _Extracted(data, nodes, has_open_shadow_root(data))
+            handed = True
+            return _Extracted(data, handles, has_open_shadow_root(data), cdp)
         finally:
-            if cdp is not None:
+            if cdp is not None and not handed:
                 await _cleanup(cdp)
 
     async def _new_cdp_session(self, page: Page) -> CDPSession:
@@ -1090,9 +1183,7 @@ class PlaywrightController:
     def _detach_late(self, creating: asyncio.Future[CDPSession]) -> None:
         if creating.cancelled() or creating.exception() is not None:
             return
-        task = asyncio.ensure_future(_cleanup(creating.result()))
-        self._late_detaches.add(task)
-        task.add_done_callback(self._late_detaches.discard)
+        self._release_later(creating.result())
 
     async def interact(
         self, request: InteractionRequest, context: ProviderExecutionContext

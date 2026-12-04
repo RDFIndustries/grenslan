@@ -25,6 +25,14 @@ path, and ``DOM.describeNode`` of a host carries the host's attributes in full).
 So the controller never asks the browser for the document's nodes, and whether
 a page has content in closed shadow roots is always left undetermined.
 
+Each listed element is returned wrapped in a plain object of the isolated
+world, under the non-enumerable property ``ELEMENT_PROPERTY``. The browser
+describes a DOM node's remote object by its tag, id and class list, and
+``DOM.describeNode`` by all of its attributes, both as long as the page makes
+them; a wrapper is described only as "Object", and an object preview leaves out
+non-enumerable properties. Later calls reach the element through the wrapper,
+in the same isolated world.
+
 This module needs neither Playwright nor a browser.
 """
 
@@ -65,9 +73,12 @@ ROLE_ACTIONS: Mapping[str, tuple[str, ...]] = {
 
 _HEADING_LEVELS = range(1, 7)
 
+# The non-enumerable property of a listed element's wrapper that holds the element.
+ELEMENT_PROPERTY = "element"
+
 # Called with Runtime.callFunctionOn in the isolated world, with one argument {max_chars, limit}. It returns
-# {data, nodes}: data is plain JSON, read back by value; nodes are the listed elements, aligned with
-# data.elements, read back by reference so the controller can keep each one's backendNodeId.
+# {data, nodes}: data is plain JSON, read back by value; nodes are the wrappers of the listed elements, aligned
+# with data.elements, read back by reference so the controller can keep each wrapper as the element's handle.
 EXTRACTION_SCRIPT = (
     """function (args) {
   const ROLE_ACTIONS = __ROLE_ACTIONS__;
@@ -79,6 +90,8 @@ EXTRACTION_SCRIPT = (
     button: "button", submit: "button", reset: "button", image: "button",
   };
   const VALUE_NAMED = ["button", "submit", "reset"];
+  const wrap = (el) =>
+    Object.defineProperty({}, "__ELEMENT_PROPERTY__", { value: el, enumerable: false, writable: false });
   const limit = args.limit;
   const cut = (value) => (typeof value === "string" ? value.slice(0, STRING_CHARS) : null);
   const textOf = (el) => (typeof el.innerText === "string" ? el.innerText.trim() : "");
@@ -166,7 +179,7 @@ EXTRACTION_SCRIPT = (
       actions: ROLE_ACTIONS[role].slice(),
       password,
     });
-    nodes.push(el);
+    nodes.push(wrap(el));
   }
   // Whether the document has an open shadow root: a walk over child nodes of every kind, from the document down
   // and into the open shadow roots it meets, that stops at the first open root or after OPEN_SHADOW_MAX_NODES
@@ -203,6 +216,7 @@ EXTRACTION_SCRIPT = (
 }""".replace("__ROLE_ACTIONS__", json.dumps({role: list(actions) for role, actions in ROLE_ACTIONS.items()}))
     .replace("__STRING_CHARS__", str(STRING_CHARS))
     .replace("__OPEN_SHADOW_MAX_NODES__", str(OPEN_SHADOW_SEARCH_MAX_NODES))
+    .replace("__ELEMENT_PROPERTY__", ELEMENT_PROPERTY)
 )
 
 # The rendered DOM is serialized in the isolated world as the doctype followed by the root element's outerHTML,

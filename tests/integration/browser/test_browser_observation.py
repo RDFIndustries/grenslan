@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import resource
 import tempfile
 import time
 from collections.abc import AsyncIterator, Callable
@@ -28,7 +29,7 @@ from retrieval_fixtures import limits
 from test_browser_provider import FIXED, Lab, execution, in_lab, lifecycle, open_session
 
 from grenslan.browser.controller import DOM_LIMIT_MESSAGE, UNDETERMINED_MESSAGE, UNOBSERVED_MESSAGE
-from grenslan.browser.observation import OPEN_SHADOW_SEARCH_MAX_NODES, ROLE_ACTIONS
+from grenslan.browser.observation import ELEMENT_PROPERTY, OPEN_SHADOW_SEARCH_MAX_NODES, ROLE_ACTIONS
 from grenslan.providers.contract import (
     BrowserProfile,
     Navigation,
@@ -54,6 +55,22 @@ PASSWORD = "hunter2-secret"  # noqa: S105 - a fixture value the observation must
 # What an observation of a page without frames or an open shadow root answers besides any issue of its own: closed
 # shadow roots cannot be located with bounded CDP replies, so whether the page has any is undetermined.
 UNDETERMINED = ("partial", [UNDETERMINED_MESSAGE])
+# Reads a listed element's tag name through its wrapper, in the isolated world, as a later action reaches it.
+LOCAL_NAME = f"function () {{ return this.{ELEMENT_PROPERTY}.localName; }}"
+HREF = f"function () {{ return this.{ELEMENT_PROPERTY}.getAttribute('href'); }}"
+
+
+async def through_wrappers(controller: Any, handle: str, function: str) -> list[object]:
+    """What ``function`` answers for each current element handle of ``handle``, called on the element's wrapper in
+    the CDP session that holds it."""
+    cdp = controller._element_sessions[handle]
+    answers: list[object] = []
+    for wrapper in controller._elements[handle].values():
+        answer = await cdp.send(
+            "Runtime.callFunctionOn", {"functionDeclaration": function, "objectId": wrapper, "returnByValue": True}
+        )
+        answers.append(answer["result"].get("value"))
+    return answers
 
 
 async def observe(
@@ -93,6 +110,9 @@ async def observe(
             "staged": resources.staged,
             "content": (await page.content()).encode() if "dom" in include else None,
             "elements": dict(controller._elements.get(session.handle, {})),
+            "local_names": await through_wrappers(controller, session.handle, LOCAL_NAME)
+            if controller._elements.get(session.handle)
+            else [],
         }
         if again_after is not None:
             await asyncio.sleep(again_after)
@@ -138,11 +158,13 @@ def test_observe_returns_title_text_headings_links_and_elements() -> None:
     for role, element in roles.items():
         assert element.actions == ROLE_ACTIONS[role]
     assert (roles["searchbox"].name, roles["combobox"].name, roles["button"].name) == ("Query", "Pick", "Go")
-    # Each listed element has a handle of this page state, kept by the controller as a backendNodeId.
+    # Each listed element has a handle of this page state, kept by the controller as the remote object ID of the
+    # element's wrapper, through which the element is reached in the isolated world.
     handles = [element.handle for element in observation.elements]
     assert set(result["elements"]) == set(handles)
     assert all(handle.startswith(f"{observation.page.page_state}:") for handle in handles)
-    assert all(isinstance(node, int) for node in result["elements"].values())
+    assert all(isinstance(wrapper, str) and wrapper for wrapper in result["elements"].values())
+    assert result["local_names"] == ["a", "button", "input", "select"]
 
 
 @pytest.mark.gate("R-G06")
@@ -256,6 +278,130 @@ def test_an_open_shadow_root_is_reported_unobserved_within_the_search_bound(comm
     assert result["messages"] == [message]
     assert result["observation"].page.complete is False
     assert "Hidden away" not in repr(result["observation"])
+
+
+# 200 links, each with an id, a class list and a data attribute of 1 Mi characters. The browser keeps one copy of
+# the value; a CDP reply that described each link by its id and class, or by its attributes, would carry it about
+# a thousand times.
+MEGABYTE_ATTRIBUTE_LINKS = b"""<!doctype html><title>large attributes</title><body><script>
+const large = 'a'.repeat(1024 * 1024);
+for (let index = 0; index < 200; index++) {
+  const link = document.createElement('a');
+  link.href = '/link-' + index; link.textContent = 'link ' + index;
+  link.id = large; link.className = large; link.setAttribute('data-large', large);
+  document.body.appendChild(link);
+}
+</script></body>"""
+# The peak RSS of the service process may grow by less than this while those links are listed.
+LISTED_PEAK_RSS_KIB = 32 * 1024
+
+
+@pytest.mark.gate("R-G06")
+def test_elements_with_megabyte_attributes_are_listed_promptly_without_transferring_them() -> None:
+    """A page of 200 links whose id, class list and a data attribute each hold 1 Mi characters is observed within a
+    tenth of the deadline, with the peak RSS of the service process grown by less than ``LISTED_PEAK_RSS_KIB``.
+    Each link's handle reaches its link through the wrapper; once a later observation replaces the page state,
+    the session that held the earlier wrappers is released and they no longer answer there, and a navigation drops
+    the handles and their CDP session. The duration
+    and the change in the peak RSS are printed for the record."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        provider, _, controller = lab.provider([FIXED])
+        try:
+            started = await provider.initialize(lifecycle())
+            assert started.outcome == "completed", started.issues
+            session = await open_session(provider, FIXED)
+            url = lab.page("/large-attributes", MEGABYTE_ATTRIBUTE_LINKS)
+            loaded = await controller.navigate(Navigation(session.handle, url, "load"), execution())
+            assert loaded.outcome == "completed", loaded.issues
+            request = ObservationRequest(session.handle, EVERYTHING, 16000)
+            peak_before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            began = time.monotonic()
+            first = await controller.observe(request, execution())
+            seconds = time.monotonic() - began
+            peak_after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            earlier = list(controller._elements[session.handle].values())
+            holder = controller._element_sessions[session.handle]
+            hrefs = await through_wrappers(controller, session.handle, HREF)
+            second = await controller.observe(request, execution())
+            # The replaced page state's wrappers are released in the background with the session that held them.
+            await asyncio.gather(*controller._releases)
+            replaced = controller._element_sessions[session.handle] is not holder
+            stale: list[str] = []
+            for wrapper in earlier[:3]:
+                try:
+                    call = {"functionDeclaration": HREF, "objectId": wrapper, "returnByValue": True}
+                    await holder.send("Runtime.callFunctionOn", call)
+                except Exception as error:  # noqa: BLE001 - the protocol error is what the test expects
+                    stale.append(type(error).__name__)
+            renavigated = await controller.navigate(Navigation(session.handle, lab.page("/small"), "load"), execution())
+            return {
+                "deadline": controller._navigation_timeout_s,
+                "first": first,
+                "second": second,
+                "seconds": seconds,
+                "peak_rss_kib_before": peak_before,
+                "peak_rss_kib_change": peak_after - peak_before,
+                "hrefs": hrefs,
+                "stale": stale,
+                "replaced": replaced,
+                "renavigated": renavigated.outcome,
+                "elements_after_navigation": dict(controller._elements.get(session.handle, {})),
+                "kept_after_navigation": session.handle in controller._element_sessions,
+            }
+        finally:
+            await provider.shutdown(lifecycle())
+
+    result = in_lab(scenario)
+    print(
+        f"200 links with 1 Mi-character id, class and attribute: observe {result['first'].outcome} in "
+        f"{result['seconds']:.3f} s, peak RSS {result['peak_rss_kib_before']} KiB before, "
+        f"change {result['peak_rss_kib_change']} KiB"
+    )
+    first, second = result["first"], result["second"]
+    assert (first.outcome, [issue.message for issue in first.issues]) == UNDETERMINED
+    assert len(first.value.elements) == 200
+    assert [element.name for element in first.value.elements] == [f"link {index}" for index in range(200)]
+    assert result["seconds"] < result["deadline"] / 10, result["seconds"]
+    assert result["peak_rss_kib_change"] < LISTED_PEAK_RSS_KIB, result["peak_rss_kib_change"]
+    assert result["hrefs"] == [f"/link-{index}" for index in range(200)]
+    assert len(second.value.elements) == 200
+    assert (result["replaced"], result["stale"]) == (True, ["Error", "Error", "Error"])
+    assert result["renavigated"] == "completed"
+    assert (result["elements_after_navigation"], result["kept_after_navigation"]) == ({}, False)
+
+
+@pytest.mark.gate("R-G06")
+def test_a_wrapper_from_a_destroyed_world_no_longer_reaches_its_element() -> None:
+    """When the page replaces its own document after an observation, the isolated world that held the elements'
+    wrappers is destroyed with it, so a kept handle no longer reaches any element: it is stale."""
+    body = b'<!doctype html><title>leaving</title><body><a href="/gone">Gone</a></body>'
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        provider, _, controller = lab.provider([FIXED])
+        try:
+            started = await provider.initialize(lifecycle())
+            assert started.outcome == "completed", started.issues
+            session = await open_session(provider, FIXED)
+            gone = lab.page("/gone")
+            leaving = lab.page("/leaving", body)
+            loaded = await controller.navigate(Navigation(session.handle, leaving, "load"), execution())
+            assert loaded.outcome == "completed", loaded.issues
+            observed = await controller.observe(ObservationRequest(session.handle, EVERYTHING, 16000), execution())
+            before = await through_wrappers(controller, session.handle, HREF)
+            page = controller._pages[session.handle]
+            async with page.expect_navigation(url=gone):
+                await page.evaluate("location.href = '/gone'")
+            try:
+                after: object = await through_wrappers(controller, session.handle, HREF)
+            except Exception as error:  # noqa: BLE001 - the protocol error is what the test expects
+                after = type(error).__name__
+            return {"observed": observed.outcome, "before": before, "after": after}
+        finally:
+            await provider.shutdown(lifecycle())
+
+    result = in_lab(scenario)
+    assert result == {"observed": "partial", "before": ["/gone"], "after": "Error"}
 
 
 @pytest.mark.gate("R-G06")

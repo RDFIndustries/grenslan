@@ -444,8 +444,9 @@ class FakeCdp:
             await asyncio.Event().wait()
         if method == page.cdp_failure:
             raise RuntimeError("Protocol error: secret 10.0.0.1 <p>page text</p>")
-        if method == "Page.getFrameTree":
-            return {"frameTree": {"frame": {"id": "MAIN", "url": page.url}, "childFrames": []}}
+        if method == "Target.getTargetInfo":
+            info = {"targetId": "MAIN", "type": "page", "title": "", "url": page.url, "attached": True}
+            return {"targetInfo": info}
         if method == "Page.createIsolatedWorld":
             return {"executionContextId": 7}
         if method == "Runtime.callFunctionOn":
@@ -479,14 +480,13 @@ class FakeCdp:
                 return {"result": {"type": "object", "value": page.extraction}}
             return {"result": {"type": "object", "subtype": "array", "objectId": "nodes"}}
         if method == "Runtime.getProperties":
+            assert params["objectId"] == "nodes", params
+            wrapper = {"type": "object", "className": "Object", "description": "Object"}
             entries = [
-                {"name": str(index), "value": {"type": "object", "objectId": f"node-{index}"}}
-                for index in range(len(page.backend_nodes))
+                {"name": str(index), "value": {**wrapper, "objectId": object_id}}
+                for index, object_id in enumerate(page.wrappers)
             ]
             return {"result": [*entries, {"name": "length", "value": {"type": "number", "value": len(entries)}}]}
-        if method == "DOM.describeNode":
-            index = int(params["objectId"].removeprefix("node-"))
-            return {"node": {"nodeId": 0, "backendNodeId": page.backend_nodes[index]}}
         if method == "Runtime.releaseObjectGroup":
             return {}
         raise AssertionError(f"unexpected CDP call {method}")
@@ -528,7 +528,8 @@ class ScriptedPage:
         self.frames: list[FakeFrame] = [self.main_frame]
         # What the CDP sessions of this page answer; see FakeCdp.
         self.extraction: dict[str, Any] = extraction()
-        self.backend_nodes: list[int] = [101, 102]
+        # The remote object IDs of the plain objects the extraction wraps each listed element in.
+        self.wrappers: list[str] = ["wrapper-1", "wrapper-2"]
         self.script_error = False
         self.cdp_failure: str | None = None
         self.cdp_hang: str | None = None
@@ -1044,11 +1045,22 @@ def assert_no_internal_detail(result: ProviderResult[Any]) -> None:
 
 
 def assert_no_document_read(page: ScriptedPage) -> None:
-    """The observation's only DOM call is ``DOM.describeNode`` of each listed element, whose node it already holds:
-    no command that reads, searches or pushes the document's nodes is sent."""
+    """The observation sends no DOM command at all: none that reads, searches, describes or pushes the document's
+    nodes, whose replies would carry what the page put in them. Nor does it read the frame tree."""
     for cdp in page.cdp_sessions:
-        dom = [method for method in cdp.methods() if method.startswith("DOM.")]
-        assert dom == ["DOM.describeNode"] * len(page.backend_nodes), dom
+        dom = [method for method in cdp.methods() if method.startswith("DOM.") or method == "Page.getFrameTree"]
+        assert dom == [], dom
+
+
+def kept_session(controller: PlaywrightController) -> object:
+    """The CDP session that holds the wrappers of session h1's current element handles, if any."""
+    return controller._element_sessions.get("h1")
+
+
+async def settled(controller: PlaywrightController) -> None:
+    """Wait for the controller's background releases of CDP sessions to finish."""
+    while controller._releases:
+        await asyncio.gather(*controller._releases)
 
 
 async def test_observe_without_a_context_is_interrupted() -> None:
@@ -1081,26 +1093,30 @@ async def test_observe_reports_the_page_s_title_text_headings_links_and_elements
         (f"{state.page_state}:e1", "link", "Next", "Next", ("click",)),
         (f"{state.page_state}:e2", "button", "Go", "Go", ("click",)),
     ]
-    assert controller._elements["h1"] == {f"{state.page_state}:e1": 101, f"{state.page_state}:e2": 102}
+    assert controller._elements["h1"] == {f"{state.page_state}:e1": "wrapper-1", f"{state.page_state}:e2": "wrapper-2"}
     assert observed.staged == ()
-    assert page.cdp_sessions[0].detached is True
+    # The session that holds the handles stays attached while they are the current page state's.
+    assert kept_session(controller) is page.cdp_sessions[0]
+    assert page.cdp_sessions[0].detached is False
 
 
 async def test_observe_returns_only_what_was_included() -> None:
     controller, browser = await attached()
-    await first_page(controller, browser)
+    page = await first_page(controller, browser)
     result = await controller.observe(observation(("headings",)), execution())
     assert result.value is not None
     assert (result.value.text, result.value.links, result.value.elements) == (None, (), ())
     assert len(result.value.headings) == 1
     assert controller._elements.get("h1", {}) == {}
+    assert "h1" not in controller._element_sessions
+    assert all(cdp.detached for cdp in page.cdp_sessions)
 
 
 async def test_observe_mints_a_new_controller_page_state_and_drops_the_previous_handles() -> None:
     controller, browser = await attached()
     page = await first_page(controller, browser)
     first = await controller.observe(observation(), execution())
-    page.backend_nodes = [201, 202]
+    page.wrappers = ["wrapper-3", "wrapper-4"]
     second = await controller.observe(observation(), execution())
 
     assert first.value is not None
@@ -1109,7 +1125,7 @@ async def test_observe_mints_a_new_controller_page_state_and_drops_the_previous_
     before = {element.handle for element in first.value.elements}
     after = {element.handle for element in second.value.elements}
     assert before.isdisjoint(after)
-    assert controller._elements["h1"] == dict(zip(sorted(after), [201, 202], strict=True))
+    assert controller._elements["h1"] == dict(zip(sorted(after), ["wrapper-3", "wrapper-4"], strict=True))
 
 
 async def test_a_navigation_drops_the_observed_handles() -> None:
@@ -1183,14 +1199,21 @@ async def test_extraction_runs_in_the_isolated_world_of_the_main_frame() -> None
 
 
 async def test_the_object_group_is_released_and_the_cdp_session_detached_on_every_path() -> None:
+    """The extraction's own objects are released before observe answers. A session that lists elements is kept,
+    holding only the elements' group, until the next page state replaces it; every other session is detached."""
     controller, browser = await attached()
     page = await first_page(controller, browser)
     observed = await controller.observe(observation(), execution())
+    kept = page.cdp_sessions[0]
+    assert ("Runtime.releaseObjectGroup", {"objectGroup": "grenslan-observe"}) in kept.sent
+    assert ("Runtime.releaseObjectGroup", {"objectGroup": "grenslan-elements"}) not in kept.sent
+    assert kept.detached is False
     page.script_error = True
     failed = await controller.observe(observation(), execution())
     page.script_error = False
     page.cdp_hang = "Runtime.getProperties"
     timed_out = await controller.observe(observation(), execution(seconds=0.3))
+    await settled(controller)
 
     assert [observed.outcome, failed.outcome, timed_out.outcome] == ["partial", "partial", "timed_out"]
     assert observed.issues == (UNDETERMINED,)
@@ -1198,7 +1221,9 @@ async def test_the_object_group_is_released_and_the_cdp_session_detached_on_ever
     assert len(page.cdp_sessions) == 3
     for cdp in page.cdp_sessions:
         assert ("Runtime.releaseObjectGroup", {"objectGroup": "grenslan-observe"}) in cdp.sent
+        assert ("Runtime.releaseObjectGroup", {"objectGroup": "grenslan-elements"}) in cdp.sent
         assert cdp.detached is True
+    assert "h1" not in controller._element_sessions
 
 
 async def test_an_observation_past_its_deadline_is_timed_out() -> None:
@@ -1238,7 +1263,7 @@ async def test_an_extraction_error_is_partial_extraction_failed() -> None:
 async def test_a_cdp_error_or_malformed_data_is_partial_extraction_failed() -> None:
     controller, browser = await attached()
     page = await first_page(controller, browser)
-    page.cdp_failure = "DOM.describeNode"
+    page.cdp_failure = "Runtime.getProperties"
     failed = await controller.observe(observation(), execution())
     page.cdp_failure = None
     page.extraction = {"title": "only a title"}
@@ -1275,7 +1300,7 @@ async def test_a_page_with_frames_is_never_read_whole() -> None:
     assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability"])
     assert result.issues[0].message == UNOBSERVED_MESSAGE
     assert_no_document_read(page)
-    assert page.cdp_sessions[0].detached
+    assert kept_session(controller) is page.cdp_sessions[0]
 
 
 async def test_a_page_with_an_open_shadow_root_is_reported_partially_observed() -> None:
@@ -1319,7 +1344,7 @@ async def test_closed_shadow_roots_are_undetermined_and_the_document_is_never_re
     assert result.value.page.complete is False
     assert len(result.value.elements) == 2
     assert_no_document_read(page)
-    assert page.cdp_sessions[0].detached
+    assert kept_session(controller) is page.cdp_sessions[0]
 
 
 async def test_a_popup_is_reported_by_the_next_observation() -> None:
@@ -1414,6 +1439,24 @@ async def test_a_crashed_page_is_interrupted_at_once_and_its_handle_can_be_detac
 
 
 @pytest.mark.gate("R-G06")
+async def test_object_releases_that_never_answer_are_bounded_by_the_deadline_and_two_cleanup_steps() -> None:
+    """A page that blocks its main thread right after the extraction leaves the release of the extraction's objects
+    unanswered: the observation stops at its deadline, and its cleanup releases both object groups in one bounded
+    step before detaching, so it answers within the deadline plus two cleanup steps."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.cdp_hang = "Runtime.releaseObjectGroup"
+
+    began = time.monotonic()
+    result = await controller.observe(observation(), execution(seconds=0.3))
+    elapsed = time.monotonic() - began
+    assert (result.outcome, result.value, codes(result)) == ("timed_out", None, ["timeout"])
+    assert elapsed < 0.3 + 2 * CDP_CLEANUP_S + 0.2, elapsed
+    assert page.cdp_sessions[0].detached is True
+    assert "h1" not in controller._element_sessions
+
+
+@pytest.mark.gate("R-G06")
 async def test_a_crash_during_an_observe_stops_its_wait() -> None:
     controller, browser = await attached()
     page = await first_page(controller, browser)
@@ -1480,7 +1523,7 @@ async def test_a_cdp_session_created_after_the_deadline_is_detached() -> None:
     await asyncio.sleep(0.8)
     assert len(page.cdp_sessions) == 1
     assert page.cdp_sessions[0].detached is True
-    assert "Page.getFrameTree" not in page.cdp_sessions[0].methods()
+    assert "Target.getTargetInfo" not in page.cdp_sessions[0].methods()
 
 
 async def test_a_cdp_session_created_after_a_cancellation_is_detached() -> None:
@@ -1502,7 +1545,7 @@ async def test_no_more_than_the_collect_limit_is_read_or_returned() -> None:
     controller, browser = await attached()
     page = await first_page(controller, browser)
     many = 1000
-    page.backend_nodes = list(range(1, many + 1))
+    page.wrappers = [f"wrapper-{index}" for index in range(1, many + 1)]
     page.extraction = {
         "title": "many",
         "text": "x",
@@ -1516,11 +1559,126 @@ async def test_no_more_than_the_collect_limit_is_read_or_returned() -> None:
     result = await controller.observe(observation(), execution())
     observed = result.value
     assert observed is not None
-    assert page.cdp_sessions[0].methods().count("DOM.describeNode") <= COLLECT_LIMIT
+    assert_no_document_read(page)
     assert len(observed.headings) <= COLLECT_LIMIT
     assert len(observed.links) <= COLLECT_LIMIT
     assert len(observed.elements) <= COLLECT_LIMIT
     assert len(controller._elements["h1"]) <= COLLECT_LIMIT
+    assert set(controller._elements["h1"].values()) <= set(page.wrappers[:COLLECT_LIMIT])
+
+
+@pytest.mark.gate("R-G06")
+async def test_listed_elements_are_never_described_and_their_handles_are_the_wrappers_object_ids() -> None:
+    """A listed element's handle is the remote object ID of the plain object the extraction wrapped it in, read
+    from the wrapper list without previews and kept in the elements' own object group. No DOM command is sent, so
+    no reply carries an element's attributes, id or class list."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.wrappers = ["wrapper-a", "wrapper-b"]
+    result = await controller.observe(observation(), execution())
+
+    assert result.value is not None
+    state = result.value.page.page_state
+    assert controller._elements["h1"] == {f"{state}:e1": "wrapper-a", f"{state}:e2": "wrapper-b"}
+    cdp = page.cdp_sessions[0]
+    assert_no_document_read(page)
+    listed = [
+        params
+        for method, params in cdp.sent
+        if method == "Runtime.callFunctionOn" and params["functionDeclaration"] == "function () { return this.nodes; }"
+    ]
+    assert listed == [
+        {
+            "functionDeclaration": "function () { return this.nodes; }",
+            "objectId": "extracted",
+            "returnByValue": False,
+            "generatePreview": False,
+            "objectGroup": "grenslan-elements",
+        }
+    ]
+    properties = [params for method, params in cdp.sent if method == "Runtime.getProperties"]
+    assert properties == [{"objectId": "nodes", "ownProperties": True, "generatePreview": False}]
+    # The wrappers themselves are never inspected.
+    assert all(params["objectId"] == "nodes" for params in properties)
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_listing_that_is_not_one_wrapper_per_element_is_extraction_failed() -> None:
+    """A wrapper list whose entries are not objects, or skip a position, cannot be aligned with the extracted
+    elements, so the observation keeps no handle and reports the extraction failed."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    original = FakeCdp.send
+
+    async def gapped(self: FakeCdp, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        answer = await original(self, method, params)
+        if method == "Runtime.getProperties":
+            answer["result"] = [entry for entry in answer["result"] if entry["name"] != "0"]
+        return answer
+
+    FakeCdp.send = gapped  # type: ignore[method-assign]
+    try:
+        result = await controller.observe(observation(), execution())
+    finally:
+        FakeCdp.send = original  # type: ignore[method-assign]
+    await settled(controller)
+
+    assert (result.outcome, codes(result)) == ("partial", ["extraction_failed"])
+    assert result.value is not None
+    assert result.value.elements == ()
+    assert controller._elements.get("h1", {}) == {}
+    assert page.cdp_sessions[0].detached is True
+
+
+@pytest.mark.gate("R-G06")
+@pytest.mark.parametrize("replaced_by", ["observe", "navigate", "detach"])
+async def test_element_handles_are_released_when_the_page_state_is_replaced(replaced_by: str) -> None:
+    """The handles of a page state live in its extraction's CDP session and object group. When a later observation
+    or navigation replaces the page state, or the session is detached, the group is released and the CDP session
+    detached, and the handles are dropped."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    await controller.observe(observation(), execution())
+    kept = page.cdp_sessions[0]
+    assert kept_session(controller) is kept
+
+    if replaced_by == "observe":
+        page.wrappers = ["wrapper-3", "wrapper-4"]
+        again = await controller.observe(observation(), execution())
+        assert again.value is not None
+        assert set(controller._elements["h1"].values()) == {"wrapper-3", "wrapper-4"}
+        assert kept_session(controller) is page.cdp_sessions[1]
+    elif replaced_by == "navigate":
+        navigated = await controller.navigate(Navigation("h1", f"{ALLOWED}/b", "load"), execution())
+        assert navigated.outcome == "completed"
+        assert "h1" not in controller._element_sessions
+    else:
+        await controller.detach("h1", CONTEXT)
+        assert "h1" not in controller._element_sessions
+    await settled(controller)
+
+    assert ("Runtime.releaseObjectGroup", {"objectGroup": "grenslan-elements"}) in kept.sent
+    assert kept.detached is True
+    assert "wrapper-1" not in controller._elements.get("h1", {}).values()
+
+
+@pytest.mark.gate("R-G06")
+async def test_the_main_frame_is_named_by_its_target_never_by_the_frame_tree() -> None:
+    """The frame tree carries every frame's name and URL, which a page can make as large as it likes; the page
+    target's own description is bounded by the browser's URL and title limits, and its ID is the main frame's."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    result = await controller.observe(
+        observation(("text", "elements", "dom")), execution(resources=CollectingResources())
+    )
+
+    assert result.value is not None
+    assert len(page.cdp_sessions) == 2
+    for cdp in page.cdp_sessions:
+        assert "Page.getFrameTree" not in cdp.methods()
+        assert ("Target.getTargetInfo", {}) in cdp.sent
+        worlds = [params for method, params in cdp.sent if method == "Page.createIsolatedWorld"]
+        assert worlds == [{"frameId": "MAIN", "worldName": "grenslan-observe", "grantUniveralAccess": False}]
 
 
 # Staging the rendered DOM and a screenshot.

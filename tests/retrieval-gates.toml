@@ -200,6 +200,14 @@ test = "tests/integration/browser/test_browser_observation.py::test_a_page_with_
 asserts = "a page with an iframe answers partial with one unsupported_capability issue and complete false, and nothing from inside the frame is observed"
 
 [[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_elements_with_megabyte_attributes_are_listed_promptly_without_transferring_them"
+asserts = "200 links whose id, class list and a data attribute each hold 1 Mi characters are listed within a tenth of the deadline with the service's peak RSS grown by less than 32 MiB; each handle reaches its link through the wrapper, the earlier wrappers fail in their released session after a later observation, and a navigation drops the handles and their CDP session"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_a_wrapper_from_a_destroyed_world_no_longer_reaches_its_element"
+asserts = "after the page replaces its own document, a kept element handle no longer reaches any element"
+
+[[R-G06.negative]]
 test = "tests/integration/browser/test_browser_observation.py::test_a_closed_shadow_root_is_reported_undetermined"
 asserts = "a page with a closed shadow root answers partial with one unsupported_capability issue saying whether the page has content in shadow roots could not be determined, and complete false; its light text is observed and the shadow content never appears"
 
@@ -221,11 +229,31 @@ asserts = "a renderer crash while a navigation waits on a load that never ends a
 
 [[R-G06.negative]]
 test = "tests/unit/browser/test_controller.py::test_closed_shadow_roots_are_undetermined_and_the_document_is_never_read"
-asserts = "an extraction that reports no open shadow root, or reports it as anything but true, or carries a small page's node count, sends no DOM command but DOM.describeNode of each listed element, answers partial with the shadow-root check undetermined and complete false, still lists the page's elements, and detaches its CDP session"
+asserts = "an extraction that reports no open shadow root, or reports it as anything but true, or carries a small page's node count, sends no DOM command and no frame-tree read, answers partial with the shadow-root check undetermined and complete false, still lists the page's elements, and keeps its CDP session only to hold their wrappers"
 
 [[R-G06.negative]]
 test = "tests/unit/browser/test_controller.py::test_a_page_with_frames_is_never_read_whole"
-asserts = "a page with a frame sends no DOM command but DOM.describeNode of each listed element, answers partial with one unsupported_capability issue saying content in frames or shadow roots was not observed, and detaches its CDP session"
+asserts = "a page with a frame sends no DOM command and no frame-tree read, answers partial with one unsupported_capability issue saying content in frames or shadow roots was not observed, and keeps its CDP session only to hold the listed elements' wrappers"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_listed_elements_are_never_described_and_their_handles_are_the_wrappers_object_ids"
+asserts = "each listed element's handle is the remote object ID of its wrapper, read from the wrapper list by reference without previews into the elements' own object group; no DOM command is sent and no wrapper's own properties are read"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_a_listing_that_is_not_one_wrapper_per_element_is_extraction_failed"
+asserts = "a wrapper list that skips a position answers partial with one extraction_failed issue, lists no element, keeps no handle and detaches its CDP session"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_element_handles_are_released_when_the_page_state_is_replaced"
+asserts = "when a later observe or a navigation replaces the page state, or the session is detached, the elements' object group is released, their CDP session detached and the earlier handles dropped"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_object_releases_that_never_answer_are_bounded_by_the_deadline_and_two_cleanup_steps"
+asserts = "an observation whose object releases are never answered answers timed_out within the deadline plus two cleanup steps, detaches its CDP session and keeps no handle"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_the_main_frame_is_named_by_its_target_never_by_the_frame_tree"
+asserts = "the extraction and the DOM serialization each name the main frame by Target.getTargetInfo and never send Page.getFrameTree"
 
 [[R-G06.negative]]
 test = "tests/unit/browser/test_controller.py::test_a_page_that_left_the_web_is_not_observed"

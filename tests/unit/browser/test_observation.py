@@ -11,6 +11,7 @@ from typing import Any
 
 from grenslan.browser.observation import (
     COLLECT_LIMIT,
+    ELEMENT_PROPERTY,
     EXTRACTION_SCRIPT,
     MAX_ITEMS,
     OPEN_SHADOW_SEARCH_MAX_NODES,
@@ -208,3 +209,16 @@ def test_the_extraction_searches_child_nodes_and_open_shadow_roots_only() -> Non
         assert marker in EXTRACTION_SCRIPT, marker
     for absent in ("TREE_MAX", "nodeValue.length", "attributes[index]"):
         assert absent not in EXTRACTION_SCRIPT, absent
+
+
+def test_each_listed_element_is_wrapped_in_a_plain_object_under_a_non_enumerable_property() -> None:
+    """The node list holds one plain object per listed element, never the element itself, so a CDP reply that
+    names a list entry describes it as "Object" rather than by the element's tag, id and class list. The element
+    sits in a non-enumerable property, which no object preview shows."""
+    assert ELEMENT_PROPERTY == "element"
+    assert (
+        'const wrap = (el) =>\n    Object.defineProperty({}, "element", '
+        "{ value: el, enumerable: false, writable: false });"
+    ) in EXTRACTION_SCRIPT
+    assert "nodes.push(wrap(el));" in EXTRACTION_SCRIPT
+    assert "nodes.push(el)" not in EXTRACTION_SCRIPT
