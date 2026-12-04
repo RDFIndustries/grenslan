@@ -169,7 +169,7 @@ asserts = "a cancellation requested mid-load answers cancelled within seconds of
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_observe_a_real_session_end_to_end"
-asserts = "browser_observe through its handler answers completed with every part, a new ps_ page state and distinct el_ element IDs; the DOM and the screenshot are originals of the page state's browser capture, artifact_get returns bytes whose sha256 and size match each artifact, the PNG is within the screenshot size and pixel limits, and no answer carries the provider's handle"
+asserts = "browser_observe through its handler answers every part, partial and incomplete only through the undetermined shadow-root check, a new ps_ page state and distinct el_ element IDs; the DOM and the screenshot are originals of the page state's browser capture, artifact_get returns bytes whose sha256 and size match each artifact, the PNG is within the screenshot size and pixel limits, and no answer carries the provider's handle"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_hostile_page_text_stays_inert_and_bounded"
@@ -177,15 +177,15 @@ asserts = "a 1 MB page whose rendered text, read in the browser, starts with con
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_lone_surrogates_in_a_page_are_answered_as_replacement_characters"
-asserts = "a real page whose title, text, heading, link and button carry a lone surrogate, which reaches the service as such, is navigated and observed completed, with U+FFFD in its place in the title, text, heading, anchor text and element names, no surrogate in any string, and a result that encodes as UTF-8"
+asserts = "a real page whose title, text, heading, link and button carry a lone surrogate, which reaches the service as such, is navigated, and observed partial with only the undetermined shadow-root check as an issue, with U+FFFD in its place in the title, text, heading, anchor text and element names, no surrogate in any string, and a result that encodes as UTF-8"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page"
-asserts = "a 100 000-node page, a page of 1 000 000 comments, a page with one 64 Mi-character attribute, a 1 000-level-deep page and a 2 000-level-deep page, each in its own session, are observed under the default deadline and answer before that deadline plus the cleanup reserve with no CDP or Playwright text in any issue, and a new session then observes a small page completed; the first four answer partial with the shadow-root check reported undetermined and their sessions then observe a small page completed, the comment and attribute pages within a tenth of the deadline and with the service's peak RSS grown by less than 32 MiB; the 2 000-level page, whose renderer crashes, has its navigation or observation answer interrupted, the navigation within a third of the deadline and the observation within a tenth"
+asserts = "a 100 000-node page, a page of 1 000 000 comments, a page with one 64 Mi-character attribute, a page whose closed shadow root holds 2 000 000 comments, a page whose closed shadow root holds one 300 Mi-character attribute, a page of 25 000 date inputs, a 1 000-level-deep page and a 2 000-level-deep page, each in its own session, are observed under the default deadline and answer before that deadline plus the cleanup reserve with no CDP or Playwright text in any issue, and a new session then observes a small page partial with only the undetermined shadow-root check; all but the 2 000-level page answer partial with the shadow-root check reported undetermined and their sessions then navigate to a small page completed and observe it partial with only that issue, the comment, attribute, closed-root and date pages within a tenth of the deadline and with the service's peak RSS grown by less than 32 MiB; the 2 000-level page, whose renderer crashes, has its navigation or observation answer interrupted, the navigation within a third of the deadline and the observation within a tenth"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_observation.py::test_observe_returns_title_text_headings_links_and_elements"
-asserts = "the controller returns the page's title, text, headings with levels, resolved links and the button, searchbox, combobox and link elements with exactly their role's actions, and keeps a backendNodeId for each listed element under the current page state"
+asserts = "the controller returns the page's title, text, headings with levels, resolved links and the button, searchbox, combobox and link elements with exactly their role's actions, and keeps a backendNodeId for each listed element under the current page state; the answer is partial and incomplete only through the undetermined shadow-root check"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_observation.py::test_hidden_and_disabled_elements_are_skipped"
@@ -200,16 +200,12 @@ test = "tests/integration/browser/test_browser_observation.py::test_a_page_with_
 asserts = "a page with an iframe answers partial with one unsupported_capability issue and complete false, and nothing from inside the frame is observed"
 
 [[R-G06.negative]]
-test = "tests/integration/browser/test_browser_observation.py::test_a_closed_shadow_root_is_reported"
-asserts = "a page with a closed shadow root answers partial with one unsupported_capability issue saying content in shadow roots was not observed, and complete false"
+test = "tests/integration/browser/test_browser_observation.py::test_a_closed_shadow_root_is_reported_undetermined"
+asserts = "a page with a closed shadow root answers partial with one unsupported_capability issue saying whether the page has content in shadow roots could not be determined, and complete false; its light text is observed and the shadow content never appears"
 
 [[R-G06.negative]]
-test = "tests/integration/browser/test_browser_observation.py::test_a_closed_shadow_root_is_found_up_to_the_check_s_bounds"
-asserts = "a page of exactly 25 000 elements, or whose closed shadow root's host is 103 levels deep, is read whole and its closed shadow root reported unobserved; with one element more, or a host 257 levels deep, the read is not made and the check is reported undetermined; a host exactly 256 levels deep is read but the browser cannot serialize the tree, so it is undetermined too; each is partial and incomplete and the shadow content never appears"
-
-[[R-G06.negative]]
-test = "tests/integration/browser/test_browser_observation.py::test_comments_attributes_and_text_count_toward_the_shadow_root_check_s_bounds"
-asserts = "a page of one element of its own and comments up to exactly 50 000 nodes, or with one attribute or one text node bringing it to exactly 8 388 608 characters, is read whole and its closed shadow root reported unobserved; with one comment or one character more the read is not made and the check is reported undetermined; each is partial and incomplete and the shadow content never appears"
+test = "tests/integration/browser/test_browser_observation.py::test_an_open_shadow_root_is_reported_unobserved_within_the_search_bound"
+asserts = "an open shadow root whose host is the first node of the body, or exactly the 50 000th node the search visits, is reported with one unsupported_capability issue saying content in shadow roots was not observed; one whose host is the 50 001st node, or 1 000 000 comments past it, is reported undetermined; each is partial and incomplete and the shadow content never appears"
 
 [[R-G06.negative]]
 test = "tests/unit/browser/test_controller.py::test_a_crashed_page_is_interrupted_at_once_and_its_handle_can_be_detached"
@@ -224,12 +220,12 @@ test = "tests/unit/browser/test_controller.py::test_a_crash_during_a_navigate_st
 asserts = "a renderer crash while a navigation waits on a load that never ends answers interrupted within a second and removes the navigation's listeners"
 
 [[R-G06.negative]]
-test = "tests/unit/browser/test_controller.py::test_a_page_beyond_the_shadow_check_s_bounds_is_never_read_whole"
-asserts = "an extraction reporting more than 25 000 elements, 256 levels, 50 000 nodes or 8 388 608 characters, or a malformed or missing count, never sends DOM.getDocument even when the document has a closed shadow root, and answers partial with the shadow-root check undetermined"
+test = "tests/unit/browser/test_controller.py::test_closed_shadow_roots_are_undetermined_and_the_document_is_never_read"
+asserts = "an extraction that reports no open shadow root, or reports it as anything but true, or carries a small page's node count, sends no DOM command but DOM.describeNode of each listed element, answers partial with the shadow-root check undetermined and complete false, still lists the page's elements, and detaches its CDP session"
 
 [[R-G06.negative]]
 test = "tests/unit/browser/test_controller.py::test_a_page_with_frames_is_never_read_whole"
-asserts = "a page with a frame and a closed shadow root never sends DOM.getDocument, answers partial with one unsupported_capability issue saying content in frames or shadow roots was not observed, and detaches its CDP session"
+asserts = "a page with a frame sends no DOM command but DOM.describeNode of each listed element, answers partial with one unsupported_capability issue saying content in frames or shadow roots was not observed, and detaches its CDP session"
 
 [[R-G06.negative]]
 test = "tests/unit/browser/test_controller.py::test_a_page_that_left_the_web_is_not_observed"

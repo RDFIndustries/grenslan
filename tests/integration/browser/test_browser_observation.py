@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import logging
 import tempfile
 import time
 from collections.abc import AsyncIterator, Callable
@@ -29,13 +28,7 @@ from retrieval_fixtures import limits
 from test_browser_provider import FIXED, Lab, execution, in_lab, lifecycle, open_session
 
 from grenslan.browser.controller import DOM_LIMIT_MESSAGE, UNDETERMINED_MESSAGE, UNOBSERVED_MESSAGE
-from grenslan.browser.observation import (
-    ROLE_ACTIONS,
-    SHADOW_CHECK_MAX_CHARS,
-    SHADOW_CHECK_MAX_DEPTH,
-    SHADOW_CHECK_MAX_ELEMENTS,
-    SHADOW_CHECK_MAX_NODES,
-)
+from grenslan.browser.observation import OPEN_SHADOW_SEARCH_MAX_NODES, ROLE_ACTIONS
 from grenslan.providers.contract import (
     BrowserProfile,
     Navigation,
@@ -58,6 +51,9 @@ SHORT_DEADLINE_S = 3.0
 # A profile whose device pixels are CSS pixels, so a screenshot's size is its clip's.
 UNSCALED = BrowserProfile("unscaled", "chromium", (1280, 720))
 PASSWORD = "hunter2-secret"  # noqa: S105 - a fixture value the observation must never show
+# What an observation of a page without frames or an open shadow root answers besides any issue of its own: closed
+# shadow roots cannot be located with bounded CDP replies, so whether the page has any is undetermined.
+UNDETERMINED = ("partial", [UNDETERMINED_MESSAGE])
 
 
 async def observe(
@@ -126,9 +122,10 @@ def test_observe_returns_title_text_headings_links_and_elements() -> None:
         return observed
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["codes"]) == ("completed", [])
+    assert (result["outcome"], result["codes"]) == ("partial", ["unsupported_capability"])
+    assert result["messages"] == [UNDETERMINED_MESSAGE]
     observation: Observation = result["observation"]
-    assert observation.page.complete is True
+    assert observation.page.complete is False
     assert observation.page.title == "obs"
     assert observation.text is not None
     assert "One" in observation.text
@@ -162,7 +159,7 @@ def test_hidden_and_disabled_elements_are_skipped() -> None:
         return await observe(lab, body)
 
     result = in_lab(scenario)
-    assert result["outcome"] == "completed", result["messages"]
+    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
     assert [element.name for element in result["observation"].elements] == ["Shown"]
 
 
@@ -177,7 +174,7 @@ def test_password_fields_never_show_a_value() -> None:
         return await observe(lab, body)
 
     result = in_lab(scenario)
-    assert result["outcome"] == "completed", result["messages"]
+    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
     observation = result["observation"]
     assert PASSWORD not in repr(observation)
     assert elements_of(observation) == [("textbox", "Password", None, ("press",))]
@@ -201,7 +198,9 @@ def test_a_page_with_an_iframe_is_partially_observed() -> None:
 
 
 @pytest.mark.gate("R-G06")
-def test_a_closed_shadow_root_is_reported() -> None:
+def test_a_closed_shadow_root_is_reported_undetermined() -> None:
+    """A closed shadow root is invisible to the extraction and is never located over CDP, so the page answers
+    partial, with whether it has content in shadow roots undetermined, and its content never appears."""
     body = (
         b'<!doctype html><title>shadow</title><body><p>Light</p><div id="host"></div><script>'
         b"document.getElementById('host').attachShadow({mode: 'closed'}).innerHTML = '<button>Hidden away</button>';"
@@ -213,161 +212,50 @@ def test_a_closed_shadow_root_is_reported() -> None:
 
     result = in_lab(scenario)
     assert (result["outcome"], result["codes"]) == ("partial", ["unsupported_capability"])
-    assert result["messages"] == [UNOBSERVED_MESSAGE]
+    assert result["messages"] == [UNDETERMINED_MESSAGE]
     assert result["observation"].page.complete is False
+    assert "Light" in result["observation"].text
+    assert "Hidden away" not in repr(result["observation"])
 
 
-# The parser makes six elements of this page (html, head, title, body, the host and the script) before the script
-# adds ``wide`` empty divs to the body and nests ``deep`` divs under the body, the innermost of which becomes the
-# host of a closed shadow root. The shadow root's content is invisible to the extraction's count.
-BOUNDED_PAGE = """<!doctype html><title>bounded</title><body><div id="host"></div><script>
-const wide = {wide}, deep = {deep};
-for (let i = 0; i < wide; i++) document.body.appendChild(document.createElement("div"));
-let parent = document.body, host = document.getElementById("host");
-for (let i = 0; i < deep; i++) {{ const div = document.createElement("div"); parent.appendChild(div); parent = div; }}
-parent.appendChild(host);
-host.attachShadow({{mode: "closed"}}).innerHTML = "<button>Hidden away</button>";
+# The parser makes the doctype, html, head, title and its text, body, and the script and its text. The search visits
+# the document's children (the doctype, html), then html's (head, body), then body's (the script, then what the
+# script appends) before head's, so the host it appends after ``comments`` comments is the search's
+# (comments + 6)th node. The host's open shadow root holds a button the observation must not show.
+OPEN_ROOT_PAGE = """<!doctype html><title>open</title><body><script>
+for (let i = 0; i < {comments}; i++) document.body.appendChild(document.createComment(""));
+const host = document.createElement("div");
+document.body.appendChild(host);
+host.attachShadow({{mode: "open"}}).innerHTML = "<button>Hidden away</button>";
 </script></body>"""
-PARSED_ELEMENTS = 6
-# What the controller logs when it does not make the whole-document read for a page beyond the check's bounds.
-NOT_READ_LOG = "the page is too large for the shadow-root check"
+NODES_BEFORE_THE_HOST = 5
 
 
 @pytest.mark.gate("R-G06")
 @pytest.mark.parametrize(
-    ("wide", "deep", "message", "read"),
+    ("comments", "message"),
     [
-        (SHADOW_CHECK_MAX_ELEMENTS - PARSED_ELEMENTS, 0, UNOBSERVED_MESSAGE, True),
-        (SHADOW_CHECK_MAX_ELEMENTS - PARSED_ELEMENTS + 1, 0, UNDETERMINED_MESSAGE, False),
-        (0, 100, UNOBSERVED_MESSAGE, True),
-        (0, SHADOW_CHECK_MAX_DEPTH - 3, UNDETERMINED_MESSAGE, True),
-        (0, SHADOW_CHECK_MAX_DEPTH - 2, UNDETERMINED_MESSAGE, False),
+        (0, UNOBSERVED_MESSAGE),
+        (OPEN_SHADOW_SEARCH_MAX_NODES - NODES_BEFORE_THE_HOST - 1, UNOBSERVED_MESSAGE),
+        (OPEN_SHADOW_SEARCH_MAX_NODES - NODES_BEFORE_THE_HOST, UNDETERMINED_MESSAGE),
+        (1_000_000, UNDETERMINED_MESSAGE),
     ],
-    ids=["at_the_element_bound", "one_element_over", "103_levels", "at_the_depth_bound", "one_level_over"],
+    ids=["first", "at_the_search_bound", "one_node_past_the_bound", "a_million_nodes_past"],
 )
-def test_a_closed_shadow_root_is_found_up_to_the_check_s_bounds(wide: int, deep: int, message: str, read: bool) -> None:
-    """A page of exactly ``SHADOW_CHECK_MAX_ELEMENTS`` elements, or one whose closed shadow root's host is 103 levels
-    deep (html 1, body 2, ``deep`` divs, the host), is read whole and its closed shadow root reported unobserved;
-    one element more, or a host one level deeper than ``SHADOW_CHECK_MAX_DEPTH``, and the read is not made and the
-    check is reported undetermined. A host exactly ``SHADOW_CHECK_MAX_DEPTH`` levels deep is read, but the browser
-    cannot serialize a document tree that deep, so the check is undetermined there too. Either way the observation
-    is partial and incomplete and never shows the shadow root's content. Whether the read was made is taken from
-    the controller's log."""
-    body = BOUNDED_PAGE.format(wide=wide, deep=deep).encode()
+def test_an_open_shadow_root_is_reported_unobserved_within_the_search_bound(comments: int, message: str) -> None:
+    """An open shadow root found within ``OPEN_SHADOW_SEARCH_MAX_NODES`` nodes is reported unobserved; one whose
+    host is the next node past the bound, or far past it, is not found, and the page is reported undetermined.
+    Either way the observation is partial and incomplete and the shadow root's content never appears."""
+    body = OPEN_ROOT_PAGE.format(comments=comments).encode()
 
     async def scenario(lab: Lab) -> dict[str, Any]:
-        records: list[str] = []
-        handler = logging.Handler(logging.INFO)
-        handler.emit = lambda record: records.append(record.getMessage())  # type: ignore[method-assign]
-        logged = logging.getLogger("grenslan.browser.controller")
-        logged.setLevel(logging.INFO)
-        logged.addHandler(handler)
-        try:
-            observed = await observe(lab, body, include=("text",))
-        finally:
-            logged.removeHandler(handler)
-        observed["logs"] = records
-        return observed
+        return await observe(lab, body, include=("text", "elements"))
 
     result = in_lab(scenario)
     assert (result["outcome"], result["codes"]) == ("partial", ["unsupported_capability"])
     assert result["messages"] == [message]
     assert result["observation"].page.complete is False
     assert "Hidden away" not in repr(result["observation"])
-    assert any(NOT_READ_LOG in line for line in result["logs"]) is not read, result["logs"]
-
-
-# The parser makes nine nodes of this page before its script runs: the doctype, html, head, title and its text,
-# body, the host, and the script and its text. The script then appends ``comments`` empty comments to the body,
-# sets a ``data-x`` attribute of ``attribute`` characters on the body when ``attribute`` is positive, appends a
-# text node of ``text`` characters when ``text`` is positive, and gives the host a closed shadow root, whose content
-# the walk cannot see. COUNTED_CHARS gives the characters the walk counts before any of those additions.
-COUNTED_SCRIPT = """
-const comments = {comments}, attribute = {attribute}, text = {text};
-for (let i = 0; i < comments; i++) document.body.appendChild(document.createComment(""));
-if (attribute > 0) document.body.setAttribute("data-x", "a".repeat(attribute));
-if (text > 0) document.body.appendChild(document.createTextNode("a".repeat(text)));
-document.getElementById("host").attachShadow({{mode: "closed"}}).innerHTML = "<button>Hidden away</button>";
-"""
-PARSED_NODES = 9
-
-
-def counted_page(*, comments: int = 0, attribute: int = 0, text: int = 0) -> bytes:
-    script = COUNTED_SCRIPT.format(comments=comments, attribute=attribute, text=text)
-    return f'<!doctype html><title>counted</title><body><div id="host"></div><script>{script}</script></body>'.encode()
-
-
-def counted_chars(script: str) -> int:
-    """The characters the walk counts for ``counted_page`` before its script adds anything: the doctype's name,
-    the element names html, head, title, body, div and script, the title's text, the host's ``id`` attribute and
-    the script's text."""
-    return len("html") + len("htmlheadtitlebodydivscript") + len("counted") + len("idhost") + len(script)
-
-
-def script_of(**counts: int) -> str:
-    return COUNTED_SCRIPT.format(**{"comments": 0, "attribute": 0, "text": 0, **counts})
-
-
-# The attribute's name, data-x, is counted with its value; the text node is counted by its data alone. The digits
-# of each count are part of the script's text, so each value is sized against the script that carries it.
-AT_THE_CHARACTER_BOUND_BY_ATTRIBUTE = (
-    SHADOW_CHECK_MAX_CHARS - len("data-x") - counted_chars(script_of(attribute=8_000_000))
-)
-AT_THE_CHARACTER_BOUND_BY_TEXT = SHADOW_CHECK_MAX_CHARS - counted_chars(script_of(text=8_000_000))
-
-
-@pytest.mark.gate("R-G06")
-@pytest.mark.parametrize(
-    ("counts", "message", "read"),
-    [
-        ({"comments": SHADOW_CHECK_MAX_NODES - PARSED_NODES}, UNOBSERVED_MESSAGE, True),
-        ({"comments": SHADOW_CHECK_MAX_NODES - PARSED_NODES + 1}, UNDETERMINED_MESSAGE, False),
-        ({"attribute": AT_THE_CHARACTER_BOUND_BY_ATTRIBUTE}, UNOBSERVED_MESSAGE, True),
-        ({"attribute": AT_THE_CHARACTER_BOUND_BY_ATTRIBUTE + 1}, UNDETERMINED_MESSAGE, False),
-        ({"text": AT_THE_CHARACTER_BOUND_BY_TEXT}, UNOBSERVED_MESSAGE, True),
-        ({"text": AT_THE_CHARACTER_BOUND_BY_TEXT + 1}, UNDETERMINED_MESSAGE, False),
-    ],
-    ids=[
-        "comments_at_the_node_bound",
-        "comments_one_node_over",
-        "attribute_at_the_character_bound",
-        "attribute_one_character_over",
-        "text_at_the_character_bound",
-        "text_one_character_over",
-    ],
-)
-def test_comments_attributes_and_text_count_toward_the_shadow_root_check_s_bounds(
-    counts: dict[str, int], message: str, read: bool
-) -> None:
-    """A page of one element and many comments, or of one very large attribute or text node, is read whole and its
-    closed shadow root reported unobserved up to ``SHADOW_CHECK_MAX_NODES`` nodes and ``SHADOW_CHECK_MAX_CHARS``
-    characters; one node or one character more and the read is not made and the check is reported undetermined.
-    Whether the read was made is taken from the controller's log."""
-    body = counted_page(**counts)
-    if "comments" not in counts:
-        # The sizes above assume a count of seven digits in the script.
-        assert counted_chars(script_of(**counts)) == counted_chars(script_of(attribute=8_000_000)), counts
-
-    async def scenario(lab: Lab) -> dict[str, Any]:
-        records: list[str] = []
-        handler = logging.Handler(logging.INFO)
-        handler.emit = lambda record: records.append(record.getMessage())  # type: ignore[method-assign]
-        logged = logging.getLogger("grenslan.browser.controller")
-        logged.setLevel(logging.INFO)
-        logged.addHandler(handler)
-        try:
-            observed = await observe(lab, body, include=("headings",))
-        finally:
-            logged.removeHandler(handler)
-        observed["logs"] = records
-        return observed
-
-    result = in_lab(scenario)
-    assert (result["outcome"], result["codes"]) == ("partial", ["unsupported_capability"])
-    assert result["messages"] == [message]
-    assert result["observation"].page.complete is False
-    assert "Hidden away" not in repr(result["observation"])
-    assert any(NOT_READ_LOG in line for line in result["logs"]) is not read, result["logs"]
 
 
 @pytest.mark.gate("R-G06")
@@ -393,7 +281,7 @@ def test_a_page_that_overrides_built_ins_is_still_observed_correctly() -> None:
         return observed
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["codes"]) == ("completed", [])
+    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
     observation = result["observation"]
     assert "FAKE" not in repr(observation)
     assert PASSWORD not in repr(observation)
@@ -461,7 +349,7 @@ def test_a_password_input_with_another_role_is_still_a_textbox() -> None:
         return await observe(lab, body)
 
     result = in_lab(scenario)
-    assert result["outcome"] == "completed", result["messages"]
+    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
     assert PASSWORD not in repr(result["observation"])
     assert elements_of(result["observation"]) == [("textbox", "Secret", None, ("press",))]
 
@@ -481,7 +369,7 @@ def test_hidden_headings_and_links_are_not_reported() -> None:
         return await observe(lab, body)
 
     result = in_lab(scenario)
-    assert result["outcome"] == "completed", result["messages"]
+    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
     observation = result["observation"]
     assert [heading.title for heading in observation.headings] == ["Shown heading"]
     hrefs = [link.original_url for link in observation.links]
@@ -510,7 +398,7 @@ def test_masked_and_password_autocomplete_fields_never_show_a_value() -> None:
         return await observe(lab, body)
 
     result = in_lab(scenario)
-    assert result["outcome"] == "completed", result["messages"]
+    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
     observation = result["observation"]
     assert not any(secret in repr(observation) for secret in secrets)
     assert elements_of(observation) == [
@@ -532,7 +420,7 @@ def test_the_dom_is_the_rendered_dom() -> None:
         return await observe(lab, body, include=("dom",))
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["codes"]) == ("completed", [])
+    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
     observation: Observation = result["observation"]
     assert [item.representation for item in observation.staged] == ["html"]
     ((media_type, data),) = result["staged"]
@@ -557,7 +445,8 @@ def test_the_screenshot_is_a_png_clipped_to_the_limits() -> None:
     ((media_type, data),) = result["staged"]
     assert media_type == "image/png"
     assert png_size(data) == (1280, 3125)
-    assert result["codes"] == ["resource_limit"]
+    assert result["codes"] == ["unsupported_capability", "resource_limit"]
+    assert result["messages"][0] == UNDETERMINED_MESSAGE
     assert result["outcome"] == "partial"
     assert observation.page.complete is False
 
@@ -579,7 +468,7 @@ def test_a_password_value_is_not_in_the_dom() -> None:
         return await observe(lab, body, include=("dom",))
 
     result = in_lab(scenario)
-    assert result["outcome"] == "completed", result["messages"]
+    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
     ((_, data),) = result["staged"]
     assert b'id="pw"' in data
     assert PASSWORD.encode() not in data
@@ -599,7 +488,7 @@ def test_a_dom_of_many_slices_is_byte_identical_to_the_pages_own_serialization()
         return await observe(lab, body, include=("dom",))
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["codes"]) == ("completed", [])
+    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
     ((media_type, data),) = result["staged"]
     assert media_type == "text/html"
     assert len(data) > 2 * 65536
@@ -637,7 +526,7 @@ def test_a_page_script_changing_the_dom_during_the_transfer_does_not_change_the_
         return await observe(lab, body, include=("dom",), resources_for=MutatingResources)
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["codes"]) == ("completed", [])
+    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
     ((_, data),) = result["staged"]
     assert b"MUTATED" not in data
     assert b"a" * 200_000 in data
@@ -662,7 +551,7 @@ def test_a_screenshot_of_a_scaled_profile_stays_within_both_limits_in_device_pix
     assert width <= 1280
     assert height <= 16384
     assert width * height <= pixels
-    assert result["codes"] == ["resource_limit"]
+    assert result["codes"] == ["unsupported_capability", "resource_limit"]
 
 
 @pytest.mark.gate("R-G06")
@@ -677,10 +566,11 @@ def test_a_page_script_that_removes_the_root_element_does_not_stop_the_extractio
     assert observation.text == ""
     assert observation.headings == ()
     assert result["staged"] == []
-    assert sorted(result["codes"]) == ["extraction_failed", "extraction_failed"]
+    assert sorted(result["codes"]) == ["extraction_failed", "extraction_failed", "unsupported_capability"]
     assert sorted(result["messages"]) == [
         "the page has no root element, so its DOM could not be serialized",
         "the page size could not be read",
+        UNDETERMINED_MESSAGE,
     ]
     assert observation.page.complete is False
 
@@ -740,7 +630,7 @@ def test_a_dom_refused_for_its_size_is_reported_by_whichever_limit_refused_it() 
     result = in_lab(scenario)
     # The artifact budget is the smaller: the provider stages without an issue of its own, and the core reports.
     core = result["artifact budget"]
-    assert (core["outcome"], core["provider"]) == ("completed", [])
+    assert (core["outcome"], core["provider"]) == ("partial", [("unsupported_capability", UNDETERMINED_MESSAGE)])
     assert core["core"] == [
         {
             "code": "resource_limit",
@@ -751,7 +641,10 @@ def test_a_dom_refused_for_its_size_is_reported_by_whichever_limit_refused_it() 
     # The staging limit is the smaller: the provider refuses before anything is staged, and says why. The core,
     # which never received the DOM, says only that it was not produced, which cannot contradict the provider.
     controller = result["staging limit"]
-    assert (controller["outcome"], controller["provider"]) == ("partial", [("resource_limit", DOM_LIMIT_MESSAGE)])
+    assert (controller["outcome"], controller["provider"]) == (
+        "partial",
+        [("unsupported_capability", UNDETERMINED_MESSAGE), ("resource_limit", DOM_LIMIT_MESSAGE)],
+    )
     assert controller["core"] == [
         {
             "code": "extraction_failed",

@@ -29,9 +29,11 @@ remote objects of the extraction are released and the CDP session detached
 before ``observe`` answers. ``dom`` is serialized in an isolated world as well (``DOM_SERIALIZE_SCRIPT``), held
 there as one string and read out in slices; ``screenshot`` is taken with Playwright's ``screenshot``, which runs no
 page-controlled code. Both are staged through the context's resources. Frames and shadow roots are not entered; a
-page that has them is reported partially observed. A page that has left the web (``about:blank``, a ``blob:`` or
-an error page, after navigating itself) is not observed. Observation has the same deadline and cancellation as
-navigation.
+page that has frames or an open shadow root is reported partially observed, and every other page partially observed
+with whether it has content in shadow roots undetermined, because closed shadow roots cannot be located with CDP
+replies bounded independently of the page (``observation``), so the document's nodes are never read over CDP.
+A page that has left the web (``about:blank``, a ``blob:`` or an error page, after navigating itself) is not
+observed. Observation has the same deadline and cancellation as navigation.
 
 A page whose renderer crashed is lost, as is one whose browser disconnected: the page's ``crash`` event is
 recorded, a navigation or observation in progress stops waiting and answers ``interrupted`` at once, and so does
@@ -66,10 +68,9 @@ from grenslan.browser.observation import (
     DOM_SLICE_UNITS,
     EXTRACTION_SCRIPT,
     Extraction,
-    has_shadow_roots,
+    has_open_shadow_root,
     parse_extraction,
     screenshot_clip,
-    shadow_check_bounded,
 )
 from grenslan.browser.profiles import ObservedIdentity
 from grenslan.network.policy import NetworkPolicy
@@ -320,12 +321,12 @@ class _ExtractionFailed(Exception):
 
 @dataclass(frozen=True)
 class _Extracted:
-    """The extraction's data by value, each listed node's backendNodeId, and whether the page has shadow roots
-    (None when that could not be determined)."""
+    """The extraction's data by value, each listed node's backendNodeId, and whether the extraction found an open
+    shadow root."""
 
     data: object
     nodes: list[int]
-    shadow: bool | None
+    open_shadow: bool
 
 
 async def _evaluate(cdp: CDPSession, request_args: dict[str, int]) -> tuple[object, list[int]]:
@@ -476,17 +477,6 @@ async def _dom_chunks(
     except Exception:
         transfer.failed = True
         raise
-
-
-async def _shadow_roots(cdp: CDPSession, end: float) -> bool | None:
-    """Whether the page has open or closed shadow roots, asked of the browser; None when it does not answer."""
-    try:
-        async with asyncio.timeout(max(0.0, end - time.monotonic())):
-            document = await _send(cdp, "DOM.getDocument", {"depth": -1, "pierce": True})
-        return has_shadow_roots(document["root"])
-    except Exception as error:  # noqa: BLE001 - reported as undetermined, without the error's text
-        logger.info("browser observation: shadow roots could not be determined (%s)", type(error).__name__)
-        return None
 
 
 async def _chunks(data: bytes) -> AsyncIterator[bytes]:
@@ -882,9 +872,7 @@ class PlaywrightController:
         started = time.monotonic()
         end = started + remaining(context.deadline_monotonic, self._navigation_timeout_s, started)
         try:
-            extracted = await self._extract(
-                page, {"max_chars": request.max_chars, "limit": COLLECT_LIMIT}, end, framed=len(page.frames) > 1
-            )
+            extracted = await self._extract(page, {"max_chars": request.max_chars, "limit": COLLECT_LIMIT}, end)
         except TimeoutError:
             if self._is_lost(handle, page):
                 return _lost()
@@ -896,9 +884,9 @@ class PlaywrightController:
         parsed = parse_extraction(extracted.data) if extracted is not None else None
         if extracted is None or parsed is None:
             issues.append(Issue("extraction_failed", "the page's contents could not be extracted"))
-        elif len(page.frames) > 1 or extracted.shadow is True:
+        elif len(page.frames) > 1 or extracted.open_shadow:
             issues.append(Issue("unsupported_capability", UNOBSERVED_MESSAGE))
-        elif extracted.shadow is None:
+        else:
             issues.append(Issue("unsupported_capability", UNDETERMINED_MESSAGE))
         staged = await self._stage_outputs(handle, page, parsed, request.include, context, end, issues)
         if self._is_lost(handle, page):
@@ -1067,12 +1055,8 @@ class PlaywrightController:
             elements=tuple(elements),
         )
 
-    async def _extract(
-        self, page: Page, request_args: dict[str, int], deadline: float, *, framed: bool
-    ) -> _Extracted | None:
-        """Run the extraction over one CDP session of ``page`` and ask whether the page has shadow roots, when the
-        extraction reports a page within the shadow-root check's bounds; otherwise that is left undetermined. A
-        ``framed`` page is reported partially observed whatever the answer, so it is not asked.
+    async def _extract(self, page: Page, request_args: dict[str, int], deadline: float) -> _Extracted | None:
+        """Run the extraction over one CDP session of ``page``.
 
         None when the browser or the extraction failed; ``TimeoutError`` when the extraction did not answer by
         ``deadline``. Whatever happens, the extraction's remote objects are released and the session detached.
@@ -1088,14 +1072,7 @@ class PlaywrightController:
             except Exception as error:  # noqa: BLE001 - reported as extraction_failed, without the error's text
                 logger.info("a browser observation failed (%s)", type(error).__name__)
                 return None
-            if framed:
-                shadow = None
-            elif shadow_check_bounded(data):
-                shadow = await _shadow_roots(cdp, deadline)
-            else:
-                logger.info("browser observation: the page is too large for the shadow-root check")
-                shadow = None
-            return _Extracted(data, nodes, shadow)
+            return _Extracted(data, nodes, has_open_shadow_root(data))
         finally:
             if cdp is not None:
                 await _cleanup(cdp)
