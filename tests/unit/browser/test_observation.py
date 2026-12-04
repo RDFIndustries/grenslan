@@ -7,6 +7,7 @@ take plain data shaped like what the extraction function and
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from grenslan.browser.observation import (
@@ -190,12 +191,25 @@ def test_screenshot_clip_values() -> None:
     assert screenshot_clip(0, 0, 1.0, (1280, 16384), 10_000_000) == (1, 1, True)
 
 
+def test_screenshot_clip_stays_within_both_bounds_after_rounding_up_device_pixels() -> None:
+    assert screenshot_clip(2000, 30000, 1.5, (1280, 16384), 10_000_000) == (853, 5208, True)
+    assert screenshot_clip(2000, 30000, 1.25, (1280, 16384), 10_000_000) == (1024, 6249, True)
+    for scale in (1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0):
+        for pixels in (1_000_003, 4_000_000, 10_000_000):
+            width, height, cut = screenshot_clip(5000, 40000, scale, (1280, 16384), pixels)
+            device_width, device_height = math.ceil(width * scale), math.ceil(height * scale)
+            assert cut
+            assert device_width <= 1280, (scale, pixels)
+            assert device_height <= 16384, (scale, pixels)
+            assert device_width * device_height <= pixels, (scale, pixels)
+
+
 def test_the_reported_size_is_kept_only_when_it_is_two_positive_integers() -> None:
     assert parse_extraction(payload(size=[1024, 3000])).size == (1024, 3000)  # type: ignore[union-attr]
     for size in ([0, 5], [-1, 5], [1.5, 5], [True, 5], [1], [1, 2, 3], "ab", None, {"w": 1}):
         parsed = parse_extraction(payload(size=size))
         assert parsed is not None
-        assert parsed.size == (1, 1), size
+        assert parsed.size is None, size
     parsed = parse_extraction(payload())
     assert parsed is not None
-    assert parsed.size == (1, 1)
+    assert parsed.size is None

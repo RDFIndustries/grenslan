@@ -27,7 +27,14 @@ from grenslan.browser.controller import (
     context_options,
 )
 from grenslan.browser.engine import ChromiumEngine
-from grenslan.browser.observation import COLLECT_LIMIT, EXTRACTION_SCRIPT
+from grenslan.browser.observation import (
+    COLLECT_LIMIT,
+    DOM_SERIALIZE_SCRIPT,
+    DOM_SIZE_SCRIPT,
+    DOM_SLICE_SCRIPT,
+    DOM_SLICE_UNITS,
+    EXTRACTION_SCRIPT,
+)
 from grenslan.browser.profiles import ObservedIdentity
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
@@ -388,6 +395,25 @@ def extraction() -> dict[str, Any]:
     }
 
 
+def utf8(text: str) -> bytes:
+    """What the browser's TextEncoder makes of ``text``: a lone surrogate becomes U+FFFD."""
+    units = text.encode("utf-16-le", "surrogatepass")
+    return units.decode("utf-16-le", "replace").encode()
+
+
+def slice_of(html: str, start: int, stop: int) -> dict[str, Any]:
+    """What DOM_SLICE_SCRIPT answers for ``html``, over its UTF-16 units: a slice never ends inside a pair."""
+    raw = html.encode("utf-16-le", "surrogatepass")
+    total = len(raw) // 2
+    end = min(stop, total)
+    if end < total and end > start + 1:
+        last = int.from_bytes(raw[2 * (end - 1) : 2 * end], "little")
+        if 0xD800 <= last <= 0xDBFF:
+            end -= 1
+    text = raw[2 * start : 2 * end].decode("utf-16-le", "surrogatepass")
+    return {"text": text, "next": end}
+
+
 class FakeCdp:
     """A CDP session of a scripted page that answers the calls of an observation as Chromium does.
 
@@ -415,6 +441,26 @@ class FakeCdp:
         if method == "Page.createIsolatedWorld":
             return {"executionContextId": 7}
         if method == "Runtime.callFunctionOn":
+            declaration = params["functionDeclaration"]
+            if declaration == DOM_SERIALIZE_SCRIPT:
+                page.dom_calls.append("serialize")
+                if page.dom_failure == "serialize":
+                    raise RuntimeError("Protocol error: secret 10.0.0.1 <p>page text</p>")
+                return {"result": {"type": "object", "objectId": "dom"}}
+            if declaration == DOM_SIZE_SCRIPT:
+                page.dom_calls.append("size")
+                if page.dom_html is None:
+                    return {"result": {"type": "object", "subtype": "null", "value": None}}
+                units = page.dom_html.encode("utf-16-le", "surrogatepass")
+                size = {"length": len(units) // 2, "bytes": len(utf8(page.dom_html))}
+                return {"result": {"type": "object", "value": size}}
+            if declaration == DOM_SLICE_SCRIPT:
+                page.dom_calls.append("slice")
+                if page.dom_failure == "slice":
+                    raise RuntimeError("Protocol error: secret 10.0.0.1 <p>page text</p>")
+                assert page.dom_html is not None
+                start, stop = (argument["value"] for argument in params["arguments"])
+                return {"result": {"type": "object", "value": slice_of(page.dom_html, start, stop)}}
             if "executionContextId" in params:
                 if page.script_error:
                     return {"result": {"type": "object"}, "exceptionDetails": {"text": "Uncaught secret page text"}}
@@ -483,17 +529,14 @@ class ScriptedPage:
         # Seconds the browser takes to create a CDP session for this page.
         self.cdp_session_delay = 0.0
         self.cdp_sessions: list[FakeCdp] = []
-        # What page.content() and page.screenshot() answer or raise, and the screenshot options they were given.
-        self.content_text = "<html><body>rendered</body></html>"
-        self.content_failure: Exception | None = None
+        # The rendered DOM the CDP sessions hold for a DOM request (None: the document has no root element), the
+        # CDP calls of a DOM request, and what page.screenshot() answers or raises.
+        self.dom_html: str | None = "<!DOCTYPE html><html><body>rendered</body></html>"
+        self.dom_failure: str | None = None
+        self.dom_calls: list[str] = []
         self.screenshot_png = b"\x89PNG-bytes"
         self.screenshot_failure: Exception | None = None
         self.screenshots: list[dict[str, Any]] = []
-
-    async def content(self) -> str:
-        if self.content_failure is not None:
-            raise self.content_failure
-        return self.content_text
 
     async def screenshot(self, **options: Any) -> bytes:
         self.screenshots.append(options)
@@ -620,7 +663,10 @@ class Cancel:
 
 
 def execution(
-    seconds: float = 60, cancellation: Cancel | None = None, resources: object | None = None
+    seconds: float = 60,
+    cancellation: Cancel | None = None,
+    resources: object | None = None,
+    max_temp_bytes: int = 10_000_000,
 ) -> ProviderExecutionContext:
     return cast(
         ProviderExecutionContext,
@@ -628,6 +674,7 @@ def execution(
             deadline_monotonic=time.monotonic() + seconds,
             cancellation=Cancel() if cancellation is None else cancellation,
             resources=resources,
+            limits=SimpleNamespace(max_temp_bytes=max_temp_bytes),
         ),
     )
 
@@ -1393,20 +1440,22 @@ class ChunkSizes(CollectingResources):
         return await super().stage(counted(), media_type)
 
 
-async def test_the_dom_is_staged_as_text_html_in_chunks_of_64_kib() -> None:
+async def test_the_dom_is_staged_as_text_html_in_slices_of_64_ki_units() -> None:
     controller, browser = await attached()
     page = await first_page(controller, browser)
-    page.content_text = "<p>é</p>" + "x" * (150 * 1024)
+    page.dom_html = "<p>é</p>" + "x" * (150 * 1024)
     resources = ChunkSizes()
     result = await controller.observe(observation(("dom",)), execution(resources=resources))
 
     assert (result.outcome, result.issues) == ("completed", ())
     assert result.value is not None
     assert [(item.representation, item.staged.media_type) for item in result.value.staged] == [("html", "text/html")]
-    assert resources.staged == [("text/html", page.content_text.encode())]
-    assert resources.sizes[:-1] == [64 * 1024] * (len(resources.sizes) - 1)
-    assert 0 < resources.sizes[-1] <= 64 * 1024
-    assert result.value.staged[0].staged.size_bytes == len(page.content_text.encode())
+    assert resources.staged == [("text/html", page.dom_html.encode())]
+    assert len(resources.sizes) == 3
+    assert resources.sizes[0] == DOM_SLICE_UNITS + 1  # the first slice holds one two-byte character
+    assert page.dom_calls == ["serialize", "size", "slice", "slice", "slice"]
+    assert page.cdp_sessions[-1].detached is True
+    assert result.value.staged[0].staged.size_bytes == len(page.dom_html.encode())
     assert page.screenshots == []
 
 
@@ -1501,7 +1550,7 @@ async def test_a_stage_that_fails_while_reading_drops_the_output_without_an_issu
 async def test_a_failing_serialization_is_extraction_failed() -> None:
     controller, browser = await attached()
     page = await first_page(controller, browser)
-    page.content_failure = RuntimeError("Protocol error: secret 10.0.0.1 <p>page text</p>")
+    page.dom_failure = "serialize"
     resources = CollectingResources()
     result = await controller.observe(observation(("dom", "screenshot")), execution(resources=resources))
 
@@ -1543,3 +1592,131 @@ async def test_a_browser_lost_while_staging_is_interrupted() -> None:
 
     result = await controller.observe(observation(("dom",)), execution(resources=Losing()))
     assert (result.outcome, result.value, codes(result)) == ("interrupted", None, ["interrupted"])
+
+
+async def test_a_dom_over_the_limit_is_refused_and_nothing_is_transferred() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.dom_html = "x" * 1000
+    resources = CollectingResources()
+    result = await controller.observe(
+        observation(("dom", "screenshot")), execution(resources=resources, max_temp_bytes=999)
+    )
+
+    assert result.outcome == "partial"
+    assert [(issue.code, issue.message) for issue in result.issues] == [
+        ("resource_limit", "the rendered DOM is larger than the DOM limit")
+    ]
+    assert page.dom_calls == ["serialize", "size"]
+    assert [media for media, _ in resources.staged] == ["image/png"]
+    assert result.value is not None
+    assert [item.representation for item in result.value.staged] == ["image"]
+    assert all(session.detached for session in page.cdp_sessions)
+
+
+async def test_a_dom_exactly_at_the_limit_is_staged() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.dom_html = "é" * 500
+    resources = CollectingResources()
+    result = await controller.observe(observation(("dom",)), execution(resources=resources, max_temp_bytes=1000))
+    assert (result.outcome, result.issues) == ("completed", ())
+    assert resources.staged == [("text/html", page.dom_html.encode())]
+
+
+async def test_slices_that_add_up_to_more_than_the_limit_stage_nothing_complete() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.dom_html = "x" * (3 * DOM_SLICE_UNITS)
+    resources = CollectingResources()
+
+    original = browser.contexts[0].new_cdp_session
+
+    async def lying(target: Any) -> Any:
+        cdp = await original(target)
+        send = cdp.send
+
+        async def reporting(method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+            answer = await send(method, params)
+            if params and params.get("functionDeclaration") == DOM_SIZE_SCRIPT:
+                answer["result"]["value"]["bytes"] = 10  # the browser under-reports the size
+            return answer
+
+        cast(Any, cdp).send = reporting
+        return cdp
+
+    cast(Any, browser.contexts[0]).new_cdp_session = lying
+    result = await controller.observe(
+        observation(("dom",)), execution(resources=resources, max_temp_bytes=DOM_SLICE_UNITS + 5)
+    )
+
+    assert resources.staged == []
+    assert result.value is not None
+    assert result.value.staged == ()
+    assert [(issue.code, issue.message) for issue in result.issues] == [
+        ("resource_limit", "the rendered DOM is larger than the DOM limit")
+    ]
+
+
+async def test_a_surrogate_pair_at_a_slice_boundary_is_not_split() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.dom_html = "x" * (DOM_SLICE_UNITS - 1) + "\U0001f600" + "y" * 10
+    resources = CollectingResources()
+    result = await controller.observe(observation(("dom",)), execution(resources=resources))
+    assert (result.outcome, result.issues) == ("completed", ())
+    assert resources.staged == [("text/html", page.dom_html.encode())]
+    assert page.dom_calls.count("slice") == 2
+
+
+async def test_a_lone_surrogate_in_the_dom_becomes_a_replacement_character() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.dom_html = "<p>a\ud800b</p>"
+    resources = CollectingResources()
+    result = await controller.observe(observation(("dom",)), execution(resources=resources))
+    assert (result.outcome, result.issues) == ("completed", ())
+    assert resources.staged == [("text/html", "<p>a\ufffdb</p>".encode())]
+
+
+async def test_a_document_without_a_root_element_has_no_dom() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.dom_html = None
+    resources = CollectingResources()
+    result = await controller.observe(observation(("dom",)), execution(resources=resources))
+    assert result.outcome == "partial"
+    assert [(issue.code, issue.message) for issue in result.issues] == [
+        ("extraction_failed", "the rendered DOM could not be serialized")
+    ]
+    assert resources.staged == []
+    assert "slice" not in page.dom_calls
+
+
+async def test_a_failing_slice_is_extraction_failed_and_stages_nothing_complete() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.dom_failure = "slice"
+    resources = CollectingResources()
+    result = await controller.observe(observation(("dom",)), execution(resources=resources))
+    assert result.outcome == "partial"
+    assert [(issue.code, issue.message) for issue in result.issues] == [
+        ("extraction_failed", "the dom could not be serialized")
+    ]
+    assert_no_internal_detail(result)
+    assert resources.staged == []
+    assert all(session.detached for session in page.cdp_sessions)
+
+
+async def test_an_unknown_page_size_is_not_a_one_pixel_screenshot() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.extraction = {**extraction(), "size": None}
+    resources = CollectingResources()
+    result = await controller.observe(observation(("screenshot",)), execution(resources=resources))
+    assert page.screenshots == []
+    assert resources.staged == []
+    assert result.outcome == "partial"
+    assert [(issue.code, issue.message) for issue in result.issues] == [
+        ("extraction_failed", "the page size could not be read")
+    ]

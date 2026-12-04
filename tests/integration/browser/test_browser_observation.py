@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import time
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import pytest
@@ -25,7 +26,13 @@ from test_browser_provider import FIXED, Lab, execution, in_lab, lifecycle, open
 
 from grenslan.browser.controller import UNOBSERVED_MESSAGE
 from grenslan.browser.observation import ROLE_ACTIONS
-from grenslan.providers.contract import BrowserProfile, Navigation, Observation, ObservationRequest
+from grenslan.providers.contract import (
+    BrowserProfile,
+    Navigation,
+    Observation,
+    ObservationRequest,
+    StagedResource,
+)
 
 from browser_fixtures import CollectingResources, png_size
 
@@ -47,6 +54,7 @@ async def observe(
     include: tuple[Any, ...] = EVERYTHING,
     max_screenshot_pixels: int = 10_000_000,
     profile: BrowserProfile = FIXED,
+    resources_for: Callable[[Any], CollectingResources] | None = None,
 ) -> dict[str, Any]:
     """Open a session, load ``body`` and observe it, a second time after ``again_after`` seconds if given."""
     provider, _, controller = lab.provider([profile], max_screenshot_pixels=max_screenshot_pixels)
@@ -57,7 +65,8 @@ async def observe(
         loaded = await controller.navigate(Navigation(session.handle, lab.page("/observed", body), "load"), execution())
         assert loaded.value is not None, loaded.issues
         request = ObservationRequest(session.handle, include, 16000)
-        resources = CollectingResources()
+        page = controller._pages[session.handle]
+        resources = CollectingResources() if resources_for is None else resources_for(page)
         context = dataclasses.replace(execution(), resources=resources)
         if seconds is not None:
             context = dataclasses.replace(context, deadline_monotonic=time.monotonic() + seconds)
@@ -71,6 +80,7 @@ async def observe(
             "observation": result.value,
             "seconds": elapsed,
             "staged": resources.staged,
+            "content": (await page.content()).encode() if "dom" in include else None,
             "elements": dict(controller._elements.get(session.handle, {})),
         }
         if again_after is not None:
@@ -405,3 +415,103 @@ def test_a_password_value_is_not_in_the_dom() -> None:
     ((_, data),) = result["staged"]
     assert b'id="pw"' in data
     assert PASSWORD.encode() not in data
+
+
+DOM_PREFIX = "<!DOCTYPE html><html><head></head><body><p>"
+
+
+@pytest.mark.gate("R-G06")
+def test_a_dom_of_many_slices_is_byte_identical_to_the_pages_own_serialization() -> None:
+    # A surrogate pair at units 65535 and 65536 straddles the end of the first 64 Ki-unit slice.
+    pad = "a" * (65535 - len(DOM_PREFIX))
+    text = pad + "\U0001f600" + "é" * 100_000 + "<&>" + "\U0001f680" * 5000
+    body = ("<!doctype html><body><p>" + text + "</p></body>").encode()
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body, include=("dom",))
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("completed", [])
+    ((media_type, data),) = result["staged"]
+    assert media_type == "text/html"
+    assert len(data) > 2 * 65536
+    assert data == result["content"]
+    assert "\U0001f600".encode() in data
+    assert data.decode().startswith(DOM_PREFIX + pad + "\U0001f600")
+
+
+class MutatingResources(CollectingResources):
+    """Resources whose stage lets the page change its DOM after the first chunk has been read."""
+
+    def __init__(self, page: Any) -> None:
+        super().__init__()
+        self.page = page
+
+    async def stage(self, chunks: AsyncIterator[bytes], media_type: str) -> StagedResource:
+        async def mutating() -> AsyncIterator[bytes]:
+            first = True
+            async for chunk in chunks:
+                yield chunk
+                if first:
+                    first = False
+                    await self.page.evaluate(
+                        "document.body.firstChild.textContent = 'MUTATED'; document.title = 'MUTATED'"
+                    )
+
+        return await super().stage(mutating(), media_type)
+
+
+@pytest.mark.gate("R-G06")
+def test_a_page_script_changing_the_dom_during_the_transfer_does_not_change_the_staged_bytes() -> None:
+    body = ("<!doctype html><title>t</title><body><p>" + "a" * 200_000 + "</p></body>").encode()
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body, include=("dom",), resources_for=MutatingResources)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("completed", [])
+    ((_, data),) = result["staged"]
+    assert b"MUTATED" not in data
+    assert b"a" * 200_000 in data
+    # The page did change afterwards: the mutation was real.
+    assert b"MUTATED" in result["content"]
+
+
+@pytest.mark.gate("R-G06")
+def test_a_screenshot_of_a_scaled_profile_stays_within_both_limits_in_device_pixels() -> None:
+    body = (
+        b"<!doctype html><title>big</title><body style='margin:0'>"
+        b"<div style='width:3000px;height:30000px'>x</div></body>"
+    )
+    pixels = 4_000_000
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body, include=("screenshot",), max_screenshot_pixels=pixels, seconds=60)
+
+    result = in_lab(scenario)
+    ((_, data),) = result["staged"]
+    width, height = png_size(data)
+    assert width <= 1280
+    assert height <= 16384
+    assert width * height <= pixels
+    assert result["codes"] == ["resource_limit"]
+
+
+@pytest.mark.gate("R-G06")
+def test_a_page_script_that_removes_the_root_element_does_not_stop_the_extraction() -> None:
+    body = b"<!doctype html><title>gone</title><body><script>document.documentElement.remove();</script></body>"
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body, include=("text", "headings", "dom", "screenshot"))
+
+    result = in_lab(scenario)
+    observation: Observation = result["observation"]
+    assert observation.text == ""
+    assert observation.headings == ()
+    assert result["staged"] == []
+    assert sorted(result["codes"]) == ["extraction_failed", "extraction_failed"]
+    assert sorted(result["messages"]) == [
+        "the page size could not be read",
+        "the rendered DOM could not be serialized",
+    ]
+    assert observation.page.complete is False

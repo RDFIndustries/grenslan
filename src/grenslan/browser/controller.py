@@ -41,6 +41,7 @@ import asyncio
 import contextlib
 import itertools
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Coroutine, Sequence
 from dataclasses import dataclass, replace
@@ -53,6 +54,10 @@ import anyio
 from grenslan.browser.navigation import refused_hop, remaining, status_issue
 from grenslan.browser.observation import (
     COLLECT_LIMIT,
+    DOM_SERIALIZE_SCRIPT,
+    DOM_SIZE_SCRIPT,
+    DOM_SLICE_SCRIPT,
+    DOM_SLICE_UNITS,
     EXTRACTION_SCRIPT,
     Extraction,
     has_shadow_roots,
@@ -141,6 +146,9 @@ UNDETERMINED_MESSAGE = "whether the page has content in shadow roots could not b
 # The rendered DOM is staged in chunks of this many bytes.
 STAGE_CHUNK_BYTES = 64 * 1024
 DOM_FAILED_MESSAGE = "the dom could not be serialized"
+NO_ROOT_MESSAGE = "the rendered DOM could not be serialized"
+DOM_LIMIT_MESSAGE = "the rendered DOM is larger than the DOM limit"
+SIZE_UNKNOWN_MESSAGE = "the page size could not be read"
 CLIPPED_MESSAGE = "the screenshot was clipped to {width}x{height} CSS pixels by the browser's screenshot limits"
 SCREENSHOT_FAILED_MESSAGE = "the screenshot could not be taken"
 _DATA = "function () { return this.data; }"
@@ -349,6 +357,104 @@ async def _evaluate(cdp: CDPSession, request_args: dict[str, int]) -> tuple[obje
             raise _ExtractionFailed
         nodes.append(backend)
     return data["result"].get("value"), nodes
+
+
+class _DomTooLarge(Exception):
+    """The DOM's slices added up to more than the DOM limit."""
+
+
+@dataclass
+class _DomTransfer:
+    """Why a DOM transfer ended early, for the caller that sees only that staging failed."""
+
+    exceeded: bool = False
+    failed: bool = False
+
+
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _utf8(text: str) -> bytes:
+    """``text`` as UTF-8. A page can put a lone surrogate in a text node; it becomes U+FFFD, as the browser's own
+    encoding does, instead of losing the DOM."""
+    return _LONE_SURROGATE.sub("\ufffd", text).encode()
+
+
+async def _hold_dom(cdp: CDPSession) -> tuple[str, int, int] | None:
+    """Serialize the DOM in an isolated world and hold it there: its object ID, its length in UTF-16 units and
+    its UTF-8 size in bytes. None when the document has no root element."""
+    tree = await _send(cdp, "Page.getFrameTree")
+    world = await _send(
+        cdp,
+        "Page.createIsolatedWorld",
+        {"frameId": tree["frameTree"]["frame"]["id"], "worldName": OBSERVE_WORLD, "grantUniveralAccess": False},
+    )
+    held = await _send(
+        cdp,
+        "Runtime.callFunctionOn",
+        {
+            "functionDeclaration": DOM_SERIALIZE_SCRIPT,
+            "executionContextId": world["executionContextId"],
+            "returnByValue": False,
+            "objectGroup": OBJECT_GROUP,
+        },
+    )
+    if "exceptionDetails" in held or "objectId" not in held.get("result", {}):
+        raise _ExtractionFailed
+    holder = held["result"]["objectId"]
+    sized = await _send(
+        cdp,
+        "Runtime.callFunctionOn",
+        {"functionDeclaration": DOM_SIZE_SCRIPT, "objectId": holder, "returnByValue": True},
+    )
+    if "exceptionDetails" in sized:
+        raise _ExtractionFailed
+    value = sized["result"].get("value")
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise _ExtractionFailed
+    length, size = value.get("length"), value.get("bytes")
+    if type(length) is not int or type(size) is not int or length < 0 or size < 0:
+        raise _ExtractionFailed
+    return holder, length, size
+
+
+async def _dom_chunks(
+    cdp: CDPSession, holder: str, length: int, limit: int, transfer: _DomTransfer
+) -> AsyncIterator[bytes]:
+    """The held DOM as UTF-8, one slice of the browser's string at a time, never more than ``limit`` bytes in all."""
+    start = 0
+    total = 0
+    try:
+        while start < length:
+            answer = await _send(
+                cdp,
+                "Runtime.callFunctionOn",
+                {
+                    "functionDeclaration": DOM_SLICE_SCRIPT,
+                    "objectId": holder,
+                    "arguments": [{"value": start}, {"value": start + DOM_SLICE_UNITS}],
+                    "returnByValue": True,
+                },
+            )
+            value = answer["result"].get("value") if "exceptionDetails" not in answer else None
+            text = value.get("text") if isinstance(value, dict) else None
+            following = value.get("next") if isinstance(value, dict) else None
+            if not isinstance(text, str) or type(following) is not int or not start < following <= length:
+                raise _ExtractionFailed
+            data = _utf8(text)
+            total += len(data)
+            if total > limit:
+                raise _DomTooLarge
+            start = following
+            yield data
+    except _DomTooLarge:
+        transfer.exceeded = True
+        raise
+    except Exception:
+        transfer.failed = True
+        raise
 
 
 async def _shadow_roots(cdp: CDPSession, end: float) -> bool | None:
@@ -788,17 +894,12 @@ class PlaywrightController:
         """
         staged: list[BrowserRepresentation] = []
         if "dom" in include:
-            try:
-                async with asyncio.timeout(max(0.0, end - time.monotonic())):
-                    content = (await page.content()).encode()
-            except Exception as error:  # noqa: BLE001 - reported as extraction_failed, without the error's text
-                logger.info("a browser DOM serialization failed (%s)", type(error).__name__)
-                issues.append(Issue("extraction_failed", DOM_FAILED_MESSAGE))
-            else:
-                found = await self._stage(context, content, "text/html", end)
-                if found is not None:
-                    staged.append(BrowserRepresentation("html", found))
-        if "screenshot" in include and parsed is not None:
+            found = await self._stage_dom(page, context, end, issues)
+            if found is not None:
+                staged.append(BrowserRepresentation("html", found))
+        if "screenshot" in include and parsed is not None and parsed.size is None:
+            issues.append(Issue("extraction_failed", SIZE_UNKNOWN_MESSAGE))
+        elif "screenshot" in include and parsed is not None and parsed.size is not None:
             width, height, cut = screenshot_clip(
                 *parsed.size, self._scales.get(handle, 1.0), self._screenshot_max, self._max_screenshot_pixels
             )
@@ -814,20 +915,59 @@ class PlaywrightController:
                 logger.info("a browser screenshot failed (%s)", type(error).__name__)
                 issues.append(Issue("extraction_failed", SCREENSHOT_FAILED_MESSAGE))
             else:
-                found = await self._stage(context, image, "image/png", end)
+                found = await self._stage(context, _chunks(image), "image/png", end)
                 if found is not None:
                     staged.append(BrowserRepresentation("image", found))
                     if cut:
                         issues.append(Issue("resource_limit", CLIPPED_MESSAGE.format(width=width, height=height)))
         return tuple(staged)
 
-    async def _stage(
-        self, context: ProviderExecutionContext, data: bytes, media_type: str, end: float
+    async def _stage_dom(
+        self, page: Page, context: ProviderExecutionContext, end: float, issues: list[Issue]
     ) -> StagedResource | None:
-        """``data`` staged through the context's resources before ``end``; None when staging refused or failed."""
+        """The rendered DOM, serialized inside the browser and staged slice by slice; None when it was not staged.
+
+        The DOM is held as one string in an isolated world of the page, so the service never receives more than
+        the staging limit (``limits.max_temp_bytes``) and no page script can change it during the transfer. A DOM
+        whose UTF-8 size exceeds the limit is refused before anything is transferred.
+        """
+        limit = context.limits.max_temp_bytes
+        transfer = _DomTransfer()
+        cdp: CDPSession | None = None
+        try:
+            try:
+                async with asyncio.timeout(max(0.0, end - time.monotonic())):
+                    cdp = await self._new_cdp_session(page)
+                    held = await _hold_dom(cdp)
+            except Exception as error:  # noqa: BLE001 - reported as extraction_failed, without the error's text
+                logger.info("a browser DOM serialization failed (%s)", type(error).__name__)
+                issues.append(Issue("extraction_failed", DOM_FAILED_MESSAGE))
+                return None
+            if held is None:
+                issues.append(Issue("extraction_failed", NO_ROOT_MESSAGE))
+                return None
+            holder, length, size = held
+            if size > limit:
+                issues.append(Issue("resource_limit", DOM_LIMIT_MESSAGE))
+                return None
+            found = await self._stage(context, _dom_chunks(cdp, holder, length, limit, transfer), "text/html", end)
+            if found is None:
+                if transfer.exceeded:
+                    issues.append(Issue("resource_limit", DOM_LIMIT_MESSAGE))
+                elif transfer.failed:
+                    issues.append(Issue("extraction_failed", DOM_FAILED_MESSAGE))
+            return found
+        finally:
+            if cdp is not None:
+                await _cleanup(cdp)
+
+    async def _stage(
+        self, context: ProviderExecutionContext, chunks: AsyncIterator[bytes], media_type: str, end: float
+    ) -> StagedResource | None:
+        """``chunks`` staged through the context's resources before ``end``; None when staging refused or failed."""
         try:
             async with asyncio.timeout(max(0.0, end - time.monotonic())):
-                return await context.resources.stage(_chunks(data), media_type)
+                return await context.resources.stage(chunks, media_type)
         except Exception as error:  # noqa: BLE001 - the caller records what it published; no text is kept
             logger.info("staging a browser output failed (%s)", type(error).__name__)
             return None

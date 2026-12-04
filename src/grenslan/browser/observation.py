@@ -156,6 +156,7 @@ EXTRACTION_SCRIPT = """function (args) {
     nodes.push(el);
   }
   const body = document.body ? document.body.innerText : "";
+  const root = document.documentElement;
   return {
     data: {
       title: cut(document.title),
@@ -163,13 +164,40 @@ EXTRACTION_SCRIPT = """function (args) {
       headings,
       links,
       elements,
-      size: [document.documentElement.scrollWidth, document.documentElement.scrollHeight],
+      size: root ? [root.scrollWidth, root.scrollHeight] : null,
     },
     nodes,
   };
 }""".replace("__ROLE_ACTIONS__", json.dumps({role: list(actions) for role, actions in ROLE_ACTIONS.items()})).replace(
     "__STRING_CHARS__", str(STRING_CHARS)
 )
+
+# The rendered DOM is serialized in the isolated world as the doctype followed by the root element's outerHTML,
+# which is what Playwright's page.content() returns, and is held there as one string. The size script reports the
+# string's length in UTF-16 units and its UTF-8 length in bytes (a lone surrogate encodes as U+FFFD, three bytes),
+# or null when the document has no root element. The slice script reads at most ``stop - start`` units from
+# ``start``, one fewer when the slice would end inside a surrogate pair, and says where the next slice starts.
+DOM_SERIALIZE_SCRIPT = """function () {
+  const root = document.documentElement;
+  if (!root) return { html: null };
+  const doctype = document.doctype ? new XMLSerializer().serializeToString(document.doctype) : "";
+  return { html: doctype + root.outerHTML };
+}"""
+DOM_SIZE_SCRIPT = """function () {
+  if (typeof this.html !== "string") return null;
+  return { length: this.html.length, bytes: new TextEncoder().encode(this.html).length };
+}"""
+DOM_SLICE_SCRIPT = """function (start, stop) {
+  const html = this.html;
+  let end = Math.min(stop, html.length);
+  if (end < html.length && end > start + 1) {
+    const last = html.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  }
+  return { text: html.slice(start, end), next: end };
+}"""
+# The rendered DOM is read out of the browser in slices of this many UTF-16 units.
+DOM_SLICE_UNITS = 64 * 1024
 
 _KEYS = frozenset({"title", "text", "headings", "links", "elements"})
 
@@ -184,8 +212,8 @@ class Extraction:
     headings: tuple[tuple[int, str], ...]
     links: tuple[tuple[str, str | None, str], ...]
     elements: tuple[tuple[int, str, str | None, str | None, tuple[str, ...]], ...]
-    # The document's scroll width and height in CSS pixels; (1, 1) when the page did not report a valid size.
-    size: tuple[int, int] = (1, 1)
+    # The document's scroll width and height in CSS pixels; None when the page did not report a valid size.
+    size: tuple[int, int] | None = None
 
 
 def screenshot_clip(
@@ -193,22 +221,29 @@ def screenshot_clip(
 ) -> tuple[int, int, bool]:
     """The clip of a full-page screenshot of a ``width`` x ``height`` page, in CSS pixels, and whether it cut.
 
-    The limits are in device pixels, which are CSS pixels times ``scale``: the worker's ``screenshot_max`` bounds
-    each side and ``max_pixels`` bounds the area. The clip is never smaller than 1 x 1.
+    The limits are in device pixels, which are CSS pixels times ``scale`` rounded up, as the browser rounds them:
+    the worker's ``screenshot_max`` bounds each side and ``max_pixels`` bounds the area. The clip is never
+    smaller than 1 x 1.
     """
     clip_width = max(1, min(width, math.floor(screenshot_max[0] / scale)))
+    while clip_width > 1 and math.ceil(clip_width * scale) > screenshot_max[0]:
+        clip_width -= 1
+    device_width = math.ceil(clip_width * scale)
     clip_height = max(
-        1,
-        min(height, math.floor(screenshot_max[1] / scale), math.floor(max_pixels / (clip_width * scale * scale))),
+        1, min(height, math.floor(screenshot_max[1] / scale), math.floor(max_pixels // device_width / scale))
     )
+    while clip_height > 1 and (
+        math.ceil(clip_height * scale) > screenshot_max[1] or device_width * math.ceil(clip_height * scale) > max_pixels
+    ):
+        clip_height -= 1
     return clip_width, clip_height, (clip_width, clip_height) != (width, height)
 
 
-def _size(value: object) -> tuple[int, int]:
-    """A page's reported ``[width, height]`` when both are positive integers; otherwise (1, 1)."""
+def _size(value: object) -> tuple[int, int] | None:
+    """A page's reported ``[width, height]`` when both are positive integers; otherwise None."""
     if isinstance(value, list) and len(value) == 2 and all(type(side) is int and side > 0 for side in value):
         return value[0], value[1]
-    return 1, 1
+    return None
 
 
 def _optional_str(value: object) -> tuple[bool, str | None]:
