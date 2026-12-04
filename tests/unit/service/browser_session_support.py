@@ -25,7 +25,7 @@ PROFILE = pc.BrowserProfile("desktop", "chromium", (1280, 800))
 PAGE_STATE = "p1"
 """The provider-internal page state every fake navigation answers with."""
 OBSERVED_AT = "2026-12-02T10:00:00Z"
-OBSERVED_PAGE_STATE = "p2"
+OBSERVED_PAGE_STATE = "provider.page.2"
 """The provider-internal page state of the fake's default observation."""
 LIFETIME_MS = 300_000
 WALL = 1_800_000_000.0
