@@ -16,7 +16,11 @@ password field is a ``type=password`` input, a text-entry input whose
 computed ``-webkit-text-security`` masks it; its value is never read.
 
 ``has_shadow_roots`` reads a CDP ``DOM.getDocument(depth=-1, pierce=True)``
-tree, which also shows closed shadow roots that no page script can see.
+tree, which also shows closed shadow roots that no page script can see. That
+read returns the whole document at once, so it is made only for a page within
+``SHADOW_CHECK_MAX_ELEMENTS`` and ``SHADOW_CHECK_MAX_DEPTH``: the extraction
+counts the page's elements and their deepest nesting with a walk that stops as
+soon as either bound is passed, and ``shadow_check_bounded`` reads that count.
 
 This module needs neither Playwright nor a browser.
 """
@@ -38,6 +42,13 @@ COLLECT_LIMIT = MAX_ITEMS + 1
 # sees which values exceed them; it only keeps a hostile page from sending arbitrarily long strings.
 STRING_CHARS = 8192
 
+# The whole-document shadow-root check is made only for a page of at most this many elements, nested at most this
+# many levels deep (the root element is level 1). Above either, a page of 100 000 elements took about 114 MiB of
+# the service's memory for the read and a page 2 000 levels deep made the browser stop answering the session, so
+# the check is not made and the observation reports that it could not determine whether there are shadow roots.
+SHADOW_CHECK_MAX_ELEMENTS = 25_000
+SHADOW_CHECK_MAX_DEPTH = 256
+
 ROLE_ACTIONS: Mapping[str, tuple[str, ...]] = {
     "link": ("click",),
     "button": ("click",),
@@ -57,9 +68,12 @@ _HEADING_LEVELS = range(1, 7)
 # Called with Runtime.callFunctionOn in the isolated world, with one argument {max_chars, limit}. It returns
 # {data, nodes}: data is plain JSON, read back by value; nodes are the listed elements, aligned with
 # data.elements, read back by reference so the controller can keep each one's backendNodeId.
-EXTRACTION_SCRIPT = """function (args) {
+EXTRACTION_SCRIPT = (
+    """function (args) {
   const ROLE_ACTIONS = __ROLE_ACTIONS__;
   const STRING_CHARS = __STRING_CHARS__;
+  const TREE_MAX_ELEMENTS = __TREE_MAX_ELEMENTS__;
+  const TREE_MAX_DEPTH = __TREE_MAX_DEPTH__;
   const INPUT_ROLES = {
     text: "textbox", email: "textbox", tel: "textbox", url: "textbox", password: "textbox",
     search: "searchbox", checkbox: "checkbox", radio: "radio",
@@ -155,6 +169,29 @@ EXTRACTION_SCRIPT = """function (args) {
     });
     nodes.push(el);
   }
+  // The page's elements, its open shadow roots' included, counted with their deepest nesting. The walk counts
+  // an element when it is queued and stops as soon as either bound is passed, so it never visits more than
+  // TREE_MAX_ELEMENTS + 1 elements however large the page is.
+  const treeOf = (root) => {
+    if (root === null) return { elements: 0, depth: 0 };
+    let elements = 1;
+    let deepest = 1;
+    const pending = [[root, 1]];
+    while (pending.length > 0) {
+      const [el, depth] = pending.pop();
+      if (depth > deepest) deepest = depth;
+      if (deepest > TREE_MAX_DEPTH) break;
+      const parents = el.shadowRoot ? [el.shadowRoot, el] : [el];
+      for (const parent of parents) {
+        for (let child = parent.firstElementChild; child !== null; child = child.nextElementSibling) {
+          elements += 1;
+          if (elements > TREE_MAX_ELEMENTS) return { elements, depth: deepest };
+          pending.push([child, depth + 1]);
+        }
+      }
+    }
+    return { elements, depth: deepest };
+  };
   const body = document.body ? document.body.innerText : "";
   const root = document.documentElement;
   return {
@@ -165,11 +202,14 @@ EXTRACTION_SCRIPT = """function (args) {
       links,
       elements,
       size: root ? [root.scrollWidth, root.scrollHeight] : null,
+      tree: treeOf(root),
     },
     nodes,
   };
-}""".replace("__ROLE_ACTIONS__", json.dumps({role: list(actions) for role, actions in ROLE_ACTIONS.items()})).replace(
-    "__STRING_CHARS__", str(STRING_CHARS)
+}""".replace("__ROLE_ACTIONS__", json.dumps({role: list(actions) for role, actions in ROLE_ACTIONS.items()}))
+    .replace("__STRING_CHARS__", str(STRING_CHARS))
+    .replace("__TREE_MAX_ELEMENTS__", str(SHADOW_CHECK_MAX_ELEMENTS))
+    .replace("__TREE_MAX_DEPTH__", str(SHADOW_CHECK_MAX_DEPTH))
 )
 
 # The rendered DOM is serialized in the isolated world as the doctype followed by the root element's outerHTML,
@@ -317,6 +357,18 @@ def parse_extraction(data: object) -> Extraction | None:
         ),
         size=_size(data.get("size")),
     )
+
+
+def shadow_check_bounded(data: object) -> bool:
+    """Whether the extraction's ``data`` reports a page within ``SHADOW_CHECK_MAX_ELEMENTS`` elements and
+    ``SHADOW_CHECK_MAX_DEPTH`` levels. Anything else, a missing or malformed count included, is not within them."""
+    tree = data.get("tree") if isinstance(data, Mapping) else None
+    if not isinstance(tree, Mapping):
+        return False
+    elements, depth = tree.get("elements"), tree.get("depth")
+    if type(elements) is not int or type(depth) is not int:
+        return False
+    return 0 <= elements <= SHADOW_CHECK_MAX_ELEMENTS and 0 <= depth <= SHADOW_CHECK_MAX_DEPTH
 
 
 def has_shadow_roots(document: Mapping[str, Any]) -> bool:

@@ -63,6 +63,7 @@ from grenslan.browser.observation import (
     has_shadow_roots,
     parse_extraction,
     screenshot_clip,
+    shadow_check_bounded,
 )
 from grenslan.browser.profiles import ObservedIdentity
 from grenslan.network.policy import NetworkPolicy
@@ -1020,7 +1021,8 @@ class PlaywrightController:
         )
 
     async def _extract(self, page: Page, request_args: dict[str, int], deadline: float) -> _Extracted | None:
-        """Run the extraction over one CDP session of ``page`` and ask whether the page has shadow roots.
+        """Run the extraction over one CDP session of ``page`` and ask whether the page has shadow roots, when the
+        extraction reports a page within the shadow-root check's bounds; otherwise that is left undetermined.
 
         None when the browser or the extraction failed; ``TimeoutError`` when the extraction did not answer by
         ``deadline``. Whatever happens, the extraction's remote objects are released and the session detached.
@@ -1036,7 +1038,11 @@ class PlaywrightController:
             except Exception as error:  # noqa: BLE001 - reported as extraction_failed, without the error's text
                 logger.info("a browser observation failed (%s)", type(error).__name__)
                 return None
-            shadow = await _shadow_roots(cdp, deadline)
+            if shadow_check_bounded(data):
+                shadow = await _shadow_roots(cdp, deadline)
+            else:
+                logger.info("browser observation: the page is too large for the shadow-root check")
+                shadow = None
             return _Extracted(data, nodes, shadow)
         finally:
             if cdp is not None:

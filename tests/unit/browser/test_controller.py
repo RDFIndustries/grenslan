@@ -34,6 +34,8 @@ from grenslan.browser.observation import (
     DOM_SLICE_SCRIPT,
     DOM_SLICE_UNITS,
     EXTRACTION_SCRIPT,
+    SHADOW_CHECK_MAX_DEPTH,
+    SHADOW_CHECK_MAX_ELEMENTS,
 )
 from grenslan.browser.profiles import ObservedIdentity
 from grenslan.network.policy import NetworkPolicy
@@ -392,6 +394,7 @@ def extraction() -> dict[str, Any]:
             {"role": "button", "name": "Go", "text": "Go", "actions": ["click"], "password": False},
         ],
         "size": [1024, 2000],
+        "tree": {"elements": 12, "depth": 5},
     }
 
 
@@ -1258,6 +1261,55 @@ async def test_a_page_with_a_shadow_root_is_reported_partially_observed() -> Non
     assert result.issues[0].message == "content in frames or shadow roots was not observed"
     assert result.value is not None
     assert result.value.page.complete is False
+    getdocument = [params for method, params in page.cdp_sessions[0].sent if method == "DOM.getDocument"]
+    assert getdocument == [{"depth": -1, "pierce": True}]
+
+
+@pytest.mark.gate("R-G06")
+@pytest.mark.parametrize(
+    "tree",
+    [
+        {"elements": SHADOW_CHECK_MAX_ELEMENTS + 1, "depth": 3},
+        {"elements": 300, "depth": SHADOW_CHECK_MAX_DEPTH + 1},
+        {"elements": "many", "depth": 3},
+        None,
+    ],
+    ids=["over_the_element_bound", "over_the_depth_bound", "malformed_count", "no_count"],
+)
+async def test_a_page_beyond_the_shadow_check_s_bounds_is_never_read_whole(tree: dict[str, Any] | None) -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.extraction = {**extraction(), "tree": tree}
+    page.document = {
+        "nodeName": "#document",
+        "children": [{"nodeName": "DIV", "shadowRoots": [{"shadowRootType": "closed", "children": []}]}],
+    }
+    result = await controller.observe(observation(), execution())
+
+    assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability"])
+    assert result.issues[0].message == "whether the page has content in shadow roots could not be determined"
+    assert result.value is not None
+    assert result.value.page.complete is False
+    assert len(result.value.elements) == 2
+    assert "DOM.getDocument" not in page.cdp_sessions[0].methods()
+    assert page.cdp_sessions[0].detached
+
+
+async def test_a_page_at_the_shadow_check_s_bounds_is_read_whole() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.extraction = {
+        **extraction(),
+        "tree": {"elements": SHADOW_CHECK_MAX_ELEMENTS, "depth": SHADOW_CHECK_MAX_DEPTH},
+    }
+    page.document = {
+        "nodeName": "#document",
+        "children": [{"nodeName": "DIV", "shadowRoots": [{"shadowRootType": "closed", "children": []}]}],
+    }
+    result = await controller.observe(observation(), execution())
+
+    assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability"])
+    assert result.issues[0].message == "content in frames or shadow roots was not observed"
     getdocument = [params for method, params in page.cdp_sessions[0].sent if method == "DOM.getDocument"]
     assert getdocument == [{"depth": -1, "pierce": True}]
 

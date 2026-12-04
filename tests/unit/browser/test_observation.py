@@ -1,6 +1,6 @@
 """The extraction's data is parsed as untrusted, and shadow roots are found in a CDP document tree.
 
-These tests need no browser: ``parse_extraction`` and ``has_shadow_roots``
+These tests need no browser: ``parse_extraction``, ``shadow_check_bounded`` and ``has_shadow_roots``
 take plain data shaped like what the extraction function and
 ``DOM.getDocument`` return.
 """
@@ -15,10 +15,13 @@ from grenslan.browser.observation import (
     EXTRACTION_SCRIPT,
     MAX_ITEMS,
     ROLE_ACTIONS,
+    SHADOW_CHECK_MAX_DEPTH,
+    SHADOW_CHECK_MAX_ELEMENTS,
     Extraction,
     has_shadow_roots,
     parse_extraction,
     screenshot_clip,
+    shadow_check_bounded,
 )
 
 
@@ -213,3 +216,28 @@ def test_the_reported_size_is_kept_only_when_it_is_two_positive_integers() -> No
     parsed = parse_extraction(payload())
     assert parsed is not None
     assert parsed.size is None
+
+
+def test_the_shadow_check_is_bounded_by_the_extraction_s_count() -> None:
+    within = {"elements": SHADOW_CHECK_MAX_ELEMENTS, "depth": SHADOW_CHECK_MAX_DEPTH}
+    assert shadow_check_bounded(payload(tree=within))
+    assert shadow_check_bounded(payload(tree={"elements": 0, "depth": 0}))
+    for tree in (
+        {"elements": SHADOW_CHECK_MAX_ELEMENTS + 1, "depth": 1},
+        {"elements": 1, "depth": SHADOW_CHECK_MAX_DEPTH + 1},
+        {"elements": -1, "depth": 1},
+        {"elements": True, "depth": 1},
+        {"elements": 1.0, "depth": 1},
+        {"elements": 1},
+        [1, 1],
+        None,
+    ):
+        assert not shadow_check_bounded(payload(tree=tree)), tree
+    assert not shadow_check_bounded(payload())
+    assert not shadow_check_bounded(None)
+
+
+def test_the_extraction_carries_the_shadow_check_s_bounds() -> None:
+    assert f"const TREE_MAX_ELEMENTS = {SHADOW_CHECK_MAX_ELEMENTS};" in EXTRACTION_SCRIPT
+    assert f"const TREE_MAX_DEPTH = {SHADOW_CHECK_MAX_DEPTH};" in EXTRACTION_SCRIPT
+    assert "__TREE_MAX" not in EXTRACTION_SCRIPT

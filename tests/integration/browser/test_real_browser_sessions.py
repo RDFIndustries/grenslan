@@ -1121,7 +1121,8 @@ def hostile_page() -> bytes:
 def test_hostile_page_text_stays_inert_and_bounded() -> None:
     """A page of about 1 MB with control characters, script-looking text and 500 links, observed with
     ``max_chars`` 1000, answers partial with a ``resource_limit`` issue: its text has at most 1000 characters,
-    no string carries a control character, 200 links are listed and ``omitted`` is true.
+    no string carries a control character, 200 links are listed and ``omitted`` is true. The page's own rendered
+    text, read in the browser, does start with the control characters, so the observation removed them.
     """
 
     async def scenario(lab: Lab) -> dict[str, Any]:
@@ -1130,10 +1131,17 @@ def test_hostile_page_text_stays_inert_and_bounded() -> None:
             session_id = await running.open(APP_A)
             navigated = await running.navigate(APP_A, session_id, url, selector=None)
             assert navigated["status"] == "completed", navigated
+            page = running.provider._controller._pages[running.launched[0]]
+            rendered = await page.evaluate("document.body.innerText.slice(0, 64)")
             observed = await running.observe(APP_A, session_id, max_chars=1000)
-            return {"observed": observed, "limit": running.config.data["limits"]["max_output_bytes"]}
+            return {
+                "observed": observed,
+                "rendered": rendered,
+                "limit": running.config.data["limits"]["max_output_bytes"],
+            }
 
     result = in_lab(scenario)
+    assert result["rendered"].startswith("\x01\x1b[31m\x07"), result["rendered"]
     observed = result["observed"]
     assert observed["status"] == "partial"
     assert "resource_limit" in [issue["code"] for issue in observed["issues"]]
@@ -1147,20 +1155,16 @@ def test_hostile_page_text_stays_inert_and_bounded() -> None:
     assert len(json.dumps(observation).encode()) <= result["limit"]
 
 
-# Adds a button two seconds after load, once the first observation has been made.
-MUTATING_PAGE = (
-    b"<!doctype html><title>mutating</title><body><button>Early</button><script>"
-    b"addEventListener('load', () => setTimeout(() => { const b = document.createElement('button');"
-    b" b.textContent = 'Late'; document.body.appendChild(b); }, 2000));"
-    b"</script></body>"
-)
-MUTATION_WAIT_S = 3.0
+MUTATING_PAGE = b"<!doctype html><title>mutating</title><body><button>Early</button></body>"
+# Run in the page between the two observations.
+MUTATION = "() => { const b = document.createElement('button'); b.textContent = 'Late'; document.body.appendChild(b); }"
 
 
 @pytest.mark.gate("R-G07")
-def test_a_mutation_invalidates_the_previous_element_ids() -> None:
-    """After the page changes itself and is observed again, the first observation's element IDs are
-    ``stale_handle``, presented with either page state, while the second observation's resolve to a handle.
+def test_a_new_observation_invalidates_earlier_element_ids_and_shows_a_mutation() -> None:
+    """After the page is changed and observed again, the second observation lists the added element, and the first
+    observation's element IDs are ``stale_handle``, presented with either page state, while the second
+    observation's resolve to a handle.
     """
 
     async def scenario(lab: Lab) -> dict[str, Any]:
@@ -1170,7 +1174,7 @@ def test_a_mutation_invalidates_the_previous_element_ids() -> None:
             navigated = await running.navigate(APP_A, session_id, url, selector=None)
             assert navigated["status"] == "completed", navigated
             first = await running.observe(APP_A, session_id)
-            await asyncio.sleep(MUTATION_WAIT_S)
+            await running.provider._controller._pages[running.launched[0]].evaluate(MUTATION)
             second = await running.observe(APP_A, session_id)
             first_state, second_state = (
                 first["result"]["page"]["page_state_id"],
@@ -1274,18 +1278,19 @@ def test_a_retained_screenshot_outlives_the_session() -> None:
     assert png_size(after["data"])[0] > 0
 
 
-# A script builds each page as it is parsed, so the page is complete at load; the shadow-root check reads the whole
-# document from the browser.
+# A script builds each page as it is parsed, so the page is complete at load. Each is beyond the shadow-root
+# check's bounds (SHADOW_CHECK_MAX_ELEMENTS, SHADOW_CHECK_MAX_DEPTH), so the whole document is never read. A page
+# nested 2 000 levels deep crashes the browser's renderer by itself, whether or not it is observed.
 WIDE_PAGE = b"""<!doctype html><title>wide</title><body><script>
 const nodes = document.createDocumentFragment();
 for (let index = 0; index < 100000; index++) nodes.appendChild(document.createElement('div'));
 document.body.appendChild(nodes);
 </script></body>"""
-DEEP_PAGE = b"""<!doctype html><title>deep</title><body><script>
+DEEP_PAGE = """<!doctype html><title>deep</title><body><script>
 let parent = document.body;
-for (let level = 0; level < 2000; level++) {
+for (let level = 0; level < {levels}; level++) {{
   const div = document.createElement('div'); parent.appendChild(div); parent = div;
-}
+}}
 </script></body>"""
 # Text that would show CDP or Playwright error detail in an issue message.
 INTERNAL_TEXT = ("Protocol error", "DOM.", "Runtime.", "Page.", "CDP", "Target", "backendNodeId", "Playwright")
@@ -1295,13 +1300,17 @@ CLEANUP_RESERVE_S = 2 * CDP_CLEANUP_S
 
 @pytest.mark.gate("R-G06")
 def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
-    """Pages of 100 000 ``div`` nodes and of ``div``s nested 2 000 levels deep, each in its own session, are observed
-    with the default deadline, which each answers before the deadline plus the cleanup reserve, with no CDP text in
-    any issue; a new session then observes a small page completed.
+    """Pages of 100 000 ``div`` nodes, of ``div``s nested 1 000 levels deep and of ``div``s nested 2 000 levels deep,
+    each in its own session, are observed with the default deadline, and each answers before the deadline plus the
+    cleanup reserve with no CDP text in any issue; a new session then observes a small page completed. The first
+    two answer partial, reporting that whether the page has content in shadow roots could not be determined, and
+    the same session then navigates to and observes a small page completed. The 2 000-level page's renderer
+    crashes as it loads, so its outcomes are only printed.
 
     For each page the navigation and observe outcomes, whether the shadow-root check answered (or no observation was
-    returned at all), the observe's duration, the change in this process's peak RSS and what the same session answers
-    for a small page afterwards are printed for the record.
+    returned at all), the observe's duration, the change in the peak RSS of the Python process running the service
+    (the Playwright driver's own memory is not counted) and what the same session answers for a small page
+    afterwards are printed for the record.
     """
 
     async def probe(running: Service, url: str, small: str) -> dict[str, Any]:
@@ -1335,14 +1344,17 @@ def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
         }
 
     async def scenario(lab: Lab) -> dict[str, Any]:
-        wide, deep = lab.page("/wide", WIDE_PAGE), lab.page("/deep", DEEP_PAGE)
+        wide = lab.page("/wide", WIDE_PAGE)
+        deep = lab.page("/deep", DEEP_PAGE.format(levels=1000).encode())
+        deeper = lab.page("/deeper", DEEP_PAGE.format(levels=2000).encode())
         small = lab.page("/small", OBSERVED_PAGE)
         async with service(lab, navigable=True) as running:
             deadline = min(
                 running.providers.timeout_seconds(PROVIDER), running.provider._controller._navigation_timeout_s
             )
             probes = {"100000 nodes": await probe(running, wide, small)}
-            probes["2000 levels"] = await probe(running, deep, small)
+            probes["1000 levels"] = await probe(running, deep, small)
+            probes["2000 levels"] = await probe(running, deeper, small)
             session_id = await running.open(APP_A)
             navigated = await running.navigate(APP_A, session_id, small, selector=None)
             following = await running.observe(APP_A, session_id)
@@ -1356,5 +1368,10 @@ def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
         assert measured["seconds"] < result["deadline"] + CLEANUP_RESERVE_S, (page, measured)
         leaked = [message for message in measured["messages"] if any(text in message for text in INTERNAL_TEXT)]
         assert leaked == [], (page, measured)
+    for page in ("100000 nodes", "1000 levels"):
+        measured = result["probes"][page]
+        assert (measured["navigate"], measured["observe"]) == ("completed", "partial"), (page, measured)
+        assert measured["shadow_check"] == "could not be determined", (page, measured)
+        assert measured["same_session_then"] == ["completed", "completed"], (page, measured)
     assert result["navigated"]["status"] == "completed", result["navigated"]
     assert (result["following"]["status"], result["following"]["issues"]) == ("completed", []), result["following"]

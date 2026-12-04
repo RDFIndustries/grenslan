@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
 import tempfile
 import time
 from collections.abc import AsyncIterator, Callable
@@ -27,8 +28,8 @@ import pytest
 from retrieval_fixtures import limits
 from test_browser_provider import FIXED, Lab, execution, in_lab, lifecycle, open_session
 
-from grenslan.browser.controller import DOM_LIMIT_MESSAGE, UNOBSERVED_MESSAGE
-from grenslan.browser.observation import ROLE_ACTIONS
+from grenslan.browser.controller import DOM_LIMIT_MESSAGE, UNDETERMINED_MESSAGE, UNOBSERVED_MESSAGE
+from grenslan.browser.observation import ROLE_ACTIONS, SHADOW_CHECK_MAX_DEPTH, SHADOW_CHECK_MAX_ELEMENTS
 from grenslan.providers.contract import (
     BrowserProfile,
     Navigation,
@@ -208,6 +209,66 @@ def test_a_closed_shadow_root_is_reported() -> None:
     assert (result["outcome"], result["codes"]) == ("partial", ["unsupported_capability"])
     assert result["messages"] == [UNOBSERVED_MESSAGE]
     assert result["observation"].page.complete is False
+
+
+# The parser makes six elements of this page (html, head, title, body, the host and the script) before the script
+# adds ``wide`` empty divs to the body and nests ``deep`` divs under the body, the innermost of which becomes the
+# host of a closed shadow root. The shadow root's content is invisible to the extraction's count.
+BOUNDED_PAGE = """<!doctype html><title>bounded</title><body><div id="host"></div><script>
+const wide = {wide}, deep = {deep};
+for (let i = 0; i < wide; i++) document.body.appendChild(document.createElement("div"));
+let parent = document.body, host = document.getElementById("host");
+for (let i = 0; i < deep; i++) {{ const div = document.createElement("div"); parent.appendChild(div); parent = div; }}
+parent.appendChild(host);
+host.attachShadow({{mode: "closed"}}).innerHTML = "<button>Hidden away</button>";
+</script></body>"""
+PARSED_ELEMENTS = 6
+# What the controller logs when it does not make the whole-document read for a page beyond the check's bounds.
+NOT_READ_LOG = "the page is too large for the shadow-root check"
+
+
+@pytest.mark.gate("R-G06")
+@pytest.mark.parametrize(
+    ("wide", "deep", "message", "read"),
+    [
+        (SHADOW_CHECK_MAX_ELEMENTS - PARSED_ELEMENTS, 0, UNOBSERVED_MESSAGE, True),
+        (SHADOW_CHECK_MAX_ELEMENTS - PARSED_ELEMENTS + 1, 0, UNDETERMINED_MESSAGE, False),
+        (0, 100, UNOBSERVED_MESSAGE, True),
+        (0, SHADOW_CHECK_MAX_DEPTH - 3, UNDETERMINED_MESSAGE, True),
+        (0, SHADOW_CHECK_MAX_DEPTH - 2, UNDETERMINED_MESSAGE, False),
+    ],
+    ids=["at_the_element_bound", "one_element_over", "103_levels", "at_the_depth_bound", "one_level_over"],
+)
+def test_a_closed_shadow_root_is_found_up_to_the_check_s_bounds(wide: int, deep: int, message: str, read: bool) -> None:
+    """A page of exactly ``SHADOW_CHECK_MAX_ELEMENTS`` elements, or one whose closed shadow root's host is 103 levels
+    deep (html 1, body 2, ``deep`` divs, the host), is read whole and its closed shadow root reported unobserved;
+    one element more, or a host one level deeper than ``SHADOW_CHECK_MAX_DEPTH``, and the read is not made and the
+    check is reported undetermined. A host exactly ``SHADOW_CHECK_MAX_DEPTH`` levels deep is read, but the browser
+    cannot serialize a document tree that deep, so the check is undetermined there too. Either way the observation
+    is partial and incomplete and never shows the shadow root's content. Whether the read was made is taken from
+    the controller's log."""
+    body = BOUNDED_PAGE.format(wide=wide, deep=deep).encode()
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        records: list[str] = []
+        handler = logging.Handler(logging.INFO)
+        handler.emit = lambda record: records.append(record.getMessage())  # type: ignore[method-assign]
+        logged = logging.getLogger("grenslan.browser.controller")
+        logged.setLevel(logging.INFO)
+        logged.addHandler(handler)
+        try:
+            observed = await observe(lab, body, include=("text",))
+        finally:
+            logged.removeHandler(handler)
+        observed["logs"] = records
+        return observed
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("partial", ["unsupported_capability"])
+    assert result["messages"] == [message]
+    assert result["observation"].page.complete is False
+    assert "Hidden away" not in repr(result["observation"])
+    assert any(NOT_READ_LOG in line for line in result["logs"]) is not read, result["logs"]
 
 
 @pytest.mark.gate("R-G06")

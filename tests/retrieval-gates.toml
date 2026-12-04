@@ -173,11 +173,11 @@ asserts = "browser_observe through its handler answers completed with every part
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_hostile_page_text_stays_inert_and_bounded"
-asserts = "a 1 MB page with control characters, script-looking text and 500 links observed with max_chars 1000 answers partial with resource_limit: the text has at most 1000 characters, no string of the result carries a control character, script-looking text stays text, 200 links are listed, omitted is true, the page state is incomplete and the result fits max_output_bytes"
+asserts = "a 1 MB page whose rendered text, read in the browser, starts with control characters, with script-looking text and 500 links, observed with max_chars 1000 answers partial with resource_limit: the text has at most 1000 characters, no string of the result carries a control character, script-looking text stays text, 200 links are listed, omitted is true, the page state is incomplete and the result fits max_output_bytes"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page"
-asserts = "a 100 000-node page and a 2 000-level-deep page, each in its own session, are observed under the default deadline and answer before that deadline plus the cleanup reserve, no issue message carries CDP or Playwright text, and a new session then observes a small page completed"
+asserts = "a 100 000-node page, a 1 000-level-deep page and a 2 000-level-deep page, each in its own session, are observed under the default deadline and answer before that deadline plus the cleanup reserve with no CDP or Playwright text in any issue, and a new session then observes a small page completed; the first two answer partial with the shadow-root check reported undetermined and their sessions then observe a small page completed"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_observation.py::test_observe_returns_title_text_headings_links_and_elements"
@@ -198,6 +198,14 @@ asserts = "a page with an iframe answers partial with one unsupported_capability
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_observation.py::test_a_closed_shadow_root_is_reported"
 asserts = "a page with a closed shadow root answers partial with one unsupported_capability issue saying content in shadow roots was not observed, and complete false"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_a_closed_shadow_root_is_found_up_to_the_check_s_bounds"
+asserts = "a page of exactly 25 000 elements, or whose closed shadow root's host is 103 levels deep, is read whole and its closed shadow root reported unobserved; with one element more, or a host 257 levels deep, the read is not made and the check is reported undetermined; a host exactly 256 levels deep is read but the browser cannot serialize the tree, so it is undetermined too; each is partial and incomplete and the shadow content never appears"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_a_page_beyond_the_shadow_check_s_bounds_is_never_read_whole"
+asserts = "an extraction reporting more than 25 000 elements or more than 256 levels, or a malformed or missing count, never sends DOM.getDocument even when the document has a closed shadow root, and answers partial with the shadow-root check undetermined"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_observation.py::test_a_page_that_overrides_built_ins_is_still_observed_correctly"
@@ -432,8 +440,8 @@ test = "tests/unit/service/test_browser_sessions.py::test_navigate_on_another_co
 asserts = "another application, agent or instance, and a forged session ID, get the same not_found as an unknown ID, and the provider is asked for no navigation"
 
 [[R-G07.negative]]
-test = "tests/integration/browser/test_real_browser_sessions.py::test_a_mutation_invalidates_the_previous_element_ids"
-asserts = "after a page adds an element by setTimeout and is observed again, the first observation's element ID is stale_handle with either page state, while each of the second observation's IDs resolves to a distinct handle"
+test = "tests/integration/browser/test_real_browser_sessions.py::test_a_new_observation_invalidates_earlier_element_ids_and_shows_a_mutation"
+asserts = "after an element is added to the page between two observations, the second observation lists it, the first observation's element ID is stale_handle with either page state, and each of the second observation's IDs resolves to a distinct handle"
 
 [[R-G07.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_another_context_cannot_observe_or_use_a_session_s_elements"
@@ -1030,7 +1038,7 @@ asserts = "browser_observe is not listed and reports disabled without an observi
 
 [[R-G24.unverified]]
 ref = "T-385 (portion)"
-reason = "equivalent MCP and REST retrieval of controlled fixture evidence needs web_open and browser navigation (R05.2, R08); the SDK and CLI are PRP-006-INTEGRATION"
+reason = "equivalent MCP and REST retrieval of controlled fixture evidence needs web_open (R08); the SDK and CLI are PRP-006-INTEGRATION"
 
 [[R-G24.unverified]]
 ref = "T-386"
