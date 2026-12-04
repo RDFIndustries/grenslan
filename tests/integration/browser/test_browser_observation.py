@@ -17,14 +17,17 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import tempfile
 import time
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
+from retrieval_fixtures import limits
 from test_browser_provider import FIXED, Lab, execution, in_lab, lifecycle, open_session
 
-from grenslan.browser.controller import UNOBSERVED_MESSAGE
+from grenslan.browser.controller import DOM_LIMIT_MESSAGE, UNOBSERVED_MESSAGE
 from grenslan.browser.observation import ROLE_ACTIONS
 from grenslan.providers.contract import (
     BrowserProfile,
@@ -33,6 +36,11 @@ from grenslan.providers.contract import (
     ObservationRequest,
     StagedResource,
 )
+from grenslan.service.artifacts import ArtifactSettings, ArtifactStore
+from grenslan.service.browser_capture import CaptureStaging
+from grenslan.service.budget import ByteBudget
+from grenslan.service.context import InvocationContext
+from grenslan.service.dispatch import Invocation
 
 from browser_fixtures import CollectingResources, png_size
 
@@ -515,3 +523,74 @@ def test_a_page_script_that_removes_the_root_element_does_not_stop_the_extractio
         "the page size could not be read",
     ]
     assert observation.page.complete is False
+
+
+async def published_under(lab: Lab, body: bytes, *, artifact_bytes: int, temp_bytes: int) -> dict[str, Any]:
+    """Observe ``body``'s DOM into an artifact store of ``artifact_bytes`` under a staging limit of ``temp_bytes``."""
+    provider, _, controller = lab.provider([FIXED])
+    try:
+        started = await provider.initialize(lifecycle())
+        assert started.outcome == "completed", started.issues
+        session = await open_session(provider, FIXED)
+        loaded = await controller.navigate(Navigation(session.handle, lab.page("/budget", body), "load"), execution())
+        assert loaded.value is not None, loaded.issues
+        with tempfile.TemporaryDirectory(prefix="grenslan-capture-test-") as root:
+            budget = ByteBudget(artifact_bytes)
+            store = ArtifactStore(
+                budget, ArtifactSettings(600.0, None, artifact_bytes, None), fetchable=lambda _: True, root=Path(root)
+            )
+            try:
+                caller = InvocationContext("app", "user", "agent", "instance")
+                invocation = Invocation(
+                    request_id="req_capture", tool="browser_observe", arguments={}, context=caller, principal="p"
+                )
+                url = loaded.value.url
+                staging = CaptureStaging(
+                    store, invocation, requested_url=url, final_url=url, outputs=frozenset({"dom"})
+                )
+                context = dataclasses.replace(execution(), resources=staging, limits=limits(max_temp_bytes=temp_bytes))
+                result = await controller.observe(ObservationRequest(session.handle, ("dom",), 16000), context)
+                assert result.value is not None, result.issues
+                artifacts, issues = staging.reconcile(result.value.staged, provider_id="browser")
+                return {
+                    "outcome": result.outcome,
+                    "provider": [(issue.code, issue.message) for issue in result.issues],
+                    "core": [issue.to_wire() for issue in issues],
+                    "artifacts": len(artifacts),
+                    "live": len(store._live),
+                    "used": budget.used,
+                    "files": sorted(path.name for path in store._directory.iterdir()),
+                }
+            finally:
+                await store.shutdown(drain_seconds=0)
+    finally:
+        await provider.shutdown(lifecycle())
+
+
+@pytest.mark.gate("R-G06")
+def test_a_dom_refused_for_its_size_is_reported_by_whichever_limit_refused_it() -> None:
+    body = b"<!doctype html><title>budget</title><body><p>" + b"a" * 20_000 + b"</p></body>"
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return {
+            "artifact budget": await published_under(lab, body, artifact_bytes=4096, temp_bytes=1_000_000),
+            "staging limit": await published_under(lab, body, artifact_bytes=1_000_000, temp_bytes=4096),
+        }
+
+    result = in_lab(scenario)
+    # The artifact budget is the smaller: the provider stages without an issue of its own, and the core reports.
+    core = result["artifact budget"]
+    assert (core["outcome"], core["provider"]) == ("completed", [])
+    assert core["core"] == [
+        {
+            "code": "resource_limit",
+            "message": "the dom was not published: the artifact storage limit is reached; retry later",
+            "retryable": True,
+        }
+    ]
+    # The staging limit is the smaller: the provider refuses before anything is staged, and says so.
+    controller = result["staging limit"]
+    assert (controller["outcome"], controller["provider"]) == ("partial", [("resource_limit", DOM_LIMIT_MESSAGE)])
+    assert [issue["code"] for issue in controller["core"]] == ["extraction_failed"]
+    for run in (core, controller):
+        assert (run["artifacts"], run["live"], run["used"], run["files"]) == (0, 0, 0, [])

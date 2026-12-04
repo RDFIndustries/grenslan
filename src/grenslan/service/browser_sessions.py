@@ -72,6 +72,17 @@ ID; any element ID not in the session's current map, whether forged, from an
 older page state or from another of the caller's sessions, is ``stale_handle``
 with one message (AD-397).
 
+Artifacts. An observe that asks for ``dom`` or ``screenshot`` hands the
+provider a per-call ``CaptureStaging``, which publishes what the provider
+stages as originals of one browser capture (``browser_capture``). The capture's
+``final_url`` is the page URL the core last recorded. An observe that does not
+complete, or whose page is found at another address, releases everything it
+published: artifacts that cannot be attributed to the capture's URL are never
+kept, and the next observe, made from the recorded new address, keeps them.
+The release also runs when the observe itself is cancelled, so a close while
+the provider stages leaves nothing behind. Artifacts that were kept outlive the
+session.
+
 Crash. A lost browser is never replaced. The core learns of the loss when it
 next acts on the session, from the provider's answer, and reports an
 ``interrupted`` issue. A navigate that finds the browser lost closes the
@@ -106,6 +117,8 @@ from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
 from grenslan.search.cursors import Owner, owner_of
+from grenslan.service.artifacts import ArtifactStore
+from grenslan.service.browser_capture import OUTPUT_ORDER, CaptureStaging
 from grenslan.service.browser_observation import Cleaned, ElementView, HeadingView, LinkView, clean
 from grenslan.service.dispatch import Invocation
 from grenslan.service.execution import CancelReason, InvocationCancellation, cancellation_outcome
@@ -166,7 +179,12 @@ _STALE = Issue(
 _NO_PAGE = Issue(IssueCode.INVALID_REQUEST, "the session has no page", retryable=False)
 # Provider issues meaning part of the page was not observed or reported.
 _OMITTING_CODES = frozenset({IssueCode.RESOURCE_LIMIT, IssueCode.UNSUPPORTED_CAPABILITY, IssueCode.EXTRACTION_FAILED})
-_PRODUCED_OUTPUTS = ("dom", "screenshot")
+_MOVED = Issue(
+    IssueCode.RETRIEVAL_FAILED,
+    "the page's address changed since it was last reported; its dom and screenshot were not kept, "
+    "observe again to capture them",
+    retryable=False,
+)
 _REVOKED = Issue(
     IssueCode.UNAUTHORIZED, "the authenticated context may no longer create browser sessions", retryable=False
 )
@@ -495,11 +513,16 @@ class BrowserSessionStore:
         limits: Mapping[str, BrowserLimits],
         *,
         reach: Reach | None = None,
+        artifacts: ArtifactStore | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
     ) -> None:
-        """``clock`` measures lifetimes and expiry; provider deadlines always use ``time.monotonic``."""
+        """``clock`` measures lifetimes and expiry; provider deadlines always use ``time.monotonic``.
+
+        ``artifacts`` publishes observed DOMs and screenshots; without it they are refused as unavailable.
+        """
         self._providers = providers
+        self._artifacts = artifacts
         self._limits = dict(limits)
         self._reach = reach
         self._clock = clock
@@ -877,15 +900,36 @@ class BrowserSessionStore:
             return _no_observation(_NO_PAGE)
         include = tuple(dict.fromkeys(request.include))
         observation = pc.ObservationRequest(session.handle or "", cast("Any", include), request.max_chars)
-        call, outer_cancelled = await self._run_action(
-            invocation,
-            session,
-            lambda context, cancellation, seconds: self._call(
-                "observe", observation, context, cancellation, seconds, _valid_observation
-            ),
-            _NoResources(),
-        )
-        answer = self._observe_answer(session, call, invocation.cancellation.reason, include, request.max_chars)
+        outputs = frozenset(output for output in OUTPUT_ORDER if output in include)
+        staging: CaptureStaging | None = None
+        if outputs:
+            staging = CaptureStaging(
+                self._artifacts,
+                invocation,
+                requested_url=session.navigated_url or session.page_url or "",
+                final_url=session.page_url or "",
+                outputs=outputs,
+                wall=self._wall,
+            )
+        kept = False
+        try:
+            call, outer_cancelled = await self._run_action(
+                invocation,
+                session,
+                lambda context, cancellation, seconds: self._call(
+                    "observe", observation, context, cancellation, seconds, _valid_observation
+                ),
+                _NoResources() if staging is None else staging,
+            )
+            answer = self._observe_answer(
+                session, call, invocation.cancellation.reason, include, request.max_chars, staging
+            )
+            kept = outer_cancelled is None
+        finally:
+            # Whatever stops the observe before it answers, this task's own cancellation included, nothing it
+            # published is left behind.
+            if staging is not None and not kept:
+                staging.release_all()
         if outer_cancelled is not None:
             raise outer_cancelled
         return answer
@@ -897,10 +941,18 @@ class BrowserSessionStore:
         reason: CancelReason | None,
         include: tuple[str, ...],
         max_chars: int,
+        staging: CaptureStaging | None,
     ) -> ObserveAnswer:
-        """Check, record and answer for the observation a finished provider call returned."""
+        """Check, record and answer for the observation a finished provider call returned.
+
+        Artifacts are kept only for an observation the provider answered with a
+        page at the address the capture was opened for; otherwise ``staging``
+        releases everything it published.
+        """
         stopped = self._stopped_answer(session, call, reason)
         if stopped is not None:
+            if staging is not None:
+                staging.release_all()
             return ObserveAnswer(stopped[0], None, None, (), stopped[1], omitted=False)
         result = call.result()
         if isinstance(result, _Refused):  # _stopped_answer answers every refusal
@@ -937,16 +989,20 @@ class BrowserSessionStore:
                     provider=provider_id,
                 ),
             )
-        missing = [*cleaned.missing, *(output for output in _PRODUCED_OUTPUTS if output in include)]
-        for output in missing[len(cleaned.missing) :]:
-            issues += (
-                Issue(
-                    IssueCode.EXTRACTION_FAILED,
-                    f"the {output} was requested but the browser did not produce it",
-                    provider=provider_id,
-                ),
-            )
-        complete = observed.page.complete and not omitted and not missing
+        artifacts: tuple[dict[str, Any], ...] = ()
+        capture: dict[str, Any] | None = None
+        unkept = False
+        if staging is not None:
+            if observed.page.url != staging.final_url:
+                staging.release_all()
+                issues += (_MOVED,)
+                unkept = True
+            else:
+                artifacts, refusals = staging.reconcile(observed.staged, provider_id=provider_id)
+                issues += refusals
+                unkept = bool(refusals)
+                capture = staging.capture_wire()
+        complete = observed.page.complete and not omitted and not cleaned.missing and not unkept
         if not complete and not issues:
             issues = (Issue(IssueCode.EXTRACTION_FAILED, "the page was not completely observed", provider=provider_id),)
         content = ObservedContent(
@@ -954,9 +1010,9 @@ class BrowserSessionStore:
         )
         return ObserveAnswer(
             "partial" if issues else "completed",
-            replace(view, complete=complete),
+            replace(view, complete=complete, capture=capture),
             content,
-            (),
+            artifacts,
             issues,
             omitted=omitted,
         )

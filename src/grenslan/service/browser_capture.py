@@ -1,0 +1,233 @@
+"""Publishing a browser observation's DOM and screenshot as originals of one capture (AD-391, AD-397, AD-430).
+
+A ``CaptureStaging`` is the ``ResourceAccess`` the core hands the browser
+provider for one observe call. Each ``stage`` streams the provider's bytes
+straight into ``ArtifactStore.publish``, so the provider stages and the core
+publishes without a second copy (PC-027). The first stage opens the call's one
+browser capture; its ``captured_at`` is that moment, because the provider
+stages before it answers with its own observation time.
+
+Only the outputs the caller asked for are accepted, once each, and only with
+their own media types; anything else is refused before a byte is read. A
+refusal by the store (stopping, a context that may not fetch artifacts, a byte
+or record limit) or a failure of the provider's chunks is recorded for the
+output, so a requested output that is not kept is always reported, even by a
+provider that adds no issue of its own.
+
+After the provider answers, ``reconcile`` keeps the published outputs whose
+handles the provider listed and releases the rest; ``release_all`` releases
+everything the call published, for a call that did not complete or whose page
+moved. Published artifacts outlive the session (T-424).
+"""
+
+from __future__ import annotations
+
+import logging
+import secrets
+import time
+from collections.abc import AsyncIterator, Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from grenslan.contracts.envelope import Issue, IssueCode
+from grenslan.providers import contract as pc
+from grenslan.service.artifacts import ArtifactStore, CaptureFacts, CaptureRecord
+from grenslan.service.dispatch import Invocation
+
+__all__ = [
+    "DOM_METADATA",
+    "OUTPUT_MEDIA_TYPES",
+    "OUTPUT_ORDER",
+    "SCREENSHOT_METADATA",
+    "CaptureStaging",
+    "StagingRefused",
+]
+
+_LOGGER = logging.getLogger(__name__)
+
+OUTPUT_MEDIA_TYPES: Mapping[str, str] = {"text/html": "dom", "image/png": "screenshot"}
+"""The media type each observation output is staged with, and the output it is."""
+
+OUTPUT_ORDER = ("dom", "screenshot")
+"""The order a result lists its artifacts in."""
+
+DOM_METADATA: Mapping[str, str] = {
+    "description": "the browser's serialization of the rendered DOM, not the server's response body"
+}
+SCREENSHOT_METADATA: Mapping[str, str] = {"description": "a full-page screenshot of the rendered page"}
+_METADATA: Mapping[str, Mapping[str, str]] = {"dom": DOM_METADATA, "screenshot": SCREENSHOT_METADATA}
+
+_NOT_PUBLISHING = Issue(
+    IssueCode.ARTIFACT_UNAVAILABLE, "this deployment does not publish browser artifacts", retryable=False
+)
+
+
+class StagingRefused(PermissionError):
+    """A stage the core did not accept or could not publish; why is recorded for the output, if it was requested."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Kept:
+    handle: str
+    artifact_id: str
+    descriptor: dict[str, Any]
+
+
+class _Producer:
+    """The provider's chunks, noting whether the provider itself raised while they were read."""
+
+    def __init__(self, chunks: AsyncIterator[bytes]) -> None:
+        self._chunks = chunks
+        self.failed = False
+
+    def __aiter__(self) -> _Producer:
+        return self
+
+    async def __anext__(self) -> bytes:
+        try:
+            return await anext(self._chunks)
+        except StopAsyncIteration:
+            raise
+        except Exception:
+            self.failed = True
+            raise
+
+    async def aclose(self) -> None:
+        await _close(self._chunks)
+
+
+async def _close(chunks: AsyncIterator[bytes]) -> None:
+    """Close the provider's chunks when they can be closed; an unstarted generator runs nothing."""
+    aclose = getattr(chunks, "aclose", None)
+    if aclose is not None:
+        await aclose()
+
+
+class CaptureStaging:
+    """The ``ResourceAccess`` of one browser observe call: it publishes the requested DOM and screenshot."""
+
+    def __init__(
+        self,
+        artifacts: ArtifactStore | None,
+        invocation: Invocation,
+        *,
+        requested_url: str,
+        final_url: str,
+        outputs: frozenset[str],
+        wall: Callable[[], float] = time.time,
+    ) -> None:
+        """``artifacts`` is None in a deployment that does not publish browser artifacts.
+
+        ``requested_url`` is the URL the session's last navigate requested and
+        ``final_url`` the page URL the core last recorded for it; ``outputs`` are
+        the requested outputs among ``dom`` and ``screenshot``.
+        """
+        self._artifacts = artifacts
+        self._invocation = invocation
+        self.requested_url = requested_url
+        self.final_url = final_url
+        self._outputs = outputs
+        self._wall = wall
+        self._capture: CaptureRecord | None = None
+        self._attempted: set[str] = set()
+        self._published: dict[str, _Kept] = {}
+        self._issues: dict[str, Issue] = {}
+        self._kept: set[str] = set()
+
+    def read(self, resource: pc.InputResource) -> AsyncIterator[bytes]:
+        raise PermissionError("browser observations have no input resources")
+
+    async def stage(self, chunks: AsyncIterator[bytes], media_type: str) -> pc.StagedResource:
+        """Publish ``chunks`` as the output ``media_type`` stands for; ``StagingRefused`` when it is not kept."""
+        output = OUTPUT_MEDIA_TYPES.get(media_type)
+        if output is None or output not in self._outputs or output in self._attempted:
+            await _close(chunks)
+            raise StagingRefused("this output is not accepted for this observation")
+        # Marked before the first await, so a second stage of the same output is refused even meanwhile.
+        self._attempted.add(output)
+        if self._artifacts is None:
+            self._issues[output] = _NOT_PUBLISHING
+            await _close(chunks)
+            raise StagingRefused("this deployment does not publish browser artifacts")
+        if self._capture is None:
+            facts = CaptureFacts("browser", self.requested_url, self.final_url, self._wall())
+            self._capture = self._artifacts.open_capture(self._invocation.context, facts)
+        producer = _Producer(chunks)
+        try:
+            published = await self._artifacts.publish(
+                self._invocation, self._capture, producer, media_type=media_type, metadata=_METADATA[output]
+            )
+        except Exception as error:
+            if producer.failed:
+                message = f"the {output} could not be read from the browser"
+            else:
+                _LOGGER.warning("a browser %s could not be published (%s)", output, type(error).__name__)
+                message = f"the {output} could not be published"
+            self._issues[output] = Issue(IssueCode.EXTRACTION_FAILED, message, retryable=False)
+            raise
+        if published.artifact is None:
+            refusal = published.issue
+            if refusal is None:  # a Published carries exactly one of the two
+                raise ValueError("a refused publish carries an issue")
+            self._issues[output] = Issue(
+                refusal.code, f"the {output} was not published: {refusal.message}", retryable=refusal.retryable
+            )
+            raise StagingRefused("the output was not published")
+        descriptor = published.artifact
+        handle = "stg_" + secrets.token_hex(8)
+        self._published[output] = _Kept(handle, str(descriptor["artifact_id"]), descriptor)
+        return pc.StagedResource(handle, media_type, int(descriptor["size_bytes"]), str(descriptor["sha256"]))
+
+    def reconcile(
+        self, staged: tuple[pc.BrowserRepresentation, ...], *, provider_id: str | None = None
+    ) -> tuple[tuple[dict[str, Any], ...], tuple[Issue, ...]]:
+        """The artifacts to answer with, in output order, and an issue for each requested output not kept.
+
+        A published output is kept only when the provider listed its handle;
+        the others are released. A requested output without an artifact gets
+        the issue recorded when it was staged, or else an ``extraction_failed``
+        issue attributed to ``provider_id`` saying the browser did not produce it.
+        """
+        listed = {
+            item.staged.handle
+            for item in staged
+            if isinstance(item, pc.BrowserRepresentation) and isinstance(item.staged, pc.StagedResource)
+        }
+        artifacts: list[dict[str, Any]] = []
+        issues: list[Issue] = []
+        for output in OUTPUT_ORDER:
+            if output not in self._outputs:
+                continue
+            kept = self._published.get(output)
+            if kept is not None and kept.handle in listed:
+                self._kept.add(output)
+                artifacts.append(kept.descriptor)
+                continue
+            if kept is not None:
+                self._release(output)
+            issue = self._issues.get(output)
+            if issue is None:
+                issue = Issue(
+                    IssueCode.EXTRACTION_FAILED,
+                    f"the {output} was requested but the browser did not produce it",
+                    provider=provider_id,
+                )
+            issues.append(issue)
+        return tuple(artifacts), tuple(issues)
+
+    def release_all(self) -> None:
+        """Release every artifact this call published and still holds, kept or not."""
+        for output in list(self._published):
+            self._release(output)
+
+    def capture_wire(self) -> dict[str, Any] | None:
+        """The public ``Capture`` of this call's kept artifacts; None when none was kept."""
+        if self._capture is None or not self._kept:
+            return None
+        return self._capture.to_wire(cache_status="live")
+
+    def _release(self, output: str) -> None:
+        kept = self._published.pop(output)
+        self._kept.discard(output)
+        if self._artifacts is not None:
+            self._artifacts.release(self._invocation.context, kept.artifact_id)

@@ -219,9 +219,6 @@ async def run_service(
             profile = exposure_profile(service)
             execution = ExecutionSettings.from_config(service)
             cleaner = TrackerCleaner(validated.tracker_rules)
-            session_limits = browser_limits(validated.providers)
-            sessions = BrowserSessionStore(providers, session_limits, reach=validated.authenticator)
-            session_note = session_limits_note(providers, session_limits)
             policy = GrantedPermissions()
             # Artifacts and search results have separate byte budgets, so neither can take the other's space.
             artifact_settings = ArtifactSettings.from_cache(validated.providers.data["cache"])
@@ -235,6 +232,11 @@ async def run_service(
             )
             if on_artifacts is not None:
                 on_artifacts(artifacts)
+            session_limits = browser_limits(validated.providers)
+            sessions = BrowserSessionStore(
+                providers, session_limits, reach=validated.authenticator, artifacts=artifacts
+            )
+            session_note = session_limits_note(providers, session_limits)
             artifact_note = artifacts_note(artifact_settings, artifact_budget)
             capabilities = CapabilitiesHandler(
                 registry=tools,

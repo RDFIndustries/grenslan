@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import signal
@@ -28,6 +29,8 @@ from grenslan.providers.contract import ProviderState
 from grenslan.server.auth import token_digest
 
 from fixture_providers import (
+    FIXTURE_DOM,
+    FIXTURE_PNG,
     FixtureBrowserProvider,
     FixtureBrowsers,
     FixtureSet,
@@ -62,7 +65,15 @@ def credential(application: str, agent: str = "agent") -> dict[str, Any]:
     }
 
 
-CREDENTIALS = {"app-x": credential("app-x"), "app-y": credential("app-y")}
+FETCHING = "app-z"
+"""A caller that may also fetch artifacts."""
+FOREIGN = "app-w"
+"""Another application that may fetch artifacts."""
+CREDENTIALS = {
+    "app-x": credential("app-x"),
+    "app-y": credential("app-y"),
+    **{name: {**credential(name), "permissions": [*PERMISSIONS, "artifact_get"]} for name in (FETCHING, FOREIGN)},
+}
 
 
 def deployment(
@@ -482,3 +493,47 @@ async def test_mcp_observe_round_trip(tmp_path: Path) -> None:
     assert unknown.structured_content is not None
     assert unknown.is_error is True
     assert [issue["code"] for issue in unknown.structured_content["issues"]] == ["not_found"]
+
+
+@pytest.mark.gate("R-G06", "R-G19", "R-G22")
+async def test_rest_observe_with_dom_and_screenshot_then_artifact_get(tmp_path: Path) -> None:
+    service, _ = deployment(tmp_path, navigating=True, observing=True)
+    async with service.running() as http:
+        session_id = await create(http, FETCHING)
+        navigation = {"browser_session_id": session_id, "url": "https://example.com/a"}
+        assert (await call(http, FETCHING, NAVIGATE, navigation)).status_code == 200
+        include = ["text", "dom", "screenshot"]
+        observed = await call(http, FETCHING, OBSERVE, {"browser_session_id": session_id, "include": include})
+        envelope = observed.json()
+        closed = await call(http, FETCHING, "browser_session_close", {"browser_session_id": session_id})
+        assert closed.status_code == 200
+        fetched: list[httpx2.Response] = []
+        foreign: list[httpx2.Response] = []
+        for artifact in envelope["result"].get("artifacts", []):
+            path = f"/api/v1/artifacts/{artifact['artifact_id']}"
+            fetched.append(await http.get(path, headers={"Authorization": f"Bearer {token(FETCHING)}"}))
+            foreign.append(await http.get(path, headers={"Authorization": f"Bearer {token(FOREIGN)}"}))
+        without_get = await call(http, "app-x", "browser_session_create", {})
+        other_session = without_get.json()["result"]["session"]["browser_session_id"]
+        await call(http, "app-x", NAVIGATE, {"browser_session_id": other_session, "url": "https://example.com/b"})
+        refused = await call(http, "app-x", OBSERVE, {"browser_session_id": other_session, "include": ["dom"]})
+    assert observed.status_code == 200
+    assert envelope["status"] == "completed", envelope
+    result = envelope["result"]
+    capture = result["page"]["capture"]
+    assert (capture["method"], capture["cache_status"]) == ("browser", "live")
+    assert (capture["requested_url"], capture["final_url"]) == ("https://example.com/a", "https://example.com/a")
+    dom, screenshot = result["artifacts"]
+    assert [dom["media_type"], screenshot["media_type"]] == ["text/html", "image/png"]
+    assert {dom["capture_id"], screenshot["capture_id"]} == {capture["capture_id"]}
+    assert [response.status_code for response in fetched] == [200, 200]
+    assert [response.content for response in fetched] == [FIXTURE_DOM, FIXTURE_PNG]
+    assert [hashlib.sha256(response.content).hexdigest() for response in fetched] == [
+        dom["sha256"],
+        screenshot["sha256"],
+    ]
+    assert [response.status_code for response in foreign] == [404, 404]
+    assert refused.status_code == 200
+    assert refused.json()["status"] == "partial"
+    assert [issue["code"] for issue in refused.json()["issues"]] == ["artifact_unavailable"]
+    assert "artifacts" not in refused.json()["result"]

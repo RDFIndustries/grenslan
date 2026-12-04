@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -40,6 +41,13 @@ class FakeBrowser:
     otherwise it answers ``default_observation`` of the page last navigated to. It is held while ``observe_gate``
     is set and not yet released.
 
+    An observation stages each of ``stage_outputs`` (media type and byte stream) through
+    ``context.resources`` in order and lists what was staged in its ``staged``, unless ``list_staged`` is
+    false. A stage that raises drops that output, as the browser provider's does; ``stage_results`` records
+    each stage's resource or exception. With ``stage_gate`` set, every stream is held after its first chunk
+    until the gate is released, and ``stage_held`` is set while it waits. A session found lost after staging
+    answers ``interrupted``.
+
     With ``honour_cancellation`` a held create, navigate or observe also ends, as ``cancelled``, when its
     cancellation is requested.
     """
@@ -58,6 +66,11 @@ class FakeBrowser:
         self.observation: pc.Observation | None = None
         self.observation_issues: tuple[pc.Issue, ...] = ()
         self.page_urls: dict[str, str] = {}
+        self.stage_outputs: list[tuple[str, AsyncIterator[bytes]]] = []
+        self.stage_results: list[pc.StagedResource | Exception] = []
+        self.stage_gate: asyncio.Event | None = None
+        self.stage_held = asyncio.Event()
+        self.list_staged = True
         self.incomplete_pages = False
         self.page_title: str | None = "Fixture page"
         self.fail_create = False
@@ -148,9 +161,32 @@ class FakeBrowser:
         if request.session not in self.page_urls:
             return pc.ProviderResult("failed", None, (pc.Issue("invalid_request", "the session has no page"),))
         observation = self.observation or default_observation(self.page_urls[request.session], self.page_title)
+        staged: list[pc.BrowserRepresentation] = []
+        for media_type, chunks in self.stage_outputs:
+            try:
+                resource = await context.resources.stage(self._held(chunks), media_type)
+            except Exception as error:  # noqa: BLE001 - a failed stage drops the output, as the real provider's does
+                self.stage_results.append(error)
+                continue
+            self.stage_results.append(resource)
+            staged.append(pc.BrowserRepresentation("html" if media_type == "text/html" else "image", resource))
+        if request.session in self.lost:
+            return pc.ProviderResult("interrupted", None, (pc.Issue("interrupted", "the fake browser was lost"),))
+        if self.list_staged:
+            observation = replace(observation, staged=tuple(staged))
         return pc.ProviderResult(
             "partial" if self.observation_issues else "completed", observation, self.observation_issues
         )
+
+    async def _held(self, chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+        """``chunks``, held after the first one while ``stage_gate`` is set and not yet released."""
+        first = True
+        async for chunk in chunks:
+            yield chunk
+            if first and self.stage_gate is not None:
+                first = False
+                self.stage_held.set()
+                await self.stage_gate.wait()
 
 
 def default_observation(url: str, title: str | None = "Fixture page", *, complete: bool = True) -> pc.Observation:

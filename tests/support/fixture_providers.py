@@ -10,7 +10,7 @@ import asyncio
 import copy
 import secrets
 import urllib.parse
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -19,6 +19,7 @@ from grenslan.config.provider_config import validate_provider_config
 from grenslan.network.backend import system_resolver
 from grenslan.providers.contract import (
     BrowserPage,
+    BrowserRepresentation,
     BrowserSession,
     BrowserSessionRequest,
     CapabilityDeclaration,
@@ -299,7 +300,9 @@ class FixtureBrowserProvider:
     answers the requested URL as a rendered page, after ``navigate_gate`` is set
     when one is given. With ``observing`` it also declares ``browser.observe``:
     an observation of a navigated session answers a small fixed page of text,
-    one heading, one link and one button.
+    one heading, one link and one button, and stages ``FIXTURE_DOM`` and
+    ``FIXTURE_PNG`` through the context's resources when ``dom`` and
+    ``screenshot`` are asked for; a stage that is refused drops that output.
     """
 
     def __init__(
@@ -372,6 +375,18 @@ class FixtureBrowserProvider:
             return ProviderResult(
                 outcome="failed", value=None, issues=(Issue("invalid_request", "the session has no page"),)
             )
+        staged: list[BrowserRepresentation] = []
+        for output, media_type, data, representation in (
+            ("dom", "text/html", FIXTURE_DOM, "html"),
+            ("screenshot", "image/png", FIXTURE_PNG, "image"),
+        ):
+            if output not in request.include:
+                continue
+            try:
+                resource = await context.resources.stage(_pieces(data), media_type)
+            except Exception:  # noqa: BLE001, S112 - a refused stage drops the output; the core reports it
+                continue
+            staged.append(BrowserRepresentation(representation, resource))  # type: ignore[arg-type]
         page_state = secrets.token_hex(8)
         page = BrowserPage(request.session, page_state, url, "2026-12-02T10:00:01Z", True, "Fixture page")
         observation = Observation(
@@ -384,6 +399,7 @@ class FixtureBrowserProvider:
             elements=(Element(f"{page_state}:e1", "button", "Go", None, ("click",)),)
             if "elements" in request.include
             else (),
+            staged=tuple(staged),
         )
         return ProviderResult(outcome="completed", value=observation)
 
@@ -394,6 +410,15 @@ class FixtureBrowserProvider:
     @property
     def closed(self) -> list[str]:
         return [handle for event, handle in self.events if event == "close"]
+
+
+FIXTURE_DOM = b"<!DOCTYPE html><html><head><title>Fixture page</title></head><body><h1>Fixture</h1></body></html>"
+FIXTURE_PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
+
+
+async def _pieces(data: bytes, size: int = 256) -> AsyncIterator[bytes]:
+    for start in range(0, len(data), size):
+        yield data[start : start + size]
 
 
 @dataclass
