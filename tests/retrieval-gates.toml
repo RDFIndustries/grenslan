@@ -176,6 +176,10 @@ test = "tests/integration/browser/test_real_browser_sessions.py::test_hostile_pa
 asserts = "a 1 MB page whose rendered text, read in the browser, starts with control characters, with script-looking text and 500 links, observed with max_chars 1000 answers partial with resource_limit: the text has at most 1000 characters, no string of the result carries a control character, script-looking text stays text, 200 links are listed, omitted is true, the page state is incomplete and the result fits max_output_bytes"
 
 [[R-G06.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_lone_surrogates_in_a_page_are_answered_as_replacement_characters"
+asserts = "a real page whose title, text, heading, link and button carry a lone surrogate, which reaches the service as such, is navigated and observed completed, with U+FFFD in its place in the title, text, heading, anchor text and element names, no surrogate in any string, and a result that encodes as UTF-8"
+
+[[R-G06.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page"
 asserts = "a 100 000-node page, a page of 1 000 000 comments, a page with one 64 Mi-character attribute, a 1 000-level-deep page and a 2 000-level-deep page, each in its own session, are observed under the default deadline and answer before that deadline plus the cleanup reserve with no CDP or Playwright text in any issue, and a new session then observes a small page completed; the first four answer partial with the shadow-root check reported undetermined and their sessions then observe a small page completed, the comment and attribute pages within a tenth of the deadline and with the service's peak RSS grown by less than 32 MiB; the 2 000-level page, whose renderer crashes, has its navigation or observation answer interrupted, the navigation within a third of the deadline and the observation within a tenth"
 
