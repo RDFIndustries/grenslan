@@ -25,28 +25,40 @@ from test_browser_provider import FIXED, Lab, execution, in_lab, lifecycle, open
 
 from grenslan.browser.controller import UNOBSERVED_MESSAGE
 from grenslan.browser.observation import ROLE_ACTIONS
-from grenslan.providers.contract import Navigation, Observation, ObservationRequest
+from grenslan.providers.contract import BrowserProfile, Navigation, Observation, ObservationRequest
+
+from browser_fixtures import CollectingResources, png_size
 
 pytestmark = pytest.mark.browser
 
 EVERYTHING: tuple[Any, ...] = ("text", "headings", "links", "elements")
 SHORT_DEADLINE_S = 3.0
+# A profile whose device pixels are CSS pixels, so a screenshot's size is its clip's.
+UNSCALED = BrowserProfile("unscaled", "chromium", (1280, 720))
 PASSWORD = "hunter2-secret"  # noqa: S105 - a fixture value the observation must never show
 
 
 async def observe(
-    lab: Lab, body: bytes, *, seconds: float | None = None, again_after: float | None = None
+    lab: Lab,
+    body: bytes,
+    *,
+    seconds: float | None = None,
+    again_after: float | None = None,
+    include: tuple[Any, ...] = EVERYTHING,
+    max_screenshot_pixels: int = 10_000_000,
+    profile: BrowserProfile = FIXED,
 ) -> dict[str, Any]:
     """Open a session, load ``body`` and observe it, a second time after ``again_after`` seconds if given."""
-    provider, _, controller = lab.provider([FIXED])
+    provider, _, controller = lab.provider([profile], max_screenshot_pixels=max_screenshot_pixels)
     try:
         started = await provider.initialize(lifecycle())
         assert started.outcome == "completed", started.issues
-        session = await open_session(provider, FIXED)
+        session = await open_session(provider, profile)
         loaded = await controller.navigate(Navigation(session.handle, lab.page("/observed", body), "load"), execution())
         assert loaded.value is not None, loaded.issues
-        request = ObservationRequest(session.handle, EVERYTHING, 16000)
-        context = execution()
+        request = ObservationRequest(session.handle, include, 16000)
+        resources = CollectingResources()
+        context = dataclasses.replace(execution(), resources=resources)
         if seconds is not None:
             context = dataclasses.replace(context, deadline_monotonic=time.monotonic() + seconds)
         begun = time.monotonic()
@@ -58,6 +70,7 @@ async def observe(
             "messages": [issue.message for issue in result.issues],
             "observation": result.value,
             "seconds": elapsed,
+            "staged": resources.staged,
             "elements": dict(controller._elements.get(session.handle, {})),
         }
         if again_after is not None:
@@ -327,3 +340,68 @@ def test_masked_and_password_autocomplete_fields_never_show_a_value() -> None:
         ("textbox", "New", None, ("press",)),
         ("textbox", "Masked", None, ("press",)),
     ]
+
+
+@pytest.mark.gate("R-G06")
+def test_the_dom_is_the_rendered_dom() -> None:
+    body = (
+        b"<!doctype html><title>dom</title><body><p>Served</p><script>"
+        b"const late = document.createElement('p'); late.id = 'late'; late.textContent = 'Inserted';"
+        b"document.body.appendChild(late);</script></body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body, include=("dom",))
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("completed", [])
+    observation: Observation = result["observation"]
+    assert [item.representation for item in observation.staged] == ["html"]
+    ((media_type, data),) = result["staged"]
+    assert media_type == "text/html"
+    assert observation.staged[0].staged.media_type == "text/html"
+    assert b'<p id="late">Inserted</p>' in data
+    assert b"Served" in data
+
+
+@pytest.mark.gate("R-G06")
+def test_the_screenshot_is_a_png_clipped_to_the_limits() -> None:
+    body = b"<!doctype html><title>tall</title><body style='margin:0'><div style='height:30000px'>Tall</div></body>"
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(
+            lab, body, include=("screenshot",), max_screenshot_pixels=4_000_000, seconds=60, profile=UNSCALED
+        )
+
+    result = in_lab(scenario)
+    observation: Observation = result["observation"]
+    assert [item.representation for item in observation.staged] == ["image"]
+    ((media_type, data),) = result["staged"]
+    assert media_type == "image/png"
+    assert png_size(data) == (1280, 3125)
+    assert result["codes"] == ["resource_limit"]
+    assert result["outcome"] == "partial"
+    assert observation.page.complete is False
+
+
+@pytest.mark.gate("R-G06")
+def test_a_password_value_is_not_in_the_dom() -> None:
+    # The value is assembled by the script, so the secret is not in the page's own source either.
+    half = len(PASSWORD) // 2
+    body = (
+        b'<!doctype html><title>login</title><body><input type="password" id="pw" aria-label="Password">'
+        b"<script>document.getElementById('pw').value = '"
+        + PASSWORD[:half].encode()
+        + b"' + '"
+        + PASSWORD[half:].encode()
+        + b"';</script></body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body, include=("dom",))
+
+    result = in_lab(scenario)
+    assert result["outcome"] == "completed", result["messages"]
+    ((_, data),) = result["staged"]
+    assert b'id="pw"' in data
+    assert PASSWORD.encode() not in data

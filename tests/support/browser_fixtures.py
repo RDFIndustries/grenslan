@@ -26,7 +26,7 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +35,7 @@ from typing import Any
 from playwright.async_api import Browser, Error
 
 from grenslan.browser.sandbox import BROWSER_EXECUTABLE
+from grenslan.providers.contract import InputResource, StagedResource
 
 # Playwright 1.65.2 pins Chromium revision 1255; the headless shell is the only
 # browser the image installs.
@@ -192,3 +193,24 @@ def live_browsers() -> list[int]:
         except OSError:
             continue
     return found
+
+
+class CollectingResources:
+    """A ``ResourceAccess`` that keeps what is staged as ``(media_type, bytes)``, one entry per stage."""
+
+    def __init__(self) -> None:
+        self.staged: list[tuple[str, bytes]] = []
+
+    def read(self, resource: InputResource) -> AsyncIterator[bytes]:
+        raise PermissionError("the collecting resources have no input resources")
+
+    async def stage(self, chunks: AsyncIterator[bytes], media_type: str) -> StagedResource:
+        data = b"".join([chunk async for chunk in chunks])
+        self.staged.append((media_type, data))
+        return StagedResource(f"staged_{len(self.staged)}", media_type, len(data), hashlib.sha256(data).hexdigest())
+
+
+def png_size(data: bytes) -> tuple[int, int]:
+    """The width and height in a PNG's IHDR chunk."""
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG"
+    return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")

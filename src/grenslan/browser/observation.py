@@ -24,6 +24,7 @@ This module needs neither Playwright nor a browser.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -162,6 +163,7 @@ EXTRACTION_SCRIPT = """function (args) {
       headings,
       links,
       elements,
+      size: [document.documentElement.scrollWidth, document.documentElement.scrollHeight],
     },
     nodes,
   };
@@ -182,6 +184,31 @@ class Extraction:
     headings: tuple[tuple[int, str], ...]
     links: tuple[tuple[str, str | None, str], ...]
     elements: tuple[tuple[int, str, str | None, str | None, tuple[str, ...]], ...]
+    # The document's scroll width and height in CSS pixels; (1, 1) when the page did not report a valid size.
+    size: tuple[int, int] = (1, 1)
+
+
+def screenshot_clip(
+    width: int, height: int, scale: float, screenshot_max: tuple[int, int], max_pixels: int
+) -> tuple[int, int, bool]:
+    """The clip of a full-page screenshot of a ``width`` x ``height`` page, in CSS pixels, and whether it cut.
+
+    The limits are in device pixels, which are CSS pixels times ``scale``: the worker's ``screenshot_max`` bounds
+    each side and ``max_pixels`` bounds the area. The clip is never smaller than 1 x 1.
+    """
+    clip_width = max(1, min(width, math.floor(screenshot_max[0] / scale)))
+    clip_height = max(
+        1,
+        min(height, math.floor(screenshot_max[1] / scale), math.floor(max_pixels / (clip_width * scale * scale))),
+    )
+    return clip_width, clip_height, (clip_width, clip_height) != (width, height)
+
+
+def _size(value: object) -> tuple[int, int]:
+    """A page's reported ``[width, height]`` when both are positive integers; otherwise (1, 1)."""
+    if isinstance(value, list) and len(value) == 2 and all(type(side) is int and side > 0 for side in value):
+        return value[0], value[1]
+    return 1, 1
 
 
 def _optional_str(value: object) -> tuple[bool, str | None]:
@@ -253,6 +280,7 @@ def parse_extraction(data: object) -> Extraction | None:
         elements=tuple(
             found for found in (_element(i, e) for i, e in enumerate(elements[:COLLECT_LIMIT])) if found is not None
         ),
+        size=_size(data.get("size")),
     )
 
 

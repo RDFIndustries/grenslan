@@ -17,6 +17,7 @@ from grenslan.browser.observation import (
     Extraction,
     has_shadow_roots,
     parse_extraction,
+    screenshot_clip,
 )
 
 
@@ -180,3 +181,21 @@ def test_the_script_skips_hidden_headings_and_links_and_recognises_masked_passwo
     assert "!(link instanceof HTMLAnchorElement) || hidden(link)" in EXTRACTION_SCRIPT
     for marker in ("current-password", "new-password", "-webkit-text-security"):
         assert marker in EXTRACTION_SCRIPT
+
+
+def test_screenshot_clip_values() -> None:
+    assert screenshot_clip(1000, 5000, 1.0, (1280, 16384), 10_000_000) == (1000, 5000, False)
+    assert screenshot_clip(2000, 30000, 1.0, (1280, 16384), 10_000_000) == (1280, 7812, True)
+    assert screenshot_clip(800, 20000, 2.0, (1280, 16384), 10_000_000) == (640, 3906, True)
+    assert screenshot_clip(0, 0, 1.0, (1280, 16384), 10_000_000) == (1, 1, True)
+
+
+def test_the_reported_size_is_kept_only_when_it_is_two_positive_integers() -> None:
+    assert parse_extraction(payload(size=[1024, 3000])).size == (1024, 3000)  # type: ignore[union-attr]
+    for size in ([0, 5], [-1, 5], [1.5, 5], [True, 5], [1], [1, 2, 3], "ab", None, {"w": 1}):
+        parsed = parse_extraction(payload(size=size))
+        assert parsed is not None
+        assert parsed.size == (1, 1), size
+    parsed = parse_extraction(payload())
+    assert parsed is not None
+    assert parsed.size == (1, 1)

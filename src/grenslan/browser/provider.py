@@ -525,7 +525,13 @@ def create(instance: InstanceSettings) -> BrowserProvider:
     worker_settings = WorkerSettings(trust_anchors=(), local_data_bytes=int(instance.limits["max_temp_bytes"]))
     policy = NetworkPolicy.from_scope(instance.network_scope, retrieval=True)
     engine = engine_class(worker_settings, policy, resolver=instance.resolver)
-    controller = PlaywrightController(engine, policy=policy, navigation_timeout_s=worker_settings.navigation_timeout_s)
+    controller = PlaywrightController(
+        engine,
+        policy=policy,
+        navigation_timeout_s=worker_settings.navigation_timeout_s,
+        screenshot_max=worker_settings.screenshot_max,
+        max_screenshot_pixels=int(settings["max_screenshot_pixels"]),
+    )
     return BrowserProvider(
         settings=settings,
         profiles=profiles,

@@ -717,7 +717,13 @@ class BrowsingEngine(FakeEngine):
 
 async def test_a_close_whose_context_close_hangs_ends_within_the_bound_and_terminates_the_worker() -> None:
     engine = BrowsingEngine()
-    controller = PlaywrightController(cast(ChromiumEngine, engine), policy=POLICY, navigation_timeout_s=30)
+    controller = PlaywrightController(
+        cast(ChromiumEngine, engine),
+        policy=POLICY,
+        navigation_timeout_s=30,
+        screenshot_max=(1280, 16384),
+        max_screenshot_pixels=10_000_000,
+    )
     controller.close_seconds = 0.1
     provider = BrowserProvider(
         settings=settings(allowed_profiles=["default"], max_sessions=1),

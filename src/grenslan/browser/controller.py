@@ -26,9 +26,10 @@ cannot redefine the built-ins the extraction calls. Each listed element is
 kept as its CDP ``backendNodeId``, which holds no reference in the page,
 under an element handle ID valid until the session's next page state. The
 remote objects of the extraction are released and the CDP session detached
-before ``observe`` answers. Frames and shadow roots are not entered; a page
-that has them is reported partially observed. Observation has the same
-deadline and cancellation as navigation.
+before ``observe`` answers. ``dom`` and ``screenshot`` are read with Playwright's ``content`` and
+``screenshot``, which run no page-controlled code, and staged through the context's resources. Frames and shadow
+roots are not entered; a page that has them is reported partially observed. Observation has the same deadline and
+cancellation as navigation.
 
 Playwright is imported only for type checking, so this module imports
 without the optional ``browser`` extra.
@@ -41,8 +42,8 @@ import contextlib
 import itertools
 import logging
 import time
-from collections.abc import Coroutine, Sequence
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Coroutine, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
@@ -56,6 +57,7 @@ from grenslan.browser.observation import (
     Extraction,
     has_shadow_roots,
     parse_extraction,
+    screenshot_clip,
 )
 from grenslan.browser.profiles import ObservedIdentity
 from grenslan.network.policy import NetworkPolicy
@@ -63,6 +65,7 @@ from grenslan.providers.contract import (
     MAX_ISSUE_MESSAGE_CHARS,
     BrowserPage,
     BrowserProfile,
+    BrowserRepresentation,
     BrowserSession,
     BrowserSessionRequest,
     Element,
@@ -83,6 +86,7 @@ from grenslan.providers.contract import (
     ProviderResult,
     Screenshot,
     ScreenshotRequest,
+    StagedResource,
 )
 
 if TYPE_CHECKING:
@@ -134,6 +138,11 @@ OBJECT_GROUP = "grenslan-observe"
 CDP_CLEANUP_S = 1.0
 UNOBSERVED_MESSAGE = "content in frames or shadow roots was not observed"
 UNDETERMINED_MESSAGE = "whether the page has content in shadow roots could not be determined"
+# The rendered DOM is staged in chunks of this many bytes.
+STAGE_CHUNK_BYTES = 64 * 1024
+DOM_FAILED_MESSAGE = "the dom could not be serialized"
+CLIPPED_MESSAGE = "the screenshot was clipped to {width}x{height} CSS pixels by the browser's screenshot limits"
+SCREENSHOT_FAILED_MESSAGE = "the screenshot could not be taken"
 _DATA = "function () { return this.data; }"
 _NODES = "function () { return this.nodes; }"
 
@@ -353,6 +362,12 @@ async def _shadow_roots(cdp: CDPSession, end: float) -> bool | None:
         return None
 
 
+async def _chunks(data: bytes) -> AsyncIterator[bytes]:
+    """``data`` in chunks of ``STAGE_CHUNK_BYTES``."""
+    for start in range(0, len(data), STAGE_CHUNK_BYTES):
+        yield data[start : start + STAGE_CHUNK_BYTES]
+
+
 def _milliseconds(seconds: float) -> float:
     """A Playwright timeout for ``seconds``; never 0, which Playwright reads as no timeout at all."""
     return max(1.0, seconds * 1000)
@@ -382,11 +397,17 @@ class PlaywrightController:
         *,
         policy: NetworkPolicy,
         navigation_timeout_s: float,
+        screenshot_max: tuple[int, int],
+        max_screenshot_pixels: int,
         close_seconds: float | None = None,
     ) -> None:
         self._engine = engine
         self._policy = policy
         self._navigation_timeout_s = navigation_timeout_s
+        self._screenshot_max = screenshot_max
+        self._max_screenshot_pixels = max_screenshot_pixels
+        # Per engine handle: the profile's device scale factor, which converts the screenshot limits.
+        self._scales: dict[str, float] = {}
         self._close_seconds = close_seconds
         self._contexts: dict[str, BrowserContext] = {}
         self._attaching: set[str] = set()
@@ -432,6 +453,7 @@ class PlaywrightController:
         finally:
             self._attaching.discard(handle)
         self._contexts[handle] = created
+        self._scales[handle] = request.profile.device_scale_factor or 1.0
         return ProviderResult("completed", BrowserSession(handle, "open", request.profile.profile_id))
 
     def context(self, handle: str) -> BrowserContext:
@@ -464,6 +486,7 @@ class PlaywrightController:
         self._pages.pop(session, None)
         self._popups.discard(session)
         self._closing.pop(session, None)
+        self._scales.pop(session, None)
         self._drop_elements(session)
         if created is not None:
             try:
@@ -688,8 +711,10 @@ class PlaywrightController:
     ) -> ProviderResult[Observation]:
         """Read the page's title, text, headings, links and elements, as ``request.include`` asks.
 
-        ``dom`` and ``screenshot`` are not produced here. The observation races ``context.cancellation`` as a
-        navigation does.
+        ``dom`` stages the browser's serialization of the rendered DOM as ``text/html`` and ``screenshot`` a
+        full-page PNG clipped to the screenshot limits, through ``context.resources``; a refused or failed stage
+        drops that output without an issue, because the caller records what it published. The observation races
+        ``context.cancellation`` as a navigation does.
         """
         return await _race(self._observe(request, context), context, "the observation was cancelled")
 
@@ -723,6 +748,9 @@ class PlaywrightController:
             issues.append(Issue("unsupported_capability", UNOBSERVED_MESSAGE))
         elif extracted.shadow is None:
             issues.append(Issue("unsupported_capability", UNDETERMINED_MESSAGE))
+        staged = await self._stage_outputs(handle, page, parsed, request.include, context, end, issues)
+        if self._is_lost(handle, page):
+            return _lost()
         await self._settle_popups(handle, end)
         if handle in self._popups:
             self._popups.discard(handle)
@@ -741,7 +769,68 @@ class PlaywrightController:
             observed = Observation(page=state)
         else:
             observed = self._observation(handle, state, parsed, extracted.nodes, request.include)
+        observed = replace(observed, staged=staged)
         return ProviderResult("partial" if issues else "completed", observed, tuple(issues))
+
+    async def _stage_outputs(
+        self,
+        handle: str,
+        page: Page,
+        parsed: Extraction | None,
+        include: Sequence[str],
+        context: ProviderExecutionContext,
+        end: float,
+        issues: list[Issue],
+    ) -> tuple[BrowserRepresentation, ...]:
+        """Stage the DOM and then the screenshot, as ``include`` asks, adding to ``issues`` what went wrong.
+
+        The screenshot is sized from the extraction, so it is not taken when the page was not extracted.
+        """
+        staged: list[BrowserRepresentation] = []
+        if "dom" in include:
+            try:
+                async with asyncio.timeout(max(0.0, end - time.monotonic())):
+                    content = (await page.content()).encode()
+            except Exception as error:  # noqa: BLE001 - reported as extraction_failed, without the error's text
+                logger.info("a browser DOM serialization failed (%s)", type(error).__name__)
+                issues.append(Issue("extraction_failed", DOM_FAILED_MESSAGE))
+            else:
+                found = await self._stage(context, content, "text/html", end)
+                if found is not None:
+                    staged.append(BrowserRepresentation("html", found))
+        if "screenshot" in include and parsed is not None:
+            width, height, cut = screenshot_clip(
+                *parsed.size, self._scales.get(handle, 1.0), self._screenshot_max, self._max_screenshot_pixels
+            )
+            try:
+                async with asyncio.timeout(max(0.0, end - time.monotonic())):
+                    image = await page.screenshot(
+                        type="png",
+                        full_page=True,
+                        clip={"x": 0, "y": 0, "width": width, "height": height},
+                        timeout=_milliseconds(end - time.monotonic()),
+                    )
+            except Exception as error:  # noqa: BLE001 - reported as extraction_failed, without the error's text
+                logger.info("a browser screenshot failed (%s)", type(error).__name__)
+                issues.append(Issue("extraction_failed", SCREENSHOT_FAILED_MESSAGE))
+            else:
+                found = await self._stage(context, image, "image/png", end)
+                if found is not None:
+                    staged.append(BrowserRepresentation("image", found))
+                    if cut:
+                        issues.append(Issue("resource_limit", CLIPPED_MESSAGE.format(width=width, height=height)))
+        return tuple(staged)
+
+    async def _stage(
+        self, context: ProviderExecutionContext, data: bytes, media_type: str, end: float
+    ) -> StagedResource | None:
+        """``data`` staged through the context's resources before ``end``; None when staging refused or failed."""
+        try:
+            async with asyncio.timeout(max(0.0, end - time.monotonic())):
+                return await context.resources.stage(_chunks(data), media_type)
+        except Exception as error:  # noqa: BLE001 - the caller records what it published; no text is kept
+            logger.info("staging a browser output failed (%s)", type(error).__name__)
+            return None
 
     def _observation(
         self, handle: str, state: BrowserPage, parsed: Extraction, nodes: list[int], include: Sequence[str]

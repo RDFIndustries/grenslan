@@ -10,6 +10,7 @@ import asyncio
 import subprocess
 import sys
 import time
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -43,7 +44,10 @@ from grenslan.providers.contract import (
     ProviderExecutionContext,
     ProviderResult,
     ScreenshotRequest,
+    StagedResource,
 )
+
+from browser_fixtures import CollectingResources
 
 FULL = BrowserProfile(
     "full",
@@ -60,6 +64,8 @@ HEADLESS_UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/141.0.0.0 Safari/537.36"
 )
 CONTEXT = cast(ProviderExecutionContext, None)
+SCREENSHOT_MAX = (1280, 16384)
+MAX_SCREENSHOT_PIXELS = 10_000_000
 ALLOWED = "https://allowed.test:8443"
 POLICY = NetworkPolicy.from_scope(
     {
@@ -145,7 +151,13 @@ class FakeEngine:
 
 
 def controller_for(**browsers: Any) -> PlaywrightController:
-    return PlaywrightController(cast(ChromiumEngine, FakeEngine(**browsers)), policy=POLICY, navigation_timeout_s=30)
+    return PlaywrightController(
+        cast(ChromiumEngine, FakeEngine(**browsers)),
+        policy=POLICY,
+        navigation_timeout_s=30,
+        screenshot_max=SCREENSHOT_MAX,
+        max_screenshot_pixels=MAX_SCREENSHOT_PIXELS,
+    )
 
 
 def request(profile: BrowserProfile = MINIMAL) -> BrowserSessionRequest:
@@ -372,6 +384,7 @@ def extraction() -> dict[str, Any]:
             {"role": "link", "name": "Next", "text": "Next", "actions": ["click"], "password": False},
             {"role": "button", "name": "Go", "text": "Go", "actions": ["click"], "password": False},
         ],
+        "size": [1024, 2000],
     }
 
 
@@ -470,6 +483,23 @@ class ScriptedPage:
         # Seconds the browser takes to create a CDP session for this page.
         self.cdp_session_delay = 0.0
         self.cdp_sessions: list[FakeCdp] = []
+        # What page.content() and page.screenshot() answer or raise, and the screenshot options they were given.
+        self.content_text = "<html><body>rendered</body></html>"
+        self.content_failure: Exception | None = None
+        self.screenshot_png = b"\x89PNG-bytes"
+        self.screenshot_failure: Exception | None = None
+        self.screenshots: list[dict[str, Any]] = []
+
+    async def content(self) -> str:
+        if self.content_failure is not None:
+            raise self.content_failure
+        return self.content_text
+
+    async def screenshot(self, **options: Any) -> bytes:
+        self.screenshots.append(options)
+        if self.screenshot_failure is not None:
+            raise self.screenshot_failure
+        return self.screenshot_png
 
     def on(self, event: str, listener: Any) -> None:
         self.listeners.setdefault(event, []).append(listener)
@@ -589,12 +619,15 @@ class Cancel:
         self.event.set()
 
 
-def execution(seconds: float = 60, cancellation: Cancel | None = None) -> ProviderExecutionContext:
+def execution(
+    seconds: float = 60, cancellation: Cancel | None = None, resources: object | None = None
+) -> ProviderExecutionContext:
     return cast(
         ProviderExecutionContext,
         SimpleNamespace(
             deadline_monotonic=time.monotonic() + seconds,
             cancellation=Cancel() if cancellation is None else cancellation,
+            resources=resources,
         ),
     )
 
@@ -602,7 +635,11 @@ def execution(seconds: float = 60, cancellation: Cancel | None = None) -> Provid
 async def attached(timeout_s: float = 30) -> tuple[PlaywrightController, ScriptedBrowser]:
     browser = ScriptedBrowser()
     controller = PlaywrightController(
-        cast(ChromiumEngine, FakeEngine(h1=browser)), policy=POLICY, navigation_timeout_s=timeout_s
+        cast(ChromiumEngine, FakeEngine(h1=browser)),
+        policy=POLICY,
+        navigation_timeout_s=timeout_s,
+        screenshot_max=SCREENSHOT_MAX,
+        max_screenshot_pixels=MAX_SCREENSHOT_PIXELS,
     )
     await controller.attach(EngineHandle("h1"), request(), CONTEXT)
     return controller, browser
@@ -1321,3 +1358,188 @@ async def test_a_shadow_check_past_the_deadline_is_reported_as_undetermined() ->
     assert result.value.page.complete is False
     assert len(result.value.elements) == 2
     assert page.cdp_sessions[0].detached is True
+
+
+# Staging the rendered DOM and a screenshot.
+
+
+class RefusingResources(CollectingResources):
+    """Resources whose staging raises ``failure`` after reading ``reads`` chunks."""
+
+    def __init__(self, failure: Exception, reads: int = 0) -> None:
+        super().__init__()
+        self.failure = failure
+        self.reads = reads
+
+    async def stage(self, chunks: AsyncIterator[bytes], media_type: str) -> StagedResource:
+        for _ in range(self.reads):
+            await anext(chunks)
+        raise self.failure
+
+
+class ChunkSizes(CollectingResources):
+    """Resources that record the size of every chunk they are given."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sizes: list[int] = []
+
+    async def stage(self, chunks: AsyncIterator[bytes], media_type: str) -> StagedResource:
+        async def counted() -> AsyncIterator[bytes]:
+            async for chunk in chunks:
+                self.sizes.append(len(chunk))
+                yield chunk
+
+        return await super().stage(counted(), media_type)
+
+
+async def test_the_dom_is_staged_as_text_html_in_chunks_of_64_kib() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.content_text = "<p>é</p>" + "x" * (150 * 1024)
+    resources = ChunkSizes()
+    result = await controller.observe(observation(("dom",)), execution(resources=resources))
+
+    assert (result.outcome, result.issues) == ("completed", ())
+    assert result.value is not None
+    assert [(item.representation, item.staged.media_type) for item in result.value.staged] == [("html", "text/html")]
+    assert resources.staged == [("text/html", page.content_text.encode())]
+    assert resources.sizes[:-1] == [64 * 1024] * (len(resources.sizes) - 1)
+    assert 0 < resources.sizes[-1] <= 64 * 1024
+    assert result.value.staged[0].staged.size_bytes == len(page.content_text.encode())
+    assert page.screenshots == []
+
+
+async def test_nothing_is_staged_for_what_was_not_asked_for() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    resources = CollectingResources()
+    result = await controller.observe(observation(), execution(resources=resources))
+    assert result.value is not None
+    assert (result.value.staged, resources.staged, page.screenshots) == ((), [], [])
+
+
+async def test_the_screenshot_is_a_full_page_png_clipped_to_the_page() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    resources = CollectingResources()
+    result = await controller.observe(observation(("screenshot",)), execution(resources=resources))
+
+    assert (result.outcome, result.issues) == ("completed", ())
+    assert result.value is not None
+    assert [(item.representation, item.staged.media_type) for item in result.value.staged] == [("image", "image/png")]
+    assert resources.staged == [("image/png", page.screenshot_png)]
+    (options,) = page.screenshots
+    assert {key: options[key] for key in ("type", "full_page", "clip")} == {
+        "type": "png",
+        "full_page": True,
+        "clip": {"x": 0, "y": 0, "width": 1024, "height": 2000},
+    }
+    assert 0 < options["timeout"] <= 60_000
+
+
+async def test_a_screenshot_over_the_limits_is_clipped_and_says_so() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.extraction = {**extraction(), "size": [2000, 30000]}
+    resources = CollectingResources()
+    result = await controller.observe(observation(("screenshot",)), execution(resources=resources))
+
+    assert page.screenshots[0]["clip"] == {"x": 0, "y": 0, "width": 1280, "height": 7812}
+    assert result.outcome == "partial"
+    assert [(issue.code, issue.message) for issue in result.issues] == [
+        ("resource_limit", "the screenshot was clipped to 1280x7812 CSS pixels by the browser's screenshot limits")
+    ]
+    assert result.value is not None
+    assert [item.representation for item in result.value.staged] == ["image"]
+    assert result.value.page.complete is False
+
+
+async def test_the_screenshot_clip_follows_the_profile_s_device_scale_factor() -> None:
+    browser = ScriptedBrowser()
+    controller = controller_for(h1=browser)
+    await controller.attach(EngineHandle("h1"), request(FULL), CONTEXT)
+    page = await first_page(controller, browser)
+    page.extraction = {**extraction(), "size": [800, 20000]}
+    await controller.observe(observation(("screenshot",)), execution(resources=CollectingResources()))
+    assert page.screenshots[0]["clip"] == {"x": 0, "y": 0, "width": 640, "height": 3906}
+
+
+async def test_the_dom_is_staged_before_the_screenshot() -> None:
+    controller, browser = await attached()
+    await first_page(controller, browser)
+    resources = CollectingResources()
+    result = await controller.observe(observation(("dom", "screenshot")), execution(resources=resources))
+    assert result.value is not None
+    assert [media for media, _ in resources.staged] == ["text/html", "image/png"]
+    assert [item.representation for item in result.value.staged] == ["html", "image"]
+
+
+async def test_a_stage_that_raises_drops_the_output_without_an_issue() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    refusing = RefusingResources(PermissionError("internal detail 10.0.0.1"))
+    result = await controller.observe(observation(("text", "dom", "screenshot")), execution(resources=refusing))
+
+    assert (result.outcome, result.issues) == ("completed", ())
+    assert result.value is not None
+    assert result.value.staged == ()
+    assert result.value.text == "One\nNext\nGo"
+    assert len(page.screenshots) == 1
+
+
+async def test_a_stage_that_fails_while_reading_drops_the_output_without_an_issue() -> None:
+    controller, browser = await attached()
+    await first_page(controller, browser)
+    refusing = RefusingResources(RuntimeError("store failed"), reads=1)
+    result = await controller.observe(observation(("dom",)), execution(resources=refusing))
+    assert (result.outcome, result.issues) == ("completed", ())
+    assert result.value is not None
+    assert result.value.staged == ()
+
+
+async def test_a_failing_serialization_is_extraction_failed() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.content_failure = RuntimeError("Protocol error: secret 10.0.0.1 <p>page text</p>")
+    resources = CollectingResources()
+    result = await controller.observe(observation(("dom", "screenshot")), execution(resources=resources))
+
+    assert result.outcome == "partial"
+    assert [(issue.code, issue.message) for issue in result.issues] == [
+        ("extraction_failed", "the dom could not be serialized")
+    ]
+    assert_no_internal_detail(result)
+    assert result.value is not None
+    assert [item.representation for item in result.value.staged] == ["image"]
+    assert result.value.page.complete is False
+
+
+async def test_a_failing_screenshot_is_extraction_failed() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.screenshot_failure = RuntimeError("Protocol error: secret 10.0.0.1 <p>page text</p>")
+    resources = CollectingResources()
+    result = await controller.observe(observation(("dom", "screenshot")), execution(resources=resources))
+
+    assert result.outcome == "partial"
+    assert [(issue.code, issue.message) for issue in result.issues] == [
+        ("extraction_failed", "the screenshot could not be taken")
+    ]
+    assert_no_internal_detail(result)
+    assert result.value is not None
+    assert [item.representation for item in result.value.staged] == ["html"]
+    assert [media for media, _ in resources.staged] == ["text/html"]
+
+
+async def test_a_browser_lost_while_staging_is_interrupted() -> None:
+    controller, browser = await attached()
+    await first_page(controller, browser)
+
+    class Losing(CollectingResources):
+        async def stage(self, chunks: AsyncIterator[bytes], media_type: str) -> StagedResource:
+            browser.connected = False
+            return await super().stage(chunks, media_type)
+
+    result = await controller.observe(observation(("dom",)), execution(resources=Losing()))
+    assert (result.outcome, result.value, codes(result)) == ("interrupted", None, ["interrupted"])
