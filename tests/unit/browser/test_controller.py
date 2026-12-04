@@ -18,6 +18,7 @@ from typing import Any, cast
 import pytest
 
 from grenslan.browser.controller import (
+    CDP_CLEANUP_S,
     CONTROLLER_ID,
     ERROR_PAGE_WAIT_S,
     IDENTITY_URL,
@@ -554,6 +555,11 @@ class ScriptedPage:
 
     def remove_listener(self, event: str, listener: Any) -> None:
         self.listeners[event].remove(listener)
+
+    def crash(self) -> None:
+        """Report that the page's renderer crashed, as Playwright's ``crash`` event does."""
+        for listener in list(self.listeners.get("crash", [])):
+            listener(self)
 
     def is_closed(self) -> bool:
         return self.closed
@@ -1248,6 +1254,22 @@ async def test_a_page_with_frames_is_reported_partially_observed() -> None:
     assert result.value.text == "One\nNext\nGo"
 
 
+async def test_a_page_with_frames_is_never_read_whole() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.frames = [page.main_frame, FakeFrame(f"{ALLOWED}/framed")]
+    page.document = {
+        "nodeName": "#document",
+        "children": [{"nodeName": "DIV", "shadowRoots": [{"shadowRootType": "closed", "children": []}]}],
+    }
+    result = await controller.observe(observation(), execution())
+
+    assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability"])
+    assert result.issues[0].message == "content in frames or shadow roots was not observed"
+    assert "DOM.getDocument" not in page.cdp_sessions[0].methods()
+    assert page.cdp_sessions[0].detached
+
+
 async def test_a_page_with_a_shadow_root_is_reported_partially_observed() -> None:
     controller, browser = await attached()
     page = await first_page(controller, browser)
@@ -1394,6 +1416,60 @@ async def test_a_closed_page_is_interrupted_on_observe() -> None:
     page.closed = True
     result = await controller.observe(observation(), execution())
     assert (result.outcome, codes(result)) == ("interrupted", ["interrupted"])
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_crashed_page_is_interrupted_at_once_and_its_handle_can_be_detached() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.crash()
+
+    began = time.monotonic()
+    observed = await controller.observe(observation(), execution())
+    navigated = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert time.monotonic() - began < 0.5
+    assert (observed.outcome, observed.value, codes(observed)) == ("interrupted", None, ["interrupted"])
+    assert (navigated.outcome, navigated.value, codes(navigated)) == ("interrupted", None, ["interrupted"])
+    assert page.cdp_sessions == []
+    assert len(page.gotos) == 1
+
+    assert (await controller.detach("h1", None)).outcome == "completed"
+    assert "h1" not in controller._pages
+    assert "h1" not in controller._crashes
+    after = await controller.observe(observation(), execution())
+    assert (after.outcome, codes(after)) == ("interrupted", ["interrupted"])
+
+
+@pytest.mark.gate("R-G06")
+@pytest.mark.parametrize("hang", ["Runtime.callFunctionOn", "DOM.getDocument"])
+async def test_a_crash_during_an_observe_stops_its_wait(hang: str) -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.cdp_hang = hang
+    asyncio.get_running_loop().call_later(0.2, page.crash)
+
+    began = time.monotonic()
+    result = await controller.observe(observation(), execution(seconds=30))
+    elapsed = time.monotonic() - began
+    assert (result.outcome, result.value, codes(result)) == ("interrupted", None, ["interrupted"])
+    assert elapsed < 0.2 + 2 * CDP_CLEANUP_S + 0.5, elapsed
+    assert all(cdp.detached for cdp in page.cdp_sessions)
+    assert_no_internal_detail(result)
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_crash_during_a_navigate_stops_its_wait() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.hold = asyncio.Event()
+    asyncio.get_running_loop().call_later(0.2, page.crash)
+
+    began = time.monotonic()
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution(seconds=30))
+    assert (result.outcome, result.value, codes(result)) == ("interrupted", None, ["interrupted"])
+    assert time.monotonic() - began < 1.0
+    assert page.listeners.get("request") == []
+    assert page.listeners.get("framenavigated") == []
 
 
 async def test_a_cdp_session_created_after_the_deadline_is_detached() -> None:

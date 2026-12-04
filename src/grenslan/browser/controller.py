@@ -31,6 +31,10 @@ before ``observe`` answers. ``dom`` and ``screenshot`` are read with Playwright'
 roots are not entered; a page that has them is reported partially observed. Observation has the same deadline and
 cancellation as navigation.
 
+A page whose renderer crashed is lost, as is one whose browser disconnected: the page's ``crash`` event is
+recorded, a navigation or observation in progress stops waiting and answers ``interrupted`` at once, and so does
+every later one. A crashed renderer answers nothing more, so waiting for it would only end at the deadline.
+
 Playwright is imported only for type checking, so this module imports
 without the optional ``browser`` extra.
 """
@@ -228,27 +232,36 @@ def _retrieve(task: asyncio.Task[Any]) -> None:
 
 
 async def _race[T](
-    work: Coroutine[Any, Any, ProviderResult[T]], context: ProviderExecutionContext, cancelled: str
+    work: Coroutine[Any, Any, ProviderResult[T]],
+    context: ProviderExecutionContext,
+    cancelled: str,
+    crashed: asyncio.Event,
 ) -> ProviderResult[T]:
-    """Run ``work`` until it answers or ``context.cancellation`` is requested, which answers ``cancelled``.
+    """Run ``work`` until it answers, ``context.cancellation`` is requested, which answers ``cancelled``, or
+    ``crashed`` is set, which answers that the browser was lost.
 
-    A cancelled ``work`` is stopped where it is; its cleanup runs as it unwinds and is waited for.
+    A stopped ``work`` is stopped where it is; its cleanup runs as it unwinds and is waited for.
     """
     if context.cancellation.requested():
         work.close()
         return _cancelled(cancelled)
+    if crashed.is_set():
+        work.close()
+        return _lost()
     working = asyncio.ensure_future(work)
     stopping = asyncio.ensure_future(context.cancellation.wait())
+    crashing = asyncio.ensure_future(crashed.wait())
     try:
-        await asyncio.wait((working, stopping), return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait((working, stopping, crashing), return_when=asyncio.FIRST_COMPLETED)
     finally:
         stopping.cancel()
+        crashing.cancel()
         if not working.done():
             working.cancel()
             working.add_done_callback(_retrieve)
     if working.cancelled() or not working.done():
         await asyncio.wait((working,))
-        return _cancelled(cancelled)
+        return _lost() if crashed.is_set() and not context.cancellation.requested() else _cancelled(cancelled)
     return working.result()
 
 
@@ -521,6 +534,8 @@ class PlaywrightController:
         self._attaching: set[str] = set()
         self._pages: dict[str, Page] = {}
         self._popups: set[str] = set()
+        # Set when the handle's page reports that its renderer crashed.
+        self._crashes: dict[str, asyncio.Event] = {}
         self._closing: dict[str, set[asyncio.Task[None]]] = {}
         self._page_states = itertools.count(1)
         # Per engine handle: element handle ID -> backendNodeId, for the handle's current page state only.
@@ -595,6 +610,7 @@ class PlaywrightController:
         self._popups.discard(session)
         self._closing.pop(session, None)
         self._scales.pop(session, None)
+        self._crashes.pop(session, None)
         self._drop_elements(session)
         if created is not None:
             try:
@@ -609,7 +625,8 @@ class PlaywrightController:
         The navigation races ``context.cancellation``: once it is requested, the navigation is stopped where it
         is, its listeners removed, and the answer is ``cancelled``.
         """
-        return await _race(self._navigate(request, context), context, "the navigation was cancelled")
+        crashed = self._crash_event(request.session)
+        return await _race(self._navigate(request, context), context, "the navigation was cancelled", crashed)
 
     async def _navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]:
         handle = request.session
@@ -630,7 +647,7 @@ class PlaywrightController:
                 return _lost()
             logger.warning("a browser page could not be opened (%s)", type(error).__name__)
             return _failed("provider_unavailable", "the browser session could not open a page")
-        if page.is_closed():
+        if self._is_lost(handle, page):
             return _lost()
         hops: list[str] = []
 
@@ -680,13 +697,22 @@ class PlaywrightController:
         # A creation cut off by an earlier deadline may still have opened the page; it is adopted, not duplicated.
         opened = [candidate for candidate in created.pages if not candidate.is_closed()]
         page = opened[0] if opened else await created.new_page()
+        crashed = self._crash_event(handle)
+        page.on("crash", lambda _crashed: crashed.set())
         self._pages[handle] = page
         return page
 
+    def _crash_event(self, handle: str) -> asyncio.Event:
+        """The event set when the handle's page reports that its renderer crashed."""
+        return self._crashes.setdefault(handle, asyncio.Event())
+
     def _is_lost(self, handle: str, page: Page | None) -> bool:
-        """True when the handle was detached, its page closed or its browser disconnected."""
+        """True when the handle was detached, its page closed or crashed, or its browser disconnected."""
         created = self._contexts.get(handle)
         if created is None or (page is not None and page.is_closed()):
+            return True
+        crashed = self._crashes.get(handle)
+        if crashed is not None and crashed.is_set():
             return True
         try:
             browser = created.browser
@@ -824,7 +850,8 @@ class PlaywrightController:
         drops that output without an issue, because the caller records what it published. The observation races
         ``context.cancellation`` as a navigation does.
         """
-        return await _race(self._observe(request, context), context, "the observation was cancelled")
+        crashed = self._crash_event(request.session)
+        return await _race(self._observe(request, context), context, "the observation was cancelled", crashed)
 
     async def _observe(
         self, request: ObservationRequest, context: ProviderExecutionContext
@@ -840,7 +867,9 @@ class PlaywrightController:
         started = time.monotonic()
         end = started + remaining(context.deadline_monotonic, self._navigation_timeout_s, started)
         try:
-            extracted = await self._extract(page, {"max_chars": request.max_chars, "limit": COLLECT_LIMIT}, end)
+            extracted = await self._extract(
+                page, {"max_chars": request.max_chars, "limit": COLLECT_LIMIT}, end, framed=len(page.frames) > 1
+            )
         except TimeoutError:
             if self._is_lost(handle, page):
                 return _lost()
@@ -1020,9 +1049,12 @@ class PlaywrightController:
             elements=tuple(elements),
         )
 
-    async def _extract(self, page: Page, request_args: dict[str, int], deadline: float) -> _Extracted | None:
+    async def _extract(
+        self, page: Page, request_args: dict[str, int], deadline: float, *, framed: bool
+    ) -> _Extracted | None:
         """Run the extraction over one CDP session of ``page`` and ask whether the page has shadow roots, when the
-        extraction reports a page within the shadow-root check's bounds; otherwise that is left undetermined.
+        extraction reports a page within the shadow-root check's bounds; otherwise that is left undetermined. A
+        ``framed`` page is reported partially observed whatever the answer, so it is not asked.
 
         None when the browser or the extraction failed; ``TimeoutError`` when the extraction did not answer by
         ``deadline``. Whatever happens, the extraction's remote objects are released and the session detached.
@@ -1038,7 +1070,9 @@ class PlaywrightController:
             except Exception as error:  # noqa: BLE001 - reported as extraction_failed, without the error's text
                 logger.info("a browser observation failed (%s)", type(error).__name__)
                 return None
-            if shadow_check_bounded(data):
+            if framed:
+                shadow = None
+            elif shadow_check_bounded(data):
                 shadow = await _shadow_roots(cdp, deadline)
             else:
                 logger.info("browser observation: the page is too large for the shadow-root check")

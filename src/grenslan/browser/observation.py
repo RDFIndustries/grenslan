@@ -43,9 +43,10 @@ COLLECT_LIMIT = MAX_ITEMS + 1
 STRING_CHARS = 8192
 
 # The whole-document shadow-root check is made only for a page of at most this many elements, nested at most this
-# many levels deep (the root element is level 1). Above either, a page of 100 000 elements took about 114 MiB of
-# the service's memory for the read and a page 2 000 levels deep made the browser stop answering the session, so
-# the check is not made and the observation reports that it could not determine whether there are shadow roots.
+# many levels deep (the root element is level 1), because the browser answers the read in one message the service
+# parses: the read of a page of 100 000 elements took about 114 MiB of the service's memory. Above either bound the
+# check is not made and the observation reports that it could not determine whether there are shadow roots. (A
+# page nested about 1 800 levels deep also crashes its renderer, whether or not it is read; that is a lost page.)
 SHADOW_CHECK_MAX_ELEMENTS = 25_000
 SHADOW_CHECK_MAX_DEPTH = 256
 

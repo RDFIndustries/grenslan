@@ -1280,7 +1280,8 @@ def test_a_retained_screenshot_outlives_the_session() -> None:
 
 # A script builds each page as it is parsed, so the page is complete at load. Each is beyond the shadow-root
 # check's bounds (SHADOW_CHECK_MAX_ELEMENTS, SHADOW_CHECK_MAX_DEPTH), so the whole document is never read. A page
-# nested 2 000 levels deep crashes the browser's renderer by itself, whether or not it is observed.
+# nested 2 000 levels deep crashes the browser's renderer by itself, whether or not it is observed, which loses the
+# session.
 WIDE_PAGE = b"""<!doctype html><title>wide</title><body><script>
 const nodes = document.createDocumentFragment();
 for (let index = 0; index < 100000; index++) nodes.appendChild(document.createElement('div'));
@@ -1305,7 +1306,8 @@ def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
     cleanup reserve with no CDP text in any issue; a new session then observes a small page completed. The first
     two answer partial, reporting that whether the page has content in shadow roots could not be determined, and
     the same session then navigates to and observes a small page completed. The 2 000-level page's renderer
-    crashes as it loads, so its outcomes are only printed.
+    crashes as it loads, which loses the session: its navigation or its observation answers ``interrupted``, within
+    a tenth of the deadline, rather than waiting out the deadline.
 
     For each page the navigation and observe outcomes, whether the shadow-root check answered (or no observation was
     returned at all), the observe's duration, the change in the peak RSS of the Python process running the service
@@ -1315,7 +1317,9 @@ def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
 
     async def probe(running: Service, url: str, small: str) -> dict[str, Any]:
         session_id = await running.open(APP_A)
+        loading = time.monotonic()
         navigated = await running.navigate(APP_A, session_id, url, selector=None)
+        navigate_seconds = time.monotonic() - loading
         peak_before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         began = time.monotonic()
         observed = await running.observe(APP_A, session_id)
@@ -1333,6 +1337,8 @@ def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
             shadow_check = "answered"
         return {
             "navigate": navigated["status"],
+            "navigate_codes": [issue["code"] for issue in navigated["issues"]],
+            "navigate_seconds": round(navigate_seconds, 3),
             "observe": observed["status"],
             "codes": [issue["code"] for issue in observed["issues"]],
             "messages": messages,
@@ -1341,6 +1347,10 @@ def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
             "peak_rss_kib_before": peak_before,
             "peak_rss_kib_change": peak_after - peak_before,
             "same_session_then": [renavigated["status"], reobserved["status"]],
+            "same_session_then_codes": [
+                [issue["code"] for issue in renavigated["issues"]],
+                [issue["code"] for issue in reobserved["issues"]],
+            ],
         }
 
     async def scenario(lab: Lab) -> dict[str, Any]:
@@ -1373,5 +1383,9 @@ def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
         assert (measured["navigate"], measured["observe"]) == ("completed", "partial"), (page, measured)
         assert measured["shadow_check"] == "could not be determined", (page, measured)
         assert measured["same_session_then"] == ["completed", "completed"], (page, measured)
+    crashed = result["probes"]["2000 levels"]
+    assert "interrupted" in (crashed["navigate"], crashed["observe"]), crashed
+    assert crashed["navigate_seconds"] < result["deadline"] / 10, crashed
+    assert crashed["seconds"] < result["deadline"] / 10, crashed
     assert result["navigated"]["status"] == "completed", result["navigated"]
     assert (result["following"]["status"], result["following"]["issues"]) == ("completed", []), result["following"]

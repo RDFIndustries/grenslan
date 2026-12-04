@@ -177,7 +177,7 @@ asserts = "a 1 MB page whose rendered text, read in the browser, starts with con
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page"
-asserts = "a 100 000-node page, a 1 000-level-deep page and a 2 000-level-deep page, each in its own session, are observed under the default deadline and answer before that deadline plus the cleanup reserve with no CDP or Playwright text in any issue, and a new session then observes a small page completed; the first two answer partial with the shadow-root check reported undetermined and their sessions then observe a small page completed"
+asserts = "a 100 000-node page, a 1 000-level-deep page and a 2 000-level-deep page, each in its own session, are observed under the default deadline and answer before that deadline plus the cleanup reserve with no CDP or Playwright text in any issue, and a new session then observes a small page completed; the first two answer partial with the shadow-root check reported undetermined and their sessions then observe a small page completed; the 2 000-level page, whose renderer crashes, has its navigation or observation answer interrupted, each within a tenth of the deadline"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_observation.py::test_observe_returns_title_text_headings_links_and_elements"
@@ -202,6 +202,18 @@ asserts = "a page with a closed shadow root answers partial with one unsupported
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_observation.py::test_a_closed_shadow_root_is_found_up_to_the_check_s_bounds"
 asserts = "a page of exactly 25 000 elements, or whose closed shadow root's host is 103 levels deep, is read whole and its closed shadow root reported unobserved; with one element more, or a host 257 levels deep, the read is not made and the check is reported undetermined; a host exactly 256 levels deep is read but the browser cannot serialize the tree, so it is undetermined too; each is partial and incomplete and the shadow content never appears"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_a_crashed_page_is_interrupted_at_once_and_its_handle_can_be_detached"
+asserts = "after the page reports a renderer crash, an observe and a navigate each answer interrupted at once without opening a CDP session or loading, the handle detaches, and a later observe is still interrupted"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_a_crash_during_an_observe_stops_its_wait"
+asserts = "a renderer crash while an observe waits on an unanswered CDP call answers interrupted within the cleanup reserve, with every CDP session detached and no internal detail in the issue"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_a_crash_during_a_navigate_stops_its_wait"
+asserts = "a renderer crash while a navigation waits on a load that never ends answers interrupted within a second and removes the navigation's listeners"
 
 [[R-G06.negative]]
 test = "tests/unit/browser/test_controller.py::test_a_page_beyond_the_shadow_check_s_bounds_is_never_read_whole"
