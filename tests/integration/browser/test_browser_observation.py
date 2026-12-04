@@ -301,8 +301,8 @@ def test_elements_with_megabyte_attributes_are_listed_promptly_without_transferr
     """A page of 200 links whose id, class list and a data attribute each hold 1 Mi characters is observed within a
     tenth of the deadline, with the peak RSS of the service process grown by less than ``LISTED_PEAK_RSS_KIB``.
     Each link's handle reaches its link through the wrapper; once a later observation replaces the page state,
-    the session that held the earlier wrappers is released and they no longer answer there, and a navigation drops
-    the handles and their CDP session. The duration
+    the session that held the earlier wrappers is released and detached, so they answer nothing, and a navigation
+    drops the handles and their CDP session. The duration
     and the change in the peak RSS are printed for the record."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
@@ -366,7 +366,8 @@ def test_elements_with_megabyte_attributes_are_listed_promptly_without_transferr
     assert result["peak_rss_kib_change"] < LISTED_PEAK_RSS_KIB, result["peak_rss_kib_change"]
     assert result["hrefs"] == [f"/link-{index}" for index in range(200)]
     assert len(second.value.elements) == 200
-    assert (result["replaced"], result["stale"]) == (True, ["Error", "Error", "Error"])
+    # The session that held the earlier wrappers is detached, so a call through it is refused as closed.
+    assert (result["replaced"], result["stale"]) == (True, ["TargetClosedError"] * 3)
     assert result["renavigated"] == "completed"
     assert (result["elements_after_navigation"], result["kept_after_navigation"]) == ({}, False)
 

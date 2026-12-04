@@ -201,7 +201,7 @@ asserts = "a page with an iframe answers partial with one unsupported_capability
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_observation.py::test_elements_with_megabyte_attributes_are_listed_promptly_without_transferring_them"
-asserts = "200 links whose id, class list and a data attribute each hold 1 Mi characters are listed within a tenth of the deadline with the service's peak RSS grown by less than 32 MiB; each handle reaches its link through the wrapper, the earlier wrappers fail in their released session after a later observation, and a navigation drops the handles and their CDP session"
+asserts = "200 links whose id, class list and a data attribute each hold 1 Mi characters are listed within a tenth of the deadline with the service's peak RSS grown by less than 32 MiB; each handle reaches its link through the wrapper, after a later observation the session that held the earlier wrappers is detached and refuses calls through them, and a navigation drops the handles and their CDP session"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_observation.py::test_a_wrapper_from_a_destroyed_world_no_longer_reaches_its_element"
