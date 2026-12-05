@@ -27,8 +27,11 @@ from grenslan.providers.contract import (
     ConstraintDisposition,
     Discovery,
     Element,
+    ElementFacts,
     Heading,
     Health,
+    InteractionRequest,
+    InteractionResult,
     Issue,
     LifecycleContext,
     Link,
@@ -303,15 +306,25 @@ class FixtureBrowserProvider:
     one heading, one link and one button, and stages ``FIXTURE_DOM`` and
     ``FIXTURE_PNG`` through the context's resources when ``dom`` and
     ``screenshot`` are asked for; a stage that is refused drops that output.
+    With ``interacting`` it also declares ``browser.interact``: an action on a
+    navigated session answers an observed effect on the same page state.
     """
 
     def __init__(
-        self, provider_id: str, state: ProviderState = "ready", *, navigating: bool = False, observing: bool = False
+        self,
+        provider_id: str,
+        state: ProviderState = "ready",
+        *,
+        navigating: bool = False,
+        observing: bool = False,
+        interacting: bool = False,
     ) -> None:
         self.provider_id = provider_id
         self.state = state
         self.navigating = navigating
         self.observing = observing
+        self.interacting = interacting
+        self.interactions: list[InteractionRequest] = []
         self.pages: dict[str, str] = {}
         self.events: list[tuple[str, str]] = []
         self.open: set[str] = set()
@@ -324,6 +337,8 @@ class FixtureBrowserProvider:
             capabilities.append(CapabilityDeclaration(capability="browser.navigate"))
         if self.observing:
             capabilities.append(CapabilityDeclaration(capability="browser.observe"))
+        if self.interacting:
+            capabilities.append(CapabilityDeclaration(capability="browser.interact"))
         return ProviderDescription(
             implementation_id=FIXTURE_BROWSER_IMPLEMENTATION,
             family="browser",
@@ -396,12 +411,34 @@ class FixtureBrowserProvider:
             links=(Link("/next", urllib.parse.urljoin(url, "/next"), "unknown", "Next"),)
             if "links" in request.include
             else (),
-            elements=(Element(f"{page_state}:e1", "button", "Go", None, ("click",)),)
+            elements=(
+                Element(
+                    f"{page_state}:e1",
+                    "button",
+                    "Go",
+                    None,
+                    ("click",),
+                    ElementFacts("button", _origin(url)),
+                ),
+            )
             if "elements" in request.include
             else (),
             staged=tuple(staged),
         )
         return ProviderResult(outcome="completed", value=observation)
+
+    async def interact(
+        self, request: InteractionRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[InteractionResult]:
+        self.events.append(("interact", request.session))
+        self.interactions.append(request)
+        url = self.pages.get(request.session)
+        if url is None:
+            return ProviderResult(
+                outcome="failed", value=None, issues=(Issue("invalid_request", "the session has no page"),)
+            )
+        page = BrowserPage(request.session, request.page_state, url, "2026-12-02T10:00:02Z", True, "Fixture page")
+        return ProviderResult(outcome="completed", value=InteractionResult(page, "observed", False))
 
     def lose(self, handle: str) -> None:
         """Make ``handle``'s browser end as if it had crashed."""
@@ -410,6 +447,11 @@ class FixtureBrowserProvider:
     @property
     def closed(self) -> list[str]:
         return [handle for event, handle in self.events if event == "close"]
+
+
+def _origin(url: str) -> str:
+    parts = urllib.parse.urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}"
 
 
 FIXTURE_DOM = b"<!DOCTYPE html><html><head><title>Fixture page</title></head><body><h1>Fixture</h1></body></html>"
@@ -425,13 +467,15 @@ async def _pieces(data: bytes, size: int = 256) -> AsyncIterator[bytes]:
 class FixtureBrowsers:
     """The fixture browser instances a registry creates, by provider ID; ``states`` sets an instance's health.
 
-    With ``navigating`` every instance also declares ``browser.navigate``, and with ``observing`` ``browser.observe``.
+    With ``navigating`` every instance also declares ``browser.navigate``, with ``observing`` ``browser.observe``
+    and with ``interacting`` ``browser.interact``.
     """
 
     instances: dict[str, FixtureBrowserProvider] = field(default_factory=dict)
     states: dict[str, ProviderState] = field(default_factory=dict)
     navigating: bool = False
     observing: bool = False
+    interacting: bool = False
 
     def implementation(self) -> Implementation:
         def create(settings: InstanceSettings) -> FixtureBrowserProvider:
@@ -439,7 +483,13 @@ class FixtureBrowsers:
             state = self.states.get(provider_id, "ready")
             return self.instances.setdefault(
                 provider_id,
-                FixtureBrowserProvider(provider_id, state, navigating=self.navigating, observing=self.observing),
+                FixtureBrowserProvider(
+                    provider_id,
+                    state,
+                    navigating=self.navigating,
+                    observing=self.observing,
+                    interacting=self.interacting,
+                ),
             )
 
         return Implementation(

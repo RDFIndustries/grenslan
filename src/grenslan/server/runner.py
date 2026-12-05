@@ -68,10 +68,12 @@ from grenslan.service.artifact_tools import ArtifactGetHandler, ArtifactReleaseH
 from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactSettings, ArtifactStore
 from grenslan.service.browser_sessions import BrowserSessionStore, browser_limits, session_limits_note
 from grenslan.service.browser_tools import (
+    BrowserInteractHandler,
     BrowserNavigateHandler,
     BrowserObserveHandler,
     BrowserSessionCloseHandler,
     BrowserSessionCreateHandler,
+    interaction_note,
     navigation_note,
     observation_note,
 )
@@ -97,14 +99,15 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "browser_session_close": ("browser.session",),
     "browser_navigate": ("browser.navigate",),
     "browser_observe": ("browser.observe",),
+    "browser_interact": ("browser.interact",),
     "artifact_get": (),
     "artifact_release": (),
 }
 ASYNC_TOOLS = frozenset({"web_search", "image_search"})
 # Synchronous tools that still take an admission slot, a deadline and drain tracking.
 ADMITTED_SYNC_TOOLS = frozenset({
-    "browser_session_create", "browser_session_close", "browser_navigate", "browser_observe", "artifact_get",
-    "artifact_release",
+    "browser_session_create", "browser_session_close", "browser_navigate", "browser_observe", "browser_interact",
+    "artifact_get", "artifact_release",
 })  # fmt: skip
 
 
@@ -259,6 +262,7 @@ async def run_service(
                     "browser_session_close": session_note,
                     "browser_navigate": navigation_note,
                     "browser_observe": observation_note,
+                    "browser_interact": interaction_note,
                     "artifact_get": artifact_note,
                     "artifact_release": release_note,
                 },
@@ -298,6 +302,7 @@ async def run_service(
                 "browser_session_close": BrowserSessionCloseHandler(sessions),
                 "browser_navigate": BrowserNavigateHandler(sessions, validated.providers),
                 "browser_observe": BrowserObserveHandler(sessions, limits),
+                "browser_interact": BrowserInteractHandler(sessions),
                 "artifact_get": ArtifactGetHandler(artifacts, limits),
                 "artifact_release": ArtifactReleaseHandler(artifacts),
             }

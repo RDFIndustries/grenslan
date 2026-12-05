@@ -27,6 +27,8 @@ PAGE_STATE = "provider.page.1"
 OBSERVED_AT = "2026-12-02T10:00:00Z"
 OBSERVED_PAGE_STATE = "provider.page.2"
 """The provider-internal page state of the fake's default observation."""
+NAVIGATED_PAGE_STATE = "provider.page.3"
+"""The provider-internal page state of a fake interaction that navigated."""
 LIFETIME_MS = 300_000
 WALL = 1_800_000_000.0
 
@@ -77,6 +79,10 @@ class FakeBrowser:
         self.fail_close = False
         self.honour_cancellation = False
         self.state: pc.ProviderState = "ready"
+        self.interactions: list[tuple[pc.InteractionRequest, pc.ProviderExecutionContext]] = []
+        self.interact_gate: asyncio.Event | None = None
+        self.interact_result: pc.ProviderResult[pc.InteractionResult] | None = None
+        self.interact_navigates = False
 
     def describe(self) -> pc.ProviderDescription:
         return pc.ProviderDescription(
@@ -177,6 +183,24 @@ class FakeBrowser:
         return pc.ProviderResult(
             "partial" if self.observation_issues else "completed", observation, self.observation_issues
         )
+
+    async def interact(
+        self, request: pc.InteractionRequest, context: pc.ProviderExecutionContext
+    ) -> pc.ProviderResult[pc.InteractionResult]:
+        """Answer ``interact_result`` when set; otherwise an observed effect on the same page state, or on
+        ``NAVIGATED_PAGE_STATE`` with ``interact_navigates``. A lost session answers ``interrupted``."""
+        self.interactions.append((request, context))
+        if self.interact_gate is not None:
+            await self.interact_gate.wait()
+        if request.session in self.lost:
+            issue = pc.Issue("interrupted", "the action's effect is uncertain: the browser was lost")
+            return pc.ProviderResult("interrupted", None, (issue,))
+        if self.interact_result is not None:
+            return self.interact_result
+        state = NAVIGATED_PAGE_STATE if self.interact_navigates else request.page_state
+        url = self.page_urls.get(request.session, "https://example.org/")
+        page = pc.BrowserPage(request.session, state, url, OBSERVED_AT, True, self.page_title)
+        return pc.ProviderResult("completed", pc.InteractionResult(page, "observed", False))
 
     async def _held(self, chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
         """``chunks``, held after the first one while ``stage_gate`` is set and not yet released."""

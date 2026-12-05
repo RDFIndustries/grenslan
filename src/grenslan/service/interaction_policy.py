@@ -29,6 +29,7 @@ __all__ = [
     "PAYMENT_MARKERS",
     "Denied",
     "classify",
+    "https_origin",
     "is_payment_field",
 ]
 
@@ -85,7 +86,8 @@ def _is_password_field(facts: ElementFacts) -> bool:
     return facts.input_type == "password" or bool(tokens & _PASSWORD_AUTOCOMPLETE)
 
 
-def _origin(url: str) -> str | None:
+def https_origin(url: str) -> str | None:
+    """The HTTPS origin of ``url`` as logins name theirs (no default port), or None for any other URL."""
     try:
         parts = urlsplit(url)
         port = parts.port
@@ -120,7 +122,7 @@ def _form_submission(form: FormFacts, situation: _Situation) -> Allowed | Denied
         return _unauthorized(FORM_DENIED)
     if situation.page_origin != login.origin:
         return _unauthorized("the page is not on the login's origin")
-    if _origin(form.action_url) != login.origin:
+    if https_origin(form.action_url) != login.origin:
         return _unauthorized(FORM_DENIED)
     return Allowed("authenticate", method=form.method.upper(), action_url=form.action_url, login_origin=login.origin)
 

@@ -115,6 +115,7 @@ import anyio
 from grenslan.config.provider_config import ProviderConfig
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.providers import contract as pc
+from grenslan.providers.effects import encode_effect_handle
 from grenslan.providers.runtime import ProviderSet
 from grenslan.search.cursors import Owner, owner_of
 from grenslan.service.artifacts import ArtifactStore
@@ -130,6 +131,7 @@ from grenslan.service.browser_observation import (
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
 from grenslan.service.execution import CancelReason, InvocationCancellation, cancellation_outcome
+from grenslan.service.interaction_policy import Denied, classify, https_origin
 from grenslan.service.logins import Login, LoginRefused, LoginVault
 from grenslan.service.operations import Reach
 from grenslan.service.profiles import AUTHENTICATE_PERMISSION
@@ -341,6 +343,22 @@ class ObserveAnswer:
     """Something the page held was not reported: cut by a bound, or not observed by the provider."""
 
 
+@dataclass(frozen=True, slots=True)
+class InteractRequest:
+    page_state_id: str
+    action: Mapping[str, Any]
+    """One ``browser_interact_input`` action, as validated against the wire schema."""
+
+
+@dataclass(frozen=True, slots=True)
+class InteractAnswer:
+    outcome: PageOutcome
+    page: PageView | None
+    effect: Literal["observed", "uncertain", "none"] | None
+    irreversible: bool
+    issues: tuple[Issue, ...]
+
+
 class _Cancellation:
     """A provider call's cancellation signal."""
 
@@ -393,6 +411,12 @@ class _Session:
     """The URL the last navigate that reached a page requested."""
     elements: dict[str, str] = field(default_factory=dict)
     """Element ID to provider element handle, for the current page state only."""
+    element_facts: dict[str, pc.ElementFacts | None] = field(default_factory=dict)
+    """Element ID to the facts the provider observed for it, for the current page state only."""
+    provider_page_state: str | None = None
+    """The provider's own page state behind ``page_state_id``; never exposed."""
+    typed_logins: dict[str, str] = field(default_factory=dict)
+    """A form's action URL to the ID of the login fill_login typed into it, until the page navigates."""
     busy: asyncio.Task[Any] | None = None
     """The provider call of the action in progress on this session; a second action meanwhile is a conflict."""
     busy_cancellation: _Cancellation | None = None
@@ -447,6 +471,48 @@ async def _outlast(
 
 def _no_page(issue: Issue, outcome: PageOutcome = "failed") -> NavigateAnswer:
     return NavigateAnswer(outcome, None, (issue,))
+
+
+def _no_interaction(issue: Issue, outcome: PageOutcome = "failed") -> InteractAnswer:
+    return InteractAnswer(outcome, None, None, False, (issue,))
+
+
+def _valid_interaction(value: object) -> bool:
+    return (
+        isinstance(value, pc.InteractionResult)
+        and _valid_page(value.page)
+        and value.effect in ("observed", "uncertain", "none")
+        and type(value.irreversible) is bool
+    )
+
+
+def _provider_action(session: _Session, action: Mapping[str, Any]) -> tuple[pc.Action, pc.ElementFacts | None] | Issue:
+    """The provider's form of a wire action, with the element's facts; an element ID that is not one of the current
+    page state's is stale."""
+    kind = action.get("type")
+    element_id = action.get("element_id")
+    handle: str | None = None
+    facts: pc.ElementFacts | None = None
+    if element_id is not None:
+        handle = session.elements.get(str(element_id))
+        if handle is None:
+            return _STALE
+        facts = session.element_facts.get(str(element_id))
+    if kind == "scroll":
+        return pc.Scroll(action["direction"], int(action["pixels"])), None
+    if kind == "press":
+        return pc.Press(str(action["key"]), handle), facts
+    if handle is None:
+        return Issue(IssueCode.INVALID_REQUEST, "the action needs an element", retryable=False)
+    if kind == "click":
+        return pc.Click(handle), facts
+    if kind == "fill":
+        return pc.Fill(handle, str(action["value"])), facts
+    if kind == "select":
+        return pc.Select(handle, str(action["value"])), facts
+    if kind == "fill_login":
+        return pc.FillLogin(handle, str(action["login_id"]), action["field"]), facts
+    return Issue(IssueCode.INVALID_REQUEST, "unknown action", retryable=False)
 
 
 def _no_observation(issue: Issue, outcome: PageOutcome = "failed") -> ObserveAnswer:
@@ -867,6 +933,7 @@ class BrowserSessionStore:
             outcome = "partial"
             issues += (Issue(IssueCode.TIMEOUT, "the page was not completely rendered", provider=provider_id),)
         session.navigated_url = requested_url
+        session.typed_logins.clear()
         return NavigateAnswer(outcome, self._record_page(session, page), issues)
 
     @staticmethod
@@ -876,8 +943,10 @@ class BrowserSessionStore:
         if observed_at is None:  # refused by _call before an answer gets here
             raise ValueError("the page's observation time is not an aware ISO-8601 time")
         session.page_state_id = "ps_" + secrets.token_hex(16)
+        session.provider_page_state = page.page_state
         session.page_url = page.url
         session.elements = {}
+        session.element_facts = {}
         return PageView(
             session_id=session.session_id,
             page_state_id=session.page_state_id,
@@ -889,7 +958,7 @@ class BrowserSessionStore:
 
     async def _call(
         self,
-        action: Literal["navigate", "observe"],
+        action: Literal["navigate", "observe", "interact"],
         request: Any,
         context: pc.ProviderExecutionContext,
         cancellation: _Cancellation,
@@ -1017,9 +1086,11 @@ class BrowserSessionStore:
         elements: list[ElementView] | None = None
         if cleaned.elements is not None:
             elements = []
+            facts = {element.handle: element.facts for element in observed.elements}
             for handle, element in cleaned.elements:
                 element_id = "el_" + secrets.token_urlsafe(16)
                 session.elements[element_id] = handle
+                session.element_facts[element_id] = facts.get(handle)
                 elements.append(replace(element, element_id=element_id))
 
         omitted = bool(cleaned.cut)
@@ -1086,6 +1157,125 @@ class BrowserSessionStore:
             issues,
             omitted=omitted,
         )
+
+    # Interaction
+
+    async def interact(self, invocation: Invocation, session_id: str, request: InteractRequest) -> InteractAnswer:
+        """Perform one typed action on the caller's own open session's current page state (TC-021, TC-059).
+
+        The action is classified from the element's observed facts before the provider is called, and a denied
+        one never reaches it. ``fill_login`` takes the login from the session's own logins; the login form's
+        submission is allowed only after ``fill_login`` typed into that form since the page last navigated. An
+        action that keeps the provider's page state keeps the public page state and its element IDs; one that
+        navigates gives a new page state, and the old element IDs become stale.
+        """
+        session = self._acting_session(invocation, session_id)
+        if isinstance(session, Issue):
+            return _no_interaction(session)
+        if session.page_state_id is None or session.provider_page_state is None:
+            return _no_interaction(_NO_PAGE)
+        if request.page_state_id != session.page_state_id:
+            return _no_interaction(_STALE)
+        parsed = _provider_action(session, request.action)
+        if isinstance(parsed, Issue):
+            return _no_interaction(parsed)
+        action, facts = parsed
+        may_authenticate = self._may_authenticate is not None and self._may_authenticate(invocation.context)
+        form_key = None if facts is None or facts.form is None else facts.form.action_url
+        login: Login | None = None
+        if may_authenticate:
+            if isinstance(action, pc.FillLogin):
+                login = session.logins.get(action.login)
+            elif form_key is not None and form_key in session.typed_logins:
+                login = session.logins.get(session.typed_logins[form_key])
+        verdict = classify(
+            action,
+            facts,
+            page_origin=https_origin(session.page_url or "") or "",
+            login=login,
+            may_authenticate=may_authenticate,
+            filled_login_in_form=form_key is not None and form_key in session.typed_logins,
+        )
+        if isinstance(verdict, Denied):
+            return _no_interaction(Issue(verdict.code, verdict.message, retryable=False))
+        secret: str | None = None
+        if isinstance(action, pc.FillLogin) and login is not None:
+            secret = login.username if action.field == "username" else login.password
+        provider_request = pc.InteractionRequest(
+            session.handle or "", session.provider_page_state, action, encode_effect_handle(verdict), secret
+        )
+        kept = (dict(session.elements), dict(session.element_facts))
+        call, outer_cancelled = await self._run_action(
+            invocation,
+            session,
+            lambda context, cancellation, seconds: self._call(
+                "interact", provider_request, context, cancellation, seconds, _valid_interaction
+            ),
+            _NoResources(),
+        )
+        answer = self._interaction_answer(session, call, invocation.cancellation.reason, kept)
+        if (
+            answer.outcome == "completed"
+            and isinstance(action, pc.FillLogin)
+            and login is not None
+            and form_key is not None
+            and answer.page is not None
+            and answer.page.page_state_id == request.page_state_id
+        ):
+            session.typed_logins[form_key] = login.login_id
+        if outer_cancelled is not None:
+            raise outer_cancelled
+        return answer
+
+    def _interaction_answer(
+        self,
+        session: _Session,
+        call: asyncio.Future[pc.ProviderResult[Any] | _Refused],
+        reason: CancelReason | None,
+        kept: tuple[dict[str, str], dict[str, pc.ElementFacts | None]],
+    ) -> InteractAnswer:
+        """Record the page a finished action left and answer for it.
+
+        A provider that lost the browser answers ``interrupted`` with its own issues, which say the effect is
+        uncertain. An action the provider refused, without a page, keeps the page state and its element IDs.
+        """
+        provider_id = session.provider_id
+        if not call.cancelled():
+            result = call.result()
+            if isinstance(result, pc.ProviderResult) and result.outcome == "interrupted" and not session.discarded:
+                issues = tuple(_public(issue, provider_id) for issue in result.issues) or (_INTERRUPTED,)
+                return InteractAnswer("interrupted", None, None, False, issues)
+        stopped = self._stopped_answer(session, call, reason)
+        if stopped is not None:
+            refused = None if call.cancelled() else call.result()
+            if isinstance(refused, pc.ProviderResult) and refused.outcome == "failed" and session.ending is None:
+                session.elements, session.element_facts = dict(kept[0]), dict(kept[1])
+            return InteractAnswer(stopped[0], None, None, False, stopped[1])
+        result = call.result()
+        if isinstance(result, _Refused) or result.value is None:  # _stopped_answer answers these
+            raise ValueError("an action that reached no page has no interaction answer")
+        interaction: pc.InteractionResult = result.value
+        issues = tuple(_public(issue, provider_id) for issue in result.issues)
+        page = interaction.page
+        if page.page_state == session.provider_page_state and session.page_state_id is not None:
+            session.elements, session.element_facts = dict(kept[0]), dict(kept[1])
+            session.page_url = page.url
+            observed_at = _observed_at(page.observed_at)
+            if observed_at is None:  # refused by _call before an answer gets here
+                raise ValueError("the page's observation time is not an aware ISO-8601 time")
+            view = PageView(
+                session_id=session.session_id,
+                page_state_id=session.page_state_id,
+                url=page.url,
+                title=_page_title(page.title),
+                observed_at=observed_at,
+                complete=page.complete,
+            )
+        else:
+            session.typed_logins.clear()
+            view = self._record_page(session, page)
+        outcome: PageOutcome = result.outcome
+        return InteractAnswer(outcome, view, interaction.effect, interaction.irreversible, issues)
 
     def release_artifacts(self, invocation: Invocation, artifacts: Iterable[Mapping[str, Any]]) -> None:
         """Release artifacts an observe answered with that cannot be delivered to ``invocation``'s caller.
@@ -1200,6 +1390,7 @@ class BrowserSessionStore:
     ) -> asyncio.Task[None]:
         """Start ending ``session`` once; later calls return the same ending."""
         session.logins.clear()
+        session.typed_logins.clear()
         if session.ending is None:
             if session.timer is not None:
                 session.timer.cancel()

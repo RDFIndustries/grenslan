@@ -1401,6 +1401,17 @@ async def test_observe_reports_the_page_s_title_text_headings_links_and_elements
     assert page.cdp_sessions[0].detached is False
 
 
+async def test_observe_reports_the_writes_refused_since_the_last_answer_once() -> None:
+    controller, browser = await attached()
+    await first_page(controller, browser)
+    controller._guards["h1"].refuse("POST", f"{ALLOWED}/beacon?secret=1")
+    reported = await controller.observe(observation(), execution())
+    again = await controller.observe(observation(), execution())
+    message = f"the browser refused 1 request(s) that would change data on a server: POST {ALLOWED}"
+    assert reported.issues == (UNDETERMINED, Issue("access_restricted", message))
+    assert again.issues == (UNDETERMINED,)
+
+
 async def test_observe_returns_only_what_was_included() -> None:
     controller, browser = await attached()
     page = await first_page(controller, browser)

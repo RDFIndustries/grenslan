@@ -1,5 +1,5 @@
-"""``browser_session_create``, ``browser_session_close``, ``browser_navigate`` and ``browser_observe``
-(TOOL_CONTRACT browser sessions, TC-019, TC-020; R-G06, R-G07, R-G11).
+"""``browser_session_create``, ``browser_session_close``, ``browser_navigate``, ``browser_observe`` and
+``browser_interact`` (TOOL_CONTRACT browser sessions, TC-019, TC-020, TC-021, TC-059; R-G06, R-G07, R-G08, R-G11).
 
 The handlers choose the provider instance and the browser profile, refuse
 what the operator's configuration does not offer, and hand the rest to the
@@ -23,6 +23,11 @@ incomplete and the answer ``partial``, with a ``resource_limit`` issue naming
 what was cut. A result that stays over the limit with every part removed, which
 only its page state can cause, fails with ``resource_limit``. Observation
 continuation is not supported.
+
+An interaction is classified by the core before the browser is called, from
+the facts the last observation recorded for its element; a denied action never
+reaches the browser. Its result is the page the action left, whether its
+effect was observed, and whether it was irreversible.
 """
 
 from __future__ import annotations
@@ -41,6 +46,8 @@ from grenslan.providers.runtime import ProviderSet
 from grenslan.service.browser_observation import DEFAULT_INCLUDE, DEFAULT_MAX_CHARS, bound_output, output_size
 from grenslan.service.browser_sessions import (
     BrowserSessionStore,
+    InteractAnswer,
+    InteractRequest,
     NavigateAnswer,
     NavigationRequest,
     ObserveAnswer,
@@ -52,10 +59,13 @@ from grenslan.service.browser_sessions import (
 from grenslan.service.dispatch import Invocation, ToolOutcome
 
 __all__ = [
+    "BrowserInteractHandler",
     "BrowserNavigateHandler",
     "BrowserObserveHandler",
     "BrowserSessionCloseHandler",
     "BrowserSessionCreateHandler",
+    "interaction_note",
+    "interaction_result",
     "navigation_note",
     "observation_note",
     "observation_result",
@@ -78,6 +88,12 @@ _OBSERVATION_NOTE = (
     "(default 16000); names and texts are cut to 512 characters and longer URLs are dropped; frames and shadow "
     "roots are not entered; dom and screenshot are published as artifacts of one browser capture, the screenshot "
     "full page and clipped to the browser's limits; continuation is not supported."
+)
+_INTERACTION_NOTE = (
+    "One typed action per call on the current page state; element IDs come from that page state's observation and "
+    "become stale when an action or navigation gives a new one; fill_login types a held login and its form's "
+    "submission is then allowed; requests that would change server data are refused outside the running action's "
+    "allowance; actions are never retried."
 )
 
 
@@ -154,6 +170,18 @@ def observation_result(answer: ObserveAnswer) -> dict[str, Any]:
     if answer.omitted:
         result["omitted"] = True
     return result
+
+
+def interaction_result(answer: InteractAnswer) -> dict[str, Any]:
+    """The public ``browser_interact_result`` shape of an answer that carries a page."""
+    if answer.page is None or answer.effect is None:
+        raise ValueError("an interaction result needs a page and an effect")
+    return {"page": page_result(answer.page), "effect": answer.effect, "irreversible": answer.irreversible}
+
+
+def interaction_note() -> str:
+    """The capabilities note for ``browser_interact``: one action per page state, logins and the write guard."""
+    return _INTERACTION_NOTE
 
 
 def navigation_note() -> str:
@@ -360,3 +388,21 @@ class BrowserObserveHandler:
     def _limit(self, arguments: Mapping[str, Any]) -> int:
         requested = arguments.get("execution", {}).get("max_output_bytes")
         return self._max_output_bytes if requested is None else min(int(requested), self._max_output_bytes)
+
+
+class BrowserInteractHandler:
+    """``browser_interact``: one typed action on the caller's own open session's current page state."""
+
+    def __init__(self, store: BrowserSessionStore) -> None:
+        self._store = store
+
+    def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
+        return ()
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        arguments = invocation.arguments
+        request = InteractRequest(arguments["page_state_id"], arguments["action"])
+        answer = await self._store.interact(invocation, arguments["browser_session_id"], request)
+        if answer.page is not None and answer.effect is not None and answer.outcome in ("completed", "partial"):
+            return ToolOutcome(Status(answer.outcome), result=interaction_result(answer), issues=answer.issues)
+        return ToolOutcome(Status(answer.outcome), issues=answer.issues)

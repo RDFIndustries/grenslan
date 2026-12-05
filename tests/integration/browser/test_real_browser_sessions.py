@@ -340,11 +340,13 @@ async def service(
     navigable: bool = False,
     public_web: bool = True,
     fetchable: Callable[[InvocationContext], bool] = lambda _: True,
+    may_authenticate: Callable[[InvocationContext], bool] | None = None,
 ) -> AsyncIterator[Service]:
     """The configured browser provider started by ``ProviderSet``, with a session store over it.
 
     The store publishes observed DOMs and screenshots into an artifact store of the configuration's ``cache``
-    settings; ``fetchable`` says which contexts may ``artifact_get``.
+    settings; ``fetchable`` says which contexts may ``artifact_get``, and ``may_authenticate`` which may supply and
+    type user logins.
 
     The provider's scope admits the public web when ``public_web`` is set. A ``navigable`` provider also trusts the
     lab's CA through ``browser.private_ca_ref`` and its scope admits the lab's HTTPS origin. Every engine launch after
@@ -396,7 +398,9 @@ async def service(
         )
         # Pushed before the session store's shutdown, so it runs after it.
         stack.push_async_callback(artifacts.shutdown, drain_seconds=0)
-        store = BrowserSessionStore(providers, browser_limits(config), reach=reach, artifacts=artifacts)
+        store = BrowserSessionStore(
+            providers, browser_limits(config), reach=reach, artifacts=artifacts, may_authenticate=may_authenticate
+        )
         stack.push_async_callback(store.shutdown)
         yield Service(providers, store, provider, config, launched, navigated, artifacts)
 

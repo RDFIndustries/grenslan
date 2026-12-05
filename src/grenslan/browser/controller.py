@@ -1439,6 +1439,9 @@ class PlaywrightController:
             if self._elements.get(handle):
                 self._element_sessions[handle] = extracted.session
         observed = replace(observed, staged=staged)
+        # Requests the guard refused since the last answer are reported here, by method and origin only; they say
+        # nothing about this observation's completeness.
+        issues.extend(self._refusal_issues(self._guards.get(handle)))
         return ProviderResult("partial" if issues else "completed", observed, tuple(issues))
 
     async def _stage_outputs(

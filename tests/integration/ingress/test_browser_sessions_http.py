@@ -47,7 +47,8 @@ BROWSER = "browser_a"
 SESSION_TOOLS = ("browser_session_create", "browser_session_close")
 NAVIGATE = "browser_navigate"
 OBSERVE = "browser_observe"
-PERMISSIONS = ["capabilities_get", NAVIGATE, OBSERVE, *SESSION_TOOLS]
+INTERACT = "browser_interact"
+PERMISSIONS = ["capabilities_get", NAVIGATE, OBSERVE, INTERACT, *SESSION_TOOLS]
 REGISTRY = ToolRegistry.load()
 
 
@@ -83,9 +84,12 @@ def deployment(
     state: ProviderState = "ready",
     navigating: bool = False,
     observing: bool = False,
+    interacting: bool = False,
 ) -> tuple[Deployment, FixtureBrowsers]:
     tmp_path.mkdir(parents=True, exist_ok=True)
-    browsers = FixtureBrowsers(states={BROWSER: state}, navigating=navigating, observing=observing)
+    browsers = FixtureBrowsers(
+        states={BROWSER: state}, navigating=navigating, observing=observing, interacting=interacting
+    )
     running = Deployment(tmp_path, FixtureSet(), implementations=[browsers.implementation()])
     settings = fixture_browser_settings(max_sessions=16, max_sessions_per_application=8, max_sessions_per_context=4)
     running.write_providers(with_fixture_browsers(fixture_config(), {BROWSER: settings} if browser else {}))
@@ -537,3 +541,83 @@ async def test_rest_observe_with_dom_and_screenshot_then_artifact_get(tmp_path: 
     assert refused.json()["status"] == "partial"
     assert [issue["code"] for issue in refused.json()["issues"]] == ["artifact_unavailable"]
     assert "artifacts" not in refused.json()["result"]
+
+
+async def observed_button(http: httpx2.AsyncClient, caller: str) -> tuple[str, str, str]:
+    """A new session of ``caller`` navigated and observed: its ID, page state and the fixture button's element ID."""
+    session_id = await create(http, caller)
+    navigated = await call(http, caller, NAVIGATE, {"browser_session_id": session_id, "url": "https://example.com/a"})
+    assert navigated.json()["status"] == "completed", navigated.text
+    observed = (await call(http, caller, OBSERVE, {"browser_session_id": session_id})).json()
+    [element] = observed["result"]["elements"]
+    return session_id, observed["result"]["page"]["page_state_id"], element["element_id"]
+
+
+@pytest.mark.gate("R-G08")
+async def test_rest_interact_round_trip_matches_the_output_schema(tmp_path: Path) -> None:
+    service, browsers = deployment(tmp_path, navigating=True, observing=True, interacting=True)
+    async with service.running() as http:
+        session_id, state, element_id = await observed_button(http, "app-x")
+        clicked = await call(
+            http,
+            "app-x",
+            INTERACT,
+            {
+                "browser_session_id": session_id,
+                "page_state_id": state,
+                "action": {"type": "click", "element_id": element_id},
+            },
+        )
+        stale = await call(
+            http,
+            "app-x",
+            INTERACT,
+            {
+                "browser_session_id": session_id,
+                "page_state_id": "ps_old",
+                "action": {"type": "click", "element_id": element_id},
+            },
+        )
+        foreign = await call(
+            http,
+            "app-y",
+            INTERACT,
+            {
+                "browser_session_id": session_id,
+                "page_state_id": state,
+                "action": {"type": "click", "element_id": element_id},
+            },
+        )
+    assert clicked.status_code == 200, clicked.text
+    envelope = clicked.json()
+    assert envelope["status"] == "completed"
+    assert envelope["result"]["effect"] == "observed"
+    assert envelope["result"]["irreversible"] is False
+    assert envelope["result"]["page"]["page_state_id"] == state
+    [request] = provider(browsers).interactions
+    assert request.session not in clicked.text
+    assert [issue["code"] for issue in stale.json()["issues"]] == ["stale_handle"]
+    assert [issue["code"] for issue in foreign.json()["issues"]] == ["not_found"]
+
+
+@pytest.mark.gate("R-G08")
+async def test_mcp_interact_round_trip_matches_the_output_schema(tmp_path: Path) -> None:
+    service, _ = deployment(tmp_path, navigating=True, observing=True, interacting=True)
+    async with service.running() as http:
+        session_id, state, element_id = await observed_button(http, "app-x")
+        async with mcp(service, "app-x") as client:
+            listed = {tool.name for tool in (await client.list_tools()).tools}
+            clicked = await client.call_tool(
+                INTERACT,
+                {
+                    "browser_session_id": session_id,
+                    "page_state_id": state,
+                    "action": {"type": "click", "element_id": element_id},
+                },
+            )
+    assert INTERACT in listed
+    envelope = clicked.structured_content
+    assert envelope is not None
+    assert REGISTRY.output_errors(INTERACT, envelope) == []
+    assert clicked.is_error is False
+    assert (envelope["status"], envelope["result"]["effect"]) == ("completed", "observed")
