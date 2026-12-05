@@ -53,7 +53,7 @@ asserts = "a second session sees no cookie, localStorage entry or cached respons
 
 [R-G06]
 title = "Create/navigate/observe/close; bounded load/dom_ready/selector fixtures including perpetual background work; explicit incomplete observation; independent context/session IDs and lifecycle expiry"
-t_refs = ["T-394", "T-396", "T-420", "T-424", "T-514"]
+t_refs = ["T-394", "T-396", "T-420", "T-424", "T-514", "T-520"]
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_create_and_close_a_real_chromium_session"

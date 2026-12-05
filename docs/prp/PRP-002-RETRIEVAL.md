@@ -6,9 +6,9 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 2 of 6 |
-| Architecture | v0.1, Revision 18, Documentation Checkpoint 017 |
+| Architecture | v0.1, Revision 19, Documentation Checkpoint 018 |
 | Architecture decisions | AD-365 through AD-435 (71) |
-| Architecture acceptance criteria | T-384 through T-519 (136) |
+| Architecture acceptance criteria | T-384 through T-520 (137) |
 | Tool Contract | Revision 08; wire 1.0; TC-001 through TC-058 |
 | Provider Contract | Revision 07; internal 1.0; PC-001 through PC-066 |
 | Prerequisite | PRP-001-FOUNDATION adopted; supplied handoff reports all 20 foundation gates passed on selected host; formal implementation acceptance and raw evidence review remain prerequisites |
@@ -265,7 +265,7 @@ The following R-G labels are milestone evidence labels, not new architecture acc
 | R-G03 | JS-dependent fixture: direct route differs from rendered DOM; authorized Chromium/Playwright browser rendering produces actual observed script-generated elements; auto selects route transparently, explicit HTTP/browser respected; no challenge bypass | T-392, T-396–397, T-453 |
 | R-G04 | Single/batch web_open partial item failures (success, timeout, denial, access challenge, provider failure); source snippets not captured evidence; batch cannot multiply download/time budgets | T-386 (portion), T-397, T-411, T-444, T-493 |
 | R-G05 | Authorized fixed and randomized-approved profiles remain consistent within session lifetime; different independently created sessions maintain isolated identity and state; unsupported options explicit | T-393, T-424 |
-| R-G06 | Create/navigate/observe/close; bounded load/dom_ready/selector fixtures including perpetual background work; explicit incomplete observation; independent context/session IDs and lifecycle expiry | T-394, T-396, T-420, T-424, T-514 |
+| R-G06 | Create/navigate/observe/close; bounded load/dom_ready/selector fixtures including perpetual background work; explicit incomplete observation; independent context/session IDs and lifecycle expiry | T-394, T-396, T-420, T-424, T-514, T-520 |
 | R-G07 | Dynamic mutation/navigation invalidates relevant page/element state; stale/forged handles and wrong session/context rejected; conflicting same-session actions serialized/rejected without applying to wrong element | T-394, T-420–421 |
 | R-G08 | Read-only scroll/expand/search fixture permitted only with scoped effect/disclosure; form submission, purchase, message, external write, authentication and unknown effect without separate permission denied; sentinel confirms no state change; arbitrary script rejected | T-395, T-431 |
 | R-G09 | Bounded viewport/full-page/region/element screenshots with actual state/size/provenance; URI and approved bounded inline form; correct bytes/hash, incompatible selectors/oversize denied or partial; text-only client not forced image binary | T-394, T-413, T-417, T-488 |
@@ -298,7 +298,7 @@ For each gate/test record:
 - Actual negative assertions and independent sentinel evidence, including observed outbound traffic and process/filesystem tests where applicable.
 - Scope of criterion measured, outstanding pieces, reproduction and fix/retest notes.
 
-Maintain the full conformance ledger (136 criteria since the Revision 18 amendment). Report actual cumulative counts only from executed evidence; no bootstrap, schema or preflight check alone establishes runtime T compliance.
+Maintain the full conformance ledger (137 criteria since the Revision 19 amendment). Report actual cumulative counts only from executed evidence; no bootstrap, schema or preflight check alone establishes runtime T compliance.
 
 ## 8. Security stop conditions
 
@@ -369,6 +369,8 @@ The maintainer amended the Provider Contract on 2026-12-02 (Revision 16): an ope
 The maintainer amended AD-428 on 2026-12-03 (Revision 17): consumer-facing endpoints accept only TLS 1.3 with a hybrid post-quantum key exchange, and outbound connections offer one and may complete classically otherwise. Gates F-G02 and F-G03 measure it, mapped to T-515 to T-517, and the conformance ledger counts 134 criteria. For the client-reference package, its Python clients need Python 3.15 to set the groups themselves, or any interpreter built against OpenSSL 3.5, whose defaults offer X25519MLKEM768, because the endpoint requires hybrid key exchange (AD-428, Revision 17).
 
 The maintainer amended the Provider Contract on 2026-12-03 (Revision 18): an operator may set `search.contact_url` for the bundled SearXNG, which passes it to engines that use SearXNG's own User-Agent, including those that require a contact value, and every configured bundled engine that the instance did not load is reported as unavailable by name and reason (PC-013). It is an internal-contract amendment and changes no decision. Gate F-G06 measures it, mapped to T-518 and T-519, and the conformance ledger counts 136 criteria.
+
+The maintainer amended the Provider Contract on 2026-12-04 (Revision 19): a provider issue may name the requested outputs it explains, and each requested `browser_observe` output that is not delivered is reported by exactly one issue, preferring the core's own staging refusal, then the provider's attributed issue, then the core's own report that the output was not produced (PC-058). It is an internal-contract amendment; the public issue shape is unchanged and no decision changes. Gate R-G06 measures it, mapped to T-520, and the conformance ledger counts 137 criteria.
 
 The text below is the proposal as reviewed.
 

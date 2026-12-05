@@ -4,10 +4,10 @@
 |---|---|
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
-| Architecture baseline | v0.1, Revision 18, Checkpoint 017 |
+| Architecture baseline | v0.1, Revision 19, Checkpoint 018 |
 | Public Tool Contract | Revision 08, TC-001 through TC-058 accepted |
 | Public wire contract | 1.0 |
-| Provider Contract revision | 07 |
+| Provider Contract revision | 08 |
 | Review round | PC-5 |
 | Status | Adopted: PC-001 through PC-066 |
 | Date | 2026-11-26 (Pacific) |
@@ -435,6 +435,8 @@ Discovery requires a valid URL for web results or an image/source-page URL for i
 
 RetrievalResult.not_modified requires conditional validation and no new original, not a fabricated byte download. Incomplete body must not be published as a complete original; explicitly labeled partial bytes, if safe and useful, may be delivered under a distinct representation and limitations. BrowserDownload records requested/final URL and observation time separately from enclosing page. Core assigns page/capture IDs, verifies staged outputs and prevents stale element interactions. Find/quotation mismatch only with complete inspected scope. Validate selection, coordinate and locator conventions against TC-051; original/cached spreadsheet values remain distinct, uncertain values marked, model outputs separately attributed. The provider family operation and actual declared capability determine result validation; no generic arbitrary JSON return or silent source rewriting.
 
+Output attribution (Revision 19). An Issue MAY name, in `outputs`, the requested outputs it explains; it defaults to none, and a name occurs at most once. Each provider family defines its output vocabulary; only `BrowserProvider.observe` defines one, the values of `ObservationRequest.include` (`text`, `headings`, `links`, `elements`, `dom`, `screenshot`), and every other operation has an empty vocabulary. A result with an issue naming an output outside the operation's vocabulary or not requested by the call is an invalid result. Attribution is internal: the public issue keeps its shape and the core assigns its provider attribution. For each requested observation output that is not delivered, the core reports exactly one explanation, chosen in this order: the core's own refusal of that output at staging (a store limit, a stopping store, a context that may not fetch artifacts, a page found at another address); otherwise the provider issues naming that output; otherwise the core's own issue that the output was not produced. A provider issue whose named outputs were all refused by the core is not reported; a provider issue that names no output, or names an output that was delivered (such as a clipped screenshot), is reported unchanged. A provider that names no outputs is answered as before attribution existed.
+
 ## PC-059: Operator configuration schema and ownership
 
 **Status:** Accepted. **Authority:** AD-404, AD-416, AD-422–427; PC-002–004, PC-010–011.
@@ -547,3 +549,5 @@ Architecture Revision 12, Checkpoint 011 and adopted public Tool Contract remain
 Revision 16 (Checkpoint 015, Provider Contract revision 06), approved by the maintainer on 2026-12-02, amends PC-036 and the browser settings of the configuration schema with `browser.private_ca_ref`, and adds acceptance criterion T-514. It is an internal-contract amendment: no architecture decision is added or changed, and the Tool Contract stays at revision 08.
 
 Revision 18 (Checkpoint 017, Provider Contract revision 07), approved by the maintainer on 2026-12-03, amends PC-013 and the search settings of the configuration schema with `search.contact_url` and the reporting of configured bundled engines that the instance did not load, and adds acceptance criteria T-518 and T-519. It is an internal-contract amendment: no architecture decision is added or changed, and the Tool Contract stays at revision 08.
+
+Revision 19 (Checkpoint 018, Provider Contract revision 08), approved by the maintainer on 2026-12-04, amends PC-058 and the `Issue` declaration with `outputs`, the requested outputs an issue explains, so that each requested browser observation output that is not delivered is reported by exactly one issue, and adds acceptance criterion T-520. It is an internal-contract amendment: no architecture decision is added or changed, the public issue shape is unchanged, and the Tool Contract stays at revision 08.
