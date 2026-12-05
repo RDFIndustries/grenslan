@@ -88,45 +88,12 @@ FACT_STRING_CHARS = 2048
 FACT_OPTIONS = 500
 FORM_FIELDS_SCANNED = 1000
 
-# Called with Runtime.callFunctionOn in the isolated world, with one argument {max_chars, limit}. It returns
-# {data, nodes}: data is plain JSON, read back by value; nodes are the wrappers of the listed elements, aligned
-# with data.elements, read back by reference so the controller can keep each wrapper as the element's handle.
-EXTRACTION_SCRIPT = (
-    """function (args) {
-  const ROLE_ACTIONS = __ROLE_ACTIONS__;
-  const STRING_CHARS = __STRING_CHARS__;
-  const OPEN_SHADOW_MAX_NODES = __OPEN_SHADOW_MAX_NODES__;
+_FACT_HELPERS = (
+    """  const STRING_CHARS = __STRING_CHARS__;
   const PAYMENT_MARKERS = __PAYMENT_MARKERS__;
   const FACT_OPTIONS = __FACT_OPTIONS__;
   const FORM_FIELDS_SCANNED = __FORM_FIELDS_SCANNED__;
-  const INPUT_ROLES = {
-    text: "textbox", email: "textbox", tel: "textbox", url: "textbox", password: "textbox",
-    search: "searchbox", checkbox: "checkbox", radio: "radio",
-    button: "button", submit: "button", reset: "button", image: "button",
-  };
-  const VALUE_NAMED = ["button", "submit", "reset"];
-  const wrap = (el) =>
-    Object.defineProperty({}, "__ELEMENT_PROPERTY__", { value: el, enumerable: false, writable: false });
-  const limit = args.limit;
   const cut = (value) => (typeof value === "string" ? value.slice(0, STRING_CHARS) : null);
-  const textOf = (el) => (typeof el.innerText === "string" ? el.innerText.trim() : "");
-  const hidden = (el) =>
-    !el.checkVisibility({ visibilityProperty: true }) || el.closest('[aria-hidden="true"]') !== null;
-  const disabled = (el) =>
-    el.disabled === true || el.matches(":disabled") || el.getAttribute("aria-disabled") === "true";
-  const roleOf = (el) => {
-    const explicit = (el.getAttribute("role") || "").trim().split(/\\s+/)[0].toLowerCase();
-    if (Object.hasOwn(ROLE_ACTIONS, explicit)) return explicit;
-    switch (el.localName) {
-      case "a": return el.hasAttribute("href") ? "link" : null;
-      case "button": return "button";
-      case "select": return "combobox";
-      case "textarea": return "textbox";
-      case "summary": return "button";
-      case "input": return Object.hasOwn(INPUT_ROLES, el.type) ? INPUT_ROLES[el.type] : null;
-      default: return null;
-    }
-  };
   const NOT_TEXT_ENTRY = [
     "checkbox", "radio", "button", "submit", "reset", "image", "hidden", "file", "range", "color",
   ];
@@ -137,22 +104,6 @@ EXTRACTION_SCRIPT = (
     if (tokens.includes("current-password") || tokens.includes("new-password")) return true;
     const security = getComputedStyle(el).getPropertyValue("-webkit-text-security").trim();
     return security !== "" && security !== "none";
-  };
-  const nameOf = (el) => {
-    const candidates = [el.getAttribute("aria-label")];
-    const labelledBy = el.getAttribute("aria-labelledby");
-    if (labelledBy) {
-      candidates.push(labelledBy.trim().split(/\\s+/)
-        .map((id) => document.getElementById(id)).filter((ref) => ref !== null)
-        .map((ref) => textOf(ref)).join(" "));
-    }
-    if (el.labels && el.labels.length > 0) candidates.push(textOf(el.labels[0]));
-    candidates.push(el.getAttribute("placeholder"), el.getAttribute("title"), textOf(el));
-    if (el instanceof HTMLInputElement && VALUE_NAMED.includes(el.type)) candidates.push(el.value);
-    for (const candidate of candidates) {
-      if (typeof candidate === "string" && candidate.trim() !== "") return candidate.trim();
-    }
-    return null;
   };
   const attr = (el, name) => cut(el.getAttribute(name));
   const isPayment = (el) => {
@@ -193,8 +144,72 @@ EXTRACTION_SCRIPT = (
         : [],
     };
   };
+  // A text field of a form with a password field may hold a typed login, so its value is never reported.
+  const inLoginForm = (el) => {
+    if (!(el instanceof HTMLInputElement) || NOT_TEXT_ENTRY.includes(el.type)) return false;
+    const form = el.form;
+    return form instanceof HTMLFormElement &&
+      Array.from(form.elements).slice(0, FORM_FIELDS_SCANNED).some((field) => isPassword(field));
+  };
+""".replace("__STRING_CHARS__", str(STRING_CHARS))
+    .replace("__PAYMENT_MARKERS__", json.dumps(list(PAYMENT_MARKERS)))
+    .replace("__FACT_OPTIONS__", str(FACT_OPTIONS))
+    .replace("__FORM_FIELDS_SCANNED__", str(FORM_FIELDS_SCANNED))
+)
+"""The functions that read an element's facts, shared by the extraction and the actions so both read them alike."""
+
+# Called with Runtime.callFunctionOn in the isolated world, with one argument {max_chars, limit}. It returns
+# {data, nodes}: data is plain JSON, read back by value; nodes are the wrappers of the listed elements, aligned
+# with data.elements, read back by reference so the controller can keep each wrapper as the element's handle.
+EXTRACTION_SCRIPT = (
+    """function (args) {
+  const ROLE_ACTIONS = __ROLE_ACTIONS__;
+  const OPEN_SHADOW_MAX_NODES = __OPEN_SHADOW_MAX_NODES__;
+__FACT_HELPERS__  const INPUT_ROLES = {
+    text: "textbox", email: "textbox", tel: "textbox", url: "textbox", password: "textbox",
+    search: "searchbox", checkbox: "checkbox", radio: "radio",
+    button: "button", submit: "button", reset: "button", image: "button",
+  };
+  const VALUE_NAMED = ["button", "submit", "reset"];
+  const wrap = (el) =>
+    Object.defineProperty({}, "__ELEMENT_PROPERTY__", { value: el, enumerable: false, writable: false });
+  const limit = args.limit;
+  const textOf = (el) => (typeof el.innerText === "string" ? el.innerText.trim() : "");
+  const hidden = (el) =>
+    !el.checkVisibility({ visibilityProperty: true }) || el.closest('[aria-hidden="true"]') !== null;
+  const disabled = (el) =>
+    el.disabled === true || el.matches(":disabled") || el.getAttribute("aria-disabled") === "true";
+  const roleOf = (el) => {
+    const explicit = (el.getAttribute("role") || "").trim().split(/\\s+/)[0].toLowerCase();
+    if (Object.hasOwn(ROLE_ACTIONS, explicit)) return explicit;
+    switch (el.localName) {
+      case "a": return el.hasAttribute("href") ? "link" : null;
+      case "button": return "button";
+      case "select": return "combobox";
+      case "textarea": return "textbox";
+      case "summary": return "button";
+      case "input": return Object.hasOwn(INPUT_ROLES, el.type) ? INPUT_ROLES[el.type] : null;
+      default: return null;
+    }
+  };
+  const nameOf = (el) => {
+    const candidates = [el.getAttribute("aria-label")];
+    const labelledBy = el.getAttribute("aria-labelledby");
+    if (labelledBy) {
+      candidates.push(labelledBy.trim().split(/\\s+/)
+        .map((id) => document.getElementById(id)).filter((ref) => ref !== null)
+        .map((ref) => textOf(ref)).join(" "));
+    }
+    if (el.labels && el.labels.length > 0) candidates.push(textOf(el.labels[0]));
+    candidates.push(el.getAttribute("placeholder"), el.getAttribute("title"), textOf(el));
+    if (el instanceof HTMLInputElement && VALUE_NAMED.includes(el.type)) candidates.push(el.value);
+    for (const candidate of candidates) {
+      if (typeof candidate === "string" && candidate.trim() !== "") return candidate.trim();
+    }
+    return null;
+  };
   const textFor = (el, role) => {
-    if (isPassword(el)) return null;
+    if (isPassword(el) || inLoginForm(el)) return null;
     if (el instanceof HTMLInputElement) {
       return VALUE_NAMED.includes(el.type) || role === "textbox" || role === "searchbox" ? el.value : null;
     }
@@ -269,7 +284,8 @@ EXTRACTION_SCRIPT = (
     },
     nodes,
   };
-}""".replace("__ROLE_ACTIONS__", json.dumps({role: list(actions) for role, actions in ROLE_ACTIONS.items()}))
+}""".replace("__FACT_HELPERS__", _FACT_HELPERS)
+    .replace("__ROLE_ACTIONS__", json.dumps({role: list(actions) for role, actions in ROLE_ACTIONS.items()}))
     .replace("__STRING_CHARS__", str(STRING_CHARS))
     .replace("__OPEN_SHADOW_MAX_NODES__", str(OPEN_SHADOW_SEARCH_MAX_NODES))
     .replace("__PAYMENT_MARKERS__", json.dumps(list(PAYMENT_MARKERS)))
@@ -277,6 +293,85 @@ EXTRACTION_SCRIPT = (
     .replace("__FORM_FIELDS_SCANNED__", str(FORM_FIELDS_SCANNED))
     .replace("__ELEMENT_PROPERTY__", ELEMENT_PROPERTY)
 )
+
+# An action reaches its element through the element's wrapper: called with Runtime.callFunctionOn on the wrapper,
+# in the isolated world that made it, with an operation name and its argument. It answers null when the element is
+# gone from the document, and otherwise:
+# - "facts": the element's facts, read as the extraction reads them;
+# - "point": scrolls the element into view and answers the viewport point at its centre, or null when the element
+#   has no box or another element is on top of it there (its own labels excepted);
+# - "focus": focuses the element, with its text selected when the argument is true, and says whether it has focus;
+# - "length": whether the element's value has as many characters as the argument, without reading the value out;
+# - "set": sets a date or time field's value to the argument, with input and change events;
+# - "select": chooses the option whose value is the argument, with input and change events.
+ELEMENT_SCRIPT = """function (op, arg) {
+__FACT_HELPERS__
+  const el = this.__ELEMENT_PROPERTY__;
+  if (!(el instanceof HTMLElement) || !el.isConnected) return null;
+  const changed = () => {
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  switch (op) {
+    case "facts":
+      return factsOf(el);
+    case "point": {
+      el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+      const box = el.getBoundingClientRect();
+      if (!(box.width > 0) || !(box.height > 0)) return null;
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      const labels = el.labels ? Array.from(el.labels) : [];
+      const reached = hit !== null &&
+        (hit === el || el.contains(hit) || labels.some((label) => label === hit || label.contains(hit)));
+      return reached ? [x, y] : null;
+    }
+    case "focus":
+      el.focus();
+      if (document.activeElement !== el) return false;
+      if (arg === true) {
+        try { el.select(); } catch (error) { el.value = ""; }
+      }
+      return true;
+    case "length":
+      return typeof el.value === "string" && el.value.length === arg;
+    case "set":
+      if (!(el instanceof HTMLInputElement)) return false;
+      el.value = arg;
+      changed();
+      return el.value === arg;
+    case "select": {
+      if (!(el instanceof HTMLSelectElement)) return false;
+      if (!Array.from(el.options).some((option) => option.value === arg)) return false;
+      el.value = arg;
+      changed();
+      return el.value === arg;
+    }
+    default:
+      return null;
+  }
+}""".replace("__FACT_HELPERS__", _FACT_HELPERS).replace("__ELEMENT_PROPERTY__", ELEMENT_PROPERTY)
+
+# Before an action, a probe in a new isolated world of the main frame counts the document's mutations and the
+# scroll events of the document and its elements; PROBE_READ_SCRIPT, called on the probe, stops it and answers
+# [mutations, scrolls]. A probe whose document was replaced cannot be read.
+PROBE_SCRIPT = """function () {
+  const state = { mutations: 0, scrolls: 0 };
+  const observer = new MutationObserver((records) => { state.mutations += records.length; });
+  observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  const scrolled = () => { state.scrolls += 1; };
+  document.addEventListener("scroll", scrolled, { capture: true, passive: true });
+  const read = () => {
+    state.mutations += observer.takeRecords().length;
+    observer.disconnect();
+    document.removeEventListener("scroll", scrolled, { capture: true });
+    return [state.mutations, state.scrolls];
+  };
+  return Object.defineProperty({}, "read", { value: read, enumerable: false, writable: false });
+}"""
+PROBE_READ_SCRIPT = "function () { return this.read(); }"
+
 
 # The rendered DOM is serialized in the isolated world as the doctype followed by the root element's outerHTML,
 # which is what Playwright's page.content() returns, and is held there as one string. The size script reports the
@@ -426,6 +521,12 @@ def _form_facts(value: object) -> FormFacts | object | None:
     if method not in _FORM_METHODS or not valid or action_url is None or not all(type(f) is bool for f in flags):
         return _INVALID
     return FormFacts(cast("Literal['get', 'post', 'dialog', 'other']", method), action_url, *cast("list[bool]", flags))
+
+
+def parse_facts(value: object) -> ElementFacts | None:
+    """The facts ``ELEMENT_SCRIPT`` read for an element, bounded as the extraction's are; None when malformed."""
+    found = _facts(value)
+    return found if isinstance(found, ElementFacts) else None
 
 
 def _facts(value: object) -> ElementFacts | object | None:

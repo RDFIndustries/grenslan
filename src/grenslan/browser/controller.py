@@ -84,14 +84,18 @@ from grenslan.browser.observation import (
     DOM_SIZE_SCRIPT,
     DOM_SLICE_SCRIPT,
     DOM_SLICE_UNITS,
+    ELEMENT_SCRIPT,
     EXTRACTION_SCRIPT,
+    PROBE_READ_SCRIPT,
+    PROBE_SCRIPT,
     Extraction,
     has_open_shadow_root,
     parse_extraction,
+    parse_facts,
     screenshot_clip,
 )
 from grenslan.browser.profiles import ObservedIdentity
-from grenslan.browser.write_guard import Refusal, WriteGuard
+from grenslan.browser.write_guard import Refusal, WriteGuard, origin_of, summary
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
     MAX_ISSUE_MESSAGE_CHARS,
@@ -100,8 +104,12 @@ from grenslan.providers.contract import (
     BrowserRepresentation,
     BrowserSession,
     BrowserSessionRequest,
+    Click,
     Element,
+    ElementFacts,
     EngineHandle,
+    Fill,
+    FillLogin,
     Heading,
     Identifier,
     InteractionRequest,
@@ -114,12 +122,16 @@ from grenslan.providers.contract import (
     Observation,
     ObservationRequest,
     Outcome,
+    Press,
     ProviderExecutionContext,
     ProviderResult,
     Screenshot,
     ScreenshotRequest,
+    Scroll,
+    Select,
     StagedResource,
 )
+from grenslan.providers.effects import Allowed, decode_effect_handle
 from grenslan.search.urls import MAX_URL_CHARS
 
 if TYPE_CHECKING:
@@ -161,6 +173,34 @@ WEB_SCHEMES = frozenset({"http", "https"})
 # reported failed. A navigation started before that commit is interrupted by it, so a failed navigation waits for the
 # commit, at most this many seconds and never past its deadline.
 ERROR_PAGE_PREFIX = "chrome-error:"
+# After an action, the page is given this long to start a navigation or change before its effect is read.
+SETTLE_S = 0.5
+LOGIN_SCREENSHOT_MESSAGE = "a screenshot is not taken while a login typed into the page is on it"
+UNCERTAIN_MESSAGE = "the action's effect is uncertain: {reason}"
+STALE_STATE_MESSAGE = "the page state is no longer the session's current page state"
+STALE_ELEMENT_MESSAGE = "the element is no longer the one observed; observe the page again"
+COVERED_MESSAGE = "the element is not visible at its position, or another element covers it"
+UNFOCUSED_MESSAGE = "the element could not be focused"
+UNCHOSEN_MESSAGE = "the option could not be chosen"
+LOGIN_ORIGIN_MESSAGE = "the page is not on the login's origin"
+# The keys an action may press: Playwright's key name -> (DOM key, DOM code, virtual key code, text typed).
+KEYS: dict[str, tuple[str, str, int, str]] = {
+    "Enter": ("Enter", "Enter", 13, "\r"),
+    "Tab": ("Tab", "Tab", 9, ""),
+    "Escape": ("Escape", "Escape", 27, ""),
+    "ArrowUp": ("ArrowUp", "ArrowUp", 38, ""),
+    "ArrowDown": ("ArrowDown", "ArrowDown", 40, ""),
+    "ArrowLeft": ("ArrowLeft", "ArrowLeft", 37, ""),
+    "ArrowRight": ("ArrowRight", "ArrowRight", 39, ""),
+    "PageUp": ("PageUp", "PageUp", 33, ""),
+    "PageDown": ("PageDown", "PageDown", 34, ""),
+    "Home": ("Home", "Home", 36, ""),
+    "End": ("End", "End", 35, ""),
+    "Space": (" ", "Space", 32, " "),
+}
+# Date and time fields take no typed text; their value is set, with the events typing would fire.
+_SET_INPUT_TYPES = frozenset({"date", "datetime-local", "month", "week", "time"})
+_WHEEL = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}
 ERROR_PAGE_WAIT_S = 1.0
 POPUP_MESSAGE = "the page opened a popup window, which was closed; a browser session has one page"
 # The isolated world the extraction runs in, the CDP object group its remote objects are held in, and the group
@@ -653,6 +693,222 @@ async def _serve_identity_page(route: Route) -> None:
     await route.fulfill(status=200, content_type="text/html", body=_IDENTITY_PAGE)
 
 
+@dataclass(frozen=True)
+class _Target:
+    """An action's element: its wrapper, the CDP session holding it and the facts it was observed with."""
+
+    wrapper: str
+    cdp: CDPSession
+    facts: ElementFacts
+
+
+@dataclass(frozen=True)
+class _Probe:
+    cdp: CDPSession
+    object_id: str
+
+
+_CALL_FAILED = object()
+
+
+def _allowance_problem(action: object, allowed: Allowed, secret: str | None) -> str | None:
+    """Why the core's authorized effect does not fit ``action``, or None when it does."""
+    if isinstance(action, FillLogin):
+        if allowed.effect_class != "authenticate" or allowed.login_origin is None:
+            return "fill_login needs an authorized login"
+        if not secret:
+            return "fill_login needs the login's value"
+        return None
+    if secret is not None:
+        return "only fill_login types a login's value"
+    if isinstance(action, (Fill, Select, Scroll)) and allowed.effect_class != "read":
+        return "the action's authorized effect does not fit it"
+    return None
+
+
+async def _element_call(cdp: CDPSession, wrapper: str, op: str, arg: object, end: float) -> object:
+    """``ELEMENT_SCRIPT``'s answer to ``op`` for the element of ``wrapper``, or ``_CALL_FAILED``."""
+    try:
+        async with asyncio.timeout(max(0.0, end - time.monotonic())):
+            reply = await _send(
+                cdp,
+                "Runtime.callFunctionOn",
+                {
+                    "functionDeclaration": ELEMENT_SCRIPT,
+                    "objectId": wrapper,
+                    "arguments": [{"value": op}, {"value": arg}],
+                    "returnByValue": True,
+                },
+            )
+    except Exception as error:  # noqa: BLE001 - a wrapper whose world is gone reaches no element
+        logger.info("a browser element could not be reached (%s)", type(error).__name__)
+        return _CALL_FAILED
+    if "exceptionDetails" in reply:
+        return _CALL_FAILED
+    return reply.get("result", {}).get("value")
+
+
+async def _read_probe(probe: _Probe, end: float) -> tuple[int, int] | None:
+    """The mutations and scroll events ``probe`` counted, or None when it cannot be read."""
+    try:
+        async with asyncio.timeout(max(0.0, end - time.monotonic())):
+            reply = await _send(
+                probe.cdp,
+                "Runtime.callFunctionOn",
+                {"functionDeclaration": PROBE_READ_SCRIPT, "objectId": probe.object_id, "returnByValue": True},
+            )
+    except Exception as error:  # noqa: BLE001 - a replaced document's probe is gone
+        logger.info("a browser action's probe could not be read (%s)", type(error).__name__)
+        return None
+    value = reply.get("result", {}).get("value")
+    if "exceptionDetails" in reply or not isinstance(value, list) or len(value) != 2:
+        return None
+    mutations, scrolls = value
+    if type(mutations) is not int or type(scrolls) is not int:
+        return None
+    return mutations, scrolls
+
+
+async def _perform(
+    cdp: CDPSession, page: Page, action: object, target: _Target | None, secret: str | None, end: float
+) -> str | None:
+    """Send ``action``'s trusted input; a message when it could not be sent and nothing was done."""
+    if isinstance(action, Scroll):
+        size = page.viewport_size or {"width": 800, "height": 600}
+        dx, dy = _WHEEL[action.direction]
+        await _send(
+            cdp,
+            "Input.dispatchMouseEvent",
+            {
+                "type": "mouseWheel",
+                "x": size["width"] / 2,
+                "y": size["height"] / 2,
+                "deltaX": dx * action.pixels,
+                "deltaY": dy * action.pixels,
+            },
+        )
+        return None
+    if isinstance(action, Press):
+        if target is not None and await _element_call(target.cdp, target.wrapper, "focus", False, end) is not True:
+            return UNFOCUSED_MESSAGE
+        await _press(cdp, action.key)
+        return None
+    if target is None:
+        return STALE_ELEMENT_MESSAGE
+    if isinstance(action, Click):
+        point = await _element_call(cdp, target.wrapper, "point", None, end)
+        if not (isinstance(point, list) and len(point) == 2 and all(isinstance(v, (int, float)) for v in point)):
+            return COVERED_MESSAGE
+        x, y = point
+        for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+            event: dict[str, Any] = {"type": kind, "x": x, "y": y}
+            if kind != "mouseMoved":
+                event.update(button="left", clickCount=1)
+            await _send(cdp, "Input.dispatchMouseEvent", event)
+        return None
+    if isinstance(action, Select):
+        chosen = await _element_call(cdp, target.wrapper, "select", action.value, end)
+        return None if chosen is True else UNCHOSEN_MESSAGE
+    if isinstance(action, Fill) and target.facts.input_type in _SET_INPUT_TYPES:
+        done = await _element_call(cdp, target.wrapper, "set", action.value, end)
+        return None if done is True else UNFOCUSED_MESSAGE
+    if isinstance(action, (Fill, FillLogin)):
+        if await _element_call(cdp, target.wrapper, "focus", True, end) is not True:
+            return UNFOCUSED_MESSAGE
+        text = action.value if isinstance(action, Fill) else secret or ""
+        await _send(cdp, "Input.insertText", {"text": text})
+        return None
+    return "the action is not supported"
+
+
+async def _press(cdp: CDPSession, name: str) -> None:
+    key, code, virtual, text = KEYS[name]
+    down: dict[str, Any] = {
+        "type": "keyDown" if text else "rawKeyDown",
+        "key": key,
+        "code": code,
+        "windowsVirtualKeyCode": virtual,
+        "nativeVirtualKeyCode": virtual,
+    }
+    if text:
+        down.update(text=text, unmodifiedText=text)
+    await _send(cdp, "Input.dispatchKeyEvent", down)
+    await _send(
+        cdp,
+        "Input.dispatchKeyEvent",
+        {"type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": virtual, "nativeVirtualKeyCode": virtual},
+    )
+
+
+class _Watch:
+    """What the main frame does after an action: whether a navigation started, failed or committed."""
+
+    def __init__(self, page: Page) -> None:
+        self.started = asyncio.Event()
+        self.failed = asyncio.Event()
+        self.committed = asyncio.Event()
+        self.timed_out = False
+        self._page = page
+        self._requests: set[object] = set()
+        main = page.main_frame
+
+        def on_request(request: Request) -> None:
+            try:
+                if request.is_navigation_request() and request.frame == main:
+                    self._requests.add(request)
+                    self.started.set()
+            except Exception:  # noqa: BLE001, S110 - a request without a frame (a worker's) is no navigation
+                pass
+
+        def on_failed(request: Request) -> None:
+            if request in self._requests:
+                self.failed.set()
+
+        def on_navigated(frame: Frame) -> None:
+            if frame == main:
+                self.committed.set()
+
+        self._on_request, self._on_failed, self._on_navigated = on_request, on_failed, on_navigated
+        page.on("request", on_request)
+        page.on("requestfailed", on_failed)
+        page.on("framenavigated", on_navigated)
+
+    async def settle(self, page: Page, end: float) -> None:
+        """Wait for the page to start a navigation within ``SETTLE_S``, then for the navigation, until ``end``."""
+        from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+        quiet = min(end, time.monotonic() + SETTLE_S)
+        await _first(quiet, self.started, self.committed)
+        if self.started.is_set() and not self.committed.is_set():
+            await _first(end, self.committed, self.failed)
+            if self.failed.is_set() and not self.committed.is_set():
+                # Chromium commits its own error page to the main frame after a failed navigation.
+                await _first(min(end, time.monotonic() + SETTLE_S), self.committed)
+        if self.committed.is_set():
+            try:
+                await page.wait_for_load_state("load", timeout=_milliseconds(end - time.monotonic()))
+            except PlaywrightTimeoutError:
+                self.timed_out = True
+            except Exception as error:  # noqa: BLE001 - the page's load state could not be read
+                logger.info("a browser action's navigation could not be followed (%s)", type(error).__name__)
+
+    def close(self) -> None:
+        with contextlib.suppress(Exception):
+            self._page.remove_listener("request", self._on_request)
+            self._page.remove_listener("requestfailed", self._on_failed)
+            self._page.remove_listener("framenavigated", self._on_navigated)
+
+
+async def _first(until: float, *events: asyncio.Event) -> None:
+    """Wait until one of ``events`` is set or ``until`` passes."""
+    waits = [asyncio.ensure_future(event.wait()) for event in events]
+    try:
+        await asyncio.wait(waits, timeout=max(0.0, until - time.monotonic()), return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for wait in waits:
+            wait.cancel()
+
+
 class PlaywrightController:
     """Holds one Playwright context per attached engine handle."""
 
@@ -688,6 +944,13 @@ class PlaywrightController:
         # current page state only, and the CDP session whose ELEMENT_GROUP holds those wrappers.
         self._elements: dict[str, dict[str, str]] = {}
         self._element_sessions: dict[str, CDPSession] = {}
+        # Per engine handle: the facts of the current page state's listed elements, by element handle ID, as they
+        # were observed; an action re-reads them and refuses a changed element as stale.
+        self._element_facts: dict[str, dict[str, ElementFacts]] = {}
+        # Per engine handle: its current page state.
+        self._states: dict[str, str] = {}
+        # Engine handles whose page holds a login typed by fill_login, until its main frame loads a new document.
+        self._typed_logins: set[str] = set()
         # Releases of CDP sessions in the background: those of replaced page states, and those the browser created
         # after their observation stopped waiting for them.
         self._releases: set[asyncio.Task[None]] = set()
@@ -778,6 +1041,8 @@ class PlaywrightController:
         self._scales.pop(session, None)
         self._crashes.pop(session, None)
         self._guards.pop(session, None)
+        self._states.pop(session, None)
+        self._typed_logins.discard(session)
         self._drop_elements(session)
         if created is not None:
             try:
@@ -956,6 +1221,7 @@ class PlaywrightController:
             self._popups.discard(handle)
             issues.append(Issue("unsupported_capability", POPUP_MESSAGE))
         complete = readiness == "ready" and not popup
+        self._typed_logins.discard(handle)
         state = BrowserPage(
             session=handle,
             page_state=self._next_page_state(handle),
@@ -1045,11 +1311,14 @@ class PlaywrightController:
     def _next_page_state(self, handle: str) -> str:
         """A new page state for ``handle``; the element handles of the previous one are dropped first."""
         self._drop_elements(handle)
-        return f"p{next(self._page_states)}"
+        state = f"p{next(self._page_states)}"
+        self._states[handle] = state
+        return state
 
     def _drop_elements(self, handle: str) -> None:
         """Drop the element handles of ``handle``'s page state, and release their wrappers and CDP session."""
         self._elements.pop(handle, None)
+        self._element_facts.pop(handle, None)
         session = self._element_sessions.pop(handle, None)
         if session is not None:
             self._release_later(session)
@@ -1191,7 +1460,9 @@ class PlaywrightController:
             found = await self._stage_dom(page, context, end, issues)
             if found is not None:
                 staged.append(BrowserRepresentation("html", found))
-        if "screenshot" in include and parsed is not None and parsed.size is None:
+        if "screenshot" in include and handle in self._typed_logins:
+            issues.append(Issue("unsupported_capability", LOGIN_SCREENSHOT_MESSAGE, outputs=_SCREENSHOT))
+        elif "screenshot" in include and parsed is not None and parsed.size is None:
             issues.append(Issue("extraction_failed", SIZE_UNKNOWN_MESSAGE, outputs=_SCREENSHOT))
         elif "screenshot" in include and parsed is not None and parsed.size is not None:
             width, height, cut = screenshot_clip(
@@ -1298,16 +1569,19 @@ class PlaywrightController:
         elements: list[Element] = []
         if "elements" in include:
             mapped: dict[str, str] = {}
+            facts: dict[str, ElementFacts] = {}
             for node_index, role, name, text, actions in parsed.elements:
                 if node_index >= len(wrappers):
                     continue
                 element_id = f"{state.page_state}:e{len(mapped) + 1}"
                 mapped[element_id] = wrappers[node_index]
-                elements.append(
-                    Element(element_id, role, name, text, cast("Any", actions), parsed.facts.get(node_index))
-                )
+                found = parsed.facts.get(node_index)
+                if found is not None:
+                    facts[element_id] = found
+                elements.append(Element(element_id, role, name, text, cast("Any", actions), found))
             if mapped:
                 self._elements[handle] = mapped
+                self._element_facts[handle] = facts
         return Observation(
             page=state,
             text=parsed.text if "text" in include else None,
@@ -1365,7 +1639,225 @@ class PlaywrightController:
     async def interact(
         self, request: InteractionRequest, context: ProviderExecutionContext
     ) -> ProviderResult[InteractionResult]:
-        return _unsupported("interact")
+        """Perform one typed action on the handle's page with trusted input, under the write guard (TC-059).
+
+        ``request.authorized_effect_handle`` is the core's classification of the action; one that cannot be decoded
+        or does not fit the action is refused before anything happens. The element's facts are read again and an
+        element that changed since it was observed is stale. ``fill_login`` types only while the main frame's
+        origin and the element's frame origin are the login's origin, and opens no network allowance; any other
+        action runs under its class's allowance. The value of ``request.secret_value`` reaches only the browser's
+        text input, never a log, issue or answer.
+
+        The answer reports the action's effect: ``observed`` when the page navigated or changed, the page scrolled
+        or the field took the value; ``none`` when nothing changed; ``uncertain`` when a request was refused during
+        the action or the change could not be read. A navigation gives a new page state; otherwise the page state,
+        and its element handles, stay current. The requests the guard refused since the last answer are reported
+        as one ``access_restricted`` issue. An action after which the browser was lost, or whose page cannot be
+        represented, answers ``interrupted`` with its effect uncertain. Actions are never retried.
+        """
+        crashed = self._crash_event(request.session)
+        result = await _race(self._interact(request, context), context, "the action was cancelled", crashed)
+        if result.outcome == "interrupted" and result.value is None and crashed.is_set():
+            return self._uncertain(request.session, "the browser was lost")
+        if result.outcome == "cancelled":
+            reason = Issue("cancelled", UNCERTAIN_MESSAGE.format(reason="the action was cancelled"))
+            return replace(result, issues=(reason,))
+        return result
+
+    async def _interact(
+        self, request: InteractionRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[InteractionResult]:
+        handle, action = request.session, request.action
+        try:
+            allowed = decode_effect_handle(request.authorized_effect_handle)
+        except ValueError:
+            return _failed("unauthorized", "the action has no valid authorization of its effect")
+        problem = _allowance_problem(action, allowed, request.secret_value)
+        if problem is not None:
+            return _failed("unauthorized", problem)
+        if self._is_lost(handle, None):
+            return _lost()
+        page = self._pages.get(handle)
+        if page is None:
+            return _failed("invalid_request", "the session has no page")
+        guard = self._guards.get(handle)
+        if guard is None or self._is_lost(handle, page):
+            return _lost()
+        if self._states.get(handle) != request.page_state:
+            return _failed("stale_handle", STALE_STATE_MESSAGE)
+        started = time.monotonic()
+        end = started + remaining(context.deadline_monotonic, self._navigation_timeout_s, started)
+        target: _Target | None = None
+        element_id = getattr(action, "element", None)
+        if element_id is not None:
+            found = await self._target(handle, element_id, end)
+            if isinstance(found, ProviderResult):
+                return found
+            target = found
+        if isinstance(action, FillLogin):
+            assert target is not None  # noqa: S101 - fill_login always names an element
+            if origin_of(page.url) != allowed.login_origin or target.facts.frame_origin != allowed.login_origin:
+                return _failed("unauthorized", LOGIN_ORIGIN_MESSAGE)
+        return await self._act(handle, page, guard, request, allowed, target, end)
+
+    async def _target(self, handle: str, element_id: str, end: float) -> _Target | ProviderResult[Any]:
+        """The current page state's element ``element_id``, with its facts read again; stale when they changed."""
+        wrapper = self._elements.get(handle, {}).get(element_id)
+        stored = self._element_facts.get(handle, {}).get(element_id)
+        cdp = self._element_sessions.get(handle)
+        if wrapper is None or stored is None or cdp is None:
+            return _failed("stale_handle", STALE_ELEMENT_MESSAGE)
+        read = await _element_call(cdp, wrapper, "facts", None, end)
+        if read is _CALL_FAILED or parse_facts(read) != stored:
+            return _failed("stale_handle", STALE_ELEMENT_MESSAGE)
+        return _Target(wrapper, cdp, stored)
+
+    async def _act(
+        self,
+        handle: str,
+        page: Page,
+        guard: WriteGuard,
+        request: InteractionRequest,
+        allowed: Allowed,
+        target: _Target | None,
+        end: float,
+    ) -> ProviderResult[InteractionResult]:
+        action = request.action
+        own: CDPSession | None = None
+        probe: _Probe | None = None
+        watch = _Watch(page)
+        try:
+            if target is not None:
+                cdp = target.cdp
+            else:
+                try:
+                    async with asyncio.timeout(max(0.0, end - time.monotonic())):
+                        cdp = own = await self._new_cdp_session(page)
+                except Exception as error:  # noqa: BLE001 - nothing was done; the page could not be reached
+                    logger.info("a browser action could not reach its page (%s)", type(error).__name__)
+                    return _failed("interrupted", "the page could not be reached for the action", "interrupted")
+            probe = await self._probe(page, end)
+            refused_before = guard.refused
+            # fill_login only types; the login form's submission is a separate action with its own allowance.
+            window = Allowed("read") if isinstance(action, FillLogin) else allowed
+            with guard.allow(window):
+                try:
+                    problem = await _perform(cdp, page, action, target, request.secret_value, end)
+                except Exception as error:  # noqa: BLE001 - input stopped part way; what it did is unknown
+                    logger.info("a browser action's input failed (%s)", type(error).__name__)
+                    return self._uncertain(handle, "its input could not be completed")
+                if problem is not None:
+                    return _failed("invalid_request", problem)
+                await watch.settle(page, end)
+            return await self._answer_action(handle, page, guard, request, target, probe, watch, refused_before, end)
+        finally:
+            watch.close()
+            if probe is not None:
+                self._release_later(probe.cdp)
+            if own is not None:
+                self._release_later(own)
+
+    async def _answer_action(
+        self,
+        handle: str,
+        page: Page,
+        guard: WriteGuard,
+        request: InteractionRequest,
+        target: _Target | None,
+        probe: _Probe | None,
+        watch: _Watch,
+        refused_before: int,
+        end: float,
+    ) -> ProviderResult[InteractionResult]:
+        action = request.action
+        if self._is_lost(handle, page):
+            return self._uncertain(handle, "the browser was lost")
+        url = page.url
+        if watch.committed.is_set() and (_over_bound(url) or not _is_web(url) or url.startswith(ERROR_PAGE_PREFIX)):
+            return self._uncertain(handle, "the page it led to cannot be represented")
+        counts = await _read_probe(probe, end) if probe is not None else None
+        if watch.committed.is_set() and counts is None:
+            # The probe's document is gone: the main frame loaded a new one, which holds no typed login.
+            self._typed_logins.discard(handle)
+        took_value: bool | None = None
+        if isinstance(action, (Fill, FillLogin)) and target is not None and not watch.committed.is_set():
+            value = action.value if isinstance(action, Fill) else request.secret_value or ""
+            took = await _element_call(target.cdp, target.wrapper, "length", len(value), end)
+            took_value = took is True
+        if isinstance(action, FillLogin) and took_value:
+            self._typed_logins.add(handle)
+        refused = guard.refused - refused_before
+        effect: Literal["observed", "uncertain", "none"]
+        if refused:
+            effect = "uncertain"
+        elif watch.committed.is_set() or isinstance(action, Select):
+            effect = "observed"
+        elif took_value is not None:
+            effect = "observed" if took_value else "uncertain"
+        elif counts is None:
+            effect = "uncertain"
+        else:
+            effect = "observed" if any(counts) else "none"
+        state = self._next_page_state(handle) if watch.committed.is_set() else request.page_state
+        issues: list[Issue] = []
+        if watch.timed_out:
+            issues.append(Issue("timeout", "the page the action led to did not finish loading before the deadline"))
+        issues.extend(self._refusal_issues(guard))
+        current = BrowserPage(
+            session=handle,
+            page_state=state,
+            url=url,
+            observed_at=_now_utc(),
+            complete=not watch.timed_out,
+            title=await self._title(page, end),
+        )
+        result = InteractionResult(page=current, effect=effect, irreversible=False)
+        return ProviderResult("partial" if issues else "completed", result, tuple(issues))
+
+    def _refusal_issues(self, guard: WriteGuard | None) -> tuple[Issue, ...]:
+        if guard is None:
+            return ()
+        refusals, dropped = guard.drain()
+        if not refusals and not dropped:
+            return ()
+        return (Issue("access_restricted", summary(refusals, dropped)),)
+
+    def _uncertain(self, handle: str, reason: str) -> ProviderResult[InteractionResult]:
+        """An ``interrupted`` answer for an action that leaves no page state to report; its effect is uncertain."""
+        self._drop_elements(handle)
+        self._states.pop(handle, None)
+        issues = (
+            Issue("interrupted", UNCERTAIN_MESSAGE.format(reason=reason)),
+            *self._refusal_issues(self._guards.get(handle)),
+        )
+        return ProviderResult("interrupted", None, issues)
+
+    async def _probe(self, page: Page, end: float) -> _Probe | None:
+        """A probe of the page's changes during an action, or None when it could not be installed."""
+        cdp: CDPSession | None = None
+        try:
+            async with asyncio.timeout(max(0.0, end - time.monotonic())):
+                cdp = await self._new_cdp_session(page)
+                context_id = await _main_world(cdp)
+                made = await _send(
+                    cdp,
+                    "Runtime.callFunctionOn",
+                    {
+                        "functionDeclaration": PROBE_SCRIPT,
+                        "executionContextId": context_id,
+                        "returnByValue": False,
+                        "objectGroup": OBJECT_GROUP,
+                    },
+                )
+            object_id = made.get("result", {}).get("objectId")
+            if "exceptionDetails" in made or not isinstance(object_id, str):
+                raise _ExtractionFailed
+            return _Probe(cdp, object_id)
+        except Exception as error:  # noqa: BLE001 - without a probe the effect is read as uncertain
+            logger.info("a browser action's probe could not be installed (%s)", type(error).__name__)
+            if cdp is not None:
+                self._release_later(cdp)
+            return None
 
     async def screenshot(
         self, request: ScreenshotRequest, context: ProviderExecutionContext

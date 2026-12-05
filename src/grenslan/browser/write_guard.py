@@ -72,6 +72,12 @@ class WriteGuard:
         self._submissions = 0
         self._refusals: list[Refusal] = []
         self._dropped = 0
+        self._refused = 0
+
+    @property
+    def refused(self) -> int:
+        """How many requests and connections the guard has refused in all, drained or not."""
+        return self._refused
 
     def decide(self, method: str, url: str) -> bool:
         """Whether the request may proceed; a refused one is recorded."""
@@ -83,6 +89,7 @@ class WriteGuard:
 
     def refuse(self, kind: str, url: str) -> None:
         """Record a refused request or connection (``kind`` is its method, or ``WEBSOCKET``)."""
+        self._refused += 1
         if len(self._refusals) < MAX_REFUSALS:
             self._refusals.append(Refusal(kind.upper()[:_METHOD_CHARS], origin_of(url)))
         else:

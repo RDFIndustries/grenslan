@@ -137,3 +137,13 @@ def test_the_summary_names_methods_and_origins_and_is_bounded() -> None:
     )
     many = tuple(Refusal("POST", "https://" + "x" * 200 + f"{i}.example") for i in range(64))
     assert len(summary(many, 0)) <= SUMMARY_MAX_CHARS
+
+
+def test_the_refusal_count_runs_on_across_drains() -> None:
+    guard = WriteGuard()
+    for index in range(MAX_REFUSALS + 3):
+        guard.decide("POST", f"https://site{index}.example/x")
+    guard.refuse("WEBSOCKET", "wss://chat.example/")
+    guard.drain()
+    guard.decide("PUT", PAGE)
+    assert guard.refused == MAX_REFUSALS + 5

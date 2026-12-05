@@ -70,6 +70,8 @@ from grenslan.providers.contract import (
     EngineHandle,
     EngineLaunch,
     Health,
+    InteractionRequest,
+    InteractionResult,
     Issue,
     IssueCode,
     LifecycleContext,
@@ -106,6 +108,13 @@ OBSERVATION_LIMITATIONS = (
     "Password fields are listed without their value and without a fill action.",
     "The extraction runs in an isolated JavaScript world that shares the page's document but not its scripts; "
     "the page still controls its own document.",
+)
+INTERACTION_LIMITATIONS = (
+    "Every request that would change data on a server is refused outside the allowance of the action running at "
+    "that moment; service workers are blocked, WebSockets refused, and the HTTP cache is not used.",
+    "A site that changes state through a plain GET request is not stopped by the write guard.",
+    "Elements inside frames or shadow roots cannot be acted on.",
+    "Actions are never retried.",
 )
 SETTINGS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": False, "properties": {}}
 
@@ -186,8 +195,8 @@ class _Session:
 
 
 class BrowserProvider:
-    """A ``BrowserProvider`` offering ``browser.session``, ``browser.navigate`` and ``browser.observe`` over one
-    engine and controller."""
+    """A ``BrowserProvider`` offering ``browser.session``, ``browser.navigate``, ``browser.observe`` and
+    ``browser.interact`` over one engine and controller."""
 
     def __init__(
         self,
@@ -224,6 +233,7 @@ class BrowserProvider:
                 CapabilityDeclaration(capability="browser.session", limitations=KNOWN_LIMITATIONS),
                 CapabilityDeclaration(capability="browser.navigate", limitations=NAVIGATION_LIMITATIONS),
                 CapabilityDeclaration(capability="browser.observe", limitations=OBSERVATION_LIMITATIONS),
+                CapabilityDeclaration(capability="browser.interact", limitations=INTERACTION_LIMITATIONS),
             ),
             supported_platforms=SUPPORTED_PLATFORMS,
             dependency_manifest_id=IMPLEMENTATION_ID,
@@ -308,6 +318,13 @@ class BrowserProvider:
     ) -> ProviderResult[Observation]:
         return await self._forward(
             request.session, lambda: self._controller.observe(request, context), "the browser observation"
+        )
+
+    async def interact(
+        self, request: InteractionRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[InteractionResult]:
+        return await self._forward(
+            request.session, lambda: self._controller.interact(request, context), "the browser action"
         )
 
     async def _forward[T](

@@ -32,6 +32,8 @@ from grenslan.providers.contract import (
     BrowserSessionRequest,
     EngineHandle,
     EngineLaunch,
+    InteractionRequest,
+    InteractionResult,
     Issue,
     LifecycleContext,
     Navigation,
@@ -39,6 +41,7 @@ from grenslan.providers.contract import (
     ObservationRequest,
     ProviderExecutionContext,
     ProviderResult,
+    Scroll,
 )
 
 VERSION = "141.0.7390.37"
@@ -179,6 +182,7 @@ class FakeController:
         self.navigate_error: Exception | None = None
         self.observations: list[ObservationRequest] = []
         self.observe_error: Exception | None = None
+        self.interactions: list[InteractionRequest] = []
         # The handles detached before each wait for the controller's background releases.
         self.settles: list[list[str]] = []
 
@@ -190,6 +194,13 @@ class FakeController:
             raise self.observe_error
         page = BrowserPage(request.session, "2", "https://example.test/", "2026-01-01T00:00:00Z", True)
         return ProviderResult("completed", Observation(page, text="hello"))
+
+    async def interact(
+        self, request: InteractionRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[InteractionResult]:
+        self.interactions.append(request)
+        page = BrowserPage(request.session, request.page_state, "https://example.test/", "2026-01-01T00:00:00Z", True)
+        return ProviderResult("completed", InteractionResult(page, "none", False))
 
     async def navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]:
         self.navigations.append(request)
@@ -307,7 +318,7 @@ def test_describes_the_browser_session_capability_with_its_limitations() -> None
 def test_describe_declares_navigation() -> None:
     provider, _, _ = build()
     capabilities = {item.capability: item for item in provider.describe().capabilities}
-    assert list(capabilities) == ["browser.session", "browser.navigate", "browser.observe"]
+    assert list(capabilities) == ["browser.session", "browser.navigate", "browser.observe", "browser.interact"]
     limitations = " ".join(capabilities["browser.navigate"].limitations)
     assert "one page" in limitations
     assert "popup" in limitations
@@ -373,7 +384,7 @@ async def test_a_controller_exception_is_internal_error_without_its_text() -> No
 def test_describe_declares_observation() -> None:
     provider, _, _ = build()
     capabilities = {item.capability: item for item in provider.describe().capabilities}
-    assert list(capabilities) == ["browser.session", "browser.navigate", "browser.observe"]
+    assert list(capabilities) == ["browser.session", "browser.navigate", "browser.observe", "browser.interact"]
     assert capabilities["browser.observe"].limitations == browser_provider.OBSERVATION_LIMITATIONS
     limitations = " ".join(capabilities["browser.observe"].limitations)
     assert "frames or shadow roots" in limitations
@@ -409,6 +420,29 @@ async def test_observe_forwards_for_an_open_session_and_refuses_unknown_and_ende
     for result in (during, after):
         assert (result.outcome, result.issues[0].code) == ("interrupted", "interrupted")
     assert controller.observations == [observation_of(handle)]
+
+
+def test_describe_declares_interaction() -> None:
+    provider, _, _ = build()
+    capabilities = {item.capability: item for item in provider.describe().capabilities}
+    assert capabilities["browser.interact"].limitations == browser_provider.INTERACTION_LIMITATIONS
+    limitations = " ".join(capabilities["browser.interact"].limitations)
+    assert "change data on a server" in limitations
+    assert "plain GET" in limitations
+    assert "HTTP cache" in limitations
+
+
+async def test_interact_forwards_for_an_open_session_and_refuses_unknown_ones() -> None:
+    provider, _, controller = await ready()
+    handle = await open_session(provider)
+    request = InteractionRequest(handle, "1", Scroll("down", 10), "{}")
+    forwarded = await provider.interact(request, execution())
+    assert forwarded.outcome == "completed"
+    assert controller.interactions == [request]
+
+    unknown = await provider.interact(InteractionRequest("0" * 32, "1", Scroll("down", 10), "{}"), execution())
+    assert (unknown.outcome, unknown.issues[0].code) == ("failed", "not_found")
+    assert controller.interactions == [request]
 
 
 async def test_an_observe_exception_is_internal_error_without_its_text() -> None:

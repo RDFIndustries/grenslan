@@ -63,6 +63,7 @@ from grenslan.providers.contract import (
     ScreenshotRequest,
     StagedResource,
 )
+from grenslan.providers.effects import Allowed, encode_effect_handle
 from grenslan.search.urls import MAX_URL_CHARS
 
 from browser_fixtures import CollectingResources
@@ -379,16 +380,12 @@ async def test_identity_closes_the_page_when_the_evaluation_fails() -> None:
     assert browser.contexts[0].pages[0].closed == ["page"]
 
 
-async def test_unimplemented_operations_report_unsupported_capability() -> None:
+async def test_screenshot_reports_unsupported_capability() -> None:
     controller = controller_for()
-    results: list[ProviderResult[Any]] = [
-        await controller.interact(cast(InteractionRequest, object()), CONTEXT),
-        await controller.screenshot(cast(ScreenshotRequest, object()), CONTEXT),
-    ]
-    for name, result in zip(["interact", "screenshot"], results, strict=True):
-        assert (result.outcome, result.value) == ("failed", None)
-        assert [i.code for i in result.issues] == ["unsupported_capability"]
-        assert result.issues[0].message == f"{name} is not implemented by this controller"
+    result = await controller.screenshot(cast(ScreenshotRequest, object()), CONTEXT)
+    assert (result.outcome, result.value) == ("failed", None)
+    assert [i.code for i in result.issues] == ["unsupported_capability"]
+    assert result.issues[0].message == "screenshot is not implemented by this controller"
 
 
 def test_importing_the_controller_needs_no_playwright() -> None:
@@ -2562,3 +2559,63 @@ async def test_detach_forgets_the_guard() -> None:
     controller, _ = await guarded()
     await controller.detach("h1", CONTEXT)
     assert controller.refusals("h1") == ((), 0)
+
+
+# Actions (TC-059)
+
+
+def interaction(action: Any, handle: str = "{}", secret: str | None = None) -> Any:
+
+    return InteractionRequest("h1", "p1", action, handle, secret)
+
+
+@pytest.mark.parametrize(
+    "effect_handle",
+    ["", "not json", '{"class": "submit"}', '{"class":"buy","method":null,"action_url":null,"login_origin":null}'],
+)
+async def test_interact_without_a_valid_effect_handle_is_refused(effect_handle: str) -> None:
+    from grenslan.providers.contract import Scroll
+
+    controller, created = await guarded()
+    result = await controller.interact(interaction(Scroll("down", 10), effect_handle), execution())
+    assert (result.outcome, [i.code for i in result.issues]) == ("failed", ["unauthorized"])
+    assert created.pages == []
+
+
+@pytest.mark.parametrize(
+    ("action", "allowed", "secret"),
+    [
+        ("fill", Allowed("submit", method="GET", action_url="https://example.org/s"), None),
+        ("fill", Allowed("read"), "a secret"),
+        ("select", Allowed("authenticate", login_origin="https://example.org"), None),
+        ("scroll", Allowed("navigate", action_url="https://example.org/"), None),
+        ("fill_login", Allowed("read"), "a secret"),
+        ("fill_login", Allowed("authenticate", login_origin="https://example.org"), None),
+        ("fill_login", Allowed("authenticate"), "a secret"),
+        ("click", Allowed("read"), "a secret"),
+    ],
+)
+async def test_an_effect_handle_that_does_not_fit_the_action_is_refused(
+    action: str, allowed: Allowed, secret: str | None
+) -> None:
+    from grenslan.providers.contract import Click, Fill, FillLogin, Scroll, Select
+
+    actions = {
+        "fill": Fill("p1:e1", "x"),
+        "select": Select("p1:e1", "x"),
+        "scroll": Scroll("down", 10),
+        "fill_login": FillLogin("p1:e1", "lg_1", "password"),
+        "click": Click("p1:e1"),
+    }
+    controller, created = await guarded()
+    result = await controller.interact(interaction(actions[action], encode_effect_handle(allowed), secret), execution())
+    assert (result.outcome, [i.code for i in result.issues]) == ("failed", ["unauthorized"])
+    assert created.pages == []
+    assert "a secret" not in repr(result)
+
+
+def test_every_key_the_core_allows_can_be_pressed() -> None:
+    from grenslan.browser.controller import KEYS
+    from grenslan.service.interaction_policy import ALLOWED_KEYS
+
+    assert set(KEYS) == ALLOWED_KEYS
