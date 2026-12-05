@@ -7,6 +7,8 @@ import pytest
 from grenslan.browser.write_guard import MAX_REFUSALS, SUMMARY_MAX_CHARS, Refusal, WriteGuard, summary
 from grenslan.providers.effects import Allowed
 
+pytestmark = pytest.mark.gate("R-G08")
+
 PAGE = "https://example.org/page"
 
 

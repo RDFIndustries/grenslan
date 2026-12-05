@@ -170,3 +170,29 @@ async def test_a_failed_host_save_keeps_that_artifact_and_the_run_goes_on(tmp_pa
     assert len(released_uris(steps)) == 1
     assert kept["result"]["artifact"]["availability"] == "available"
     assert steps[-1].action == "browser_session_close"
+
+
+PASSWORD = "s3ntinel-Passw0rd"  # noqa: S105 - a sentinel searched for in what the model sees
+
+
+@pytest.mark.gate("R-G08")
+async def test_a_host_supplies_a_login_out_of_band(tmp_path: Path) -> None:
+    service = client_deployment(tmp_path)
+    async with service.running(), host(service) as connection:
+        created = await connection.tool("browser_session_create", {})
+        session = created["result"]["session"]["browser_session_id"]
+        await connection.tool("browser_navigate", {"browser_session_id": session, "url": "https://example.com/a"})
+        # The host asks the user for the login and supplies it over REST; the model gets only the login ID.
+        login_id = await connection.add_login(session, "https://example.com", "alice", PASSWORD)
+        observed = await connection.tool("browser_observe", {"browser_session_id": session, "include": ["elements"]})
+        state = observed["result"]["page"]["page_state_id"]
+        ids = {element["name"]: element["element_id"] for element in observed["result"]["elements"]}
+        action = {"type": "fill_login", "element_id": ids["Password"], "login_id": login_id, "field": "password"}
+        typed = await connection.tool(
+            "browser_interact", {"browser_session_id": session, "page_state_id": state, "action": action}
+        )
+        tools = {tool.name for tool in (await connection._client().list_tools()).tools}
+    assert typed["status"] == "completed", typed
+    assert PASSWORD not in json.dumps([observed, typed])
+    assert "browser_interact" in tools
+    assert not any("login" in name for name in tools)

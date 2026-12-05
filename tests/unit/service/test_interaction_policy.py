@@ -20,6 +20,8 @@ from grenslan.service.interaction_policy import (
 )
 from grenslan.service.logins import LoginVault
 
+pytestmark = pytest.mark.gate("R-G08")
+
 ORIGIN = "https://example.org"
 SEARCH_FORM = FormFacts(
     method="get",

@@ -28,6 +28,7 @@ from grenslan.providers.contract import (
     Discovery,
     Element,
     ElementFacts,
+    FormFacts,
     Heading,
     Health,
     InteractionRequest,
@@ -306,8 +307,10 @@ class FixtureBrowserProvider:
     one heading, one link and one button, and stages ``FIXTURE_DOM`` and
     ``FIXTURE_PNG`` through the context's resources when ``dom`` and
     ``screenshot`` are asked for; a stage that is refused drops that output.
-    With ``interacting`` it also declares ``browser.interact``: an action on a
-    navigated session answers an observed effect on the same page state.
+    With ``interacting`` it also declares ``browser.interact``, its observations
+    also list a login form (``Username``, ``Password`` and ``Sign in``) posting
+    to the page's origin, and an action on a navigated session answers an
+    observed effect on the same page state.
     """
 
     def __init__(
@@ -420,6 +423,7 @@ class FixtureBrowserProvider:
                     ("click",),
                     ElementFacts("button", _origin(url)),
                 ),
+                *(_login_form(page_state, url) if self.interacting else ()),
             )
             if "elements" in request.include
             else (),
@@ -447,6 +451,37 @@ class FixtureBrowserProvider:
     @property
     def closed(self) -> list[str]:
         return [handle for event, handle in self.events if event == "close"]
+
+
+def _login_form(page_state: str, url: str) -> tuple[Element, ...]:
+    origin = _origin(url)
+    form = FormFacts("post", f"{origin}/session", False, False, False, False, True)
+    return (
+        Element(
+            f"{page_state}:e2",
+            "textbox",
+            "Username",
+            None,
+            ("fill", "press"),
+            ElementFacts("input", origin, input_type="text", autocomplete="username", form=form),
+        ),
+        Element(
+            f"{page_state}:e3",
+            "textbox",
+            "Password",
+            None,
+            ("press",),
+            ElementFacts("input", origin, input_type="password", autocomplete="current-password", form=form),
+        ),
+        Element(
+            f"{page_state}:e4",
+            "button",
+            "Sign in",
+            None,
+            ("click",),
+            ElementFacts("button", origin, is_submit=True, form=form),
+        ),
+    )
 
 
 def _origin(url: str) -> str:

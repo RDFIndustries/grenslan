@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from client_fixtures import TOKEN, client_deployment
 from deployment_fixtures import Deployment
-from runtime_handler import ArtifactHandler, Identity, ModelResult, NotSaved, Saved
+from runtime_handler import ArtifactHandler, Identity, LoginRefused, ModelResult, NotSaved, Saved
 
 from fixture_providers import FIXTURE_DOM, FIXTURE_PNG
 
@@ -195,3 +195,39 @@ async def test_a_failed_lookup_is_reported_as_not_saved_and_the_rest_are_collect
         answer = await observe_through(runtime)
     assert answer.saved == ()
     assert [item.reason for item in answer.not_saved] == ["the artifact could not be fetched: ConnectionError"] * 2
+
+
+PASSWORD = "s3ntinel-Passw0rd"  # noqa: S105 - a sentinel searched for in what the model sees
+
+
+@pytest.mark.gate("R-G08")
+async def test_a_runtime_supplies_a_login_without_the_model_seeing_it(tmp_path: Path) -> None:
+    service = client_deployment(tmp_path)
+    async with service.running(), handler(service, tmp_path, Storage()) as runtime:
+        session = await navigated(runtime)
+        # The runtime supplies the user's login itself; the model is given only its ID.
+        login_id = await runtime.add_login(session, "https://example.com", "alice", PASSWORD)
+        observed = await runtime.call_tool("browser_observe", {"browser_session_id": session, "include": ["elements"]})
+        state = observed.envelope["result"]["page"]["page_state_id"]
+        ids = {element["name"]: element["element_id"] for element in observed.envelope["result"]["elements"]}
+        answers = []
+        for name, field in (("Username", "username"), ("Password", "password")):
+            action = {"type": "fill_login", "element_id": ids[name], "login_id": login_id, "field": field}
+            answers.append(
+                await runtime.call_tool(
+                    "browser_interact", {"browser_session_id": session, "page_state_id": state, "action": action}
+                )
+            )
+        submit = {"type": "click", "element_id": ids["Sign in"]}
+        answers.append(
+            await runtime.call_tool(
+                "browser_interact", {"browser_session_id": session, "page_state_id": state, "action": submit}
+            )
+        )
+        with pytest.raises(LoginRefused) as refused:
+            await runtime.add_login("bs_unknown", "https://example.com", "alice", PASSWORD)
+    assert login_id.startswith("lg_")
+    assert [answer.envelope["status"] for answer in answers] == ["completed"] * 3
+    assert all(PASSWORD not in answer.for_model() for answer in answers)
+    assert (refused.value.status, refused.value.codes) == (404, ("not_found",))
+    assert PASSWORD not in str(refused.value)

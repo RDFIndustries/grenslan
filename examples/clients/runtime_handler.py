@@ -8,6 +8,11 @@ that agent alone. It then fetches each artifact over HTTPS, verifies the bytes,
 hands them to the application's own storage and releases the artifact, and gives
 the model the application's references instead of ``grenslan://`` URIs.
 
+When a site needs the user to log in, the runtime asks the user for the login
+and supplies it with ``add_login``, over Grenslan's REST login route. The model
+gets only the login ID, which it names in a ``fill_login`` action; it never
+sees the username or password, and no tool result carries them.
+
 It imports nothing from Grenslan: everything it does goes through Grenslan's
 public HTTPS interfaces, as any independent consumer's would.
 """
@@ -25,6 +30,7 @@ import os
 import ssl
 import sys
 import tempfile
+import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -87,6 +93,40 @@ def parse_repr_digest(value: str | None) -> bytes | None:
             return None
         return digest if len(digest) == hashlib.sha256().digest_size else None
     return None
+
+
+LOGIN_ROUTE = "/api/v1/browser/sessions/{session}/logins"
+"""Grenslan's REST route for a user's login; it is not an MCP tool, so a model can neither call nor read it."""
+
+
+class LoginRefused(Exception):
+    """Grenslan did not accept a login. The message names the HTTP status and issue codes, never the login."""
+
+    def __init__(self, status: int, codes: tuple[str, ...]) -> None:
+        super().__init__(f"the login was refused: HTTP {status} {', '.join(codes) or 'without issues'}")
+        self.status = status
+        self.codes = codes
+
+
+async def post_login(
+    http: httpx2.AsyncClient, base_url: str, session_id: str, origin: str, username: str, password: str
+) -> str:
+    """Supply a user's login for ``session_id`` over REST and return its login ID.
+
+    ``http`` carries the credential, which needs the ``browser_authenticate``
+    permission, and the identity of the session's owner. The login is sent only
+    in the request body over TLS; nothing here logs it or puts it in an error.
+    """
+    url = base_url + LOGIN_ROUTE.format(session=urllib.parse.quote(session_id, safe=""))
+    response = await http.post(url, json={"origin": origin, "username": username, "password": password})
+    if response.status_code != 201:
+        try:
+            issues = response.json().get("issues") or []
+        except ValueError:
+            issues = []
+        codes = tuple(str(issue.get("code")) for issue in issues if isinstance(issue, dict))
+        raise LoginRefused(response.status_code, codes)
+    return str(response.json()["login_id"])
 
 
 class DownloadRefused(Exception):
@@ -274,6 +314,16 @@ class ArtifactHandler:
             else:
                 not_saved.append(outcome)
         return ModelResult(envelope, tuple(saved), tuple(not_saved))
+
+    async def add_login(self, session_id: str, origin: str, username: str, password: str) -> str:
+        """Supply the user's login for one of this agent's browser sessions; the login ID to give the model.
+
+        Never pass the username or password through the model: ask the user for them in the application's own
+        interface. Raises ``LoginRefused`` when Grenslan does not accept the login.
+        """
+        if self._http is None:
+            raise RuntimeError("use the handler as an async context manager")
+        return await post_login(self._http, self._base_url, session_id, origin, username, password)
 
     async def collect(self, artifact: Mapping[str, Any]) -> Saved | NotSaved:
         """Fetch one artifact, verify it, save it and release it.

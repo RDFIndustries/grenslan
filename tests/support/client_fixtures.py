@@ -1,8 +1,10 @@
-"""A Grenslan deployment for the example clients: one delegating credential and an observing fixture browser.
+"""A Grenslan deployment for the example clients: one delegating credential and an interacting fixture browser.
 
 The fixture browser keeps its sessions in memory and stages a fixed DOM and
 screenshot as real artifacts when an observation asks for them, so the example
 clients run their whole flow through the public interfaces without a browser.
+Its observations also list a login form, so a client can supply a login and
+have it typed.
 """
 
 from __future__ import annotations
@@ -32,6 +34,8 @@ PERMISSIONS = (
     "browser_session_close",
     "browser_navigate",
     "browser_observe",
+    "browser_interact",
+    "browser_authenticate",
     "artifact_get",
     "artifact_release",
 )
@@ -45,7 +49,7 @@ def client_deployment(
 ) -> Deployment:
     """A deployment whose artifacts keep a 60-second grace after delivery unless ``cache`` says otherwise."""
     tmp_path.mkdir(parents=True, exist_ok=True)
-    browsers = FixtureBrowsers(navigating=True, observing=True)
+    browsers = FixtureBrowsers(navigating=True, observing=True, interacting=True)
     running = Deployment(tmp_path, FixtureSet(), implementations=[browsers.implementation()])
     providers = with_fixture_browsers(fixture_config(), {"browser_a": fixture_browser_settings()})
     providers["cache"].update({"artifact_retain_after_delivery_ms": 60_000, **(cache or {})})

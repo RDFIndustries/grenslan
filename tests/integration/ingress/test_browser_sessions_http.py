@@ -549,8 +549,8 @@ async def observed_button(http: httpx2.AsyncClient, caller: str) -> tuple[str, s
     navigated = await call(http, caller, NAVIGATE, {"browser_session_id": session_id, "url": "https://example.com/a"})
     assert navigated.json()["status"] == "completed", navigated.text
     observed = (await call(http, caller, OBSERVE, {"browser_session_id": session_id})).json()
-    [element] = observed["result"]["elements"]
-    return session_id, observed["result"]["page"]["page_state_id"], element["element_id"]
+    [button] = [element for element in observed["result"]["elements"] if element["name"] == "Go"]
+    return session_id, observed["result"]["page"]["page_state_id"], button["element_id"]
 
 
 @pytest.mark.gate("R-G08")

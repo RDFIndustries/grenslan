@@ -12,6 +12,8 @@ from grenslan.service.logins import (
     LoginVault,
 )
 
+pytestmark = pytest.mark.gate("R-G08")
+
 SENTINEL = "s3ntinel-Passw0rd"
 
 

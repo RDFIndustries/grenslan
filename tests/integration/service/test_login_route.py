@@ -23,7 +23,7 @@ from fixture_providers import (
 )
 from service_fixtures import service_data
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.gate("R-G08")]
 
 TOKEN = "login-route-token-" + "l" * 32
 PLAIN_TOKEN = "login-route-plain-" + "p" * 32

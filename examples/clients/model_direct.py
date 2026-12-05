@@ -8,6 +8,10 @@ artifacts never enter its context: the host reads them with MCP
 ``resources/read``, checks them and saves them, because a model cannot save a
 file itself. The model then releases each artifact.
 
+A login is the host's business too: the host asks the user for it in its own
+interface and supplies it with ``Host.add_login`` over Grenslan's REST login
+route. The model is told only the login ID, for a ``fill_login`` action.
+
 ``scripted_run`` stands in for the model with a fixed sequence of tool calls,
 so the flow can be run and tested without one. It imports nothing from
 Grenslan.
@@ -23,6 +27,7 @@ import json
 import os
 import ssl
 import sys
+import urllib.parse
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,6 +50,8 @@ Grenslan returns large results as artifacts with grenslan:// URIs.
 - When you have read an artifact's text, or the host confirms it saved the artifact, call artifact_release with
   its URI so Grenslan can free it.
 - Your identity is set by the host. You cannot and need not choose a user, agent or instance.
+- Never ask the user for a password or type one with fill. When a site needs a login, ask the host; it gives you
+  a login ID to use with fill_login.
 """
 """Suggested instructions for a model that uses Grenslan's tools directly."""
 
@@ -77,6 +84,40 @@ def tls_context(ca_file: Path) -> ssl.SSLContext:
     context = ssl.create_default_context(cafile=str(ca_file))
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     return context
+
+
+LOGIN_ROUTE = "/api/v1/browser/sessions/{session}/logins"
+"""Grenslan's REST route for a user's login; it is not an MCP tool, so a model can neither call nor read it."""
+
+
+class LoginRefused(Exception):
+    """Grenslan did not accept a login. The message names the HTTP status and issue codes, never the login."""
+
+    def __init__(self, status: int, codes: tuple[str, ...]) -> None:
+        super().__init__(f"the login was refused: HTTP {status} {', '.join(codes) or 'without issues'}")
+        self.status = status
+        self.codes = codes
+
+
+async def post_login(
+    http: httpx2.AsyncClient, base_url: str, session_id: str, origin: str, username: str, password: str
+) -> str:
+    """Supply a user's login for ``session_id`` over REST and return its login ID.
+
+    ``http`` carries the credential, which needs the ``browser_authenticate``
+    permission, and the identity of the session's owner. The login is sent only
+    in the request body over TLS; nothing here logs it or puts it in an error.
+    """
+    url = base_url + LOGIN_ROUTE.format(session=urllib.parse.quote(session_id, safe=""))
+    response = await http.post(url, json={"origin": origin, "username": username, "password": password})
+    if response.status_code != 201:
+        try:
+            issues = response.json().get("issues") or []
+        except ValueError:
+            issues = []
+        codes = tuple(str(issue.get("code")) for issue in issues if isinstance(issue, dict))
+        raise LoginRefused(response.status_code, codes)
+    return str(response.json()["login_id"])
 
 
 class Host:
@@ -120,6 +161,16 @@ class Host:
         if result.structured_content is None:
             raise RuntimeError(f"{name}: the MCP result carries no result envelope")
         return dict(result.structured_content)
+
+    async def add_login(self, session_id: str, origin: str, username: str, password: str) -> str:
+        """Supply the user's login for one of the connection's browser sessions; the login ID to tell the model.
+
+        Never pass the username or password through the model. Raises ``LoginRefused`` when Grenslan does not
+        accept the login.
+        """
+        if self._http is None:
+            raise RuntimeError("use the host as an async context manager")
+        return await post_login(self._http, self._base_url, session_id, origin, username, password)
 
     async def save_resource(self, artifact: Mapping[str, Any], save: Save) -> tuple[str, str]:
         """Fetch an artifact, check its SHA-256 and save it; the host's reference and the way it was fetched.

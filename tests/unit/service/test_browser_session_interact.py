@@ -6,6 +6,7 @@ import asyncio
 import secrets
 from typing import Any
 
+import pytest
 from browser_session_support import OBSERVED_AT
 from test_browser_sessions import (
     LOGIN_PASSWORD,
@@ -23,6 +24,8 @@ from grenslan.providers.effects import decode_effect_handle
 from grenslan.service.browser_sessions import InteractAnswer, InteractRequest, ObserveRequest
 from grenslan.service.context import InvocationContext
 from grenslan.service.interaction_policy import COMMENT_DENIED, FORM_DENIED
+
+pytestmark = pytest.mark.gate("R-G08")
 
 __all__ = ["providers_and_fake"]
 
