@@ -5,7 +5,13 @@ from __future__ import annotations
 import pytest
 
 from grenslan.contracts.registry import ToolRegistry
-from grenslan.service.profiles import ALWAYS_AVAILABLE, PROFILES, UnknownProfileError, profile_tools
+from grenslan.service.profiles import (
+    ALWAYS_AVAILABLE,
+    AUTHENTICATE_PERMISSION,
+    PROFILES,
+    UnknownProfileError,
+    profile_tools,
+)
 
 pytestmark = pytest.mark.gate("F-G16")
 
@@ -34,11 +40,12 @@ def test_technical_profile() -> None:
 
 
 def test_advanced_profile() -> None:
-    assert profile_tools("advanced") == BASIC_RESEARCH | TECHNICAL_ADDITIONS | BROWSER | ALWAYS_AVAILABLE
+    expected = BASIC_RESEARCH | TECHNICAL_ADDITIONS | BROWSER | ALWAYS_AVAILABLE | {AUTHENTICATE_PERMISSION}
+    assert profile_tools("advanced") == expected
 
 
 def test_full_profile_is_every_registry_tool() -> None:
-    assert profile_tools("full") == set(ToolRegistry.load().tool_names)
+    assert profile_tools("full") == set(ToolRegistry.load().tool_names) | {AUTHENTICATE_PERMISSION}
 
 
 def test_profile_names() -> None:

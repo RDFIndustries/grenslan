@@ -14,6 +14,11 @@ A requirement may name a category as ``capability#category`` (``search.query#ima
 for ``image_search``); only instances that declare that category for the
 capability then count.
 
+When ``browser_interact`` is visible, the caller also gets the capability
+``browser.authenticate`` (TC-059): ``enabled`` when it holds the
+``browser_authenticate`` permission and the profile allows it, otherwise
+``disabled``. It can also be requested by that name.
+
 Tools the caller cannot see are omitted. Requested by name, they are reported
 as ``disabled`` with no further detail, so the response reveals no more than
 an invocation would; unknown names are ``unsupported``. Provider instance and
@@ -34,7 +39,10 @@ from grenslan.providers.contract import Format
 from grenslan.providers.registry import capability_family
 from grenslan.providers.runtime import ProviderSet
 from grenslan.service.dispatch import Invocation, ToolOutcome
+from grenslan.service.profiles import AUTHENTICATE_PERMISSION
 
+AUTHENTICATE_CAPABILITY = "browser.authenticate"
+_INTERACT = "browser_interact"
 _FORMAT_ORDER = {name: index for index, name in enumerate(get_args(Format))}
 _DEGRADED = "a provider for this function is degraded; results may be incomplete"
 ASYNC_SUPPORTED = (
@@ -97,10 +105,14 @@ class CapabilitiesHandler:
         requested = invocation.arguments.get("tools")
         if requested is None:
             entries = [self._entry(tool) for tool in visible]
+            if _INTERACT in visible:
+                entries.append(self._authenticate_entry(invocation))
         else:
             entries = []
             for name in dict.fromkeys(requested):
-                if name in visible:
+                if name == AUTHENTICATE_CAPABILITY:
+                    entries.append(self._authenticate_entry(invocation))
+                elif name in visible:
                     entries.append(self._entry(name))
                 elif name in self._tools:
                     entries.append({"name": name, "status": "disabled"})
@@ -116,6 +128,12 @@ class CapabilitiesHandler:
         if self._limits:
             result["limits"] = self._limits
         return ToolOutcome(status=Status.COMPLETED, result=result)
+
+    def _authenticate_entry(self, invocation: Invocation) -> dict[str, Any]:
+        """Whether the caller may supply and type user logins: it holds the permission and the profile allows it."""
+        permissions = invocation.context.permissions
+        holds = AUTHENTICATE_PERMISSION in permissions and AUTHENTICATE_PERMISSION in self._profile
+        return {"name": AUTHENTICATE_CAPABILITY, "status": "enabled" if holds else "disabled"}
 
     def advertised(self, tool: str) -> bool:
         """Whether ``tool`` is implemented and not ``disabled``: an enabled instance declares all it needs.

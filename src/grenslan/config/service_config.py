@@ -37,7 +37,7 @@ from grenslan.config.provider_config import (
 from grenslan.config.secrets import DEFAULT_SECRETS_DIRECTORY, SecretStore
 from grenslan.network.addresses import address_permitted
 from grenslan.network.resolver_settings import ResolverRoute, ResolverServer, ResolverSettings
-from grenslan.service.profiles import PROFILES
+from grenslan.service.profiles import PERMISSION_NAMES, PROFILES
 
 PACKAGED_SCHEMA = Path(__file__).with_name("SERVICE_CONFIG_SCHEMA.json")
 
@@ -316,7 +316,7 @@ class _Checker:
 
     def tool_list(self, location: str, tools: list[str]) -> None:
         for index, tool in enumerate(tools):
-            if tool not in self.tools:
+            if tool not in self.tools and tool not in PERMISSION_NAMES:
                 self.problem(f"{location}/{index}", "not a registered tool")
 
     def profiles(self) -> set[str]:

@@ -25,11 +25,17 @@ _BROWSER = frozenset({
     "browser_screenshot", "browser_session_close",
 })  # fmt: skip
 
+AUTHENTICATE_PERMISSION = "browser_authenticate"
+"""A permission that is not a tool: supplying user logins to a browser session and typing them (TC-059)."""
+
+PERMISSION_NAMES = frozenset({AUTHENTICATE_PERMISSION})
+"""Permission names a credential, scope or profile may list besides tool names."""
+
 PROFILES: dict[str, frozenset[str]] = {
     "basic": _BASIC | ALWAYS_AVAILABLE,
     "technical": _BASIC | _TECHNICAL | ALWAYS_AVAILABLE,
-    "advanced": _BASIC | _TECHNICAL | _BROWSER | ALWAYS_AVAILABLE,
-    "full": _BASIC | _TECHNICAL | _BROWSER | ALWAYS_AVAILABLE,
+    "advanced": _BASIC | _TECHNICAL | _BROWSER | {AUTHENTICATE_PERMISSION} | ALWAYS_AVAILABLE,
+    "full": _BASIC | _TECHNICAL | _BROWSER | {AUTHENTICATE_PERMISSION} | ALWAYS_AVAILABLE,
 }
 
 

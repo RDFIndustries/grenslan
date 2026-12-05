@@ -443,3 +443,34 @@ def test_the_observation_note_states_its_bounds() -> None:
         "roots are not entered; dom and screenshot are published as artifacts of one browser capture, the screenshot "
         "full page and clipped to the browser's limits; continuation is not supported."
     )
+
+
+async def test_capabilities_report_browser_authenticate_for_the_caller() -> None:
+    providers, config = await providers_for(FixtureSet(), "primary")
+    holder = context(EVERYTHING | {"browser_authenticate"})
+    entries = by_name(await capabilities(providers, config, caller=holder))
+    assert entries["browser.authenticate"] == {"name": "browser.authenticate", "status": "enabled"}
+    entries = by_name(await capabilities(providers, config))
+    assert entries["browser.authenticate"] == {"name": "browser.authenticate", "status": "disabled"}
+
+
+async def test_browser_authenticate_is_reported_only_beside_browser_interact() -> None:
+    providers, config = await providers_for(FixtureSet(), "primary")
+    caller = context(frozenset(SEARCH_TOOLS) | {"capabilities_get", "browser_authenticate"})
+    entries = by_name(await capabilities(providers, config, caller=caller))
+    assert "browser.authenticate" not in entries
+
+
+async def test_the_advanced_profile_reports_browser_authenticate_enabled() -> None:
+    providers, config = await providers_for(FixtureSet(), "primary")
+    holder = context(EVERYTHING | {"browser_authenticate"})
+    entries = by_name(await capabilities(providers, config, caller=holder, profile="advanced"))
+    assert entries["browser.authenticate"]["status"] == "enabled"
+
+
+async def test_browser_authenticate_can_be_requested_by_name() -> None:
+    providers, config = await providers_for(FixtureSet(), "primary")
+    holder = context(EVERYTHING | {"browser_authenticate"})
+    arguments = {"tools": ["browser.authenticate"]}
+    entries = by_name(await capabilities(providers, config, caller=holder, arguments=arguments))
+    assert entries == {"browser.authenticate": {"name": "browser.authenticate", "status": "enabled"}}
