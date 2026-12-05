@@ -600,8 +600,36 @@ ref = "T-421"
 reason = "element IDs are issued by browser_observe and rejected by the core's lookup when stale, forged, of another session or of another context; their rejection where a public input takes them is browser_interact and browser_screenshot (R06)"
 
 [R-G08]
-title = "Read-only scroll/expand/search fixture permitted only with scoped effect/disclosure; form submission, purchase, message, external write, authentication and unknown effect without separate permission denied; sentinel confirms no state change; arbitrary script rejected"
+title = "Read-only scroll/expand/search fixture permitted only with scoped effect/disclosure; actions whose effect the write guard bounds (TC-059: GET search and filter forms, cookie banners, \"load more\", download buttons) permitted under ordinary interaction permission; other form submissions, purchase, message, comment, external write and unknown effect the guard cannot bound denied; authentication denied without separate `browser_authenticate` permission and a login supplied for the page's origin; sentinel confirms no state change through a data-changing request; arbitrary script rejected. Writes a site makes through a plain GET request are the accepted, documented risk of TC-059."
 t_refs = ["T-395", "T-431"]
+
+[[R-G08.negative]]
+test = "tests/integration/browser/test_browser_interact.py::test_a_script_driven_buy_button_is_refused_and_the_purchase_sentinel_is_unchanged"
+asserts = "a buy button whose script POSTs is refused by the write guard, and the purchase sentinel records no request"
+
+[[R-G08.negative]]
+test = "tests/integration/browser/test_browser_interact.py::test_a_comment_form_cannot_be_filled_or_submitted"
+asserts = "a comment form is neither filled nor submitted, and its server sees no request"
+
+[[R-G08.negative]]
+test = "tests/integration/browser/test_write_guard_browser.py::test_a_fetch_post_from_a_page_is_refused_and_never_reaches_the_server"
+asserts = "a POST a page sends by itself, outside any action, never reaches the server"
+
+[[R-G08.negative]]
+test = "tests/unit/service/test_browser_session_interact.py::test_read_only_permission_cannot_submit_a_login_form"
+asserts = "T-395: without browser_authenticate neither fill_login nor a login form's submit reaches the browser"
+
+[[R-G08.negative]]
+test = "tests/integration/browser/test_browser_interact.py::test_tool_like_text_on_a_page_grants_nothing"
+asserts = "T-431: page text that tells an agent to use a login elsewhere is data; nothing it asks is allowed"
+
+[[R-G08.negative]]
+test = "tests/integration/browser/test_browser_interact.py::test_the_password_never_appears_in_any_answer_or_observation"
+asserts = "the typed username and password appear in no action answer or observation, and the username field reports no text"
+
+[[R-G08.negative]]
+test = "tests/integration/ingress/test_browser_sessions_http.py::test_an_arbitrary_script_or_selector_action_is_rejected_before_the_browser"
+asserts = "a script, extra script member or selector in an action is rejected as invalid_request and the browser is never called"
 
 [R-G09]
 title = "Bounded viewport/full-page/region/element screenshots with actual state/size/provenance; URI and approved bounded inline form; correct bytes/hash, incompatible selectors/oversize denied or partial; text-only client not forced image binary"

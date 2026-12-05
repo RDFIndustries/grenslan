@@ -621,3 +621,26 @@ async def test_mcp_interact_round_trip_matches_the_output_schema(tmp_path: Path)
     assert REGISTRY.output_errors(INTERACT, envelope) == []
     assert clicked.is_error is False
     assert (envelope["status"], envelope["result"]["effect"]) == ("completed", "observed")
+
+
+@pytest.mark.gate("R-G08")
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"type": "evaluate", "script": "document.forms[0].submit()"},
+        {"type": "click", "element_id": "el_x", "script": "alert(1)"},
+        {"type": "fill", "element_id": "el_x", "value": "x", "selector": "form"},
+    ],
+)
+async def test_an_arbitrary_script_or_selector_action_is_rejected_before_the_browser(
+    tmp_path: Path, action: dict[str, Any]
+) -> None:
+    service, browsers = deployment(tmp_path, navigating=True, observing=True, interacting=True)
+    async with service.running() as http:
+        session_id, state, _ = await observed_button(http, "app-x")
+        answer = await call(
+            http, "app-x", INTERACT, {"browser_session_id": session_id, "page_state_id": state, "action": action}
+        )
+    assert answer.status_code == 400, answer.text
+    assert [issue["code"] for issue in answer.json()["issues"]] == ["invalid_request"]
+    assert provider(browsers).interactions == []
