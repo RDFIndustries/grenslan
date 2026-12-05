@@ -130,12 +130,14 @@ This is the proposed primary full-evidence milestone for each current acceptance
 
 | PRP | Primary full-evidence criteria |
 |---|---|
-| 001 | T-386, T-388–390, T-398, T-419, T-423, T-429, T-434, T-451–452, T-459, T-461, T-470, T-481, T-484, T-486, T-496 |
-| 002 | T-392–397, T-424–428, T-431–432, T-441, T-443–444, T-453–454, T-462, T-485, T-493 |
+| 001 | T-386, T-388–390, T-398, T-419, T-423, T-429, T-434, T-451–452, T-459, T-461, T-470, T-481, T-484, T-486, T-496, T-515–516, T-518–519 |
+| 002 | T-392–397, T-424–428, T-431–432, T-441, T-443–444, T-453–454, T-462, T-485, T-493, T-504–507, T-514, T-520 |
 | 003 | T-391, T-401–402, T-404, T-411, T-489 |
 | 004 | T-400, T-405–410, T-418, T-442, T-455–456, T-488 |
-| 005 | T-387, T-399, T-403, T-412–417, T-421–422, T-430, T-437–440, T-446, T-457–458, T-463–464, T-487, T-490, T-497–498 |
-| 006 | T-384–385, T-420, T-433, T-435–436, T-445, T-447–450, T-460, T-465–469, T-471–480, T-482–483, T-491–492, T-494–495, T-499–503 |
+| 005 | T-387, T-399, T-403, T-412–417, T-421–422, T-430, T-437–440, T-446, T-457–458, T-463–464, T-487, T-490, T-497–498, T-508–513 |
+| 006 | T-384–385, T-420, T-433, T-435–436, T-445, T-447–450, T-460, T-465–469, T-471–480, T-482–483, T-491–492, T-494–495, T-499–503, T-517 |
+
+T-504–520 were added by Revisions 13–19 after this table was first drafted. T-508–513 (explicit release) are tested under PRP-002 gates R-G11, R-G19 and R-G22 and remain there as regressions; PRP-005 owns their full evidence with the complete artifact lifecycle. T-517 (outbound hybrid key exchange) needs the Chromium and bundled SearXNG upstream connections measured in the distributed image, so PRP-006 owns it.
 
 For conditional functionality, test applicability and record the specific condition and outcome in accordance with the authoritative decision. Do not substitute an unapproved exemption for an unmet requirement. Unsupported or unavailable capabilities must be reported; that reporting is not proof of the otherwise required capability.
 

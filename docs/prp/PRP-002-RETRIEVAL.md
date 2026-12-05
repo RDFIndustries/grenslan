@@ -375,3 +375,9 @@ The maintainer amended the Provider Contract on 2026-12-04 (Revision 19): a prov
 The text below is the proposal as reviewed.
 
 This PRP was proposed for maintainer review. The supplied handoff reports 20/20 foundation gates passed and the supplied acceptance ledger establishes the 12 verified / 58 partial / 50 unverified baseline. The raw gate evidence and checkout have not been independently inspected or rerun here. Maintainer foundation acceptance, technical preflight and the platform-risk decision in Section 2.1 remain prerequisites. Recommended sequencing refinement: minimum artifact delivery for retrieval outputs is implemented here; full progressive extraction and storage/lifecycle remain later milestones as described in Section 3. This proposal changes no adopted AD/TC/PC decision, schema or T acceptance criterion. No source repository modification or runtime test claim is made by drafting it.
+
+The maintainer placed the open PRP-002 follow-ups on 2026-12-05, when reviewing the draft PRP-003 to PRP-006:
+
+- The alternative browser evaluation (R01 part 4) stays in this milestone, after the rest of this PRP, as decided on 2026-11-29. PRP-006 consumes its recorded results and does not repeat it.
+- Running the Playwright client inside the confined browser worker, so page data never reaches the service process (RETRIEVAL-VALIDATION §15.3), is a work package of this milestone. It needs its own design and approval, and is completed before R10.
+- The leaked bundled-SearXNG processes after test runs, and the confinement process that ignores SIGTERM once orphaned, are fixed under R09 (controlled shutdown and worker cleanup, R-G22).

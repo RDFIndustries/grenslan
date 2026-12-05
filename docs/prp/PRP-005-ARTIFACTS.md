@@ -13,7 +13,7 @@ Require the retrieval, extraction and document gates and their handoffs, plus a 
 
 ## 3. Implementation sequence
 
-1. **A01 · Lifecycle.** Reuse existing scoped identities, immutable bytes and verified reads. Complete bounded retention, cleanup, expiry, revocation, active-reader coordination and restart recovery. Preserve explicit release across tool, HTTPS download and MCP resource paths. Verify budget reclamation after the last active reader. Validate persistence against actual durability and operational needs.
+1. **A01 · Lifecycle.** PRP-002 (R07.1 and its follow-ups) already built the owner-scoped artifact store with immutable bytes, verified reads, expiry, delivery grace, revocation, active-reader coordination, budget reclamation after the last reader, and explicit release across the tool, HTTPS download and MCP resource paths. Complete what remains for the representations of PRPs 003 and 004: retention and cleanup of derived artifacts with their parents, and the lifecycle under concurrent readers and writers at their volumes. On restart, unrecoverable temporary references are invalidated or reported as interrupted, as the decision register requires; there is no recovery of artifacts across a restart unless a persistence choice under AD-406 is reviewed and approved first. Validate any such choice against actual durability and operational needs.
 2. **A02 · Cache and independent observations.** Key reuse by relevant authorization, source, request and processing scope. Permit public reuse only under the adopted policy. Distinguish fresh retrieval, cache hit, revalidation, offline use and independent capture. Keep distinct live observations even when byte digests match. Test interrupted writes, concurrency, storage exhaustion, corruption and missing bytes.
 3. **A03 · Evidence tools.** Implement `citation_get`, `source_verify` and `quotation_verify` through authorized dispatch. Resolve citations to an actual capture, representation and locator. Use contract-authorized fresh acquisition for independent source verification. Report exact quotation match, mismatch or unavailable, including applicable coverage. Verify bytes with independent digests and make no factual-truth determination from integrity or duplication.
 4. **A04 · Optional processing.** Implement reviewed provider interfaces and explicit authorization for translation and model-assisted OCR. Preserve originals and deterministic outputs and attribute provider, method, source representation and processing limitations. Enforce disclosure before sending content, including retry and fallback. Record dependency/weight licensing, compatibility and offline behavior.
@@ -21,14 +21,17 @@ Require the retrieval, extraction and document gates and their handoffs, plus a 
 
 ## 4. Acceptance and exit gate
 
-| Criteria | Required evidence |
-|---|---|
-| T-387, T-403, T-430 | Provider unavailable, denied disclosure, and authorized optional processing show deterministic fallback, source-language preservation and distinct attribution. |
-| T-399, T-412–417 | Show cache/freshness distinctions, independent captures, integrity and source/quotation verification using controlled changes and unavailable fixtures. |
-| T-421–422, T-437–440, T-490 | Test guessed and expired references, scoped credential revocation, private-cache isolation, cache-key variation, concurrent cleanup and storage exhaustion. |
-| T-446, T-457–458, T-463–464 | If coalescing is enabled, test attribution, cancellation and independence. Disable and replace inference via configuration, check fallback disclosure, and retrieve originals with explicit limitations. |
-| T-487, T-497–498 | Fetch large binaries out of model context. Verify resolvable references, decision-useful metadata, scoped access and integrity when consumers inspect or import resources independently. |
-| T-508–513 | Regress release permissions, indistinguishable unknown responses, in-progress transfers, repeated release, budget reclamation and inline availability. |
+The A-G labels are milestone evidence labels, not new acceptance criteria, as in PRP-002 §7; `scripts/gate-evidence.sh` gains an `artifacts` milestone.
+
+| Gate | Criteria | Required evidence |
+|---|---|---|
+| A-G01 | PRP-001 to 004 regressions | Retrieval, extraction and document handoffs verified; artifact store, release and resource tests re-run. |
+| A-G02 | T-387, T-403, T-430 | Provider unavailable, denied disclosure, and authorized optional processing show deterministic fallback, source-language preservation and distinct attribution. |
+| A-G03 | T-399, T-412–417 | Show cache/freshness distinctions, independent captures, integrity and source/quotation verification using controlled changes and unavailable fixtures. |
+| A-G04 | T-421–422, T-437–440, T-490 | Test guessed and expired references, scoped credential revocation, private-cache isolation, cache-key variation, concurrent cleanup and storage exhaustion. |
+| A-G05 | T-446, T-457–458, T-463–464 | If coalescing is enabled, test attribution, cancellation and independence. Disable and replace inference via configuration, check fallback disclosure, and retrieve originals with explicit limitations. |
+| A-G06 | T-487, T-497–498 | Fetch large binaries out of model context. Verify resolvable references, decision-useful metadata, scoped access and integrity when consumers inspect or import resources independently. |
+| A-G07 | T-508–513 | Regress release permissions, indistinguishable unknown responses, in-progress transfers, repeated release, budget reclamation and inline availability. |
 
 Include cross-application, user, agent and instance fixtures. Test release, expiry and revocation under concurrent reads and writes. Demonstrate authorized originals without optional providers and explicit outcomes for failed or interrupted work. Record the exact revisions, commands, outcomes and remaining cross-milestone criteria.
 
