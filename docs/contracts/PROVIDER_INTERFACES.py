@@ -42,6 +42,7 @@ class Issue:
     retryable: bool = False
     retry_after_ms: int | None = None
     item_index: int | None = None
+    outputs: tuple[str, ...] = ()  # requested outputs this issue explains (PC-058)
 
 @dataclass(frozen=True, slots=True)
 class ProviderResult(Generic[T]):

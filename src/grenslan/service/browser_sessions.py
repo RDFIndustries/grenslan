@@ -873,8 +873,14 @@ class BrowserSessionStore:
         cancellation: _Cancellation,
         seconds: float,
         valid: Callable[[object], bool],
+        *,
+        outputs: frozenset[str] = frozenset(),
     ) -> pc.ProviderResult[Any]:
-        """The provider's ``action``, bounded and contained; its exceptions and invalid answers become failures."""
+        """The provider's ``action``, bounded and contained; its exceptions and invalid answers become failures.
+
+        ``outputs`` are the names the result's issues may attribute (PC-058): the outputs an observe requested,
+        none for any other action. An issue naming anything else makes the result invalid, whatever its outcome.
+        """
         provider_id = context.provider_id
         try:
             provider = self._providers.provider(provider_id)
@@ -887,8 +893,10 @@ class BrowserSessionStore:
         except Exception as error:  # noqa: BLE001 - provider failures are contained, never surfaced raw
             _LOGGER.warning("provider %s: browser %s failed (%s)", provider_id, action, type(error).__name__)
             return pc.ProviderResult("failed", None, (pc.Issue("internal_error", "the provider failed"),))
-        if not isinstance(result, pc.ProviderResult) or (
-            result.outcome in ("completed", "partial") and not valid(result.value)
+        if (
+            not isinstance(result, pc.ProviderResult)
+            or (result.outcome in ("completed", "partial") and not valid(result.value))
+            or any(not set(issue.outputs) <= outputs for issue in result.issues)
         ):
             _LOGGER.warning("provider %s: browser %s returned an invalid result", provider_id, action)
             issue = pc.Issue("internal_error", "the provider returned an invalid result")
@@ -924,7 +932,13 @@ class BrowserSessionStore:
                 invocation,
                 session,
                 lambda context, cancellation, seconds: self._call(
-                    "observe", observation, context, cancellation, seconds, _valid_observation
+                    "observe",
+                    observation,
+                    context,
+                    cancellation,
+                    seconds,
+                    _valid_observation,
+                    outputs=frozenset(include),
                 ),
                 _NoResources() if staging is None else staging,
             )

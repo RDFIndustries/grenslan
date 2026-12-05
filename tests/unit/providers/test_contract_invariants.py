@@ -6,6 +6,7 @@ import pytest
 
 from grenslan.providers.contract import (
     MAX_ISSUE_MESSAGE_CHARS,
+    OBSERVATION_OUTPUTS,
     ConstraintDisposition,
     Discovery,
     Issue,
@@ -171,3 +172,23 @@ def test_retrieval_result_fields_are_checked() -> None:
         _retrieval(http_status=99)
     with pytest.raises(ValueError, match="observed_at"):
         _retrieval(observed_at="")
+
+
+def test_an_issue_s_outputs_must_be_a_tuple_of_strings() -> None:
+    with pytest.raises(TypeError):
+        Issue("resource_limit", "m", outputs=["dom"])  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        Issue("resource_limit", "m", outputs=(1,))  # type: ignore[arg-type]
+
+
+def test_an_issue_names_each_output_at_most_once() -> None:
+    with pytest.raises(ValueError, match="at most once"):
+        Issue("resource_limit", "m", outputs=("dom", "dom"))
+
+
+def test_an_issue_without_outputs_names_none() -> None:
+    assert Issue("timeout", "m").outputs == ()
+
+
+def test_the_observation_outputs_are_the_include_values() -> None:
+    assert frozenset({"text", "headings", "links", "elements", "dom", "screenshot"}) == OBSERVATION_OUTPUTS

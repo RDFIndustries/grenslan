@@ -76,6 +76,8 @@ class Issue:
     retryable: bool = False
     retry_after_ms: int | None = None
     item_index: int | None = None
+    outputs: tuple[str, ...] = ()
+    """The requested outputs this issue explains (PC-058); the operation's family defines their names."""
 
     def __post_init__(self) -> None:
         if self.code not in _ISSUE_CODES:
@@ -86,6 +88,9 @@ class Issue:
             raise ValueError("retry_after_ms must be nonnegative")
         if self.item_index is not None and self.item_index < 0:
             raise ValueError("item_index must be nonnegative")
+        _require_tuple_of(self.outputs, str, "outputs")
+        if len(set(self.outputs)) != len(self.outputs):
+            raise ValueError("an issue names each output at most once")
 
 
 @dataclass(frozen=True, slots=True)
@@ -500,6 +505,11 @@ class BrowserPage:
     complete: bool
     title: str | None = None
     downloads: tuple[BrowserDownload, ...] = ()
+
+
+ObservationOutput: TypeAlias = Literal["text", "headings", "links", "elements", "dom", "screenshot"]
+OBSERVATION_OUTPUTS = frozenset(get_args(ObservationOutput))
+"""The outputs an observation may be asked for, and so the names its issues may attribute (PC-058)."""
 
 
 @dataclass(frozen=True, slots=True)

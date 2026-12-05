@@ -16,6 +16,7 @@ import anyio
 import pytest
 from browser_session_support import (
     LIFETIME_MS,
+    OBSERVED_AT,
     OBSERVED_PAGE_STATE,
     PAGE_STATE,
     PROFILE,
@@ -1423,4 +1424,54 @@ async def test_an_action_on_an_unavailable_provider_keeps_its_wire_shape(
     assert answer.outcome == "failed"
     assert [issue.to_wire() for issue in answer.issues] == [
         {"code": "provider_unavailable", "message": "the browser provider is not available", "provider": PROVIDER}
+    ]
+
+
+@pytest.mark.gate("R-G06")
+@pytest.mark.parametrize("outputs", [("screenshot",), ("cookies",)], ids=["not-requested", "unknown"])
+async def test_attribution_to_an_output_not_requested_is_an_invalid_result(
+    providers_and_fake: Any, outputs: tuple[str, ...]
+) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+    h.fake.observation_issues = (pc.Issue("resource_limit", "m", outputs=outputs),)
+    result = await observe(h, session_id, include=("text",))
+    assert_no_observation(result, "failed", IssueCode.INTERNAL_ERROR)
+    assert result.issues[0].message == "the provider returned an invalid result"
+
+
+@pytest.mark.gate("R-G06")
+async def test_attribution_outside_observe_is_an_invalid_result(
+    providers_and_fake: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+
+    async def answer(request: pc.Navigation, context: pc.ProviderExecutionContext) -> Any:
+        page = pc.BrowserPage(request.session, PAGE_STATE, request.url, OBSERVED_AT, True, "Fixture page")
+        return pc.ProviderResult("partial", page, (pc.Issue("timeout", "m", outputs=("dom",)),))
+
+    monkeypatch.setattr(h.fake, "navigate", answer)
+    result = await h.navigate(session_id)
+    assert_only_issue(result, "failed", IssueCode.INTERNAL_ERROR)
+    assert result.issues[0].message == "the provider returned an invalid result"
+
+
+@pytest.mark.gate("R-G06")
+async def test_attribution_is_ignored_on_an_observe_that_reached_no_page(
+    providers_and_fake: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+
+    async def answer(request: pc.ObservationRequest, context: pc.ProviderExecutionContext) -> Any:
+        return pc.ProviderResult("failed", None, (pc.Issue("extraction_failed", "no DOM", outputs=("dom",)),))
+
+    monkeypatch.setattr(h.fake, "observe", answer)
+    result = await observe(h, session_id, include=("dom",))
+    assert result.outcome == "failed"
+    assert [issue.to_wire() for issue in result.issues] == [
+        {"code": "extraction_failed", "message": "no DOM", "retryable": False, "provider": PROVIDER}
     ]
