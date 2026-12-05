@@ -4087,6 +4087,37 @@
                 "key"
               ],
               "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "fill_login"
+                },
+                "element_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "login_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "field": {
+                  "enum": [
+                    "username",
+                    "password"
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "element_id",
+                "login_id",
+                "field"
+              ],
+              "additionalProperties": false
             }
           ]
         },

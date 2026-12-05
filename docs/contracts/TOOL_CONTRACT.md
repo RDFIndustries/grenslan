@@ -222,7 +222,7 @@ Application browser handles are distinct from MCP protocol sessions and remain s
 
 **Status:** Accepted. **Authority:** AD-376, AD-396–405, AD-412.
 
-`browser_interact` accepts browser_session_id, page_state_id and a discriminated typed action. Initial action vocabulary: scroll, click, fill, select, press. Do not expose arbitrary script execution. Validate session/page/element handles and applicable authorization, and bound actions. Ordinary research authorization does not grant authentication, state-changing external form submissions, uploads, publishing, purchases, messages or record modification. Require distinct authorization; deny or request expanded authorization if effect cannot reasonably be established within the granted scope. HTTP method alone does not establish that an action is harmless.
+`browser_interact` accepts browser_session_id, page_state_id and a discriminated typed action. Initial action vocabulary: scroll, click, fill, select, press. Do not expose arbitrary script execution. TC-059 adds `fill_login` and defines when an action's effect is reasonably established. Validate session/page/element handles and applicable authorization, and bound actions. Ordinary research authorization does not grant authentication, state-changing external form submissions, uploads, publishing, purchases, messages or record modification. Require distinct authorization; deny or request expanded authorization if effect cannot reasonably be established within the granted scope. HTTP method alone does not establish that an action is harmless.
 
 ## TC-022: Browser screenshots
 
@@ -374,7 +374,7 @@ quotation_verify checks supplied text against an authorized available representa
 
 **Status:** Accepted. **Authority:** AD-368, AD-397, AD-416, AD-429.
 
-capabilities_get exposes effective available functions, formats, provider capabilities and limitations, with states enabled, disabled, unavailable and unsupported. Report only appropriately authorized information; no secrets or private topology. Optional provider failure does not disable unrelated core functions.
+capabilities_get exposes effective available functions, formats, provider capabilities and limitations, with states enabled, disabled, unavailable and unsupported. Report only appropriately authorized information; no secrets or private topology. Optional provider failure does not disable unrelated core functions. Whether the caller holds `browser_authenticate` is reported as capability `browser.authenticate` (TC-059).
 
 ## TC-043: Configurable tool profiles
 
@@ -418,6 +418,7 @@ Unknown request properties are rejected. Optional fields are absent unless suppo
 | REST tools | `POST /api/v1/tools/{tool_name}`, JSON request equal to the tool input object; application response equal to its output envelope |
 | Artifact delivery | `GET /api/v1/artifacts/{artifact_id}`, authenticated binary transfer |
 | Direct ingestion | `POST /api/v1/uploads`, authenticated raw binary request and typed UploadResult |
+| Browser login | `POST /api/v1/browser/sessions/{browser_session_id}/logins`, authenticated JSON login for the session's own context (TC-059); not exposed through MCP |
 | MCP retained resource | `resources/read` on the returned Grenslan resource URI, subject to limits |
 | SDK/CLI | Clients of these interfaces; no direct storage/provider access |
 
@@ -572,6 +573,24 @@ Release is admitted synchronous work: it takes an admission slot, is bounded by 
 
 The canonical TOOL_SCHEMAS.json incorporates this amendment. 33 public tools; 127 shared definitions.
 
+## TC-059: User logins and the browser write guard
+
+**Status:** Accepted (approved by the maintainer on 2026-12-05). **Authority:** AD-376, AD-396–405, AD-412, TC-021, TC-048.
+
+This is an additive amendment to wire contract 1.0 and to TC-021. It adds the `fill_login` action variant to `browser_interact_input`, a REST-only login route, and the `browser_authenticate` permission.
+
+**Effect established by the write guard.** Every browser session, including transient sessions used by rendered retrieval, runs under a write guard. The guard refuses any request whose method is not GET, HEAD or OPTIONS (including `sendBeacon`), except the allowance of the action running at that moment: for a permitted form submission, one request to the form's action URL with the form's method; for a login form's submission, data-changing requests to the supplied login's origin during that action. Service workers are blocked, and WebSocket, WebTransport and other connections the guard cannot inspect are refused. Refused requests are reported in the next `browser_interact` or `browser_observe` answer by method and origin only. An action whose possible effects the guard bounds in this way has an effect that is "reasonably established" in the sense of TC-021: scrolling, expanding, following a permitted link, submitting a GET form without a multi-line, editable, payment or file field, and clicking other buttons (cookie banners, "load more", buttons that start a download) are allowed under ordinary `browser_interact` permission. Every other form submission is denied. Filling a `textarea`, an editable region or a payment field is denied with no permission that grants it; purchases, messages and comments are not offered at any authorization level.
+
+**Accepted risk.** A site can change state through a plain GET request (for example a link that confirms a purchase or an unsubscription). The guard cannot distinguish such a request from reading, and a session in which a login was submitted can therefore perform such a change through a link or button. Deployments and consumers are told so in the service documentation and release notes.
+
+**`fill_login`.** `{"type": "fill_login", "element_id", "login_id", "field": "username" | "password"}` types the value of a login supplied through the login route into the identified field. It requires the `browser_authenticate` permission, a login with that ID supplied to this session by the same context, a page whose main-frame origin and whose element's frame origin both equal the login's origin, and, for `password`, a password input. Otherwise the answer is `unauthorized` (or `not_found` for an unknown login) and nothing is typed. The value never appears in a tool argument, result, issue, observation, log or diagnostic.
+
+**Login route.** `POST /api/v1/browser/sessions/{browser_session_id}/logins`, JSON body `{"origin", "username", "password"}` with an HTTPS origin (scheme, host and optional port), answers `201` with `{"login_id", "origin"}`. Only the session's own context (application, user, agent and instance) holding `browser_authenticate` may call it; every other caller receives the same `404` answer as for an unknown session. A session holds at most four logins, in memory only; they are discarded when the session closes, expires, is lost or is revoked, or the service stops. The route is not an MCP tool and is not reachable through MCP, so a model cannot supply or read a login.
+
+**Permission.** `browser_authenticate` is a permission name, not a tool: it is granted in `credentials.*.permissions` or by an OAuth scope mapping, allowed by the `advanced` and `full` profiles and by a custom profile that lists it, and never implied by `browser_interact`. `capabilities_get` reports it as capability `browser.authenticate` with status `enabled` or `disabled` for the caller.
+
+Logins are not kept between sessions, one-time codes are not automated, and challenges are not solved.
+
 ## Review record
 
 | Round | Scope | Status |
@@ -583,5 +602,6 @@ The canonical TOOL_SCHEMAS.json incorporates this amendment. 33 public tools; 12
 | TC-5 | Reconciliation, complete public schemas and conformance | Accepted |
 | TC-057 | Optional translation and model-assisted OCR amendment | Accepted |
 | TC-058 | Explicit artifact release amendment | Accepted |
+| TC-059 | User logins and the browser write guard amendment | Accepted |
 
 TC-057 adopts no new architecture decision or acceptance criterion. TC-058 is adopted with AD-435 and acceptance criteria T-508–513, in Architecture Revision 15, Checkpoint 014 (contract revision 08). No runtime conformance tests have been executed by this contract. This revision is the adopted Tool Contract implementation baseline; no architecture acceptance test has been executed.

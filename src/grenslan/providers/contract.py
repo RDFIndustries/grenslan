@@ -16,7 +16,7 @@ All identifiers are opaque internal handles, never public authorization.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Generic, Literal, Protocol, TypeAlias, TypeVar, get_args
 
 CONTRACT_VERSION = "1.0"
@@ -524,12 +524,41 @@ class ObservationRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class FormFacts:
+    method: Literal["get", "post", "dialog", "other"]
+    action_url: str
+    has_textarea: bool
+    has_contenteditable: bool
+    has_payment_field: bool
+    has_file_field: bool
+    has_password_field: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ElementFacts:
+    """What the controller observed about an element, for the core's classification of actions (PC-034)."""
+
+    tag: str
+    frame_origin: str
+    input_type: str | None = None
+    autocomplete: str | None = None
+    name: str | None = None
+    element_id: str | None = None
+    href: str | None = None
+    aria_expanded: bool = False
+    is_submit: bool = False
+    form: FormFacts | None = None
+    options: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class Element:
     handle: Identifier
     role: str | None = None
     name: str | None = None
     text: str | None = None
     actions: tuple[Literal["click", "fill", "select", "press"], ...] = ()
+    facts: ElementFacts | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -578,7 +607,14 @@ class Press:
     element: Identifier | None = None
 
 
-Action: TypeAlias = Scroll | Click | Fill | Select | Press
+@dataclass(frozen=True, slots=True)
+class FillLogin:
+    element: Identifier
+    login: Identifier
+    field: Literal["username", "password"]
+
+
+Action: TypeAlias = Scroll | Click | Fill | Select | Press | FillLogin
 
 
 @dataclass(frozen=True, slots=True)
@@ -586,7 +622,11 @@ class InteractionRequest:
     session: Identifier
     page_state: Identifier
     action: Action
+    # The core's classification of the action (PC-034): its class, and for a submission the allowed method and
+    # action URL, or for a login the login's origin.
     authorized_effect_handle: Identifier
+    # The login value to type for FillLogin only; never logged, returned or part of the effect handle.
+    secret_value: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)

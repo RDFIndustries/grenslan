@@ -111,7 +111,7 @@ Every section and field is required unless marked optional. Unknown keys are rej
 | `credentials` | map of credential ID → credential; may be empty | |
 | `credentials.*.application_id` | identifier | Several credentials may share a namespace (rotation overlap). |
 | `credentials.*.token_sha256` | 64 lowercase hex digits; unique across credentials | See D2. |
-| `credentials.*.permissions` | nonempty list of registered tool names, no duplicates | |
+| `credentials.*.permissions` | nonempty list of registered tool names, and optionally `browser_authenticate`, no duplicates | `browser_authenticate` lets the credential's contexts supply user logins to their browser sessions and type them into the matching site (TC-059). It is not a tool and is never implied by `browser_interact`. |
 | `credentials.*.delegation` | boolean | Permits the `Grenslan-*-Id` headers (TC-048). |
 | `credentials.*.profile` | optional profile name | Narrows exposure for this credential. It never grants permissions. |
 | `credentials.*.identity.user_id`, `.agent_id`, `.instance_id` | optional identity values | Fixed context when the request does not delegate. |
