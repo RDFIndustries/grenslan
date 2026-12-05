@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import httpx2
@@ -95,3 +96,18 @@ def test_identity_headers_always_name_all_three() -> None:
         "Grenslan-Agent-Id": "researcher",
         "Grenslan-Instance-Id": "run-1",
     }
+
+
+async def test_a_transfer_cut_off_mid_body_is_refused_and_leaves_no_file(tmp_path: Path) -> None:
+    class Cut(httpx2.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield BODY[:10]
+            raise httpx2.RemoteProtocolError("peer closed connection without sending complete message body")
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        headers = {"Content-Length": str(len(BODY)), "Repr-Digest": repr_digest(BODY)}
+        return httpx2.Response(200, headers=headers, stream=Cut())
+
+    error = await refused(httpx2.AsyncClient(transport=httpx2.MockTransport(handler)), tmp_path)
+    assert "RemoteProtocolError" in error.reason
+    assert list(tmp_path.iterdir()) == []

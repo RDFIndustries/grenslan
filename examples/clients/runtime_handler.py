@@ -14,17 +14,29 @@ public HTTPS interfaces, as any independent consumer's would.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
+import contextlib
+import copy
+import dataclasses
 import hashlib
+import json
 import os
 import ssl
+import sys
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import TracebackType
+from typing import Any, Protocol
 
 import httpx2
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
+
+MCP_PROTOCOL_VERSION = "2026-07-28"
 
 
 @dataclass(frozen=True)
@@ -130,3 +142,207 @@ async def download_verified(
         path.unlink(missing_ok=True)
         raise
     return path
+
+
+class SaveHook(Protocol):
+    """The application's storage. It receives a verified file and the artifact's descriptor.
+
+    It returns the application's own reference for the saved copy (a mission
+    file name, a database key). It may move or copy the file; any file left in
+    the work directory is deleted afterwards. Raising means the bytes were not
+    saved, and the artifact is then kept for a retry.
+    """
+
+    async def __call__(self, path: Path, artifact: Mapping[str, Any]) -> str: ...
+
+
+@dataclass(frozen=True)
+class Saved:
+    """An artifact now in the application's storage, and released in Grenslan."""
+
+    reference: str
+    media_type: str
+    size: int
+    sha256: str
+
+
+@dataclass(frozen=True)
+class NotSaved:
+    """An artifact that could not be saved.
+
+    ``retryable`` is true while Grenslan still holds the artifact for this
+    agent; ``collect`` can then be called again with the same descriptor.
+    """
+
+    uri: str
+    reason: str
+    retryable: bool
+
+
+@dataclass(frozen=True)
+class ModelResult:
+    """What the runtime gives its model for one tool call.
+
+    ``envelope`` is Grenslan's result envelope without its ``artifacts``; the
+    model learns about the artifacts only through ``saved`` and ``not_saved``.
+    """
+
+    envelope: dict[str, Any]
+    saved: tuple[Saved, ...]
+    not_saved: tuple[NotSaved, ...]
+
+    def for_model(self) -> str:
+        """The result as text for the model's context."""
+        return json.dumps(
+            {
+                "envelope": self.envelope,
+                "saved": [dataclasses.asdict(item) for item in self.saved],
+                "not_saved": [dataclasses.asdict(item) for item in self.not_saved],
+            },
+            ensure_ascii=False,
+        )
+
+
+class ArtifactHandler:
+    """Makes tool calls for one agent and moves every artifact they produce into the application's storage.
+
+    One handler serves one identity. Use one per agent instance, so each
+    agent's artifacts are fetched with the identity they belong to.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        ca_file: Path,
+        identity: Identity,
+        save: SaveHook,
+        work_dir: Path,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._token = token
+        self._ca_file = ca_file
+        self._identity = identity
+        self._save = save
+        self._work_dir = work_dir
+        self._http: httpx2.AsyncClient | None = None
+        self._mcp: Client | None = None
+        self._stack = contextlib.AsyncExitStack()
+
+    async def __aenter__(self) -> ArtifactHandler:
+        headers = {"Authorization": f"Bearer {self._token}", **self._identity.headers()}
+        http = httpx2.AsyncClient(verify=tls_context(self._ca_file), trust_env=False, headers=headers, timeout=60)
+        self._http = await self._stack.enter_async_context(http)
+        transport = streamable_http_client(f"{self._base_url}/mcp", http_client=http, terminate_on_close=False)
+        self._mcp = await self._stack.enter_async_context(Client(transport, mode=MCP_PROTOCOL_VERSION))
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        await self._stack.__aexit__(exc_type, exc, traceback)
+        self._http = None
+        self._mcp = None
+
+    async def tool(self, tool: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+        """Call a tool over MCP as this handler's agent; Grenslan's result envelope, unchanged."""
+        if self._mcp is None:
+            raise RuntimeError("use the handler as an async context manager")
+        result = await self._mcp.call_tool(tool, dict(arguments))
+        if result.structured_content is None:
+            raise RuntimeError(f"{tool}: the MCP result carries no result envelope")
+        return dict(result.structured_content)
+
+    async def call_tool(self, tool: str, arguments: Mapping[str, Any]) -> ModelResult:
+        """Call a tool, then save and release every artifact it returned; what the model is given."""
+        envelope = copy.deepcopy(await self.tool(tool, arguments))
+        result = envelope.get("result")
+        artifacts = result.pop("artifacts", []) if isinstance(result, dict) else []
+        saved: list[Saved] = []
+        not_saved: list[NotSaved] = []
+        for artifact in artifacts:
+            outcome = await self.collect(artifact)
+            if isinstance(outcome, Saved):
+                saved.append(outcome)
+            else:
+                not_saved.append(outcome)
+        return ModelResult(envelope, tuple(saved), tuple(not_saved))
+
+    async def collect(self, artifact: Mapping[str, Any]) -> Saved | NotSaved:
+        """Fetch one artifact, verify it, save it and release it.
+
+        The artifact is released only after ``save`` returned. A failed
+        download or save leaves it in Grenslan, so it can be collected again
+        while it is still available. A release that fails after a successful
+        save leaves the artifact until it expires; the saved copy is unaffected.
+        """
+        if self._http is None:
+            raise RuntimeError("use the handler as an async context manager")
+        uri = str(artifact["uri"])
+        answer = await self.tool("artifact_get", {"artifact_uri": uri, "delivery": "download"})
+        if answer.get("status") != "completed":
+            return NotSaved(uri, _issue_text(answer), retryable=False)
+        try:
+            path = await download_verified(
+                self._http, answer["result"]["download_url"], {}, str(artifact["sha256"]), self._work_dir
+            )
+        except DownloadRefused as refused:
+            return NotSaved(uri, refused.reason, await self._still_available(uri))
+        try:
+            reference = await self._save(path, artifact)
+        except Exception as error:  # noqa: BLE001 - any storage failure leaves the artifact for a retry
+            return NotSaved(uri, f"the application could not save it: {error}", await self._still_available(uri))
+        finally:
+            path.unlink(missing_ok=True)
+        await self.tool("artifact_release", {"artifact_uri": uri})
+        return Saved(reference, str(artifact["media_type"]), int(artifact["size_bytes"]), str(artifact["sha256"]))
+
+    async def _still_available(self, uri: str) -> bool:
+        answer = await self.tool("artifact_get", {"artifact_uri": uri})
+        result = answer.get("result") or {}
+        return answer.get("status") == "completed" and result.get("artifact", {}).get("availability") == "available"
+
+
+def _issue_text(envelope: Mapping[str, Any]) -> str:
+    issues = envelope.get("issues") or []
+    return "; ".join(f"{issue.get('code')}: {issue.get('message')}" for issue in issues) or "no artifact was returned"
+
+
+async def _main(url: str) -> int:
+    saved_dir = Path("saved")
+    saved_dir.mkdir(exist_ok=True)
+
+    async def save(path: Path, artifact: Mapping[str, Any]) -> str:
+        suffix = {"text/html": ".html", "image/png": ".png"}.get(str(artifact["media_type"]), ".bin")
+        target = saved_dir / (str(artifact["sha256"])[:16] + suffix)
+        target.write_bytes(path.read_bytes())
+        return str(target)
+
+    identity = Identity("example-user", "example-agent", f"run-{os.getpid()}")
+    with tempfile.TemporaryDirectory() as work:
+        async with ArtifactHandler(
+            os.environ["GRENSLAN_URL"],
+            os.environ["GRENSLAN_TOKEN"],
+            Path(os.environ["GRENSLAN_CA_FILE"]),
+            identity,
+            save,
+            Path(work),
+        ) as runtime:
+            created = await runtime.tool("browser_session_create", {})
+            session = created["result"]["session"]["browser_session_id"]
+            try:
+                await runtime.tool("browser_navigate", {"browser_session_id": session, "url": url})
+                observed = await runtime.call_tool(
+                    "browser_observe", {"browser_session_id": session, "include": ["text", "dom", "screenshot"]}
+                )
+            finally:
+                await runtime.tool("browser_session_close", {"browser_session_id": session})
+    print(observed.for_model())
+    return 0 if not observed.not_saved else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(_main(sys.argv[1])))
