@@ -19,6 +19,15 @@ answers every refused or failed tunnel to Chromium the same way. Issue
 messages never carry Playwright's error text, which can name internal
 addresses or the proxy.
 
+The page's title is read by a fixed function in an isolated world of the main
+frame and cut there to ``TITLE_CHARS`` code points, never with ``page.title()``,
+which would transfer the whole ``document.title``. Every page address the
+controller takes from Playwright (the page's URL, the main frame's and each
+main-frame hop's) is checked against ``MAX_URL_CHARS`` before it is used or
+passed on; a navigation or observation that meets a longer one fails
+``retrieval_failed`` without the address. Playwright's own channel still carries
+such data into this process before these checks run.
+
 ``observe`` reads the page through the fixed ``EXTRACTION_SCRIPT``, run over
 one CDP session in an isolated JavaScript world of the main frame
 (``Page.createIsolatedWorld``), never in the page's own world, so the page
@@ -61,7 +70,7 @@ import logging
 import re
 import time
 from collections.abc import AsyncIterator, Coroutine, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
@@ -110,6 +119,7 @@ from grenslan.providers.contract import (
     ScreenshotRequest,
     StagedResource,
 )
+from grenslan.search.urls import MAX_URL_CHARS
 
 if TYPE_CHECKING:
     from playwright.async_api import BrowserContext, CDPSession, Frame, Page, Request, Route
@@ -170,6 +180,26 @@ DOM_LIMIT_MESSAGE = "the rendered DOM is larger than the DOM limit"
 SIZE_UNKNOWN_MESSAGE = "the page size could not be read"
 CLIPPED_MESSAGE = "the screenshot was clipped to {width}x{height} CSS pixels by the browser's screenshot limits"
 SCREENSHOT_FAILED_MESSAGE = "the screenshot could not be taken"
+# Navigation reads the title with this fixed function in an isolated world of the main frame, never with
+# page.title(), which would transfer the whole document.title. The title is cut in the page to at most TITLE_CHARS
+# code points, one more than the core's title bound of 1 024, so the core can still tell that a title was cut. A
+# surrogate pair counts as one code point and is never split; a lone surrogate counts as one, and the core
+# replaces it.
+TITLE_CHARS = 1025
+TITLE_SCRIPT = """function (limit) {
+  const title = document.title;
+  if (typeof title !== "string") return null;
+  let end = 0;
+  for (let count = 0; count < limit && end < title.length; count++) {
+    const unit = title.charCodeAt(end);
+    const next = end + 1 < title.length ? title.charCodeAt(end + 1) : 0;
+    end += unit >= 0xd800 && unit <= 0xdbff && next >= 0xdc00 && next <= 0xdfff ? 2 : 1;
+  }
+  return title.slice(0, end);
+}"""
+# A page address longer than MAX_URL_CHARS, the project's URL bound, is never passed on: the navigation or
+# observation that meets one fails with this message, which never carries the address.
+ADDRESS_TOO_LONG_MESSAGE = "the page's address is too long"
 _DATA = "function () { return this.data; }"
 _NODES = "function () { return this.nodes; }"
 
@@ -213,6 +243,15 @@ def _cancelled(message: str) -> ProviderResult[Any]:
 
 def _not_web() -> ProviderResult[Any]:
     return _failed("retrieval_failed", "the session's page is not a web page; navigate it to observe it")
+
+
+def _too_long() -> ProviderResult[Any]:
+    return _failed("retrieval_failed", ADDRESS_TOO_LONG_MESSAGE)
+
+
+def _over_bound(url: str) -> bool:
+    """True when ``url``, a page address Playwright reported, is longer than ``MAX_URL_CHARS``."""
+    return len(url) > MAX_URL_CHARS
 
 
 def _refused() -> ProviderResult[Any]:
@@ -337,6 +376,15 @@ async def _release_group(cdp: CDPSession, group: str) -> None:
         await asyncio.wait_for(cdp.send("Runtime.releaseObjectGroup", {"objectGroup": group}), CDP_CLEANUP_S)
     except Exception as error:  # noqa: BLE001 - the group goes with the session when it is detached
         logger.info("browser observation: could not release an object group (%s)", type(error).__name__)
+
+
+@dataclass
+class _Hops:
+    """The main-frame request URLs of one navigation, and whether one of them was longer than ``MAX_URL_CHARS``,
+    in which case it is not kept."""
+
+    urls: list[str] = field(default_factory=list)
+    over_bound: bool = False
 
 
 class _ExtractionFailed(Exception):
@@ -703,12 +751,16 @@ class PlaywrightController:
             return _failed("provider_unavailable", "the browser session could not open a page")
         if self._is_lost(handle, page):
             return _lost()
-        hops: list[str] = []
+        hops = _Hops()
 
         def record(sent: Request) -> None:
             try:
                 if sent.frame == page.main_frame and sent.is_navigation_request():
-                    hops.append(sent.url)
+                    url = sent.url
+                    if _over_bound(url):
+                        hops.over_bound = True
+                    else:
+                        hops.urls.append(url)
             except Exception:  # noqa: BLE001, S110 - a request without a frame (a service worker's) is no hop
                 pass
 
@@ -716,7 +768,8 @@ class PlaywrightController:
 
         def committed(frame: Frame) -> None:
             try:
-                if frame == page.main_frame and frame.url.startswith(ERROR_PAGE_PREFIX):
+                url = frame.url
+                if frame == page.main_frame and not _over_bound(url) and url.startswith(ERROR_PAGE_PREFIX):
                     error_page.set()
             except Exception:  # noqa: BLE001, S110 - a frame that cannot be read is no error page
                 pass
@@ -781,7 +834,7 @@ class PlaywrightController:
             return True
 
     async def _load(
-        self, handle: str, page: Page, request: Navigation, hops: list[str], end: float, error_page: asyncio.Event
+        self, handle: str, page: Page, request: Navigation, hops: _Hops, end: float, error_page: asyncio.Event
     ) -> ProviderResult[BrowserPage]:
         from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
@@ -795,11 +848,16 @@ class PlaywrightController:
             if self._is_lost(handle, page):
                 return _lost()
             await _await_error_page(error_page, end)
-            if refused_hop(self._policy, _web([request.url, *hops])):
+            if hops.over_bound:
+                return _too_long()
+            if refused_hop(self._policy, _web([request.url, *hops.urls])):
                 return _refused()
             logger.info("a browser navigation failed (%s)", type(error).__name__)
             return _failed("network_error", "the page could not be loaded")
-        if refused_hop(self._policy, _web([request.url, *hops, page.url])):
+        committed_url = page.url
+        if hops.over_bound or _over_bound(committed_url):
+            return _too_long()
+        if refused_hop(self._policy, _web([request.url, *hops.urls, committed_url])):
             return _refused()
 
         now = time.monotonic()
@@ -810,7 +868,9 @@ class PlaywrightController:
         if self._is_lost(handle, page):
             return _lost()
         url = page.url
-        if refused_hop(self._policy, _web([request.url, *hops, url])):
+        if hops.over_bound or _over_bound(url):
+            return _too_long()
+        if refused_hop(self._policy, _web([request.url, *hops.urls, url])):
             return _refused()
         if not _is_web(url):
             return _failed("retrieval_failed", "the page's final address is not an http(s) URL")
@@ -876,15 +936,40 @@ class PlaywrightController:
         return "ready"
 
     async def _title(self, page: Page, end: float) -> str | None:
-        """The page's title, or None when it is empty or cannot be read before ``end``."""
+        """The page's title cut to ``TITLE_CHARS`` code points, or None when it is empty or cannot be read before
+        ``end``.
+
+        ``TITLE_SCRIPT`` reads it in an isolated world of the main frame, where the page cannot replace the
+        built-ins the cut relies on, over a CDP session of its own that is released in the background.
+        """
         left = end - time.monotonic()
         if left <= 0:
             return None
+        cdp: CDPSession | None = None
         try:
-            title = await asyncio.wait_for(page.title(), left)
-        except Exception:  # noqa: BLE001 - a page that does not answer in time has no title to report
+            async with asyncio.timeout(left):
+                cdp = await self._new_cdp_session(page)
+                context_id = await _main_world(cdp)
+                read = await _send(
+                    cdp,
+                    "Runtime.callFunctionOn",
+                    {
+                        "functionDeclaration": TITLE_SCRIPT,
+                        "executionContextId": context_id,
+                        "arguments": [{"value": TITLE_CHARS}],
+                        "returnByValue": True,
+                    },
+                )
+        except Exception as error:  # noqa: BLE001 - a page that does not answer in time has no title to report
+            logger.info("a browser page title could not be read (%s)", type(error).__name__)
             return None
-        return title or None
+        finally:
+            if cdp is not None:
+                self._release_later(cdp)
+        title = read["result"].get("value") if "exceptionDetails" not in read else None
+        if not isinstance(title, str):
+            return None
+        return title[:TITLE_CHARS] or None
 
     async def _settle_popups(self, handle: str, end: float) -> None:
         """Wait, until ``end`` at most, for the popups being closed for ``handle``."""
@@ -908,6 +993,15 @@ class PlaywrightController:
         task = asyncio.ensure_future(_cleanup(cdp))
         self._releases.add(task)
         task.add_done_callback(self._releases.discard)
+
+    async def settle(self) -> None:
+        """Wait for every release of a CDP session running in the background, including those started meanwhile.
+
+        Each takes at most two cleanup steps of ``CDP_CLEANUP_S``; the provider waits for them at shutdown, once its
+        sessions have ended, so none is left pending.
+        """
+        while self._releases:
+            await asyncio.wait(set(self._releases))
 
     async def observe(
         self, request: ObservationRequest, context: ProviderExecutionContext
@@ -934,7 +1028,10 @@ class PlaywrightController:
             return _failed("invalid_request", "the session has no page")
         if self._is_lost(handle, page):
             return _lost()
-        if not _is_web(page.url):
+        current = page.url
+        if _over_bound(current):
+            return _too_long()
+        if not _is_web(current):
             return _not_web()
         started = time.monotonic()
         end = started + remaining(context.deadline_monotonic, self._navigation_timeout_s, started)
@@ -978,11 +1075,16 @@ class PlaywrightController:
         if self._is_lost(handle, page):
             return _lost()
         await self._settle_popups(handle, end)
+        # A detach while the popups settled has dropped the handle's page state; nothing may be kept for it.
+        if self._is_lost(handle, page):
+            return _lost()
         if handle in self._popups:
             self._popups.discard(handle)
             issues.append(Issue("unsupported_capability", POPUP_MESSAGE))
 
         url = page.url
+        if _over_bound(url):
+            return _too_long()
         if not _is_web(url):
             return _not_web()
         page_state = self._next_page_state(handle)

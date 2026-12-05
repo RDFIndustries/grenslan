@@ -16,6 +16,7 @@ main-frame hop, and no issue message carries Playwright's error text.
 from __future__ import annotations
 
 import dataclasses
+import resource
 import time
 from typing import Any, Literal
 
@@ -33,6 +34,7 @@ from test_browser_provider import (
     open_session,
 )
 
+from grenslan.browser.controller import ADDRESS_TOO_LONG_MESSAGE, TITLE_CHARS
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import Navigation
 
@@ -324,3 +326,91 @@ def test_a_navigation_after_a_failed_one_loads() -> None:
         ("completed", []),
     ]
     assert result["seen"] == 1
+
+
+# A page whose script sets a title of 10 Mi UTF-16 units, as ASCII letters or as pairs for one astral character each.
+LONG_TITLE_UNITS = 10 * 1024 * 1024
+# A page whose script moves its own address to a path of 64 Mi characters, as pushState allows.
+LONG_ADDRESS_SCRIPT = "history.pushState(null, '', '/' + 'a'.repeat(64 * 1024 * 1024))"
+# The peak RSS of the service process may grow by less than this while such a page is navigated.
+NAVIGATED_PEAK_RSS_KIB = 32 * 1024
+
+
+async def navigate_measured(lab: Lab, url: str) -> dict[str, Any]:
+    """Navigate a new session to ``url`` once; report the result, its duration, the deadline and the change in the
+    peak RSS of the service process. The session then navigates to a small page."""
+    provider, _, controller = lab.provider([FIXED])
+    try:
+        started = await provider.initialize(lifecycle())
+        assert started.outcome == "completed", started.issues
+        session = await open_session(provider, FIXED)
+        peak_before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        begun = time.monotonic()
+        result = await controller.navigate(Navigation(session.handle, url, "load"), execution())
+        seconds = time.monotonic() - begun
+        peak_after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        after = await controller.navigate(Navigation(session.handle, lab.page("/small", HELLO), "load"), execution())
+        return {
+            "outcome": result.outcome,
+            "issues": [(issue.code, issue.message) for issue in result.issues],
+            "page": result.value,
+            "seconds": seconds,
+            "deadline": controller._navigation_timeout_s,
+            "peak_rss_kib_before": peak_before,
+            "peak_rss_kib_change": peak_after - peak_before,
+            "after": (after.outcome, after.value.title if after.value is not None else None),
+            "after_issues": [(issue.code, issue.message) for issue in after.issues],
+        }
+    finally:
+        await provider.shutdown(lifecycle())
+
+
+@pytest.mark.gate("R-G06")
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        pytest.param(f"'t'.repeat({LONG_TITLE_UNITS})", "t" * TITLE_CHARS, id="ascii"),
+        pytest.param(f"'\\u{{1F600}}'.repeat({LONG_TITLE_UNITS // 2})", "\U0001f600" * TITLE_CHARS, id="astral"),
+    ],
+)
+def test_a_title_of_ten_mebi_characters_is_cut_in_the_page(script: str, expected: str) -> None:
+    """A page that sets a title of 10 Mi UTF-16 units is navigated within a tenth of the deadline, and its title is
+    cut in the page to ``TITLE_CHARS`` code points, one over the core's bound, with surrogate pairs kept whole; the
+    peak RSS of the service process grows by less than ``NAVIGATED_PEAK_RSS_KIB``. The duration and the change in
+    the peak RSS are printed for the record."""
+    body = f"<!doctype html><title>short</title><script>document.title = {script};</script>".encode()
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await navigate_measured(lab, lab.page("/long-title", body))
+
+    result = in_lab(scenario)
+    print(
+        f"title of {LONG_TITLE_UNITS} UTF-16 units ({expected[0]!a}): navigate {result['outcome']} in "
+        f"{result['seconds']:.3f} s, title {len(result['page'].title)} code points, peak RSS "
+        f"{result['peak_rss_kib_before']} KiB before, change {result['peak_rss_kib_change']} KiB"
+    )
+    assert (result["outcome"], result["issues"]) == ("completed", [])
+    assert result["page"].title == expected
+    assert result["seconds"] < result["deadline"] / 10, result["seconds"]
+    assert result["peak_rss_kib_change"] < NAVIGATED_PEAK_RSS_KIB, result["peak_rss_kib_change"]
+    assert result["after"] == ("completed", "hello")
+
+
+@pytest.mark.gate("R-G06")
+def test_a_page_that_moves_to_an_address_of_sixty_four_mebi_characters_fails_its_navigation() -> None:
+    """A page whose script pushes an address of 64 Mi characters while it loads is a failed retrieval: the address
+    is longer than ``MAX_URL_CHARS``, so it is never passed on, and the message does not carry it. Navigating away
+    from that address crashes the page's renderer, so the session's next navigation answers that the browser was
+    lost rather than waiting for its deadline. The duration is printed for the record."""
+    body = f"<!doctype html><title>moving</title><script>{LONG_ADDRESS_SCRIPT};</script>".encode()
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await navigate_measured(lab, lab.page("/moving", body))
+
+    result = in_lab(scenario)
+    print(f"64 Mi-character pushState address: navigate {result['outcome']} in {result['seconds']:.3f} s")
+    assert (result["outcome"], result["page"]) == ("failed", None)
+    assert result["issues"] == [("retrieval_failed", ADDRESS_TOO_LONG_MESSAGE)]
+    assert result["seconds"] < result["deadline"] / 3, result["seconds"]
+    assert result["after"] == ("interrupted", None)
+    assert result["after_issues"] == [("interrupted", "the browser session's browser was lost")]

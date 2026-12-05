@@ -18,12 +18,15 @@ from typing import Any, cast
 import pytest
 
 from grenslan.browser.controller import (
+    ADDRESS_TOO_LONG_MESSAGE,
     CDP_CLEANUP_S,
     CONTROLLER_ID,
     ERROR_PAGE_WAIT_S,
     IDENTITY_URL,
     SUPPORTED_ENGINES,
     SUPPORTED_PROFILE_PROPERTIES,
+    TITLE_CHARS,
+    TITLE_SCRIPT,
     UNDETERMINED_MESSAGE,
     UNOBSERVED_MESSAGE,
     PlaywrightController,
@@ -57,6 +60,7 @@ from grenslan.providers.contract import (
     ScreenshotRequest,
     StagedResource,
 )
+from grenslan.search.urls import MAX_URL_CHARS
 
 from browser_fixtures import CollectingResources
 
@@ -451,6 +455,13 @@ class FakeCdp:
             return {"executionContextId": 7}
         if method == "Runtime.callFunctionOn":
             declaration = params["functionDeclaration"]
+            if declaration == TITLE_SCRIPT:
+                # The fixed function cuts document.title to the code points its argument names; a Python string
+                # counts code points, a lone surrogate as one.
+                if page.title_reply is not None:
+                    return {"result": {"type": "string", "value": page.title_reply}}
+                limit = params["arguments"][0]["value"]
+                return {"result": {"type": "string", "value": page.title_text[:limit]}}
             if declaration == DOM_SERIALIZE_SCRIPT:
                 page.dom_calls.append("serialize")
                 if page.dom_failure == "serialize":
@@ -497,6 +508,9 @@ class FakeCdp:
     def methods(self) -> list[str]:
         return [method for method, _ in self.sent]
 
+    def read_title(self) -> bool:
+        return any(params.get("functionDeclaration") == TITLE_SCRIPT for _, params in self.sent)
+
 
 class ScriptedPage:
     """A page whose next navigation follows ``hops`` and then commits with ``status`` or raises ``failure``.
@@ -517,6 +531,8 @@ class ScriptedPage:
         self.status: int | None = 200
         self.failure: Exception | None = None
         self.title_text = "page"
+        # What the title read answers instead of the cut title, as a misbehaving browser might.
+        self.title_reply: str | None = None
         self.selector_valid: object = True
         self.readiness_failure: Exception | None = None
         self.gotos: list[tuple[str, dict[str, Any]]] = []
@@ -536,7 +552,8 @@ class ScriptedPage:
         self.cdp_disconnects: str | None = None
         # Seconds the browser takes to create a CDP session for this page.
         self.cdp_session_delay = 0.0
-        self.cdp_sessions: list[FakeCdp] = []
+        # Every CDP session of this page, in the order the browser created them.
+        self.opened_cdp_sessions: list[FakeCdp] = []
         # The rendered DOM the CDP sessions hold for a DOM request (None: the document has no root element), the
         # CDP calls of a DOM request, and what page.screenshot() answers or raises.
         self.dom_html: str | None = "<!DOCTYPE html><html><body>rendered</body></html>"
@@ -545,6 +562,16 @@ class ScriptedPage:
         self.screenshot_png = b"\x89PNG-bytes"
         self.screenshot_failure: Exception | None = None
         self.screenshots: list[dict[str, Any]] = []
+
+    @property
+    def cdp_sessions(self) -> list[FakeCdp]:
+        """The CDP sessions of this page other than those a navigation opened to read the title."""
+        return [session for session in self.opened_cdp_sessions if not session.read_title()]
+
+    @property
+    def title_sessions(self) -> list[FakeCdp]:
+        """The CDP sessions a navigation opened to read the title."""
+        return [session for session in self.opened_cdp_sessions if session.read_title()]
 
     async def screenshot(self, **options: Any) -> bytes:
         self.screenshots.append(options)
@@ -606,7 +633,7 @@ class ScriptedPage:
         return handle
 
     async def title(self) -> str:
-        return self.title_text
+        raise AssertionError("page.title() transfers the whole document.title")
 
     async def close(self) -> None:
         self.closed = True
@@ -630,7 +657,7 @@ class ScriptedContext:
             # The browser creates the session even if the caller stops waiting for it.
             await asyncio.shield(asyncio.sleep(page.cdp_session_delay))
         session = FakeCdp(page)
-        page.cdp_sessions.append(session)
+        page.opened_cdp_sessions.append(session)
         return session
 
     def open(self) -> ScriptedPage:
@@ -774,6 +801,167 @@ async def test_an_empty_title_is_none() -> None:
     result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
     assert result.value is not None
     assert result.value.title is None
+
+
+@pytest.mark.gate("R-G06")
+async def test_the_title_is_read_in_the_isolated_world_cut_one_over_the_core_s_bound() -> None:
+    """``page.title()`` would transfer the whole ``document.title``; the title is read instead by a fixed function
+    in an isolated world of the main frame, which cuts it to ``TITLE_CHARS`` code points in the page, one more than
+    the core's 1 024, so the core can still tell that it was cut."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.title_text = "t" * 10_000_000
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    await settled(controller)
+
+    assert TITLE_CHARS == 1025
+    assert result.value is not None
+    assert result.value.title == "t" * TITLE_CHARS
+    reads = page.title_sessions[-1]
+    worlds = [params for method, params in reads.sent if method == "Page.createIsolatedWorld"]
+    assert worlds == [{"frameId": "MAIN", "worldName": "grenslan-observe", "grantUniveralAccess": False}]
+    calls = [params for method, params in reads.sent if method == "Runtime.callFunctionOn"]
+    assert calls == [
+        {
+            "functionDeclaration": TITLE_SCRIPT,
+            "executionContextId": 7,
+            "arguments": [{"value": TITLE_CHARS}],
+            "returnByValue": True,
+        }
+    ]
+    assert reads.detached is True
+    assert_no_document_read(page)
+
+
+@pytest.mark.gate("R-G06")
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        pytest.param("\U0001f600" * 4000, "\U0001f600" * TITLE_CHARS, id="astral"),
+        pytest.param("a\ud800b", "a\ud800b", id="lone_surrogate"),
+    ],
+)
+async def test_the_title_is_cut_by_code_points(title: str, expected: str) -> None:
+    """A title of characters outside the BMP is cut to ``TITLE_CHARS`` code points, so the core sees a title over
+    its bound; a lone surrogate reaches the core as one code point, which the core replaces."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.title_text = title
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert result.value.title == expected
+
+
+async def test_a_title_reply_over_the_limit_is_cut_in_the_service_too() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.title_reply = "r" * 5000
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert result.value.title == "r" * TITLE_CHARS
+
+
+@pytest.mark.parametrize("failure", ["Runtime.callFunctionOn", "Page.createIsolatedWorld"])
+async def test_a_title_that_cannot_be_read_is_none(failure: str) -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.cdp_failure = failure
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    await settled(controller)
+    assert (result.outcome, result.issues) == ("completed", ())
+    assert result.value is not None
+    assert result.value.title is None
+    assert all(cdp.detached for cdp in page.opened_cdp_sessions)
+
+
+async def test_a_title_read_that_never_answers_ends_at_the_navigation_deadline() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.cdp_hang = "Runtime.callFunctionOn"
+    began = time.monotonic()
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution(seconds=0.5))
+    assert time.monotonic() - began < 0.5 + 0.2
+    assert result.value is not None
+    assert result.value.title is None
+    await settled(controller)
+    assert all(cdp.detached for cdp in page.opened_cdp_sessions)
+
+
+def overlong(prefix: str = f"{ALLOWED}/") -> str:
+    """An address one character over ``MAX_URL_CHARS``."""
+    return prefix + "a" * (MAX_URL_CHARS + 1 - len(prefix))
+
+
+def assert_address_too_long(result: ProviderResult[Any]) -> None:
+    assert (result.outcome, result.value) == ("failed", None)
+    assert [(issue.code, issue.message) for issue in result.issues] == [("retrieval_failed", ADDRESS_TOO_LONG_MESSAGE)]
+
+
+@pytest.mark.gate("R-G06")
+@pytest.mark.parametrize("where", ["committed", "after_readiness", "hop", "failed_load_hop"])
+async def test_a_navigation_to_an_address_over_the_url_bound_is_a_failed_retrieval(where: str) -> None:
+    """An address longer than ``MAX_URL_CHARS``, whether the page committed it, moved to it while readiness was
+    awaited or reached it as a main-frame hop, is never passed on: the navigation fails ``retrieval_failed`` with a
+    message that does not carry the address."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    target = f"{ALLOWED}/a"
+    if where == "committed":
+        page.final = overlong()
+    elif where == "after_readiness":
+        original = page.wait_for_load_state
+
+        async def moved(state: str, **options: Any) -> None:
+            await original(state, **options)
+            page.url = overlong()
+
+        page.wait_for_load_state = moved  # type: ignore[method-assign]
+    else:
+        page.hops = [target, overlong(), f"{ALLOWED}/b"]
+        page.final = f"{ALLOWED}/b"
+        if where == "failed_load_hop":
+            page.failure = RuntimeError("net::ERR_FAILED secret 10.0.0.1")
+            page.error_page_after = None
+    result = await controller.navigate(Navigation("h1", target, "load"), execution())
+    assert_address_too_long(result)
+    assert_no_internal_detail(result)
+
+
+@pytest.mark.parametrize("where", ["committed", "hop"])
+async def test_an_address_at_the_url_bound_is_passed_on(where: str) -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    bounded = overlong()[:-1]
+    assert len(bounded) == MAX_URL_CHARS
+    if where == "committed":
+        page.final = bounded
+    else:
+        page.hops = [f"{ALLOWED}/a", bounded]
+        page.final = f"{ALLOWED}/b"
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert (result.outcome, result.issues) == ("completed", ())
+    assert result.value is not None
+    assert result.value.url == page.final
+
+
+async def test_an_error_page_address_over_the_url_bound_is_not_taken_for_the_error_page() -> None:
+    """A committed main-frame address is checked against the URL bound before it is compared with the error
+    page's prefix; an over-long one is no error page, so a failed load waits only the error-page bound."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.failure = RuntimeError("net::ERR_FAILED")
+    page.error_page_after = None
+
+    def commit_overlong() -> None:
+        page.url = page.main_frame.url = overlong("chrome-error://chromewebdata/")
+        for listener in list(page.listeners.get("framenavigated", [])):
+            listener(page.main_frame)
+
+    asyncio.get_running_loop().call_later(0.05, commit_overlong)
+    began = time.monotonic()
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert time.monotonic() - began >= ERROR_PAGE_WAIT_S - 0.05
+    assert (result.outcome, codes(result)) == ("failed", ["network_error"])
 
 
 async def test_the_navigation_deadline_is_capped_by_the_navigation_timeout() -> None:
@@ -1512,6 +1700,75 @@ async def test_a_page_that_left_the_web_is_not_observed(url: str) -> None:
         ("retrieval_failed", "the session's page is not a web page; navigate it to observe it")
     ]
     assert page.cdp_sessions == []
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_page_whose_address_grew_over_the_url_bound_is_not_observed() -> None:
+    """A page can lengthen its own address with ``pushState`` after the session's last navigation; an address
+    longer than ``MAX_URL_CHARS`` is never passed on, and the observation fails before anything is extracted."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.url = overlong()
+    result = await controller.observe(observation(), execution(resources=CollectingResources()))
+    assert_address_too_long(result)
+    assert page.cdp_sessions == []
+    assert "h1" not in controller._elements
+
+
+@pytest.mark.gate("R-G06")
+async def test_an_address_that_grows_over_the_url_bound_during_an_observation_keeps_nothing() -> None:
+    """An address that grows over the URL bound while the page is observed fails the observation when the page
+    state would be minted; no element handle is kept and the extraction's CDP session is released."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    settle = controller._settle_popups
+
+    async def grow(handle: str, end: float) -> None:
+        page.url = overlong()
+        await settle(handle, end)
+
+    controller._settle_popups = grow  # type: ignore[method-assign]
+    result = await controller.observe(observation(), execution())
+    assert_address_too_long(result)
+    assert ("h1" in controller._elements, kept_session(controller)) == (False, None)
+    assert all(cdp.detached for cdp in page.cdp_sessions)
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_detach_while_popups_settle_keeps_no_element_handle() -> None:
+    """A detach that lands while an observation waits for popups to close leaves the handle lost: the observation
+    answers ``interrupted`` and stores no element handle or CDP session for the detached handle, and the
+    extraction's CDP session is released."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+
+    async def detach_meanwhile(handle: str, end: float) -> None:
+        await controller.detach(handle, None)
+
+    controller._settle_popups = detach_meanwhile  # type: ignore[method-assign]
+    result = await controller.observe(observation(), execution())
+    await settled(controller)
+    assert (result.outcome, result.value, codes(result)) == ("interrupted", None, ["interrupted"])
+    assert ("h1" in controller._elements, "h1" in controller._element_sessions) == (False, False)
+    assert all(cdp.detached for cdp in page.cdp_sessions)
+
+
+@pytest.mark.gate("R-G06")
+async def test_settle_waits_for_every_background_release() -> None:
+    """The releases of replaced page states run in the background; ``settle`` waits for each, so none is left
+    pending when the provider shuts down."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    await controller.observe(observation(), execution())
+    kept = page.cdp_sessions[0]
+    page.cdp_hang = "Runtime.releaseObjectGroup"
+    await controller.detach("h1", None)
+    assert controller._releases
+    began = time.monotonic()
+    await controller.settle()
+    assert time.monotonic() - began < 2 * CDP_CLEANUP_S + 0.5
+    assert controller._releases == set()
+    assert kept.detached is True
 
 
 async def test_a_cdp_session_created_after_the_deadline_is_detached() -> None:

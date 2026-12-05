@@ -120,6 +120,14 @@ test = "tests/integration/browser/test_browser_navigation.py::test_a_navigation_
 asserts = "after a refused load and a network failure, the session's next navigation completes instead of being interrupted by the error page the browser commits for the failure"
 
 [[R-G06.negative]]
+test = "tests/integration/browser/test_browser_navigation.py::test_a_title_of_ten_mebi_characters_is_cut_in_the_page"
+asserts = "a page that sets a title of 10 Mi UTF-16 units, as ASCII letters or as surrogate pairs, is navigated completed within a tenth of the deadline with its title cut in the page to 1 025 code points and no pair split, the service's peak RSS grown by less than 32 MiB, and the session's next navigation completes"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_navigation.py::test_a_page_that_moves_to_an_address_of_sixty_four_mebi_characters_fails_its_navigation"
+asserts = "a page that pushes an address of 64 Mi characters while it loads fails its navigation retrieval_failed with only the message that the page's address is too long, within a third of the deadline, and the session's next navigation, whose departure from that address crashes the renderer, answers interrupted because the browser was lost"
+
+[[R-G06.negative]]
 test = "tests/integration/browser/test_browser_provider.py::test_a_registered_provider_trusts_its_private_ca"
 asserts = "with browser.private_ca_ref naming the lab CA, the provider created from configuration loads a page whose certificate that CA issued (HTTP 200, one request served)"
 
@@ -204,8 +212,12 @@ test = "tests/integration/browser/test_browser_observation.py::test_elements_wit
 asserts = "200 links whose id, class list and a data attribute each hold 1 Mi characters are listed within a tenth of the deadline with the service's peak RSS grown by less than 32 MiB; each handle reaches its link through the wrapper, after a later observation the session that held the earlier wrappers is detached and refuses calls through them, and a navigation drops the handles and their CDP session"
 
 [[R-G06.negative]]
-test = "tests/integration/browser/test_browser_observation.py::test_a_wrapper_from_a_destroyed_world_no_longer_reaches_its_element"
-asserts = "after the page replaces its own document, a kept element handle no longer reaches any element"
+test = "tests/integration/browser/test_browser_observation.py::test_a_wrapper_from_a_destroyed_world_reaches_no_element"
+asserts = "after the page replaces its own document, a kept element handle reaches no element"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_browser_observation.py::test_a_page_whose_address_grew_to_sixty_four_mebi_characters_is_not_observed"
+asserts = "after a page pushes an address of 64 Mi characters, its observation with every part, dom and screenshot included, fails retrieval_failed with only the message that the page's address is too long, within a tenth of the deadline and keeps no element handle, and the session's next navigation, whose departure from that address crashes the renderer, answers interrupted because the browser was lost"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_observation.py::test_a_closed_shadow_root_is_reported_undetermined"
@@ -254,6 +266,34 @@ asserts = "an observation whose object releases are never answered answers timed
 [[R-G06.negative]]
 test = "tests/unit/browser/test_controller.py::test_the_main_frame_is_named_by_its_target_never_by_the_frame_tree"
 asserts = "the extraction and the DOM serialization each name the main frame by Target.getTargetInfo and never send Page.getFrameTree"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_the_title_is_read_in_the_isolated_world_cut_one_over_the_core_s_bound"
+asserts = "a navigation never calls page.title(): it reads a 10 Mi-character title with the fixed title function in the isolated world of the main frame, with 1 025 as its limit, answers the title cut to 1 025 characters, detaches the CDP session it used and sends no DOM command"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_the_title_is_cut_by_code_points"
+asserts = "a title of astral characters is answered as 1 025 code points, and a lone surrogate is passed on as one code point for the core to replace"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_a_navigation_to_an_address_over_the_url_bound_is_a_failed_retrieval"
+asserts = "an address one character over 8 192, committed, reached while readiness is awaited, or met as a main-frame hop of a completed or a failed load, fails the navigation retrieval_failed with only the message that the page's address is too long and no internal detail"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_a_page_whose_address_grew_over_the_url_bound_is_not_observed"
+asserts = "an observation of a page whose address is one character over 8 192 fails retrieval_failed with only the message that the page's address is too long, before any CDP session is opened, and keeps no element handle"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_an_address_that_grows_over_the_url_bound_during_an_observation_keeps_nothing"
+asserts = "an address that grows over 8 192 characters during an observation fails it retrieval_failed with only the message that the page's address is too long, keeps no element handle or CDP session and detaches every CDP session it opened"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_a_detach_while_popups_settle_keeps_no_element_handle"
+asserts = "an observation during which the session is detached while popups settle answers interrupted, stores no element handle or CDP session for the detached handle and detaches every CDP session it opened"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_settle_waits_for_every_background_release"
+asserts = "settle waits for a background release whose object-group releases never answer, within two cleanup steps, leaving no release pending and the released CDP session detached"
 
 [[R-G06.negative]]
 test = "tests/unit/browser/test_controller.py::test_a_page_that_left_the_web_is_not_observed"

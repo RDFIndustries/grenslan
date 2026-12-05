@@ -28,7 +28,12 @@ import pytest
 from retrieval_fixtures import limits
 from test_browser_provider import FIXED, Lab, execution, in_lab, lifecycle, open_session
 
-from grenslan.browser.controller import DOM_LIMIT_MESSAGE, UNDETERMINED_MESSAGE, UNOBSERVED_MESSAGE
+from grenslan.browser.controller import (
+    ADDRESS_TOO_LONG_MESSAGE,
+    DOM_LIMIT_MESSAGE,
+    UNDETERMINED_MESSAGE,
+    UNOBSERVED_MESSAGE,
+)
 from grenslan.browser.observation import ELEMENT_PROPERTY, OPEN_SHADOW_SEARCH_MAX_NODES, ROLE_ACTIONS
 from grenslan.providers.contract import (
     BrowserProfile,
@@ -37,6 +42,7 @@ from grenslan.providers.contract import (
     ObservationRequest,
     StagedResource,
 )
+from grenslan.search.urls import MAX_URL_CHARS
 from grenslan.service.artifacts import ArtifactSettings, ArtifactStore
 from grenslan.service.browser_capture import CaptureStaging
 from grenslan.service.budget import ByteBudget
@@ -373,9 +379,9 @@ def test_elements_with_megabyte_attributes_are_listed_promptly_without_transferr
 
 
 @pytest.mark.gate("R-G06")
-def test_a_wrapper_from_a_destroyed_world_no_longer_reaches_its_element() -> None:
+def test_a_wrapper_from_a_destroyed_world_reaches_no_element() -> None:
     """When the page replaces its own document after an observation, the isolated world that held the elements'
-    wrappers is destroyed with it, so a kept handle no longer reaches any element: it is stale."""
+    wrappers is destroyed with it, so a kept handle reaches no element: it is stale."""
     body = b'<!doctype html><title>leaving</title><body><a href="/gone">Gone</a></body>'
 
     async def scenario(lab: Lab) -> dict[str, Any]:
@@ -403,6 +409,61 @@ def test_a_wrapper_from_a_destroyed_world_no_longer_reaches_its_element() -> Non
 
     result = in_lab(scenario)
     assert result == {"observed": "partial", "before": ["/gone"], "after": "Error"}
+
+
+@pytest.mark.gate("R-G06")
+def test_a_page_whose_address_grew_to_sixty_four_mebi_characters_is_not_observed() -> None:
+    """After a navigation, the page pushes an address of 64 Mi characters. The observation answers a failed
+    retrieval within a tenth of the deadline, because the address is longer than ``MAX_URL_CHARS``; the message
+    does not carry it and no element handle is kept. Navigating away from that address crashes the page's renderer,
+    so the session's next navigation answers that the browser was lost rather than waiting for its deadline. The
+    address does reach the service through Playwright's own channel, which is a known limitation. The duration is
+    printed for the record."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        provider, _, controller = lab.provider([FIXED])
+        try:
+            started = await provider.initialize(lifecycle())
+            assert started.outcome == "completed", started.issues
+            session = await open_session(provider, FIXED)
+            body = b"<!doctype html><title>growing</title><body><a href='/next'>Next</a></body>"
+            growing = lab.page("/growing", body)
+            loaded = await controller.navigate(Navigation(session.handle, growing, "load"), execution())
+            assert loaded.outcome == "completed", loaded.issues
+            page = controller._pages[session.handle]
+            await page.evaluate("history.pushState(null, '', '/' + 'a'.repeat(64 * 1024 * 1024))")
+            address_chars = len(page.url)
+            began = time.monotonic()
+            result = await controller.observe(
+                ObservationRequest(session.handle, (*EVERYTHING, "dom", "screenshot"), 16000),
+                dataclasses.replace(execution(), resources=CollectingResources()),
+            )
+            seconds = time.monotonic() - began
+            after = await controller.navigate(Navigation(session.handle, lab.page("/small"), "load"), execution())
+            return {
+                "address_chars": address_chars,
+                "outcome": result.outcome,
+                "observation": result.value,
+                "issues": [(issue.code, issue.message) for issue in result.issues],
+                "seconds": seconds,
+                "deadline": controller._navigation_timeout_s,
+                "elements": session.handle in controller._elements,
+                "after": (after.outcome, [(issue.code, issue.message) for issue in after.issues]),
+            }
+        finally:
+            await provider.shutdown(lifecycle())
+
+    result = in_lab(scenario)
+    print(
+        f"64 Mi-character pushState address ({result['address_chars']} characters in page.url): observe "
+        f"{result['outcome']} in {result['seconds']:.3f} s"
+    )
+    assert result["address_chars"] > MAX_URL_CHARS
+    assert (result["outcome"], result["observation"]) == ("failed", None)
+    assert result["issues"] == [("retrieval_failed", ADDRESS_TOO_LONG_MESSAGE)]
+    assert result["seconds"] < result["deadline"] / 10, result["seconds"]
+    assert result["elements"] is False
+    assert result["after"] == ("interrupted", [("interrupted", "the browser session's browser was lost")])
 
 
 @pytest.mark.gate("R-G06")

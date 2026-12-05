@@ -179,6 +179,8 @@ class FakeController:
         self.navigate_error: Exception | None = None
         self.observations: list[ObservationRequest] = []
         self.observe_error: Exception | None = None
+        # The handles detached before each wait for the controller's background releases.
+        self.settles: list[list[str]] = []
 
     async def observe(
         self, request: ObservationRequest, context: ProviderExecutionContext
@@ -212,6 +214,9 @@ class FakeController:
 
     async def identity(self, handle: str) -> ObservedIdentity:
         return self.identify(self.attached[handle])
+
+    async def settle(self) -> None:
+        self.settles.append(list(self.detached))
 
     async def detach(self, session: str, context: ProviderExecutionContext | None) -> ProviderResult[None]:
         self.detached.append(session)
@@ -605,6 +610,17 @@ async def test_shutdown_terminates_open_and_launching_sessions_and_refuses_new_o
     assert refused.outcome == "failed"
     assert refused.issues[0].code == "provider_unavailable"
     assert (await provider.close_session(opened, execution())).value == BrowserSession(opened, "closed", "default")
+
+
+async def test_shutdown_waits_for_the_controller_s_background_releases_after_every_session_ended() -> None:
+    """Ending a session releases its page state's CDP session in the background; shutdown waits for those releases
+    once every session has ended, so none is left pending."""
+    provider, _, controller = await ready()
+    first_handle = await open_session(provider)
+    second_handle = await open_session(provider)
+    await provider.shutdown(lifecycle())
+    assert len(controller.settles) == 1
+    assert {first_handle, second_handle} <= set(controller.settles[0])
 
 
 async def test_browser_lost_during_attach_interrupts_the_create_and_cleans_up() -> None:

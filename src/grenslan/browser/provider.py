@@ -252,6 +252,8 @@ class BrowserProvider:
             await self._engine.terminate_all()
         while self._tasks:
             await asyncio.gather(*list(self._tasks))
+        # Ending a session releases its CDP sessions in the background; none is left pending once shut down.
+        await self._controller.settle()
         self._remove_private_ca()
         return ProviderResult("completed", None)
 
