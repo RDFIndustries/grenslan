@@ -1900,7 +1900,7 @@ A forged element ID could be answered `stale_handle` and another session's or co
 - **A failed extraction forfeits the screenshot.** The screenshot's size comes from the extraction, so when the extraction fails no screenshot is taken and an `extraction_failed` issue says the page size could not be read.
 - **A same-URL reload is not detected.** A page that reloads itself at the same URL between the extraction and the capture is not noticed, so its DOM and screenshot can come from the reloaded document. A change of URL is caught, and the artifacts are released (§15.1).
 - **An address change drops that observation's artifacts.** After a `pushState` or a self-navigation since the last recorded page, the observation answers `partial` with `retrieval_failed` and keeps no DOM or screenshot; the next observe keeps them.
-- **One cause can be reported twice.** When the controller refuses or loses an output, its own issue and the core's issue for that output ("the dom was requested but the browser did not produce it") both appear, because provider issues carry no per-output attribution. Removing the duplicate needs per-output attribution in the Provider Contract, a maintainer decision.
+- **One cause can be reported twice.** Resolved by Revision 19 (PC-058, T-520): a provider issue names the outputs it explains, and each undelivered output is reported once (§17).
 - **`option`, `menuitem` and `tab` carry no action.** They are listed with their role and name and an empty `actions` list.
 - **Stale element IDs are rejected publicly only in R06.** No public input takes an element ID yet; the core's lookup rejects them (§15.2), and `browser_interact` and `browser_screenshot` will present them (R06).
 - **The screenshot is full page only.** Viewport, region and element screenshots are `browser_screenshot` (R06).
@@ -2031,3 +2031,57 @@ Tests (`tests/unit/network/test_outbound.py`, `tests/unit/network/test_egress_pr
 | `.venv/bin/pytest tests/integration -q -m "not browser"` | 213 passed, 2 skipped (slow), 126 deselected, 189.4 s |
 
 The browser gates were not re-run: the browser reaches the network only through the egress proxy, whose new cases run in the network suite above.
+
+## 17. Per-output issue attribution (Revision 19)
+
+Requirements implemented: PC-058 as amended by Revision 19 (Provider Contract revision 08), and T-520. The maintainer approved the amendment on 2026-12-04, in response to the R05.2b limitation "One cause can be reported twice" (§15.3).
+
+### 17.1 Behaviour
+
+- **Attribution.** A provider `Issue` carries `outputs`, the requested outputs it explains. A name occurs at most once, and the default is none. Only an observe has a vocabulary, the values of `ObservationRequest.include` (`pc.OBSERVATION_OUTPUTS`).
+- **Validation.** The core treats a provider result as invalid (`internal_error`, "the provider returned an invalid result") when any of its issues names something outside that vocabulary or not requested by the call. This holds for any action and any outcome: a navigate issue naming an output is invalid. A failed observe whose issue names a requested output is answered as before; the attribution goes unused because there is no observation.
+- **One issue per undelivered output.** For each requested output that is not delivered, `BrowserSessionStore._observe_answer` and `CaptureStaging` report exactly one explanation, in this order:
+  1. the core's own refusal of the output (a store refusal recorded at staging, or the release for a page found at another address);
+  2. otherwise, the provider issues that name it;
+  3. otherwise, the core's issue that the output was not produced or returned.
+
+  A provider issue whose named outputs the core all refused is not reported. One that also names an output the core did not refuse is kept. Two provider issues naming the same output are both kept, and no fallback is added. A provider issue naming a delivered output, such as a clipped screenshot, is kept.
+- **Completeness.** Whether the page counts as completely observed no longer depends on the core having added an issue of its own: `CaptureStaging.unkept_outputs` records every undelivered output, whatever issue explains it.
+- **Reference controller.** It names the DOM for a DOM that could not be serialized, had no root or exceeded the staging limit, and the screenshot for one that could not be sized, taken or was clipped. For a page that could not be extracted, it names the requested content parts and the screenshot, which is sized from the extraction. Frames, undetermined shadow roots, popups, timeouts and lost browsers name nothing.
+- **Public shape.** The public issue is unchanged: `outputs` is not serialized, and the core assigns `provider`.
+
+### 17.2 Tests
+
+- **Contract** (`tests/unit/providers/test_contract_invariants.py`, `test_contract_conformance.py`): the field's type and uniqueness, its default, the observation vocabulary, and the declaration matching `docs/contracts/PROVIDER_INTERFACES.py`.
+- **Core** (`tests/unit/service/test_browser_sessions.py`, `test_browser_capture.py`, all gate R-G06):
+  - attribution to an unrequested or unknown output, and attribution outside observe, are invalid results;
+  - attribution on an observe that reached no page passes through;
+  - a provider issue replaces the core's fallback for the DOM and for missing parts;
+  - an unattributed issue leaves the fallback;
+  - two provider issues for one output add no fallback;
+  - the core's refusal replaces the provider's issue for the same output;
+  - a provider issue still explaining an unrefused output is kept;
+  - on a moved page, provider issues for released outputs are dropped, and no fallback is added for an explained output;
+  - a clipped screenshot keeps its provider issue.
+- **Controller** (`tests/unit/browser/test_controller.py`): the attribution of each issue site, and only the requested parts for an unextracted page.
+- **Real Chromium** (`tests/integration/browser/test_browser_observation.py::test_a_dom_refused_for_its_size_is_reported_by_whichever_limit_refused_it`, R-G06): a DOM refused by the staging limit is reported once, by the controller's `resource_limit` issue, where it was reported twice on `5787a52`. A DOM refused by the artifact budget is still reported once, by the core.
+
+### 17.3 Limitations
+
+- Only `browser_observe` defines an output vocabulary. Other families leave `outputs` empty, so their results are answered as before.
+- The rule is wired through `_observe_answer` and shown there with the fake provider. The real-browser test drives the real controller into `CaptureStaging.reconcile` with the provider's attribution, as `_observe_answer` does, but not through the session store.
+
+### 17.4 Commands, results and gates
+
+The run of `scripts/browser-gates.sh --gate=R-G06 -rA` on `cc85468` regenerated a report while one record edit was uncommitted (`git_tree_clean: no`). That report was deleted before it was committed. It was regenerated from the same imported results on the clean tree, as the report below.
+
+| Command (on `cc85468`) | Result |
+|---|---|
+| `.venv/bin/ruff check`, `.venv/bin/ruff format --check`, `.venv/bin/mypy` | all checks passed; 277 files formatted; no issues in 268 source files |
+| `.venv/bin/pytest tests/unit --ignore=tests/unit/network -q` | 2 612 passed, 220.1 s |
+| `.venv/bin/pytest tests/unit/network -q` | 394 passed, 1 skipped (slow), 356.1 s |
+| `.venv/bin/pytest tests/integration -q -m "not browser"` | 213 passed, 2 skipped (slow), 126 deselected, 177.3 s |
+| `scripts/browser-gates.sh --gate=R-G06 -rA` | the browser test image under the worker confinement flags: 319 passed, 1 skipped, 949.5 s; the no-browser-sandbox variant: 1 passed |
+| `scripts/gate-evidence.sh --milestone retrieval --gate R-G06 --gate R-G14 --gate R-G15 --gate R-G25 --import-results evidence/browser/results.json --import-environment evidence/browser/environment.json --import-results evidence/browser/results-no-browser-sandbox.json --import-environment evidence/browser/environment-no-browser-sandbox.json` | [`RETRIEVAL-GATES-2026-12-05-partial-7.md`](evidence/RETRIEVAL-GATES-2026-12-05-partial-7.md), git tree clean at `cc85468`. R-G06 157 / 0 / 0: it is NOT RUN only through its unverified entries (T-394, T-420 and T-424, for R06/R07), with no failing test. It has 13 tests more than on `5787a52`, the core tests of §17.2. R-G14, R-G15 and R-G25 PASS. Exit 0 |
+
+T-520 becomes partial. Every assertion is shown with the fake provider, and the provider-refusal case also with real Chromium. The core-refusal and missing-part cases are not shown with real Chromium through the session store.
