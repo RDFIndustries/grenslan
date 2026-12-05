@@ -818,7 +818,8 @@ async def published_under(lab: Lab, body: bytes, *, artifact_bytes: int, temp_by
                 context = dataclasses.replace(execution(), resources=staging, limits=limits(max_temp_bytes=temp_bytes))
                 result = await controller.observe(ObservationRequest(session.handle, ("dom",), 16000), context)
                 assert result.value is not None, result.issues
-                artifacts, issues = staging.reconcile(result.value.staged, provider_id="browser")
+                explained = frozenset(output for issue in result.issues for output in issue.outputs)
+                artifacts, issues = staging.reconcile(result.value.staged, provider_id="browser", explained=explained)
                 return {
                     "outcome": result.outcome,
                     "provider": [(issue.code, issue.message) for issue in result.issues],
@@ -855,19 +856,13 @@ def test_a_dom_refused_for_its_size_is_reported_by_whichever_limit_refused_it() 
             "retryable": True,
         }
     ]
-    # The staging limit is the smaller: the provider refuses before anything is staged, and says why. The core,
-    # which never received the DOM, says only that it was not produced, which cannot contradict the provider.
+    # The staging limit is the smaller: the provider refuses before anything is staged, says why and names the DOM
+    # as the output its issue explains, so the core adds no issue of its own for it (PC-058, T-520).
     controller = result["staging limit"]
     assert (controller["outcome"], controller["provider"]) == (
         "partial",
         [("unsupported_capability", UNDETERMINED_MESSAGE), ("resource_limit", DOM_LIMIT_MESSAGE)],
     )
-    assert controller["core"] == [
-        {
-            "code": "extraction_failed",
-            "message": "the dom was requested but the browser did not produce it",
-            "provider": "browser",
-        }
-    ]
+    assert controller["core"] == []
     for run in (core, controller):
         assert (run["artifacts"], run["live"], run["used"], run["files"]) == (0, 0, 0, [])

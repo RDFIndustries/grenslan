@@ -492,6 +492,12 @@ class _DomTooLarge(Exception):
     """The DOM's slices added up to more than the DOM limit."""
 
 
+_DOM = ("dom",)
+_SCREENSHOT = ("screenshot",)
+_EXTRACTED_OUTPUTS = ("text", "headings", "links", "elements", "screenshot")
+"""The requested outputs an observation loses when the page cannot be extracted, in vocabulary order (PC-058)."""
+
+
 @dataclass
 class _Transfer:
     """Why a transfer to staging ended early, for the caller that sees only that staging failed."""
@@ -1066,7 +1072,9 @@ class PlaywrightController:
         issues: list[Issue] = []
         parsed = parse_extraction(extracted.data) if extracted is not None else None
         if extracted is None or parsed is None:
-            issues.append(Issue("extraction_failed", "the page's contents could not be extracted"))
+            # The screenshot is sized from the extraction, so it is not taken either; the DOM does not need it.
+            unextracted = tuple(part for part in _EXTRACTED_OUTPUTS if part in request.include)
+            issues.append(Issue("extraction_failed", "the page's contents could not be extracted", outputs=unextracted))
         elif len(page.frames) > 1 or extracted.open_shadow:
             issues.append(Issue("unsupported_capability", UNOBSERVED_MESSAGE))
         else:
@@ -1125,7 +1133,7 @@ class PlaywrightController:
             if found is not None:
                 staged.append(BrowserRepresentation("html", found))
         if "screenshot" in include and parsed is not None and parsed.size is None:
-            issues.append(Issue("extraction_failed", SIZE_UNKNOWN_MESSAGE))
+            issues.append(Issue("extraction_failed", SIZE_UNKNOWN_MESSAGE, outputs=_SCREENSHOT))
         elif "screenshot" in include and parsed is not None and parsed.size is not None:
             width, height, cut = screenshot_clip(
                 *parsed.size, self._scales.get(handle, 1.0), self._screenshot_max, self._max_screenshot_pixels
@@ -1140,17 +1148,23 @@ class PlaywrightController:
                     )
             except Exception as error:  # noqa: BLE001 - reported as extraction_failed, without the error's text
                 logger.info("a browser screenshot failed (%s)", type(error).__name__)
-                issues.append(Issue("extraction_failed", SCREENSHOT_FAILED_MESSAGE))
+                issues.append(Issue("extraction_failed", SCREENSHOT_FAILED_MESSAGE, outputs=_SCREENSHOT))
             else:
                 transfer = _Transfer()
                 found = await self._stage(context, _chunks(image), "image/png", end, transfer)
                 if found is None:
                     if transfer.timed_out:
-                        issues.append(Issue("extraction_failed", SCREENSHOT_FAILED_MESSAGE))
+                        issues.append(Issue("extraction_failed", SCREENSHOT_FAILED_MESSAGE, outputs=_SCREENSHOT))
                 else:
                     staged.append(BrowserRepresentation("image", found))
                     if cut:
-                        issues.append(Issue("resource_limit", CLIPPED_MESSAGE.format(width=width, height=height)))
+                        issues.append(
+                            Issue(
+                                "resource_limit",
+                                CLIPPED_MESSAGE.format(width=width, height=height),
+                                outputs=_SCREENSHOT,
+                            )
+                        )
         return tuple(staged)
 
     async def _stage_dom(
@@ -1172,23 +1186,23 @@ class PlaywrightController:
                     held = await _hold_dom(cdp)
             except Exception as error:  # noqa: BLE001 - reported as extraction_failed, without the error's text
                 logger.info("a browser DOM serialization failed (%s)", type(error).__name__)
-                issues.append(Issue("extraction_failed", DOM_FAILED_MESSAGE))
+                issues.append(Issue("extraction_failed", DOM_FAILED_MESSAGE, outputs=_DOM))
                 return None
             if held is None:
-                issues.append(Issue("extraction_failed", NO_ROOT_MESSAGE))
+                issues.append(Issue("extraction_failed", NO_ROOT_MESSAGE, outputs=_DOM))
                 return None
             holder, length, size = held
             if size > limit:
-                issues.append(Issue("resource_limit", DOM_LIMIT_MESSAGE))
+                issues.append(Issue("resource_limit", DOM_LIMIT_MESSAGE, outputs=_DOM))
                 return None
             found = await self._stage(
                 context, _dom_chunks(cdp, holder, length, limit, transfer), "text/html", end, transfer
             )
             if found is None:
                 if transfer.exceeded:
-                    issues.append(Issue("resource_limit", DOM_LIMIT_MESSAGE))
+                    issues.append(Issue("resource_limit", DOM_LIMIT_MESSAGE, outputs=_DOM))
                 elif transfer.failed or transfer.timed_out:
-                    issues.append(Issue("extraction_failed", DOM_FAILED_MESSAGE))
+                    issues.append(Issue("extraction_failed", DOM_FAILED_MESSAGE, outputs=_DOM))
             return found
         finally:
             if cdp is not None:

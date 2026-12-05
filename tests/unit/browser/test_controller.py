@@ -1521,11 +1521,24 @@ async def test_an_extraction_error_is_partial_extraction_failed() -> None:
 
     assert (result.outcome, codes(result)) == ("partial", ["extraction_failed"])
     assert result.issues[0].message == "the page's contents could not be extracted"
+    assert result.issues[0].outputs == ("text", "headings", "links", "elements")
     observed = result.value
     assert observed is not None
     assert observed.page.complete is False
     assert (observed.text, observed.headings, observed.links, observed.elements) == (None, (), (), ())
     assert_no_internal_detail(result)
+
+
+async def test_an_unextracted_page_attributes_only_the_requested_parts() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.script_error = True
+    result = await controller.observe(observation(("links", "text", "dom", "screenshot")), execution())
+
+    # The screenshot is sized from the extraction, so it is not taken either; the DOM is staged regardless.
+    assert [(issue.code, issue.outputs) for issue in result.issues] == [
+        ("extraction_failed", ("text", "links", "screenshot"))
+    ]
 
 
 async def test_a_cdp_error_or_malformed_data_is_partial_extraction_failed() -> None:
@@ -2111,6 +2124,7 @@ async def test_a_screenshot_over_the_limits_is_clipped_and_says_so() -> None:
         (UNDETERMINED.code, UNDETERMINED.message),
         ("resource_limit", "the screenshot was clipped to 1280x7812 CSS pixels by the browser's screenshot limits"),
     ]
+    assert [issue.outputs for issue in result.issues] == [(), ("screenshot",)]
     assert result.value is not None
     assert [item.representation for item in result.value.staged] == ["image"]
     assert result.value.page.complete is False
@@ -2171,6 +2185,7 @@ async def test_a_failing_serialization_is_extraction_failed() -> None:
         (UNDETERMINED.code, UNDETERMINED.message),
         ("extraction_failed", "the dom could not be serialized"),
     ]
+    assert [issue.outputs for issue in result.issues] == [(), ("dom",)]
     assert_no_internal_detail(result)
     assert result.value is not None
     assert [item.representation for item in result.value.staged] == ["image"]
@@ -2189,6 +2204,7 @@ async def test_a_failing_screenshot_is_extraction_failed() -> None:
         (UNDETERMINED.code, UNDETERMINED.message),
         ("extraction_failed", "the screenshot could not be taken"),
     ]
+    assert [issue.outputs for issue in result.issues] == [(), ("screenshot",)]
     assert_no_internal_detail(result)
     assert result.value is not None
     assert [item.representation for item in result.value.staged] == ["html"]
@@ -2222,6 +2238,7 @@ async def test_a_dom_over_the_limit_is_refused_and_nothing_is_transferred() -> N
         (UNDETERMINED.code, UNDETERMINED.message),
         ("resource_limit", "the rendered DOM is larger than the DOM limit"),
     ]
+    assert [issue.outputs for issue in result.issues] == [(), ("dom",)]
     assert page.dom_calls == ["serialize", "size"]
     assert [media for media, _ in resources.staged] == ["image/png"]
     assert result.value is not None
