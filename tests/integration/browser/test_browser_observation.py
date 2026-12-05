@@ -49,7 +49,7 @@ from grenslan.service.budget import ByteBudget
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
 
-from browser_fixtures import CollectingResources, png_size
+from browser_fixtures import CollectingResources, browser_connected, png_size, renderer_crashed
 
 pytestmark = pytest.mark.browser
 
@@ -415,10 +415,11 @@ def test_a_wrapper_from_a_destroyed_world_reaches_no_element() -> None:
 def test_a_page_whose_address_grew_to_sixty_four_mebi_characters_is_not_observed() -> None:
     """After a navigation, the page pushes an address of 64 Mi characters. The observation answers a failed
     retrieval within a tenth of the deadline, because the address is longer than ``MAX_URL_CHARS``; the message
-    does not carry it and no element handle is kept. Navigating away from that address crashes the page's renderer,
-    so the session's next navigation answers that the browser was lost rather than waiting for its deadline. The
-    address does reach the service through Playwright's own channel, which is a known limitation. The duration is
-    printed for the record."""
+    does not carry it and no element handle is kept. Navigating away from that address crashes the page's renderer:
+    the page reports its ``crash`` event while the browser stays connected, and the session's next navigation
+    answers that the browser was lost rather than waiting for its deadline. The address does reach the service
+    through Playwright's own channel, which is a known limitation. The duration, the crash event and the browser's
+    connection are printed for the record."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         provider, _, controller = lab.provider([FIXED])
@@ -439,6 +440,7 @@ def test_a_page_whose_address_grew_to_sixty_four_mebi_characters_is_not_observed
                 dataclasses.replace(execution(), resources=CollectingResources()),
             )
             seconds = time.monotonic() - began
+            crashed_before = renderer_crashed(controller, session.handle)
             after = await controller.navigate(Navigation(session.handle, lab.page("/small"), "load"), execution())
             return {
                 "address_chars": address_chars,
@@ -449,6 +451,9 @@ def test_a_page_whose_address_grew_to_sixty_four_mebi_characters_is_not_observed
                 "deadline": controller._navigation_timeout_s,
                 "elements": session.handle in controller._elements,
                 "after": (after.outcome, [(issue.code, issue.message) for issue in after.issues]),
+                "crashed_before": crashed_before,
+                "crashed_after": renderer_crashed(controller, session.handle),
+                "connected_after": browser_connected(controller, session.handle),
             }
         finally:
             await provider.shutdown(lifecycle())
@@ -456,7 +461,9 @@ def test_a_page_whose_address_grew_to_sixty_four_mebi_characters_is_not_observed
     result = in_lab(scenario)
     print(
         f"64 Mi-character pushState address ({result['address_chars']} characters in page.url): observe "
-        f"{result['outcome']} in {result['seconds']:.3f} s"
+        f"{result['outcome']} in {result['seconds']:.3f} s; next navigation {result['after'][0]}, crash event before "
+        f"it {result['crashed_before']}, after it {result['crashed_after']}, browser connected after it "
+        f"{result['connected_after']}"
     )
     assert result["address_chars"] > MAX_URL_CHARS
     assert (result["outcome"], result["observation"]) == ("failed", None)
@@ -464,6 +471,8 @@ def test_a_page_whose_address_grew_to_sixty_four_mebi_characters_is_not_observed
     assert result["seconds"] < result["deadline"] / 10, result["seconds"]
     assert result["elements"] is False
     assert result["after"] == ("interrupted", [("interrupted", "the browser session's browser was lost")])
+    # The loss is the renderer's crash, not a closed page or a disconnected browser.
+    assert (result["crashed_before"], result["crashed_after"], result["connected_after"]) == (False, True, True)
 
 
 @pytest.mark.gate("R-G06")

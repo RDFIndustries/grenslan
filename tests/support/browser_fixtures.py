@@ -214,3 +214,15 @@ def png_size(data: bytes) -> tuple[int, int]:
     """The width and height in a PNG's IHDR chunk."""
     assert data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG"
     return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+
+
+def renderer_crashed(controller: Any, handle: str) -> bool:
+    """Whether the handle's page reported, through Playwright's ``crash`` event, that its renderer crashed."""
+    crashed = controller._crashes.get(handle)
+    return crashed is not None and crashed.is_set()
+
+
+def browser_connected(controller: Any, handle: str) -> bool:
+    """Whether the browser holding the handle's context is still connected."""
+    browser = controller.context(handle).browser
+    return browser is not None and bool(browser.is_connected())

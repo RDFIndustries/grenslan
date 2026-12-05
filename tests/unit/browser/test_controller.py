@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from collections.abc import AsyncIterator
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -168,13 +169,35 @@ class FakeEngine:
         return self.browsers[handle]
 
 
+# Set while the controller reads a page's title, so the scripted browser marks the CDP sessions opened for it. The
+# browser creates a session in a task started within that read, which copies this context.
+OPENING_TITLE_SESSION: ContextVar[bool] = ContextVar("opening_title_session", default=False)
+
+
+def marking_title_sessions(controller: PlaywrightController) -> PlaywrightController:
+    """``controller``, its title reads marked so the scripted browser knows which CDP sessions they open."""
+    read = controller._title
+
+    async def marked(page: Any, end: float) -> str | None:
+        token = OPENING_TITLE_SESSION.set(True)
+        try:
+            return await read(page, end)
+        finally:
+            OPENING_TITLE_SESSION.reset(token)
+
+    controller._title = marked  # type: ignore[method-assign]
+    return controller
+
+
 def controller_for(**browsers: Any) -> PlaywrightController:
-    return PlaywrightController(
-        cast(ChromiumEngine, FakeEngine(**browsers)),
-        policy=POLICY,
-        navigation_timeout_s=30,
-        screenshot_max=SCREENSHOT_MAX,
-        max_screenshot_pixels=MAX_SCREENSHOT_PIXELS,
+    return marking_title_sessions(
+        PlaywrightController(
+            cast(ChromiumEngine, FakeEngine(**browsers)),
+            policy=POLICY,
+            navigation_timeout_s=30,
+            screenshot_max=SCREENSHOT_MAX,
+            max_screenshot_pixels=MAX_SCREENSHOT_PIXELS,
+        )
     )
 
 
@@ -437,6 +460,8 @@ class FakeCdp:
         self.page = page
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.detached = False
+        # Whether the session was opened by a navigation's title read.
+        self.for_title = OPENING_TITLE_SESSION.get()
 
     async def send(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
@@ -458,6 +483,8 @@ class FakeCdp:
             if declaration == TITLE_SCRIPT:
                 # The fixed function cuts document.title to the code points its argument names; a Python string
                 # counts code points, a lone surrogate as one.
+                if page.title_reply_raw is not None:
+                    return page.title_reply_raw
                 if page.title_reply is not None:
                     return {"result": {"type": "string", "value": page.title_reply}}
                 limit = params["arguments"][0]["value"]
@@ -508,9 +535,6 @@ class FakeCdp:
     def methods(self) -> list[str]:
         return [method for method, _ in self.sent]
 
-    def read_title(self) -> bool:
-        return any(params.get("functionDeclaration") == TITLE_SCRIPT for _, params in self.sent)
-
 
 class ScriptedPage:
     """A page whose next navigation follows ``hops`` and then commits with ``status`` or raises ``failure``.
@@ -533,6 +557,8 @@ class ScriptedPage:
         self.title_text = "page"
         # What the title read answers instead of the cut title, as a misbehaving browser might.
         self.title_reply: str | None = None
+        # The whole reply of the title read, in place of a well-formed one.
+        self.title_reply_raw: dict[str, Any] | None = None
         self.selector_valid: object = True
         self.readiness_failure: Exception | None = None
         self.gotos: list[tuple[str, dict[str, Any]]] = []
@@ -566,12 +592,12 @@ class ScriptedPage:
     @property
     def cdp_sessions(self) -> list[FakeCdp]:
         """The CDP sessions of this page other than those a navigation opened to read the title."""
-        return [session for session in self.opened_cdp_sessions if not session.read_title()]
+        return [session for session in self.opened_cdp_sessions if not session.for_title]
 
     @property
     def title_sessions(self) -> list[FakeCdp]:
         """The CDP sessions a navigation opened to read the title."""
-        return [session for session in self.opened_cdp_sessions if session.read_title()]
+        return [session for session in self.opened_cdp_sessions if session.for_title]
 
     async def screenshot(self, **options: Any) -> bytes:
         self.screenshots.append(options)
@@ -721,12 +747,14 @@ def execution(
 
 async def attached(timeout_s: float = 30) -> tuple[PlaywrightController, ScriptedBrowser]:
     browser = ScriptedBrowser()
-    controller = PlaywrightController(
-        cast(ChromiumEngine, FakeEngine(h1=browser)),
-        policy=POLICY,
-        navigation_timeout_s=timeout_s,
-        screenshot_max=SCREENSHOT_MAX,
-        max_screenshot_pixels=MAX_SCREENSHOT_PIXELS,
+    controller = marking_title_sessions(
+        PlaywrightController(
+            cast(ChromiumEngine, FakeEngine(h1=browser)),
+            policy=POLICY,
+            navigation_timeout_s=timeout_s,
+            screenshot_max=SCREENSHOT_MAX,
+            max_screenshot_pixels=MAX_SCREENSHOT_PIXELS,
+        )
     )
     await controller.attach(EngineHandle("h1"), request(), CONTEXT)
     return controller, browser
@@ -885,6 +913,58 @@ async def test_a_title_read_that_never_answers_ends_at_the_navigation_deadline()
     assert result.value.title is None
     await settled(controller)
     assert all(cdp.detached for cdp in page.opened_cdp_sessions)
+
+
+@pytest.mark.parametrize("reply", [{}, {"result": "not an object"}, {"result": None}])
+async def test_a_malformed_title_reply_is_no_title(reply: dict[str, Any]) -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.title_reply_raw = reply
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    await settled(controller)
+    assert (result.outcome, result.issues) == ("completed", ())
+    assert result.value is not None
+    assert result.value.title is None
+    assert all(cdp.detached for cdp in page.title_sessions)
+
+
+async def test_a_title_session_that_fails_before_the_read_is_still_a_title_session() -> None:
+    """A title read whose isolated world cannot be created never sends the title function; its CDP session is
+    still told apart from an observation's by how it was opened."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.cdp_failure = "Page.createIsolatedWorld"
+    await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    await settled(controller)
+    assert page.cdp_sessions == []
+    assert len(page.title_sessions) == 2
+    assert "Runtime.callFunctionOn" not in page.title_sessions[-1].methods()
+
+
+@pytest.mark.gate("R-G06")
+@pytest.mark.parametrize("stopped_by", ["cancellation", "crash"])
+async def test_a_title_read_stopped_by_a_cancellation_or_a_crash_detaches_its_session(stopped_by: str) -> None:
+    """A navigation cancelled, or whose renderer crashes, while the title is read answers at once, and the title
+    read's CDP session is still detached."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.cdp_hang = "Runtime.callFunctionOn"
+    cancel = Cancel()
+    stop = cancel.cancel if stopped_by == "cancellation" else page.crash
+    asyncio.get_running_loop().call_later(0.2, stop)
+    began = time.monotonic()
+    result = await controller.navigate(
+        Navigation("h1", f"{ALLOWED}/a", "load"), execution(seconds=30, cancellation=cancel)
+    )
+    assert time.monotonic() - began < 1.0
+    expected = ("cancelled", ["cancelled"]) if stopped_by == "cancellation" else ("interrupted", ["interrupted"])
+    assert (result.outcome, codes(result)) == expected
+    await settled(controller)
+    reads = page.title_sessions[-1]
+    assert ("Runtime.callFunctionOn", TITLE_SCRIPT) in [
+        (method, params.get("functionDeclaration")) for method, params in reads.sent
+    ]
+    assert reads.detached is True
 
 
 def overlong(prefix: str = f"{ALLOWED}/") -> str:

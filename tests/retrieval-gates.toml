@@ -125,7 +125,7 @@ asserts = "a page that sets a title of 10 Mi UTF-16 units, as ASCII letters or a
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_navigation.py::test_a_page_that_moves_to_an_address_of_sixty_four_mebi_characters_fails_its_navigation"
-asserts = "a page that pushes an address of 64 Mi characters while it loads fails its navigation retrieval_failed with only the message that the page's address is too long, within a third of the deadline, and the session's next navigation, whose departure from that address crashes the renderer, answers interrupted because the browser was lost"
+asserts = "a page that pushes an address of 64 Mi characters while it loads fails its navigation retrieval_failed with only the message that the page's address is too long, within a third of the deadline, and the session's next navigation, whose departure from that address crashes the renderer, answers interrupted because the browser was lost, with the page's crash event set by it and the browser still connected"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_provider.py::test_a_registered_provider_trusts_its_private_ca"
@@ -217,7 +217,7 @@ asserts = "after the page replaces its own document, a kept element handle reach
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_observation.py::test_a_page_whose_address_grew_to_sixty_four_mebi_characters_is_not_observed"
-asserts = "after a page pushes an address of 64 Mi characters, its observation with every part, dom and screenshot included, fails retrieval_failed with only the message that the page's address is too long, within a tenth of the deadline and keeps no element handle, and the session's next navigation, whose departure from that address crashes the renderer, answers interrupted because the browser was lost"
+asserts = "after a page pushes an address of 64 Mi characters, its observation with every part, dom and screenshot included, fails retrieval_failed with only the message that the page's address is too long, within a tenth of the deadline and keeps no element handle, and the session's next navigation, whose departure from that address crashes the renderer, answers interrupted because the browser was lost, with the page's crash event set by it and the browser still connected"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_observation.py::test_a_closed_shadow_root_is_reported_undetermined"
@@ -274,6 +274,10 @@ asserts = "a navigation never calls page.title(): it reads a 10 Mi-character tit
 [[R-G06.negative]]
 test = "tests/unit/browser/test_controller.py::test_the_title_is_cut_by_code_points"
 asserts = "a title of astral characters is answered as 1 025 code points, and a lone surrogate is passed on as one code point for the core to replace"
+
+[[R-G06.negative]]
+test = "tests/unit/browser/test_controller.py::test_a_title_read_stopped_by_a_cancellation_or_a_crash_detaches_its_session"
+asserts = "a navigation cancelled, or whose renderer crashes, while the title is read answers cancelled or interrupted within a second and detaches the title read's CDP session"
 
 [[R-G06.negative]]
 test = "tests/unit/browser/test_controller.py::test_a_navigation_to_an_address_over_the_url_bound_is_a_failed_retrieval"

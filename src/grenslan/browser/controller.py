@@ -960,13 +960,13 @@ class PlaywrightController:
                         "returnByValue": True,
                     },
                 )
-        except Exception as error:  # noqa: BLE001 - a page that does not answer in time has no title to report
+            title = read["result"].get("value") if "exceptionDetails" not in read else None
+        except Exception as error:  # noqa: BLE001 - no reply in time or a malformed one leaves no title
             logger.info("a browser page title could not be read (%s)", type(error).__name__)
             return None
         finally:
             if cdp is not None:
                 self._release_later(cdp)
-        title = read["result"].get("value") if "exceptionDetails" not in read else None
         if not isinstance(title, str):
             return None
         return title[:TITLE_CHARS] or None

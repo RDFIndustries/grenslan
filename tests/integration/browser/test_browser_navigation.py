@@ -38,7 +38,7 @@ from grenslan.browser.controller import ADDRESS_TOO_LONG_MESSAGE, TITLE_CHARS
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import Navigation
 
-from browser_fixtures import refusal_log
+from browser_fixtures import browser_connected, refusal_log, renderer_crashed
 
 pytestmark = pytest.mark.browser
 
@@ -349,6 +349,7 @@ async def navigate_measured(lab: Lab, url: str) -> dict[str, Any]:
         result = await controller.navigate(Navigation(session.handle, url, "load"), execution())
         seconds = time.monotonic() - begun
         peak_after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        crashed_before = renderer_crashed(controller, session.handle)
         after = await controller.navigate(Navigation(session.handle, lab.page("/small", HELLO), "load"), execution())
         return {
             "outcome": result.outcome,
@@ -360,6 +361,9 @@ async def navigate_measured(lab: Lab, url: str) -> dict[str, Any]:
             "peak_rss_kib_change": peak_after - peak_before,
             "after": (after.outcome, after.value.title if after.value is not None else None),
             "after_issues": [(issue.code, issue.message) for issue in after.issues],
+            "crashed_before": crashed_before,
+            "crashed_after": renderer_crashed(controller, session.handle),
+            "connected_after": browser_connected(controller, session.handle),
         }
     finally:
         await provider.shutdown(lifecycle())
@@ -394,23 +398,31 @@ def test_a_title_of_ten_mebi_characters_is_cut_in_the_page(script: str, expected
     assert result["seconds"] < result["deadline"] / 10, result["seconds"]
     assert result["peak_rss_kib_change"] < NAVIGATED_PEAK_RSS_KIB, result["peak_rss_kib_change"]
     assert result["after"] == ("completed", "hello")
+    assert (result["crashed_after"], result["connected_after"]) == (False, True)
 
 
 @pytest.mark.gate("R-G06")
 def test_a_page_that_moves_to_an_address_of_sixty_four_mebi_characters_fails_its_navigation() -> None:
     """A page whose script pushes an address of 64 Mi characters while it loads is a failed retrieval: the address
     is longer than ``MAX_URL_CHARS``, so it is never passed on, and the message does not carry it. Navigating away
-    from that address crashes the page's renderer, so the session's next navigation answers that the browser was
-    lost rather than waiting for its deadline. The duration is printed for the record."""
+    from that address crashes the page's renderer: the page reports its ``crash`` event while the browser stays
+    connected, and the session's next navigation answers that the browser was lost rather than waiting for its
+    deadline. The duration, the crash event and the browser's connection are printed for the record."""
     body = f"<!doctype html><title>moving</title><script>{LONG_ADDRESS_SCRIPT};</script>".encode()
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         return await navigate_measured(lab, lab.page("/moving", body))
 
     result = in_lab(scenario)
-    print(f"64 Mi-character pushState address: navigate {result['outcome']} in {result['seconds']:.3f} s")
+    print(
+        f"64 Mi-character pushState address: navigate {result['outcome']} in {result['seconds']:.3f} s; next "
+        f"navigation {result['after'][0]}, crash event before it {result['crashed_before']}, after it "
+        f"{result['crashed_after']}, browser connected after it {result['connected_after']}"
+    )
     assert (result["outcome"], result["page"]) == ("failed", None)
     assert result["issues"] == [("retrieval_failed", ADDRESS_TOO_LONG_MESSAGE)]
     assert result["seconds"] < result["deadline"] / 3, result["seconds"]
     assert result["after"] == ("interrupted", None)
     assert result["after_issues"] == [("interrupted", "the browser session's browser was lost")]
+    # The loss is the renderer's crash, not a closed page or a disconnected browser.
+    assert (result["crashed_before"], result["crashed_after"], result["connected_after"]) == (False, True, True)
