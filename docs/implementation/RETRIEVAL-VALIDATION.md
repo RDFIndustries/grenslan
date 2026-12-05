@@ -2102,3 +2102,76 @@ The final review's fixes (stopped transfers explained by the provider; the empty
 | `.venv/bin/pytest tests/integration -q -m "not browser"` | 213 passed, 2 skipped (slow), 126 deselected, 183.4 s |
 
 The browser gates were not re-run after these fixes. The real-browser case refuses the DOM before any transfer, so it does not reach the changed stopped-transfer path.
+
+## 18. Client reference: integration guide and example clients
+
+This package gives consumers a guide and two runnable example clients that make each `grenslan://` artifact reach the agent that asked for it, then get verified, saved into the consumer's own storage and released. QOR is the first consumer. It adds no server behaviour and changes no contract or decision. It applies AD-397 and TC-048 (owner-scoped objects and delegated identity), AD-430 and TC-036/TC-037 (URI-first artifact delivery) and AD-435 (explicit release) from the client side.
+
+### 18.1 Maintainer decisions (2026-12-05)
+
+- The samples are written for a multi-user, multi-agent application. A single-user or single-agent system is the same pattern with constant `Grenslan-User-Id`, `Grenslan-Agent-Id` and `Grenslan-Instance-Id` values on every call.
+- The calling agent fetches, saves into the application's storage, then releases. Sharing between agents is the application's job.
+- There are two samples: one for an agent runtime that handles tool calls itself, and one for a model calling the tools directly through a host's MCP connection.
+- The README states the client requirement: Python 3.15 and/or OpenSSL 3.5, because of the TLS 1.3 hybrid key exchange (Revision 17).
+- The code samples stay after the SDK and CLI are built.
+- The samples are standalone, with no shared helper module.
+
+### 18.2 What was built
+
+- **`docs/guides/CLIENT-INTEGRATION.md`** covers:
+  - connecting and the TLS requirement;
+  - identity, including the silent fallback to the credential's identity when a delegated call leaves out a header, and what an instance is;
+  - one owner per artifact;
+  - fetch, verify, save, release;
+  - lifetimes and the three delivery-grace cases;
+  - the two integration styles;
+  - reading `partial` observations and issues;
+  - the errors a client handles.
+- **`examples/clients/runtime_handler.py`** (`ArtifactHandler`) makes MCP tool calls with one agent's identity. For each artifact in a result it does four things:
+  1. gets the download URL with `artifact_get`;
+  2. streams it into its own temporary file, checking `Content-Length`, `Repr-Digest` and the descriptor's SHA-256 (`download_verified`);
+  3. only then calls the application's `save` hook;
+  4. releases the artifact.
+
+  The model is given the envelope without `artifacts`, plus `saved` and `not_saved` lists. A failed download or save is not released, and it is reported as retryable while `artifact_get` still answers `available`.
+- **`examples/clients/model_direct.py`** (`Host`, `scripted_run`, `SYSTEM_PROMPT_GUIDANCE`):
+  - The model reads text artifacts inline and releases them.
+  - The host reads binary artifacts, and text that does not fit inline, with MCP `resources/read`, checks the SHA-256 and saves them.
+  - Binary bytes never enter a model-visible value.
+- **`examples/clients/README.md`**, the README's "Client requirements" note, and the test deployment `tests/support/client_fixtures.py`. That deployment has one delegating credential, a 60-second delivery grace, and the in-memory fixture browser that stages a real DOM and screenshot as artifacts.
+
+### 18.3 Tests
+
+- **Unit** (`tests/unit/examples/test_runtime_download.py`, against `httpx2.MockTransport`):
+  - a matching download is kept;
+  - each of these is refused and leaves no file: a digest mismatch, a short body, a missing or non-SHA-256 or malformed `Repr-Digest`, a descriptor mismatch, HTTP 404, and a body cut off mid-stream;
+  - `Repr-Digest` parsing among several members;
+  - identity headers always name all three.
+- **Integration, runtime** (`tests/integration/clients/test_runtime_handler.py`, real local HTTPS):
+  - each observed artifact is saved, verified and released (the store's live index is empty afterwards), and the model text has no `grenslan://`;
+  - another agent of the same user, and a new instance of the same agent, get `not_found`;
+  - a failed save is retryable, and the retry releases;
+  - an expired artifact is not retryable;
+  - a result without artifacts passes through.
+- **Integration, model-direct** (`tests/integration/clients/test_model_direct.py`):
+  - the DOM is read inline and the PNG is saved by the host;
+  - both are released, and no `inline_base64` or PNG base64 is visible to the model;
+  - an inline answer over a per-call `max_output_bytes` of 16 falls back to the host;
+  - another agent's `resources/read` answers "resource not found";
+  - the system-prompt guidance names release, inline and binary.
+
+### 18.4 Limitations
+
+- A credential revoked during a download made by the sample is not tested end to end. The client side is tested as a body cut off mid-stream. The server's abort is tested by `test_revocation_during_a_get_aborts_the_transfer` (R-G19).
+- The samples use only browser observations, the only artifact producer so far. They are not run against a real Chromium; the fixture browser stages the artifacts through the same public interfaces.
+- The samples do not cover search, `web_open` or downloads, so T-450 (QOR-like, Mnemosyne-like and Zygos-like clients) is unchanged in `ACCEPTANCE-STATUS.md`.
+- An artifact over the MCP read limit (`limits.max_output_bytes`) cannot be saved through `Host.save_resource`; the guide directs such hosts to the HTTPS download.
+
+### 18.5 Commands and results
+
+| Command | Result |
+|---|---|
+| `uv run pytest -q tests/integration/clients tests/unit/examples` | 21 passed |
+| `./scripts/check.sh` (on `2b7b2b0` with the guide and README edits uncommitted) | ruff: all checks passed, 284 files formatted; mypy: no issues in 274 source files; pytest: 3 245 passed, 129 skipped (browser runtime not installed, slow), 772.5 s. Exit 0 |
+
+No gate is claimed. The browser gates were not run; no server code changed.
