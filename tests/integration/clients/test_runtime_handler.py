@@ -38,7 +38,7 @@ class Storage:
         if self.failures:
             self.failures -= 1
             raise OSError("the application's storage is unavailable")
-        reference = f"mission-file-{len(self.files) + 1}"
+        reference = f"saved-file-{len(self.files) + 1}"
         self.files[reference] = path.read_bytes()
         return reference
 
@@ -157,3 +157,41 @@ async def test_a_result_without_artifacts_passes_through(tmp_path: Path) -> None
     assert answer.envelope["status"] == raw["status"] == "completed"
     assert answer.envelope["result"] == raw["result"]
     assert (answer.saved, answer.not_saved) == ((), ())
+
+
+class FailingCalls(ArtifactHandler):
+    """A handler whose calls of one tool raise, as a dropped connection would."""
+
+    failing = ""
+
+    async def tool(self, tool: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+        if tool == self.failing and (tool != "artifact_get" or arguments.get("delivery") == "download"):
+            raise ConnectionError(f"{tool}: the connection was lost")
+        return await super().tool(tool, arguments)
+
+
+def failing_handler(service: Deployment, tmp_path: Path, storage: Storage, failing: str) -> FailingCalls:
+    work_dir = tmp_path / "work"
+    work_dir.mkdir(exist_ok=True)
+    url = f"https://localhost:{service.port}"
+    runtime = FailingCalls(url, TOKEN, service.material.ca_file, RESEARCHER, storage, work_dir)
+    runtime.failing = failing
+    return runtime
+
+
+async def test_a_failed_release_still_reports_the_saved_copies(tmp_path: Path) -> None:
+    service = client_deployment(tmp_path)
+    storage = Storage()
+    async with service.running(), failing_handler(service, tmp_path, storage, "artifact_release") as runtime:
+        answer = await observe_through(runtime)
+    assert [storage.files[item.reference] for item in answer.saved] == [FIXTURE_DOM, FIXTURE_PNG]
+    assert [item.released for item in answer.saved] == [False, False]
+    assert answer.not_saved == ()
+
+
+async def test_a_failed_lookup_is_reported_as_not_saved_and_the_rest_are_collected(tmp_path: Path) -> None:
+    service = client_deployment(tmp_path)
+    async with service.running(), failing_handler(service, tmp_path, Storage(), "artifact_get") as runtime:
+        answer = await observe_through(runtime)
+    assert answer.saved == ()
+    assert [item.reason for item in answer.not_saved] == ["the artifact could not be fetched: ConnectionError"] * 2

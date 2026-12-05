@@ -2133,10 +2133,11 @@ This package gives consumers a guide and two runnable example clients that make 
   3. only then calls the application's `save` hook;
   4. releases the artifact.
 
-  The model is given the envelope without `artifacts`, plus `saved` and `not_saved` lists. A failed download or save is not released, and it is reported as retryable while `artifact_get` still answers `available`.
+  The model is given the envelope without `artifacts`, plus `saved` and `not_saved` lists. A failed lookup, download or save is not released, and it is reported as retryable while `artifact_get` still answers `available`; the other artifacts of the result are still collected. A release that fails after the save still reports the saved copy, with `released: false`.
 - **`examples/clients/model_direct.py`** (`Host`, `scripted_run`, `SYSTEM_PROMPT_GUIDANCE`):
   - The model reads text artifacts inline and releases them.
-  - The host reads binary artifacts, and text that does not fit inline, with MCP `resources/read`, checks the SHA-256 and saves them.
+  - The host reads binary artifacts, text that does not fit inline and text returned as base64 (not UTF-8) with MCP `resources/read`. An MCP read has the same limit as an inline answer (`limits.max_output_bytes`), so an artifact refused as over the read limit is downloaded over HTTPS instead, checked against its size. The host then checks the SHA-256 and saves it.
+  - An artifact the host cannot save is left in Grenslan and the run goes on.
   - Binary bytes never enter a model-visible value.
 - **`examples/clients/README.md`**, the README's "Client requirements" note, and the test deployment `tests/support/client_fixtures.py`. That deployment has one delegating credential, a 60-second delivery grace, and the in-memory fixture browser that stages a real DOM and screenshot as artifacts.
 
@@ -2152,10 +2153,14 @@ This package gives consumers a guide and two runnable example clients that make 
   - another agent of the same user, and a new instance of the same agent, get `not_found`;
   - a failed save is retryable, and the retry releases;
   - an expired artifact is not retryable;
-  - a result without artifacts passes through.
+  - a result without artifacts passes through;
+  - a release that raises still reports both saved copies, and a lookup that raises is reported as not saved while the run goes on.
 - **Integration, model-direct** (`tests/integration/clients/test_model_direct.py`):
   - the DOM is read inline and the PNG is saved by the host;
-  - both are released, and no `inline_base64` or PNG base64 is visible to the model;
+  - both are released, and no `inline_base64` or PNG base64 appears in any envelope the model received (each model step records the whole envelope);
+  - an artifact refused as over the MCP read limit is saved over HTTPS (the refusal is produced by a `Host` subclass, because the fixture's artifacts are smaller than any read limit at which an observation still fits; the download is real);
+  - a text artifact answered inline as base64 goes to the host;
+  - a host save that fails leaves that artifact available and the run goes on;
   - an inline answer over a per-call `max_output_bytes` of 16 falls back to the host;
   - another agent's `resources/read` answers "resource not found";
   - the system-prompt guidance names release, inline and binary.
@@ -2165,7 +2170,8 @@ This package gives consumers a guide and two runnable example clients that make 
 - A credential revoked during a download made by the sample is not tested end to end. The client side is tested as a body cut off mid-stream. The server's abort is tested by `test_revocation_during_a_get_aborts_the_transfer` (R-G19).
 - The samples use only browser observations, the only artifact producer so far. They are not run against a real Chromium; the fixture browser stages the artifacts through the same public interfaces.
 - The samples do not cover search, `web_open` or downloads, so T-450 (QOR-like, Mnemosyne-like and Zygos-like clients) is unchanged in `ACCEPTANCE-STATUS.md`.
-- An artifact over the MCP read limit (`limits.max_output_bytes`) cannot be saved through `Host.save_resource`; the guide directs such hosts to the HTTPS download.
+- The MCP read limit is shown only through a substituted refusal, as explained in §18.3.
+- A non-UTF-8 text artifact under the inline limit reaches the model as base64 before the sample hands it to the host. It is text, not a binary artifact, but a model sees its encoded form.
 
 ### 18.5 Commands and results
 
@@ -2173,5 +2179,12 @@ This package gives consumers a guide and two runnable example clients that make 
 |---|---|
 | `uv run pytest -q tests/integration/clients tests/unit/examples` | 21 passed |
 | `./scripts/check.sh` (on `2b7b2b0` with the guide and README edits uncommitted) | ruff: all checks passed, 284 files formatted; mypy: no issues in 274 source files; pytest: 3 245 passed, 129 skipped (browser runtime not installed, slow), 772.5 s. Exit 0 |
+
+A whole-branch review then found four problems, which were fixed. The model-direct host could not save an artifact over the MCP read limit, which is the same limit as inline. Its test of what the model sees recorded only part of each answer. A text artifact answered as base64 stopped the run. And a failed release or lookup in the runtime handler lost the saved references. The fixes have their own tests, listed in §18.3.
+
+| Command (after the review fixes) | Result |
+|---|---|
+| `uv run pytest -q tests/integration/clients tests/unit/examples` | 26 passed |
+| `./scripts/check.sh` | ruff: all checks passed, 284 files formatted; mypy: no issues in 274 source files; pytest: 3 250 passed, 129 skipped (browser runtime not installed, slow), 801.9 s. Exit 0 |
 
 No gate is claimed. The browser gates were not run; no server code changed.

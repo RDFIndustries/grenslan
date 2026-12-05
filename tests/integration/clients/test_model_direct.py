@@ -60,10 +60,11 @@ async def test_a_model_reads_text_inline_and_the_host_saves_the_image(tmp_path: 
     assert list(storage.files.values()) == [FIXTURE_PNG]
     assert len(released_uris(steps)) == 2
     assert [[issue["code"] for issue in answer["issues"]] for answer in after] == [["not_found"], ["not_found"]]
-    seen_by_model = json.dumps([step.detail for step in model_steps(steps)])
+    seen_by_model = json.dumps([step.detail["seen"] for step in model_steps(steps)])
     assert "inline_base64" not in seen_by_model
     assert PNG_BASE64_PREFIX not in seen_by_model
     assert [step.action for step in steps if step.actor == "host"] == ["save_resource"]
+    assert all("seen" in step.detail for step in model_steps(steps))
 
 
 async def test_an_inline_answer_that_does_not_fit_falls_back_to_the_host(tmp_path: Path) -> None:
@@ -96,3 +97,76 @@ def test_the_system_prompt_guidance_mentions_release_and_binary() -> None:
     assert "artifact_release" in SYSTEM_PROMPT_GUIDANCE
     assert "inline" in SYSTEM_PROMPT_GUIDANCE
     assert "binary" in SYSTEM_PROMPT_GUIDANCE
+
+
+OVER_READ_LIMIT = (
+    "the artifact is larger than the MCP read limit; download it over HTTPS with artifact_get delivery download"
+)
+
+
+class OverReadLimit(Host):
+    """A host whose MCP reads are refused as Grenslan refuses one over its read limit.
+
+    The fixture's artifacts are smaller than any read limit at which an
+    observation still fits, so the refusal is produced here; the download that
+    follows is real.
+    """
+
+    async def _read(self, artifact: Mapping[str, Any]) -> bytes:
+        raise MCPError(INVALID_PARAMS, OVER_READ_LIMIT)
+
+
+async def test_an_artifact_over_the_mcp_read_limit_is_saved_over_https(tmp_path: Path) -> None:
+    service = client_deployment(tmp_path)
+    storage = Storage()
+    async with service.running():
+        connection = OverReadLimit(f"https://localhost:{service.port}", TOKEN, service.material.ca_file, ANALYST)
+        async with connection:
+            steps = await scripted_run(connection, "https://example.com/a", storage)
+    assert list(storage.files.values()) == [FIXTURE_PNG]
+    assert [(step.action, step.detail["via"]) for step in steps if step.actor == "host"] == [("save_resource", "https")]
+    assert len(released_uris(steps)) == 2
+
+
+class Base64Text(Host):
+    """A host whose inline answers come back as base64, as a text artifact that is not UTF-8 would."""
+
+    async def tool(self, name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+        envelope = await super().tool(name, arguments)
+        if name == "artifact_get" and arguments.get("delivery") == "inline" and envelope["status"] == "completed":
+            (item,) = envelope["result"]["content"]
+            item["inline_base64"] = "PCFET0NUWVBF"
+            del item["text"]
+        return envelope
+
+
+async def test_a_text_artifact_inlined_as_base64_goes_to_the_host(tmp_path: Path) -> None:
+    service = client_deployment(tmp_path)
+    storage = Storage()
+    async with service.running():
+        connection = Base64Text(f"https://localhost:{service.port}", TOKEN, service.material.ca_file, ANALYST)
+        async with connection:
+            steps = await scripted_run(connection, "https://example.com/a", storage)
+    assert sorted(storage.files.values()) == sorted([FIXTURE_DOM, FIXTURE_PNG])
+    assert not [step for step in model_steps(steps) if "text" in step.detail]
+    assert len(released_uris(steps)) == 2
+
+
+class FailingStorage(Storage):
+    async def __call__(self, data: bytes, artifact: Mapping[str, Any]) -> str:
+        if artifact["media_type"] == "image/png":
+            raise OSError("the host's storage is unavailable")
+        return await super().__call__(data, artifact)
+
+
+async def test_a_failed_host_save_keeps_that_artifact_and_the_run_goes_on(tmp_path: Path) -> None:
+    service = client_deployment(tmp_path)
+    storage = FailingStorage()
+    async with service.running(), host(service) as connection:
+        steps = await scripted_run(connection, "https://example.com/a", storage, inline_limit=16)
+        png = next(step.detail["artifact_uri"] for step in steps if step.action == "not_saved")
+        kept = await connection.tool("artifact_get", {"artifact_uri": png})
+    assert list(storage.files.values()) == [FIXTURE_DOM]
+    assert len(released_uris(steps)) == 1
+    assert kept["result"]["artifact"]["availability"] == "available"
+    assert steps[-1].action == "browser_session_close"

@@ -111,8 +111,8 @@ The three ways to fetch:
 | Way | Use |
 |---|---|
 | `GET /api/v1/artifacts/<id>` | Any size, streamed, with `Repr-Digest`. Get the URL from `artifact_get` with `delivery: "download"`, and fetch it with the same credential and identity headers. The URL alone grants nothing. |
-| MCP `resources/read` on the URI | For hosts that speak only MCP. Limited to the deployment's `limits.max_output_bytes`; a larger artifact is refused with a message to download it over HTTPS. |
-| `artifact_get` with `delivery: "inline"` | Small text a model needs to read. A text artifact comes back as `text`, anything else as `inline_base64`, and an artifact that does not fit is answered `partial` with `omitted: true`. Do not use it for binary artifacts a model would receive. |
+| MCP `resources/read` on the URI | For hosts that work through MCP. Limited to the deployment's `limits.max_output_bytes`, the same limit as an inline answer; a larger artifact is refused with a message to download it over HTTPS. A host that reads artifacts this way therefore also needs the HTTPS download for large ones. |
+| `artifact_get` with `delivery: "inline"` | Small text a model needs to read. Text, JSON and XML media types whose bytes are valid UTF-8 come back as `text`; anything else, including text in another encoding, comes back as `inline_base64` and counts at its encoded size. An artifact that does not fit is answered `partial` with `omitted: true`. Do not use it for binary artifacts a model would receive. |
 
 ## 5. Lifetimes and retries
 
@@ -154,8 +154,11 @@ copies. See `runtime_handler.py`:
   and whose `saved` and `not_saved` lists describe what happened.
   `for_model()` is the text to put in the model's context.
 - `collect(artifact)`: one artifact. It downloads into `work_dir`, verifies,
-  calls your `save(path, descriptor)` hook, then releases. A failed download or
-  save is returned as `NotSaved` and the artifact is kept.
+  calls your `save(path, descriptor)` hook, then releases. A failed lookup,
+  download or save is returned as `NotSaved` and the artifact is kept; the
+  other artifacts of the result are still collected. A release that fails after
+  the save leaves the copy saved, with `released: false`, and the artifact lives
+  until it expires.
 
 **A model calls the tools directly** (a chat host, or a runtime that exposes
 Grenslan's tools as they are). A model cannot save a file, so the work is
@@ -165,7 +168,11 @@ everything else. See `model_direct.py`:
 - `Host(base_url, token, ca_file, identity)`: the host's MCP connection, with
   identity on every request.
 - `Host.save_resource(artifact, save)`: reads the artifact with MCP
-  `resources/read`, checks its SHA-256 and passes the bytes to your hook.
+  `resources/read`, or downloads it over HTTPS when it is over the MCP read
+  limit, checks its SHA-256 and passes the bytes to your hook.
+- `scripted_run` sends to the host any text whose inline answer does not fit,
+  or comes back as base64 because it is not UTF-8, and keeps going when one
+  artifact cannot be saved; that artifact stays in Grenslan for a retry.
 - `SYSTEM_PROMPT_GUIDANCE`: suggested instructions for the model.
 - `scripted_run(...)`: a fixed sequence standing in for a model, to show and
   test the flow.

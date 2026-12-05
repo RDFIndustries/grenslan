@@ -32,6 +32,7 @@ from typing import Any, Literal
 import httpx2
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.exceptions import MCPError
 from mcp.types import BlobResourceContents, TextResourceContents
 
 MCP_PROTOCOL_VERSION = "2026-07-28"
@@ -46,6 +47,9 @@ Grenslan returns large results as artifacts with grenslan:// URIs.
 - Your identity is set by the host. You cannot and need not choose a user, agent or instance.
 """
 """Suggested instructions for a model that uses Grenslan's tools directly."""
+
+MCP_READ_TOO_LARGE = "larger than the MCP read limit"
+"""Part of the error message with which Grenslan refuses an MCP read over its limit."""
 
 Save = Callable[[bytes, Mapping[str, Any]], Awaitable[str]]
 """The host's storage: receives an artifact's verified bytes and descriptor, returns the host's reference."""
@@ -84,12 +88,13 @@ class Host:
         self._ca_file = ca_file
         self._identity = identity
         self._mcp: Client | None = None
+        self._http: httpx2.AsyncClient | None = None
         self._stack = contextlib.AsyncExitStack()
 
     async def __aenter__(self) -> Host:
         headers = {"Authorization": f"Bearer {self._token}", **self._identity.headers()}
         http = httpx2.AsyncClient(verify=tls_context(self._ca_file), trust_env=False, headers=headers, timeout=60)
-        await self._stack.enter_async_context(http)
+        self._http = await self._stack.enter_async_context(http)
         transport = streamable_http_client(f"{self._base_url}/mcp", http_client=http, terminate_on_close=False)
         self._mcp = await self._stack.enter_async_context(Client(transport, mode=MCP_PROTOCOL_VERSION))
         return self
@@ -102,6 +107,7 @@ class Host:
     ) -> None:
         await self._stack.__aexit__(exc_type, exc, traceback)
         self._mcp = None
+        self._http = None
 
     def _client(self) -> Client:
         if self._mcp is None:
@@ -115,14 +121,30 @@ class Host:
             raise RuntimeError(f"{name}: the MCP result carries no result envelope")
         return dict(result.structured_content)
 
-    async def save_resource(self, artifact: Mapping[str, Any], save: Save) -> str:
-        """Read an artifact with MCP ``resources/read``, check its SHA-256 and save it; the host's reference.
+    async def save_resource(self, artifact: Mapping[str, Any], save: Save) -> tuple[str, str]:
+        """Fetch an artifact, check its SHA-256 and save it; the host's reference and the way it was fetched.
 
-        Raises ``ValueError`` when the bytes do not match the descriptor, and
-        the MCP error when the read is refused (another owner's or an unknown
-        URI answers "resource not found"; an artifact over the MCP read limit
-        must be downloaded over HTTPS instead).
+        The artifact is read with MCP ``resources/read``. An MCP read is bounded
+        by the same limit as an inline answer (the deployment's
+        ``limits.max_output_bytes``), so an artifact over it is downloaded over
+        HTTPS instead, with the same credential and identity. Raises
+        ``ValueError`` when the bytes do not match the descriptor, and the MCP
+        error for any other refused read (another owner's or an unknown URI
+        answers "resource not found").
         """
+        try:
+            data = await self._read(artifact)
+            via = "mcp"
+        except MCPError as error:
+            if MCP_READ_TOO_LARGE not in error.message:
+                raise
+            data = await self._download(artifact)
+            via = "https"
+        if hashlib.sha256(data).hexdigest() != str(artifact["sha256"]).lower():
+            raise ValueError("the artifact's bytes do not match its sha256")
+        return await save(data, artifact), via
+
+    async def _read(self, artifact: Mapping[str, Any]) -> bytes:
         read = await self._client().read_resource(str(artifact["uri"]), cache_mode="bypass")
         (item,) = read.contents
         if isinstance(item, TextResourceContents):
@@ -131,14 +153,37 @@ class Host:
             data = base64.b64decode(item.blob, validate=True)
         else:
             raise ValueError("the resource read returned no contents")
-        if hashlib.sha256(data).hexdigest() != str(artifact["sha256"]).lower():
-            raise ValueError("the resource's bytes do not match the artifact's sha256")
-        return await save(data, artifact)
+        return data
+
+    async def _download(self, artifact: Mapping[str, Any]) -> bytes:
+        """The artifact's bytes over HTTPS, checked against ``Content-Length`` and the descriptor's size."""
+        answer = await self.tool("artifact_get", {"artifact_uri": artifact["uri"], "delivery": "download"})
+        if answer.get("status") != "completed":
+            raise ValueError("the artifact cannot be downloaded: " + json.dumps(answer.get("issues", [])))
+        if self._http is None:
+            raise RuntimeError("use the host as an async context manager")
+        expected = int(artifact["size_bytes"])
+        async with self._http.stream("GET", answer["result"]["download_url"]) as response:
+            if response.status_code != 200 or response.headers.get("Content-Length") != str(expected):
+                raise ValueError(f"the download answered HTTP {response.status_code} with an unexpected length")
+            data = bytearray()
+            async for chunk in response.aiter_bytes():
+                data += chunk
+                if len(data) > expected:
+                    raise ValueError("the download is longer than the artifact")
+        if len(data) != expected:
+            raise ValueError("the download ended before the whole artifact arrived")
+        return bytes(data)
 
 
 @dataclass(frozen=True)
 class Step:
-    """One step of a run: a tool call the model made and what it saw, or something the host did."""
+    """One step of a run: a tool call the model made, or something the host did.
+
+    A model step's ``detail`` holds the call's arguments, the answer's status,
+    any text the model read, and under ``seen`` the whole envelope the model
+    received.
+    """
 
     actor: Literal["model", "host"]
     action: str
@@ -156,7 +201,7 @@ async def scripted_run(host: Host, url: str, save: Save, *, inline_limit: int | 
 
     async def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         envelope = await host.tool(name, arguments)
-        steps.append(Step("model", name, {**arguments, "status": envelope.get("status")}))
+        steps.append(Step("model", name, {**arguments, "status": envelope.get("status"), "seen": envelope}))
         return envelope
 
     created = await call("browser_session_create", {})
@@ -174,14 +219,21 @@ async def scripted_run(host: Host, url: str, save: Save, *, inline_limit: int | 
                 if inline_limit is not None:
                     arguments["execution"] = {"max_output_bytes": inline_limit}
                 answer = await host.tool("artifact_get", arguments)
-                detail: dict[str, Any] = {**arguments, "status": answer.get("status")}
-                if answer.get("status") == "completed":
-                    detail["text"] = answer["result"]["content"][0]["text"]
+                content = answer.get("result", {}).get("content") or [{}]
+                # A text artifact whose bytes are not UTF-8 comes back as base64 instead; the host saves that one.
+                text = content[0].get("text") if answer.get("status") == "completed" else None
+                detail: dict[str, Any] = {**arguments, "status": answer.get("status"), "seen": answer}
+                if text is not None:
+                    detail["text"] = text
                     read = True
                 steps.append(Step("model", "artifact_get", detail))
             if not read:
-                reference = await host.save_resource(artifact, save)
-                steps.append(Step("host", "save_resource", {"artifact_uri": uri, "reference": reference}))
+                try:
+                    reference, via = await host.save_resource(artifact, save)
+                except Exception as error:  # noqa: BLE001 - one artifact the host cannot save does not stop the run
+                    steps.append(Step("host", "not_saved", {"artifact_uri": uri, "reason": type(error).__name__}))
+                    continue
+                steps.append(Step("host", "save_resource", {"artifact_uri": uri, "reference": reference, "via": via}))
             await call("artifact_release", {"artifact_uri": uri})
     finally:
         await call("browser_session_close", {"browser_session_id": session})

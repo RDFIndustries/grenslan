@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import binascii
 import contextlib
 import copy
 import dataclasses
@@ -84,7 +83,7 @@ def parse_repr_digest(value: str | None) -> bytes | None:
             return None
         try:
             digest = base64.b64decode(encoded[1:-1], validate=True)
-        except binascii.Error, ValueError:
+        except ValueError:  # binascii.Error is a ValueError
             return None
         return digest if len(digest) == hashlib.sha256().digest_size else None
     return None
@@ -147,8 +146,8 @@ async def download_verified(
 class SaveHook(Protocol):
     """The application's storage. It receives a verified file and the artifact's descriptor.
 
-    It returns the application's own reference for the saved copy (a mission
-    file name, a database key). It may move or copy the file; any file left in
+    It returns the application's own reference for the saved copy (a file
+    name, a database key). It may move or copy the file; any file left in
     the work directory is deleted afterwards. Raising means the bytes were not
     saved, and the artifact is then kept for a retry.
     """
@@ -158,12 +157,17 @@ class SaveHook(Protocol):
 
 @dataclass(frozen=True)
 class Saved:
-    """An artifact now in the application's storage, and released in Grenslan."""
+    """An artifact now in the application's storage.
+
+    ``released`` is false when the release call failed after the save; Grenslan
+    then keeps the artifact until it expires, and the saved copy is unaffected.
+    """
 
     reference: str
     media_type: str
     size: int
     sha256: str
+    released: bool
 
 
 @dataclass(frozen=True)
@@ -282,7 +286,10 @@ class ArtifactHandler:
         if self._http is None:
             raise RuntimeError("use the handler as an async context manager")
         uri = str(artifact["uri"])
-        answer = await self.tool("artifact_get", {"artifact_uri": uri, "delivery": "download"})
+        try:
+            answer = await self.tool("artifact_get", {"artifact_uri": uri, "delivery": "download"})
+        except Exception as error:  # noqa: BLE001 - one artifact that cannot be looked up does not stop the others
+            return NotSaved(uri, f"the artifact could not be fetched: {type(error).__name__}", retryable=False)
         if answer.get("status") != "completed":
             return NotSaved(uri, _issue_text(answer), retryable=False)
         try:
@@ -297,11 +304,19 @@ class ArtifactHandler:
             return NotSaved(uri, f"the application could not save it: {error}", await self._still_available(uri))
         finally:
             path.unlink(missing_ok=True)
-        await self.tool("artifact_release", {"artifact_uri": uri})
-        return Saved(reference, str(artifact["media_type"]), int(artifact["size_bytes"]), str(artifact["sha256"]))
+        try:
+            await self.tool("artifact_release", {"artifact_uri": uri})
+            released = True
+        except Exception:  # noqa: BLE001 - the copy is saved; the artifact then lives until it expires
+            released = False
+        size, sha256 = int(artifact["size_bytes"]), str(artifact["sha256"])
+        return Saved(reference, str(artifact["media_type"]), size, sha256, released)
 
     async def _still_available(self, uri: str) -> bool:
-        answer = await self.tool("artifact_get", {"artifact_uri": uri})
+        try:
+            answer = await self.tool("artifact_get", {"artifact_uri": uri})
+        except Exception:  # noqa: BLE001 - unknown is reported as not retryable
+            return False
         result = answer.get("result") or {}
         return answer.get("status") == "completed" and result.get("artifact", {}).get("availability") == "available"
 

@@ -52,7 +52,7 @@ def client_deployment(
     providers["limits"].update(limits or {})
     running.write_providers(providers)
     credential = {
-        "application_id": "qor-like",
+        "application_id": "example-app",
         "token_sha256": token_digest(TOKEN).hex(),
         "permissions": list(PERMISSIONS),
         "delegation": True,
