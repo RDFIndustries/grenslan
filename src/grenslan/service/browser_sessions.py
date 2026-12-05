@@ -974,7 +974,7 @@ class BrowserSessionStore:
         page at the address the capture was opened for; otherwise ``staging``
         releases everything it published.
 
-        Each requested output that is not delivered is explained once (PC-058):
+        Each requested output that is not delivered is explained (PC-058), with at most one issue of the core's own:
         by the core's own refusal of it at staging, else by the provider issues
         that name it, else by the core's issue that it was not produced. A
         provider issue whose named outputs the core all refused is not reported.

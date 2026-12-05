@@ -2040,7 +2040,7 @@ Requirements implemented: PC-058 as amended by Revision 19 (Provider Contract re
 
 - **Attribution.** A provider `Issue` carries `outputs`, the requested outputs it explains. A name occurs at most once, and the default is none. Only an observe has a vocabulary, the outputs its `ObservationRequest.include` requested.
 - **Validation.** The core treats a provider result as invalid (`internal_error`, "the provider returned an invalid result") when any of its issues names something outside that vocabulary or not requested by the call. This holds for any outcome of a browser session create, navigate or observe, a search and a direct retrieval (`pc.names_outputs_outside`), which have no vocabulary except observe's. A failed observe whose issue names a requested output is answered as before; the attribution goes unused because there is no observation.
-- **One issue per undelivered output.** For each requested output that is not delivered, `BrowserSessionStore._observe_answer` and `CaptureStaging` report exactly one explanation, in this order:
+- **At most one core issue per undelivered output.** For each requested output that is not delivered, `BrowserSessionStore._observe_answer` and `CaptureStaging` choose the explanation in this order, adding at most one issue of their own:
   1. the core's own refusal of the output (a store refusal recorded at staging, or the release for a page found at another address);
   2. otherwise, the provider issues that name it;
   3. otherwise, the core's own issue: for an output whose transfer from the browser stopped, that it stopped; else that the output was not produced or returned.
