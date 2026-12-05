@@ -969,6 +969,11 @@ class BrowserSessionStore:
         Artifacts are kept only for an observation the provider answered with a
         page at the address the capture was opened for; otherwise ``staging``
         releases everything it published.
+
+        Each requested output that is not delivered is explained once (PC-058):
+        by the core's own refusal of it at staging, else by the provider issues
+        that name it, else by the core's issue that it was not produced. A
+        provider issue whose named outputs the core all refused is not reported.
         """
         stopped = self._stopped_answer(session, call, reason)
         if stopped is not None:
@@ -982,7 +987,9 @@ class BrowserSessionStore:
         observed = result.value
         if observed is None:  # _stopped_answer answers every call without an observation
             raise ValueError("an observe that reached no page has no observation answer")
-        issues = tuple(_public(issue, provider_id) for issue in result.issues)
+        provider_issues = tuple(_public(issue, provider_id) for issue in result.issues)
+        explained = frozenset(output for issue in result.issues for output in issue.outputs)
+        issues = provider_issues
         cleaned: Cleaned = clean(observed, page_url=observed.page.url, include=frozenset(include), max_chars=max_chars)
         view = self._record_page(session, observed.page)
         elements: list[ElementView] | None = None
@@ -1003,6 +1010,8 @@ class BrowserSessionStore:
                 ),
             )
         for part in cleaned.missing:
+            if part in explained:
+                continue
             issues += (
                 Issue(
                     IssueCode.EXTRACTION_FAILED,
@@ -1015,12 +1024,25 @@ class BrowserSessionStore:
         unkept = False
         if staging is not None:
             if observed.page.url != staging.final_url:
-                unkept_issues = staging.moved(provider_id=provider_id)
+                unkept_issues = staging.moved(provider_id=provider_id, explained=explained)
             else:
-                artifacts, unkept_issues = staging.reconcile(observed.staged, provider_id=provider_id)
+                artifacts, unkept_issues = staging.reconcile(
+                    observed.staged, provider_id=provider_id, explained=explained
+                )
                 capture = staging.capture_wire()
             issues += unkept_issues
-            unkept = bool(unkept_issues)
+            unkept = bool(staging.unkept_outputs)
+            refused = staging.refused_outputs
+            if refused:
+                superseded = {
+                    index
+                    for index, issue in enumerate(result.issues)
+                    if issue.outputs and set(issue.outputs) <= refused
+                }
+                issues = (
+                    tuple(issue for index, issue in enumerate(provider_issues) if index not in superseded)
+                    + issues[len(provider_issues) :]
+                )
             # An output the core refused for a limit or a failed transfer was not reported, as when the provider
             # refuses it.
             omitted = omitted or any(issue.code in _OMITTING_CODES for issue in staging.refusals)

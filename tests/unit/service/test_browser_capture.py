@@ -803,3 +803,78 @@ async def test_a_stage_after_release_all_is_refused_unread(tmp_path: Path) -> No
     assert read == []
     assert d.artifacts.store._live == {}
     assert d.artifacts.budget.used == 0
+
+
+@pytest.mark.gate("R-G06")
+async def test_the_core_s_refusal_replaces_the_provider_s_issue_for_the_same_output(tmp_path: Path) -> None:
+    large = b"<p>" + b"x" * 1400 + b"</p>"
+    async with rig(tmp_path, total_bytes=1000) as r:
+        session_id = await r.open()
+        r.stage(("text/html", stream(large)), ("image/png", stream(PNG)))
+        r.fake.observation_issues = (pc.Issue("resource_limit", "the DOM could not be staged", outputs=("dom",)),)
+        answer = await r.observe(session_id)
+    assert answer.outcome == "partial"
+    assert answer.omitted is True
+    assert answer.page is not None
+    assert answer.page.complete is False
+    assert [artifact["media_type"] for artifact in answer.artifacts] == ["image/png"]
+    assert [issue.to_wire() for issue in answer.issues] == [
+        {
+            "code": "resource_limit",
+            "message": "the dom was not published: the artifact storage limit is reached; retry later",
+            "retryable": True,
+        }
+    ]
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_provider_issue_still_explaining_an_output_is_kept(tmp_path: Path) -> None:
+    large = b"<p>" + b"x" * 1400 + b"</p>"
+    async with rig(tmp_path, total_bytes=1000) as r:
+        session_id = await r.open()
+        r.stage(("text/html", stream(large)))
+        r.fake.observation = replace(default_observation(NAVIGATED), text=None)
+        r.fake.observation_issues = (
+            pc.Issue("extraction_failed", "the page could not be read", outputs=("dom", "text")),
+        )
+        answer = await r.observe(session_id, ("text", "dom"))
+    assert [(issue.code.value, issue.message) for issue in answer.issues] == [
+        ("extraction_failed", "the page could not be read"),
+        ("resource_limit", "the dom was not published: the artifact storage limit is reached; retry later"),
+    ]
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_moved_page_drops_provider_issues_for_released_outputs(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.fake.observation = default_observation(MOVED)
+        r.stage(("text/html", stream(DOM)))
+        r.fake.observation_issues = (pc.Issue("resource_limit", "the DOM was cut", outputs=("dom",)),)
+        answer = await r.observe(session_id, ("text", "dom"))
+    assert answer.artifacts == ()
+    assert codes(answer) == ["retrieval_failed"]
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_moved_page_leaves_no_fallback_for_an_output_the_provider_explained(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.fake.observation = default_observation(MOVED)
+        r.fake.observation_issues = (pc.Issue("extraction_failed", "no screenshot", outputs=("screenshot",)),)
+        answer = await r.observe(session_id, ("text", "screenshot"))
+    assert [(issue.code.value, issue.message) for issue in answer.issues] == [("extraction_failed", "no screenshot")]
+    assert answer.page is not None
+    assert answer.page.complete is False
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_clipped_screenshot_keeps_its_provider_issue(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.stage(("image/png", stream(PNG)))
+        clipped = "the screenshot was clipped to 100 by 100 pixels"
+        r.fake.observation_issues = (pc.Issue("resource_limit", clipped, outputs=("screenshot",)),)
+        answer = await r.observe(session_id, ("text", "screenshot"))
+    assert [artifact["media_type"] for artifact in answer.artifacts] == ["image/png"]
+    assert [(issue.code.value, issue.message) for issue in answer.issues] == [("resource_limit", clipped)]

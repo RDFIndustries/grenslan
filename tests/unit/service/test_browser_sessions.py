@@ -1475,3 +1475,78 @@ async def test_attribution_is_ignored_on_an_observe_that_reached_no_page(
     assert [issue.to_wire() for issue in result.issues] == [
         {"code": "extraction_failed", "message": "no DOM", "retryable": False, "provider": PROVIDER}
     ]
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_provider_issue_for_an_unproduced_dom_replaces_the_core_s_fallback(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+    h.fake.observation_issues = (
+        pc.Issue("resource_limit", "the rendered DOM exceeds the staging limit", outputs=("dom",)),
+    )
+    answer = await observe(h, session_id, include=("text", "dom"))
+    assert answer.outcome == "partial"
+    assert answer.page is not None
+    assert answer.page.complete is False
+    assert [issue.to_wire() for issue in answer.issues] == [
+        {
+            "code": "resource_limit",
+            "message": "the rendered DOM exceeds the staging limit",
+            "retryable": False,
+            "provider": PROVIDER,
+        }
+    ]
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_provider_issue_for_missing_parts_replaces_the_core_s_fallbacks(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+    h.fake.observation = replace(default_observation(PAGE_URL), text=None, links=None)  # type: ignore[arg-type]
+    h.fake.observation_issues = (
+        pc.Issue("extraction_failed", "the page's contents could not be extracted", outputs=("text", "links")),
+    )
+    answer = await observe(h, session_id, include=("text", "links"))
+    assert answer.outcome == "partial"
+    assert answer.page is not None
+    assert answer.page.complete is False
+    assert [issue.to_wire() for issue in answer.issues] == [
+        {
+            "code": "extraction_failed",
+            "message": "the page's contents could not be extracted",
+            "retryable": False,
+            "provider": PROVIDER,
+        }
+    ]
+
+
+@pytest.mark.gate("R-G06")
+async def test_an_unattributed_issue_leaves_the_core_s_fallback_for_a_missing_part(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+    h.fake.observation = replace(default_observation(PAGE_URL), text=None)
+    h.fake.observation_issues = (pc.Issue("extraction_failed", "the page's contents could not be extracted"),)
+    answer = await observe(h, session_id, include=("text",))
+    assert [(issue.code.value, issue.message) for issue in answer.issues] == [
+        ("extraction_failed", "the page's contents could not be extracted"),
+        ("extraction_failed", "the text was requested but the browser did not return it"),
+    ]
+
+
+@pytest.mark.gate("R-G06")
+async def test_two_provider_issues_for_one_output_add_no_fallback(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+    h.fake.observation_issues = (
+        pc.Issue("extraction_failed", "the DOM could not be serialized", outputs=("dom",)),
+        pc.Issue("timeout", "the DOM transfer reached the deadline", outputs=("dom",)),
+    )
+    answer = await observe(h, session_id, include=("text", "dom"))
+    assert [(issue.code.value, issue.message) for issue in answer.issues] == [
+        ("extraction_failed", "the DOM could not be serialized"),
+        ("timeout", "the DOM transfer reached the deadline"),
+    ]

@@ -138,11 +138,26 @@ class CaptureStaging:
         self._kept: set[str] = set()
         self._settled = False
         self._refusals: list[Issue] = []
+        self._refused: set[str] = set()
+        self._unkept_outputs: set[str] = set()
 
     @property
     def refusals(self) -> tuple[Issue, ...]:
         """The issues recorded at staging for requested outputs that were not kept, as last answered."""
         return tuple(self._refusals)
+
+    @property
+    def refused_outputs(self) -> frozenset[str]:
+        """The requested outputs the core itself refused, as last answered: at staging, or for a moved page.
+
+        The core's issue is the one explanation of such an output (PC-058).
+        """
+        return frozenset(self._refused)
+
+    @property
+    def unkept_outputs(self) -> frozenset[str]:
+        """The requested outputs answered without an artifact, as last answered, whatever issue explains them."""
+        return frozenset(self._unkept_outputs)
 
     def read(self, resource: pc.InputResource) -> AsyncIterator[bytes]:
         raise PermissionError("browser observations have no input resources")
@@ -195,17 +210,21 @@ class CaptureStaging:
         return pc.StagedResource(handle, media_type, int(descriptor["size_bytes"]), str(descriptor["sha256"]))
 
     def reconcile(
-        self, staged: tuple[pc.BrowserRepresentation, ...], *, provider_id: str | None = None
+        self,
+        staged: tuple[pc.BrowserRepresentation, ...],
+        *,
+        provider_id: str | None = None,
+        explained: frozenset[str] = frozenset(),
     ) -> tuple[tuple[dict[str, Any], ...], tuple[Issue, ...]]:
-        """The artifacts to answer with, in output order, and an issue for each requested output not kept.
+        """The artifacts to answer with, in output order, and the core's issues for requested outputs not kept.
 
         A published output is kept only when the provider listed its handle;
         the others are released. A requested output without an artifact gets
-        the issue recorded when it was staged, or else an ``extraction_failed``
+        the issue recorded when it was staged; otherwise, unless it is among
+        ``explained``, the outputs a provider issue names, an ``extraction_failed``
         issue attributed to ``provider_id`` saying the browser did not produce it.
         """
-        self._settled = True
-        self._refusals = []
+        self._settle()
         listed = {
             item.staged.handle
             for item in staged
@@ -223,22 +242,29 @@ class CaptureStaging:
                 continue
             if kept is not None:
                 self._release(output)
-            issues.append(self._unkept(output, provider_id))
+            issue = self._unkept(output, provider_id, explained)
+            if issue is not None:
+                issues.append(issue)
         return tuple(artifacts), tuple(issues)
 
-    def moved(self, *, provider_id: str | None = None) -> tuple[Issue, ...]:
+    def moved(self, *, provider_id: str | None = None, explained: frozenset[str] = frozenset()) -> tuple[Issue, ...]:
         """Release everything published for a page found at another address, and say what was not kept.
 
         Outputs that were published are named in one ``retrieval_failed``
         issue; an output that was never published keeps the issue recorded
-        when it was staged, or the one saying the browser did not produce it.
+        when it was staged, or, unless it is among ``explained``, the one
+        saying the browser did not produce it.
         """
-        self._settled = True
-        self._refusals = []
+        self._settle()
         released = [output for output in OUTPUT_ORDER if output in self._published]
         issues = [
-            self._unkept(output, provider_id) for output in OUTPUT_ORDER if output in self._outputs - set(released)
+            issue
+            for output in OUTPUT_ORDER
+            if output in self._outputs - set(released)
+            if (issue := self._unkept(output, provider_id, explained)) is not None
         ]
+        self._refused.update(released)
+        self._unkept_outputs.update(released)
         self.release_all()
         if released:
             issues.append(
@@ -265,12 +291,26 @@ class CaptureStaging:
             return None
         return self._capture.to_wire(cache_status="live")
 
-    def _unkept(self, output: str, provider_id: str | None) -> Issue:
-        """The issue for a requested output without an artifact: its recorded one, or that it was not produced."""
+    def _settle(self) -> None:
+        self._settled = True
+        self._refusals = []
+        self._refused = set()
+        self._unkept_outputs = set()
+
+    def _unkept(self, output: str, provider_id: str | None, explained: frozenset[str]) -> Issue | None:
+        """The core's issue for a requested output without an artifact; None when a provider issue explains it.
+
+        The issue recorded at staging comes first, then the provider's
+        explanation, then the core's own that the output was not produced.
+        """
+        self._unkept_outputs.add(output)
         issue = self._issues.get(output)
         if issue is not None:
             self._refusals.append(issue)
+            self._refused.add(output)
             return issue
+        if output in explained:
+            return None
         return Issue(
             IssueCode.EXTRACTION_FAILED,
             f"the {output} was requested but the browser did not produce it",
