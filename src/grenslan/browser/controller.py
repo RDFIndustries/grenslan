@@ -91,6 +91,7 @@ from grenslan.browser.observation import (
     screenshot_clip,
 )
 from grenslan.browser.profiles import ObservedIdentity
+from grenslan.browser.write_guard import Refusal, WriteGuard
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
     MAX_ISSUE_MESSAGE_CHARS,
@@ -122,7 +123,7 @@ from grenslan.providers.contract import (
 from grenslan.search.urls import MAX_URL_CHARS
 
 if TYPE_CHECKING:
-    from playwright.async_api import BrowserContext, CDPSession, Frame, Page, Request, Route
+    from playwright.async_api import BrowserContext, CDPSession, Frame, Page, Request, Route, WebSocketRoute
 
     from grenslan.browser.engine import ChromiumEngine
 
@@ -207,10 +208,12 @@ Readiness = Literal["ready", "timeout", "invalid", "failed"]
 
 
 def context_options(profile: BrowserProfile) -> dict[str, object]:
-    """The Playwright context options for a profile: the viewport and no downloads, plus what the profile sets."""
+    """The Playwright context options for a profile: the viewport, no downloads and no service workers, plus what the
+    profile sets. Service workers are blocked so that every request a page makes passes the write guard."""
     options: dict[str, object] = {
         "viewport": {"width": profile.viewport[0], "height": profile.viewport[1]},
         "accept_downloads": False,
+        "service_workers": "block",
     }
     if profile.screen is not None:
         options["screen"] = {"width": profile.screen[0], "height": profile.screen[1]}
@@ -223,6 +226,42 @@ def context_options(profile: BrowserProfile) -> dict[str, object]:
     if profile.timezone is not None:
         options["timezone_id"] = profile.timezone
     return options
+
+
+_EVERY_URL = re.compile(r".*", re.DOTALL)
+
+
+def _guarded_request(guard: WriteGuard) -> Any:
+    """The context route handler: a request the guard allows falls through to other routes, any other is aborted."""
+
+    async def handle(route: Route) -> None:
+        request = route.request
+        try:
+            allowed = guard.decide(request.method, request.url)
+        except Exception:  # noqa: BLE001 - a request the guard cannot read is refused
+            allowed = False
+        try:
+            if allowed:
+                await route.fallback()
+            else:
+                await route.abort("blockedbyclient")
+        except Exception as error:  # noqa: BLE001 - a page or context that closed meanwhile needs no answer
+            logger.debug("a guarded request could not be answered (%s)", type(error).__name__)
+
+    return handle
+
+
+def _refused_socket(guard: WriteGuard) -> Any:
+    """The context WebSocket handler: never connects to the server, closes the page's side and records it."""
+
+    async def refuse(socket: WebSocketRoute) -> None:
+        try:
+            guard.refuse("WEBSOCKET", socket.url)
+            await socket.close(code=1008, reason="refused by the browser's write guard")
+        except Exception as error:  # noqa: BLE001 - a page that went away needs no close
+            logger.debug("a refused WebSocket could not be closed (%s)", type(error).__name__)
+
+    return refuse
 
 
 def _failed(code: IssueCode, message: str, outcome: Outcome = "failed") -> ProviderResult[Any]:
@@ -637,6 +676,8 @@ class PlaywrightController:
         self._close_seconds = close_seconds
         self._contexts: dict[str, BrowserContext] = {}
         self._attaching: set[str] = set()
+        # Per engine handle: the write guard every request of the handle's context passes (TC-059).
+        self._guards: dict[str, WriteGuard] = {}
         self._pages: dict[str, Page] = {}
         self._popups: set[str] = set()
         # Set when the handle's page reports that its renderer crashed.
@@ -681,11 +722,28 @@ class PlaywrightController:
         except Exception as error:  # noqa: BLE001 - a failing context creation is reported, never raised
             lines = str(error).splitlines()
             return _failed("provider_unavailable", lines[0] if lines else type(error).__name__)
+        # Intercepting every request also turns off the context's HTTP cache (Chromium serves nothing from it while
+        # requests are intercepted), so no session keeps cached responses.
+        guard = WriteGuard()
+        try:
+            await created.route(_EVERY_URL, _guarded_request(guard))
+            await created.route_web_socket(_EVERY_URL, _refused_socket(guard))
+        except Exception as error:  # noqa: BLE001 - a context that cannot be guarded is never used
+            logger.warning("the write guard could not be installed (%s); the context is closed", type(error).__name__)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(created.close(), self.close_seconds)
+            return _failed("provider_unavailable", "the browser context could not be guarded")
         finally:
             self._attaching.discard(handle)
         self._contexts[handle] = created
+        self._guards[handle] = guard
         self._scales[handle] = request.profile.device_scale_factor or 1.0
         return ProviderResult("completed", BrowserSession(handle, "open", request.profile.profile_id))
+
+    def refusals(self, handle: str) -> tuple[tuple[Refusal, ...], int]:
+        """The requests the handle's write guard refused since the last call, and how many more it did not keep."""
+        guard = self._guards.get(handle)
+        return ((), 0) if guard is None else guard.drain()
 
     def context(self, handle: str) -> BrowserContext:
         """The context of an attached handle; ``KeyError`` for an unknown or detached one."""
@@ -719,6 +777,7 @@ class PlaywrightController:
         self._closing.pop(session, None)
         self._scales.pop(session, None)
         self._crashes.pop(session, None)
+        self._guards.pop(session, None)
         self._drop_elements(session)
         if created is not None:
             try:

@@ -702,6 +702,13 @@ class StubPage:
 class StubContext:
     def __init__(self, hang: asyncio.Event) -> None:
         self.hang = hang
+        self.guard_routes: list[Any] = []
+
+    async def route(self, url: object, handler: Any) -> None:
+        self.guard_routes.append(handler)
+
+    async def route_web_socket(self, url: object, handler: Any) -> None:
+        pass
 
     async def new_page(self) -> StubPage:
         return StubPage()

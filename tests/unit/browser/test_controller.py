@@ -43,6 +43,7 @@ from grenslan.browser.observation import (
     EXTRACTION_SCRIPT,
 )
 from grenslan.browser.profiles import ObservedIdentity
+from grenslan.browser.write_guard import Refusal
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
     BrowserController,
@@ -132,10 +133,21 @@ class FakeRoute:
 
 
 class FakeContext:
-    def __init__(self, hint_result: object) -> None:
+    def __init__(self, hint_result: object, route_failure: Exception | None = None) -> None:
         self.hint_result = hint_result
         self.closed: list[str] = []
         self.pages: list[FakePage] = []
+        self.routes: list[tuple[object, Any]] = []
+        self.socket_routes: list[tuple[object, Any]] = []
+        self.route_failure = route_failure
+
+    async def route(self, url: object, handler: Any) -> None:
+        if self.route_failure is not None:
+            raise self.route_failure
+        self.routes.append((url, handler))
+
+    async def route_web_socket(self, url: object, handler: Any) -> None:
+        self.socket_routes.append((url, handler))
 
     async def new_page(self) -> FakePage:
         page = FakePage(self.hint_result, self.closed)
@@ -147,9 +159,12 @@ class FakeContext:
 
 
 class FakeBrowser:
-    def __init__(self, hint_result: object = None, failure: Exception | None = None) -> None:
+    def __init__(
+        self, hint_result: object = None, failure: Exception | None = None, route_failure: Exception | None = None
+    ) -> None:
         self.hint_result = hint_result
         self.failure = failure
+        self.route_failure = route_failure
         self.options: list[dict[str, Any]] = []
         self.contexts: list[FakeContext] = []
 
@@ -157,7 +172,7 @@ class FakeBrowser:
         if self.failure is not None:
             raise self.failure
         self.options.append(options)
-        created = FakeContext(self.hint_result)
+        created = FakeContext(self.hint_result, self.route_failure)
         self.contexts.append(created)
         return created
 
@@ -202,8 +217,8 @@ def controller_for(**browsers: Any) -> PlaywrightController:
     )
 
 
-def request(profile: BrowserProfile = MINIMAL) -> BrowserSessionRequest:
-    return BrowserSessionRequest(profile, lifetime_ms=1000, transient=True)
+def request(profile: BrowserProfile = MINIMAL, *, transient: bool = True) -> BrowserSessionRequest:
+    return BrowserSessionRequest(profile, lifetime_ms=1000, transient=transient)
 
 
 def test_the_controller_identifies_itself_and_the_engines_it_drives() -> None:
@@ -225,13 +240,18 @@ def test_context_options_carry_exactly_the_profile_s_set_properties() -> None:
     assert context_options(FULL) == {
         "viewport": {"width": 1280, "height": 800},
         "accept_downloads": False,
+        "service_workers": "block",
         "screen": {"width": 1920, "height": 1080},
         "device_scale_factor": 2.0,
         "user_agent": FULL.user_agent,
         "locale": "de-DE",
         "timezone_id": "Europe/Berlin",
     }
-    assert context_options(MINIMAL) == {"viewport": {"width": 800, "height": 600}, "accept_downloads": False}
+    assert context_options(MINIMAL) == {
+        "viewport": {"width": 800, "height": 600},
+        "accept_downloads": False,
+        "service_workers": "block",
+    }
 
 
 async def test_attach_creates_one_context_and_a_second_attach_conflicts() -> None:
@@ -678,10 +698,17 @@ class ScriptedContext:
         self.browser = browser
         self.pages: list[ScriptedPage] = []
         self.listeners: list[Any] = []
+        self.guard_routes: list[Any] = []
 
     def on(self, event: str, listener: Any) -> None:
         assert event == "page"
         self.listeners.append(listener)
+
+    async def route(self, url: object, handler: Any) -> None:
+        self.guard_routes.append(handler)
+
+    async def route_web_socket(self, url: object, handler: Any) -> None:
+        pass
 
     async def new_page(self) -> ScriptedPage:
         return self.open()
@@ -2436,3 +2463,102 @@ async def test_a_cancellation_during_the_dom_transfer_still_cancels_the_observat
     )
     assert (result.outcome, result.value, codes(result)) == ("cancelled", None, ["cancelled"])
     assert all(session.detached for session in page.cdp_sessions)
+
+
+# The write guard (TC-059)
+
+
+class GuardedRequest:
+    def __init__(self, method: str, url: str) -> None:
+        self.method = method
+        self.url = url
+
+
+class GuardedRoute:
+    def __init__(self, method: str, url: str, failure: Exception | None = None) -> None:
+        self.request = GuardedRequest(method, url)
+        self.outcome: str | None = None
+        self.failure = failure
+
+    async def fallback(self) -> None:
+        if self.failure is not None:
+            raise self.failure
+        self.outcome = "fallback"
+
+    async def abort(self, error_code: str = "failed") -> None:
+        if self.failure is not None:
+            raise self.failure
+        self.outcome = f"abort:{error_code}"
+
+
+class FakeSocketRoute:
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.closed = False
+        self.connected = False
+
+    async def close(self, code: int | None = None, reason: str | None = None) -> None:
+        self.closed = True
+
+    def connect_to_server(self) -> None:
+        self.connected = True
+
+
+async def guarded(transient: bool = False) -> tuple[Any, FakeContext]:
+    browser = FakeBrowser()
+    controller = controller_for(h1=browser)
+    attached = await controller.attach(EngineHandle("h1"), request(FULL, transient=transient), CONTEXT)
+    assert attached.outcome == "completed", attached.issues
+    return controller, browser.contexts[0]
+
+
+@pytest.mark.parametrize("transient", [False, True])
+async def test_attach_installs_the_write_guard_on_every_context(transient: bool) -> None:
+    _, created = await guarded(transient)
+    assert len(created.routes) == 1
+    assert len(created.socket_routes) == 1
+
+
+async def test_the_guard_lets_reads_through_and_aborts_writes() -> None:
+    controller, created = await guarded()
+    (_, handler) = created.routes[0]
+    read, write = GuardedRoute("GET", "https://example.org/a"), GuardedRoute("POST", "https://example.org/buy")
+    await handler(read)
+    await handler(write)
+    assert (read.outcome, write.outcome) == ("fallback", "abort:blockedbyclient")
+    assert controller.refusals("h1") == ((Refusal("POST", "https://example.org"),), 0)
+    assert controller.refusals("h1") == ((), 0)
+
+
+async def test_a_websocket_is_closed_without_reaching_the_server_and_recorded() -> None:
+    controller, created = await guarded()
+    (_, handler) = created.socket_routes[0]
+    socket = FakeSocketRoute("wss://chat.example/live?room=1")
+    await handler(socket)
+    assert socket.closed
+    assert not socket.connected
+    assert controller.refusals("h1") == ((Refusal("WEBSOCKET", "wss://chat.example"),), 0)
+
+
+async def test_a_route_that_fails_to_answer_is_not_raised() -> None:
+    controller, created = await guarded()
+    (_, handler) = created.routes[0]
+    await handler(GuardedRoute("POST", "https://example.org/buy", RuntimeError("Target closed")))
+    await handler(GuardedRoute("GET", "https://example.org/a", RuntimeError("Target closed")))
+    assert controller.refusals("h1")[0] == (Refusal("POST", "https://example.org"),)
+
+
+async def test_a_context_whose_guard_cannot_be_installed_is_closed_and_refused() -> None:
+    browser = FakeBrowser(route_failure=RuntimeError("Target closed"))
+    controller = controller_for(h1=browser)
+    result = await controller.attach(EngineHandle("h1"), request(), CONTEXT)
+    assert (result.outcome, [i.code for i in result.issues]) == ("failed", ["provider_unavailable"])
+    assert browser.contexts[0].closed == ["context"]
+    with pytest.raises(KeyError):
+        controller.context("h1")
+
+
+async def test_detach_forgets_the_guard() -> None:
+    controller, _ = await guarded()
+    await controller.detach("h1", CONTEXT)
+    assert controller.refusals("h1") == ((), 0)

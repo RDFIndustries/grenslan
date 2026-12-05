@@ -49,6 +49,7 @@ RUN=(
     -v "$ROOT/pyproject.toml:/src/pyproject.toml:ro"
     -v "$ROOT/tests:/src/tests:ro"
     -v "$ROOT/scripts:/src/scripts:ro"
+    -v "$ROOT/examples:/src/examples:ro"
     -v "$ROOT/evidence/browser:/results"
     -w /src
     grenslan:browser-test
@@ -93,6 +94,7 @@ VARIANT_RUN=(
     -v "$ROOT/pyproject.toml:/src/pyproject.toml:ro"
     -v "$ROOT/tests:/src/tests:ro"
     -v "$ROOT/scripts:/src/scripts:ro"
+    -v "$ROOT/examples:/src/examples:ro"
     -v "$ROOT/evidence/browser:/results"
     -w /src
     grenslan:browser-test

@@ -504,9 +504,11 @@ window.look = async () => ({
 def test_independent_sessions_share_no_cookies_storage_or_cache() -> None:
     """A cookie, localStorage entry and cached response set in one session are absent from another.
 
-    The second session's request carries no cookie, its page sees none and its fetch of the cached path reaches the
-    server again, while the first session's own repeat fetch is served from its cache and its next request carries
-    the cookie. The two sessions run in different PID namespaces with different egress proxies.
+    The second session's request carries no cookie and its page sees none, while the first session's next request
+    carries the cookie. No session has an HTTP cache to share: the write guard intercepts every request, and Chromium
+    serves nothing from its cache while requests are intercepted, so every fetch of the cacheable path reaches the
+    server, the first session's own repeat included. The two sessions run in different PID namespaces with different
+    egress proxies.
     """
 
     async def scenario(lab: Lab) -> dict[str, Any]:
@@ -554,9 +556,9 @@ def test_independent_sessions_share_no_cookies_storage_or_cache() -> None:
             await provider.shutdown(lifecycle())
 
     result = in_lab(scenario)
-    # Positive controls: within the first session the state exists and the repeat fetch is cached.
+    # Positive controls: within the first session the state exists. Its repeat fetch is not cached either.
     assert result["stored"] == {"first": "cached body", "second": "cached body"}
-    assert result["fetched_by_a"] == 1
+    assert result["fetched_by_a"] == 2
     assert result["cookie_on_a"] == "grenslan=session-a"
     assert result["seen_by_a"] == {
         "cookie": "grenslan=session-a",
@@ -564,11 +566,11 @@ def test_independent_sessions_share_no_cookies_storage_or_cache() -> None:
         "storedKeys": 1,
         "cached": "cached body",
     }
-    assert result["fetched_after_a"] == 1
+    assert result["fetched_after_a"] == 3
     # The second session sees none of it.
     assert result["cookie_on_b"] is None
     assert result["seen_by_b"] == {"cookie": "", "stored": None, "storedKeys": 0, "cached": "cached body"}
-    assert result["fetched_after_b"] == 2
+    assert result["fetched_after_b"] == 4
     assert result["cookies_of_b"] == []
     namespaces, proxies = result["namespaces"], result["proxies"]
     assert None not in namespaces
