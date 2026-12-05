@@ -169,6 +169,8 @@ def _release(result: object, staging: RequestStaging) -> None:
 
 def _problem(request: pc.RetrievalRequest, result: pc.ProviderResult[object]) -> str | None:
     """Why ``result`` is not an acceptable answer to ``request``, or ``None``."""
+    if pc.names_outputs_outside(result.issues):
+        return "an issue names an output"
     value = result.value
     if value is None:
         return None if result.outcome in _UNSUCCESSFUL else "no value"

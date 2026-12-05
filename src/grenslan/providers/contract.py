@@ -93,6 +93,14 @@ class Issue:
             raise ValueError("an issue names each output at most once")
 
 
+def names_outputs_outside(issues: tuple[Issue, ...], vocabulary: frozenset[str] = frozenset()) -> bool:
+    """Whether any of ``issues`` names an output outside ``vocabulary``, which makes its result invalid (PC-058).
+
+    Only an observe has a vocabulary, the outputs it requested; every other operation has none.
+    """
+    return any(not set(issue.outputs) <= vocabulary for issue in issues)
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderResult(Generic[T]):  # noqa: UP046 - mirrors the adopted declaration
     outcome: Outcome

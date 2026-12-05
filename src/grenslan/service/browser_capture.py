@@ -135,6 +135,7 @@ class CaptureStaging:
         self._attempted: set[str] = set()
         self._published: dict[str, _Kept] = {}
         self._issues: dict[str, Issue] = {}
+        self._stopped: dict[str, Issue] = {}
         self._kept: set[str] = set()
         self._settled = False
         self._refusals: list[Issue] = []
@@ -184,12 +185,14 @@ class CaptureStaging:
             )
         except Exception as error:
             if producer.failed:
-                # Neutral about the cause: the provider may report why its transfer stopped.
+                # Neutral about the cause, and not a refusal by the core: an issue of the provider's that names
+                # this output explains it instead.
                 message = f"the {output} was not kept: its transfer from the browser stopped"
+                self._stopped[output] = Issue(IssueCode.EXTRACTION_FAILED, message, retryable=False)
             else:
                 _LOGGER.warning("a browser %s could not be published (%s)", output, type(error).__name__)
                 message = f"the {output} could not be published"
-            self._issues[output] = Issue(IssueCode.EXTRACTION_FAILED, message, retryable=False)
+                self._issues[output] = Issue(IssueCode.EXTRACTION_FAILED, message, retryable=False)
             raise
         if published.artifact is None:
             refusal = published.issue
@@ -300,8 +303,9 @@ class CaptureStaging:
     def _unkept(self, output: str, provider_id: str | None, explained: frozenset[str]) -> Issue | None:
         """The core's issue for a requested output without an artifact; None when a provider issue explains it.
 
-        The issue recorded at staging comes first, then the provider's
-        explanation, then the core's own that the output was not produced.
+        The core's refusal recorded at staging comes first, then the provider's
+        explanation, then the core's own: that the transfer from the browser
+        stopped, or that the output was not produced.
         """
         self._unkept_outputs.add(output)
         issue = self._issues.get(output)
@@ -311,6 +315,10 @@ class CaptureStaging:
             return issue
         if output in explained:
             return None
+        issue = self._stopped.get(output)
+        if issue is not None:
+            self._refusals.append(issue)
+            return issue
         return Issue(
             IssueCode.EXTRACTION_FAILED,
             f"the {output} was requested but the browser did not produce it",

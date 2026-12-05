@@ -2039,11 +2039,13 @@ Requirements implemented: PC-058 as amended by Revision 19 (Provider Contract re
 ### 17.1 Behaviour
 
 - **Attribution.** A provider `Issue` carries `outputs`, the requested outputs it explains. A name occurs at most once, and the default is none. Only an observe has a vocabulary, the values of `ObservationRequest.include` (`pc.OBSERVATION_OUTPUTS`).
-- **Validation.** The core treats a provider result as invalid (`internal_error`, "the provider returned an invalid result") when any of its issues names something outside that vocabulary or not requested by the call. This holds for any action and any outcome: a navigate issue naming an output is invalid. A failed observe whose issue names a requested output is answered as before; the attribution goes unused because there is no observation.
+- **Validation.** The core treats a provider result as invalid (`internal_error`, "the provider returned an invalid result") when any of its issues names something outside that vocabulary or not requested by the call. This holds for any outcome of a browser session create, navigate or observe, a search and a direct retrieval (`pc.names_outputs_outside`), which have no vocabulary except observe's. A failed observe whose issue names a requested output is answered as before; the attribution goes unused because there is no observation.
 - **One issue per undelivered output.** For each requested output that is not delivered, `BrowserSessionStore._observe_answer` and `CaptureStaging` report exactly one explanation, in this order:
   1. the core's own refusal of the output (a store refusal recorded at staging, or the release for a page found at another address);
   2. otherwise, the provider issues that name it;
-  3. otherwise, the core's issue that the output was not produced or returned.
+  3. otherwise, the core's own issue: for an output whose transfer from the browser stopped, that it stopped; else that the output was not produced or returned.
+
+  A stopped transfer is the browser's failure, not a refusal by the core, so the provider's reason for it, such as a DOM that grew past the staging limit while it was read, is what the caller sees.
 
   A provider issue whose named outputs the core all refused is not reported. One that also names an output the core did not refuse is kept. Two provider issues naming the same output are both kept, and no fallback is added. A provider issue naming a delivered output, such as a clipped screenshot, is kept.
 - **Completeness.** Whether the page counts as completely observed no longer depends on the core having added an issue of its own: `CaptureStaging.unkept_outputs` records every undelivered output, whatever issue explains it.
@@ -2063,12 +2065,14 @@ Requirements implemented: PC-058 as amended by Revision 19 (Provider Contract re
   - a provider issue still explaining an unrefused output is kept;
   - on a moved page, provider issues for released outputs are dropped, and no fallback is added for an explained output;
   - a clipped screenshot keeps its provider issue.
+- **Stopped transfers** (`test_browser_capture.py`): the provider's reason replaces the core's neutral issue, and the neutral issue stays when the provider gives none.
+- **Other operations**: an issue naming an output makes a created session (`test_browser_sessions.py`), a search (`tests/unit/search/test_web_search.py`) and a direct retrieval (`tests/unit/retrieval/test_invoke.py`) invalid.
 - **Controller** (`tests/unit/browser/test_controller.py`): the attribution of each issue site, and only the requested parts for an unextracted page.
 - **Real Chromium** (`tests/integration/browser/test_browser_observation.py::test_a_dom_refused_for_its_size_is_reported_by_whichever_limit_refused_it`, R-G06): a DOM refused by the staging limit is reported once, by the controller's `resource_limit` issue, where it was reported twice on `5787a52`. A DOM refused by the artifact budget is still reported once, by the core.
 
 ### 17.3 Limitations
 
-- Only `browser_observe` defines an output vocabulary. Other families leave `outputs` empty, so their results are answered as before.
+- Only `browser_observe` defines an output vocabulary. The issues of a browser session close and of provider lifecycle results (initialize, health, shutdown) are not reported to a caller, so attribution there is not checked.
 - The rule is wired through `_observe_answer` and shown there with the fake provider. The real-browser test drives the real controller into `CaptureStaging.reconcile` with the provider's attribution, as `_observe_answer` does, but not through the session store.
 
 ### 17.4 Commands, results and gates
@@ -2085,3 +2089,14 @@ The run of `scripts/browser-gates.sh --gate=R-G06 -rA` on `cc85468` regenerated 
 | `scripts/gate-evidence.sh --milestone retrieval --gate R-G06 --gate R-G14 --gate R-G15 --gate R-G25 --import-results evidence/browser/results.json --import-environment evidence/browser/environment.json --import-results evidence/browser/results-no-browser-sandbox.json --import-environment evidence/browser/environment-no-browser-sandbox.json` | [`RETRIEVAL-GATES-2026-12-05-partial-7.md`](evidence/RETRIEVAL-GATES-2026-12-05-partial-7.md), git tree clean at `cc85468`. R-G06 157 / 0 / 0: it is NOT RUN only through its unverified entries (T-394, T-420 and T-424, for R06/R07), with no failing test. It has 13 tests more than on `5787a52`, the core tests of §17.2. R-G14, R-G15 and R-G25 PASS. Exit 0 |
 
 T-520 becomes partial. Every assertion is shown with the fake provider, and the provider-refusal case also with real Chromium. The core-refusal and missing-part cases are not shown with real Chromium through the session store.
+
+The final review's fixes (stopped transfers explained by the provider; the empty vocabulary checked for session creation, search and direct retrieval) changed service code only, after the gate run above:
+
+| Command (after the fixes) | Result |
+|---|---|
+| `.venv/bin/ruff check`, `.venv/bin/ruff format --check`, `.venv/bin/mypy` | all checks passed; 277 files formatted; no issues in 268 source files |
+| `.venv/bin/pytest tests/unit --ignore=tests/unit/network -q` | 2 617 passed, 219.5 s |
+| `.venv/bin/pytest tests/unit/network -q` | 394 passed, 1 skipped (slow), 355.1 s |
+| `.venv/bin/pytest tests/integration -q -m "not browser"` | 213 passed, 2 skipped (slow), 126 deselected, 183.4 s |
+
+The browser gates were not re-run after these fixes. The real-browser case refuses the DOM before any transfer, so it does not reach the changed stopped-transfer path.

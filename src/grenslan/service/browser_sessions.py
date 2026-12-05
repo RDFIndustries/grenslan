@@ -669,9 +669,13 @@ class BrowserSessionStore:
         except Exception as error:  # noqa: BLE001 - provider failures are contained, never surfaced raw
             _LOGGER.warning("provider %s: browser session creation failed (%s)", provider_id, type(error).__name__)
             return pc.ProviderResult("failed", None, (pc.Issue("internal_error", "the provider failed"),))
-        if not isinstance(result, pc.ProviderResult) or (
-            result.outcome == "completed"
-            and not (isinstance(result.value, pc.BrowserSession) and result.value.state == "open")
+        if (
+            not isinstance(result, pc.ProviderResult)
+            or (
+                result.outcome == "completed"
+                and not (isinstance(result.value, pc.BrowserSession) and result.value.state == "open")
+            )
+            or pc.names_outputs_outside(result.issues)
         ):
             _LOGGER.warning("provider %s: browser session creation returned an invalid result", provider_id)
             issue = pc.Issue("internal_error", "the provider returned an invalid result")
@@ -896,7 +900,7 @@ class BrowserSessionStore:
         if (
             not isinstance(result, pc.ProviderResult)
             or (result.outcome in ("completed", "partial") and not valid(result.value))
-            or any(not set(issue.outputs) <= outputs for issue in result.issues)
+            or pc.names_outputs_outside(result.issues, outputs)
         ):
             _LOGGER.warning("provider %s: browser %s returned an invalid result", provider_id, action)
             issue = pc.Issue("internal_error", "the provider returned an invalid result")

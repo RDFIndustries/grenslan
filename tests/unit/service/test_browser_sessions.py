@@ -1550,3 +1550,21 @@ async def test_two_provider_issues_for_one_output_add_no_fallback(providers_and_
         ("extraction_failed", "the DOM could not be serialized"),
         ("timeout", "the DOM transfer reached the deadline"),
     ]
+
+
+@pytest.mark.gate("R-G06")
+async def test_attribution_on_a_created_session_is_an_invalid_result(
+    providers_and_fake: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = build(providers_and_fake)
+
+    async def answer(request: pc.BrowserSessionRequest, context: pc.ProviderExecutionContext) -> Any:
+        session = pc.BrowserSession("handle", "open", request.profile.profile_id)
+        return pc.ProviderResult("completed", session, (pc.Issue("timeout", "m", outputs=("dom",)),))
+
+    monkeypatch.setattr(h.fake, "create_session", answer)
+    created = await h.create()
+    assert created.session is None
+    assert [(issue.code, issue.message) for issue in created.issues] == [
+        (IssueCode.INTERNAL_ERROR, "the provider returned an invalid result")
+    ]

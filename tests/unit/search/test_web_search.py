@@ -474,3 +474,14 @@ async def test_results_beyond_the_output_limit_are_omitted_and_reported() -> Non
     assert 0 < len(result["results"]) < 20
     assert urls(envelope) == [f"https://a.test/{rank}" for rank in range(1, len(result["results"]) + 1)]
     assert envelope["issues"][-1]["code"] == "resource_limit"
+
+
+@pytest.mark.gate("F-G10")
+async def test_a_search_issue_naming_an_output_is_an_invalid_result() -> None:
+    issue = Issue("provider_unavailable", "an engine did not answer", outputs=("dom",))
+    behaviour = FixtureBehaviour(results=ONE, search_outcome="partial", search_issues=(issue,))
+    envelope = await (await searcher({"alpha": behaviour}))()
+    assert envelope["status"] == "failed"
+    assert envelope["issues"] == [
+        {"code": "internal_error", "message": "the provider failed", "retryable": False, "provider": "alpha"}
+    ]

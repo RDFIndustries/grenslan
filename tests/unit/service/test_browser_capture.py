@@ -878,3 +878,39 @@ async def test_a_clipped_screenshot_keeps_its_provider_issue(tmp_path: Path) -> 
         answer = await r.observe(session_id, ("text", "screenshot"))
     assert [artifact["media_type"] for artifact in answer.artifacts] == ["image/png"]
     assert [(issue.code.value, issue.message) for issue in answer.issues] == [("resource_limit", clipped)]
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_provider_s_reason_for_a_stopped_transfer_replaces_the_core_s_neutral_one(tmp_path: Path) -> None:
+    async def failing() -> AsyncIterator[bytes]:
+        yield DOM[:10]
+        raise RuntimeError("the DOM grew past the staging limit")
+
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.stage(("text/html", failing()))
+        reason = "the rendered DOM is larger than the DOM limit"
+        r.fake.observation_issues = (pc.Issue("resource_limit", reason, outputs=("dom",)),)
+        answer = await r.observe(session_id, ("text", "dom"))
+        assert r.artifacts.store._live == {}
+    assert answer.omitted is True
+    assert answer.page is not None
+    assert answer.page.complete is False
+    assert [(issue.code.value, issue.message) for issue in answer.issues] == [("resource_limit", reason)]
+
+
+@pytest.mark.gate("R-G06")
+async def test_a_stopped_transfer_the_provider_does_not_explain_keeps_the_core_s_neutral_issue(
+    tmp_path: Path,
+) -> None:
+    async def failing() -> AsyncIterator[bytes]:
+        yield DOM[:10]
+        raise RuntimeError("the transfer broke")
+
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.stage(("text/html", failing()))
+        answer = await r.observe(session_id, ("text", "dom"))
+    assert [(issue.code.value, issue.message) for issue in answer.issues] == [
+        ("extraction_failed", "the dom was not kept: its transfer from the browser stopped")
+    ]

@@ -315,8 +315,10 @@ class WebSearchHandler:
 
     @staticmethod
     def _accept(provider_id: str, result: Any) -> _Answer:
-        if not isinstance(result, pc.ProviderResult) or (
-            result.value is not None and not isinstance(result.value, pc.SearchResult)
+        if (
+            not isinstance(result, pc.ProviderResult)
+            or (result.value is not None and not isinstance(result.value, pc.SearchResult))
+            or pc.names_outputs_outside(result.issues)
         ):
             _LOGGER.warning("provider %s: search returned an invalid result", provider_id)
             return _Answer(provider_id, "failed", issues=[_issue("internal_error", "the provider failed", provider_id)])

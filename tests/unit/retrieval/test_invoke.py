@@ -135,7 +135,9 @@ async def test_reported_digest_must_match(tmp_path: Path) -> None:
     assert _codes(answer) == ["integrity_error"]
 
 
-@pytest.mark.parametrize("shape", ["completed_incomplete", "failed_complete", "wrong_url", "no_value", "not_retrieval"])
+@pytest.mark.parametrize(
+    "shape", ["completed_incomplete", "failed_complete", "wrong_url", "no_value", "attributed", "not_retrieval"]
+)
 async def test_completed_with_incomplete_body_is_rejected(tmp_path: Path, shape: str) -> None:
     async def invalid(request: RetrievalRequest, context: ProviderExecutionContext) -> Any:
         issue = (Issue(code="retrieval_failed", message="failed"),)
@@ -147,6 +149,9 @@ async def test_completed_with_incomplete_body_is_rejected(tmp_path: Path, shape:
             return ProviderResult(outcome="completed", value=_result(request, requested_url="https://elsewhere.test/"))
         if shape == "no_value":
             return ProviderResult(outcome="completed", value=None)
+        if shape == "attributed":
+            attributed = (Issue(code="retrieval_failed", message="failed", outputs=("dom",)),)
+            return ProviderResult(outcome="failed", value=None, issues=attributed)
         return {"outcome": "completed"}
 
     answer, _ = await _run(invalid, tmp_path)
