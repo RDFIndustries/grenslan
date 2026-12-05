@@ -2005,3 +2005,29 @@ Each NOT RUN gate is NOT RUN only through its unverified entries:
 - **R-G19:** T-417, for the originals of `browser_screenshot` and direct retrieval (R06) and of `web_open` (R08); T-439–440, for downloads (R06) and retrieved pages (R08); T-497–498, for bytes of `web_open` (R08) and `browser_screenshot` (R06).
 - **R-G22:** T-424, for downloads (R06/R07); T-436, for restart and container replacement (R09/R10); T-439–440, for staging of downloads (R06); T-445, for interactions (R06/R07) and asynchronous browser work (R08/R09).
 - **R-G24:** T-385, for `web_open` (R08) and the SDK and CLI (PRP-006-INTEGRATION), and its other entries unchanged; the new negative shows `browser_observe` listed in capability discovery when an observing provider is configured.
+
+## 16. Deprecated IPv6 address ranges (maintainer decision, 2026-12-04)
+
+The R05.2b review asked whether `https://[::127.0.0.1]/` passes the shared address rule and whether the egress proxy admits it. It did, and so did more. `address_permitted` (`src/grenslan/network/addresses.py`) relied on Python's `is_global`, which accepts three IPv6 ranges that are never public:
+
+- the deprecated IPv4-compatible range `::/96` (RFC 4291 2.5.5.1), such as `::127.0.0.1`, `::169.254.169.254` and `::8.8.8.8`;
+- the IPv4-translated range `::ffff:0:0:0/96` (RFC 2765), used only inside SIIT translators, such as `::ffff:0:7f00:1`;
+- the deprecated site-local range `fec0::/10` (RFC 3879).
+
+Before the fix, the egress proxy opened a tunnel to a listed public name that resolved to any of them (the four new cases of `test_tunnels_outside_the_scope_are_refused_without_connecting` failed). On the validation host a connection to `::127.0.0.1` fails with `ENETUNREACH`, because no IPv4-compatible tunnel route exists; a host with one (`sit0`) or with a translator could carry such an address to an internal one.
+
+The maintainer chose to refuse all three ranges as non-public. The policy is shared, so the change covers direct HTTP, the egress proxy, the browser's proxy and the classification of DNS servers:
+
+- The three ranges are never public, whatever address they carry.
+- IPv4-compatible and IPv4-translated forms are also judged by the IPv4 address they carry, like the IPv4-mapped, NAT64, 6to4 and Teredo forms, so `::169.254.169.254` and `::ffff:0:a9fe:a9fe` are never reachable even for a destination that allows private addresses. `::` and `::1` keep their own meanings.
+
+Tests (`tests/unit/network/test_outbound.py`, `tests/unit/network/test_egress_proxy.py`): the address classes, the embedded-address check for private destinations, names resolving to the new forms denied without connecting, and egress tunnels to them refused without connecting.
+
+| Command (on `ipv6-deprecated-ranges`) | Result |
+|---|---|
+| `.venv/bin/ruff check`, `.venv/bin/ruff format --check`, `.venv/bin/mypy` | all checks passed; 277 files formatted; no issues in 268 source files |
+| `.venv/bin/pytest tests/unit/network -q` | 394 passed, 1 skipped (slow), 357.4 s |
+| `.venv/bin/pytest tests/unit --ignore=tests/unit/network -q` | 2 594 passed, 225.0 s |
+| `.venv/bin/pytest tests/integration -q -m "not browser"` | 213 passed, 2 skipped (slow), 126 deselected, 189.4 s |
+
+The browser gates were not re-run: the browser reaches the network only through the egress proxy, whose new cases run in the network suite above.

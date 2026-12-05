@@ -71,6 +71,8 @@ def tls(tmp_path: Path) -> TlsMaterial:
         "255.255.255.255", "224.0.0.1", "198.18.0.1", "::1", "::", "fe80::1", "fc00::1", "fd00:ec2::254",
         "::ffff:127.0.0.1", "::ffff:169.254.169.254", "64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe", "2002:7f00:1::1",
         "2001:0:4136:e378:8000:63bf:80ff:fffe", "ff02::1",
+        # Deprecated IPv4-compatible, IPv4-translated and site-local forms are never public, whatever they carry.
+        "::127.0.0.1", "::169.254.169.254", "::8.8.8.8", "::ffff:0:7f00:1", "::ffff:0:808:808", "fec0::1",
     ],
 )  # fmt: skip
 def test_non_public_address_classes_are_denied(address: str) -> None:
@@ -80,6 +82,13 @@ def test_non_public_address_classes_are_denied(address: str) -> None:
 @pytest.mark.parametrize("address", ["93.184.215.14", "2606:2800:21f:cb07:6820:80da:af6b:8b2c", "8.8.8.8"])
 def test_public_addresses_are_permitted(address: str) -> None:
     assert address_permitted(ipaddress.ip_address(address))
+
+
+@pytest.mark.parametrize("address", ["::169.254.169.254", "::ffff:0:a9fe:a9fe", "::ffff:0:0:0", "::e000:1"])
+def test_ipv4_compatible_and_translated_forms_are_judged_by_their_ipv4_address_even_for_private_destinations(
+    address: str,
+) -> None:
+    assert not NetworkPolicy.address_allowed(ipaddress.ip_address(address), "any")
 
 
 # URL checks before any connection
@@ -187,6 +196,8 @@ async def test_approved_private_destination_is_reached(server: FixtureServer) ->
         pytest.param(["127.0.0.1"], id="private"),
         pytest.param(["93.184.215.14", "127.0.0.1"], id="one-private-answer"),
         pytest.param(["::ffff:127.0.0.1"], id="mapped"),
+        pytest.param(["::127.0.0.1"], id="ipv4-compatible"),
+        pytest.param(["::ffff:0:7f00:1"], id="ipv4-translated"),
     ],
 )
 async def test_names_resolving_to_private_addresses_are_denied_without_connecting(

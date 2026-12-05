@@ -116,6 +116,10 @@ async def test_bytes_sent_with_the_connect_request_are_forwarded(tmp_path: Path,
         pytest.param("fixture.test:1", {"fixture.test": LOOPBACK}, id="unlisted-port"),
         pytest.param("127.0.0.1:{port}", {}, id="ip-literal"),
         pytest.param("public.test:{port}", {"public.test": LOOPBACK}, id="listed-but-private-address"),
+        pytest.param("public.test:{port}", {"public.test": ["::127.0.0.1"]}, id="ipv4-compatible-loopback"),
+        pytest.param("public.test:{port}", {"public.test": ["::8.8.8.8"]}, id="ipv4-compatible-public"),
+        pytest.param("public.test:{port}", {"public.test": ["::ffff:0:7f00:1"]}, id="ipv4-translated"),
+        pytest.param("public.test:{port}", {"public.test": ["fec0::1"]}, id="site-local"),
     ],
 )
 async def test_tunnels_outside_the_scope_are_refused_without_connecting(
