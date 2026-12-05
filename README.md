@@ -109,7 +109,7 @@ Self-hosting does not imply that public web queries or retrieval requests remain
 
 The adopted architecture and active decision register define the v0.1 implementation baseline. They are intended to reside at `docs/ARCHITECTURE.md` and `docs/DECISION_REGISTER.md` in this repository. Earlier revisions are historical and do not impose additional implementation requirements.
 
-The baseline defines 137 acceptance criteria. Conformance is established only through executed and recorded tests. At the end of the foundation milestone, of the 120 criteria then adopted, 12 were verified, 58 partly demonstrated and 50 not yet tested; the current counts are 16 verified, 84 partly demonstrated and 36 not yet tested ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)). No v0.1 conformance is claimed. `scripts/check.sh` runs the test suite and `scripts/gate-evidence.sh` regenerates the gate evidence.
+The baseline defines 137 acceptance criteria. Conformance is established only through executed and recorded tests. At the end of the foundation milestone, of the 120 criteria then adopted, 12 were verified, 58 partly demonstrated and 50 not yet tested; the current counts are 16 verified, 86 partly demonstrated and 35 not yet tested ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)). No v0.1 conformance is claimed. `scripts/check.sh` runs the test suite and `scripts/gate-evidence.sh` regenerates the gate evidence.
 
 ## License
 

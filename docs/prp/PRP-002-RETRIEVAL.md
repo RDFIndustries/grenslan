@@ -10,7 +10,7 @@
 | Architecture decisions | AD-365 through AD-435 (71) |
 | Architecture acceptance criteria | T-384 through T-520 (137) |
 | Tool Contract | Revision 08; wire 1.0; TC-001 through TC-058 |
-| Provider Contract | Revision 07; internal 1.0; PC-001 through PC-066 |
+| Provider Contract | Revision 08; internal 1.0; PC-001 through PC-066 |
 | Prerequisite | PRP-001-FOUNDATION adopted; supplied handoff reports all 20 foundation gates passed on selected host; formal implementation acceptance and raw evidence review remain prerequisites |
 | Status | Adopted by maintainer, 2026-11-28 |
 | Scope | Direct HTTP(S) acquisition, browser execution, scoped interaction, traversal, isolation, bounded execution and minimum retained-resource delivery |
