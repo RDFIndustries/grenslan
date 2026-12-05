@@ -40,6 +40,7 @@ from grenslan.service.browser_sessions import (
     ENDED_KEPT,
     BrowserLimits,
     BrowserSessionStore,
+    LoginAnswer,
     NavigateAnswer,
     NavigationRequest,
     ObserveAnswer,
@@ -1568,3 +1569,152 @@ async def test_attribution_on_a_created_session_is_an_invalid_result(
     assert [(issue.code, issue.message) for issue in created.issues] == [
         (IssueCode.INTERNAL_ERROR, "the provider returned an invalid result")
     ]
+
+
+# User logins (TC-059)
+
+LOGIN_PASSWORD = "s3ntinel-Passw0rd"  # noqa: S105 - a sentinel, not a credential
+
+
+def may_authenticate(context: InvocationContext) -> bool:
+    return context.user_id != "no-logins"
+
+
+def login_harness(providers_and_fake: Any, *, reach: Authenticator | None = None) -> Harness:
+    h = build(providers_and_fake, reach=reach)
+    h.store = BrowserSessionStore(
+        providers_and_fake[0],
+        limits(),
+        reach=reach,
+        clock=h.clock,
+        wall=lambda: WALL,
+        may_authenticate=may_authenticate,
+    )
+    return h
+
+
+def add_login(h: Harness, session_id: str, context: InvocationContext | None = None) -> LoginAnswer:
+    call = invocation(context or caller(), tool="browser_interact")
+    return h.store.add_login(call, session_id, "https://example.org", "alice", LOGIN_PASSWORD)
+
+
+async def test_the_owner_adds_a_login_and_it_is_found_by_its_id(providers_and_fake: Any) -> None:
+    h = login_harness(providers_and_fake)
+    session_id = await h.open()
+    answer = add_login(h, session_id)
+    assert answer.issue is None
+    assert answer.login is not None
+    assert answer.login.origin == "https://example.org"
+    found = h.store.login(invocation(caller(), tool="browser_interact"), session_id, answer.login.login_id)
+    assert found is answer.login
+
+
+async def test_another_context_s_login_request_answers_not_found(providers_and_fake: Any) -> None:
+    h = login_harness(providers_and_fake)
+    session_id = await h.open()
+    unknown = add_login(h, "bs_" + secrets.token_urlsafe(32))
+    other = add_login(h, session_id, caller(agent="agent-2"))
+    assert unknown.login is None
+    assert other.login is None
+    assert unknown.issue == other.issue
+    assert other.issue is not None
+    assert other.issue.code == IssueCode.NOT_FOUND
+
+
+async def test_a_context_that_may_not_authenticate_answers_not_found(providers_and_fake: Any) -> None:
+    h = login_harness(providers_and_fake)
+    context = caller(user="no-logins")
+    session_id = await h.open(context)
+    answer = add_login(h, session_id, context)
+    assert answer.login is None
+    assert answer.issue == add_login(h, "bs_" + secrets.token_urlsafe(32), context).issue
+
+
+async def test_a_store_without_an_authentication_policy_accepts_no_login(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    answer = add_login(h, session_id)
+    assert answer.login is None
+    assert answer.issue is not None
+    assert answer.issue.code == IssueCode.NOT_FOUND
+
+
+async def test_another_context_cannot_look_up_a_login(providers_and_fake: Any) -> None:
+    h = login_harness(providers_and_fake)
+    session_id = await h.open()
+    login = add_login(h, session_id).login
+    assert login is not None
+    other = invocation(caller(agent="agent-2"), tool="browser_interact")
+    assert h.store.login(other, session_id, login.login_id) is None
+
+
+async def test_an_invalid_login_names_its_field(providers_and_fake: Any) -> None:
+    h = login_harness(providers_and_fake)
+    session_id = await h.open()
+    call = invocation(caller(), tool="browser_interact")
+    answer = h.store.add_login(call, session_id, "http://example.org", "alice", LOGIN_PASSWORD)
+    assert answer.login is None
+    assert answer.field == "origin"
+    assert answer.issue is not None
+    assert answer.issue.code == IssueCode.INVALID_REQUEST
+    assert LOGIN_PASSWORD not in answer.issue.message
+
+
+async def test_closing_the_session_discards_its_logins(providers_and_fake: Any) -> None:
+    h = login_harness(providers_and_fake)
+    session_id = await h.open()
+    login = add_login(h, session_id).login
+    assert login is not None
+    await h.close(session_id)
+    assert h.store.login(invocation(caller(), tool="browser_interact"), session_id, login.login_id) is None
+    assert add_login(h, session_id).login is None
+
+
+async def test_expiry_discards_the_session_s_logins(providers_and_fake: Any) -> None:
+    h = login_harness(providers_and_fake)
+    session_id = await h.open()
+    login = add_login(h, session_id).login
+    assert login is not None
+    h.clock.now += LIFETIME_MS / 1000
+    h.store.expire()
+    assert h.store.login(invocation(caller(), tool="browser_interact"), session_id, login.login_id) is None
+
+
+async def test_revocation_discards_the_session_s_logins(providers_and_fake: Any) -> None:
+    original = credential("a")
+    credentials = CredentialStore([original])
+    h = login_harness(providers_and_fake, reach=Authenticator(credentials))
+    context = caller(instance=None)
+    session_id = await h.open(context, principal=original)
+    login = h.store.add_login(
+        invocation(context, original, tool="browser_interact"), session_id, "https://example.org", "a", "b"
+    ).login
+    assert login is not None
+    credentials.replace([])
+    assert h.store.login(invocation(context, original, tool="browser_interact"), session_id, login.login_id) is None
+
+
+async def test_shutdown_discards_every_session_s_logins(providers_and_fake: Any) -> None:
+    h = login_harness(providers_and_fake)
+    session_id = await h.open()
+    login = add_login(h, session_id).login
+    assert login is not None
+    await h.store.shutdown()
+    assert h.store.login(invocation(caller(), tool="browser_interact"), session_id, login.login_id) is None
+
+
+async def test_losing_browser_authenticate_discards_logins_but_keeps_the_session(providers_and_fake: Any) -> None:
+    permissions = frozenset({"browser_session_create", "browser_session_close", "browser_authenticate"})
+    original = replace(credential("a"), permissions=permissions)
+    credentials = CredentialStore([original])
+    h = login_harness(providers_and_fake, reach=Authenticator(credentials))
+    context = caller(instance=None)
+    session_id = await h.open(context, principal=original)
+    call = invocation(context, original, tool="browser_interact")
+    login = h.store.add_login(call, session_id, "https://example.org", "a", "b").login
+    assert login is not None
+    credentials.replace([credential("a")])
+    assert h.store.login(call, session_id, login.login_id) is None
+    answer = await h.close(session_id, context)
+    assert answer.session is not None
+    assert answer.session.state == "closed"

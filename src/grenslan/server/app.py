@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import ipaddress
+import json
 import logging
 import math
 import re
@@ -57,8 +58,16 @@ from grenslan.server.oauth import AccessTokenValidator
 from grenslan.server.security_events import SecurityEvent, SecurityLog
 from grenslan.service.artifact_tools import DOWNLOAD_PATH
 from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactRefused, ArtifactStore, Delivery
+from grenslan.service.browser_sessions import BrowserSessionStore
 from grenslan.service.context import InvocationContext
-from grenslan.service.dispatch import DispatchKind, DispatchResult, ToolDispatcher, TransferRefused, new_request_id
+from grenslan.service.dispatch import (
+    DispatchKind,
+    DispatchResult,
+    Invocation,
+    ToolDispatcher,
+    TransferRefused,
+    new_request_id,
+)
 from grenslan.service.execution import CancelReason, InvocationCancellation
 from grenslan.service.operations import OperationStore
 
@@ -177,6 +186,84 @@ def _rest_endpoint(
         return _rest_response(result)
 
     return invoke_tool
+
+
+LOGIN_PATH = "/api/v1/browser/sessions/{browser_session_id}/logins"
+LOGIN_MAX_BODY_BYTES = 16 * 1024
+_LOGIN_FIELDS = ("origin", "username", "password")
+_LOGIN_NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no browser session with this ID is available to this context")
+_LOGIN_STATUS = {IssueCode.NOT_FOUND: 404, IssueCode.INVALID_REQUEST: 400, IssueCode.RESOURCE_LIMIT: 409}
+
+
+def _login_refused(issue: Issue) -> Response:
+    request_id = new_request_id()
+    return json_response(_LOGIN_STATUS.get(issue.code, 400), env.failed(request_id, issues=[issue]))
+
+
+def _parse_login(body: bytes) -> tuple[str, str, str] | Issue:
+    """The login's origin, username and password; a malformed body's issue names the field, never a value."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return Issue(IssueCode.INVALID_REQUEST, "the body must be a JSON object", retryable=False)
+    if not isinstance(data, dict):
+        return Issue(IssueCode.INVALID_REQUEST, "the body must be a JSON object", retryable=False)
+    extra = sorted(set(data) - set(_LOGIN_FIELDS))
+    if extra:
+        return Issue(IssueCode.INVALID_REQUEST, "the body has unknown members", retryable=False)
+    values: list[str] = []
+    for name in _LOGIN_FIELDS:
+        value = data.get(name)
+        if not isinstance(value, str):
+            return Issue(IssueCode.INVALID_REQUEST, f"{name} must be a string", retryable=False)
+        values.append(value)
+    return values[0], values[1], values[2]
+
+
+def _login_endpoint(
+    sessions: BrowserSessionStore, authenticator: Authenticator, security: SecurityLog
+) -> Callable[[Request], Awaitable[Response]]:
+    """``POST /api/v1/browser/sessions/{browser_session_id}/logins``: a user's login for a browser session (TC-059).
+
+    Only the session's own context with ``browser_authenticate`` may supply
+    one; every other caller gets the unknown-session answer. The body is read
+    into memory only, never logged, and no answer quotes it. The route is not
+    an MCP tool, so a model cannot supply or read a login.
+    """
+
+    async def add_login(request: Request) -> Response:
+        audit = RequestAudit.for_scope(security, request.scope, "rest")
+        headers = header_values(request.scope)
+        authenticated = authenticate(authenticator, headers, audit)
+        if isinstance(authenticated, Response):
+            return authenticated
+        credential, context = authenticated
+        if not _is_json(headers.get("content-type", [])):
+            return error_response(400, "unsupported_content_type")
+        try:
+            body = await _read_body(request, LOGIN_MAX_BODY_BYTES)
+        except _BodyTooLarge:
+            audit.record(SecurityEvent.REQUEST_TOO_LARGE, principal=credential)
+            return error_response(413, "request_too_large")
+        parsed = _parse_login(body)
+        del body
+        if isinstance(parsed, Issue):
+            return _login_refused(parsed)
+        invocation = Invocation(
+            request_id=new_request_id(),
+            tool="browser_interact",
+            arguments={},
+            context=context,
+            principal=credential,
+            deadline=None,
+        )
+        answer = sessions.add_login(invocation, request.path_params["browser_session_id"], *parsed)
+        del parsed
+        if answer.login is None:
+            return _login_refused(answer.issue or _LOGIN_NOT_FOUND)
+        return json_response(201, {"login_id": answer.login.login_id, "origin": answer.login.origin})
+
+    return add_login
 
 
 def _artifact_headers(delivery: Delivery) -> list[tuple[bytes, bytes]]:
@@ -456,6 +543,7 @@ def create_app(
     transfer_stall_seconds: float | None = None,
     mcp_read_bytes: int | None = None,
     mcp_read_deadline_seconds: float | None = None,
+    sessions: BrowserSessionStore | None = None,
 ) -> ASGIApp:
     """``operations``, when given, runs for the application's lifetime and hosts asynchronous work.
 
@@ -464,6 +552,8 @@ def create_app(
     by MCP ``resources/read`` for artifacts of at most ``mcp_read_bytes``, each
     read ending within ``mcp_read_deadline_seconds`` plus the cancellation grace.
     The download has no total deadline: a large file over a slow link is legitimate.
+
+    ``sessions``, when given, serves the browser login route (TC-059).
     """
     if artifacts is not None and (
         transfer_stall_seconds is None or mcp_read_bytes is None or mcp_read_deadline_seconds is None
@@ -497,6 +587,8 @@ def create_app(
     if artifacts is not None and transfer_stall_seconds is not None:
         download = _ArtifactDownload(dispatcher, authenticator, artifacts, security, transfer_stall_seconds)
         routes.append(Route(DOWNLOAD_PATH + "{artifact_id}", download, methods=["GET"]))
+    if sessions is not None:
+        routes.append(Route(LOGIN_PATH, _login_endpoint(sessions, authenticator, security), methods=["POST"]))
     if authenticator.tokens is not None:
         tokens = authenticator.tokens
         routes.append(Route(tokens.metadata_path, _metadata_endpoint(tokens), methods=["GET"]))

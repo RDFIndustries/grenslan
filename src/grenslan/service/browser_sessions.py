@@ -127,14 +127,18 @@ from grenslan.service.browser_observation import (
     clean,
     without_surrogates,
 )
+from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
 from grenslan.service.execution import CancelReason, InvocationCancellation, cancellation_outcome
+from grenslan.service.logins import Login, LoginRefused, LoginVault
 from grenslan.service.operations import Reach
+from grenslan.service.profiles import AUTHENTICATE_PERMISSION
 
 __all__ = [
     "ENDED_KEPT",
     "BrowserLimits",
     "BrowserSessionStore",
+    "LoginAnswer",
     "NavigateAnswer",
     "NavigationRequest",
     "ObserveAnswer",
@@ -392,6 +396,17 @@ class _Session:
     busy: asyncio.Task[Any] | None = None
     """The provider call of the action in progress on this session; a second action meanwhile is a conflict."""
     busy_cancellation: _Cancellation | None = None
+    logins: LoginVault = field(default_factory=LoginVault)
+    """User logins supplied for this session (TC-059); discarded when it ends or loses its authority."""
+
+
+@dataclass(frozen=True)
+class LoginAnswer:
+    """A supplied login, or why it was refused: ``field`` names an invalid part of the login."""
+
+    login: Login | None = None
+    issue: Issue | None = None
+    field: str | None = None
 
 
 def _failed(issue: Issue, outcome: AnswerOutcome = "failed") -> SessionAnswer:
@@ -522,11 +537,14 @@ class BrowserSessionStore:
         artifacts: ArtifactStore | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
+        may_authenticate: Callable[[InvocationContext], bool] | None = None,
     ) -> None:
         """``clock`` measures lifetimes and expiry; provider deadlines always use ``time.monotonic``.
 
         ``artifacts`` publishes observed DOMs and screenshots; without it they are refused as unavailable.
+        ``may_authenticate`` says whether a context may supply and type user logins (TC-059); without it, none may.
         """
+        self._may_authenticate = may_authenticate
         self._providers = providers
         self._artifacts = artifacts
         self._limits = dict(limits)
@@ -1098,6 +1116,41 @@ class BrowserSessionStore:
             return _STALE
         return handle
 
+    # User logins
+
+    def add_login(
+        self, invocation: Invocation, session_id: str, origin: str, username: str, password: str
+    ) -> LoginAnswer:
+        """Hold a user's login for the caller's own open session (TC-059).
+
+        Every caller that may not supply one gets the same answer as for an unknown session.
+        """
+        self.expire()
+        session = self._login_session(invocation, session_id)
+        if session is None:
+            return LoginAnswer(issue=_NOT_FOUND)
+        try:
+            login = session.logins.add(origin, username, password)
+        except LoginRefused as refused:
+            code = IssueCode.RESOURCE_LIMIT if refused.field is None else IssueCode.INVALID_REQUEST
+            return LoginAnswer(issue=Issue(code, str(refused), retryable=False), field=refused.field)
+        return LoginAnswer(login=login)
+
+    def login(self, invocation: Invocation, session_id: str, login_id: str) -> Login | None:
+        """The login ``login_id`` of the caller's own open session, if the caller may still use logins."""
+        self.expire()
+        session = self._login_session(invocation, session_id)
+        return None if session is None else session.logins.get(login_id)
+
+    def _login_session(self, invocation: Invocation, session_id: str) -> _Session | None:
+        context = invocation.context
+        if self._may_authenticate is None or not self._may_authenticate(context):
+            return None
+        session = self._find(session_id, owner_of(context))
+        if session is None or session.state != _OPEN or session.ending is not None:
+            return None
+        return session
+
     # Close and expiry
 
     async def close(self, invocation: Invocation, session_id: str) -> SessionAnswer:
@@ -1146,6 +1199,7 @@ class BrowserSessionStore:
         self, session: _Session, state: Literal["closed", "expired"], *, request_id: str | None = None
     ) -> asyncio.Task[None]:
         """Start ending ``session`` once; later calls return the same ending."""
+        session.logins.clear()
         if session.ending is None:
             if session.timer is not None:
                 session.timer.cancel()
@@ -1227,6 +1281,8 @@ class BrowserSessionStore:
         if self._reach is None:
             return
         for session in [*self._live.values(), *self._ended.values()]:
+            if not self._reach.still_reaches(session.principal, session.owner, AUTHENTICATE_PERMISSION):
+                session.logins.clear()
             if session.discarded or self._reach.still_reaches(session.principal, session.owner, SESSION_TOOL):
                 continue
             session.discarded = True

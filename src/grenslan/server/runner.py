@@ -81,6 +81,7 @@ from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ToolDispatcher, ToolHandler
 from grenslan.service.operation_tools import OperationCancelHandler, OperationResultsHandler, OperationStatusHandler
 from grenslan.service.operations import OperationStore
+from grenslan.service.profiles import AUTHENTICATE_PERMISSION
 
 DEFAULT_SERVICE_CONFIG = Path("/etc/grenslan/service.yaml")
 DEFAULT_PROVIDER_CONFIG = Path("/etc/grenslan/providers.yaml")
@@ -234,7 +235,13 @@ async def run_service(
                 on_artifacts(artifacts)
             session_limits = browser_limits(validated.providers)
             sessions = BrowserSessionStore(
-                providers, session_limits, reach=validated.authenticator, artifacts=artifacts
+                providers,
+                session_limits,
+                reach=validated.authenticator,
+                artifacts=artifacts,
+                may_authenticate=lambda c: (
+                    policy.permits(c, AUTHENTICATE_PERMISSION) and AUTHENTICATE_PERMISSION in profile
+                ),
             )
             session_note = session_limits_note(providers, session_limits)
             artifact_note = artifacts_note(artifact_settings, artifact_budget)
@@ -322,6 +329,7 @@ async def run_service(
                 transfer_stall_seconds=int(limits["timeout_ms"]) / 1000,
                 mcp_read_bytes=int(limits["max_output_bytes"]),
                 mcp_read_deadline_seconds=int(limits["timeout_ms"]) / 1000,
+                sessions=sessions,
             )
             loop = asyncio.get_running_loop()
             server = _DrainingServer(
