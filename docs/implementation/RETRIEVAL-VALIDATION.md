@@ -2038,7 +2038,7 @@ Requirements implemented: PC-058 as amended by Revision 19 (Provider Contract re
 
 ### 17.1 Behaviour
 
-- **Attribution.** A provider `Issue` carries `outputs`, the requested outputs it explains. A name occurs at most once, and the default is none. Only an observe has a vocabulary, the values of `ObservationRequest.include` (`pc.OBSERVATION_OUTPUTS`).
+- **Attribution.** A provider `Issue` carries `outputs`, the requested outputs it explains. A name occurs at most once, and the default is none. Only an observe has a vocabulary, the outputs its `ObservationRequest.include` requested.
 - **Validation.** The core treats a provider result as invalid (`internal_error`, "the provider returned an invalid result") when any of its issues names something outside that vocabulary or not requested by the call. This holds for any outcome of a browser session create, navigate or observe, a search and a direct retrieval (`pc.names_outputs_outside`), which have no vocabulary except observe's. A failed observe whose issue names a requested output is answered as before; the attribution goes unused because there is no observation.
 - **One issue per undelivered output.** For each requested output that is not delivered, `BrowserSessionStore._observe_answer` and `CaptureStaging` report exactly one explanation, in this order:
   1. the core's own refusal of the output (a store refusal recorded at staging, or the release for a page found at another address);
@@ -2049,6 +2049,7 @@ Requirements implemented: PC-058 as amended by Revision 19 (Provider Contract re
 
   A provider issue whose named outputs the core all refused is not reported. One that also names an output the core did not refuse is kept. Two provider issues naming the same output are both kept, and no fallback is added. A provider issue naming a delivered output, such as a clipped screenshot, is kept.
 - **Completeness.** Whether the page counts as completely observed no longer depends on the core having added an issue of its own: `CaptureStaging.unkept_outputs` records every undelivered output, whatever issue explains it.
+- **Omitted.** The answer is `omitted` when the observation was cut, when the core refused an output for a limit or a failed transfer, or when a provider issue still reported has a code that leaves content out (`resource_limit`, `unsupported_capability`, `extraction_failed`). A provider issue the core's own refusal replaced does not count: on a moved page, a clipped screenshot's `resource_limit` issue is dropped with the screenshot, and the answer is not `omitted`.
 - **Reference controller.** It names the DOM for a DOM that could not be serialized, had no root or exceeded the staging limit, and the screenshot for one that could not be sized, taken or was clipped. For a page that could not be extracted, it names the requested content parts and the screenshot, which is sized from the extraction. Frames, undetermined shadow roots, popups, timeouts and lost browsers name nothing.
 - **Public shape.** The public issue is unchanged: `outputs` is not serialized, and the core assigns `provider`.
 
@@ -2065,6 +2066,7 @@ Requirements implemented: PC-058 as amended by Revision 19 (Provider Contract re
   - a provider issue still explaining an unrefused output is kept;
   - on a moved page, provider issues for released outputs are dropped, and no fallback is added for an explained output;
   - a clipped screenshot keeps its provider issue.
+  - a dropped provider issue does not mark the answer `omitted`.
 - **Stopped transfers** (`test_browser_capture.py`): the provider's reason replaces the core's neutral issue, and the neutral issue stays when the provider gives none.
 - **Other operations**: an issue naming an output makes a created session (`test_browser_sessions.py`), a search (`tests/unit/search/test_web_search.py`) and a direct retrieval (`tests/unit/retrieval/test_invoke.py`) invalid.
 - **Controller** (`tests/unit/browser/test_controller.py`): the attribution of each issue site, and only the requested parts for an unextracted page.

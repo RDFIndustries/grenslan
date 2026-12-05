@@ -1004,7 +1004,7 @@ class BrowserSessionStore:
                 session.elements[element_id] = handle
                 elements.append(replace(element, element_id=element_id))
 
-        omitted = bool(cleaned.cut) or any(issue.code in _OMITTING_CODES for issue in issues)
+        omitted = bool(cleaned.cut)
         if cleaned.cut:
             issues += (
                 Issue(
@@ -1026,6 +1026,7 @@ class BrowserSessionStore:
         artifacts: tuple[dict[str, Any], ...] = ()
         capture: dict[str, Any] | None = None
         unkept = False
+        kept_provider_issues = provider_issues
         if staging is not None:
             if observed.page.url != staging.final_url:
                 unkept_issues = staging.moved(provider_id=provider_id, explained=explained)
@@ -1043,13 +1044,16 @@ class BrowserSessionStore:
                     for index, issue in enumerate(result.issues)
                     if issue.outputs and set(issue.outputs) <= refused
                 }
-                issues = (
-                    tuple(issue for index, issue in enumerate(provider_issues) if index not in superseded)
-                    + issues[len(provider_issues) :]
+                kept_provider_issues = tuple(
+                    issue for index, issue in enumerate(provider_issues) if index not in superseded
                 )
+                issues = kept_provider_issues + issues[len(provider_issues) :]
             # An output the core refused for a limit or a failed transfer was not reported, as when the provider
             # refuses it.
             omitted = omitted or any(issue.code in _OMITTING_CODES for issue in staging.refusals)
+        # Only a provider issue still reported marks the answer omitted: one the core's own refusal replaced says
+        # nothing about what the caller receives.
+        omitted = omitted or any(issue.code in _OMITTING_CODES for issue in kept_provider_issues)
         complete = observed.page.complete and not omitted and not cleaned.missing and not unkept
         if not complete and not issues:
             issues = (Issue(IssueCode.EXTRACTION_FAILED, "the page was not completely observed", provider=provider_id),)

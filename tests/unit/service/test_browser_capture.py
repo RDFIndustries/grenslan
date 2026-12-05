@@ -857,6 +857,21 @@ async def test_a_moved_page_drops_provider_issues_for_released_outputs(tmp_path:
 
 
 @pytest.mark.gate("R-G06")
+async def test_a_dropped_provider_issue_does_not_mark_the_answer_omitted(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.fake.observation = default_observation(MOVED)
+        r.stage(("image/png", stream(PNG)))
+        clipped = "the screenshot was clipped to 100 by 100 pixels"
+        r.fake.observation_issues = (pc.Issue("resource_limit", clipped, outputs=("screenshot",)),)
+        answer = await r.observe(session_id, ("text", "screenshot"))
+    assert codes(answer) == ["retrieval_failed"]
+    assert answer.omitted is False
+    assert answer.page is not None
+    assert answer.page.complete is False
+
+
+@pytest.mark.gate("R-G06")
 async def test_a_moved_page_leaves_no_fallback_for_an_output_the_provider_explained(tmp_path: Path) -> None:
     async with rig(tmp_path) as r:
         session_id = await r.open()

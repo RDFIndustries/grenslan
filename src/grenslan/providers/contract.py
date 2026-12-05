@@ -515,11 +515,6 @@ class BrowserPage:
     downloads: tuple[BrowserDownload, ...] = ()
 
 
-ObservationOutput: TypeAlias = Literal["text", "headings", "links", "elements", "dom", "screenshot"]
-OBSERVATION_OUTPUTS = frozenset(get_args(ObservationOutput))
-"""The outputs an observation may be asked for, and so the names its issues may attribute (PC-058)."""
-
-
 @dataclass(frozen=True, slots=True)
 class ObservationRequest:
     session: Identifier

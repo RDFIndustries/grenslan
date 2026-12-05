@@ -6,7 +6,6 @@ import pytest
 
 from grenslan.providers.contract import (
     MAX_ISSUE_MESSAGE_CHARS,
-    OBSERVATION_OUTPUTS,
     ConstraintDisposition,
     Discovery,
     Issue,
@@ -188,7 +187,3 @@ def test_an_issue_names_each_output_at_most_once() -> None:
 
 def test_an_issue_without_outputs_names_none() -> None:
     assert Issue("timeout", "m").outputs == ()
-
-
-def test_the_observation_outputs_are_the_include_values() -> None:
-    assert frozenset({"text", "headings", "links", "elements", "dom", "screenshot"}) == OBSERVATION_OUTPUTS
