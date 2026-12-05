@@ -65,7 +65,7 @@ required-version = ">=0.13.10,<0.14"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tests/support", "scripts"]
+pythonpath = ["tests/support", "scripts", "examples/clients"]
 addopts = ["--strict-markers", "--strict-config", "-ra", "-p", "pytester"]
 markers = [
     "integration: starts a real local HTTPS server",
@@ -98,4 +98,4 @@ known-local-folder = ["minimal_requests", "config_fixtures", "tls_fixtures", "in
 [tool.mypy]
 python_version = "3.15"
 strict = true
-files = ["src", "tests", "scripts"]
+files = ["src", "tests", "scripts", "examples"]
