@@ -41,7 +41,11 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Literal, cast
+
+from grenslan.providers.contract import ElementFacts, FormFacts
+from grenslan.providers.effects import PAYMENT_MARKERS
 
 # At most this many headings, links and elements are reported. One more is collected, so the core can tell that
 # a page had more than it may report.
@@ -68,13 +72,21 @@ ROLE_ACTIONS: Mapping[str, tuple[str, ...]] = {
     "switch": ("click",),
     "option": (),
     "menuitem": (),
-    "tab": (),
+    "tab": ("click",),
 }
 
 _HEADING_LEVELS = range(1, 7)
 
 # The non-enumerable property of a listed element's wrapper that holds the element.
 ELEMENT_PROPERTY = "element"
+
+# An element's facts, which the core classifies its actions by, are bounded here whatever the page sent: names
+# and IDs to FACT_NAME_CHARS characters, other strings to FACT_STRING_CHARS, a select's options to FACT_OPTIONS
+# values. A form's fields are examined up to FORM_FIELDS_SCANNED of them.
+FACT_NAME_CHARS = 256
+FACT_STRING_CHARS = 2048
+FACT_OPTIONS = 500
+FORM_FIELDS_SCANNED = 1000
 
 # Called with Runtime.callFunctionOn in the isolated world, with one argument {max_chars, limit}. It returns
 # {data, nodes}: data is plain JSON, read back by value; nodes are the wrappers of the listed elements, aligned
@@ -84,6 +96,9 @@ EXTRACTION_SCRIPT = (
   const ROLE_ACTIONS = __ROLE_ACTIONS__;
   const STRING_CHARS = __STRING_CHARS__;
   const OPEN_SHADOW_MAX_NODES = __OPEN_SHADOW_MAX_NODES__;
+  const PAYMENT_MARKERS = __PAYMENT_MARKERS__;
+  const FACT_OPTIONS = __FACT_OPTIONS__;
+  const FORM_FIELDS_SCANNED = __FORM_FIELDS_SCANNED__;
   const INPUT_ROLES = {
     text: "textbox", email: "textbox", tel: "textbox", url: "textbox", password: "textbox",
     search: "searchbox", checkbox: "checkbox", radio: "radio",
@@ -107,6 +122,7 @@ EXTRACTION_SCRIPT = (
       case "button": return "button";
       case "select": return "combobox";
       case "textarea": return "textbox";
+      case "summary": return "button";
       case "input": return Object.hasOwn(INPUT_ROLES, el.type) ? INPUT_ROLES[el.type] : null;
       default: return null;
     }
@@ -138,6 +154,45 @@ EXTRACTION_SCRIPT = (
     }
     return null;
   };
+  const attr = (el, name) => cut(el.getAttribute(name));
+  const isPayment = (el) => {
+    const tokens = (el.getAttribute("autocomplete") || "").toLowerCase().trim().split(/\\s+/);
+    if (tokens.some((token) => token.startsWith("cc-"))) return true;
+    const values = [el.getAttribute("type"), el.getAttribute("name"), el.id].map((v) => (v || "").toLowerCase());
+    return values.some((value) => PAYMENT_MARKERS.some((marker) => value.includes(marker)));
+  };
+  const formFacts = (form) => {
+    const fields = Array.from(form.elements).slice(0, FORM_FIELDS_SCANNED);
+    return {
+      method: form.method,
+      action_url: cut(form.action),
+      has_textarea: form.querySelector("textarea") !== null,
+      has_contenteditable: form.querySelector('[contenteditable]:not([contenteditable="false"])') !== null,
+      has_payment_field: fields.some((field) => field instanceof HTMLElement && isPayment(field)),
+      has_file_field: fields.some((field) => field instanceof HTMLInputElement && field.type === "file"),
+      has_password_field: fields.some((field) => isPassword(field)),
+    };
+  };
+  const factsOf = (el) => {
+    const form = el.form instanceof HTMLFormElement ? el.form : el.closest("form");
+    return {
+      tag: el.localName,
+      frame_origin: cut(location.origin),
+      input_type: el instanceof HTMLInputElement ? el.type : null,
+      autocomplete: attr(el, "autocomplete"),
+      name: attr(el, "name"),
+      element_id: el.id ? cut(el.id) : null,
+      href: el instanceof HTMLAnchorElement && el.hasAttribute("href") ? cut(el.href) : null,
+      aria_expanded: el.hasAttribute("aria-expanded"),
+      is_submit:
+        (el instanceof HTMLButtonElement && el.type === "submit") ||
+        (el instanceof HTMLInputElement && (el.type === "submit" || el.type === "image")),
+      form: form instanceof HTMLFormElement ? formFacts(form) : null,
+      options: el instanceof HTMLSelectElement
+        ? Array.from(el.options).slice(0, FACT_OPTIONS).map((option) => cut(option.value))
+        : [],
+    };
+  };
   const textFor = (el, role) => {
     if (isPassword(el)) return null;
     if (el instanceof HTMLInputElement) {
@@ -166,7 +221,7 @@ EXTRACTION_SCRIPT = (
   }
   const elements = [];
   const nodes = [];
-  for (const el of document.querySelectorAll("a[href], button, input, select, textarea, [role]")) {
+  for (const el of document.querySelectorAll("a[href], button, input, select, textarea, summary, [role]")) {
     if (elements.length >= limit) break;
     if (!(el instanceof HTMLElement)) continue;
     const password = isPassword(el);
@@ -178,6 +233,7 @@ EXTRACTION_SCRIPT = (
       text: cut(textFor(el, role)),
       actions: ROLE_ACTIONS[role].slice(),
       password,
+      facts: factsOf(el),
     });
     nodes.push(wrap(el));
   }
@@ -216,6 +272,9 @@ EXTRACTION_SCRIPT = (
 }""".replace("__ROLE_ACTIONS__", json.dumps({role: list(actions) for role, actions in ROLE_ACTIONS.items()}))
     .replace("__STRING_CHARS__", str(STRING_CHARS))
     .replace("__OPEN_SHADOW_MAX_NODES__", str(OPEN_SHADOW_SEARCH_MAX_NODES))
+    .replace("__PAYMENT_MARKERS__", json.dumps(list(PAYMENT_MARKERS)))
+    .replace("__FACT_OPTIONS__", str(FACT_OPTIONS))
+    .replace("__FORM_FIELDS_SCANNED__", str(FORM_FIELDS_SCANNED))
     .replace("__ELEMENT_PROPERTY__", ELEMENT_PROPERTY)
 )
 
@@ -261,6 +320,8 @@ class Extraction:
     elements: tuple[tuple[int, str, str | None, str | None, tuple[str, ...]], ...]
     # The document's scroll width and height in CSS pixels; None when the page did not report a valid size.
     size: tuple[int, int] | None = None
+    # The facts of each element that reported them, by its node index.
+    facts: Mapping[int, ElementFacts] = field(default_factory=dict)
 
 
 def screenshot_clip(
@@ -340,6 +401,97 @@ def _element(index: int, entry: object) -> tuple[int, str, str | None, str | Non
     return index, role, name, text, actions
 
 
+_INVALID = object()
+_FORM_METHODS = frozenset({"get", "post", "dialog"})
+_FORM_FLAGS = ("has_textarea", "has_contenteditable", "has_payment_field", "has_file_field", "has_password_field")
+
+
+def _fact_str(value: object, limit: int) -> tuple[bool, str | None]:
+    """Whether ``value`` is a string or None, and the string cut to ``limit`` characters."""
+    if value is None:
+        return True, None
+    if isinstance(value, str):
+        return True, value[:limit]
+    return False, None
+
+
+def _form_facts(value: object) -> FormFacts | object | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        return _INVALID
+    method = value.get("method")
+    valid, action_url = _fact_str(value.get("action_url"), FACT_STRING_CHARS)
+    flags = [value.get(name) for name in _FORM_FLAGS]
+    if method not in _FORM_METHODS or not valid or action_url is None or not all(type(f) is bool for f in flags):
+        return _INVALID
+    return FormFacts(cast("Literal['get', 'post', 'dialog', 'other']", method), action_url, *cast("list[bool]", flags))
+
+
+def _facts(value: object) -> ElementFacts | object | None:
+    """An element's reported facts, bounded; None when it reported none, ``_INVALID`` when they are malformed."""
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        return _INVALID
+    tag, origin = value.get("tag"), value.get("frame_origin")
+    if not isinstance(tag, str) or not isinstance(origin, str):
+        return _INVALID
+    strings = {
+        "input_type": _fact_str(value.get("input_type"), FACT_STRING_CHARS),
+        "autocomplete": _fact_str(value.get("autocomplete"), FACT_STRING_CHARS),
+        "name": _fact_str(value.get("name"), FACT_NAME_CHARS),
+        "element_id": _fact_str(value.get("element_id"), FACT_NAME_CHARS),
+        "href": _fact_str(value.get("href"), FACT_STRING_CHARS),
+    }
+    expanded, submit, options = value.get("aria_expanded"), value.get("is_submit"), value.get("options", [])
+    if not all(valid for valid, _ in strings.values()) or type(expanded) is not bool or type(submit) is not bool:
+        return _INVALID
+    if not isinstance(options, list) or not all(isinstance(option, str) for option in options[:FACT_OPTIONS]):
+        return _INVALID
+    form = _form_facts(value.get("form"))
+    if form is _INVALID:
+        return _INVALID
+    return ElementFacts(
+        tag=tag[:FACT_NAME_CHARS],
+        frame_origin=origin[:FACT_STRING_CHARS],
+        input_type=strings["input_type"][1],
+        autocomplete=strings["autocomplete"][1],
+        name=strings["name"][1],
+        element_id=strings["element_id"][1],
+        href=strings["href"][1],
+        aria_expanded=expanded,
+        is_submit=submit,
+        form=cast("FormFacts | None", form),
+        options=tuple(option[:FACT_STRING_CHARS] for option in options[:FACT_OPTIONS]),
+    )
+
+
+def _elements(
+    entries: list[object],
+) -> tuple[tuple[tuple[int, str, str | None, str | None, tuple[str, ...]], ...], dict[int, ElementFacts]]:
+    """The well-formed elements, and the facts of those that reported them; malformed facts drop the element.
+
+    An element that is not an ``input`` is never fillable: a ``textarea`` or an editable region takes comments
+    and messages, which are never filled.
+    """
+    found: list[tuple[int, str, str | None, str | None, tuple[str, ...]]] = []
+    facts: dict[int, ElementFacts] = {}
+    for index, entry in enumerate(entries):
+        element = _element(index, entry)
+        if element is None:
+            continue
+        reported = _facts(entry.get("facts")) if isinstance(entry, Mapping) else None
+        if reported is _INVALID:
+            continue
+        if isinstance(reported, ElementFacts):
+            facts[index] = reported
+            if reported.tag != "input":
+                element = (*element[:4], tuple(action for action in element[4] if action != "fill"))
+        found.append(element)
+    return tuple(found), facts
+
+
 def parse_extraction(data: object) -> Extraction | None:
     """The extraction's data as an ``Extraction``, or None when it is not the expected mapping.
 
@@ -354,15 +506,15 @@ def parse_extraction(data: object) -> Extraction | None:
         return None
     if not isinstance(headings, list) or not isinstance(links, list) or not isinstance(elements, list):
         return None
+    parsed_elements, element_facts = _elements(elements[:COLLECT_LIMIT])
     return Extraction(
         title=title,
         text=text,
         headings=tuple(found for found in map(_heading, headings[:COLLECT_LIMIT]) if found is not None),
         links=tuple(found for found in map(_link, links[:COLLECT_LIMIT]) if found is not None),
-        elements=tuple(
-            found for found in (_element(i, e) for i, e in enumerate(elements[:COLLECT_LIMIT])) if found is not None
-        ),
+        elements=parsed_elements,
         size=_size(data.get("size")),
+        facts=element_facts,
     )
 
 

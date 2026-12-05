@@ -9,10 +9,15 @@ from __future__ import annotations
 import math
 from typing import Any
 
+import pytest
+
 from grenslan.browser.observation import (
     COLLECT_LIMIT,
     ELEMENT_PROPERTY,
     EXTRACTION_SCRIPT,
+    FACT_NAME_CHARS,
+    FACT_OPTIONS,
+    FACT_STRING_CHARS,
     MAX_ITEMS,
     OPEN_SHADOW_SEARCH_MAX_NODES,
     ROLE_ACTIONS,
@@ -21,6 +26,8 @@ from grenslan.browser.observation import (
     parse_extraction,
     screenshot_clip,
 )
+from grenslan.providers.contract import ElementFacts, FormFacts
+from grenslan.service.interaction_policy import PAYMENT_MARKERS
 
 
 def payload(**overrides: Any) -> dict[str, Any]:
@@ -42,7 +49,7 @@ def test_the_bounds_and_the_role_table() -> None:
         "switch": ("click",),
         "option": (),
         "menuitem": (),
-        "tab": (),
+        "tab": ("click",),
     }
 
 
@@ -86,7 +93,7 @@ def test_actions_are_limited_to_the_role_table() -> None:
         payload(
             elements=[
                 {"role": "link", "name": "L", "text": "L", "actions": ["click", "fill"], "password": False},
-                {"role": "tab", "name": "T", "text": "T", "actions": ["click"], "password": False},
+                {"role": "menuitem", "name": "M", "text": "M", "actions": ["click"], "password": False},
             ]
         )
     )
@@ -222,3 +229,154 @@ def test_each_listed_element_is_wrapped_in_a_plain_object_under_a_non_enumerable
     ) in EXTRACTION_SCRIPT
     assert "nodes.push(wrap(el));" in EXTRACTION_SCRIPT
     assert "nodes.push(el)" not in EXTRACTION_SCRIPT
+
+
+FORM = {
+    "method": "get",
+    "action_url": "https://example.org/search",
+    "has_textarea": False,
+    "has_contenteditable": False,
+    "has_payment_field": False,
+    "has_file_field": False,
+    "has_password_field": False,
+}
+
+
+def raw_facts(**changes: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "tag": "input",
+        "frame_origin": "https://example.org",
+        "input_type": "search",
+        "autocomplete": None,
+        "name": "q",
+        "element_id": None,
+        "href": None,
+        "aria_expanded": False,
+        "is_submit": False,
+        "form": dict(FORM),
+        "options": [],
+    }
+    data.update(changes)
+    return data
+
+
+def element_entry(role: str = "searchbox", **facts: Any) -> dict[str, Any]:
+    return {
+        "role": role,
+        "name": "Search",
+        "text": "",
+        "actions": ["fill", "press", "click", "select"],
+        "password": False,
+        "facts": raw_facts(**facts),
+    }
+
+
+def test_facts_are_parsed_for_each_element() -> None:
+    parsed = parse_extraction(payload(elements=[element_entry()]))
+    assert parsed is not None
+    assert parsed.facts == {
+        0: ElementFacts(
+            tag="input",
+            frame_origin="https://example.org",
+            input_type="search",
+            name="q",
+            form=FormFacts(
+                method="get",
+                action_url="https://example.org/search",
+                has_textarea=False,
+                has_contenteditable=False,
+                has_payment_field=False,
+                has_file_field=False,
+                has_password_field=False,
+            ),
+        )
+    }
+
+
+def test_an_element_without_facts_has_none() -> None:
+    parsed = parse_extraction(
+        payload(elements=[{"role": "button", "name": "b", "text": None, "actions": ["click"], "password": False}])
+    )
+    assert parsed is not None
+    assert parsed.facts == {}
+    assert len(parsed.elements) == 1
+
+
+def test_textarea_elements_are_not_fillable() -> None:
+    parsed = parse_extraction(payload(elements=[element_entry("textbox", tag="textarea", input_type=None)]))
+    assert parsed is not None
+    assert parsed.elements[0][4] == ("press",)
+
+
+def test_an_editable_region_is_not_fillable() -> None:
+    parsed = parse_extraction(payload(elements=[element_entry("textbox", tag="div", input_type=None, form=None)]))
+    assert parsed is not None
+    assert parsed.elements[0][4] == ("press",)
+
+
+def test_tabs_are_clickable() -> None:
+    entry = {**element_entry("tab", tag="button", input_type=None, form=None), "actions": ["click"]}
+    parsed = parse_extraction(payload(elements=[entry]))
+    assert parsed is not None
+    assert parsed.elements[0][4] == ("click",)
+
+
+def test_oversize_facts_are_truncated() -> None:
+    long_href = "https://example.org/" + "a" * 5000
+    parsed = parse_extraction(
+        payload(
+            elements=[
+                element_entry(
+                    "combobox",
+                    tag="select",
+                    input_type=None,
+                    name="n" * 1000,
+                    element_id="i" * 1000,
+                    href=long_href,
+                    autocomplete="x" * 5000,
+                    options=["o" * 5000] * (FACT_OPTIONS + 100),
+                )
+            ]
+        )
+    )
+    assert parsed is not None
+    found = parsed.facts[0]
+    assert found.name == "n" * FACT_NAME_CHARS
+    assert found.element_id == "i" * FACT_NAME_CHARS
+    assert found.href == long_href[:FACT_STRING_CHARS]
+    assert found.autocomplete == "x" * FACT_STRING_CHARS
+    assert len(found.options) == FACT_OPTIONS
+    assert found.options[0] == "o" * FACT_STRING_CHARS
+    assert (FACT_NAME_CHARS, FACT_STRING_CHARS, FACT_OPTIONS) == (256, 2048, 500)
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [
+        "not a mapping",
+        raw_facts(tag=5),
+        raw_facts(frame_origin=None),
+        raw_facts(aria_expanded="yes"),
+        raw_facts(is_submit=1),
+        raw_facts(options="a,b"),
+        raw_facts(options=[1, 2]),
+        raw_facts(form="form"),
+        raw_facts(form={**FORM, "method": "put"}),
+        raw_facts(form={**FORM, "has_textarea": "no"}),
+        raw_facts(form={key: value for key, value in FORM.items() if key != "action_url"}),
+    ],
+)
+def test_facts_of_the_wrong_shape_drop_the_element(facts: Any) -> None:
+    entry = {**element_entry(), "facts": facts}
+    good = element_entry()
+    parsed = parse_extraction(payload(elements=[entry, good]))
+    assert parsed is not None
+    assert [element[0] for element in parsed.elements] == [1]
+    assert set(parsed.facts) == {1}
+
+
+def test_the_script_reads_facts_and_lists_summaries_as_buttons() -> None:
+    assert 'case "summary": return "button";' in EXTRACTION_SCRIPT
+    assert "facts: factsOf(el)" in EXTRACTION_SCRIPT
+    for marker in PAYMENT_MARKERS:
+        assert f'"{marker}"' in EXTRACTION_SCRIPT

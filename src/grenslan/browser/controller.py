@@ -1244,7 +1244,9 @@ class PlaywrightController:
                     continue
                 element_id = f"{state.page_state}:e{len(mapped) + 1}"
                 mapped[element_id] = wrappers[node_index]
-                elements.append(Element(element_id, role, name, text, cast("Any", actions)))
+                elements.append(
+                    Element(element_id, role, name, text, cast("Any", actions), parsed.facts.get(node_index))
+                )
             if mapped:
                 self._elements[handle] = mapped
         return Observation(

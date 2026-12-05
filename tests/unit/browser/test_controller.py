@@ -48,6 +48,7 @@ from grenslan.providers.contract import (
     BrowserController,
     BrowserProfile,
     BrowserSessionRequest,
+    ElementFacts,
     EngineHandle,
     Heading,
     InteractionRequest,
@@ -423,7 +424,14 @@ def extraction() -> dict[str, Any]:
         "links": [{"href": "/next", "resolved": f"{ALLOWED}/next", "text": "Next"}],
         "elements": [
             {"role": "link", "name": "Next", "text": "Next", "actions": ["click"], "password": False},
-            {"role": "button", "name": "Go", "text": "Go", "actions": ["click"], "password": False},
+            {
+                "role": "button",
+                "name": "Go",
+                "text": "Go",
+                "actions": ["click"],
+                "password": False,
+                "facts": {"tag": "button", "frame_origin": ALLOWED, "aria_expanded": False, "is_submit": False},
+            },
         ],
         "size": [1024, 2000],
         "open_shadow_root": False,
@@ -1362,6 +1370,7 @@ async def test_observe_reports_the_page_s_title_text_headings_links_and_elements
         (f"{state.page_state}:e2", "button", "Go", "Go", ("click",)),
     ]
     assert controller._elements["h1"] == {f"{state.page_state}:e1": "wrapper-1", f"{state.page_state}:e2": "wrapper-2"}
+    assert [e.facts for e in observed.elements] == [None, ElementFacts(tag="button", frame_origin=ALLOWED)]
     assert observed.staged == ()
     # The session that holds the handles stays attached while they are the current page state's.
     assert kept_session(controller) is page.cdp_sessions[0]
