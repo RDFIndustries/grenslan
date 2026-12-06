@@ -24,6 +24,8 @@ from grenslan.browser.controller import (
     CONTROLLER_ID,
     ERROR_PAGE_WAIT_S,
     IDENTITY_URL,
+    LOGIN_DOM_MESSAGE,
+    LOGIN_SCREENSHOT_MESSAGE,
     SUPPORTED_ENGINES,
     SUPPORTED_PROFILE_PROPERTIES,
     TITLE_CHARS,
@@ -32,6 +34,7 @@ from grenslan.browser.controller import (
     UNOBSERVED_MESSAGE,
     PlaywrightController,
     context_options,
+    utf16_length,
 )
 from grenslan.browser.engine import ChromiumEngine
 from grenslan.browser.observation import (
@@ -1500,7 +1503,7 @@ async def test_extraction_runs_in_the_isolated_world_of_the_main_frame() -> None
     script = next(params for method, params in cdp.sent if method == "Runtime.callFunctionOn")
     assert script["functionDeclaration"] == EXTRACTION_SCRIPT
     assert script["executionContextId"] == 7
-    assert script["arguments"] == [{"value": {"max_chars": 500, "limit": COLLECT_LIMIT}}]
+    assert script["arguments"] == [{"value": {"max_chars": 500, "limit": COLLECT_LIMIT, "withhold_values": 0}}]
     assert script["objectGroup"] == "grenslan-observe"
     assert script["returnByValue"] is False
     # Nothing runs in the page's own world, and nothing is evaluated by expression.
@@ -2125,6 +2128,42 @@ async def test_the_dom_is_staged_as_text_html_in_slices_of_64_ki_units() -> None
     assert page.cdp_sessions[-1].detached is True
     assert result.value.staged[0].staged.size_bytes == len(page.dom_html.encode())
     assert page.screenshots == []
+
+
+async def test_no_dom_or_screenshot_is_captured_while_a_typed_login_is_on_the_page() -> None:
+    """A page can copy a typed value into the document (a React input's value attribute), so neither the
+    serialized DOM nor a picture of the page is taken while a login typed into it is there."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    controller._typed_logins.add("h1")
+    resources = CollectingResources()
+    result = await controller.observe(observation(("text", "dom", "screenshot")), execution(resources=resources))
+
+    assert result.value is not None
+    assert result.value.staged == ()
+    assert resources.staged == []
+    assert page.dom_calls == []
+    assert page.screenshots == []
+    refused = [(issue.code, issue.message, issue.outputs) for issue in result.issues if issue.outputs]
+    assert refused == [
+        ("unsupported_capability", LOGIN_DOM_MESSAGE, ("dom",)),
+        ("unsupported_capability", LOGIN_SCREENSHOT_MESSAGE, ("screenshot",)),
+    ]
+
+
+async def test_field_values_are_withheld_from_the_extraction_while_a_typed_login_is_on_the_page() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    controller._typed_logins.add("h1")
+    await controller.observe(observation(max_chars=500), execution())
+    script = next(params for method, params in page.cdp_sessions[0].sent if method == "Runtime.callFunctionOn")
+    assert script["arguments"] == [{"value": {"max_chars": 500, "limit": COLLECT_LIMIT, "withhold_values": 1}}]
+
+
+def test_the_typed_length_counts_utf_16_units_as_the_page_does() -> None:
+    assert utf16_length("abc") == 3
+    assert utf16_length("p\N{GRINNING FACE}w") == 4
+    assert utf16_length("\N{LATIN SMALL LETTER E WITH ACUTE}") == 1
 
 
 async def test_nothing_is_staged_for_what_was_not_asked_for() -> None:

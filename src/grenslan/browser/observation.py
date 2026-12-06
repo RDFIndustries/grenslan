@@ -184,9 +184,10 @@ _FACT_HELPERS = (
 )
 """The functions that read an element's facts, shared by the extraction and the actions so both read them alike."""
 
-# Called with Runtime.callFunctionOn in the isolated world, with one argument {max_chars, limit}. It returns
-# {data, nodes}: data is plain JSON, read back by value; nodes are the wrappers of the listed elements, aligned
-# with data.elements, read back by reference so the controller can keep each wrapper as the element's handle.
+# Called with Runtime.callFunctionOn in the isolated world, with one argument {max_chars, limit,
+# withhold_values}; with withhold_values no field's value is read. It returns {data, nodes}: data is plain JSON,
+# read back by value; nodes are the wrappers of the listed elements, aligned with data.elements, read back by
+# reference so the controller can keep each wrapper as the element's handle.
 EXTRACTION_SCRIPT = (
     """function (args) {
   const ROLE_ACTIONS = __ROLE_ACTIONS__;
@@ -236,6 +237,7 @@ __FACT_HELPERS__  const INPUT_ROLES = {
   };
   const textFor = (el, role) => {
     if (isPassword(el) || inLoginForm(el)) return null;
+    if (args.withhold_values && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return null;
     if (el instanceof HTMLInputElement) {
       return VALUE_NAMED.includes(el.type) || role === "textbox" || role === "searchbox" ? el.value : null;
     }

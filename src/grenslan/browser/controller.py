@@ -176,6 +176,7 @@ ERROR_PAGE_PREFIX = "chrome-error:"
 # After an action, the page is given this long to start a navigation or change before its effect is read.
 SETTLE_S = 0.5
 LOGIN_SCREENSHOT_MESSAGE = "a screenshot is not taken while a login typed into the page is on it"
+LOGIN_DOM_MESSAGE = "the DOM is not captured while a login typed into the page is on it"
 UNCERTAIN_MESSAGE = "the action's effect is uncertain: {reason}"
 STALE_STATE_MESSAGE = "the page state is no longer the session's current page state"
 STALE_ELEMENT_MESSAGE = "the element is no longer the one observed; observe the page again"
@@ -671,6 +672,11 @@ async def _chunks(data: bytes) -> AsyncIterator[bytes]:
     """``data`` in chunks of ``STAGE_CHUNK_BYTES``."""
     for start in range(0, len(data), STAGE_CHUNK_BYTES):
         yield data[start : start + STAGE_CHUNK_BYTES]
+
+
+def utf16_length(value: str) -> int:
+    """The length of ``value`` as the page counts it, in UTF-16 code units."""
+    return len(value.encode("utf-16-le")) // 2
 
 
 def _milliseconds(seconds: float) -> float:
@@ -1370,7 +1376,14 @@ class PlaywrightController:
         started = time.monotonic()
         end = started + remaining(context.deadline_monotonic, self._navigation_timeout_s, started)
         try:
-            extracted = await self._extract(page, {"max_chars": request.max_chars, "limit": COLLECT_LIMIT}, end)
+            # While a login typed into the page is there, no field's value is read: the page may have moved it
+            # into another field or changed the password field's type.
+            arguments = {
+                "max_chars": request.max_chars,
+                "limit": COLLECT_LIMIT,
+                "withhold_values": int(handle in self._typed_logins),
+            }
+            extracted = await self._extract(page, arguments, end)
         except TimeoutError:
             if self._is_lost(handle, page):
                 return _lost()
@@ -1459,7 +1472,10 @@ class PlaywrightController:
         The screenshot is sized from the extraction, so it is not taken when the page was not extracted.
         """
         staged: list[BrowserRepresentation] = []
-        if "dom" in include:
+        if "dom" in include and handle in self._typed_logins:
+            # The page can copy a typed value into the document, such as a React input's value attribute.
+            issues.append(Issue("unsupported_capability", LOGIN_DOM_MESSAGE, outputs=("dom",)))
+        elif "dom" in include:
             found = await self._stage_dom(page, context, end, issues)
             if found is not None:
                 staged.append(BrowserRepresentation("html", found))
@@ -1785,9 +1801,10 @@ class PlaywrightController:
         took_value: bool | None = None
         if isinstance(action, (Fill, FillLogin)) and target is not None and not watch.committed.is_set():
             value = action.value if isinstance(action, Fill) else request.secret_value or ""
-            took = await _element_call(target.cdp, target.wrapper, "length", len(value), end)
+            took = await _element_call(target.cdp, target.wrapper, "length", utf16_length(value), end)
             took_value = took is True
-        if isinstance(action, FillLogin) and took_value:
+        if isinstance(action, FillLogin) and target is not None and not watch.committed.is_set():
+            # Whatever the field now holds, the login's characters were sent to the page.
             self._typed_logins.add(handle)
         refused = guard.refused - refused_before
         effect: Literal["observed", "uncertain", "none"]
