@@ -635,6 +635,30 @@ asserts = "a script, extra script member or selector in an action is rejected as
 title = "Bounded viewport/full-page/region/element screenshots with actual state/size/provenance; URI and approved bounded inline form; correct bytes/hash, incompatible selectors/oversize denied or partial; text-only client not forced image binary"
 t_refs = ["T-394", "T-413", "T-417", "T-488"]
 
+[[R-G09.negative]]
+test = "tests/integration/browser/test_browser_screenshot.py::test_a_region_outside_the_page_is_invalid"
+asserts = "a region wholly outside the page is invalid_request and nothing is staged"
+
+[[R-G09.negative]]
+test = "tests/integration/browser/test_browser_screenshot.py::test_an_older_page_state_and_a_removed_element_are_stale"
+asserts = "an older page state or a removed element is stale_handle and nothing is staged"
+
+[[R-G09.negative]]
+test = "tests/integration/browser/test_browser_screenshot.py::test_no_screenshot_is_taken_while_a_typed_login_is_on_the_page"
+asserts = "while a typed login is on the page no screenshot is taken or staged"
+
+[[R-G09.negative]]
+test = "tests/unit/service/test_browser_screenshot_tool.py::test_a_region_of_an_earlier_artifact_is_unsupported_and_the_browser_is_not_called"
+asserts = "a region of an earlier screenshot artifact is unsupported_capability and the browser is never called"
+
+[[R-G09.negative]]
+test = "tests/unit/service/test_browser_screenshot_tool.py::test_inline_over_the_output_limit_is_partial_with_the_reference_only"
+asserts = "an inline screenshot over the output limit is partial with resource_limit and carries no image bytes"
+
+[[R-G09.negative]]
+test = "tests/unit/service/test_browser_screenshot_tool.py::test_a_region_or_element_id_with_another_target_is_invalid"
+asserts = "a region or element_id given with another target is invalid_request and the browser is never called"
+
 [R-G10]
 title = "Browser-downloaded bytes stage under same policy and attribution as HTTP(S); interrupt/oversize/redirect fail safely; no executable content launched, no host path exposed"
 t_refs = ["T-411–413", "T-426–427", "T-439–440"]
