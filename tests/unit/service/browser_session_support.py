@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import anyio
+from png_fixtures import png_image
 
 from grenslan.config.provider_config import ProviderConfig, validate_provider_config
 from grenslan.providers import contract as pc
@@ -30,6 +31,7 @@ OBSERVED_PAGE_STATE = "provider.page.2"
 NAVIGATED_PAGE_STATE = "provider.page.3"
 """The provider-internal page state of a fake interaction that navigated."""
 LIFETIME_MS = 300_000
+SCREENSHOT_PNG = png_image(3, 2)
 WALL = 1_800_000_000.0
 
 
@@ -83,6 +85,12 @@ class FakeBrowser:
         self.interact_gate: asyncio.Event | None = None
         self.interact_result: pc.ProviderResult[pc.InteractionResult] | None = None
         self.interact_navigates = False
+        self.screenshots: list[tuple[pc.ScreenshotRequest, pc.ProviderExecutionContext]] = []
+        self.screenshot_gate: asyncio.Event | None = None
+        self.screenshot_url: str | None = None
+        self.screenshot_page_state: str | None = None
+        self.screenshot_result: pc.ProviderResult[pc.Screenshot] | None = None
+        self.screenshot_image = SCREENSHOT_PNG
 
     def describe(self) -> pc.ProviderDescription:
         return pc.ProviderDescription(
@@ -201,6 +209,47 @@ class FakeBrowser:
         url = self.page_urls.get(request.session, "https://example.org/")
         page = pc.BrowserPage(request.session, state, url, OBSERVED_AT, True, self.page_title)
         return pc.ProviderResult("completed", pc.InteractionResult(page, "observed", False))
+
+    async def screenshot(
+        self, request: pc.ScreenshotRequest, context: pc.ProviderExecutionContext
+    ) -> pc.ProviderResult[pc.Screenshot]:
+        """Stage ``screenshot_image`` and answer the requested page state at the page's URL, or at
+        ``screenshot_url`` and ``screenshot_page_state`` when set; ``screenshot_result`` replaces the answer. It is
+        held while ``screenshot_gate`` is set and not yet released, and ``stage_gate`` holds its stream."""
+        self.screenshots.append((request, context))
+        if self.screenshot_gate is not None:
+            if self.honour_cancellation:
+                await _first(self.screenshot_gate.wait, context.cancellation.wait)
+            else:
+                await self.screenshot_gate.wait()
+        if self.honour_cancellation and context.cancellation.requested():
+            return pc.ProviderResult("cancelled", None, (pc.Issue("cancelled", "the fake browser was stopped"),))
+        if request.session in self.lost:
+            return pc.ProviderResult("interrupted", None, (pc.Issue("interrupted", "the fake browser was lost"),))
+        if self.screenshot_result is not None:
+            return self.screenshot_result
+        if request.session not in self.page_urls:
+            return pc.ProviderResult("failed", None, (pc.Issue("invalid_request", "the session has no page"),))
+
+        async def image() -> AsyncIterator[bytes]:
+            yield self.screenshot_image
+
+        try:
+            resource = await context.resources.stage(self._held(image()), "image/png")
+        except Exception as error:  # noqa: BLE001 - a failed stage is reported as the real provider reports it
+            self.stage_results.append(error)
+            issue = pc.Issue("extraction_failed", "the screenshot could not be taken")
+            return pc.ProviderResult("failed", None, (issue,))
+        self.stage_results.append(resource)
+        page = pc.BrowserPage(
+            request.session,
+            self.screenshot_page_state or request.page_state,
+            self.screenshot_url or self.page_urls[request.session],
+            OBSERVED_AT,
+            True,
+            self.page_title,
+        )
+        return pc.ProviderResult("completed", pc.Screenshot(page, resource))
 
     async def _held(self, chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
         """``chunks``, held after the first one while ``stage_gate`` is set and not yet released."""

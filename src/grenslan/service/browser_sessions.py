@@ -147,6 +147,8 @@ __all__ = [
     "ObserveRequest",
     "ObservedContent",
     "PageView",
+    "ScreenshotAnswer",
+    "ScreenshotOrder",
     "SessionAnswer",
     "SessionView",
     "browser_limits",
@@ -364,6 +366,28 @@ class InteractAnswer:
     issues: tuple[Issue, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class ScreenshotOrder:
+    page_state_id: str
+    target: Literal["viewport", "full_page", "region", "element"]
+    region: Mapping[str, Any] | None = None
+    """A ``Region`` as validated against the wire schema, without ``reference_artifact_uri``."""
+    element_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ScreenshotAnswer:
+    outcome: PageOutcome
+    page: PageView | None
+    artifact: dict[str, Any] | None
+    """The public ``Artifact`` of the screenshot."""
+    issues: tuple[Issue, ...]
+
+
+# How each screenshot target is named in its artifact's description.
+_SHOT_WORDS = {"viewport": "viewport", "full_page": "full-page", "region": "region", "element": "element"}
+
+
 class _Cancellation:
     """A provider call's cancellation signal."""
 
@@ -560,6 +584,19 @@ def _valid_page(page: object) -> bool:
         and isinstance(page.observed_at, str)
         and _observed_at(page.observed_at) is not None
     )
+
+
+def _valid_screenshot(value: object) -> bool:
+    return (
+        isinstance(value, pc.Screenshot)
+        and _valid_page(value.page)
+        and isinstance(value.image, pc.StagedResource)
+        and value.image.media_type == "image/png"
+    )
+
+
+def _no_screenshot(issue: Issue, outcome: PageOutcome = "failed") -> ScreenshotAnswer:
+    return ScreenshotAnswer(outcome, None, None, (issue,))
 
 
 def _valid_observation(observation: object) -> bool:
@@ -966,7 +1003,7 @@ class BrowserSessionStore:
 
     async def _call(
         self,
-        action: Literal["navigate", "observe", "interact"],
+        action: Literal["navigate", "observe", "interact", "screenshot"],
         request: Any,
         context: pc.ProviderExecutionContext,
         cancellation: _Cancellation,
@@ -1296,6 +1333,118 @@ class BrowserSessionStore:
             view = self._record_page(session, page)
         outcome: PageOutcome = result.outcome
         return InteractAnswer(outcome, view, interaction.effect, interaction.irreversible, issues)
+
+    # Screenshots
+
+    async def screenshot(self, invocation: Invocation, session_id: str, order: ScreenshotOrder) -> ScreenshotAnswer:
+        """Capture the caller's own open session's current page state and publish it (TC-022).
+
+        The screenshot is the original of a capture of its own, made from the page URL the core last recorded; the
+        page state and its element IDs stay current. A page the provider reports at another address or in another
+        page state keeps nothing. A screenshot that does not complete, this task's cancellation included, releases
+        what it published.
+        """
+        session = self._acting_session(invocation, session_id)
+        if isinstance(session, Issue):
+            return _no_screenshot(session)
+        if session.page_state_id is None or session.provider_page_state is None:
+            return _no_screenshot(_NO_PAGE)
+        if order.page_state_id != session.page_state_id:
+            return _no_screenshot(_STALE)
+        element: str | None = None
+        if order.element_id is not None:
+            element = session.elements.get(order.element_id)
+            if element is None:
+                return _no_screenshot(_STALE)
+        region: pc.Region | None = None
+        if order.region is not None:
+            area = order.region
+            region = pc.Region(area["coordinate_space"], area["x"], area["y"], area["width"], area["height"])
+        request = pc.ScreenshotRequest(session.handle or "", session.provider_page_state, order.target, region, element)
+        description = (
+            f"a {_SHOT_WORDS[order.target]} screenshot of the rendered page in browser session {session_id}, "
+            f"page state {order.page_state_id}"
+        )
+        staging = CaptureStaging(
+            self._artifacts,
+            invocation,
+            requested_url=session.navigated_url or session.page_url or "",
+            final_url=session.page_url or "",
+            outputs=frozenset({"screenshot"}),
+            wall=self._wall,
+            descriptions={"screenshot": description},
+        )
+        kept_elements = (dict(session.elements), dict(session.element_facts))
+        kept = False
+        try:
+            call, outer_cancelled = await self._run_action(
+                invocation,
+                session,
+                lambda context, cancellation, seconds: self._call(
+                    "screenshot", request, context, cancellation, seconds, _valid_screenshot
+                ),
+                staging,
+            )
+            if (
+                session.ending is None
+                and not session.discarded
+                and session.page_state_id == order.page_state_id
+                and not session.elements
+            ):
+                # A screenshot leaves the page state as it was, so its element IDs stay current.
+                session.elements, session.element_facts = kept_elements
+            answer = self._screenshot_answer(session, call, invocation.cancellation.reason, staging)
+            kept = outer_cancelled is None and answer.artifact is not None
+        finally:
+            if not kept:
+                staging.release_all()
+        if outer_cancelled is not None:
+            raise outer_cancelled
+        return answer
+
+    def _screenshot_answer(
+        self,
+        session: _Session,
+        call: asyncio.Future[pc.ProviderResult[Any] | _Refused],
+        reason: CancelReason | None,
+        staging: CaptureStaging,
+    ) -> ScreenshotAnswer:
+        """Check and answer for the screenshot a finished provider call returned, keeping its artifact."""
+        provider_id = session.provider_id
+        stopped = self._stopped_answer(session, call, reason)
+        if stopped is not None:
+            outcome, issues = stopped
+            if outcome == "failed":
+                # The core's own refusal of the image at staging explains the failure better than the provider's.
+                _, unkept = staging.reconcile((), provider_id=provider_id)
+                if "screenshot" in staging.refused_outputs:
+                    issues = unkept
+            return ScreenshotAnswer(outcome, None, None, issues)
+        result = call.result()
+        if isinstance(result, _Refused) or result.value is None:  # _stopped_answer answers these
+            raise ValueError("a screenshot that reached no page has no screenshot answer")
+        shot: pc.Screenshot = result.value
+        issues = tuple(_public(issue, provider_id) for issue in result.issues)
+        page = shot.page
+        if page.page_state != session.provider_page_state or page.url != staging.final_url:
+            moved = staging.moved(provider_id=provider_id)
+            return ScreenshotAnswer("failed", None, None, moved or issues)
+        artifacts, unkept = staging.reconcile((pc.BrowserRepresentation("image", shot.image),), provider_id=provider_id)
+        if not artifacts:
+            return ScreenshotAnswer("failed", None, None, unkept or issues)
+        observed_at = _observed_at(page.observed_at)
+        if observed_at is None or session.page_state_id is None:  # refused by _call before an answer gets here
+            raise ValueError("the page's observation time is not an aware ISO-8601 time")
+        view = PageView(
+            session_id=session.session_id,
+            page_state_id=session.page_state_id,
+            url=page.url,
+            title=_page_title(page.title),
+            observed_at=observed_at,
+            complete=page.complete,
+            capture=staging.capture_wire(),
+        )
+        return ScreenshotAnswer("partial" if issues else "completed", view, artifacts[0], issues)
 
     def release_artifacts(self, invocation: Invocation, artifacts: Iterable[Mapping[str, Any]]) -> None:
         """Release artifacts an observe answered with that cannot be delivered to ``invocation``'s caller.
