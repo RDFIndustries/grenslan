@@ -107,6 +107,7 @@ def test_builtin_registry_registers_the_browser_provider_from_config() -> None:
         "browser.navigate",
         "browser.observe",
         "browser.interact",
+        "browser.screenshot",
     ]
     assert provider.profile_selection(None).profile_id == "desktop"
     manifest = load_manifest(browser_provider.MANIFEST).data
