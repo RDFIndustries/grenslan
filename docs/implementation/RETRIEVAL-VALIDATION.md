@@ -2294,3 +2294,71 @@ Commits `06f5409`, `281cbf1`, `9da6985`, `dd7a1d1` and `ce68b70` then narrowed l
 - A refused request is reported by method and origin only, so the caller does not learn which path was refused.
 - Actions are never retried. A failed action keeps the page state, and the caller decides.
 - Browser downloads (R06.3), screenshots (R06.1) and rendered retrieval's refusal summary (R08) are not part of this package.
+
+## 20. Browser screenshots (R06.1)
+
+This package adds `browser_screenshot`. It applies TC-022 and PC-035 and gate R-G09 (T-394, T-413, T-417 and T-488).
+
+### 20.1 What was built
+
+- **Geometry** (`src/grenslan/browser/observation.py`): the page's scroll size, viewport and scroll offset are read in the extraction's isolated world. A region is mapped to CSS pixels of the page from its coordinate space:
+  - `points` are CSS pixels;
+  - `pixels` are image pixels, divided by the profile's device scale;
+  - `normalized` are fractions of the page's width and height.
+
+  An element's box is read in page coordinates. The part of a box on the page is kept. The clip is then bounded by the worker's `screenshot_max` per side and `max_screenshot_pixels` in all, in device pixels.
+- **The controller** (`PlaywrightController.screenshot`):
+  - It refuses as follows:
+    - an older page state or a changed element: `stale_handle`;
+    - a typed login on the page: `unsupported_capability`;
+    - a region of an earlier artifact: `unsupported_capability`;
+    - a region or element wholly outside the page: `invalid_request`.
+  - It takes the clip with CDP `Page.captureScreenshot` beyond the viewport, at the profile's device scale. The page is never scrolled.
+  - A cut answers `partial` with a `resource_limit` issue naming what was kept.
+  - It is raced with cancellation and a crashed browser, as other actions are.
+- **Staging** (`src/grenslan/service/browser_capture.py`): a screenshot that is not a PNG is refused. Each screenshot's description names its target, session, page state and pixel size, since artifact metadata is closed.
+- **The store** (`BrowserSessionStore.screenshot`): each screenshot is the original of a capture of its own. The page state and its element IDs stay current. A page the provider reports at another address or page state keeps nothing. A screenshot runs as the session's one action (`conflict` otherwise), and a cancelled one releases what it published.
+- **The tool** (`BrowserScreenshotHandler`): `reference` (default) and `download` answer the reference only. `inline` adds one base64 `Content` item when the whole answer fits the output limit, and otherwise answers `partial` with the reference only. An inline answer is not a delivery, so it does not shorten the artifact's life. A region or `element_id` given with another target is `invalid_request`. The capabilities note states the coordinate spaces, the limits and the delivery.
+
+### 20.2 Rulings made during implementation
+
+- **Resize events.** Playwright's full-page screenshot resized the page four times, and CDP `captureBeyondViewport` does too: content beyond the viewport cannot be captured without either scrolling or enlarging the viewport. The page is never scrolled. The provider's `browser.screenshot` limitations and the client guide state that the page can notice resize events. Pages with viewport-relative layouts or resize handlers may render differently in a capture, as they already do for `browser_observe`'s full-page screenshot.
+- **Clip scale.** The clip is captured at the profile's device scale, so `pixels` regions and the limits are in image pixels.
+
+### 20.3 Tests
+
+- **Unit:**
+  - the geometry, PNG and description parts of `test_observation.py` and `test_browser_capture.py`;
+  - the screenshot parts of `tests/unit/browser/test_controller.py` and `test_provider.py`;
+  - `tests/unit/service/test_browser_session_screenshot.py` (store) and `test_browser_screenshot_tool.py` (tool, every answer validated against the output schema);
+  - the advertisement test in `test_capabilities.py`.
+- **Browser, in the confined test image:**
+  - `tests/integration/browser/test_browser_screenshot.py`:
+    - viewport size;
+    - full page clipped to the limits;
+    - a region in each coordinate space;
+    - a region outside the page;
+    - an element's box;
+    - an element partly off the page;
+    - no scrolling;
+    - stale page state and element;
+    - no screenshot with a typed login.
+  - `test_screenshot_tool.py`: exact bytes and digest through `artifact_get` for every target, no image bytes for a text-only client, the same PNG inline, and the page state kept for a following action.
+
+R-G09 lists six negative assertions in `tests/retrieval-gates.toml`.
+
+### 20.4 Commands and results
+
+| Command | Result |
+|---|---|
+| `uv run pytest tests/unit -q -p no:randomly` (on `4312e52`) | 3 322 passed, 1 skipped, 584.2 s |
+| `scripts/browser-gates.sh` (on `9303dbf`, tree clean) | Container: 442 passed, 1 skipped; no-browser-sandbox run: 1 passed. [`RETRIEVAL-GATES-2026-12-06-partial-3.md`](evidence/RETRIEVAL-GATES-2026-12-06-partial-3.md): **R-G09 PASS (42 / 0 / 0)**, R-G08 PASS (238 / 0 / 0), R-G14 PASS (72 / 0 / 0), R-G15 PASS (70 / 0 / 0), R-G25 PASS (23 / 0 / 0). Exit 0 |
+| `scripts/check.sh --run-slow` (on `9303dbf` with this section's docs uncommitted) | ruff: all checks passed, 302 files formatted; mypy: 2 errors, both type annotations in the new browser test files. Fixed in `80dce17`, which changes no test's behaviour, so the gate run on `9303dbf` stands |
+| `scripts/check.sh --run-slow` (on `80dce17` with this section's docs uncommitted) | ruff: all checks passed, 302 files formatted; mypy: no issues in 292 source files; pytest: 3 579 passed, 1 failed, 181 skipped (browser tests, which run in the image), 842.8 s. Exit 1. The failure was `tests/unit/test_acceptance_status.py::test_statuses_and_summary_agree`: the summary line still counted T-488 as unverified. Corrected with this section; the file then passed (`uv run pytest tests/unit/test_acceptance_status.py -q`: 3 passed) |
+
+### 20.5 Limitations
+
+- Screenshots are PNG only. No image processing, scaling or format conversion is offered, so T-488 is met only as far as references and bounded inline PNGs go.
+- The capture may enlarge the viewport, which a page can notice (20.2).
+- Frames and shadow roots are captured as rendered, but their elements cannot be targeted.
+- A region of an earlier screenshot artifact is not supported.

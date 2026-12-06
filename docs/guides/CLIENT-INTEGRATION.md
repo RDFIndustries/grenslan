@@ -268,9 +268,38 @@ in the next `browser_interact` or `browser_observe` answer as an
 data through a plain GET request is not stopped; that is the accepted risk of
 the contract (TC-059).
 
-## 10. Later tools
+## 10. Screenshots
 
-Browser observations (`dom`, `screenshot`) are the artifacts available today.
-Later tools return artifacts the same way, among them `web_open` originals,
-browser screenshots and downloaded files. The fetch, save, release flow and the
-samples apply to them unchanged.
+`browser_screenshot` captures the current page state of a session as a PNG,
+with `page_state_id` from the last navigation, observation or action:
+
+- **Targets:** `viewport` (the default), `full_page`, `region` and `element`
+  (with an `element_id` from that page state's observation).
+- **Regions:** `points` are CSS pixels of the page, `pixels` are pixels of the
+  image (CSS pixels times the profile's device scale), and `normalized` are
+  fractions of the page's width and height. A region of an earlier screenshot
+  artifact (`reference_artifact_uri`) is not supported.
+- **Bounds:** the page is never scrolled; the browser may enlarge its viewport
+  for the capture, which a page can notice as resize events. A region or
+  element partly outside the page, or an image over the browser's screenshot
+  limits, is cut and answered `partial` with a `resource_limit` issue naming
+  what was kept; one wholly outside the page is `invalid_request`. An older
+  page state or an element that changed is `stale_handle`.
+- **Delivery:** `reference` (the default) and `download` answer the artifact's
+  reference only, so a text-only client never receives image bytes; fetch them
+  with `artifact_get` as in section 4. `inline` adds the PNG as one base64
+  `Content` item when the whole answer fits the output limit, and otherwise
+  answers `partial` with the reference only. An inline answer is not a
+  delivery: the artifact keeps its full lifetime until you fetch or release it.
+
+Each screenshot is the original of its own capture, so `page.capture` and the
+artifact's `capture_id` match, and its description names the target, session,
+page state and pixel size. While a typed login is on the page no screenshot is
+taken (`unsupported_capability`).
+
+## 11. Later tools
+
+Browser observations (`dom`, `screenshot`) and `browser_screenshot` are the
+artifacts available today. Later tools return artifacts the same way, among
+them `web_open` originals and downloaded files. The fetch, save, release flow
+and the samples apply to them unchanged.
