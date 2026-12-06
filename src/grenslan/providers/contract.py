@@ -532,6 +532,15 @@ class FormFacts:
     has_payment_field: bool
     has_file_field: bool
     has_password_field: bool
+    # Fields of a login form (TC-059): how many password inputs it has, whether one asks for a new password
+    # (autocomplete new-password), and whether it has a username field (an input of type text or email, or
+    # autocomplete username or email).
+    password_fields: int = 0
+    has_new_password: bool = False
+    has_username_field: bool = False
+    # The controller's identity for the form element, assigned where the page cannot read or change it and kept
+    # for the element's life; empty when the controller assigns none.
+    form_key: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -623,7 +632,7 @@ class InteractionRequest:
     page_state: Identifier
     action: Action
     # The core's classification of the action (PC-034): its class, and for a submission the allowed method and
-    # action URL, or for a login the login's origin.
+    # action URL; for a login form's submission also the login's origin.
     authorized_effect_handle: Identifier
     # The login value to type for FillLogin only; never logged, returned or part of the effect handle.
     secret_value: str | None = field(default=None, repr=False)

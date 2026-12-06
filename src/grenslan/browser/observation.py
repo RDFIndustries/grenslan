@@ -520,7 +520,16 @@ def _form_facts(value: object) -> FormFacts | object | None:
     flags = [value.get(name) for name in _FORM_FLAGS]
     if method not in _FORM_METHODS or not valid or action_url is None or not all(type(f) is bool for f in flags):
         return _INVALID
-    return FormFacts(cast("Literal['get', 'post', 'dialog', 'other']", method), action_url, *cast("list[bool]", flags))
+    textarea, editable, payment, file, password = cast("list[bool]", flags)
+    return FormFacts(
+        cast("Literal['get', 'post', 'dialog', 'other']", method),
+        action_url,
+        textarea,
+        editable,
+        payment,
+        file,
+        password,
+    )
 
 
 def parse_facts(value: object) -> ElementFacts | None:
