@@ -4,7 +4,7 @@ The core classifies every action before any effect and passes the result to
 the browser provider as ``InteractionRequest.authorized_effect_handle``. The
 provider decodes it to open exactly the write guard's allowance for that
 action: none for ``read``, ``navigate`` and ``other``; one request with the
-form's method to its action URL for ``submit``; data-changing requests to the
+submission's method to its action URL for ``submit``; data-changing requests to the
 login's origin for ``authenticate``. The handle never carries a login's value.
 """
 

@@ -506,6 +506,8 @@ class ObservationRequest:
 
 @dataclass(frozen=True, slots=True)
 class FormFacts:
+    # The method and action URL of the submission the element makes: a submit button's own formmethod and
+    # formaction override the form's, and any other element of the form follows its first submit button.
     method: Literal["get", "post", "dialog", "other"]
     action_url: str
     has_textarea: bool
