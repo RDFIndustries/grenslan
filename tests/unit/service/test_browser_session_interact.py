@@ -63,6 +63,7 @@ PAGE = pc.Observation(
         element(5, "button", "Sign in", ("click",), tag="button", is_submit=True, form=LOGIN_FORM),
         element(6, "textbox", "Comment", ("fill",), tag="textarea", form=COMMENT_FORM),
         element(7, "button", "Sign in again", ("click",), tag="button", is_submit=True, form=OTHER_LOGIN_FORM),
+        element(8, "link", "Router admin", ("click",), tag="a", href="http://192.168.1.1/admin"),
     ),
 )
 
@@ -86,10 +87,15 @@ async def observe(h: Harness, session_id: str, context: InvocationContext | None
 
 
 async def act(
-    h: Harness, session_id: str, page_state_id: str, action: dict[str, Any], context: InvocationContext | None = None
+    h: Harness,
+    session_id: str,
+    page_state_id: str,
+    action: dict[str, Any],
+    context: InvocationContext | None = None,
+    refused: Any = None,
 ) -> InteractAnswer:
     call = invocation(context or caller(), tool="browser_interact")
-    return await h.store.interact(call, session_id, InteractRequest(page_state_id, action))
+    return await h.store.interact(call, session_id, InteractRequest(page_state_id, action, refused))
 
 
 def codes(answer: InteractAnswer) -> list[str]:
@@ -364,3 +370,20 @@ async def test_an_observe_after_typing_needs_the_login_typed_again(providers_and
     _, state, ids = await observed_again(h, session_id)
     answer = await act(h, session_id, state, {"type": "click", "element_id": ids["Sign in"]})
     assert (codes(answer), answer.issues[0].message) == ([IssueCode.UNAUTHORIZED], FORM_DENIED)
+
+
+async def test_a_link_to_a_destination_the_network_scope_refuses_is_not_clicked(providers_and_fake: Any) -> None:
+    h = login_harness(providers_and_fake)
+    session_id, state, ids = await observed(h)
+    checked: list[str] = []
+
+    def refused(url: str) -> bool:
+        checked.append(url)
+        return url.startswith("http://192.168.")
+
+    link = await act(h, session_id, state, {"type": "click", "element_id": ids["Router admin"]}, refused=refused)
+    button = await act(h, session_id, state, {"type": "click", "element_id": ids["Search"]}, refused=refused)
+    assert (link.outcome, codes(link)) == ("failed", [IssueCode.ACCESS_RESTRICTED])
+    assert button.outcome == "completed"
+    assert checked == ["http://192.168.1.1/admin"]
+    assert len(h.fake.interactions) == 1

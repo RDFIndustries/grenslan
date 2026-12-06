@@ -286,13 +286,27 @@ def _page_outcome(answer: NavigateAnswer) -> ToolOutcome:
     return ToolOutcome(Status(answer.outcome), issues=answer.issues)
 
 
+class _Policies:
+    """Each browser provider's network scope, built once."""
+
+    def __init__(self, config: ProviderConfig) -> None:
+        self._config = config
+        self._policies: dict[str, NetworkPolicy] = {}
+
+    def get(self, provider_id: str) -> NetworkPolicy:
+        policy = self._policies.get(provider_id)
+        if policy is None:
+            scope = self._config.data["network_scopes"][self._config.providers[provider_id]["network_scope"]]
+            policy = self._policies[provider_id] = NetworkPolicy.from_scope(scope, retrieval=True)
+        return policy
+
+
 class BrowserNavigateHandler:
     """``browser_navigate``: the caller's own open session, sent to a URL that passes its provider's scope pre-check."""
 
     def __init__(self, store: BrowserSessionStore, config: ProviderConfig) -> None:
         self._store = store
-        self._config = config
-        self._policies: dict[str, NetworkPolicy] = {}
+        self._policies = _Policies(config)
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         selector = arguments.get("selector")
@@ -311,19 +325,12 @@ class BrowserNavigateHandler:
         if provider_id is None:
             return _refused(IssueCode.NOT_FOUND, _SESSION_NOT_FOUND)
         url = arguments["url"]
-        if refused(self._policy(provider_id), url):
+        if refused(self._policies.get(provider_id), url):
             return _refused(
                 IssueCode.ACCESS_RESTRICTED, "the destination is not permitted by the browser's network scope"
             )
         navigation = NavigationRequest(url, arguments.get("wait_until", "load"), arguments.get("selector"))
         return _page_outcome(await self._store.navigate(invocation, session_id, navigation))
-
-    def _policy(self, provider_id: str) -> NetworkPolicy:
-        policy = self._policies.get(provider_id)
-        if policy is None:
-            scope = self._config.data["network_scopes"][self._config.providers[provider_id]["network_scope"]]
-            policy = self._policies[provider_id] = NetworkPolicy.from_scope(scope, retrieval=True)
-        return policy
 
 
 class BrowserObserveHandler:
@@ -391,18 +398,27 @@ class BrowserObserveHandler:
 
 
 class BrowserInteractHandler:
-    """``browser_interact``: one typed action on the caller's own open session's current page state."""
+    """``browser_interact``: one typed action on the caller's own open session's current page state.
 
-    def __init__(self, store: BrowserSessionStore) -> None:
+    A link is clicked only when its destination passes the session's provider network scope, as a navigation's
+    URL must."""
+
+    def __init__(self, store: BrowserSessionStore, config: ProviderConfig) -> None:
         self._store = store
+        self._policies = _Policies(config)
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         return ()
 
     async def __call__(self, invocation: Invocation) -> ToolOutcome:
         arguments = invocation.arguments
-        request = InteractRequest(arguments["page_state_id"], arguments["action"])
-        answer = await self._store.interact(invocation, arguments["browser_session_id"], request)
+        session_id = arguments["browser_session_id"]
+        provider_id = self._store.provider_of(invocation, session_id)
+        if provider_id is None:
+            return _refused(IssueCode.NOT_FOUND, _SESSION_NOT_FOUND)
+        policy = self._policies.get(provider_id)
+        request = InteractRequest(arguments["page_state_id"], arguments["action"], lambda url: refused(policy, url))
+        answer = await self._store.interact(invocation, session_id, request)
         if answer.page is not None and answer.effect is not None and answer.outcome in ("completed", "partial"):
             return ToolOutcome(Status(answer.outcome), result=interaction_result(answer), issues=answer.issues)
         return ToolOutcome(Status(answer.outcome), issues=answer.issues)

@@ -272,6 +272,44 @@ def context_options(profile: BrowserProfile) -> dict[str, object]:
 _EVERY_URL = re.compile(r".*", re.DOTALL)
 
 
+# Auto-attach to shared workers only, each paused before its script runs.
+SHARED_WORKER_ATTACH = {
+    "autoAttach": True,
+    "waitForDebuggerOnStart": True,
+    "flatten": True,
+    "filter": [{"type": "shared_worker", "exclude": False}, {"exclude": True}],
+}
+
+
+async def _block_shared_workers(browser: Any, guard: WriteGuard) -> CDPSession:
+    """Close every shared worker the browser starts before any of its script runs, recording it as refused.
+
+    A shared worker's requests do not pass the context's routes, so the write guard could not see them; service
+    workers are blocked by the context options and dedicated workers' requests are routed like the page's own.
+    """
+    session = cast("CDPSession", await browser.new_browser_cdp_session())
+
+    def attached(params: dict[str, Any]) -> None:
+        info = params.get("targetInfo") or {}
+        if info.get("type") != "shared_worker":
+            return
+        url = info.get("url")
+        guard.refuse("SHAREDWORKER", url if isinstance(url, str) else "")
+        target = info.get("targetId")
+        task = asyncio.ensure_future(session.send("Target.closeTarget", {"targetId": target}))
+        task.add_done_callback(_quiet)
+
+    session.on("Target.attachedToTarget", attached)
+    await session.send("Target.setAutoAttach", SHARED_WORKER_ATTACH)
+    return session
+
+
+def _quiet(task: asyncio.Future[Any]) -> None:
+    """Consume a background CDP call's outcome; a failure leaves the worker paused, which runs nothing."""
+    if not task.cancelled():
+        task.exception()
+
+
 def _guarded_request(guard: WriteGuard) -> Any:
     """The context route handler: a request the guard allows falls through to other routes, any other is aborted."""
 
@@ -822,6 +860,9 @@ async def _perform(
         if await _element_call(cdp, target.wrapper, "focus", True, end) is not True:
             return UNFOCUSED_MESSAGE
         text = action.value if isinstance(action, Fill) else secret or ""
+        # The page's own handlers may have moved focus since; the text goes only where it was meant to.
+        if await _element_call(cdp, target.wrapper, "focused", target.facts.frame_origin, end) is not True:
+            return UNFOCUSED_MESSAGE
         await _send(cdp, "Input.insertText", {"text": text})
         return None
     return "the action is not supported"
@@ -957,6 +998,8 @@ class PlaywrightController:
         self._states: dict[str, str] = {}
         # Engine handles whose page holds a login typed by fill_login, until its main frame loads a new document.
         self._typed_logins: set[str] = set()
+        # Each handle's browser-level CDP session that closes shared workers.
+        self._worker_watchers: dict[str, CDPSession] = {}
         # Releases of CDP sessions in the background: those of replaced page states, and those the browser created
         # after their observation stopped waiting for them.
         self._releases: set[asyncio.Task[None]] = set()
@@ -997,6 +1040,7 @@ class PlaywrightController:
         try:
             await created.route(_EVERY_URL, _guarded_request(guard))
             await created.route_web_socket(_EVERY_URL, _refused_socket(guard))
+            watcher = await _block_shared_workers(browser, guard)
         except Exception as error:  # noqa: BLE001 - a context that cannot be guarded is never used
             logger.warning("the write guard could not be installed (%s); the context is closed", type(error).__name__)
             with contextlib.suppress(Exception):
@@ -1006,6 +1050,7 @@ class PlaywrightController:
             self._attaching.discard(handle)
         self._contexts[handle] = created
         self._guards[handle] = guard
+        self._worker_watchers[handle] = watcher
         self._scales[handle] = request.profile.device_scale_factor or 1.0
         return ProviderResult("completed", BrowserSession(handle, "open", request.profile.profile_id))
 
@@ -1048,6 +1093,10 @@ class PlaywrightController:
         self._crashes.pop(session, None)
         self._guards.pop(session, None)
         self._states.pop(session, None)
+        watcher = self._worker_watchers.pop(session, None)
+        if watcher is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(watcher.detach(), self.close_seconds)
         self._typed_logins.discard(session)
         self._drop_elements(session)
         if created is not None:
@@ -1792,7 +1841,15 @@ class PlaywrightController:
         if self._is_lost(handle, page):
             return self._uncertain(handle, "the browser was lost")
         url = page.url
-        if watch.committed.is_set() and (_over_bound(url) or not _is_web(url) or url.startswith(ERROR_PAGE_PREFIX)):
+        if watch.committed.is_set() and not _over_bound(url) and url.startswith(ERROR_PAGE_PREFIX):
+            # The action led to a page that could not be loaded, as a failed navigation does: the session stays,
+            # and the old page's elements are gone.
+            self._drop_elements(handle)
+            self._states.pop(handle, None)
+            self._typed_logins.discard(handle)
+            failure = Issue("network_error", "the page the action led to could not be loaded")
+            return ProviderResult("failed", None, (failure, *self._refusal_issues(guard)))
+        if watch.committed.is_set() and (_over_bound(url) or not _is_web(url)):
             return self._uncertain(handle, "the page it led to cannot be represented")
         counts = await _read_probe(probe, end) if probe is not None else None
         if watch.committed.is_set() and counts is None:

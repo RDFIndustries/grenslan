@@ -189,6 +189,45 @@ def test_a_service_worker_cannot_register_even_past_the_page_s_own_register() ->
     assert writes(result["seen"]) == []
 
 
+@pytest.mark.parametrize(
+    ("kind", "start"),
+    [
+        ("dedicated", "const worker = new Worker('/post-worker.js'); worker.onmessage = (e) => done(e.data);"),
+        (
+            "shared",
+            "const worker = new SharedWorker('/post-worker.js'); worker.port.onmessage = (e) => done(e.data);"
+            " worker.port.start();",
+        ),
+    ],
+)
+def test_a_worker_s_post_is_refused(kind: str, start: str) -> None:
+    """A dedicated or shared worker's requests pass the guard as the page's own do."""
+    worker = b"""
+const post = async (reply) => {
+  try {
+    const response = await fetch('/worker-sink', {method: 'POST', body: 'from a worker'});
+    reply('status ' + response.status);
+  } catch (e) { reply('refused'); }
+};
+if (typeof onconnect !== 'undefined' || self.constructor.name === 'SharedWorkerGlobalScope') {
+  onconnect = (event) => { const port = event.ports[0]; post((m) => port.postMessage(m)); };
+} else {
+  post((m) => postMessage(m));
+}
+"""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        lab.page("/post-worker.js", worker, [("Content-Type", "text/javascript")])
+        return await visit(lab, f"/{kind}-worker", start + " setTimeout(() => done('silent'), 5000);", linger=1.0)
+
+    result = in_lab(scenario)
+    assert ("POST", "/worker-sink") not in result["seen"]
+    assert writes(result["seen"]) == []
+    assert result["title"] in ("refused", "silent")
+    if kind == "shared":
+        assert ("SHAREDWORKER", ORIGIN) in result["refusals"]
+
+
 def test_a_websocket_never_reaches_the_server() -> None:
     script = """
 const socket = new WebSocket('wss://allowed.test:8443/ws');

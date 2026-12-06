@@ -44,7 +44,7 @@ def may_authenticate(context: InvocationContext) -> bool:
 async def interact(running: Service, session_id: str, page_state_id: str, action: dict[str, Any]) -> dict[str, Any]:
     """``browser_interact`` through its handler, as plain data."""
     arguments = {"browser_session_id": session_id, "page_state_id": page_state_id, "action": action}
-    handler = BrowserInteractHandler(running.store)
+    handler = BrowserInteractHandler(running.store, running.config)
     assert handler.semantic_issues(arguments) == ()
     outcome = await handler(invocation(APP_A, "browser_interact", PRINCIPAL, arguments))
     return {

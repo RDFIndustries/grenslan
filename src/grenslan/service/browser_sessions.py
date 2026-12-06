@@ -189,6 +189,9 @@ _STALE = Issue(
     "the element handle is not valid for the session's current page state; observe the page again",
     retryable=False,
 )
+_SCOPE_REFUSED = Issue(
+    IssueCode.ACCESS_RESTRICTED, "the destination is not permitted by the browser's network scope", retryable=False
+)
 _NO_PAGE = Issue(IssueCode.INVALID_REQUEST, "the session has no page", retryable=False)
 # Provider issues meaning part of the page was not observed or reported.
 _OMITTING_CODES = frozenset({IssueCode.RESOURCE_LIMIT, IssueCode.UNSUPPORTED_CAPABILITY, IssueCode.EXTRACTION_FAILED})
@@ -348,6 +351,8 @@ class InteractRequest:
     page_state_id: str
     action: Mapping[str, Any]
     """One ``browser_interact_input`` action, as validated against the wire schema."""
+    refused: Callable[[str], bool] | None = None
+    """Whether the session's network scope refuses a destination; a link to one is not clicked."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1203,6 +1208,13 @@ class BrowserSessionStore:
         )
         if isinstance(verdict, Denied):
             return _no_interaction(Issue(verdict.code, verdict.message, retryable=False))
+        if (
+            verdict.effect_class == "navigate"
+            and verdict.action_url is not None
+            and request.refused is not None
+            and request.refused(verdict.action_url)
+        ):
+            return _no_interaction(_SCOPE_REFUSED)
         secret: str | None = None
         if isinstance(action, pc.FillLogin) and login is not None:
             secret = login.username if action.field == "username" else login.password

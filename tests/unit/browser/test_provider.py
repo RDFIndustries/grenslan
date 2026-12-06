@@ -759,6 +759,20 @@ class StubBrowser:
     async def new_context(self, **options: Any) -> StubContext:
         return StubContext(self.hang)
 
+    async def new_browser_cdp_session(self) -> StubCdp:
+        return StubCdp()
+
+
+class StubCdp:
+    def on(self, event: str, listener: Any) -> None:
+        pass
+
+    async def send(self, method: str, params: Any = None) -> dict[str, Any]:
+        return {}
+
+    async def detach(self) -> None:
+        pass
+
 
 class BrowsingEngine(FakeEngine):
     """A stand-in engine that also hands out browsers, for the real ``PlaywrightController``."""

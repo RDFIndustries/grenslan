@@ -302,7 +302,7 @@ async def run_service(
                 "browser_session_close": BrowserSessionCloseHandler(sessions),
                 "browser_navigate": BrowserNavigateHandler(sessions, validated.providers),
                 "browser_observe": BrowserObserveHandler(sessions, limits),
-                "browser_interact": BrowserInteractHandler(sessions),
+                "browser_interact": BrowserInteractHandler(sessions, validated.providers),
                 "artifact_get": ArtifactGetHandler(artifacts, limits),
                 "artifact_release": ArtifactReleaseHandler(artifacts),
             }

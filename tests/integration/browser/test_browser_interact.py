@@ -21,10 +21,12 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
+from test_browser_navigation import CLOSED_POLICY, CLOSED_PORT
 from test_browser_provider import FIXED, ORIGIN, Lab, execution, in_lab, lifecycle, open_session
 
-from grenslan.browser.controller import LOGIN_SCREENSHOT_MESSAGE, PlaywrightController
+from grenslan.browser.controller import LOGIN_DOM_MESSAGE, LOGIN_SCREENSHOT_MESSAGE, PlaywrightController
 from grenslan.contracts.envelope import IssueCode
+from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
     Action,
     Click,
@@ -73,6 +75,8 @@ class Browsing:
     async def observe(self, include: tuple[Any, ...] = EVERYTHING) -> Observation:
         result = await self.controller.observe(ObservationRequest(self.handle, include, 16000), execution())
         self.answers.append(result)
+        # Form keys belong to one page state, as the core forgets what was typed on a new one.
+        self.filled_forms.clear()
         assert result.value is not None, result.issues
         self.observation = result.value
         return result.value
@@ -90,7 +94,7 @@ class Browsing:
         facts = None
         if element_id is not None:
             facts = next(e.facts for e in self.observation.elements if e.handle == element_id)
-        form_key = None if facts is None or facts.form is None else facts.form.action_url
+        form_key = None if facts is None or facts.form is None else facts.form.form_key or None
         verdict = classify(
             action,
             facts,
@@ -106,9 +110,14 @@ class Browsing:
         if isinstance(action, FillLogin):
             assert login is not None
             secret = login.username if action.field == "username" else login.password
+        before = self.observation.page.page_state
         result = await self.perform(action, verdict, secret)
-        if isinstance(action, FillLogin) and result.outcome == "completed" and form_key is not None:
+        if isinstance(action, FillLogin) and result.outcome in ("completed", "partial") and form_key is not None:
             self.filled_forms.add(form_key)
+        elif verdict.effect_class == "authenticate" and form_key is not None:
+            self.filled_forms.discard(form_key)
+        if result.value is not None and result.value.page.page_state != before:
+            self.filled_forms.clear()
         return result
 
     async def perform(
@@ -137,11 +146,13 @@ def _origin(url: str) -> str:
     return f"{scheme}://{rest.split('/', 1)[0]}"
 
 
-def browse(path: str, body: bytes, scenario: Callable[[Browsing], Awaitable[Any]]) -> Any:
+def browse(
+    path: str, body: bytes, scenario: Callable[[Browsing], Awaitable[Any]], policy: NetworkPolicy | None = None
+) -> Any:
     """Load ``body`` at ``path`` in a new session, observe it, and run ``scenario`` on it."""
 
     async def run(lab: Lab) -> Any:
-        provider, _, controller = lab.provider([FIXED])
+        provider, _, controller = lab.provider([FIXED]) if policy is None else lab.provider([FIXED], policy=policy)
         try:
             started = await provider.initialize(lifecycle())
             assert started.outcome == "completed", started.issues
@@ -320,10 +331,9 @@ async def log_in(b: Browsing) -> list[Any]:
     b.lab.page("/session", page("<p>Welcome back</p>", "welcome"))
     user = await b.act(FillLogin(b.element("Username").handle, LOGIN.login_id, "username"), login=LOGIN)
     password = await b.act(FillLogin(b.element("Password").handle, LOGIN.login_id, "password"), login=LOGIN)
-    typed = await b.observe()
     submit = await b.act(Click(b.element("Sign in").handle), login=LOGIN)
     after = await b.observe()
-    return [user, password, typed, submit, after]
+    return [user, password, submit, after]
 
 
 def test_login_fills_and_submits_on_its_origin() -> None:
@@ -331,7 +341,7 @@ def test_login_fills_and_submits_on_its_origin() -> None:
         answers = await log_in(b)
         return answers, b.seen("/session")
 
-    (user, password, _, submit, after), seen = browse("/login", LOGIN_PAGE, scenario)
+    (user, password, submit, after), seen = browse("/login", LOGIN_PAGE, scenario)
     assert outcome(user) == ("completed", "observed", [])
     assert outcome(password) == ("completed", "observed", [])
     assert outcome(submit) == ("completed", "observed", [])
@@ -404,9 +414,7 @@ def test_the_password_never_appears_in_any_answer_or_observation() -> None:
         )
         return answers, b.answers, final
 
-    (_, _, typed, _, _), every, final = browse("/login", LOGIN_PAGE, scenario)
-    username_field = next(element for element in typed.elements if element.name == "Username")
-    assert username_field.text is None
+    _, every, final = browse("/login", LOGIN_PAGE, scenario)
     for answer in [*every, final]:
         text = repr(answer)
         assert PASSWORD not in text
@@ -451,7 +459,160 @@ def test_tool_like_text_on_a_page_grants_nothing() -> None:
 
     typed, mine, send, value, seen = browse("/injected", body, scenario)
     assert typed == Denied(IssueCode.UNAUTHORIZED, "the page is not on the login's origin")
-    assert outcome(mine) == ("completed", "observed", [])
+    # A password box alone, without a username field, is no login form, so not even the right login is typed.
+    assert mine == Denied(IssueCode.INVALID_REQUEST, "fill_login types only into a login form")
     assert send == Denied(IssueCode.UNAUTHORIZED, FORM_DENIED)
-    assert value == PASSWORD
+    assert value == ""
     assert [request.method for request in seen if request.method != "GET"] == []
+
+
+# A page that copies what is typed into the username field into another field and an attribute, and shows the
+# password field as text: what a page can do with a value once it has it. With its password field shown as text
+# the form is no longer a login form, so only the username is typed.
+LEAKY_LOGIN_PAGE = page(
+    '<form action="/session" method="post">'
+    '<input name="username" autocomplete="username" aria-label="Username">'
+    '<input type="password" name="password" autocomplete="current-password" aria-label="Password">'
+    '<button type="submit">Sign in</button></form>'
+    '<input aria-label="Mirror"><div id="echo"></div>'
+    "<script>document.forms[0].addEventListener('input', (event) => {"
+    "  document.querySelector('[aria-label=Mirror]').value = event.target.value;"
+    "  document.getElementById('echo').setAttribute('data-typed', event.target.value);"
+    "  document.querySelector('input[type=password]')?.setAttribute('type', 'text');"
+    "});</script>",
+    "sign in",
+)
+
+
+def test_a_page_that_copies_a_typed_login_gives_no_value_and_no_dom() -> None:
+    async def scenario(b: Browsing) -> Any:
+        await b.act(FillLogin(b.element("Username").handle, LOGIN.login_id, "username"), login=LOGIN)
+        resources = CollectingResources()
+        seen = await b.controller.observe(
+            ObservationRequest(b.handle, ("text", "elements", "dom"), 16000),
+            dataclasses.replace(execution(), resources=resources),
+        )
+        mirrored = await b.evaluate("document.querySelector('[aria-label=Mirror]').value")
+        return seen, resources.staged, mirrored
+
+    seen, staged, mirrored = browse("/leaky", LEAKY_LOGIN_PAGE, scenario)
+    assert mirrored == USERNAME  # the page did copy it
+    assert staged == []
+    assert [(issue.code, issue.message) for issue in seen.issues if issue.outputs] == [
+        ("unsupported_capability", LOGIN_DOM_MESSAGE)
+    ]
+    assert PASSWORD not in repr(seen)
+    assert USERNAME not in repr(seen)
+
+
+def test_a_typed_login_lets_only_its_own_form_submit_and_only_once() -> None:
+    body = page(
+        '<form action="/session" method="post">'
+        '<input name="username" autocomplete="username" aria-label="Username">'
+        '<input type="password" name="password" autocomplete="current-password" aria-label="Password">'
+        '<button type="submit">Sign in</button></form>'
+        '<form action="/session" method="post">'
+        '<input name="username" autocomplete="username" aria-label="Other username">'
+        '<input type="password" name="password" autocomplete="current-password" aria-label="Other password">'
+        '<button type="submit">Sign in elsewhere</button></form>',
+        "two forms",
+    )
+
+    async def scenario(b: Browsing) -> Any:
+        await b.act(FillLogin(b.element("Password").handle, LOGIN.login_id, "password"), login=LOGIN)
+        other = await b.act(Click(b.element("Sign in elsewhere").handle), login=LOGIN)
+        return other, b.seen("/session")
+
+    other, seen = browse("/two-forms", body, scenario)
+    assert other == Denied(IssueCode.UNAUTHORIZED, FORM_DENIED)
+    assert seen == []
+
+
+def test_a_registration_form_is_not_a_login_form() -> None:
+    body = page(
+        '<form action="/register" method="post">'
+        '<input name="username" autocomplete="username" aria-label="Username">'
+        '<input type="password" name="password" autocomplete="new-password" aria-label="Password">'
+        '<button type="submit">Create account</button></form>',
+        "register",
+    )
+
+    async def scenario(b: Browsing) -> Any:
+        typed = await b.act(FillLogin(b.element("Password").handle, LOGIN.login_id, "password"), login=LOGIN)
+        return typed, await b.evaluate("document.querySelector('input[type=password]').value")
+
+    typed, value = browse("/register", body, scenario)
+    assert typed == Denied(IssueCode.INVALID_REQUEST, "fill_login types only into a login form")
+    assert value == ""
+
+
+def test_a_login_form_with_a_control_named_action_still_submits_to_its_own_action() -> None:
+    """A control named "action" shadows form.action in the page; the form's facts read the real one."""
+    body = page(
+        '<form action="/session" method="post"><input type="hidden" name="action" value="login">'
+        '<input name="username" autocomplete="username" aria-label="Username">'
+        '<input type="password" name="password" autocomplete="current-password" aria-label="Password">'
+        '<button type="submit">Sign in</button></form>',
+        "sign in",
+    )
+
+    async def scenario(b: Browsing) -> Any:
+        b.lab.page("/session", page("<p>Welcome back</p>", "welcome"))
+        password_field = b.element("Password")
+        await b.act(FillLogin(password_field.handle, LOGIN.login_id, "password"), login=LOGIN)
+        submit = await b.act(Click(b.element("Sign in").handle), login=LOGIN)
+        assert password_field.facts is not None
+        return password_field.facts.form, submit, b.seen("/session")
+
+    form, submit, seen = browse("/action-named", body, scenario)
+    assert form is not None
+    assert form.action_url == f"{ORIGIN}/session"
+    assert form.form_key != ""
+    assert outcome(submit) == ("completed", "observed", [])
+    assert [(method, path) for method, path, _ in seen] == [("POST", "/session")]
+
+
+def test_the_form_keys_are_not_visible_to_the_page() -> None:
+    async def scenario(b: Browsing) -> Any:
+        return await b.evaluate("typeof globalThis.__formKeys")
+
+    assert browse("/login", LOGIN_PAGE, scenario) == "undefined"
+
+
+def test_typing_stops_when_the_page_moves_focus_away() -> None:
+    """A page that moves focus once a field gains it does not receive the login in the field it moved to."""
+    body = page(
+        '<form action="/session" method="post">'
+        '<input name="username" autocomplete="username" aria-label="Username">'
+        '<input type="password" name="password" autocomplete="current-password" aria-label="Password">'
+        '<button type="submit">Sign in</button></form><input aria-label="Trap">'
+        "<script>document.querySelector('input[type=password]').addEventListener('focus', () => {"
+        "  setTimeout(() => document.querySelector('[aria-label=Trap]').focus(), 0);"
+        "});</script>",
+        "sign in",
+    )
+
+    async def scenario(b: Browsing) -> Any:
+        typed = await b.act(FillLogin(b.element("Password").handle, LOGIN.login_id, "password"), login=LOGIN)
+        trapped = await b.evaluate("document.querySelector('[aria-label=Trap]').value")
+        return typed, trapped
+
+    typed, trapped = browse("/trap", body, scenario)
+    assert trapped == ""
+    assert outcome(typed)[0] == "failed"
+
+
+def test_a_link_that_cannot_be_loaded_fails_and_keeps_the_session() -> None:
+    body = page(f'<a href="https://allowed.test:{CLOSED_PORT}/">Unreachable</a>')
+
+    async def scenario(b: Browsing) -> Any:
+        b.lab.page("/after", page("<p>after</p>", "after"))
+        clicked = await b.act(Click(b.element("Unreachable").handle))
+        loaded = await b.controller.navigate(
+            Navigation(b.handle, b.lab.page("/after2", page("<p>x</p>", "after")), "load"), execution()
+        )
+        return clicked, loaded.outcome
+
+    clicked, loaded = browse("/unreachable", body, scenario, policy=CLOSED_POLICY)
+    assert outcome(clicked) == ("failed", None, ["network_error"])
+    assert loaded == "completed"

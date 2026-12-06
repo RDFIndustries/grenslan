@@ -162,6 +162,29 @@ class FakeContext:
         self.closed.append("context")
 
 
+class BrowserCdp:
+    """A browser-level CDP session: it records what is sent and lets a test raise target events."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+        self.listeners: dict[str, list[Any]] = {}
+        self.detached = False
+
+    def on(self, event: str, listener: Any) -> None:
+        self.listeners.setdefault(event, []).append(listener)
+
+    async def send(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        self.sent.append((method, params or {}))
+        return {}
+
+    async def detach(self) -> None:
+        self.detached = True
+
+    def emit(self, event: str, params: dict[str, Any]) -> None:
+        for listener in self.listeners.get(event, []):
+            listener(params)
+
+
 class FakeBrowser:
     def __init__(
         self, hint_result: object = None, failure: Exception | None = None, route_failure: Exception | None = None
@@ -171,6 +194,10 @@ class FakeBrowser:
         self.route_failure = route_failure
         self.options: list[dict[str, Any]] = []
         self.contexts: list[FakeContext] = []
+        self.cdp = BrowserCdp()
+
+    async def new_browser_cdp_session(self) -> BrowserCdp:
+        return self.cdp
 
     async def new_context(self, **options: Any) -> FakeContext:
         if self.failure is not None:
@@ -737,6 +764,10 @@ class ScriptedBrowser:
     def __init__(self) -> None:
         self.connected = True
         self.contexts: list[ScriptedContext] = []
+        self.cdp = BrowserCdp()
+
+    async def new_browser_cdp_session(self) -> BrowserCdp:
+        return self.cdp
 
     def is_connected(self) -> bool:
         return self.connected
@@ -2164,6 +2195,30 @@ def test_the_typed_length_counts_utf_16_units_as_the_page_does() -> None:
     assert utf16_length("abc") == 3
     assert utf16_length("p\N{GRINNING FACE}w") == 4
     assert utf16_length("\N{LATIN SMALL LETTER E WITH ACUTE}") == 1
+
+
+async def test_a_shared_worker_is_closed_before_it_runs_and_reported() -> None:
+    """A shared worker's requests do not pass the context's routes, so none is let run."""
+    controller, browser = await attached()
+    assert (
+        "Target.setAutoAttach",
+        {
+            "autoAttach": True,
+            "waitForDebuggerOnStart": True,
+            "flatten": True,
+            "filter": [{"type": "shared_worker", "exclude": False}, {"exclude": True}],
+        },
+    ) in browser.cdp.sent
+    worker = {"targetId": "W1", "type": "shared_worker", "url": "https://example.org/w.js", "attached": True}
+    browser.cdp.emit("Target.attachedToTarget", {"sessionId": "S1", "targetInfo": worker})
+    browser.cdp.emit("Target.attachedToTarget", {"sessionId": "S2", "targetInfo": {**worker, "type": "page"}})
+    await asyncio.sleep(0)
+    assert [call for call in browser.cdp.sent if call[0] == "Target.closeTarget"] == [
+        ("Target.closeTarget", {"targetId": "W1"})
+    ]
+    assert controller.refusals("h1") == ((Refusal("SHAREDWORKER", "https://example.org"),), 0)
+    await controller.detach("h1", None)
+    assert browser.cdp.detached is True
 
 
 async def test_nothing_is_staged_for_what_was_not_asked_for() -> None:
