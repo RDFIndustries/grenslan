@@ -52,17 +52,18 @@ def test_artifact_get_returns_the_screenshots_exact_bytes_and_digest() -> None:
     async def scenario(lab: Lab) -> dict[str, Any]:
         async with service(lab, navigable=True) as running:
             session_id, page_state, ids = await opened(lab, running)
+            targets: dict[str, dict[str, Any]] = {
+                "viewport": {},
+                "full_page": {"target": "full_page"},
+                "region": {
+                    "target": "region",
+                    "region": {"coordinate_space": "points", "x": 0, "y": 0, "width": 64, "height": 32},
+                },
+                "element": {"target": "element", "element_id": ids["Go"]},
+            }
             shots = {
                 target: await shoot(running, session_id, page_state, **arguments)
-                for target, arguments in {
-                    "viewport": {},
-                    "full_page": {"target": "full_page"},
-                    "region": {
-                        "target": "region",
-                        "region": {"coordinate_space": "points", "x": 0, "y": 0, "width": 64, "height": 32},
-                    },
-                    "element": {"target": "element", "element_id": ids["Go"]},
-                }.items()
+                for target, arguments in targets.items()
             }
             fetched = {
                 target: await running.artifact_bytes(APP_A, shot["result"]["artifact"]["uri"])

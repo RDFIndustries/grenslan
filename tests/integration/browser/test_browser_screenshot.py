@@ -142,6 +142,7 @@ def test_a_region_in_each_coordinate_space_has_its_size() -> None:
 
     page, points, pixels, normalized = shooting(PAGE, scenario, FIXED)
     scale = FIXED.device_scale_factor
+    assert scale is not None
     assert png_size(image_of(*points)) == (100 * scale, 50 * scale)
     assert png_size(image_of(*pixels)) == (200, 100)
     expected = (-(-page[0] * 25 // 100) * scale, -(-page[1] // 100) * scale)
