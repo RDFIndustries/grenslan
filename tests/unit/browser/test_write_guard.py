@@ -68,16 +68,26 @@ def test_a_submit_allowance_refuses_a_different_url_or_method(method: str, url: 
         assert not guard.decide(method, url)
 
 
-def test_an_authenticate_allowance_admits_only_the_login_origin() -> None:
+def test_an_authenticate_allowance_admits_only_its_form_s_request_once() -> None:
     guard = WriteGuard()
     allowed = Allowed(
-        "authenticate", method="POST", action_url="https://example.org/s", login_origin="https://example.org"
+        "authenticate", method="POST", action_url="https://example.org/session", login_origin="https://example.org"
     )
     with guard.allow(allowed):
-        assert guard.decide("POST", "https://example.org/session")
-        assert guard.decide("POST", "https://example.org/api/token")
+        assert not guard.decide("POST", "https://example.org/api/delete-account")
+        assert not guard.decide("PUT", "https://example.org/session")
+        assert guard.decide("POST", "https://example.org/session#top")
+        assert not guard.decide("POST", "https://example.org/session")
+        assert guard.decide("GET", "https://example.org/home")
+
+
+def test_an_authenticate_allowance_off_the_login_origin_admits_nothing() -> None:
+    guard = WriteGuard()
+    allowed = Allowed(
+        "authenticate", method="POST", action_url="https://idp.example/session", login_origin="https://example.org"
+    )
+    with guard.allow(allowed):
         assert not guard.decide("POST", "https://idp.example/session")
-        assert not guard.decide("POST", "http://example.org/session")
 
 
 @pytest.mark.parametrize("effect", ["read", "navigate", "other"])

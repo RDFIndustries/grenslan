@@ -6,7 +6,7 @@ beacon). Requests whose method is GET, HEAD or OPTIONS pass; every other
 method is refused unless the action running at that moment allows it:
 
 - ``submit``: one request with the form's method to the form's action URL;
-- ``authenticate``: data-changing requests to the login's origin.
+- ``authenticate``: one request with the login form's method to its action URL, on the login's origin.
 
 Purchases, messages and comments need such a request, so they are refused
 even when the core misjudged the element an action targets (TC-059). A site
@@ -99,7 +99,11 @@ class WriteGuard:
         allowed = self._allowed
         if allowed is None:
             return False
-        if allowed.effect_class == "submit":
+        if allowed.effect_class in ("submit", "authenticate"):
+            if allowed.effect_class == "authenticate" and (
+                allowed.login_origin is None or origin_of(url) != allowed.login_origin
+            ):
+                return False
             if (
                 self._submissions == 0
                 and allowed.method is not None
@@ -110,8 +114,6 @@ class WriteGuard:
                 self._submissions += 1
                 return True
             return False
-        if allowed.effect_class == "authenticate":
-            return allowed.login_origin is not None and origin_of(url) == allowed.login_origin
         return False
 
     @contextmanager

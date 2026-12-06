@@ -30,6 +30,7 @@ __all__ = [
     "Denied",
     "classify",
     "https_origin",
+    "is_login_form",
     "is_payment_field",
 ]
 
@@ -107,6 +108,18 @@ def _unauthorized(message: str) -> Denied:
     return Denied(IssueCode.UNAUTHORIZED, message)
 
 
+def is_login_form(form: FormFacts) -> bool:
+    """A form that asks for a login (TC-059): exactly one password field, not for a new password, and a username
+    field, sent with GET or POST. A form that asks for a password to confirm another action is not one."""
+    return (
+        form.method in ("get", "post")
+        and form.has_password_field
+        and form.password_fields == 1
+        and not form.has_new_password
+        and form.has_username_field
+    )
+
+
 def _form_submission(form: FormFacts, situation: _Situation) -> Allowed | Denied:
     """A search or filter form sent with GET, or a login form for a supplied login on its own origin."""
     login = situation.login
@@ -114,7 +127,7 @@ def _form_submission(form: FormFacts, situation: _Situation) -> Allowed | Denied
         return _unauthorized(FORM_DENIED)
     if form.method == "get" and not form.has_password_field:
         return Allowed("submit", method="GET", action_url=form.action_url)
-    if not form.has_password_field or form.method not in ("get", "post"):
+    if not is_login_form(form):
         return _unauthorized(FORM_DENIED)
     if not situation.may_authenticate:
         return _unauthorized("logging in needs the browser_authenticate permission")
@@ -221,7 +234,7 @@ def _fill_login(
         return Denied(IssueCode.NOT_FOUND, "no login with this ID was supplied to this session")
     if page_origin != login.origin or facts.frame_origin != login.origin:
         return _unauthorized("the page is not on the login's origin")
-    if facts.form is None or not facts.form.has_password_field:
+    if facts.form is None or not is_login_form(facts.form):
         return _invalid("fill_login types only into a login form")
     if is_payment_field(facts):
         return _unauthorized(PAYMENT_DENIED)

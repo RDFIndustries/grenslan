@@ -416,7 +416,8 @@ class _Session:
     provider_page_state: str | None = None
     """The provider's own page state behind ``page_state_id``; never exposed."""
     typed_logins: dict[str, str] = field(default_factory=dict)
-    """A form's action URL to the ID of the login fill_login typed into it, until the page navigates."""
+    """A form's key to the ID of the login fill_login typed into it, until the form is submitted or the page state
+    changes."""
     busy: asyncio.Task[Any] | None = None
     """The provider call of the action in progress on this session; a second action meanwhile is a conflict."""
     busy_cancellation: _Cancellation | None = None
@@ -947,6 +948,8 @@ class BrowserSessionStore:
         session.page_url = page.url
         session.elements = {}
         session.element_facts = {}
+        # The controller's form keys belong to one page state, so what was typed is forgotten with it.
+        session.typed_logins.clear()
         return PageView(
             session_id=session.session_id,
             page_state_id=session.page_state_id,
@@ -1181,7 +1184,9 @@ class BrowserSessionStore:
             return _no_interaction(parsed)
         action, facts = parsed
         may_authenticate = self._may_authenticate is not None and self._may_authenticate(invocation.context)
-        form_key = None if facts is None or facts.form is None else facts.form.action_url
+        # Typed logins are tracked by the controller's key for the form element; a form without one is never
+        # submitted with a login.
+        form_key = None if facts is None or facts.form is None or not facts.form.form_key else facts.form.form_key
         login: Login | None = None
         if may_authenticate:
             if isinstance(action, pc.FillLogin):
@@ -1214,8 +1219,11 @@ class BrowserSessionStore:
             _NoResources(),
         )
         answer = self._interaction_answer(session, call, invocation.cancellation.reason, kept)
+        if verdict.effect_class == "authenticate" and not isinstance(action, pc.FillLogin) and form_key is not None:
+            # A login form is submitted once per typing, whatever the submission's outcome.
+            session.typed_logins.pop(form_key, None)
         if (
-            answer.outcome == "completed"
+            answer.outcome in ("completed", "partial")
             and isinstance(action, pc.FillLogin)
             and login is not None
             and form_key is not None

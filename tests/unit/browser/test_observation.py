@@ -239,6 +239,10 @@ FORM = {
     "has_payment_field": False,
     "has_file_field": False,
     "has_password_field": False,
+    "password_fields": 0,
+    "has_new_password": False,
+    "has_username_field": False,
+    "form_key": "fk-1",
 }
 
 
@@ -288,9 +292,42 @@ def test_facts_are_parsed_for_each_element() -> None:
                 has_payment_field=False,
                 has_file_field=False,
                 has_password_field=False,
+                form_key="fk-1",
             ),
         )
     }
+
+
+def test_a_login_form_s_fields_and_key_are_parsed() -> None:
+    form = {**FORM, "method": "post", "has_password_field": True, "password_fields": 1, "has_username_field": True}
+    parsed = parse_extraction(payload(elements=[element_entry(form=form)]))
+    assert parsed is not None
+    parsed_form = parsed.facts[0].form
+    assert parsed_form is not None
+    assert (parsed_form.password_fields, parsed_form.has_new_password, parsed_form.has_username_field) == (
+        1,
+        False,
+        True,
+    )
+    assert parsed_form.form_key == "fk-1"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"password_fields": "1"},
+        {"password_fields": -1},
+        {"password_fields": True},
+        {"has_username_field": None},
+        {"has_new_password": 1},
+        {"form_key": 7},
+        {"form_key": "k" * 65},
+    ],
+)
+def test_malformed_login_form_fields_drop_the_facts(change: dict[str, Any]) -> None:
+    parsed = parse_extraction(payload(elements=[element_entry(form={**FORM, **change})]))
+    assert parsed is not None
+    assert parsed.facts == {}
 
 
 def test_an_element_without_facts_has_none() -> None:

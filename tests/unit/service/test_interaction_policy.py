@@ -32,7 +32,15 @@ SEARCH_FORM = FormFacts(
     has_file_field=False,
     has_password_field=False,
 )
-LOGIN_FORM = replace(SEARCH_FORM, method="post", action_url="https://example.org/session", has_password_field=True)
+LOGIN_FORM = replace(
+    SEARCH_FORM,
+    method="post",
+    action_url="https://example.org/session",
+    has_password_field=True,
+    password_fields=1,
+    has_username_field=True,
+    form_key="form-1",
+)
 COMMENT_FORM = replace(SEARCH_FORM, method="post", action_url="https://example.org/comments", has_textarea=True)
 
 
@@ -331,3 +339,28 @@ def test_the_effect_handle_round_trips(allowed: Allowed) -> None:
 def test_a_malformed_effect_handle_is_refused(handle: str) -> None:
     with pytest.raises(ValueError, match="effect handle"):
         decode_effect_handle(handle)
+
+
+# A form that asks for a password to confirm another action, or to set a new one, is not a login form.
+NOT_LOGIN_FORMS = {
+    "no username field": replace(LOGIN_FORM, has_username_field=False),
+    "two password fields": replace(LOGIN_FORM, password_fields=2),
+    "a new password": replace(LOGIN_FORM, has_new_password=True),
+}
+
+
+@pytest.mark.parametrize("form", NOT_LOGIN_FORMS.values(), ids=NOT_LOGIN_FORMS.keys())
+def test_fill_login_into_a_form_that_is_not_a_login_form_is_invalid_request(form: FormFacts) -> None:
+    denied(fill_login(element=facts("input", input_type="password", form=form)), "invalid_request")
+
+
+@pytest.mark.parametrize("form", NOT_LOGIN_FORMS.values(), ids=NOT_LOGIN_FORMS.keys())
+def test_submitting_a_password_confirmation_form_is_denied_even_after_fill_login(form: FormFacts) -> None:
+    result = run(
+        Click("e1"),
+        facts("button", is_submit=True, form=form),
+        login=LOGIN,
+        may_authenticate=True,
+        filled_login_in_form=True,
+    )
+    denied(result, "unauthorized", FORM_DENIED)

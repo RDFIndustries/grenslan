@@ -112,16 +112,42 @@ _FACT_HELPERS = (
     const values = [el.getAttribute("type"), el.getAttribute("name"), el.id].map((v) => (v || "").toLowerCase());
     return values.some((value) => PAYMENT_MARKERS.some((marker) => value.includes(marker)));
   };
+  // A form's own properties can be shadowed by its controls (an input named "elements", "action" or "method"),
+  // so they are read through the prototype's getters.
+  const FORM_GETTERS = Object.fromEntries(
+    ["elements", "action", "method"].map((name) => [
+      name, Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, name).get,
+    ]),
+  );
+  // Each form gets a random key in this isolated world, which the page cannot read or change; it lasts as long
+  // as the world, which is one page state.
+  const FORM_KEYS = globalThis.__formKeys || (globalThis.__formKeys = new WeakMap());
+  const formKey = (form) => {
+    if (!FORM_KEYS.has(form)) {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      FORM_KEYS.set(form, Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""));
+    }
+    return FORM_KEYS.get(form);
+  };
+  const tokensOf = (el) => (el.getAttribute("autocomplete") || "").toLowerCase().trim().split(/\\s+/);
+  const isUsername = (el) => el instanceof HTMLInputElement && !isPassword(el) &&
+    (el.type === "text" || el.type === "email" || tokensOf(el).some((t) => t === "username" || t === "email"));
   const formFacts = (form) => {
-    const fields = Array.from(form.elements).slice(0, FORM_FIELDS_SCANNED);
+    const fields = Array.from(FORM_GETTERS.elements.call(form)).slice(0, FORM_FIELDS_SCANNED);
     return {
-      method: form.method,
-      action_url: cut(form.action),
+      method: FORM_GETTERS.method.call(form),
+      action_url: cut(FORM_GETTERS.action.call(form)),
       has_textarea: form.querySelector("textarea") !== null,
       has_contenteditable: form.querySelector('[contenteditable]:not([contenteditable="false"])') !== null,
       has_payment_field: fields.some((field) => field instanceof HTMLElement && isPayment(field)),
       has_file_field: fields.some((field) => field instanceof HTMLInputElement && field.type === "file"),
       has_password_field: fields.some((field) => isPassword(field)),
+      password_fields: fields.filter((field) => isPassword(field)).length,
+      has_new_password: fields.some(
+        (field) => field instanceof HTMLInputElement && tokensOf(field).includes("new-password"),
+      ),
+      has_username_field: fields.some((field) => isUsername(field)),
+      form_key: formKey(form),
     };
   };
   const factsOf = (el) => {
@@ -149,7 +175,7 @@ _FACT_HELPERS = (
     if (!(el instanceof HTMLInputElement) || NOT_TEXT_ENTRY.includes(el.type)) return false;
     const form = el.form;
     return form instanceof HTMLFormElement &&
-      Array.from(form.elements).slice(0, FORM_FIELDS_SCANNED).some((field) => isPassword(field));
+      Array.from(FORM_GETTERS.elements.call(form)).slice(0, FORM_FIELDS_SCANNED).some((field) => isPassword(field));
   };
 """.replace("__STRING_CHARS__", str(STRING_CHARS))
     .replace("__PAYMENT_MARKERS__", json.dumps(list(PAYMENT_MARKERS)))
@@ -498,6 +524,8 @@ def _element(index: int, entry: object) -> tuple[int, str, str | None, str | Non
 
 _INVALID = object()
 _FORM_METHODS = frozenset({"get", "post", "dialog"})
+_LOGIN_FIELDS = ("password_fields", "has_new_password", "has_username_field", "form_key")
+FORM_KEY_CHARS = 64
 _FORM_FLAGS = ("has_textarea", "has_contenteditable", "has_payment_field", "has_file_field", "has_password_field")
 
 
@@ -521,6 +549,16 @@ def _form_facts(value: object) -> FormFacts | object | None:
     if method not in _FORM_METHODS or not valid or action_url is None or not all(type(f) is bool for f in flags):
         return _INVALID
     textarea, editable, payment, file, password = cast("list[bool]", flags)
+    count, new_password, username, key = (value.get(name) for name in _LOGIN_FIELDS)
+    if (
+        type(count) is not int
+        or not 0 <= count <= FORM_FIELDS_SCANNED
+        or type(new_password) is not bool
+        or type(username) is not bool
+        or not isinstance(key, str)
+        or len(key) > FORM_KEY_CHARS
+    ):
+        return _INVALID
     return FormFacts(
         cast("Literal['get', 'post', 'dialog', 'other']", method),
         action_url,
@@ -529,6 +567,10 @@ def _form_facts(value: object) -> FormFacts | object | None:
         payment,
         file,
         password,
+        password_fields=count,
+        has_new_password=new_password,
+        has_username_field=username,
+        form_key=key,
     )
 
 

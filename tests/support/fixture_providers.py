@@ -455,7 +455,18 @@ class FixtureBrowserProvider:
 
 def _login_form(page_state: str, url: str) -> tuple[Element, ...]:
     origin = _origin(url)
-    form = FormFacts("post", f"{origin}/session", False, False, False, False, True)
+    form = FormFacts(
+        "post",
+        f"{origin}/session",
+        False,
+        False,
+        False,
+        False,
+        True,
+        password_fields=1,
+        has_username_field=True,
+        form_key=f"{page_state}:form",
+    )
     return (
         Element(
             f"{page_state}:e2",

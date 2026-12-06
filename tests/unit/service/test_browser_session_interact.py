@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -30,7 +31,11 @@ pytestmark = pytest.mark.gate("R-G08")
 __all__ = ["providers_and_fake"]
 
 ORIGIN = "https://example.org"
-LOGIN_FORM = pc.FormFacts("post", f"{ORIGIN}/session", False, False, False, False, True)
+LOGIN_FORM = pc.FormFacts(
+    "post", f"{ORIGIN}/session", False, False, False, False, True, 1, has_username_field=True, form_key="form-1"
+)
+# A second login form posting to the same URL, such as a page that shows a sign-in form twice.
+OTHER_LOGIN_FORM = replace(LOGIN_FORM, form_key="form-2")
 SEARCH_FORM = pc.FormFacts("get", f"{ORIGIN}/results", False, False, False, False, False)
 COMMENT_FORM = pc.FormFacts("post", f"{ORIGIN}/comment", True, False, False, False, False)
 STATE = "provider.page.10"
@@ -57,6 +62,7 @@ PAGE = pc.Observation(
         element(4, "textbox", "Password", ("press",), tag="input", input_type="password", form=LOGIN_FORM),
         element(5, "button", "Sign in", ("click",), tag="button", is_submit=True, form=LOGIN_FORM),
         element(6, "textbox", "Comment", ("fill",), tag="textarea", form=COMMENT_FORM),
+        element(7, "button", "Sign in again", ("click",), tag="button", is_submit=True, form=OTHER_LOGIN_FORM),
     ),
 )
 
@@ -221,8 +227,6 @@ async def test_a_typed_login_lets_its_form_submit_and_never_reaches_an_answer(pr
     for name, field in (("Username", "username"), ("Password", "password")):
         action = {"type": "fill_login", "element_id": ids[name], "login_id": login.login_id, "field": field}
         answers.append(await act(h, session_id, state, action))
-    # An observe in between keeps what was typed: it changes no document.
-    _, state, ids = await observed_again(h, session_id)
     answers.append(await act(h, session_id, state, {"type": "click", "element_id": ids["Sign in"]}))
     assert [answer.outcome for answer in answers] == ["completed"] * 3
     secrets_sent = [request.secret_value for request, _ in h.fake.interactions]
@@ -303,3 +307,60 @@ async def test_a_refused_write_during_an_action_is_reported_with_an_uncertain_ef
     )
     answer = await act(h, session_id, state, {"type": "click", "element_id": ids["Search"]})
     assert (answer.outcome, answer.effect, codes(answer)) == ("partial", "uncertain", [IssueCode.ACCESS_RESTRICTED])
+
+
+async def test_a_typed_login_lets_only_the_form_it_was_typed_into_submit(providers_and_fake: Any) -> None:
+    h = login_harness(providers_and_fake)
+    session_id, state, ids = await observed(h)
+    login = add_login(h, session_id).login
+    assert login is not None
+    for name, field in (("Username", "username"), ("Password", "password")):
+        action = {"type": "fill_login", "element_id": ids[name], "login_id": login.login_id, "field": field}
+        await act(h, session_id, state, action)
+    other = await act(h, session_id, state, {"type": "click", "element_id": ids["Sign in again"]})
+    own = await act(h, session_id, state, {"type": "click", "element_id": ids["Sign in"]})
+    assert (codes(other), other.issues[0].message) == ([IssueCode.UNAUTHORIZED], FORM_DENIED)
+    assert own.outcome == "completed"
+
+
+async def test_a_login_form_is_submitted_once_per_typing(providers_and_fake: Any) -> None:
+    h = login_harness(providers_and_fake)
+    session_id, state, ids = await observed(h)
+    login = add_login(h, session_id).login
+    assert login is not None
+    action = {"type": "fill_login", "element_id": ids["Password"], "login_id": login.login_id, "field": "password"}
+    await act(h, session_id, state, action)
+    first = await act(h, session_id, state, {"type": "click", "element_id": ids["Sign in"]})
+    second = await act(h, session_id, state, {"type": "click", "element_id": ids["Sign in"]})
+    assert first.outcome == "completed"
+    assert (codes(second), second.issues[0].message) == ([IssueCode.UNAUTHORIZED], FORM_DENIED)
+
+
+async def test_a_partial_fill_login_still_counts_as_typed(providers_and_fake: Any) -> None:
+    """A refusal of the page's own background request makes the answer partial; the login was still typed."""
+    h = login_harness(providers_and_fake)
+    session_id, state, ids = await observed(h)
+    login = add_login(h, session_id).login
+    assert login is not None
+    page = pc.BrowserPage("handle", STATE, f"{ORIGIN}/login", OBSERVED_AT, True, "Sign in")
+    refused = pc.Issue("access_restricted", f"the browser refused 1 request(s) that would change data: POST {ORIGIN}")
+    h.fake.interact_result = pc.ProviderResult("partial", pc.InteractionResult(page, "uncertain", False), (refused,))
+    action = {"type": "fill_login", "element_id": ids["Password"], "login_id": login.login_id, "field": "password"}
+    typed = await act(h, session_id, state, action)
+    h.fake.interact_result = None
+    submitted = await act(h, session_id, state, {"type": "click", "element_id": ids["Sign in"]})
+    assert typed.outcome == "partial"
+    assert submitted.outcome == "completed", submitted.issues
+
+
+async def test_an_observe_after_typing_needs_the_login_typed_again(providers_and_fake: Any) -> None:
+    """Form keys belong to one page state, so a new observation forgets what was typed."""
+    h = login_harness(providers_and_fake)
+    session_id, state, ids = await observed(h)
+    login = add_login(h, session_id).login
+    assert login is not None
+    action = {"type": "fill_login", "element_id": ids["Password"], "login_id": login.login_id, "field": "password"}
+    await act(h, session_id, state, action)
+    _, state, ids = await observed_again(h, session_id)
+    answer = await act(h, session_id, state, {"type": "click", "element_id": ids["Sign in"]})
+    assert (codes(answer), answer.issues[0].message) == ([IssueCode.UNAUTHORIZED], FORM_DENIED)

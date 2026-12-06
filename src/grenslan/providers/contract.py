@@ -539,7 +539,7 @@ class FormFacts:
     has_new_password: bool = False
     has_username_field: bool = False
     # The controller's identity for the form element, assigned where the page cannot read or change it and kept
-    # for the element's life; empty when the controller assigns none.
+    # for the page state; empty when the controller assigns none.
     form_key: str = ""
 
 
