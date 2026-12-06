@@ -1962,8 +1962,9 @@ class PlaywrightController:
         from the element's box, read through its wrapper; it is cut to the page and then to the screenshot limits,
         and each cut adds a ``resource_limit`` issue. The page is never scrolled, and a clip inside the viewport is
         captured without resizing it. A region or element wholly outside the page is ``invalid_request``, an older
-        page state or an element that changed since it was observed ``stale_handle``. No screenshot is taken while a login typed into the page is on it. The image is
-        staged through ``context.resources``; the page state stays current.
+        page state or an element that changed since it was observed ``stale_handle``. No screenshot is taken while a
+        login typed into the page is on it. The image is staged through ``context.resources``; the page state stays
+        current.
         """
         crashed = self._crash_event(request.session)
         return await _race(self._screenshot(request, context), context, "the screenshot was cancelled", crashed)
