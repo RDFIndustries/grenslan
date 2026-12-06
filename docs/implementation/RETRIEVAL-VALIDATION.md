@@ -2272,7 +2272,7 @@ During development, the browser runs saw two timing failures that passed on reru
 
 Neither touches changed code. Both may fail a later gate run.
 
-After the final review, a fix pass (commits `06f5409`, `281cbf1`, `9da6985`, `dd7a1d1`, `ce68b70`) narrowed login forms, withheld the DOM and field values while a typed login is on the page, bounded element facts in the page, checked a link's destination before clicking, answered an unloadable destination as a failed load, re-checked focus before typing and closed shared workers. Each fix has a test that failed first. In a full browser run of `tests/integration/browser` during the pass (wrapper without the `evidence/` mount), the 64 Mi address test failed once more as above, and the two tests that write to `evidence/browser` failed for the missing mount; both ran under `scripts/browser-gates.sh` below.
+Commits `06f5409`, `281cbf1`, `9da6985`, `dd7a1d1` and `ce68b70` then narrowed login forms, withheld the DOM and field values while a typed login is on the page, bounded element facts in the page, checked a link's destination before clicking, answered an unloadable destination as a failed load, re-checked focus before typing and closed shared workers. Each fix has a test that failed first. In a full browser run of `tests/integration/browser` on `dd7a1d1` (wrapper without the `evidence/` mount), the 64 Mi address test failed once more as above, and the two tests that write to `evidence/browser` failed for the missing mount; both ran under `scripts/browser-gates.sh` below.
 
 | Command | Result |
 |---|---|
