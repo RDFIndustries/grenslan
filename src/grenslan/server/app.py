@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import base64
 import ipaddress
-import json
 import logging
 import math
 import re
@@ -35,6 +34,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from grenslan.contracts import envelope as env
 from grenslan.contracts.envelope import Issue, IssueCode, Status
+from grenslan.contracts.json_input import MalformedInput, decode_arguments
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.server.app_support import (
     VALIDATED_HOST_KEY,
@@ -203,11 +203,10 @@ def _login_refused(issue: Issue) -> Response:
 def _parse_login(body: bytes) -> tuple[str, str, str] | Issue:
     """The login's origin, username and password; a malformed body's issue names the field, never a value."""
     try:
-        data = json.loads(body)
-    except ValueError:
-        return Issue(IssueCode.INVALID_REQUEST, "the body must be a JSON object", retryable=False)
-    if not isinstance(data, dict):
-        return Issue(IssueCode.INVALID_REQUEST, "the body must be a JSON object", retryable=False)
+        data = decode_arguments(body, max_bytes=LOGIN_MAX_BODY_BYTES)
+    except MalformedInput as error:
+        # The decoder's messages describe the body's shape, never its contents.
+        return Issue(IssueCode.INVALID_REQUEST, str(error), retryable=False)
     extra = sorted(set(data) - set(_LOGIN_FIELDS))
     if extra:
         return Issue(IssueCode.INVALID_REQUEST, "the body has unknown members", retryable=False)

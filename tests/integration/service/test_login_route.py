@@ -145,6 +145,29 @@ async def test_a_malformed_body_is_refused_with_400(tmp_path: Path, body: Any) -
     assert PASSWORD not in answer.text
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"origin": "https://example.org", "username": "alice", "password": "a", "password": "b"}',
+        b'{"origin": ' + b"[" * 5000 + b"]" * 5000 + b"}",
+        b'{"origin": "https://example.org", "username": "alice", "password": NaN}',
+    ],
+    ids=["duplicate-key", "deep-nesting", "non-finite"],
+)
+async def test_a_body_the_strict_decoder_refuses_is_refused_with_400(tmp_path: Path, raw: bytes) -> None:
+    """The route decodes its body as tool calls do: no duplicate keys, bounded nesting, finite numbers."""
+    service = deployment(tmp_path)
+    async with service.running() as client:
+        session_id = await open_session(client)
+        answer = await client.post(
+            login_path(session_id), content=raw, headers={**headers(), "Content-Type": "application/json"}
+        )
+    assert answer.status_code == 400
+    (issue,) = answer.json()["issues"]
+    assert issue["code"] == "invalid_request"
+    assert "alice" not in answer.text
+
+
 async def test_a_body_that_is_not_json_is_refused_like_a_tool_call(tmp_path: Path) -> None:
     service = deployment(tmp_path)
     async with service.running() as client:
