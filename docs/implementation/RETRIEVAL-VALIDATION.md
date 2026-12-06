@@ -2280,6 +2280,8 @@ Commits `06f5409`, `281cbf1`, `9da6985`, `dd7a1d1` and `ce68b70` then narrowed l
 |---|---|
 | `scripts/browser-gates.sh` (on `ce68b70`, tree clean) | Container: 393 passed, 1 skipped; no-browser-sandbox run: 1 passed. [`RETRIEVAL-GATES-2026-12-06-partial.md`](evidence/RETRIEVAL-GATES-2026-12-06-partial.md): **R-G08 PASS (231 / 0 / 0)**, R-G14 PASS (72 / 0 / 0), R-G15 PASS (70 / 0 / 0), R-G25 PASS (23 / 0 / 0). Exit 0 |
 | `scripts/check.sh --run-slow` (on `ce68b70`) | ruff: all checks passed, 297 files formatted; mypy: no issues in 287 source files; pytest: 3 523 passed, 165 skipped (browser tests, which run in the image), 827.0 s. Exit 0 |
+| `scripts/browser-gates.sh` (on `d941da6`, tree clean: the submitter, allowance-at-commit, login body and limitation changes) | Container: 400 passed, 1 skipped; no-browser-sandbox run: 1 passed. [`RETRIEVAL-GATES-2026-12-06-partial-2.md`](evidence/RETRIEVAL-GATES-2026-12-06-partial-2.md): **R-G08 PASS (238 / 0 / 0)**, R-G14 PASS (72 / 0 / 0), R-G15 PASS (70 / 0 / 0), R-G25 PASS (23 / 0 / 0). Exit 0 |
+| `scripts/check.sh --run-slow` (on `d941da6`) | ruff: all checks passed, 297 files formatted; mypy: no issues in 287 source files; pytest: 3 527 passed, 168 skipped (browser tests, which run in the image), 803.8 s. Exit 0 |
 
 ### 19.6 Limitations
 
