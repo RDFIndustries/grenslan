@@ -2223,7 +2223,9 @@ This package adds `browser_interact`, the REST login route and the session-wide 
   - Element facts are cut to their limits by the page script, and a select's options are not recorded; the controller checks a chosen value against them.
   - A login form is a form on GET or POST with exactly one password field, none for a new password, and a username field. Each form element gets a random key in the extraction's isolated world, which the page cannot read; it lasts for one page state.
   - An action that leads to a page that cannot be loaded fails with `network_error` and keeps the session.
-- **The login route**, `POST /api/v1/browser/sessions/{browser_session_id}/logins` (REST only, never MCP). It accepts at most four logins per session. The body is never logged or quoted.
+  - A submit control's form facts describe the submission it makes: its own `formaction` and `formmethod` override the form's, and any other element of the form follows the form's first submit control (as Enter in a field does). A login button whose `formaction` leads off the login's origin is therefore denied.
+  - An action's allowance ends when its page commits, so the page that loads gets none of it.
+- **The login route**, `POST /api/v1/browser/sessions/{browser_session_id}/logins` (REST only, never MCP). It accepts at most four logins per session. The body is decoded with the same strict decoder as tool calls (no duplicate keys, bounded nesting, finite numbers), and is never logged or quoted.
 - **`browser_interact`** (`BrowserInteractHandler`, `BrowserSessionStore.interact`). It checks, in order:
   1. the session is the caller's own (`not_found`);
   2. the page state is current (`stale_handle`);
@@ -2285,6 +2287,7 @@ Commits `06f5409`, `281cbf1`, `9da6985`, `dd7a1d1` and `ce68b70` then narrowed l
 - Elements inside frames or shadow roots cannot be acted on, so a login form in a frame cannot be filled.
 - A login form needs one password field and a username field in a `<form>` on GET or POST; JS-driven sign-in buttons and form-less logins are not supported. An observation between typing a login and submitting it means typing it again.
 - Shared workers do not run in a browser session.
+- A sign-in button that is not a submit button, a login without a form, multi-factor prompts and CAPTCHAs are not supported; the provider's `browser.interact` limitations and the client guide say so.
 - Logins are held in memory only and are lost when the service restarts.
 - A refused request is reported by method and origin only, so the caller does not learn which path was refused.
 - Actions are never retried. A failed action keeps the page state, and the caller decides.
