@@ -46,6 +46,8 @@ from grenslan.providers.contract import (
     ProviderResult,
     ProviderState,
     RetrievalRequest,
+    Screenshot,
+    ScreenshotRequest,
     SearchRequest,
     SearchResult,
 )
@@ -310,7 +312,9 @@ class FixtureBrowserProvider:
     With ``interacting`` it also declares ``browser.interact``, its observations
     also list a login form (``Username``, ``Password`` and ``Sign in``) posting
     to the page's origin, and an action on a navigated session answers an
-    observed effect on the same page state.
+    observed effect on the same page state. With ``screenshotting`` it declares
+    ``browser.screenshot`` for tests of what is advertised, and refuses every
+    screenshot as ``unsupported_capability``.
     """
 
     def __init__(
@@ -321,12 +325,14 @@ class FixtureBrowserProvider:
         navigating: bool = False,
         observing: bool = False,
         interacting: bool = False,
+        screenshotting: bool = False,
     ) -> None:
         self.provider_id = provider_id
         self.state = state
         self.navigating = navigating
         self.observing = observing
         self.interacting = interacting
+        self.screenshotting = screenshotting
         self.interactions: list[InteractionRequest] = []
         self.pages: dict[str, str] = {}
         self.events: list[tuple[str, str]] = []
@@ -342,6 +348,8 @@ class FixtureBrowserProvider:
             capabilities.append(CapabilityDeclaration(capability="browser.observe"))
         if self.interacting:
             capabilities.append(CapabilityDeclaration(capability="browser.interact"))
+        if self.screenshotting:
+            capabilities.append(CapabilityDeclaration(capability="browser.screenshot"))
         return ProviderDescription(
             implementation_id=FIXTURE_BROWSER_IMPLEMENTATION,
             family="browser",
@@ -431,6 +439,13 @@ class FixtureBrowserProvider:
         )
         return ProviderResult(outcome="completed", value=observation)
 
+    async def screenshot(
+        self, request: ScreenshotRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[Screenshot]:
+        self.events.append(("screenshot", request.session))
+        issue = Issue("unsupported_capability", "the fixture browser takes no screenshots")
+        return ProviderResult(outcome="failed", value=None, issues=(issue,))
+
     async def interact(
         self, request: InteractionRequest, context: ProviderExecutionContext
     ) -> ProviderResult[InteractionResult]:
@@ -514,7 +529,7 @@ class FixtureBrowsers:
     """The fixture browser instances a registry creates, by provider ID; ``states`` sets an instance's health.
 
     With ``navigating`` every instance also declares ``browser.navigate``, with ``observing`` ``browser.observe``
-    and with ``interacting`` ``browser.interact``.
+    with ``interacting`` ``browser.interact`` and with ``screenshotting`` ``browser.screenshot``.
     """
 
     instances: dict[str, FixtureBrowserProvider] = field(default_factory=dict)
@@ -522,6 +537,7 @@ class FixtureBrowsers:
     navigating: bool = False
     observing: bool = False
     interacting: bool = False
+    screenshotting: bool = False
 
     def implementation(self) -> Implementation:
         def create(settings: InstanceSettings) -> FixtureBrowserProvider:
@@ -535,6 +551,7 @@ class FixtureBrowsers:
                     navigating=self.navigating,
                     observing=self.observing,
                     interacting=self.interacting,
+                    screenshotting=self.screenshotting,
                 ),
             )
 

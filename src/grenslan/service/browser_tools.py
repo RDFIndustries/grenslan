@@ -43,6 +43,8 @@ from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
+from grenslan.service.artifact_tools import InlineBase64, inline_payload, may_fit_inline
+from grenslan.service.artifacts import ArtifactRefused, ArtifactStore
 from grenslan.service.browser_observation import DEFAULT_INCLUDE, DEFAULT_MAX_CHARS, bound_output, output_size
 from grenslan.service.browser_sessions import (
     BrowserSessionStore,
@@ -53,6 +55,8 @@ from grenslan.service.browser_sessions import (
     ObserveAnswer,
     ObserveRequest,
     PageView,
+    ScreenshotAnswer,
+    ScreenshotOrder,
     SessionAnswer,
     SessionView,
 )
@@ -62,6 +66,7 @@ __all__ = [
     "BrowserInteractHandler",
     "BrowserNavigateHandler",
     "BrowserObserveHandler",
+    "BrowserScreenshotHandler",
     "BrowserSessionCloseHandler",
     "BrowserSessionCreateHandler",
     "interaction_note",
@@ -70,6 +75,7 @@ __all__ = [
     "observation_note",
     "observation_result",
     "page_result",
+    "screenshot_note",
     "session_result",
 ]
 
@@ -88,6 +94,17 @@ _OBSERVATION_NOTE = (
     "(default 16000); names and texts are cut to 512 characters and longer URLs are dropped; frames and shadow "
     "roots are not entered; dom and screenshot are published as artifacts of one browser capture, the screenshot "
     "full page and clipped to the browser's limits; continuation is not supported."
+)
+_SCREENSHOT_NOTE = (
+    "Captures the current page state as a PNG without scrolling it: viewport, full page, a region (points are CSS "
+    "pixels of the page, pixels are image pixels, normalized are fractions of the page) or an element; clipped to "
+    "the browser's screenshot limits; each screenshot is the original of its own capture; reference delivery by "
+    "default, inline only within the output limit, download returns the reference for artifact_get."
+)
+_INLINE_OVER_LIMIT = Issue(
+    IssueCode.RESOURCE_LIMIT,
+    "the screenshot is larger than the inline output limit; fetch its artifact with artifact_get",
+    retryable=False,
 )
 _INTERACTION_NOTE = (
     "One typed action per call on the current page state; element IDs come from that page state's observation and "
@@ -182,6 +199,11 @@ def interaction_result(answer: InteractAnswer) -> dict[str, Any]:
 def interaction_note() -> str:
     """The capabilities note for ``browser_interact``: one action per page state, logins and the write guard."""
     return _INTERACTION_NOTE
+
+
+def screenshot_note() -> str:
+    """The capabilities note for ``browser_screenshot``: its targets, coordinate spaces, limits and delivery."""
+    return _SCREENSHOT_NOTE
 
 
 def navigation_note() -> str:
@@ -422,3 +444,94 @@ class BrowserInteractHandler:
         if answer.page is not None and answer.effect is not None and answer.outcome in ("completed", "partial"):
             return ToolOutcome(Status(answer.outcome), result=interaction_result(answer), issues=answer.issues)
         return ToolOutcome(Status(answer.outcome), issues=answer.issues)
+
+
+class BrowserScreenshotHandler:
+    """``browser_screenshot``: one PNG of the caller's own open session's current page state (TC-022).
+
+    The screenshot is answered by reference. ``inline`` adds its bytes as one base64 ``Content`` item when the
+    whole result fits the output limit; that is not a delivery of the artifact, whose reference is answered
+    too, so it does not shorten the artifact's life. ``download`` answers the reference for ``artifact_get``.
+    """
+
+    def __init__(self, store: BrowserSessionStore, artifacts: ArtifactStore | None, limits: Mapping[str, Any]) -> None:
+        """``limits`` is the operator's global provider limits; its ``max_output_bytes`` caps every result."""
+        self._store = store
+        self._artifacts = artifacts
+        self._max_output_bytes = int(limits["max_output_bytes"])
+
+    def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
+        target = arguments.get("target", "viewport")
+        if "region" in arguments and target != "region":
+            return (Issue(IssueCode.INVALID_REQUEST, "region is given only with the region target", retryable=False),)
+        if "element_id" in arguments and target != "element":
+            return (
+                Issue(IssueCode.INVALID_REQUEST, "element_id is given only with the element target", retryable=False),
+            )
+        return ()
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        arguments = invocation.arguments
+        region = arguments.get("region")
+        if region is not None and "reference_artifact_uri" in region:
+            return _refused(
+                IssueCode.UNSUPPORTED_CAPABILITY, "a region of an earlier screenshot artifact is not supported"
+            )
+        order = ScreenshotOrder(
+            arguments["page_state_id"], arguments.get("target", "viewport"), region, arguments.get("element_id")
+        )
+        answer = await self._store.screenshot(invocation, arguments["browser_session_id"], order)
+        if answer.page is None or answer.artifact is None or answer.outcome not in ("completed", "partial"):
+            return ToolOutcome(Status(answer.outcome), issues=answer.issues)
+        try:
+            return await self._answer(invocation, answer)
+        except BaseException:
+            # A result that cannot be built is never delivered, so its artifact could never be fetched.
+            self._store.release_artifacts(invocation, (answer.artifact,))
+            raise
+
+    async def _answer(self, invocation: Invocation, answer: ScreenshotAnswer) -> ToolOutcome:
+        if answer.page is None or answer.artifact is None:
+            raise ValueError("a screenshot result needs a page and an artifact")
+        limit = self._limit(invocation.arguments)
+        result: dict[str, Any] = {"page": page_result(answer.page), "artifact": dict(answer.artifact)}
+        issues = list(answer.issues)
+        status = Status(answer.outcome)
+        if output_size(result) > limit:
+            # The page state and the reference are never cut; the artifact could never be fetched, so it goes.
+            self._store.release_artifacts(invocation, (answer.artifact,))
+            return _refused(IssueCode.RESOURCE_LIMIT, "the screenshot's reference does not fit the output limit")
+        if invocation.arguments.get("delivery") == "inline":
+            inline = await self._inline(invocation, answer.artifact, limit - output_size(result))
+            if inline is not None:
+                result["inline"] = inline
+            if inline is None or output_size(result) > limit:
+                result.pop("inline", None)
+                issues.append(_INLINE_OVER_LIMIT)
+                status = Status.PARTIAL
+        return ToolOutcome(status, result=result, issues=issues)
+
+    async def _inline(self, invocation: Invocation, artifact: Mapping[str, Any], limit: int) -> dict[str, Any] | None:
+        """The screenshot's bytes as one base64 ``Content`` item within ``limit`` bytes, or None.
+
+        The bytes are read and verified as ``artifact_get`` reads them, but the delivery is never completed.
+        """
+        if self._artifacts is None or not may_fit_inline("image/png", int(artifact["size_bytes"]), limit):
+            return None
+        try:
+            async with self._artifacts.deliver(invocation.context, str(artifact["artifact_id"])) as delivery:
+                payload = await inline_payload(delivery, limit)
+        except ArtifactRefused:
+            return None
+        if not isinstance(payload, InlineBase64):
+            return None
+        return {
+            "media_type": "image/png",
+            "inline_base64": payload.value,
+            "locator": {"type": "whole"},
+            "processing": {"method": "original_bytes", "kind": "deterministic"},
+        }
+
+    def _limit(self, arguments: Mapping[str, Any]) -> int:
+        requested = arguments.get("execution", {}).get("max_output_bytes")
+        return self._max_output_bytes if requested is None else min(int(requested), self._max_output_bytes)

@@ -336,9 +336,12 @@ async def browsers_for(
     disabled: tuple[str, ...] = (),
     navigating: bool = False,
     observing: bool = False,
+    screenshotting: bool = False,
 ) -> tuple[ProviderSet, Any]:
     fixtures = FixtureSet()
-    browser_implementation = FixtureBrowsers(navigating=navigating, observing=observing).implementation()
+    browser_implementation = FixtureBrowsers(
+        navigating=navigating, observing=observing, screenshotting=screenshotting
+    ).implementation()
     registry = ImplementationRegistry([fixtures.implementation(), browser_implementation])
     raw = with_fixture_browsers(fixture_config("primary"), browsers, disabled=disabled)
     config = validate_provider_config(raw, registry.specs())
@@ -432,6 +435,24 @@ async def test_browser_observe_is_advertised_only_with_an_observing_provider(obs
     )
     assert handler.advertised("browser_navigate")
     assert handler.advertised("browser_observe") is observing
+    await providers.shutdown()
+
+
+@pytest.mark.gate("F-G16", "R-G09", "R-G24")
+@pytest.mark.parametrize("screenshotting", [False, True])
+async def test_browser_screenshot_is_advertised_only_with_a_screenshotting_provider(screenshotting: bool) -> None:
+    providers, config = await browsers_for(
+        {"browser_a": fixture_browser_settings()}, navigating=True, screenshotting=screenshotting
+    )
+    handler = CapabilitiesHandler(
+        registry=REGISTRY,
+        providers=providers,
+        requirements=TOOL_REQUIREMENTS,
+        profile_name="full",
+        profile=profile_tools("full"),
+        limits=public_limits(config),
+    )
+    assert handler.advertised("browser_screenshot") is screenshotting
     await providers.shutdown()
 
 

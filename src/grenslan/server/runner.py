@@ -71,11 +71,13 @@ from grenslan.service.browser_tools import (
     BrowserInteractHandler,
     BrowserNavigateHandler,
     BrowserObserveHandler,
+    BrowserScreenshotHandler,
     BrowserSessionCloseHandler,
     BrowserSessionCreateHandler,
     interaction_note,
     navigation_note,
     observation_note,
+    screenshot_note,
 )
 from grenslan.service.budget import ByteBudget
 from grenslan.service.capabilities import CapabilitiesHandler, public_limits
@@ -100,6 +102,7 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "browser_navigate": ("browser.navigate",),
     "browser_observe": ("browser.observe",),
     "browser_interact": ("browser.interact",),
+    "browser_screenshot": ("browser.screenshot",),
     "artifact_get": (),
     "artifact_release": (),
 }
@@ -107,7 +110,7 @@ ASYNC_TOOLS = frozenset({"web_search", "image_search"})
 # Synchronous tools that still take an admission slot, a deadline and drain tracking.
 ADMITTED_SYNC_TOOLS = frozenset({
     "browser_session_create", "browser_session_close", "browser_navigate", "browser_observe", "browser_interact",
-    "artifact_get", "artifact_release",
+    "browser_screenshot", "artifact_get", "artifact_release",
 })  # fmt: skip
 
 
@@ -263,6 +266,7 @@ async def run_service(
                     "browser_navigate": navigation_note,
                     "browser_observe": observation_note,
                     "browser_interact": interaction_note,
+                    "browser_screenshot": screenshot_note,
                     "artifact_get": artifact_note,
                     "artifact_release": release_note,
                 },
@@ -303,6 +307,7 @@ async def run_service(
                 "browser_navigate": BrowserNavigateHandler(sessions, validated.providers),
                 "browser_observe": BrowserObserveHandler(sessions, limits),
                 "browser_interact": BrowserInteractHandler(sessions, validated.providers),
+                "browser_screenshot": BrowserScreenshotHandler(sessions, artifacts, limits),
                 "artifact_get": ArtifactGetHandler(artifacts, limits),
                 "artifact_release": ArtifactReleaseHandler(artifacts),
             }
