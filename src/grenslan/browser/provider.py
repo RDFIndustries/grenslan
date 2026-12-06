@@ -114,6 +114,8 @@ INTERACTION_LIMITATIONS = (
     "that moment; service workers are blocked, WebSockets refused, and the HTTP cache is not used.",
     "A site that changes state through a plain GET request is not stopped by the write guard.",
     "Elements inside frames or shadow roots cannot be acted on.",
+    "A login is typed only into a form with one password field and a username field; a sign-in button that is "
+    "not a submit button, a login without a form, and multi-factor prompts or CAPTCHAs are not supported.",
     "Actions are never retried.",
 )
 SETTINGS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": False, "properties": {}}

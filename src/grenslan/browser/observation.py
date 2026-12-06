@@ -135,11 +135,23 @@ _FACT_HELPERS = (
   const tokensOf = (el) => (el.getAttribute("autocomplete") || "").toLowerCase().trim().split(/\\s+/);
   const isUsername = (el) => el instanceof HTMLInputElement && !isPassword(el) &&
     (el.type === "text" || el.type === "email" || tokensOf(el).some((t) => t === "username" || t === "email"));
-  const formFacts = (form) => {
+  const isSubmitControl = (el) =>
+    (el instanceof HTMLButtonElement && el.type === "submit") ||
+    (el instanceof HTMLInputElement && (el.type === "submit" || el.type === "image"));
+  // The submission an element makes: a submit control's own formaction and formmethod override its form's, and
+  // any other element of the form submits (as Enter in a field does) with the form's first submit control.
+  const formFacts = (form, el) => {
     const fields = Array.from(FORM_GETTERS.elements.call(form)).slice(0, FORM_FIELDS_SCANNED);
+    const submitter = isSubmitControl(el) ? el : fields.find((field) => isSubmitControl(field));
+    const method = submitter && submitter.hasAttribute("formmethod")
+      ? submitter.formMethod
+      : FORM_GETTERS.method.call(form);
+    const action = submitter && submitter.hasAttribute("formaction")
+      ? submitter.formAction
+      : FORM_GETTERS.action.call(form);
     return {
-      method: FORM_GETTERS.method.call(form),
-      action_url: factCut(FORM_GETTERS.action.call(form)),
+      method,
+      action_url: factCut(action),
       has_textarea: form.querySelector("textarea") !== null,
       has_contenteditable: form.querySelector('[contenteditable]:not([contenteditable="false"])') !== null,
       has_payment_field: fields.some((field) => field instanceof HTMLElement && isPayment(field)),
@@ -164,10 +176,8 @@ _FACT_HELPERS = (
       element_id: el.id ? factCut(el.id, FACT_NAME_CHARS) : null,
       href: el instanceof HTMLAnchorElement && el.hasAttribute("href") ? factCut(el.href) : null,
       aria_expanded: el.hasAttribute("aria-expanded"),
-      is_submit:
-        (el instanceof HTMLButtonElement && el.type === "submit") ||
-        (el instanceof HTMLInputElement && (el.type === "submit" || el.type === "image")),
-      form: form instanceof HTMLFormElement ? formFacts(form) : null,
+      is_submit: isSubmitControl(el),
+      form: form instanceof HTMLFormElement ? formFacts(form, el) : null,
       // A select's options are not recorded: the browser checks a chosen value against them when it acts.
       options: [],
     };

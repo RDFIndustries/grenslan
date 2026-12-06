@@ -159,3 +159,18 @@ def test_the_refusal_count_runs_on_across_drains() -> None:
     guard.drain()
     guard.decide("PUT", PAGE)
     assert guard.refused == MAX_REFUSALS + 5
+
+
+def test_an_allowance_can_end_before_its_action_does() -> None:
+    """Once the action's page has committed, the page that loads gets no allowance of the action."""
+    guard = WriteGuard()
+    allowed = Allowed(
+        "authenticate", method="POST", action_url="https://example.org/session", login_origin="https://example.org"
+    )
+    with guard.allow(allowed):
+        guard.end_allowance()
+        assert not guard.decide("POST", "https://example.org/session")
+        assert guard.decide("GET", "https://example.org/home")
+    guard.end_allowance()
+    with guard.allow(allowed):
+        assert guard.decide("POST", "https://example.org/session")

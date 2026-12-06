@@ -69,7 +69,7 @@ import itertools
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Coroutine, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -890,7 +890,7 @@ async def _press(cdp: CDPSession, name: str) -> None:
 class _Watch:
     """What the main frame does after an action: whether a navigation started, failed or committed."""
 
-    def __init__(self, page: Page) -> None:
+    def __init__(self, page: Page, on_commit: Callable[[], None] | None = None) -> None:
         self.started = asyncio.Event()
         self.failed = asyncio.Event()
         self.committed = asyncio.Event()
@@ -914,6 +914,9 @@ class _Watch:
         def on_navigated(frame: Frame) -> None:
             if frame == main:
                 self.committed.set()
+                # The page that loads now is not the one the action was allowed on.
+                if on_commit is not None:
+                    on_commit()
 
         self._on_request, self._on_failed, self._on_navigated = on_request, on_failed, on_navigated
         page.on("request", on_request)
@@ -1793,7 +1796,7 @@ class PlaywrightController:
         action = request.action
         own: CDPSession | None = None
         probe: _Probe | None = None
-        watch = _Watch(page)
+        watch = _Watch(page, on_commit=guard.end_allowance)
         try:
             if target is not None:
                 cdp = target.cdp

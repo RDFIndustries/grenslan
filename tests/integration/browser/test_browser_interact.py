@@ -16,6 +16,7 @@ write never does.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -616,3 +617,73 @@ def test_a_link_that_cannot_be_loaded_fails_and_keeps_the_session() -> None:
     clicked, loaded = browse("/unreachable", body, scenario, policy=CLOSED_POLICY)
     assert outcome(clicked) == ("failed", None, ["network_error"])
     assert loaded == "completed"
+
+
+def test_a_submit_button_s_own_action_decides_where_the_login_goes() -> None:
+    """A button's formaction and formmethod override its form's, so its facts carry the submission it makes."""
+    body = page(
+        '<form action="/session" method="post">'
+        '<input name="username" autocomplete="username" aria-label="Username">'
+        '<input type="password" name="password" autocomplete="current-password" aria-label="Password">'
+        f'<button type="submit" formaction="{OTHER_ORIGIN}/collect" formmethod="get">Sign in</button></form>',
+        "sign in",
+    )
+
+    async def scenario(b: Browsing) -> Any:
+        button = b.element("Sign in")
+        await b.act(FillLogin(b.element("Password").handle, LOGIN.login_id, "password"), login=LOGIN)
+        submit = await b.act(Click(button.handle), login=LOGIN)
+        return button.facts, submit
+
+    facts, submit = browse("/formaction", body, scenario)
+    assert facts is not None
+    assert facts.form is not None
+    assert (facts.form.method, facts.form.action_url) == ("get", f"{OTHER_ORIGIN}/collect")
+    assert submit == Denied(IssueCode.UNAUTHORIZED, FORM_DENIED)
+
+
+def test_a_field_s_form_facts_follow_the_default_button() -> None:
+    """Enter in a field submits with the form's first submit button, so the field's facts follow that button."""
+    body = page(
+        '<form action="/session" method="post"><input name="q" aria-label="Query">'
+        '<button type="submit" formaction="/elsewhere" formmethod="get">Go</button>'
+        '<button type="submit">Other</button></form>'
+    )
+
+    async def scenario(b: Browsing) -> Any:
+        return b.element("Query").facts, b.element("Other").facts
+
+    query, other = browse("/default-button", body, scenario)
+    assert query is not None
+    assert query.form is not None
+    assert other is not None
+    assert other.form is not None
+    assert (query.form.method, query.form.action_url) == ("get", f"{ORIGIN}/elsewhere")
+    assert (other.form.method, other.form.action_url) == ("post", f"{ORIGIN}/session")
+    assert query.form.form_key == other.form.form_key
+
+
+def test_a_login_s_allowance_ends_when_its_page_commits() -> None:
+    """A page that cancels its own submission and moves on gets none of the login's allowance on the next page."""
+    body = page(
+        '<form action="/session" method="post">'
+        '<input name="username" autocomplete="username" aria-label="Username">'
+        '<input type="password" name="password" autocomplete="current-password" aria-label="Password">'
+        '<button type="submit">Sign in</button></form>'
+        "<script>document.forms[0].addEventListener('submit', (event) => {"
+        "  event.preventDefault(); location.href = '/landing';"
+        "});</script>",
+        "sign in",
+    )
+    landing = page("<script>fetch('/session', {method: 'POST', body: 'from the next page'});</script>", "landing")
+
+    async def scenario(b: Browsing) -> Any:
+        b.lab.page("/landing", landing)
+        await b.act(FillLogin(b.element("Password").handle, LOGIN.login_id, "password"), login=LOGIN)
+        submit = await b.act(Click(b.element("Sign in").handle), login=LOGIN)
+        await asyncio.sleep(1.0)
+        return submit, b.seen("/session")
+
+    submit, seen = browse("/cancelled", body, scenario)
+    assert seen == []
+    assert isinstance(submit, ProviderResult)

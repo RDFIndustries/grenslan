@@ -64,6 +64,10 @@ def _without_fragment(url: str) -> str:
     return url[:_URL_PREFIX_CHARS].split("#", 1)[0]
 
 
+# The allowance of an action whose page has moved on: it admits nothing beyond the safe methods.
+_NO_ALLOWANCE = Allowed("read")
+
+
 class WriteGuard:
     """One browser context's guard; ``decide`` is called for every request the context makes."""
 
@@ -126,6 +130,11 @@ class WriteGuard:
             yield
         finally:
             self._allowed = None
+
+    def end_allowance(self) -> None:
+        """End the running action's allowance early; requests are judged as outside any action until it ends."""
+        if self._allowed is not None:
+            self._allowed = _NO_ALLOWANCE
 
     def drain(self) -> tuple[tuple[Refusal, ...], int]:
         """The refusals recorded since the last drain and how many more were not kept; both are then cleared."""

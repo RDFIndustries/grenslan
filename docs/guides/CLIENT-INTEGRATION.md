@@ -239,6 +239,12 @@ through a model, so the login is not an MCP tool:
    form may be submitted once per typing; an observation or a new page state in
    between means typing the login again.
 
+   Not supported: a sign-in button that is not a submit button (a
+   `type="button"` driven by script, whose request the browser refuses), a
+   login without a `<form>`, a login form inside a frame or shadow root,
+   multi-factor prompts and CAPTCHAs. A submit button whose own `formaction`
+   leads off the login's origin cannot be used.
+
 The credential needs the `browser_authenticate` permission, which the operator
 grants separately (`SERVICE-CONFIGURATION.md`); `browser_interact` alone does
 not include it. Without it, the route answers as for an unknown session and a
