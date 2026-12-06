@@ -412,6 +412,17 @@ def test_facts_of_the_wrong_shape_drop_the_element(facts: Any) -> None:
     assert set(parsed.facts) == {1}
 
 
+def test_the_page_cuts_fact_strings_and_reads_no_select_options() -> None:
+    """A page with hundreds of selects of long options must not make the extraction's reply large."""
+    assert f"const FACT_STRING_CHARS = {FACT_STRING_CHARS};" in EXTRACTION_SCRIPT
+    assert "options: []," in EXTRACTION_SCRIPT
+    facts_part = EXTRACTION_SCRIPT[
+        EXTRACTION_SCRIPT.index("const factsOf") : EXTRACTION_SCRIPT.index("const inLoginForm")
+    ]
+    assert "el.options" not in facts_part
+    assert "cut(" not in facts_part.replace("factCut(", "")
+
+
 def test_the_script_reads_facts_and_lists_summaries_as_buttons() -> None:
     assert 'case "summary": return "button";' in EXTRACTION_SCRIPT
     assert "facts: factsOf(el)" in EXTRACTION_SCRIPT

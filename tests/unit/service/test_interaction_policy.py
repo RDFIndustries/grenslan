@@ -225,6 +225,11 @@ def test_select_with_a_value_not_among_the_options_is_invalid_request() -> None:
     denied(run(Select("e1", "other"), facts("select", options=("a", "b"))), "invalid_request")
 
 
+def test_select_without_recorded_options_is_left_to_the_browser_s_check() -> None:
+    """A provider that records no options leaves the value to its own check against the element's options."""
+    assert run(Select("e1", "date"), facts("select")) == Allowed("read")
+
+
 def test_select_on_something_else_is_invalid_request() -> None:
     denied(run(Select("e1", "a"), text_input()), "invalid_request")
 

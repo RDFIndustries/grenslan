@@ -91,9 +91,12 @@ FORM_FIELDS_SCANNED = 1000
 _FACT_HELPERS = (
     """  const STRING_CHARS = __STRING_CHARS__;
   const PAYMENT_MARKERS = __PAYMENT_MARKERS__;
-  const FACT_OPTIONS = __FACT_OPTIONS__;
   const FORM_FIELDS_SCANNED = __FORM_FIELDS_SCANNED__;
   const cut = (value) => (typeof value === "string" ? value.slice(0, STRING_CHARS) : null);
+  // Facts are cut here, in the page, so a page cannot make the reply large with long attributes.
+  const FACT_STRING_CHARS = __FACT_STRING_CHARS__;
+  const FACT_NAME_CHARS = __FACT_NAME_CHARS__;
+  const factCut = (value, limit = FACT_STRING_CHARS) => (typeof value === "string" ? value.slice(0, limit) : null);
   const NOT_TEXT_ENTRY = [
     "checkbox", "radio", "button", "submit", "reset", "image", "hidden", "file", "range", "color",
   ];
@@ -105,7 +108,7 @@ _FACT_HELPERS = (
     const security = getComputedStyle(el).getPropertyValue("-webkit-text-security").trim();
     return security !== "" && security !== "none";
   };
-  const attr = (el, name) => cut(el.getAttribute(name));
+  const attr = (el, name, limit) => factCut(el.getAttribute(name), limit);
   const isPayment = (el) => {
     const tokens = (el.getAttribute("autocomplete") || "").toLowerCase().trim().split(/\\s+/);
     if (tokens.some((token) => token.startsWith("cc-"))) return true;
@@ -136,7 +139,7 @@ _FACT_HELPERS = (
     const fields = Array.from(FORM_GETTERS.elements.call(form)).slice(0, FORM_FIELDS_SCANNED);
     return {
       method: FORM_GETTERS.method.call(form),
-      action_url: cut(FORM_GETTERS.action.call(form)),
+      action_url: factCut(FORM_GETTERS.action.call(form)),
       has_textarea: form.querySelector("textarea") !== null,
       has_contenteditable: form.querySelector('[contenteditable]:not([contenteditable="false"])') !== null,
       has_payment_field: fields.some((field) => field instanceof HTMLElement && isPayment(field)),
@@ -154,20 +157,19 @@ _FACT_HELPERS = (
     const form = el.form instanceof HTMLFormElement ? el.form : el.closest("form");
     return {
       tag: el.localName,
-      frame_origin: cut(location.origin),
+      frame_origin: factCut(location.origin),
       input_type: el instanceof HTMLInputElement ? el.type : null,
       autocomplete: attr(el, "autocomplete"),
-      name: attr(el, "name"),
-      element_id: el.id ? cut(el.id) : null,
-      href: el instanceof HTMLAnchorElement && el.hasAttribute("href") ? cut(el.href) : null,
+      name: attr(el, "name", FACT_NAME_CHARS),
+      element_id: el.id ? factCut(el.id, FACT_NAME_CHARS) : null,
+      href: el instanceof HTMLAnchorElement && el.hasAttribute("href") ? factCut(el.href) : null,
       aria_expanded: el.hasAttribute("aria-expanded"),
       is_submit:
         (el instanceof HTMLButtonElement && el.type === "submit") ||
         (el instanceof HTMLInputElement && (el.type === "submit" || el.type === "image")),
       form: form instanceof HTMLFormElement ? formFacts(form) : null,
-      options: el instanceof HTMLSelectElement
-        ? Array.from(el.options).slice(0, FACT_OPTIONS).map((option) => cut(option.value))
-        : [],
+      // A select's options are not recorded: the browser checks a chosen value against them when it acts.
+      options: [],
     };
   };
   // A text field of a form with a password field may hold a typed login, so its value is never reported.
@@ -178,8 +180,9 @@ _FACT_HELPERS = (
       Array.from(FORM_GETTERS.elements.call(form)).slice(0, FORM_FIELDS_SCANNED).some((field) => isPassword(field));
   };
 """.replace("__STRING_CHARS__", str(STRING_CHARS))
+    .replace("__FACT_STRING_CHARS__", str(FACT_STRING_CHARS))
+    .replace("__FACT_NAME_CHARS__", str(FACT_NAME_CHARS))
     .replace("__PAYMENT_MARKERS__", json.dumps(list(PAYMENT_MARKERS)))
-    .replace("__FACT_OPTIONS__", str(FACT_OPTIONS))
     .replace("__FORM_FIELDS_SCANNED__", str(FORM_FIELDS_SCANNED))
 )
 """The functions that read an element's facts, shared by the extraction and the actions so both read them alike."""
@@ -317,7 +320,6 @@ __FACT_HELPERS__  const INPUT_ROLES = {
     .replace("__STRING_CHARS__", str(STRING_CHARS))
     .replace("__OPEN_SHADOW_MAX_NODES__", str(OPEN_SHADOW_SEARCH_MAX_NODES))
     .replace("__PAYMENT_MARKERS__", json.dumps(list(PAYMENT_MARKERS)))
-    .replace("__FACT_OPTIONS__", str(FACT_OPTIONS))
     .replace("__FORM_FIELDS_SCANNED__", str(FORM_FIELDS_SCANNED))
     .replace("__ELEMENT_PROPERTY__", ELEMENT_PROPERTY)
 )

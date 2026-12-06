@@ -220,7 +220,8 @@ def _select(action: Select, facts: ElementFacts) -> Allowed | Denied:
         return _invalid("only a select element takes select")
     if is_payment_field(facts):
         return _unauthorized(PAYMENT_DENIED)
-    if len(action.value) > MAX_SELECT_CHARS or action.value not in facts.options:
+    # Without recorded options the controller checks the value against the element's options when it acts.
+    if len(action.value) > MAX_SELECT_CHARS or (facts.options and action.value not in facts.options):
         return _invalid("the value is not one of the element's options")
     return Allowed("read")
 
