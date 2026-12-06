@@ -153,6 +153,8 @@ copies. See `runtime_handler.py`:
   the result. It returns a `ModelResult` whose `envelope` has no `artifacts`,
   and whose `saved` and `not_saved` lists describe what happened.
   `for_model()` is the text to put in the model's context.
+- `add_login(session_id, origin, username, password)`: supplies the user's
+  login over REST and returns its login ID (see section 9).
 - `collect(artifact)`: one artifact. It downloads into `work_dir`, verifies,
   calls your `save(path, descriptor)` hook, then releases. A failed lookup,
   download or save is returned as `NotSaved` and the artifact is kept; the
@@ -173,6 +175,8 @@ everything else. See `model_direct.py`:
 - `scripted_run` sends to the host any text whose inline answer does not fit,
   or comes back as base64 because it is not UTF-8, and keeps going when one
   artifact cannot be saved; that artifact stays in Grenslan for a retry.
+- `Host.add_login(session_id, origin, username, password)`: supplies the
+  user's login over REST and returns its login ID (see section 9).
 - `SYSTEM_PROMPT_GUIDANCE`: suggested instructions for the model.
 - `scripted_run(...)`: a fixed sequence standing in for a model, to show and
   test the flow.
@@ -212,7 +216,48 @@ substituted transport, and the server's abort on revocation by Grenslan's own
 artifact tests. A revocation during a download made by the sample itself is not
 tested end to end.
 
-## 9. Later tools
+## 9. Logging in
+
+Some pages need the user to log in. The username and password must never pass
+through a model, so the login is not an MCP tool:
+
+1. **Your application asks the user for the login**, in its own interface.
+2. **It supplies the login over REST:** `POST
+   /api/v1/browser/sessions/{browser_session_id}/logins` with the JSON body
+   `{"origin": "https://example.org", "username": "...", "password": "..."}`,
+   sent with the same identity headers as the session's other calls. The
+   answer is `201` with `{"login_id": "lg_...", "origin": "..."}`. The origin
+   must be HTTPS. A session holds at most four logins, in memory only, and
+   forgets them when it ends.
+3. **The model is told only the login ID.** It types the username and
+   password with `browser_interact` actions of type `fill_login`, naming the
+   field and the login ID. Grenslan types the value itself, only on a page and
+   into a form of the login's origin, and no answer, issue or log carries it.
+   Once both fields are typed, the model clicks the form's submit button.
+
+The credential needs the `browser_authenticate` permission, which the operator
+grants separately (`SERVICE-CONFIGURATION.md`); `browser_interact` alone does
+not include it. Without it, the route answers as for an unknown session and a
+login form cannot be submitted. While a typed login is on the page, no
+screenshot is taken.
+
+**Never pass a password through a model.** Do not put it in a prompt, a tool
+argument or a `fill` action: `fill` refuses password fields, and anything a
+model sees may be logged or repeated. In `runtime_handler.py` the runtime calls
+`ArtifactHandler.add_login`; in `model_direct.py` the host calls
+`Host.add_login`. Both raise `LoginRefused`, whose message names the HTTP
+status and issue codes only.
+
+**What the browser will not do.** Every request that would change data on a
+server (any method other than GET, HEAD or OPTIONS) is refused unless the
+action running at that moment allows it: a form's own submission, or the
+login's origin while a login form is submitted. A refused request is reported
+in the next `browser_interact` or `browser_observe` answer as an
+`access_restricted` issue naming its method and origin. A site that changes
+data through a plain GET request is not stopped; that is the accepted risk of
+the contract (TC-059).
+
+## 10. Later tools
 
 Browser observations (`dom`, `screenshot`) are the artifacts available today.
 Later tools return artifacts the same way, among them `web_open` originals,

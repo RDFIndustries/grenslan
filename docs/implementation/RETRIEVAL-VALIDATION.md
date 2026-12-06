@@ -2188,3 +2188,91 @@ A whole-branch review then found four problems, which were fixed. The model-dire
 | `./scripts/check.sh` | ruff: all checks passed, 284 files formatted; mypy: no issues in 274 source files; pytest: 3 250 passed, 129 skipped (browser runtime not installed, slow), 801.9 s. Exit 0 |
 
 No gate is claimed. The browser gates were not run; no server code changed.
+
+## 19. Typed browser interactions, user logins and the write guard (R06.2)
+
+This package adds `browser_interact`, the REST login route and the session-wide write guard. It applies TC-021 and TC-059, PC-034 and gate R-G08 (T-395, T-431, and the interaction part of T-394), as amended for the maintainer's decisions of 2026-12-05 in commit `afa6718`.
+
+### 19.1 Maintainer decisions (2026-12-05)
+
+- Logins are each user's own. The consumer supplies a login outside the model, through an authenticated REST call that is not a tool. Grenslan holds it in memory, bound to one browser session, its owner and one HTTPS origin, until the session ends.
+- Allowed in v0.1:
+  - read-only actions (scroll, expand, a site's own search, paging);
+  - actions whose effect the write guard bounds (cookie banners, GET filter forms, "load more", download buttons);
+  - logging in with a supplied login, which needs the separate `browser_authenticate` permission.
+- Purchases, messages and comments are never allowed, and no permission grants them.
+- Enforcement has two layers. The core judges the element, from facts the browser observed, before acting. A write guard on every browser context refuses every data-changing request outside the running action's allowance.
+- **Writes made through a plain GET request are an accepted, documented risk.** Some sites buy, unsubscribe or delete through a plain link, which the guard cannot tell from reading. The README and the client guide (section 9) state this.
+
+### 19.2 What was built
+
+- **The write guard** (`src/grenslan/browser/write_guard.py`, installed in `PlaywrightController.attach` on every context, transient ones included):
+  - GET, HEAD and OPTIONS pass.
+  - A form submission's allowance admits one request with the form's method and action URL.
+  - A login's allowance admits requests to the login's origin.
+  - Everything else is aborted.
+  - WebSockets are closed, and service workers are blocked.
+  - Refusals are kept as method and origin only, at most 64 with a count of the rest. They are reported as one `access_restricted` issue in the next `browser_interact` or `browser_observe` answer.
+  - Intercepting every request turns off Chromium's HTTP cache in that context. The R-G05 cache test asserts that every fetch reaches the server.
+- **Classification** (`src/grenslan/service/interaction_policy.py`): every action is judged from the observed element's facts (tag, type, autocomplete, form method and action, payment, comment and password markers). A denied action never reaches the browser.
+- **The controller's actions** (`PlaywrightController.interact`) are trusted CDP input events on the observed element: scroll, click, fill, select, press and `fill_login`.
+  - Each action re-reads the element's facts first; a changed element is stale.
+  - `fill_login` types only when the main frame and the element's frame are on the login's origin.
+  - While a typed login is on the page, no screenshot is taken.
+- **The login route**, `POST /api/v1/browser/sessions/{browser_session_id}/logins` (REST only, never MCP). It accepts at most four logins per session. The body is never logged or quoted.
+- **`browser_interact`** (`BrowserInteractHandler`, `BrowserSessionStore.interact`). It checks, in order:
+  1. the session is the caller's own (`not_found`);
+  2. the page state is current (`stale_handle`);
+  3. the element ID is current (`stale_handle`);
+  4. no other action is running (`conflict`).
+
+  It then classifies the action, resolves the login for `fill_login`, and lets a login form submit only after `fill_login` typed into that form since the page last changed. An action that navigates gives a new page state, and the old element IDs become stale. One that fails without a page keeps them.
+- **The client samples:**
+  - `ArtifactHandler.add_login` and `Host.add_login` supply a login over the REST route.
+  - `LoginRefused` names the HTTP status and issue codes only.
+  - `SYSTEM_PROMPT_GUIDANCE` tells the model never to ask for or type a password.
+
+### 19.3 Tests
+
+- **Unit:**
+  - `test_write_guard.py`, `test_interaction_policy.py`, `test_logins.py` and `test_browser_session_interact.py`;
+  - the guard and interaction parts of `tests/unit/browser/test_controller.py` and `test_provider.py`;
+  - the login parts of `test_browser_sessions.py`.
+- **Integration, without a browser:**
+  - `tests/integration/service/test_login_route.py`;
+  - the REST and MCP round trips of `browser_interact`, validated against its output schema, and the rejection of script and selector actions (`tests/integration/ingress/test_browser_sessions_http.py`);
+  - the samples' login tests (`tests/integration/clients/`).
+- **Browser, in the confined test image:**
+  - `tests/integration/browser/test_write_guard_browser.py`: page POST, PUT, PATCH and DELETE, beacons, delayed POSTs, script-posted forms, service-worker registration and WebSockets never reach the server, while a GET works;
+  - `test_browser_interact.py`: scroll, expand, GET search, cookie banner, "load more" by GET and by POST, the purchase sentinel, comment and payment forms, login on its origin and nowhere else, a form changed after observation, no password in any answer, no screenshot with a typed login, and tool-like page text;
+  - `test_interact_tool.py`: a login typed and submitted through the handler, and a script POST reported.
+
+R-G08 lists seven negative assertions in `tests/retrieval-gates.toml`.
+
+### 19.4 Rendered retrieval
+
+The specification asks for the R04 validation (§8) to be re-run with the guard in place. Rendered retrieval's own transient sessions (`web_open`) are not built yet; that is R08. The guard is installed on every context in `attach`, transient ones included, and `test_a_transient_session_refuses_a_post_too` shows a transient session refusing a POST. The §8 browser-provider tests ran with the guard in place in the full browser runs during development (`-m browser` in the test image, through a wrapper with the same confinement as `scripts/browser-gates.sh`). All passed, counting reruns of the timing failures named in 19.5. The R-G14 and R-G15 parts of them ran again in the gate runs below. Adding the refusal summary to a retrieval answer belongs to R08.
+
+### 19.5 Commands and results
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow` (on `cc74c43`) | ruff: all checks passed, 297 files formatted; mypy: no issues in 287 source files; pytest: 3 494 passed, 156 skipped (browser tests, which run in the image), 815.3 s. Exit 0 |
+| `scripts/browser-gates.sh` (on `cc74c43`) | Container: 368 passed, 1 skipped (the no-browser-sandbox test, run separately: 1 passed). R-G14, R-G15 and R-G25 PASS. R-G08 FAIL with 206 / 0 / 0, because the manifest listed no negative assertion for it. Fixed in `f9e4c20`, which lists seven and adds the script-action test; this report was not kept |
+| `scripts/browser-gates.sh` (on `f9e4c20`, tree clean) | Container: 371 passed, 1 skipped; no-browser-sandbox run: 1 passed. [`RETRIEVAL-GATES-2026-12-05-partial-8.md`](evidence/RETRIEVAL-GATES-2026-12-05-partial-8.md): **R-G08 PASS (209 / 0 / 0)**, every negative assertion PASS; R-G14 PASS (72 / 0 / 0), R-G15 PASS (70 / 0 / 0), R-G25 PASS (23 / 0 / 0). Exit 0 |
+| `scripts/check.sh --run-slow` (on `f9e4c20` with this section, the guide, README and ACCEPTANCE-STATUS edits uncommitted) | ruff: all checks passed, 297 files formatted; mypy: no issues in 287 source files; pytest: 3 496 passed, 1 failed, 156 skipped, 823.9 s. Exit 1. The failure was `tests/integration/searxng/test_searxng_provider_bundled.py::test_the_configured_provider_starts_searches_and_reports_unreachable_engines`: bundled SearXNG was not ready when the provider started. No SearXNG code changed on this branch, and the file passed when run again on its own (`uv run pytest -q --run-slow tests/integration/searxng/test_searxng_provider_bundled.py`: 1 passed) |
+
+During development, the browser runs saw two timing failures that passed on rerun:
+- `test_a_page_whose_address_grew_to_sixty_four_mebi_characters_is_not_observed` (no renderer crash after the 64 Mi `pushState`, once);
+- the 64 Mi navigation test, under concurrent host load.
+
+Neither touches changed code. Both may fail a later gate run.
+
+### 19.6 Limitations
+
+- Writes made through a plain GET are not stopped (19.1).
+- Elements inside frames or shadow roots cannot be acted on, so a login form in a frame cannot be filled.
+- Logins are held in memory only and are lost when the service restarts.
+- A refused request is reported by method and origin only, so the caller does not learn which path was refused.
+- Actions are never retried. A failed action keeps the page state, and the caller decides.
+- Browser downloads (R06.3), screenshots (R06.1) and rendered retrieval's refusal summary (R08) are not part of this package.

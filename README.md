@@ -55,6 +55,7 @@ Clients need **Python 3.15 and/or OpenSSL 3.5**. Grenslan accepts only TLS 1.3 w
 
 - **Search and discovery:** General web and image search, specialized scientific and technical search, configurable private repositories and deployment-specific data providers.
 - **Content retrieval:** Direct HTTP retrieval and isolated browser-based rendering for dynamic pages, with bounded navigation and traversal.
+- **Browser interaction:** Typed actions on an observed page, with every data-changing request refused outside the action that allows it, and user logins supplied over REST, never through a model. A site that changes data through a plain GET request is not stopped; that is an accepted, documented risk.
 - **Document and image processing:** Structured HTML extraction, text and data formats, PDFs, images, OCR, tables and Office documents, with explicit processing limitations.
 - **Source provenance:** Preserve source attribution, capture information, content hashes and applicable page, section or region locators. Distinguish observed source content, search snippets and derived representations.
 - **Artifact delivery:** Return relevant excerpts, metadata and authorized resource references so clients can inspect or retrieve large documents independently, without placing entire binary artifacts into a model's context.
