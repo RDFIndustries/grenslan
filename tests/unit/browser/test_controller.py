@@ -410,14 +410,6 @@ async def test_identity_closes_the_page_when_the_evaluation_fails() -> None:
     assert browser.contexts[0].pages[0].closed == ["page"]
 
 
-async def test_screenshot_reports_unsupported_capability() -> None:
-    controller = controller_for()
-    result = await controller.screenshot(cast(ScreenshotRequest, object()), CONTEXT)
-    assert (result.outcome, result.value) == ("failed", None)
-    assert [i.code for i in result.issues] == ["unsupported_capability"]
-    assert result.issues[0].message == "screenshot is not implemented by this controller"
-
-
 def test_importing_the_controller_needs_no_playwright() -> None:
     code = (
         "import sys\n"
@@ -1407,6 +1399,25 @@ async def test_observe_without_a_page_is_invalid_request() -> None:
     result = await controller.observe(observation(), execution())
     assert (result.outcome, result.value, codes(result)) == ("failed", None, ["invalid_request"])
     assert result.issues[0].message == "the session has no page"
+
+
+async def test_a_screenshot_without_a_context_is_interrupted() -> None:
+    result = await controller_for().screenshot(ScreenshotRequest("h1", "p1", "viewport"), execution())
+    assert (result.outcome, result.value, codes(result)) == ("interrupted", None, ["interrupted"])
+
+
+async def test_a_screenshot_without_a_page_is_invalid_request() -> None:
+    controller, _ = await attached()
+    result = await controller.screenshot(ScreenshotRequest("h1", "p1", "viewport"), execution())
+    assert (result.outcome, result.value, codes(result)) == ("failed", None, ["invalid_request"])
+    assert result.issues[0].message == "the session has no page"
+
+
+async def test_a_screenshot_of_an_older_page_state_is_stale() -> None:
+    controller, browser = await attached()
+    await first_page(controller, browser)
+    result = await controller.screenshot(ScreenshotRequest("h1", "not-the-current-state", "viewport"), execution())
+    assert (result.outcome, result.value, codes(result)) == ("failed", None, ["stale_handle"])
 
 
 async def test_observe_reports_the_page_s_title_text_headings_links_and_elements() -> None:

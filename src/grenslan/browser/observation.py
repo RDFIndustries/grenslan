@@ -341,6 +341,7 @@ __FACT_HELPERS__  const INPUT_ROLES = {
 # - "point": scrolls the element into view and answers the viewport point at its centre, or null when the element
 #   has no box or another element is on top of it there (its own labels excepted);
 # - "focus": focuses the element, with its text selected when the argument is true, and says whether it has focus;
+# - "box": the element's box in document coordinates, [left, top, width, height], without scrolling;
 # - "focused": whether the element still has focus in a document of the argument's origin;
 # - "length": whether the element's value has as many characters as the argument, without reading the value out;
 # - "set": sets a date or time field's value to the argument, with input and change events;
@@ -375,6 +376,10 @@ __FACT_HELPERS__
         try { el.select(); } catch (error) { el.value = ""; }
       }
       return true;
+    case "box": {
+      const box = el.getBoundingClientRect();
+      return [box.left + scrollX, box.top + scrollY, box.width, box.height];
+    }
     case "focused":
       return document.activeElement === el && document.hasFocus() && location.origin === arg;
     case "length":

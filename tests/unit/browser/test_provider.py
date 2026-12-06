@@ -41,7 +41,10 @@ from grenslan.providers.contract import (
     ObservationRequest,
     ProviderExecutionContext,
     ProviderResult,
+    Screenshot,
+    ScreenshotRequest,
     Scroll,
+    StagedResource,
 )
 
 VERSION = "141.0.7390.37"
@@ -183,6 +186,7 @@ class FakeController:
         self.observations: list[ObservationRequest] = []
         self.observe_error: Exception | None = None
         self.interactions: list[InteractionRequest] = []
+        self.screenshots: list[ScreenshotRequest] = []
         # The handles detached before each wait for the controller's background releases.
         self.settles: list[list[str]] = []
 
@@ -201,6 +205,13 @@ class FakeController:
         self.interactions.append(request)
         page = BrowserPage(request.session, request.page_state, "https://example.test/", "2026-01-01T00:00:00Z", True)
         return ProviderResult("completed", InteractionResult(page, "none", False))
+
+    async def screenshot(
+        self, request: ScreenshotRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[Screenshot]:
+        self.screenshots.append(request)
+        page = BrowserPage(request.session, request.page_state, "https://example.test/", "2026-01-01T00:00:00Z", True)
+        return ProviderResult("completed", Screenshot(page, StagedResource("stg_1", "image/png", 8, "0" * 64)))
 
     async def navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]:
         self.navigations.append(request)
@@ -318,7 +329,13 @@ def test_describes_the_browser_session_capability_with_its_limitations() -> None
 def test_describe_declares_navigation() -> None:
     provider, _, _ = build()
     capabilities = {item.capability: item for item in provider.describe().capabilities}
-    assert list(capabilities) == ["browser.session", "browser.navigate", "browser.observe", "browser.interact"]
+    assert list(capabilities) == [
+        "browser.session",
+        "browser.navigate",
+        "browser.observe",
+        "browser.interact",
+        "browser.screenshot",
+    ]
     limitations = " ".join(capabilities["browser.navigate"].limitations)
     assert "one page" in limitations
     assert "popup" in limitations
@@ -384,7 +401,13 @@ async def test_a_controller_exception_is_internal_error_without_its_text() -> No
 def test_describe_declares_observation() -> None:
     provider, _, _ = build()
     capabilities = {item.capability: item for item in provider.describe().capabilities}
-    assert list(capabilities) == ["browser.session", "browser.navigate", "browser.observe", "browser.interact"]
+    assert list(capabilities) == [
+        "browser.session",
+        "browser.navigate",
+        "browser.observe",
+        "browser.interact",
+        "browser.screenshot",
+    ]
     assert capabilities["browser.observe"].limitations == browser_provider.OBSERVATION_LIMITATIONS
     limitations = " ".join(capabilities["browser.observe"].limitations)
     assert "frames or shadow roots" in limitations
@@ -972,3 +995,24 @@ async def test_shutdown_removes_the_private_ca_file_after_a_failed_probe() -> No
     assert anchors[0].is_file()
     await provider.shutdown(lifecycle())
     assert not anchors[0].parent.exists()
+
+
+def test_describe_declares_screenshots() -> None:
+    provider, _, _ = build()
+    capabilities = {item.capability: item for item in provider.describe().capabilities}
+    assert capabilities["browser.screenshot"].limitations == browser_provider.SCREENSHOT_LIMITATIONS
+    limitations = " ".join(capabilities["browser.screenshot"].limitations)
+    assert "scroll" in limitations
+    assert "PNG" in limitations
+
+
+async def test_screenshot_forwards_for_an_open_session_and_refuses_unknown_ones() -> None:
+    provider, _, controller = await ready()
+    handle = await open_session(provider)
+    request = ScreenshotRequest(handle, "1", "viewport")
+    forwarded = await provider.screenshot(request, execution())
+    assert forwarded.outcome == "completed"
+    assert controller.screenshots == [request]
+    unknown = await provider.screenshot(ScreenshotRequest("0" * 32, "1", "viewport"), execution())
+    assert (unknown.outcome, unknown.issues[0].code) == ("failed", "not_found")
+    assert controller.screenshots == [request]

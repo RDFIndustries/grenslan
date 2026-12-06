@@ -82,6 +82,8 @@ from grenslan.providers.contract import (
     ProviderDescription,
     ProviderExecutionContext,
     ProviderResult,
+    Screenshot,
+    ScreenshotRequest,
 )
 from grenslan.providers.registry import ConfigurationProblem, Implementation, InstanceSettings
 
@@ -117,6 +119,15 @@ INTERACTION_LIMITATIONS = (
     "A login is typed only into a form with one password field and a username field; a sign-in button that is "
     "not a submit button, a login without a form, and multi-factor prompts or CAPTCHAs are not supported.",
     "Actions are never retried.",
+)
+SCREENSHOT_LIMITATIONS = (
+    "Screenshots are PNG images of the current page state, taken without scrolling the page; for the capture the "
+    "browser enlarges the viewport, which the page can notice as resize events.",
+    "Each screenshot is cut to the browser's screenshot limits: at most max_screenshot_pixels device pixels, and "
+    "each side within the worker's screenshot size.",
+    "A region of an earlier artifact is not supported; regions are in points (CSS pixels of the page), pixels "
+    "(image pixels) or normalized fractions of the page.",
+    "No screenshot is taken while a login typed into the page is on it.",
 )
 SETTINGS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": False, "properties": {}}
 
@@ -236,6 +247,7 @@ class BrowserProvider:
                 CapabilityDeclaration(capability="browser.navigate", limitations=NAVIGATION_LIMITATIONS),
                 CapabilityDeclaration(capability="browser.observe", limitations=OBSERVATION_LIMITATIONS),
                 CapabilityDeclaration(capability="browser.interact", limitations=INTERACTION_LIMITATIONS),
+                CapabilityDeclaration(capability="browser.screenshot", limitations=SCREENSHOT_LIMITATIONS),
             ),
             supported_platforms=SUPPORTED_PLATFORMS,
             dependency_manifest_id=IMPLEMENTATION_ID,
@@ -327,6 +339,13 @@ class BrowserProvider:
     ) -> ProviderResult[InteractionResult]:
         return await self._forward(
             request.session, lambda: self._controller.interact(request, context), "the browser action"
+        )
+
+    async def screenshot(
+        self, request: ScreenshotRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[Screenshot]:
+        return await self._forward(
+            request.session, lambda: self._controller.screenshot(request, context), "the browser screenshot"
         )
 
     async def _forward[T](

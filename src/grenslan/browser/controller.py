@@ -64,6 +64,7 @@ without the optional ``browser`` extra.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import itertools
 import logging
@@ -86,13 +87,21 @@ from grenslan.browser.observation import (
     DOM_SLICE_UNITS,
     ELEMENT_SCRIPT,
     EXTRACTION_SCRIPT,
+    GEOMETRY_SCRIPT,
     PROBE_READ_SCRIPT,
     PROBE_SCRIPT,
     Extraction,
+    PageGeometry,
+    Rect,
+    bounded_clip,
     has_open_shadow_root,
+    parse_box,
     parse_extraction,
     parse_facts,
+    parse_geometry,
+    region_rect,
     screenshot_clip,
+    visible_part,
 )
 from grenslan.browser.profiles import ObservedIdentity
 from grenslan.browser.write_guard import Refusal, WriteGuard, origin_of, summary
@@ -222,6 +231,15 @@ DOM_LIMIT_MESSAGE = "the rendered DOM is larger than the DOM limit"
 SIZE_UNKNOWN_MESSAGE = "the page size could not be read"
 CLIPPED_MESSAGE = "the screenshot was clipped to {width}x{height} CSS pixels by the browser's screenshot limits"
 SCREENSHOT_FAILED_MESSAGE = "the screenshot could not be taken"
+NO_BOX_MESSAGE = "the element has no box to capture"
+OUTSIDE_MESSAGE = "the {target} lies outside the page"
+CUT_MESSAGE = (
+    "the screenshot was cut to the part of the {target} on the page: {width}x{height} CSS pixels at ({x}, {y})"
+)
+GEOMETRY_FAILED_MESSAGE = "the page's size could not be read"
+REFERENCE_UNSUPPORTED_MESSAGE = "a region of an earlier artifact is not supported"
+# The word each screenshot target is named by in an issue.
+_TARGET_WORDS = {"viewport": "viewport", "full_page": "page", "region": "region", "element": "element"}
 # Navigation reads the title with this fixed function in an isolated world of the main frame, never with
 # page.title(), which would transfer the whole document.title. The title is cut in the page to at most TITLE_CHARS
 # code points, one more than the core's title bound of 1 024, so the core can still tell that a title was cut. A
@@ -345,10 +363,6 @@ def _refused_socket(guard: WriteGuard) -> Any:
 
 def _failed(code: IssueCode, message: str, outcome: Outcome = "failed") -> ProviderResult[Any]:
     return ProviderResult(outcome, None, (Issue(code, message[:MAX_ISSUE_MESSAGE_CHARS] or code),))
-
-
-def _unsupported(operation: str) -> ProviderResult[Any]:
-    return _failed("unsupported_capability", f"{operation} is not implemented by this controller")
 
 
 def _lost() -> ProviderResult[Any]:
@@ -1942,4 +1956,147 @@ class PlaywrightController:
     async def screenshot(
         self, request: ScreenshotRequest, context: ProviderExecutionContext
     ) -> ProviderResult[Screenshot]:
-        return _unsupported("screenshot")
+        """A PNG of the handle's current page state: its viewport, its full page, a region or an element.
+
+        The clip is computed in the document's CSS pixels from the page's geometry, read in an isolated world, or
+        from the element's box, read through its wrapper; it is cut to the page and then to the screenshot limits,
+        and each cut adds a ``resource_limit`` issue. The page is never scrolled. A region or element
+        wholly outside the page is ``invalid_request``, an older page state or an element that changed since it was
+        observed ``stale_handle``. No screenshot is taken while a login typed into the page is on it. The image is
+        staged through ``context.resources``; the page state stays current.
+        """
+        crashed = self._crash_event(request.session)
+        return await _race(self._screenshot(request, context), context, "the screenshot was cancelled", crashed)
+
+    async def _screenshot(
+        self, request: ScreenshotRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[Screenshot]:
+        handle = request.session
+        if self._is_lost(handle, None):
+            return _lost()
+        page = self._pages.get(handle)
+        if page is None:
+            return _failed("invalid_request", "the session has no page")
+        if self._is_lost(handle, page):
+            return _lost()
+        if self._states.get(handle) != request.page_state:
+            return _failed("stale_handle", STALE_STATE_MESSAGE)
+        if _over_bound(page.url):
+            return _too_long()
+        if not _is_web(page.url):
+            return _not_web()
+        if handle in self._typed_logins:
+            return _failed("unsupported_capability", LOGIN_SCREENSHOT_MESSAGE)
+        if request.region is not None and request.region.reference is not None:
+            return _failed("unsupported_capability", REFERENCE_UNSUPPORTED_MESSAGE)
+        started = time.monotonic()
+        end = started + remaining(context.deadline_monotonic, self._navigation_timeout_s, started)
+        geometry = await self._geometry(page, end)
+        if geometry is None:
+            if self._is_lost(handle, page):
+                return _lost()
+            return _failed("extraction_failed", GEOMETRY_FAILED_MESSAGE)
+        scale = self._scales.get(handle, 1.0)
+        target = request.target
+        rect: Rect
+        if target == "viewport":
+            rect = Rect(geometry.scroll_x, geometry.scroll_y, geometry.viewport_width, geometry.viewport_height)
+        elif target == "full_page":
+            rect = Rect(0, 0, geometry.width, geometry.height)
+        elif target == "region" and request.region is not None:
+            rect = region_rect(request.region, geometry, scale)
+        elif target == "element" and request.element is not None:
+            found = await self._target(handle, request.element, end)
+            if isinstance(found, ProviderResult):
+                return found
+            box = parse_box(await _element_call(found.cdp, found.wrapper, "box", None, end))
+            if box is None:
+                return _failed("invalid_request", NO_BOX_MESSAGE)
+            rect = box
+        else:
+            return _failed("invalid_request", f"a {target} screenshot needs its {target}")
+        word = _TARGET_WORDS.get(target, target)
+        visible = visible_part(rect, geometry)
+        if visible is None:
+            return _failed("invalid_request", OUTSIDE_MESSAGE.format(target=word))
+        issues: list[Issue] = []
+        if visible != rect:
+            issues.append(
+                Issue(
+                    "resource_limit",
+                    CUT_MESSAGE.format(
+                        target=word, width=visible.width, height=visible.height, x=visible.x, y=visible.y
+                    ),
+                )
+            )
+        clip, clipped = bounded_clip(visible, scale, self._screenshot_max, self._max_screenshot_pixels)
+        if clipped:
+            issues.append(Issue("resource_limit", CLIPPED_MESSAGE.format(width=clip.width, height=clip.height)))
+        staged = await self._take(page, clip, scale, context, end)
+        if self._is_lost(handle, page):
+            return _lost()
+        if staged is None:
+            return _failed("extraction_failed", SCREENSHOT_FAILED_MESSAGE)
+        issues.extend(self._refusal_issues(self._guards.get(handle)))
+        state = BrowserPage(
+            session=handle,
+            page_state=request.page_state,
+            url=page.url,
+            observed_at=_now_utc(),
+            complete=visible == rect and not clipped,
+            title=await self._title(page, end),
+        )
+        return ProviderResult("partial" if issues else "completed", Screenshot(state, staged), tuple(issues))
+
+    async def _geometry(self, page: Page, end: float) -> PageGeometry | None:
+        """The page's size, viewport and scroll position, read in an isolated world; None when unreadable."""
+        cdp: CDPSession | None = None
+        try:
+            async with asyncio.timeout(max(0.0, end - time.monotonic())):
+                cdp = await self._new_cdp_session(page)
+                context_id = await _main_world(cdp)
+                read = await _send(
+                    cdp,
+                    "Runtime.callFunctionOn",
+                    {"functionDeclaration": GEOMETRY_SCRIPT, "executionContextId": context_id, "returnByValue": True},
+                )
+        except Exception as error:  # noqa: BLE001 - an unreadable size is reported without the error's text
+            logger.info("a browser page's geometry could not be read (%s)", type(error).__name__)
+            return None
+        finally:
+            if cdp is not None:
+                self._release_later(cdp)
+        if "exceptionDetails" in read:
+            return None
+        return parse_geometry(read.get("result", {}).get("value"))
+
+    async def _take(
+        self, page: Page, clip: Rect, scale: float, context: ProviderExecutionContext, end: float
+    ) -> StagedResource | None:
+        """A PNG of ``clip`` in document coordinates, staged; None when it could not be taken or staged.
+
+        It is taken with ``Page.captureScreenshot`` beyond the viewport at the profile's device scale factor, so the
+        page is never scrolled; for the capture the browser enlarges the viewport, which the page can notice as
+        resize events.
+        """
+        cdp: CDPSession | None = None
+        try:
+            async with asyncio.timeout(max(0.0, end - time.monotonic())):
+                cdp = await self._new_cdp_session(page)
+                taken = await _send(
+                    cdp,
+                    "Page.captureScreenshot",
+                    {
+                        "format": "png",
+                        "clip": {"x": clip.x, "y": clip.y, "width": clip.width, "height": clip.height, "scale": scale},
+                        "captureBeyondViewport": True,
+                    },
+                )
+            image = base64.b64decode(taken["data"], validate=True)
+        except Exception as error:  # noqa: BLE001 - reported as extraction_failed, without the error's text
+            logger.info("a browser screenshot failed (%s)", type(error).__name__)
+            return None
+        finally:
+            if cdp is not None:
+                self._release_later(cdp)
+        return await self._stage(context, _chunks(image), "image/png", end, _Transfer())
