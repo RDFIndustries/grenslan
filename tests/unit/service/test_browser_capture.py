@@ -960,6 +960,41 @@ async def test_a_screenshot_that_is_not_a_png_is_refused_and_reported(tmp_path: 
     assert d.artifacts.budget.used == 0
 
 
+class _Waiting:
+    """Chunks that hand out the start of a PNG and then wait forever, noting whether they were closed."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.closed = False
+        self._sent = False
+
+    def __aiter__(self) -> _Waiting:
+        return self
+
+    async def __anext__(self) -> bytes:
+        if not self._sent:
+            self._sent = True
+            return PNG[:4]
+        self.started.set()
+        await asyncio.Event().wait()
+        raise StopAsyncIteration
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+async def test_a_screenshot_cancelled_while_its_head_is_read_closes_its_chunks(tmp_path: Path) -> None:
+    d = direct(tmp_path, frozenset({"screenshot"}))
+    chunks = _Waiting()
+    staging = asyncio.ensure_future(d.staging.stage(chunks, "image/png"))
+    await chunks.started.wait()
+    staging.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await staging
+    assert chunks.closed
+    assert d.artifacts.store._live == {}
+
+
 async def test_a_png_screenshot_records_its_pixel_size_in_its_description(tmp_path: Path) -> None:
     d = direct(tmp_path, frozenset({"screenshot"}))
     image = png_image(3, 2)

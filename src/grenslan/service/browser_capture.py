@@ -25,6 +25,7 @@ the session (T-424).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 import time
@@ -245,6 +246,9 @@ class CaptureStaging:
             # A screenshot is served as image/png, so bytes that are not a PNG are never kept under that type.
             try:
                 head, stream = await _peek(producer, _PNG_HEAD)
+            except asyncio.CancelledError:
+                await producer.aclose()
+                raise
             except Exception:
                 message = f"the {output} was not kept: its transfer from the browser stopped"
                 self._stopped[output] = Issue(IssueCode.EXTRACTION_FAILED, message, retryable=False)
