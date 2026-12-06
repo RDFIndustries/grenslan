@@ -37,6 +37,7 @@ from browser_session_support import (
     registry,
     validated,
 )
+from png_fixtures import png_image
 
 from grenslan.contracts.envelope import Issue, IssueCode
 from grenslan.network.backend import system_resolver
@@ -49,6 +50,7 @@ from grenslan.service.browser_capture import (
     SCREENSHOT_METADATA,
     CaptureStaging,
     StagingRefused,
+    png_size,
 )
 from grenslan.service.browser_sessions import (
     BrowserLimits,
@@ -650,7 +652,11 @@ class Direct:
     staging: CaptureStaging
 
 
-def direct(tmp_path: Path, outputs: frozenset[str] = frozenset({"dom", "screenshot"})) -> Direct:
+def direct(
+    tmp_path: Path,
+    outputs: frozenset[str] = frozenset({"dom", "screenshot"}),
+    descriptions: dict[str, str] | None = None,
+) -> Direct:
     artifacts = make_harness(tmp_path)
     staging = CaptureStaging(
         artifacts.store,
@@ -659,6 +665,7 @@ def direct(tmp_path: Path, outputs: frozenset[str] = frozenset({"dom", "screensh
         final_url=NAVIGATED,
         outputs=outputs,
         wall=lambda: WALL,
+        descriptions=descriptions,
     )
     return Direct(artifacts, staging)
 
@@ -929,3 +936,42 @@ async def test_a_stopped_transfer_the_provider_does_not_explain_keeps_the_core_s
     assert [(issue.code.value, issue.message) for issue in answer.issues] == [
         ("extraction_failed", "the dom was not kept: its transfer from the browser stopped")
     ]
+
+
+def test_png_size_reads_the_ihdr() -> None:
+    assert png_size(png_image(3, 2)[:24]) == (3, 2)
+
+
+def test_png_size_without_an_ihdr_is_none() -> None:
+    assert png_size(PNG[:24]) is None
+    assert png_size(png_image(3, 2)[:20]) is None
+
+
+async def test_a_screenshot_that_is_not_a_png_is_refused_and_reported(tmp_path: Path) -> None:
+    d = direct(tmp_path, frozenset({"screenshot"}))
+    with pytest.raises(StagingRefused):
+        await d.staging.stage(stream(b"GIF89a", b"\x00" * 64), "image/png")
+    artifacts, issues = d.staging.reconcile(())
+    assert artifacts == ()
+    assert [issue.message for issue in issues] == [
+        "the screenshot was not kept: the browser did not produce a PNG image"
+    ]
+    assert d.artifacts.store._live == {}
+    assert d.artifacts.budget.used == 0
+
+
+async def test_a_png_screenshot_records_its_pixel_size_in_its_description(tmp_path: Path) -> None:
+    d = direct(tmp_path, frozenset({"screenshot"}))
+    image = png_image(3, 2)
+    resource = await d.staging.stage(stream(image[:5], image[5:30], image[30:]), "image/png")
+    assert resource.sha256 == hashlib.sha256(image).hexdigest()
+    (artifact,), _ = d.staging.reconcile((representation(resource),))
+    assert artifact["metadata"]["description"] == "a full-page screenshot of the rendered page, 3x2 pixels"
+    assert artifact["size_bytes"] == len(image)
+
+
+async def test_a_given_description_replaces_the_default(tmp_path: Path) -> None:
+    d = direct(tmp_path, frozenset({"screenshot"}), descriptions={"screenshot": "a viewport screenshot"})
+    resource = await d.staging.stage(stream(png_image(4, 4)), "image/png")
+    (artifact,), _ = d.staging.reconcile((representation(resource),))
+    assert artifact["metadata"]["description"] == "a viewport screenshot, 4x4 pixels"

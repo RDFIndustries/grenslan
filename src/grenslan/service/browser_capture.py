@@ -44,6 +44,7 @@ __all__ = [
     "SCREENSHOT_METADATA",
     "CaptureStaging",
     "StagingRefused",
+    "png_size",
 ]
 
 _LOGGER = logging.getLogger(__name__)
@@ -60,9 +61,62 @@ DOM_METADATA: Mapping[str, str] = {
 SCREENSHOT_METADATA: Mapping[str, str] = {"description": "a full-page screenshot of the rendered page"}
 _METADATA: Mapping[str, Mapping[str, str]] = {"dom": DOM_METADATA, "screenshot": SCREENSHOT_METADATA}
 
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_PNG_HEAD = 24
+"""The signature, the IHDR chunk's length and type, and its width and height."""
+_NOT_PNG = Issue(
+    IssueCode.EXTRACTION_FAILED,
+    "the screenshot was not kept: the browser did not produce a PNG image",
+    retryable=False,
+)
+
 _NOT_PUBLISHING = Issue(
     IssueCode.ARTIFACT_UNAVAILABLE, "this deployment does not publish browser artifacts", retryable=False
 )
+
+
+def png_size(head: bytes) -> tuple[int, int] | None:
+    """The width and height in a PNG's first 24 bytes, read from its IHDR chunk; None when it is not there."""
+    if len(head) < _PNG_HEAD or not head.startswith(PNG_SIGNATURE) or head[12:16] != b"IHDR":
+        return None
+    width, height = int.from_bytes(head[16:20]), int.from_bytes(head[20:24])
+    if width == 0 or height == 0:
+        return None
+    return width, height
+
+
+class _Replay:
+    """Chunks already read, then the rest of their stream; closing it closes the stream, read or not."""
+
+    def __init__(self, held: list[bytes], rest: AsyncIterator[bytes]) -> None:
+        self._held = held
+        self._rest = rest
+
+    def __aiter__(self) -> _Replay:
+        return self
+
+    async def __anext__(self) -> bytes:
+        if self._held:
+            return self._held.pop(0)
+        return await anext(self._rest)
+
+    async def aclose(self) -> None:
+        self._held = []
+        await _close(self._rest)
+
+
+async def _peek(chunks: AsyncIterator[bytes], size: int) -> tuple[bytes, _Replay]:
+    """The first ``size`` bytes of ``chunks`` (fewer when it ends sooner), and the whole stream unchanged."""
+    held: list[bytes] = []
+    total = 0
+    while total < size:
+        try:
+            piece = await anext(chunks)
+        except StopAsyncIteration:
+            break
+        held.append(piece)
+        total += len(piece)
+    return b"".join(held)[:size], _Replay(held, chunks)
 
 
 class StagingRefused(PermissionError):
@@ -118,12 +172,15 @@ class CaptureStaging:
         final_url: str,
         outputs: frozenset[str],
         wall: Callable[[], float] = time.time,
+        descriptions: Mapping[str, str] | None = None,
     ) -> None:
         """``artifacts`` is None in a deployment that does not publish browser artifacts.
 
         ``requested_url`` is the URL the session's last navigate requested and
         ``final_url`` the page URL the core last recorded for it; ``outputs`` are
-        the requested outputs among ``dom`` and ``screenshot``.
+        the requested outputs among ``dom`` and ``screenshot``. ``descriptions``
+        replaces an output's default description; a screenshot's description
+        also gives its size in pixels, read from the PNG.
         """
         self._artifacts = artifacts
         self._invocation = invocation
@@ -131,6 +188,7 @@ class CaptureStaging:
         self.final_url = final_url
         self._outputs = outputs
         self._wall = wall
+        self._descriptions = dict(descriptions or {})
         self._capture: CaptureRecord | None = None
         self._attempted: set[str] = set()
         self._published: dict[str, _Kept] = {}
@@ -179,9 +237,29 @@ class CaptureStaging:
             facts = CaptureFacts("browser", self.requested_url, self.final_url, self._wall())
             self._capture = self._artifacts.open_capture(self._invocation.context, facts)
         producer = _Producer(chunks)
+        metadata = dict(_METADATA[output])
+        if output in self._descriptions:
+            metadata["description"] = self._descriptions[output]
+        stream: AsyncIterator[bytes] = producer
+        if output == "screenshot":
+            # A screenshot is served as image/png, so bytes that are not a PNG are never kept under that type.
+            try:
+                head, stream = await _peek(producer, _PNG_HEAD)
+            except Exception:
+                message = f"the {output} was not kept: its transfer from the browser stopped"
+                self._stopped[output] = Issue(IssueCode.EXTRACTION_FAILED, message, retryable=False)
+                await producer.aclose()
+                raise
+            if not head.startswith(PNG_SIGNATURE):
+                self._issues[output] = _NOT_PNG
+                await producer.aclose()
+                raise StagingRefused("the screenshot is not a PNG image")
+            size = png_size(head)
+            if size is not None:
+                metadata["description"] += f", {size[0]}x{size[1]} pixels"
         try:
             published = await self._artifacts.publish(
-                self._invocation, self._capture, producer, media_type=media_type, metadata=_METADATA[output]
+                self._invocation, self._capture, stream, media_type=media_type, metadata=metadata
             )
         except Exception as error:
             if producer.failed:
