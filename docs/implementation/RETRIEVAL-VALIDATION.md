@@ -2209,16 +2209,20 @@ This package adds `browser_interact`, the REST login route and the session-wide 
 - **The write guard** (`src/grenslan/browser/write_guard.py`, installed in `PlaywrightController.attach` on every context, transient ones included):
   - GET, HEAD and OPTIONS pass.
   - A form submission's allowance admits one request with the form's method and action URL.
-  - A login's allowance admits requests to the login's origin.
+  - A login's allowance admits one request with the login form's method and action URL, on the login's origin.
   - Everything else is aborted.
-  - WebSockets are closed, and service workers are blocked.
+  - WebSockets are closed, and service workers are blocked. Shared workers, whose requests do not pass the context's routes, are closed before their script runs (a browser-level CDP session auto-attaches to them paused) and reported as a `SHAREDWORKER` refusal. Dedicated workers' requests pass the guard.
   - Refusals are kept as method and origin only, at most 64 with a count of the rest. They are reported as one `access_restricted` issue in the next `browser_interact` or `browser_observe` answer.
   - Intercepting every request turns off Chromium's HTTP cache in that context. The R-G05 cache test asserts that every fetch reaches the server.
 - **Classification** (`src/grenslan/service/interaction_policy.py`): every action is judged from the observed element's facts (tag, type, autocomplete, form method and action, payment, comment and password markers). A denied action never reaches the browser.
 - **The controller's actions** (`PlaywrightController.interact`) are trusted CDP input events on the observed element: scroll, click, fill, select, press and `fill_login`.
   - Each action re-reads the element's facts first; a changed element is stale.
-  - `fill_login` types only when the main frame and the element's frame are on the login's origin.
-  - While a typed login is on the page, no screenshot is taken.
+  - `fill_login` types only when the main frame and the element's frame are on the login's origin, and only when the element still holds focus immediately before the text is sent.
+  - While a typed login is on the page, no screenshot or DOM is captured and no input or textarea value is read.
+  - The length of typed text is checked in UTF-16 units, as the page counts it.
+  - Element facts are cut to their limits by the page script, and a select's options are not recorded; the controller checks a chosen value against them.
+  - A login form is a form on GET or POST with exactly one password field, none for a new password, and a username field. Each form element gets a random key in the extraction's isolated world, which the page cannot read; it lasts for one page state.
+  - An action that leads to a page that cannot be loaded fails with `network_error` and keeps the session.
 - **The login route**, `POST /api/v1/browser/sessions/{browser_session_id}/logins` (REST only, never MCP). It accepts at most four logins per session. The body is never logged or quoted.
 - **`browser_interact`** (`BrowserInteractHandler`, `BrowserSessionStore.interact`). It checks, in order:
   1. the session is the caller's own (`not_found`);
@@ -2226,7 +2230,7 @@ This package adds `browser_interact`, the REST login route and the session-wide 
   3. the element ID is current (`stale_handle`);
   4. no other action is running (`conflict`).
 
-  It then classifies the action, resolves the login for `fill_login`, and lets a login form submit only after `fill_login` typed into that form since the page last changed. An action that navigates gives a new page state, and the old element IDs become stale. One that fails without a page keeps them.
+  It then classifies the action, checks a link's destination against the session's network scope (`access_restricted`), resolves the login for `fill_login`, and lets a login form submit once after `fill_login` typed into that same form element on the current page state. An observation or a new page state forgets what was typed. An action that navigates gives a new page state, and the old element IDs become stale. One that fails without a page keeps them.
 - **The client samples:**
   - `ArtifactHandler.add_login` and `Host.add_login` supply a login over the REST route.
   - `LoginRefused` names the HTTP status and issue codes only.

@@ -232,14 +232,18 @@ through a model, so the login is not an MCP tool:
 3. **The model is told only the login ID.** It types the username and
    password with `browser_interact` actions of type `fill_login`, naming the
    field and the login ID. Grenslan types the value itself, only on a page and
-   into a form of the login's origin, and no answer, issue or log carries it.
-   Once both fields are typed, the model clicks the form's submit button.
+   into a login form of the login's origin, and no answer, issue or log carries
+   it. A login form has one password field (not one for a new password) and a
+   username or email field; a registration or password-change form is not one.
+   Once the fields are typed, the model clicks that form's submit button. The
+   form may be submitted once per typing; an observation or a new page state in
+   between means typing the login again.
 
 The credential needs the `browser_authenticate` permission, which the operator
 grants separately (`SERVICE-CONFIGURATION.md`); `browser_interact` alone does
 not include it. Without it, the route answers as for an unknown session and a
 login form cannot be submitted. While a typed login is on the page, no
-screenshot is taken.
+screenshot or DOM is captured and no field's value is reported.
 
 **Never pass a password through a model.** Do not put it in a prompt, a tool
 argument or a `fill` action: `fill` refuses password fields, and anything a
@@ -250,8 +254,9 @@ status and issue codes only.
 
 **What the browser will not do.** Every request that would change data on a
 server (any method other than GET, HEAD or OPTIONS) is refused unless the
-action running at that moment allows it: a form's own submission, or the
-login's origin while a login form is submitted. A refused request is reported
+action running at that moment allows it: one request, a form's own
+submission or a login form's own submission to the login's origin. Service and
+shared workers are not run. A refused request is reported
 in the next `browser_interact` or `browser_observe` answer as an
 `access_restricted` issue naming its method and origin. A site that changes
 data through a plain GET request is not stopped; that is the accepted risk of
