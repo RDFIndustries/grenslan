@@ -2247,8 +2247,8 @@ This package adds `browser_interact`, the REST login route and the session-wide 
   - the REST and MCP round trips of `browser_interact`, validated against its output schema, and the rejection of script and selector actions (`tests/integration/ingress/test_browser_sessions_http.py`);
   - the samples' login tests (`tests/integration/clients/`).
 - **Browser, in the confined test image:**
-  - `tests/integration/browser/test_write_guard_browser.py`: page POST, PUT, PATCH and DELETE, beacons, delayed POSTs, script-posted forms, service-worker registration and WebSockets never reach the server, while a GET works;
-  - `test_browser_interact.py`: scroll, expand, GET search, cookie banner, "load more" by GET and by POST, the purchase sentinel, comment and payment forms, login on its origin and nowhere else, a form changed after observation, no password in any answer, no screenshot with a typed login, and tool-like page text;
+  - `tests/integration/browser/test_write_guard_browser.py`: page POST, PUT, PATCH and DELETE, beacons, delayed POSTs, script-posted forms, service-worker registration, POSTs from a dedicated and a shared worker, and WebSockets never reach the server, while a GET works;
+  - `test_browser_interact.py`: scroll, expand, GET search, cookie banner, "load more" by GET and by POST, the purchase sentinel, comment and payment forms, login on its origin and nowhere else, a form changed after observation, no password in any answer, no screenshot with a typed login, and tool-like page text; a page that copies a typed login gives no value and no DOM; a typed login lets only its own form submit; a registration form is no login form; a control named `action` does not hide the form's action; the form keys are invisible to the page; typing stops when the page moves focus; a link that cannot be loaded fails and keeps the session;
   - `test_interact_tool.py`: a login typed and submitted through the handler, and a script POST reported.
 
 R-G08 lists seven negative assertions in `tests/retrieval-gates.toml`.
@@ -2272,10 +2272,19 @@ During development, the browser runs saw two timing failures that passed on reru
 
 Neither touches changed code. Both may fail a later gate run.
 
+After the final review, a fix pass (commits `06f5409`, `281cbf1`, `9da6985`, `dd7a1d1`, `ce68b70`) narrowed login forms, withheld the DOM and field values while a typed login is on the page, bounded element facts in the page, checked a link's destination before clicking, answered an unloadable destination as a failed load, re-checked focus before typing and closed shared workers. Each fix has a test that failed first. In a full browser run of `tests/integration/browser` during the pass (wrapper without the `evidence/` mount), the 64 Mi address test failed once more as above, and the two tests that write to `evidence/browser` failed for the missing mount; both ran under `scripts/browser-gates.sh` below.
+
+| Command | Result |
+|---|---|
+| `scripts/browser-gates.sh` (on `ce68b70`, tree clean) | Container: 393 passed, 1 skipped; no-browser-sandbox run: 1 passed. [`RETRIEVAL-GATES-2026-12-06-partial.md`](evidence/RETRIEVAL-GATES-2026-12-06-partial.md): **R-G08 PASS (231 / 0 / 0)**, R-G14 PASS (72 / 0 / 0), R-G15 PASS (70 / 0 / 0), R-G25 PASS (23 / 0 / 0). Exit 0 |
+| `scripts/check.sh --run-slow` (on `ce68b70`) | ruff: all checks passed, 297 files formatted; mypy: no issues in 287 source files; pytest: 3 523 passed, 165 skipped (browser tests, which run in the image), 827.0 s. Exit 0 |
+
 ### 19.6 Limitations
 
 - Writes made through a plain GET are not stopped (19.1).
 - Elements inside frames or shadow roots cannot be acted on, so a login form in a frame cannot be filled.
+- A login form needs one password field and a username field in a `<form>` on GET or POST; JS-driven sign-in buttons and form-less logins are not supported. An observation between typing a login and submitting it means typing it again.
+- Shared workers do not run in a browser session.
 - Logins are held in memory only and are lost when the service restarts.
 - A refused request is reported by method and origin only, so the caller does not learn which path was refused.
 - Actions are never retried. A failed action keeps the page state, and the caller decides.
