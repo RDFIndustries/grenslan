@@ -22,11 +22,19 @@ from grenslan.browser.observation import (
     OPEN_SHADOW_SEARCH_MAX_NODES,
     ROLE_ACTIONS,
     Extraction,
+    PageGeometry,
+    Rect,
+    bounded_clip,
     has_open_shadow_root,
+    parse_box,
     parse_extraction,
+    parse_geometry,
+    rect_of,
+    region_rect,
     screenshot_clip,
+    visible_part,
 )
-from grenslan.providers.contract import ElementFacts, FormFacts
+from grenslan.providers.contract import ElementFacts, FormFacts, Region
 from grenslan.service.interaction_policy import PAYMENT_MARKERS
 
 
@@ -428,3 +436,56 @@ def test_the_script_reads_facts_and_lists_summaries_as_buttons() -> None:
     assert "facts: factsOf(el)" in EXTRACTION_SCRIPT
     for marker in PAYMENT_MARKERS:
         assert f'"{marker}"' in EXTRACTION_SCRIPT
+
+
+GEOMETRY = PageGeometry(1000, 4000, 800, 600, 0, 120)
+
+
+def test_a_region_in_points_is_in_page_coordinates() -> None:
+    assert region_rect(Region("points", 10, 20, 100, 50), GEOMETRY, 1.0) == Rect(10, 20, 100, 50)
+
+
+def test_a_region_in_pixels_is_divided_by_the_scale() -> None:
+    assert region_rect(Region("pixels", 20, 40, 200, 100), GEOMETRY, 2.0) == Rect(10, 20, 100, 50)
+
+
+def test_a_normalized_region_is_a_fraction_of_the_page() -> None:
+    assert region_rect(Region("normalized", 0.5, 0.25, 0.5, 0.5), GEOMETRY, 1.0) == Rect(500, 1000, 500, 2000)
+
+
+def test_fractional_edges_are_widened_to_whole_pixels() -> None:
+    assert rect_of(10.4, 20.6, 5.2, 5.2) == Rect(10, 20, 6, 6)
+
+
+def test_a_rect_outside_the_page_has_no_visible_part() -> None:
+    assert visible_part(Rect(1000, 0, 10, 10), GEOMETRY) is None
+    assert visible_part(region_rect(Region("normalized", 1.0, 0, 0.5, 0.5), GEOMETRY, 1.0), GEOMETRY) is None
+
+
+def test_a_rect_partly_outside_the_page_is_cut_to_it() -> None:
+    assert visible_part(Rect(900, -20, 200, 100), GEOMETRY) == Rect(900, 0, 100, 80)
+
+
+def test_a_clip_keeps_its_origin_and_is_bounded_by_the_limits() -> None:
+    assert bounded_clip(Rect(5, 7, 1280, 20000), 1.0, (1280, 16384), 10**9) == (Rect(5, 7, 1280, 16384), True)
+    assert bounded_clip(Rect(0, 0, 1280, 2000), 1.0, (1280, 16384), 1280 * 1000) == (Rect(0, 0, 1280, 1000), True)
+    assert bounded_clip(Rect(0, 0, 100, 50), 2.0, (1280, 16384), 10**9) == (Rect(0, 0, 100, 50), False)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [None, [1, 2, 3, 4, 5], [0, 1, 1, 1, 0, 0], [1, 1, 1, 1, -1, 0], [1, 1, 1, 1, 0, True], [1.5, 1, 1, 1, 0, 0]],
+)
+def test_a_malformed_geometry_is_refused(value: object) -> None:
+    assert parse_geometry(value) is None
+
+
+def test_a_geometry_of_six_integers_is_read() -> None:
+    assert parse_geometry([1000, 4000, 800, 600, 0, 120]) == GEOMETRY
+
+
+def test_a_box_needs_four_finite_numbers_and_an_area() -> None:
+    assert parse_box([1.5, 2, 3, 4]) == Rect(1, 2, 4, 4)
+    assert parse_box([0, 0, 0, 4]) is None
+    assert parse_box([0, 0, float("inf"), 4]) is None
+    assert parse_box("x") is None

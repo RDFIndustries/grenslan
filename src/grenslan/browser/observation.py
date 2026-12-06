@@ -44,7 +44,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal, cast
 
-from grenslan.providers.contract import ElementFacts, FormFacts
+from grenslan.providers.contract import ElementFacts, FormFacts, Region
 from grenslan.providers.effects import PAYMENT_MARKERS
 
 # At most this many headings, links and elements are reported. One more is collected, so the core can tell that
@@ -483,6 +483,100 @@ def screenshot_clip(
     ):
         clip_height -= 1
     return clip_width, clip_height, (clip_width, clip_height) != (width, height)
+
+
+# A screenshot's geometry is read in an isolated world of the main frame: the document's scroll width and height,
+# its visible width and height (without scroll bars) and the scroll position, all in CSS pixels.
+GEOMETRY_SCRIPT = """function () {
+  const root = document.documentElement;
+  if (!root) return null;
+  return [root.scrollWidth, root.scrollHeight, root.clientWidth, root.clientHeight,
+    Math.round(scrollX), Math.round(scrollY)];
+}"""
+
+
+@dataclass(frozen=True, slots=True)
+class PageGeometry:
+    """A page's size, its viewport's size and its scroll position, in CSS pixels."""
+
+    width: int
+    height: int
+    viewport_width: int
+    viewport_height: int
+    scroll_x: int
+    scroll_y: int
+
+
+@dataclass(frozen=True, slots=True)
+class Rect:
+    """A rectangle of the document, in whole CSS pixels from its top left corner."""
+
+    x: int
+    y: int
+    width: int
+    height: int
+
+
+def parse_geometry(value: object) -> PageGeometry | None:
+    """``GEOMETRY_SCRIPT``'s answer, or None unless it is six integers with positive sizes and scrolls of 0 or more."""
+    if not isinstance(value, list) or len(value) != 6 or not all(type(item) is int for item in value):
+        return None
+    width, height, viewport_width, viewport_height, scroll_x, scroll_y = value
+    if min(width, height, viewport_width, viewport_height) <= 0 or min(scroll_x, scroll_y) < 0:
+        return None
+    return PageGeometry(width, height, viewport_width, viewport_height, scroll_x, scroll_y)
+
+
+def rect_of(x: float, y: float, width: float, height: float) -> Rect:
+    """The smallest rectangle of whole CSS pixels that contains the given one."""
+    left, top = math.floor(x), math.floor(y)
+    return Rect(left, top, math.ceil(x + width) - left, math.ceil(y + height) - top)
+
+
+def region_rect(region: Region, geometry: PageGeometry, scale: float) -> Rect:
+    """``region`` in the document's CSS pixels.
+
+    ``points`` are CSS pixels of the page, ``pixels`` are the image's pixels (CSS pixels times the device scale
+    factor ``scale``), and ``normalized`` values are fractions of the page's width and height.
+    """
+    if region.coordinate_space == "pixels":
+        return rect_of(region.x / scale, region.y / scale, region.width / scale, region.height / scale)
+    if region.coordinate_space == "normalized":
+        return rect_of(
+            region.x * geometry.width,
+            region.y * geometry.height,
+            region.width * geometry.width,
+            region.height * geometry.height,
+        )
+    return rect_of(region.x, region.y, region.width, region.height)
+
+
+def parse_box(value: object) -> Rect | None:
+    """An element's ``[left, top, width, height]`` in document CSS pixels, or None unless it has an area."""
+    if not isinstance(value, list) or len(value) != 4:
+        return None
+    if not all(type(item) in (int, float) and math.isfinite(item) for item in value):
+        return None
+    left, top, width, height = value
+    if width <= 0 or height <= 0:
+        return None
+    return rect_of(left, top, width, height)
+
+
+def visible_part(rect: Rect, geometry: PageGeometry) -> Rect | None:
+    """The part of ``rect`` that lies on the page, or None when no part of it does."""
+    left, top = max(rect.x, 0), max(rect.y, 0)
+    right = min(rect.x + rect.width, geometry.width)
+    bottom = min(rect.y + rect.height, geometry.height)
+    if right <= left or bottom <= top:
+        return None
+    return Rect(left, top, right - left, bottom - top)
+
+
+def bounded_clip(rect: Rect, scale: float, screenshot_max: tuple[int, int], max_pixels: int) -> tuple[Rect, bool]:
+    """``rect`` cut from its origin to the screenshot limits (as ``screenshot_clip``), and whether it was cut."""
+    width, height, cut = screenshot_clip(rect.width, rect.height, scale, screenshot_max, max_pixels)
+    return Rect(rect.x, rect.y, width, height), cut
 
 
 def _size(value: object) -> tuple[int, int] | None:
