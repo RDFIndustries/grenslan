@@ -12,11 +12,13 @@ import hashlib
 from pathlib import Path
 
 import pytest
-from browser_session_support import LIFETIME_MS, NAVIGATED_PAGE_STATE, PROFILE, PROVIDER, SCREENSHOT_PNG
+from browser_session_support import LIFETIME_MS, PROFILE, PROVIDER, SCREENSHOT_PNG
 from test_browser_capture import FETCHER, MOVED, NAVIGATED, NOT_FETCHING, STRANGER, Rig, call, rig
 
+from grenslan.contracts.envelope import Issue
 from grenslan.providers import contract as pc
 from grenslan.service.browser_sessions import (
+    PAGE_CHANGED_MESSAGE,
     ObserveRequest,
     ScreenshotAnswer,
     ScreenshotOrder,
@@ -159,11 +161,35 @@ async def test_a_moved_page_keeps_no_screenshot(tmp_path: Path) -> None:
     assert answer.artifact is None
 
 
-async def test_a_new_page_state_from_the_provider_keeps_no_screenshot(tmp_path: Path) -> None:
+async def test_a_page_that_changed_during_the_capture_moves_the_session_to_a_new_page_state(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id, page_state, names = await observed(r)
+        r.fake.screenshot_page_state = "provider.page.changed"
+        answer = await shoot(r, session_id, ScreenshotOrder(page_state, "full_page"))
+        old_element = r.sessions.element_handle(call(), session_id, page_state, names["Next"])
+        assert answer.page is not None
+        r.fake.screenshot_page_state = None
+        again = await shoot(r, session_id, ScreenshotOrder(answer.page.page_state_id, "viewport"))
+        older = await shoot(r, session_id, ScreenshotOrder(page_state, "viewport"))
+    assert answer.outcome == "partial"
+    assert [(issue.code.value, issue.message) for issue in answer.issues] == [
+        ("stale_handle", PAGE_CHANGED_MESSAGE.format(page_state=page_state))
+    ]
+    assert answer.artifact is not None
+    assert answer.page.page_state_id != page_state
+    assert answer.page.capture is not None
+    assert isinstance(old_element, Issue)
+    assert old_element.code.value == "stale_handle"
+    assert again.outcome == "completed", again.issues
+    assert (older.outcome, codes(older)) == ("failed", ["stale_handle"])
+
+
+async def test_a_moved_page_in_a_new_page_state_keeps_no_screenshot(tmp_path: Path) -> None:
     async with rig(tmp_path) as r:
         session_id, page_state, _ = await observed(r)
-        r.fake.screenshot_page_state = NAVIGATED_PAGE_STATE
-        answer = await shoot(r, session_id, ScreenshotOrder(page_state, "viewport"))
+        r.fake.screenshot_page_state = "provider.page.changed"
+        r.fake.screenshot_url = MOVED
+        answer = await shoot(r, session_id, ScreenshotOrder(page_state, "full_page"))
         nothing_kept(r)
     assert (answer.outcome, codes(answer)) == ("failed", ["retrieval_failed"])
 

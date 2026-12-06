@@ -55,6 +55,14 @@ BANDED = PAGE.replace(
 QUIRKS = (
     b"<html><head><title>quirks</title></head><body style='margin:0'><div style='height:3000px'></div></body></html>"
 )
+# A page without scripts, so nothing in it changes when the viewport is enlarged. Its Edge button reaches 40 CSS
+# pixels past the right edge inside a box that clips it, so the page is no wider than the viewport.
+STILL = (
+    b"<!doctype html><title>still</title><style>body{margin:0}</style><body><div style='height:3000px'></div>"
+    b'<button style="position:absolute;left:40px;top:1500px;width:120px;height:40px;border:0">Shot</button>'
+    b'<div style="position:absolute;left:0;top:200px;width:100%;height:30px;overflow:hidden">'
+    b'<button style="position:absolute;right:-40px;top:0;width:100px;height:30px;border:0">Edge</button></div>'
+)
 TALL = b"<!doctype html><title>tall</title><style>body{margin:0}</style><body><div style='height:30000px'></div>"
 
 
@@ -64,6 +72,10 @@ class Shooting:
     controller: PlaywrightController
     handle: str
     observation: Observation
+    page_state: str = ""
+
+    def __post_init__(self) -> None:
+        self.page_state = self.page_state or self.observation.page.page_state
 
     def element(self, name: str) -> Element:
         found = [element for element in self.observation.elements if element.name == name]
@@ -79,10 +91,10 @@ class Shooting:
         page_state: str | None = None,
     ) -> tuple[ProviderResult[Screenshot], list[tuple[str, bytes]]]:
         resources = CollectingResources()
-        request = ScreenshotRequest(
-            self.handle, page_state or self.observation.page.page_state, target, region, element
-        )
+        request = ScreenshotRequest(self.handle, page_state or self.page_state, target, region, element)
         result = await self.controller.screenshot(request, dataclasses.replace(execution(), resources=resources))
+        if result.value is not None:
+            self.page_state = result.value.page.page_state
         return result, resources.staged
 
     async def evaluate(self, script: str) -> Any:
@@ -194,9 +206,9 @@ def test_no_target_scrolls_the_page() -> None:
     async def scenario(s: Shooting) -> Any:
         results = [
             await s.shoot("viewport"),
-            await s.shoot("full_page"),
-            await s.shoot("region", region=Region("points", 0, 2000, 300, 300)),
             await s.shoot("element", element=s.element("Shot").handle),
+            await s.shoot("region", region=Region("points", 0, 2000, 300, 300)),
+            await s.shoot("full_page"),
         ]
         return results, await s.evaluate("[document.title, scrollX, scrollY]")
 
@@ -257,6 +269,67 @@ def test_a_scrolled_page_is_captured_where_it_is_and_stays_there() -> None:
     title, scroll_x, scroll_y = after
     assert title.startswith(before.split(" ")[0] + " ")
     assert (scroll_x, scroll_y) == (0, 1000)
+
+
+def test_a_page_that_reacts_to_the_enlarged_viewport_moves_to_a_new_page_state() -> None:
+    async def scenario(s: Shooting) -> Any:
+        observed = s.page_state
+        button = s.element("Shot").handle
+        inside = await s.shoot("viewport")
+        beyond = await s.shoot("full_page")
+        old_element = await s.shoot("element", element=button)
+        older = await s.shoot("viewport", page_state=observed)
+        return observed, inside, beyond, old_element, older
+
+    observed, inside, beyond, old_element, older = shooting(PAGE, scenario)
+    assert inside[0].value is not None, inside[0].issues
+    assert inside[0].value.page.page_state == observed
+    # PAGE writes its resize count into its title, so the enlarged viewport changes it.
+    assert beyond[0].value is not None, beyond[0].issues
+    assert beyond[0].value.page.page_state != observed
+    assert image_of(*beyond)
+    for result, staged in (old_element, older):
+        assert (result.outcome, [issue.code for issue in result.issues]) == ("failed", ["stale_handle"])
+        assert staged == []
+
+
+def test_a_page_that_does_not_react_keeps_its_page_state_and_elements() -> None:
+    async def scenario(s: Shooting) -> Any:
+        observed = s.page_state
+        shots = [
+            await s.shoot("full_page"),
+            await s.shoot("region", region=Region("points", 0, 2000, 300, 300)),
+            await s.shoot("element", element=s.element("Shot").handle),
+        ]
+        return observed, shots
+
+    observed, shots = shooting(STILL, scenario)
+    for result, staged in shots:
+        assert result.value is not None, result.issues
+        assert result.value.page.page_state == observed
+        assert image_of(result, staged)
+
+
+def test_an_element_past_the_right_edge_is_cut_and_partial() -> None:
+    async def scenario(s: Shooting) -> Any:
+        width = await s.evaluate("document.scrollingElement.scrollWidth")
+        return width, await s.shoot("element", element=s.element("Edge").handle)
+
+    width, (result, staged) = shooting(STILL, scenario)
+    assert result.outcome == "partial"
+    assert [(issue.code, issue.message) for issue in result.issues] == [
+        ("resource_limit", CUT_MESSAGE.format(target="element", width=60, height=30, x=width - 60, y=200))
+    ]
+    assert png_size(image_of(result, staged)) == (60, 30)
+
+
+def test_a_pixels_region_is_captured_at_its_exact_size() -> None:
+    async def scenario(s: Shooting) -> Any:
+        return await s.shoot("region", region=Region("pixels", 21, 21, 201, 101))
+
+    result, staged = shooting(STILL, scenario, FIXED)
+    assert result.outcome == "completed", result.issues
+    assert png_size(image_of(result, staged)) == (201, 101)
 
 
 def test_an_older_page_state_and_a_removed_element_are_stale() -> None:

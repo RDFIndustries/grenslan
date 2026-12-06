@@ -133,3 +133,21 @@ def test_a_screenshot_keeps_the_page_state_for_a_following_action() -> None:
     result = in_lab(scenario)
     assert result["shot"]["status"] == "completed", result["shot"]
     assert result["filled"]["status"] == "completed", result["filled"]
+
+
+def test_a_page_that_moved_since_it_was_observed_keeps_no_screenshot() -> None:
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with service(lab, navigable=True) as running:
+            session_id, page_state, _ = await opened(lab, running)
+            page = running.provider._controller._pages[running.launched[0]]
+            await page.evaluate("history.pushState(null, '', '/moved')")
+            shot = await shoot(running, session_id, page_state, target="full_page")
+            held = running.artifacts._budget.used
+            await running.close(APP_A, session_id)
+            return {"shot": shot, "held": held}
+
+    result = in_lab(scenario)
+    shot = result["shot"]
+    assert shot["status"] == "failed", shot
+    assert [issue["code"] for issue in shot["issues"]] == ["retrieval_failed"]
+    assert result["held"] == 0

@@ -194,6 +194,11 @@ _STALE = Issue(
 _SCOPE_REFUSED = Issue(
     IssueCode.ACCESS_RESTRICTED, "the destination is not permitted by the browser's network scope", retryable=False
 )
+# A screenshot reaching beyond the viewport enlarges it for the capture; a page that changed meanwhile is a new page
+# state, whose element IDs the client reads with a new observation.
+PAGE_CHANGED_MESSAGE = (
+    "the page changed while it was captured; page state {page_state} and its element IDs are no longer current"
+)
 _NO_PAGE = Issue(IssueCode.INVALID_REQUEST, "the session has no page", retryable=False)
 # Provider issues meaning part of the page was not observed or reported.
 _OMITTING_CODES = frozenset({IssueCode.RESOURCE_LIMIT, IssueCode.UNSUPPORTED_CAPABILITY, IssueCode.EXTRACTION_FAILED})
@@ -1340,9 +1345,10 @@ class BrowserSessionStore:
         """Capture the caller's own open session's current page state and publish it (TC-022).
 
         The screenshot is the original of a capture of its own, made from the page URL the core last recorded; the
-        page state and its element IDs stay current. A page the provider reports at another address or in another
-        page state keeps nothing. A screenshot that does not complete, this task's cancellation included, releases
-        what it published.
+        page state and its element IDs stay current. A page the provider reports in another page state changed while
+        it was captured: the screenshot is kept, the session moves to a new page state and the answer is partial with
+        a ``stale_handle`` issue. A page the provider reports at another address keeps nothing. A screenshot that
+        does not complete, this task's cancellation included, releases what it published.
         """
         session = self._acting_session(invocation, session_id)
         if isinstance(session, Issue):
@@ -1426,7 +1432,7 @@ class BrowserSessionStore:
         shot: pc.Screenshot = result.value
         issues = tuple(_public(issue, provider_id) for issue in result.issues)
         page = shot.page
-        if page.page_state != session.provider_page_state or page.url != staging.final_url:
+        if page.url != staging.final_url:
             moved = staging.moved(provider_id=provider_id)
             return ScreenshotAnswer("failed", None, None, moved or issues)
         artifacts, unkept = staging.reconcile((pc.BrowserRepresentation("image", shot.image),), provider_id=provider_id)
@@ -1435,6 +1441,13 @@ class BrowserSessionStore:
         observed_at = _observed_at(page.observed_at)
         if observed_at is None or session.page_state_id is None:  # refused by _call before an answer gets here
             raise ValueError("the page's observation time is not an aware ISO-8601 time")
+        if page.page_state != session.provider_page_state:
+            # The page changed while it was captured: it is a new page state, and the old one's element IDs are gone.
+            changed = Issue(
+                IssueCode.STALE_HANDLE, PAGE_CHANGED_MESSAGE.format(page_state=session.page_state_id), retryable=False
+            )
+            view = replace(self._record_page(session, page), capture=staging.capture_wire())
+            return ScreenshotAnswer("partial", view, artifacts[0], (changed, *issues))
         view = PageView(
             session_id=session.session_id,
             page_state_id=session.page_state_id,
