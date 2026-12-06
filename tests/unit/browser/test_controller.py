@@ -19,13 +19,17 @@ from typing import Any, cast
 import pytest
 
 from grenslan.browser.controller import (
+    _CALL_FAILED,
     ADDRESS_TOO_LONG_MESSAGE,
+    BOX_FAILED_MESSAGE,
     CDP_CLEANUP_S,
     CONTROLLER_ID,
     ERROR_PAGE_WAIT_S,
     IDENTITY_URL,
     LOGIN_DOM_MESSAGE,
     LOGIN_SCREENSHOT_MESSAGE,
+    NO_BOX_MESSAGE,
+    STALE_ELEMENT_MESSAGE,
     SUPPORTED_ENGINES,
     SUPPORTED_PROFILE_PROPERTIES,
     TITLE_CHARS,
@@ -34,6 +38,7 @@ from grenslan.browser.controller import (
     UNOBSERVED_MESSAGE,
     PlaywrightController,
     context_options,
+    element_rect,
     utf16_length,
 )
 from grenslan.browser.engine import ChromiumEngine
@@ -44,6 +49,7 @@ from grenslan.browser.observation import (
     DOM_SLICE_SCRIPT,
     DOM_SLICE_UNITS,
     EXTRACTION_SCRIPT,
+    Rect,
 )
 from grenslan.browser.profiles import ObservedIdentity
 from grenslan.browser.write_guard import Refusal
@@ -1411,6 +1417,28 @@ async def test_a_screenshot_without_a_page_is_invalid_request() -> None:
     result = await controller.screenshot(ScreenshotRequest("h1", "p1", "viewport"), execution())
     assert (result.outcome, result.value, codes(result)) == ("failed", None, ["invalid_request"])
     assert result.issues[0].message == "the session has no page"
+
+
+@pytest.mark.parametrize(
+    ("reply", "code", "message"),
+    [
+        (None, "stale_handle", STALE_ELEMENT_MESSAGE),
+        (_CALL_FAILED, "extraction_failed", BOX_FAILED_MESSAGE),
+        ([0, 0, 0, 10], "invalid_request", NO_BOX_MESSAGE),
+        ("x", "extraction_failed", BOX_FAILED_MESSAGE),
+    ],
+)
+def test_an_unusable_element_box_reply_says_why(reply: object, code: str, message: str) -> None:
+    found = element_rect(reply)
+    assert isinstance(found, ProviderResult)
+    assert (found.outcome, [(issue.code, issue.message) for issue in found.issues]) == (
+        "failed",
+        [(code, message)],
+    )
+
+
+def test_an_element_box_reply_with_an_area_is_its_rect() -> None:
+    assert element_rect([1.5, 2, 3, 4]) == Rect(1, 2, 4, 4)
 
 
 async def test_a_screenshot_of_an_older_page_state_is_stale() -> None:

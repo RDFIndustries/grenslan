@@ -21,10 +21,12 @@ from grenslan.browser.observation import (
     MAX_ITEMS,
     OPEN_SHADOW_SEARCH_MAX_NODES,
     ROLE_ACTIONS,
+    Clip,
     Extraction,
     PageGeometry,
     Rect,
     bounded_clip,
+    capture_clip,
     has_open_shadow_root,
     parse_box,
     parse_extraction,
@@ -509,6 +511,31 @@ def test_a_malformed_geometry_is_refused(value: object) -> None:
 
 def test_a_geometry_of_six_integers_is_read() -> None:
     assert parse_geometry([1000, 4000, 800, 600, 0, 120]) == GEOMETRY
+
+
+def test_a_pixels_region_is_captured_exactly_in_fractional_css_pixels() -> None:
+    region = Region("pixels", 21, 41, 201, 101)
+    clip = region_rect(region, GEOMETRY, 2.0)
+    assert capture_clip(region, clip, 2.0) == Clip(10.5, 20.5, 100.5, 50.5)
+
+
+def test_a_cut_pixels_region_keeps_its_exact_edges_inside_the_cut() -> None:
+    region = Region("pixels", 1999, 7, 400, 10)
+    clip = visible_part(region_rect(region, GEOMETRY, 2.0), GEOMETRY)
+    assert clip == Rect(999, 3, 1, 6)
+    assert capture_clip(region, clip, 2.0) == Clip(999.5, 3.5, 0.5, 5.0)
+
+
+def test_a_clipped_pixels_region_ends_at_the_limit() -> None:
+    region = Region("pixels", 1, 1, 400, 400)
+    clip, cut = bounded_clip(region_rect(region, GEOMETRY, 2.0), 2.0, (100, 100), 10**9)
+    assert cut
+    assert capture_clip(region, clip, 2.0) == Clip(0.5, 0.5, clip.width - 0.5, clip.height - 0.5)
+
+
+@pytest.mark.parametrize("region", [None, Region("points", 10.5, 20, 100, 50), Region("normalized", 0, 0, 0.5, 0.5)])
+def test_other_clips_are_the_whole_pixel_clip(region: Region | None) -> None:
+    assert capture_clip(region, Rect(10, 20, 101, 50), 2.0) == Clip(10, 20, 101, 50)
 
 
 def test_a_box_needs_four_finite_numbers_and_an_area() -> None:

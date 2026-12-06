@@ -592,6 +592,32 @@ def visible_part(rect: Rect, geometry: PageGeometry) -> Rect | None:
     return Rect(left, top, right - left, bottom - top)
 
 
+@dataclass(frozen=True, slots=True)
+class Clip:
+    """The rectangle a screenshot captures, in CSS pixels of the document, which may be fractional."""
+
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+def capture_clip(region: Region | None, clip: Rect, scale: float) -> Clip:
+    """The rectangle to capture for ``clip``, the whole CSS pixels holding what is captured.
+
+    A ``pixels`` region is captured exactly: its edges in image pixels, divided by the device scale factor
+    ``scale``, are kept wherever they lie inside ``clip``, so the image has the region's size in pixels unless it
+    was cut. Any other capture is ``clip`` itself.
+    """
+    if region is None or region.coordinate_space != "pixels":
+        return Clip(clip.x, clip.y, clip.width, clip.height)
+    left = max(_edge(region.x / scale), clip.x)
+    top = max(_edge(region.y / scale), clip.y)
+    right = min(_edge((region.x + region.width) / scale), clip.x + clip.width)
+    bottom = min(_edge((region.y + region.height) / scale), clip.y + clip.height)
+    return Clip(left, top, right - left, bottom - top)
+
+
 def bounded_clip(rect: Rect, scale: float, screenshot_max: tuple[int, int], max_pixels: int) -> tuple[Rect, bool]:
     """``rect`` cut from its origin to the screenshot limits (as ``screenshot_clip``), and whether it was cut."""
     width, height, cut = screenshot_clip(rect.width, rect.height, scale, screenshot_max, max_pixels)

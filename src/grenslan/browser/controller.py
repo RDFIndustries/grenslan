@@ -90,10 +90,12 @@ from grenslan.browser.observation import (
     GEOMETRY_SCRIPT,
     PROBE_READ_SCRIPT,
     PROBE_SCRIPT,
+    Clip,
     Extraction,
     PageGeometry,
     Rect,
     bounded_clip,
+    capture_clip,
     has_open_shadow_root,
     parse_box,
     parse_extraction,
@@ -232,6 +234,7 @@ SIZE_UNKNOWN_MESSAGE = "the page size could not be read"
 CLIPPED_MESSAGE = "the screenshot was clipped to {width}x{height} CSS pixels by the browser's screenshot limits"
 SCREENSHOT_FAILED_MESSAGE = "the screenshot could not be taken"
 NO_BOX_MESSAGE = "the element has no box to capture"
+BOX_FAILED_MESSAGE = "the element's box could not be read"
 OUTSIDE_MESSAGE = "the {target} lies outside the page"
 CUT_MESSAGE = (
     "the screenshot was cut to the part of the {target} on the page: {width}x{height} CSS pixels at ({x}, {y})"
@@ -804,6 +807,22 @@ async def _element_call(cdp: CDPSession, wrapper: str, op: str, arg: object, end
     if "exceptionDetails" in reply:
         return _CALL_FAILED
     return reply.get("result", {}).get("value")
+
+
+def element_rect(reply: object) -> Rect | ProviderResult[Any]:
+    """The element's box from ``ELEMENT_SCRIPT``'s ``box`` reply, or the failure that explains why there is none.
+
+    A null reply is an element no longer in the document, ``stale_handle``; a box without an area is
+    ``invalid_request``; a failed call or a malformed reply is ``extraction_failed``.
+    """
+    if reply is None:
+        return _failed("stale_handle", STALE_ELEMENT_MESSAGE)
+    box = parse_box(reply)
+    if box is not None:
+        return box
+    if isinstance(reply, list) and len(reply) == 4 and all(type(item) in (int, float) for item in reply):
+        return _failed("invalid_request", NO_BOX_MESSAGE)
+    return _failed("extraction_failed", BOX_FAILED_MESSAGE)
 
 
 async def _read_probe(probe: _Probe, end: float) -> tuple[int, int] | None:
@@ -2010,9 +2029,9 @@ class PlaywrightController:
             found = await self._target(handle, request.element, end)
             if isinstance(found, ProviderResult):
                 return found
-            box = parse_box(await _element_call(found.cdp, found.wrapper, "box", None, end))
-            if box is None:
-                return _failed("invalid_request", NO_BOX_MESSAGE)
+            box = element_rect(await _element_call(found.cdp, found.wrapper, "box", None, end))
+            if isinstance(box, ProviderResult):
+                return box
             rect = box
         else:
             return _failed("invalid_request", f"a {target} screenshot needs its {target}")
@@ -2039,7 +2058,7 @@ class PlaywrightController:
             and clip.x + clip.width <= geometry.scroll_x + geometry.viewport_width
             and clip.y + clip.height <= geometry.scroll_y + geometry.viewport_height
         )
-        staged = await self._take(page, clip, scale, not in_view, context, end)
+        staged = await self._take(page, capture_clip(request.region, clip, scale), scale, not in_view, context, end)
         if self._is_lost(handle, page):
             return _lost()
         if staged is None:
@@ -2078,7 +2097,7 @@ class PlaywrightController:
         return parse_geometry(read.get("result", {}).get("value"))
 
     async def _take(
-        self, page: Page, clip: Rect, scale: float, beyond: bool, context: ProviderExecutionContext, end: float
+        self, page: Page, clip: Clip, scale: float, beyond: bool, context: ProviderExecutionContext, end: float
     ) -> StagedResource | None:
         """A PNG of ``clip`` in document coordinates, staged; None when it could not be taken or staged.
 
