@@ -26,11 +26,12 @@ from browser_session_support import (
     validated,
 )
 
+from grenslan.contracts.envelope import Issue, IssueCode
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.network.backend import system_resolver
 from grenslan.providers.runtime import ProviderSet
 from grenslan.service.artifact_tools import ArtifactGetHandler
-from grenslan.service.artifacts import ARTIFACT_TOOL
+from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactRefused
 from grenslan.service.browser_sessions import BrowserSessionStore, browser_limits
 from grenslan.service.browser_tools import (
     BrowserNavigateHandler,
@@ -214,3 +215,18 @@ def test_the_screenshot_note_states_its_coordinates_and_delivery() -> None:
     assert "without scrolling" in note
     assert "points are CSS pixels of the page" in note
     assert "inline only within the output limit" in note
+
+
+async def test_an_artifact_refused_before_its_inline_read_is_reported_as_the_store_reports_it(
+    tools: Tools, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gone = Issue(IssueCode.NOT_FOUND, "no artifact with this ID is available to this context", retryable=False)
+
+    def refused(context: InvocationContext, artifact_id: str) -> Any:
+        raise ArtifactRefused(gone)
+
+    monkeypatch.setattr(tools.artifacts.store, "deliver", refused)
+    envelope = await tools.shoot(delivery="inline")
+    assert envelope["status"] == "partial"
+    assert set(envelope["result"]) == {"page", "artifact"}
+    assert [(issue["code"], issue["message"]) for issue in envelope["issues"]] == [("not_found", gone.message)]

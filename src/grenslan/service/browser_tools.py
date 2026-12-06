@@ -503,16 +503,24 @@ class BrowserScreenshotHandler:
             return _refused(IssueCode.RESOURCE_LIMIT, "the screenshot's reference does not fit the output limit")
         if invocation.arguments.get("delivery") == "inline":
             inline = await self._inline(invocation, answer.artifact, limit - output_size(result))
-            if inline is not None:
-                result["inline"] = inline
-            if inline is None or output_size(result) > limit:
-                result.pop("inline", None)
-                issues.append(_INLINE_OVER_LIMIT)
+            if isinstance(inline, Issue):
+                # The artifact ended before its bytes could be read; its reference is still answered.
+                issues.append(inline)
                 status = Status.PARTIAL
+            else:
+                if inline is not None:
+                    result["inline"] = inline
+                if inline is None or output_size(result) > limit:
+                    result.pop("inline", None)
+                    issues.append(_INLINE_OVER_LIMIT)
+                    status = Status.PARTIAL
         return ToolOutcome(status, result=result, issues=issues)
 
-    async def _inline(self, invocation: Invocation, artifact: Mapping[str, Any], limit: int) -> dict[str, Any] | None:
-        """The screenshot's bytes as one base64 ``Content`` item within ``limit`` bytes, or None.
+    async def _inline(
+        self, invocation: Invocation, artifact: Mapping[str, Any], limit: int
+    ) -> dict[str, Any] | Issue | None:
+        """The screenshot's bytes as one base64 ``Content`` item within ``limit`` bytes, None when they do not fit,
+        or the store's issue when it refuses to read them.
 
         The bytes are read and verified as ``artifact_get`` reads them, but the delivery is never completed.
         """
@@ -521,8 +529,8 @@ class BrowserScreenshotHandler:
         try:
             async with self._artifacts.deliver(invocation.context, str(artifact["artifact_id"])) as delivery:
                 payload = await inline_payload(delivery, limit)
-        except ArtifactRefused:
-            return None
+        except ArtifactRefused as refused:
+            return refused.issue
         if not isinstance(payload, InlineBase64):
             return None
         return {
