@@ -282,8 +282,11 @@ with `page_state_id` from the last navigation, observation or action:
 - **Bounds:** the page is never scrolled. A capture inside the viewport has no
   effect on the page; one reaching beyond it (a full page, or a region or
   element outside the viewport) enlarges the viewport for the capture, which a
-  page can notice as resize events. A region or
-  element partly outside the page, or an image over the browser's screenshot
+  page can notice as resize events. A page that changes its document during
+  such a capture moves to a new page state: the answer is `partial` with a
+  `stale_handle` issue, names the new `page_state_id`, and the earlier element
+  IDs must be read again with `browser_observe`. A region or element partly
+  outside the page, or an image over the browser's screenshot
   limits, is cut and answered `partial` with a `resource_limit` issue naming
   what was kept; one wholly outside the page is `invalid_request`. An older
   page state or an element that changed is `stale_handle`.

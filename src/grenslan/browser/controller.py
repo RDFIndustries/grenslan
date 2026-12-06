@@ -1979,11 +1979,14 @@ class PlaywrightController:
 
         The clip is computed in the document's CSS pixels from the page's geometry, read in an isolated world, or
         from the element's box, read through its wrapper; it is cut to the page and then to the screenshot limits,
-        and each cut adds a ``resource_limit`` issue. The page is never scrolled, and a clip inside the viewport is
-        captured without resizing it. A region or element wholly outside the page is ``invalid_request``, an older
-        page state or an element that changed since it was observed ``stale_handle``. No screenshot is taken while a
-        login typed into the page is on it. The image is staged through ``context.resources``; the page state stays
-        current.
+        and each cut adds a ``resource_limit`` issue. A region or element wholly outside the page is
+        ``invalid_request``, an older page state or an element that changed since it was observed ``stale_handle``.
+        No screenshot is taken while a login typed into the page is on it. The image is staged through
+        ``context.resources``.
+
+        The page is never scrolled. A clip inside the viewport is captured without resizing it, and the page state
+        stays current. A clip beyond it is captured with the viewport enlarged; a page that changes its document
+        meanwhile moves to a new page state, whose element IDs are those of a new observation.
         """
         crashed = self._crash_event(request.session)
         return await _race(self._screenshot(request, context), context, "the screenshot was cancelled", crashed)
@@ -2058,15 +2061,22 @@ class PlaywrightController:
             and clip.x + clip.width <= geometry.scroll_x + geometry.viewport_width
             and clip.y + clip.height <= geometry.scroll_y + geometry.viewport_height
         )
-        staged = await self._take(page, capture_clip(request.region, clip, scale), scale, not in_view, context, end)
+        exact = capture_clip(request.region, clip, scale)
+        if in_view:
+            staged = await self._take(page, exact, scale, False, context, end)
+            changed = False
+        else:
+            staged, changed = await self._take_beyond(page, exact, scale, context, end)
         if self._is_lost(handle, page):
             return _lost()
+        # A page that changed while the enlarged viewport was captured is a new page state; its element IDs are gone.
+        page_state = self._next_page_state(handle) if changed else request.page_state
         if staged is None:
             return _failed("extraction_failed", SCREENSHOT_FAILED_MESSAGE)
         issues.extend(self._refusal_issues(self._guards.get(handle)))
         state = BrowserPage(
             session=handle,
-            page_state=request.page_state,
+            page_state=page_state,
             url=page.url,
             observed_at=_now_utc(),
             complete=visible == rect and not clipped,
@@ -2095,6 +2105,23 @@ class PlaywrightController:
         if "exceptionDetails" in read:
             return None
         return parse_geometry(read.get("result", {}).get("value"))
+
+    async def _take_beyond(
+        self, page: Page, clip: Clip, scale: float, context: ProviderExecutionContext, end: float
+    ) -> tuple[StagedResource | None, bool]:
+        """``_take`` of a clip beyond the viewport, and whether the page changed while it was taken.
+
+        The viewport is enlarged for the capture, and a page may change its document when it notices; a probe counts
+        the document's mutations meanwhile. A probe that could not be installed or read is taken as a change.
+        """
+        probe = await self._probe(page, end)
+        try:
+            staged = await self._take(page, clip, scale, True, context, end)
+            counts = await _read_probe(probe, end) if probe is not None else None
+        finally:
+            if probe is not None:
+                self._release_later(probe.cdp)
+        return staged, counts is None or counts[0] > 0
 
     async def _take(
         self, page: Page, clip: Clip, scale: float, beyond: bool, context: ProviderExecutionContext, end: float

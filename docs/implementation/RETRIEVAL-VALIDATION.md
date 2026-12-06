@@ -2303,7 +2303,7 @@ This package adds `browser_screenshot`. It applies TC-022 and PC-035 and gate R-
 
 - **Geometry** (`src/grenslan/browser/observation.py`): the page's scroll size, viewport and scroll offset are read in the extraction's isolated world. A region is mapped to CSS pixels of the page from its coordinate space:
   - `points` are CSS pixels;
-  - `pixels` are image pixels, divided by the profile's device scale;
+  - `pixels` are image pixels, divided by the profile's device scale, and captured exactly at those fractional CSS-pixel edges wherever they lie inside the cut, so the image has the region's size in pixels;
   - `normalized` are fractions of the page's width and height.
 
   The geometry is read from the scrolling element, so a page in quirks mode reports its viewport rather than its root element's height. An element's box is read in page coordinates, and rectangle edges are bounded before rounding, so a huge or infinite region lies outside the page or is cut to it. The part of a box on the page is kept. The clip is then bounded by the worker's `screenshot_max` per side and `max_screenshot_pixels` in all, in device pixels.
@@ -2313,16 +2313,17 @@ This package adds `browser_screenshot`. It applies TC-022 and PC-035 and gate R-
     - a typed login on the page: `unsupported_capability`;
     - a region of an earlier artifact: `unsupported_capability`;
     - a region or element wholly outside the page: `invalid_request`.
-  - It takes the clip with CDP `Page.captureScreenshot` at the profile's device scale. The page is never scrolled. A clip inside the viewport is captured as it is; only a clip reaching beyond it is captured with `captureBeyondViewport`.
+  - An element no longer in the document is `stale_handle`, a box without an area `invalid_request`, and a box that could not be read `extraction_failed`.
+  - It takes the clip with CDP `Page.captureScreenshot` at the profile's device scale. The page is never scrolled. A clip inside the viewport is captured as it is; only a clip reaching beyond it is captured with `captureBeyondViewport`, while a mutation observer counts changes to the document. A change, or an observer that could not be installed or read, moves the session to a new page state.
   - A cut answers `partial` with a `resource_limit` issue naming what was kept.
   - It is raced with cancellation and a crashed browser, as other actions are.
-- **Staging** (`src/grenslan/service/browser_capture.py`): a screenshot that is not a PNG is refused. Each screenshot's description names its target, session, page state and pixel size, since artifact metadata is closed.
-- **The store** (`BrowserSessionStore.screenshot`): each screenshot is the original of a capture of its own. The page state and its element IDs stay current. A page the provider reports at another address or page state keeps nothing. A screenshot runs as the session's one action (`conflict` otherwise), and a cancelled one releases what it published.
+- **Staging** (`src/grenslan/service/browser_capture.py`): a screenshot that is not a PNG is refused, and its chunks are closed when it is cancelled while its header is read. Each screenshot's description names its target, session, page state and pixel size, since artifact metadata is closed. The description of `browser_observe`'s screenshot also ends with its pixel size.
+- **The store** (`BrowserSessionStore.screenshot`): each screenshot is the original of a capture of its own. The page state and its element IDs stay current, unless the provider reports a new page state at the same address: the page changed while it was captured, so the screenshot is kept, the session moves to a new page state and the answer is `partial` with a `stale_handle` issue naming the old one. A page the provider reports at another address keeps nothing. A screenshot runs as the session's one action (`conflict` otherwise), and a cancelled one releases what it published.
 - **The tool** (`BrowserScreenshotHandler`): `reference` (default) and `download` answer the reference only. `inline` adds one base64 `Content` item when the whole answer fits the output limit, and otherwise answers `partial` with the reference only. An inline answer is not a delivery, so it does not shorten the artifact's life. A region or `element_id` given with another target is `invalid_request`. The capabilities note states the coordinate spaces, the limits and the delivery.
 
 ### 20.2 Capture behaviour
 
-- **Resize events.** Content beyond the viewport cannot be captured without either scrolling the page or enlarging the viewport. Playwright's full-page screenshot and CDP `captureBeyondViewport` both enlarge it, and the page sees resize events (four in the lab). The page is never scrolled, and a capture inside the viewport fires no resize. The provider's `browser.screenshot` limitations and the client guide state that a capture beyond the viewport can be noticed. Pages with viewport-relative layouts or resize handlers may render differently in a capture, as they already do for `browser_observe`'s full-page screenshot.
+- **Resize events.** Content beyond the viewport cannot be captured without either scrolling the page or enlarging the viewport. Playwright's full-page screenshot and CDP `captureBeyondViewport` both enlarge it, and the page sees resize events (four in the lab). The page is never scrolled, and a capture inside the viewport fires no resize. The provider's `browser.screenshot` limitations and the client guide state that a capture beyond the viewport can be noticed. Pages with viewport-relative layouts or resize handlers may render differently in a capture, as they already do for `browser_observe`'s full-page screenshot. A page that changes its document during such a capture moves to a new page state, so an element ID observed before it is `stale_handle`; a page that changes on its own (a clock, an animation that edits the DOM) does so on every capture beyond the viewport.
 - **Clip scale.** The clip is captured at the profile's device scale, so `pixels` regions and the limits are in image pixels.
 
 ### 20.3 Tests

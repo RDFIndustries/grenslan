@@ -123,7 +123,8 @@ INTERACTION_LIMITATIONS = (
 SCREENSHOT_LIMITATIONS = (
     "Screenshots are PNG images of the current page state, taken without scrolling the page; a capture reaching "
     "beyond the viewport (a full page, or a region or element outside it) enlarges the viewport for the capture, "
-    "which the page can notice as resize events.",
+    "which the page can notice as resize events. A page that changes its document meanwhile moves to a new page "
+    "state, and its earlier element IDs are stale.",
     "Each screenshot is cut to the browser's screenshot limits: at most max_screenshot_pixels device pixels, and "
     "each side within the worker's screenshot size.",
     "A region of an earlier artifact is not supported; regions are in points (CSS pixels of the page), pixels "
