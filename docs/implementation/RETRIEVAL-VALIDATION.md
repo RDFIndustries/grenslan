@@ -2340,12 +2340,14 @@ This package adds `browser_screenshot`. It applies TC-022 and PC-035 and gate R-
     - a region in each coordinate space;
     - a region outside the page;
     - an element's box;
-    - an element partly off the page;
+    - an element partly off the page, at the left and at the right edge;
+    - a `pixels` region at its exact size;
+    - a page that changes when the viewport is enlarged moves to a new page state, and its old element IDs are stale; a page that does not keeps its page state and elements;
     - no scrolling, and no resizing for captures inside the viewport of a scrolled page, which show the page where it is;
     - a viewport capture of a page without a doctype;
     - stale page state and element;
     - no screenshot with a typed login.
-  - `test_screenshot_tool.py`: exact bytes and digest through `artifact_get` for every target, no image bytes for a text-only client, the same PNG inline, and the page state kept for a following action.
+  - `test_screenshot_tool.py`: exact bytes and digest through `artifact_get` for every target, no image bytes for a text-only client, the same PNG inline, the page state kept for a following action, and no screenshot kept for a page moved by `pushState` since it was observed.
 
 R-G09 lists six negative assertions in `tests/retrieval-gates.toml`.
 
@@ -2371,9 +2373,16 @@ The no-scroll test now runs on a scrolled page and compares what was captured.
 | `scripts/check.sh --run-slow` (on `7c39ad0`) | ruff: 1 error, a docstring line over 120 characters. Fixed in `770271c`, which changes only that docstring |
 | `scripts/check.sh --run-slow` (on `770271c`) | ruff: all checks passed, 302 files formatted; mypy: no issues in 292 source files; pytest: 3 587 passed, 183 skipped (browser tests, which run in the image), 792.2 s. Exit 0 |
 
+After the merge, a beyond-viewport capture was made to detect page changes (20.1, 20.2), `pixels` regions were made exact, an element box that cannot be used now says why, and a screenshot cancelled during its PNG check closes its chunks. Each has a test that failed first; the right-edge cut and the page moved by `pushState` gained browser tests.
+
+| Command | Result |
+|---|---|
+| `scripts/browser-gates.sh` (on `a698c0e`, tree clean) | Container: 450 passed, 1 skipped; no-browser-sandbox run: 1 passed. [`RETRIEVAL-GATES-2026-12-06-partial-5.md`](evidence/RETRIEVAL-GATES-2026-12-06-partial-5.md): **R-G09 PASS (50 / 0 / 0)**, R-G08 PASS (238 / 0 / 0), R-G14 PASS (72 / 0 / 0), R-G15 PASS (70 / 0 / 0), R-G25 PASS (23 / 0 / 0). Exit 0. It supersedes `RETRIEVAL-GATES-2026-12-06-partial-4.md` |
+| `scripts/check.sh --run-slow` (on `ae2092f`) | ruff: all checks passed, 302 files formatted; mypy: no issues in 292 source files; pytest: 3 600 passed, 188 skipped (browser tests, which run in the image), 805.8 s. Exit 0 |
+
 ### 20.5 Limitations
 
 - Screenshots are PNG only. No image processing, scaling or format conversion is offered, so T-488 is met only as far as references and bounded inline PNGs go.
-- A capture beyond the viewport enlarges it, which a page can notice (20.2).
+- A capture beyond the viewport enlarges it, which a page can notice (20.2). A page that changes its document meanwhile moves to a new page state, so a page that changes on its own does so on every such capture.
 - Frames and shadow roots are captured as rendered, but their elements cannot be targeted.
 - A region of an earlier screenshot artifact is not supported.
