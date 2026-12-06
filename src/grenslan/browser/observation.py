@@ -532,10 +532,22 @@ def parse_geometry(value: object) -> PageGeometry | None:
     return PageGeometry(width, height, viewport_width, viewport_height, scroll_x, scroll_y)
 
 
+# Rectangle edges are bounded to this many CSS pixels either side of the origin before they are rounded, far past
+# any page a browser lays out, so a huge or infinite region still lies outside the page or is cut to it.
+_EDGE_BOUND = 2**31
+
+
+def _edge(value: float) -> float:
+    if math.isnan(value):
+        return _EDGE_BOUND
+    return min(max(value, -_EDGE_BOUND), _EDGE_BOUND)
+
+
 def rect_of(x: float, y: float, width: float, height: float) -> Rect:
-    """The smallest rectangle of whole CSS pixels that contains the given one."""
-    left, top = math.floor(x), math.floor(y)
-    return Rect(left, top, math.ceil(x + width) - left, math.ceil(y + height) - top)
+    """The smallest rectangle of whole CSS pixels that contains the given one, its edges bounded to ``_EDGE_BOUND``."""
+    left, top = math.floor(_edge(x)), math.floor(_edge(y))
+    right, bottom = math.ceil(_edge(x + width)), math.ceil(_edge(y + height))
+    return Rect(left, top, right - left, bottom - top)
 
 
 def region_rect(region: Region, geometry: PageGeometry, scale: float) -> Rect:

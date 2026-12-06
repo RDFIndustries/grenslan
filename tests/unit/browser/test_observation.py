@@ -462,6 +462,33 @@ def test_a_rect_outside_the_page_has_no_visible_part() -> None:
     assert visible_part(region_rect(Region("normalized", 1.0, 0, 0.5, 0.5), GEOMETRY, 1.0), GEOMETRY) is None
 
 
+@pytest.mark.parametrize(
+    "region",
+    [
+        Region("points", 1e308, 0, 1e308, 10),
+        Region("points", math.inf, 0, 10, 10),
+        Region("normalized", 1e306, 0, 1, 1),
+        Region("pixels", 0, 1e308, 10, math.inf),
+    ],
+)
+def test_a_region_beyond_any_page_has_no_visible_part(region: Region) -> None:
+    assert visible_part(region_rect(region, GEOMETRY, 2.0), GEOMETRY) is None
+
+
+@pytest.mark.parametrize(
+    "region",
+    [Region("points", 0, 0, 1e308, 1e308), Region("normalized", 0, 0, 1e306, math.inf)],
+)
+def test_a_huge_region_from_the_page_is_cut_to_the_page(region: Region) -> None:
+    assert visible_part(region_rect(region, GEOMETRY, 1.0), GEOMETRY) == Rect(0, 0, GEOMETRY.width, GEOMETRY.height)
+
+
+def test_a_box_far_beyond_the_page_has_no_visible_part() -> None:
+    box = parse_box([1.7e308, 0, 1.7e308, 10])
+    assert box is not None
+    assert visible_part(box, GEOMETRY) is None
+
+
 def test_a_rect_partly_outside_the_page_is_cut_to_it() -> None:
     assert visible_part(Rect(900, -20, 200, 100), GEOMETRY) == Rect(900, 0, 100, 80)
 
