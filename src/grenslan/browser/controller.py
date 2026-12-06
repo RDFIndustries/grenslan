@@ -1960,9 +1960,9 @@ class PlaywrightController:
 
         The clip is computed in the document's CSS pixels from the page's geometry, read in an isolated world, or
         from the element's box, read through its wrapper; it is cut to the page and then to the screenshot limits,
-        and each cut adds a ``resource_limit`` issue. The page is never scrolled. A region or element
-        wholly outside the page is ``invalid_request``, an older page state or an element that changed since it was
-        observed ``stale_handle``. No screenshot is taken while a login typed into the page is on it. The image is
+        and each cut adds a ``resource_limit`` issue. The page is never scrolled, and a clip inside the viewport is
+        captured without resizing it. A region or element wholly outside the page is ``invalid_request``, an older
+        page state or an element that changed since it was observed ``stale_handle``. No screenshot is taken while a login typed into the page is on it. The image is
         staged through ``context.resources``; the page state stays current.
         """
         crashed = self._crash_event(request.session)
@@ -2032,7 +2032,13 @@ class PlaywrightController:
         clip, clipped = bounded_clip(visible, scale, self._screenshot_max, self._max_screenshot_pixels)
         if clipped:
             issues.append(Issue("resource_limit", CLIPPED_MESSAGE.format(width=clip.width, height=clip.height)))
-        staged = await self._take(page, clip, scale, context, end)
+        in_view = (
+            clip.x >= geometry.scroll_x
+            and clip.y >= geometry.scroll_y
+            and clip.x + clip.width <= geometry.scroll_x + geometry.viewport_width
+            and clip.y + clip.height <= geometry.scroll_y + geometry.viewport_height
+        )
+        staged = await self._take(page, clip, scale, not in_view, context, end)
         if self._is_lost(handle, page):
             return _lost()
         if staged is None:
@@ -2071,13 +2077,13 @@ class PlaywrightController:
         return parse_geometry(read.get("result", {}).get("value"))
 
     async def _take(
-        self, page: Page, clip: Rect, scale: float, context: ProviderExecutionContext, end: float
+        self, page: Page, clip: Rect, scale: float, beyond: bool, context: ProviderExecutionContext, end: float
     ) -> StagedResource | None:
         """A PNG of ``clip`` in document coordinates, staged; None when it could not be taken or staged.
 
-        It is taken with ``Page.captureScreenshot`` beyond the viewport at the profile's device scale factor, so the
-        page is never scrolled; for the capture the browser enlarges the viewport, which the page can notice as
-        resize events.
+        It is taken with ``Page.captureScreenshot`` at the profile's device scale factor, so the page is never
+        scrolled. A clip ``beyond`` the viewport is captured with the viewport enlarged for the capture, which the
+        page can notice as resize events; a clip inside it has no effect on the page.
         """
         cdp: CDPSession | None = None
         try:
@@ -2089,7 +2095,7 @@ class PlaywrightController:
                     {
                         "format": "png",
                         "clip": {"x": clip.x, "y": clip.y, "width": clip.width, "height": clip.height, "scale": scale},
-                        "captureBeyondViewport": True,
+                        "captureBeyondViewport": beyond,
                     },
                 )
             image = base64.b64decode(taken["data"], validate=True)

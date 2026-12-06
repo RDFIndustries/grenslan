@@ -491,9 +491,11 @@ def screenshot_clip(
 
 
 # A screenshot's geometry is read in an isolated world of the main frame: the document's scroll width and height,
-# its visible width and height (without scroll bars) and the scroll position, all in CSS pixels.
+# its visible width and height (without scroll bars) and the scroll position, all in CSS pixels. They are read from
+# the scrolling element, which is the body of a page in quirks mode, whose root element can be taller than the
+# viewport.
 GEOMETRY_SCRIPT = """function () {
-  const root = document.documentElement;
+  const root = document.scrollingElement || document.documentElement;
   if (!root) return null;
   return [root.scrollWidth, root.scrollHeight, root.clientWidth, root.clientHeight,
     Math.round(scrollX), Math.round(scrollY)];

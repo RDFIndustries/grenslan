@@ -2306,23 +2306,23 @@ This package adds `browser_screenshot`. It applies TC-022 and PC-035 and gate R-
   - `pixels` are image pixels, divided by the profile's device scale;
   - `normalized` are fractions of the page's width and height.
 
-  An element's box is read in page coordinates. The part of a box on the page is kept. The clip is then bounded by the worker's `screenshot_max` per side and `max_screenshot_pixels` in all, in device pixels.
+  The geometry is read from the scrolling element, so a page in quirks mode reports its viewport rather than its root element's height. An element's box is read in page coordinates, and rectangle edges are bounded before rounding, so a huge or infinite region lies outside the page or is cut to it. The part of a box on the page is kept. The clip is then bounded by the worker's `screenshot_max` per side and `max_screenshot_pixels` in all, in device pixels.
 - **The controller** (`PlaywrightController.screenshot`):
   - It refuses as follows:
     - an older page state or a changed element: `stale_handle`;
     - a typed login on the page: `unsupported_capability`;
     - a region of an earlier artifact: `unsupported_capability`;
     - a region or element wholly outside the page: `invalid_request`.
-  - It takes the clip with CDP `Page.captureScreenshot` beyond the viewport, at the profile's device scale. The page is never scrolled.
+  - It takes the clip with CDP `Page.captureScreenshot` at the profile's device scale. The page is never scrolled. A clip inside the viewport is captured as it is; only a clip reaching beyond it is captured with `captureBeyondViewport`.
   - A cut answers `partial` with a `resource_limit` issue naming what was kept.
   - It is raced with cancellation and a crashed browser, as other actions are.
 - **Staging** (`src/grenslan/service/browser_capture.py`): a screenshot that is not a PNG is refused. Each screenshot's description names its target, session, page state and pixel size, since artifact metadata is closed.
 - **The store** (`BrowserSessionStore.screenshot`): each screenshot is the original of a capture of its own. The page state and its element IDs stay current. A page the provider reports at another address or page state keeps nothing. A screenshot runs as the session's one action (`conflict` otherwise), and a cancelled one releases what it published.
 - **The tool** (`BrowserScreenshotHandler`): `reference` (default) and `download` answer the reference only. `inline` adds one base64 `Content` item when the whole answer fits the output limit, and otherwise answers `partial` with the reference only. An inline answer is not a delivery, so it does not shorten the artifact's life. A region or `element_id` given with another target is `invalid_request`. The capabilities note states the coordinate spaces, the limits and the delivery.
 
-### 20.2 Rulings made during implementation
+### 20.2 Capture behaviour
 
-- **Resize events.** Playwright's full-page screenshot resized the page four times, and CDP `captureBeyondViewport` does too: content beyond the viewport cannot be captured without either scrolling or enlarging the viewport. The page is never scrolled. The provider's `browser.screenshot` limitations and the client guide state that the page can notice resize events. Pages with viewport-relative layouts or resize handlers may render differently in a capture, as they already do for `browser_observe`'s full-page screenshot.
+- **Resize events.** Content beyond the viewport cannot be captured without either scrolling the page or enlarging the viewport. Playwright's full-page screenshot and CDP `captureBeyondViewport` both enlarge it, and the page sees resize events (four in the lab). The page is never scrolled, and a capture inside the viewport fires no resize. The provider's `browser.screenshot` limitations and the client guide state that a capture beyond the viewport can be noticed. Pages with viewport-relative layouts or resize handlers may render differently in a capture, as they already do for `browser_observe`'s full-page screenshot.
 - **Clip scale.** The clip is captured at the profile's device scale, so `pixels` regions and the limits are in image pixels.
 
 ### 20.3 Tests
@@ -2340,7 +2340,8 @@ This package adds `browser_screenshot`. It applies TC-022 and PC-035 and gate R-
     - a region outside the page;
     - an element's box;
     - an element partly off the page;
-    - no scrolling;
+    - no scrolling, and no resizing for captures inside the viewport of a scrolled page, which show the page where it is;
+    - a viewport capture of a page without a doctype;
     - stale page state and element;
     - no screenshot with a typed login.
   - `test_screenshot_tool.py`: exact bytes and digest through `artifact_get` for every target, no image bytes for a text-only client, the same PNG inline, and the page state kept for a following action.
@@ -2359,6 +2360,6 @@ R-G09 lists six negative assertions in `tests/retrieval-gates.toml`.
 ### 20.5 Limitations
 
 - Screenshots are PNG only. No image processing, scaling or format conversion is offered, so T-488 is met only as far as references and bounded inline PNGs go.
-- The capture may enlarge the viewport, which a page can notice (20.2).
+- A capture beyond the viewport enlarges it, which a page can notice (20.2).
 - Frames and shadow roots are captured as rendered, but their elements cannot be targeted.
 - A region of an earlier screenshot artifact is not supported.

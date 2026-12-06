@@ -46,6 +46,15 @@ PAGE = (
     b"<script>let s=0,r=0;const show=()=>{document.title='scrolls='+s+' resizes='+r};"
     b"addEventListener('scroll',()=>{s++;show()},true);addEventListener('resize',()=>{r++;show()});</script>"
 )
+# The same page in two colours, red above 1000 CSS pixels and blue below, so where a capture was taken shows.
+BANDED = PAGE.replace(
+    b"<style>body{margin:0}</style>",
+    b"<style>body{margin:0;background:linear-gradient(#f00 0 1000px,#00f 1000px)}</style>",
+)
+# A page without a doctype, which the browser lays out in quirks mode, three viewports tall.
+QUIRKS = (
+    b"<html><head><title>quirks</title></head><body style='margin:0'><div style='height:3000px'></div></body></html>"
+)
 TALL = b"<!doctype html><title>tall</title><style>body{margin:0}</style><body><div style='height:30000px'></div>"
 
 
@@ -198,6 +207,56 @@ def test_no_target_scrolls_the_page() -> None:
     title, scroll_x, scroll_y = state
     assert title.startswith("scrolls=0 ")
     assert (scroll_x, scroll_y) == (0, 0)
+
+
+def test_a_viewport_screenshot_of_a_page_without_a_doctype_is_the_viewport() -> None:
+    async def scenario(s: Shooting) -> Any:
+        size = await s.evaluate("[innerWidth, innerHeight, document.scrollingElement.clientHeight]")
+        return size, await s.shoot("viewport")
+
+    (_, inner_height, client_height), (result, staged) = shooting(QUIRKS, scenario)
+    assert result.outcome == "completed", result.issues
+    height = png_size(image_of(result, staged))[1]
+    assert height == client_height
+    assert height <= inner_height
+
+
+def test_a_scrolled_page_is_captured_where_it_is_and_stays_there() -> None:
+    async def scenario(s: Shooting) -> Any:
+        await s.evaluate("scrollTo(0, 1000)")
+        # The scroll event arrives with the next frame; the counter is read after it.
+        await s.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        viewport = await s.evaluate(
+            "[scrollX, scrollY, document.scrollingElement.clientWidth, document.scrollingElement.clientHeight]"
+        )
+        before = await s.evaluate("document.title")
+        _, _, width, height = viewport
+        in_view = [
+            await s.shoot("viewport"),
+            await s.shoot("region", region=Region("points", 0, 1000, width, height)),
+            await s.shoot("element", element=s.element("Shot").handle),
+        ]
+        between = await s.evaluate("[document.title, scrollX, scrollY]")
+        beyond = [
+            await s.shoot("region", region=Region("points", 0, 0, width, height)),
+            await s.shoot("full_page"),
+        ]
+        after = await s.evaluate("[document.title, scrollX, scrollY]")
+        return viewport, before, in_view, between, beyond, after
+
+    viewport, before, in_view, between, beyond, after = shooting(BANDED, scenario)
+    assert viewport[:2] == [0, 1000]
+    here, at_scroll, _ = [image_of(*shot) for shot in in_view]
+    at_top = image_of(*beyond[0])
+    assert here == at_scroll
+    assert here != at_top
+    # A capture inside the viewport neither scrolls nor resizes the page.
+    assert between == [before, 0, 1000]
+    # A capture beyond the viewport enlarges it, which the page may see as resize events; it never scrolls.
+    assert beyond[1][0].value is not None, beyond[1][0].issues
+    title, scroll_x, scroll_y = after
+    assert title.startswith(before.split(" ")[0] + " ")
+    assert (scroll_x, scroll_y) == (0, 1000)
 
 
 def test_an_older_page_state_and_a_removed_element_are_stale() -> None:
