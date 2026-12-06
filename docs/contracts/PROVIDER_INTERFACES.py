@@ -7,7 +7,7 @@ The companion Provider Contract specifies validation, lifetime and enforcement.
 
 from __future__ import annotations
 from dataclasses import dataclass, field
-from typing import AsyncIterator, Generic, Literal, Protocol, TypeAlias, TypeVar
+from typing import AsyncIterator, Generic, Literal, Protocol, TypeAlias, TypeVar, runtime_checkable
 
 Identifier: TypeAlias = str
 Scalar: TypeAlias = str | int | float | bool | None
@@ -194,6 +194,22 @@ class ResourceAccess(Protocol):
     async def stage(self, chunks: AsyncIterator[bytes], media_type: str) -> StagedResource: ...
 
 
+@runtime_checkable
+class DownloadAccess(Protocol):
+    """Staging for a file the browser downloaded. A provider checks for it with isinstance."""
+
+    async def stage_download(
+        self,
+        chunks: AsyncIterator[bytes],
+        *,
+        media_type: str,
+        requested_url: str,
+        final_url: str,
+        generated_by_page: bool,
+        filename: str | None,
+    ) -> StagedResource: ...
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderExecutionContext:
     request_id: Identifier
@@ -203,6 +219,7 @@ class ProviderExecutionContext:
     limits: Limits
     budget_handle: Identifier
     resource_scope: tuple[InputResource, ...]
+    # May also implement DownloadAccess; a provider checks with isinstance.
     resources: ResourceAccess
     cancellation: Cancellation
     network_scope_id: Identifier
@@ -483,6 +500,8 @@ class BrowserDownload:
     original: StagedResource
     complete: bool
     safe_metadata: ScalarFields = ()
+    generated_by_page: bool = False
+    filename: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -443,6 +443,14 @@
         "private_ca_ref": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        },
+        "max_downloads_per_action": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_action_bytes": {
+          "type": "integer",
+          "minimum": 1
         }
       },
       "required": [

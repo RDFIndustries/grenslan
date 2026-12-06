@@ -595,6 +595,16 @@ This is an additive amendment to wire contract 1.0 and to TC-021. It adds the `f
 
 Logins are not kept between sessions, one-time codes are not automated, and challenges are not solved.
 
+## TC-060: Browser downloads
+
+**Status:** Accepted (maintainer, 2026-12-06). **Authority:** AD-376, AD-391, AD-394, AD-399, AD-400, AD-402, AD-412, AD-430.
+
+This is an additive amendment to wire contract 1.0. It adds the optional `downloads` array to `browser_interact_result` and `browser_navigate_result`, and makes `page` optional in `browser_navigate_result` when `downloads` is present.
+
+A `browser_interact` action or `browser_navigate` that makes the browser download a file captures it within that call. A download belongs to the call if it starts before the call settles; the call waits for it until the call's deadline. A completed download within the effective `max_download_bytes`, the shared download budget and the operator's per-action download count is published as an `original` artifact with its own browser capture and listed in the result's `downloads`, as an `{artifact, capture}` pair, so the consumer sees the download's requested and final URLs and retrieval conditions. A download that does not complete, exceeds a limit or fails is discarded, never published in part, and reported as an issue; the result is then `partial`. A download started when no call is running is discarded and reported in the next answer. A network download's capture records the URL requested and the URL its bytes came from. A download the page generated (`blob:` or `data:`) records the generating page's main-frame URL as both and carries the retrieval condition `generated_by_page`. Downloads started in another page of the session (a popup) are captured the same way before that page is closed. A navigation whose target is a download does not change the session's document; when the session has no page yet, the result carries `downloads` without `page` and the session still has no page. `page` is absent only for a first navigation that only downloaded. No local path is disclosed; the suggested filename may appear, cleaned, as `metadata.filename`. Downloaded files are never opened or executed by the browser path.
+
+The canonical TOOL_SCHEMAS.json incorporates this amendment: a `BrowserDownload` definition (`artifact` and `capture`, both required), the `downloads` array (at least one item) on both results, and `browser_navigate_result` requiring `page` or `downloads`. 33 public tools; 128 shared definitions.
+
 ## Review record
 
 | Round | Scope | Status |
@@ -607,5 +617,6 @@ Logins are not kept between sessions, one-time codes are not automated, and chal
 | TC-057 | Optional translation and model-assisted OCR amendment | Accepted |
 | TC-058 | Explicit artifact release amendment | Accepted |
 | TC-059 | User logins and the browser write guard amendment | Accepted |
+| TC-060 | Browser downloads amendment | Accepted |
 
 TC-057 adopts no new architecture decision or acceptance criterion. TC-058 is adopted with AD-435 and acceptance criteria T-508–513, in Architecture Revision 15, Checkpoint 014 (contract revision 08). No runtime conformance tests have been executed by this contract. This revision is the adopted Tool Contract implementation baseline; no architecture acceptance test has been executed.

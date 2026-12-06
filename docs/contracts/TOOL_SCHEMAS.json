@@ -3603,12 +3603,29 @@
       "properties": {
         "page": {
           "$ref": "#/$defs/PageState"
+        },
+        "downloads": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/BrowserDownload"
+          }
         }
       },
-      "required": [
-        "page"
-      ],
-      "additionalProperties": false
+      "required": [],
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "page"
+          ]
+        },
+        {
+          "required": [
+            "downloads"
+          ]
+        }
+      ]
     },
     "browser_navigate_output": {
       "type": "object",
@@ -4147,6 +4164,13 @@
         },
         "irreversible": {
           "type": "boolean"
+        },
+        "downloads": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/BrowserDownload"
+          }
         }
       },
       "required": [
@@ -9759,6 +9783,22 @@
           }
         }
       ]
+    },
+    "BrowserDownload": {
+      "type": "object",
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/Artifact"
+        },
+        "capture": {
+          "$ref": "#/$defs/Capture"
+        }
+      },
+      "required": [
+        "artifact",
+        "capture"
+      ],
+      "additionalProperties": false
     }
   },
   "tools": {
