@@ -2357,6 +2357,19 @@ R-G09 lists six negative assertions in `tests/retrieval-gates.toml`.
 | `scripts/check.sh --run-slow` (on `9303dbf` with this section's docs uncommitted) | ruff: all checks passed, 302 files formatted; mypy: 2 errors, both type annotations in the new browser test files. Fixed in `80dce17`, which changes no test's behaviour, so the gate run on `9303dbf` stands |
 | `scripts/check.sh --run-slow` (on `80dce17` with this section's docs uncommitted) | ruff: all checks passed, 302 files formatted; mypy: no issues in 292 source files; pytest: 3 579 passed, 1 failed, 181 skipped (browser tests, which run in the image), 842.8 s. Exit 1. The failure was `tests/unit/test_acceptance_status.py::test_statuses_and_summary_agree`: the summary line still counted T-488 as unverified. Corrected with this section; the file then passed (`uv run pytest tests/unit/test_acceptance_status.py -q`: 3 passed) |
 
+A whole-branch review then found three problems, each fixed with a test that failed first:
+- a huge or infinite region failed with `internal_error`;
+- on a page without a doctype, the viewport was read as the root element's height;
+- captures inside the viewport resized it.
+
+The no-scroll test now runs on a scrolled page and compares what was captured.
+
+| Command | Result |
+|---|---|
+| `scripts/browser-gates.sh` (on `7c39ad0`, tree clean) | Container: 444 passed, 1 skipped; no-browser-sandbox run: 1 passed. [`RETRIEVAL-GATES-2026-12-06-partial-4.md`](evidence/RETRIEVAL-GATES-2026-12-06-partial-4.md): **R-G09 PASS (44 / 0 / 0)**, R-G08 PASS (238 / 0 / 0), R-G14 PASS (72 / 0 / 0), R-G15 PASS (70 / 0 / 0), R-G25 PASS (23 / 0 / 0). Exit 0. It supersedes `RETRIEVAL-GATES-2026-12-06-partial-3.md` |
+| `scripts/check.sh --run-slow` (on `7c39ad0`) | ruff: 1 error, a docstring line over 120 characters. Fixed in `770271c`, which changes only that docstring |
+| `scripts/check.sh --run-slow` (on `770271c`) | ruff: all checks passed, 302 files formatted; mypy: no issues in 292 source files; pytest: 3 587 passed, 183 skipped (browser tests, which run in the image), 792.2 s. Exit 0 |
+
 ### 20.5 Limitations
 
 - Screenshots are PNG only. No image processing, scaling or format conversion is offered, so T-488 is met only as far as references and bounded inline PNGs go.
