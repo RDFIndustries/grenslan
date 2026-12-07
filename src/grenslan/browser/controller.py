@@ -1003,6 +1003,7 @@ class PlaywrightController:
         navigation_timeout_s: float,
         screenshot_max: tuple[int, int],
         max_screenshot_pixels: int,
+        max_downloads_per_action: int = 8,
         close_seconds: float | None = None,
     ) -> None:
         self._engine = engine
@@ -1010,6 +1011,7 @@ class PlaywrightController:
         self._navigation_timeout_s = navigation_timeout_s
         self._screenshot_max = screenshot_max
         self._max_screenshot_pixels = max_screenshot_pixels
+        self._max_downloads_per_action = max_downloads_per_action
         # Per engine handle: the profile's device scale factor, which converts the screenshot limits.
         self._scales: dict[str, float] = {}
         self._close_seconds = close_seconds

@@ -257,6 +257,22 @@ Start from that value and adjust it to the artifacts consumers fetch: a deployme
 
 The second rule means the artifact root must not be shared between service processes in different pid namespaces, for example containers that mount one host directory as their temporary directory: each would see the other's live directory as a stale one with its own pid and delete it. Give each container its own temporary directory.
 
+## 7c-1. Browser downloads
+
+These settings are in a browser provider's `browser` block of the provider file, beside `limits.max_download_bytes`.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `browser.max_downloads_per_action` | 8 | The most downloads one browser action may complete. Further downloads the page starts during the action are cancelled. |
+| `browser.max_action_bytes` | 268435456 (256 MiB) | The bytes the browser worker may move out of the confined browser in one action, for page data and downloads together. |
+| `limits.max_download_bytes` | the global limit | The cap on each downloaded file and on the action's downloads together. A request's `execution.max_download_bytes` can only lower it. |
+
+**Artifact store.** An enabled browser provider's effective `limits.max_download_bytes` (its own value, else the global one) must not exceed `cache.max_artifact_bytes`. Otherwise a download could never be published. The configuration is refused with a problem at `/cache/max_artifact_bytes` that names the required minimum, in both service start and `check-config`.
+
+**Disk.** Downloads are staged in `downloads/` under the service user's `TMPDIR`, owner-only (0700). At worst the staging area holds `max_sessions` x `max_downloads_per_action` x `max_download_bytes` bytes, so size the temporary storage for that product as well as for `cache.max_artifact_bytes`.
+
+**Time.** A download shares the action's `timeout_ms`. A file of `max_download_bytes` needs `max_download_bytes` divided by the source's speed in seconds, which must fit within `timeout_ms`; a slow source with a large limit ends in a partial or interrupted result, never a truncated file.
+
 ## 7d. Bundled SearXNG: contact value and engine availability
 
 These settings are in the provider file (PROVIDER_CONTRACT.md PC-013, Revision 18).

@@ -539,6 +539,11 @@ class BrowserProvider:
         return identity_problem(profile.user_agent or observed.user_agent, observed)
 
 
+# Defaults for the optional browser settings of the same names.
+DEFAULT_MAX_DOWNLOADS_PER_ACTION = 8
+DEFAULT_MAX_ACTION_BYTES = 256 * 1024**2
+
+
 def create(instance: InstanceSettings) -> BrowserProvider:
     if instance.secret is not None or "credential_ref" in instance.settings:
         raise ConfigurationProblem("/credential_ref", "the browser provider does not send credentials")
@@ -564,7 +569,11 @@ def create(instance: InstanceSettings) -> BrowserProvider:
     profiles = {
         name: profile_from_config(name, instance.browser_profiles[name]) for name in settings["allowed_profiles"]
     }
-    worker_settings = WorkerSettings(trust_anchors=(), local_data_bytes=int(instance.limits["max_temp_bytes"]))
+    worker_settings = WorkerSettings(
+        trust_anchors=(),
+        local_data_bytes=int(instance.limits["max_temp_bytes"]),
+        max_bytes=int(settings.get("max_action_bytes", DEFAULT_MAX_ACTION_BYTES)),
+    )
     policy = NetworkPolicy.from_scope(instance.network_scope, retrieval=True)
     engine = engine_class(worker_settings, policy, resolver=instance.resolver)
     controller = PlaywrightController(
@@ -573,6 +582,7 @@ def create(instance: InstanceSettings) -> BrowserProvider:
         navigation_timeout_s=worker_settings.navigation_timeout_s,
         screenshot_max=worker_settings.screenshot_max,
         max_screenshot_pixels=int(settings["max_screenshot_pixels"]),
+        max_downloads_per_action=int(settings.get("max_downloads_per_action", DEFAULT_MAX_DOWNLOADS_PER_ACTION)),
     )
     return BrowserProvider(
         settings=settings,

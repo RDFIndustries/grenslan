@@ -189,6 +189,14 @@ class _Checker:
             )
         for provider_id, provider in self.data["providers"].items():
             self.provider(f"/providers/{provider_id}", provider)
+            if provider["enabled"] and "browser" in provider:
+                download_bytes = provider["limits"].get("max_download_bytes", self.data["limits"]["max_download_bytes"])
+                if cache["max_artifact_bytes"] < download_bytes:
+                    self.problem(
+                        "/cache/max_artifact_bytes",
+                        f"the artifact store must hold at least one download of browser provider {provider_id}:"
+                        f" at least {download_bytes} bytes (its limits.max_download_bytes)",
+                    )
         for credential_id, credential in self.data["credential_refs"].items():
             if credential["network_scope"] not in self.data["network_scopes"]:
                 self.problem(f"/credential_refs/{credential_id}/network_scope", "unknown network scope reference")
