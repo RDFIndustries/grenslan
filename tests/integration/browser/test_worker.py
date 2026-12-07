@@ -696,9 +696,10 @@ def outer_entries(directory: Path) -> dict[str, list[str]]:
 def test_page_data_stays_in_the_worker_s_sized_memory_directories() -> None:
     """A page's IndexedDB data never grows the worker's directory; a download reaches only its downloads directory.
 
-    The page data stops at the memory cap. The download completes into the disk-backed ``downloads/``
-    and nowhere else; the worker then still loads a page. A page-generated download passes through
-    Chromium's blob storage in the memory-backed ``tmp/``, so it is kept below that directory's cap.
+    Neither the page data nor anything else reaches the worker's directory outside ``downloads/``. The
+    download completes into the disk-backed ``downloads/``; the worker then still loads a page. A
+    page-generated download passes through Chromium's blob storage in the memory-backed ``tmp/``, so it
+    is kept below that directory's cap.
     """
     cap = 32 * 1024**2
     download_mebibytes = 8

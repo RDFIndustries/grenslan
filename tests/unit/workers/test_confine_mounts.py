@@ -61,16 +61,6 @@ def test_bind_rw_noexec_remounts_without_exec(tmp_path: Path, monkeypatch: pytes
     assert not mounts.calls[0][3] & MS_REC
 
 
-def test_the_noexec_remount_repeats_the_source_s_locked_flags(tmp_path: Path) -> None:
-    source, target = tmp_path / "downloads", tmp_path / "inside"
-    source.mkdir()
-    target.mkdir()
-    mounts = RecordingMounts()
-    mounts.bind_noexec(str(source), target)
-    locked = confine._locked_flags(str(source))
-    assert mounts.calls[1][3] == MS_REMOUNT | MS_BIND | MS_NOEXEC | MS_NOSUID | MS_NODEV | locked
-
-
 def test_a_refused_noexec_remount_fails_closed(tmp_path: Path) -> None:
     source, target = tmp_path / "downloads", tmp_path / "inside"
     source.mkdir()

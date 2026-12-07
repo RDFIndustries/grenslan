@@ -14,10 +14,13 @@ server:
   open for writing). ``downloads/``, where Chromium writes downloaded
   files, is an owner-only (0700) directory on the service's disk, bound
   read-write with ``noexec``, ``nosuid`` and ``nodev``; the launcher fails
-  closed if those flags cannot be set. Its size is bounded by the egress
-  allowance (Chromium cannot write more than it receives), and
-  ``downloads_directory`` names it for the service to watch from outside.
-  It is deleted with the directory. Chromium verifies certificates
+  closed if those flags cannot be set. A network download is bounded by
+  the egress allowance, since Chromium cannot write more than the proxy
+  passes it; a page-generated one (``blob:``, ``data:`` or streamed by a
+  service worker) never passes the proxy and is bounded by the browser's
+  blob storage in the in-memory ``tmp/``. ``downloads_directory`` names the
+  directory so that the service can watch its size from outside and
+  enforce ``max_download_bytes``. It is deleted with the directory. Chromium verifies certificates
   against its built-in Chrome Root Store as well as the anchors in this NSS
   store, so the anchors add trust and do not replace the public roots; the
   network scope, not the trust store, decides which destinations are
