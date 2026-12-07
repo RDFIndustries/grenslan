@@ -1,0 +1,59 @@
+"""The cleaned name and media type a downloaded file is published under."""
+
+from __future__ import annotations
+
+import pytest
+
+from grenslan.providers.downloads import clean_filename, download_media_type
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("report.pdf", "report.pdf"),
+        ("../../etc/passwd", "passwd"),
+        ("a\\b\\c.txt", "c.txt"),
+        ("bad\x00\x1fname.csv", "badname.csv"),
+        ("", None),
+        (".", None),
+        ("..", None),
+        (None, None),
+    ],
+)
+def test_filenames_are_cleaned(name: str | None, expected: str | None) -> None:
+    assert clean_filename(name) == expected
+
+
+def test_a_long_name_is_cut_on_a_character_boundary_and_keeps_its_extension() -> None:
+    cleaned = clean_filename("é" * 10_000 + ".pdf")
+    assert cleaned is not None
+    assert len(cleaned.encode()) <= 255
+    assert cleaned.endswith(".pdf")
+    cleaned.encode()  # a whole character is never split
+
+
+def test_a_long_name_with_a_long_extension_is_cut_whole() -> None:
+    cleaned = clean_filename("n" * 10_000 + "." + "x" * 40)
+    assert cleaned is not None
+    assert len(cleaned.encode()) == 255
+    assert cleaned == "n" * 255
+
+
+def test_a_long_name_without_an_extension_is_cut() -> None:
+    cleaned = clean_filename("日" * 1000)
+    assert cleaned == "日" * 85
+
+
+@pytest.mark.parametrize(
+    ("content_type", "expected"),
+    [
+        ("text/csv; charset=utf-8", "text/csv"),
+        (None, "application/octet-stream"),
+        ("", "application/octet-stream"),
+        ("garbage", "application/octet-stream"),
+        ("text/", "application/octet-stream"),
+        ("Application/PDF", "application/pdf"),
+    ],
+)
+def test_media_type_falls_back_to_octet_stream(content_type: str | None, expected: str) -> None:
+    assert download_media_type(content_type) == expected
