@@ -912,9 +912,9 @@ class BrowserSessionStore:
         had_page = session.page_state_id is not None
 
         def valid(page: object) -> bool:
-            # Only a session without a page may be answered without one, and only for a navigation that downloaded.
-            page_less = not had_page and (bool(getattr(page, "downloads", ())) or bool(staging.issues))
-            return _valid_page(page, page_less=page_less)
+            # Only a session without a page may be answered without one: its navigation's target was a download,
+            # whether or not the download was kept.
+            return _valid_page(page, page_less=not had_page)
 
         listed: tuple[dict[str, Any], ...] = ()
         kept = False
@@ -1094,7 +1094,9 @@ class BrowserSessionStore:
             issues += (Issue(IssueCode.TIMEOUT, "the page was not completely rendered", provider=provider_id),)
         if outcome == "completed" and unkept:
             outcome = "partial"
-        downloaded_only = page.page_state == session.provider_page_state and bool(downloads or staging.issues)
+        # The browser provider answers with the session's own page state only for a navigation whose target was a
+        # download, kept or not; every navigation that loads a document gets a new one.
+        downloaded_only = page.page_state == session.provider_page_state
         if not downloaded_only:
             # A navigation whose target was a download leaves the session's document, and its URL, as they were.
             session.navigated_url = requested_url

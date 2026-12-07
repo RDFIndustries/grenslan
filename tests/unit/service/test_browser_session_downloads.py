@@ -74,7 +74,9 @@ class DownloadingBrowser(FakeBrowser):
     left out of the page's ``downloads``, as the browser provider leaves it out. The file at ``hold_index`` is held
     after its first piece until ``hold_gate`` is released, and ``holding`` is set meanwhile. With ``attachment`` a
     navigation's target is served as a download: the answer is the session's unchanged page, or ``about:blank``
-    under an empty page state when the session has no page yet.
+    under an empty page state when the session has no page yet. With ``unkept`` that navigation answers
+    ``partial`` with those issues, as the browser provider reports downloads it did not keep itself (one that timed
+    out or passed the browser's byte allowance), none of which reached the staging.
     """
 
     def __init__(self) -> None:
@@ -85,6 +87,7 @@ class DownloadingBrowser(FakeBrowser):
         self.hold_gate = asyncio.Event()
         self.holding = asyncio.Event()
         self.refusals: list[Exception] = []
+        self.unkept: tuple[pc.Issue, ...] = ()
 
     async def _download(self, context: pc.ProviderExecutionContext) -> tuple[pc.BrowserDownload, ...]:
         files, self.files = self.files, []
@@ -131,6 +134,8 @@ class DownloadingBrowser(FakeBrowser):
             page = pc.BrowserPage(request.session, "", "about:blank", OBSERVED_AT, True, downloads=downloads)
         else:
             page = pc.BrowserPage(request.session, PAGE_STATE, current, OBSERVED_AT, True, self.page_title, downloads)
+        if self.unkept:
+            return pc.ProviderResult("partial", page, self.unkept)
         return pc.ProviderResult("completed", page)
 
     async def interact(
@@ -306,6 +311,55 @@ async def test_a_first_navigation_whose_download_was_not_kept_fails(tmp_path: Pa
     assert codes(answer) == [IssueCode.RESOURCE_LIMIT]
     assert "4 bytes" in answer.issues[0].message
     assert refused.issues[0].message == "the session has no page"
+
+
+UNKEPT_BY_THE_BROWSER = [
+    pc.Issue("timeout", "a download did not finish before the deadline and was not kept"),
+    pc.Issue(
+        "resource_limit",
+        "a download passed the download limit or the browser's byte allowance and was not kept",
+    ),
+]
+
+
+@pytest.mark.parametrize("unkept", UNKEPT_BY_THE_BROWSER, ids=["timed-out", "over-limit"])
+async def test_a_first_navigation_whose_download_the_browser_did_not_keep_fails(
+    tmp_path: Path, unkept: pc.Issue
+) -> None:
+    async with rig(tmp_path) as r:
+        r.fake.attachment = True
+        r.fake.unkept = (unkept,)
+        session_id = await r.create()
+        answer = await r.navigate(session_id, ATTACHMENT)
+        refused = await r.act(session_id, "ps_none")
+        r.assert_empty()
+    assert answer.outcome == "failed"
+    assert answer.page is None
+    assert answer.downloads == ()
+    assert [(issue.code, issue.message) for issue in answer.issues] == [(unkept.code, unkept.message)]
+    assert refused.issues[0].message == "the session has no page"
+
+
+@pytest.mark.parametrize("unkept", UNKEPT_BY_THE_BROWSER, ids=["timed-out", "over-limit"])
+async def test_a_navigation_download_the_browser_did_not_keep_leaves_the_document_url(
+    tmp_path: Path, unkept: pc.Issue
+) -> None:
+    async with rig(tmp_path) as r:
+        session_id, _ = await r.opened()
+        r.fake.attachment = True
+        r.fake.unkept = (unkept,)
+        answer = await r.navigate(session_id, ATTACHMENT)
+        assert answer.page is not None, answer.issues
+        shot = await r.sessions.screenshot(
+            call("browser_screenshot"), session_id, ScreenshotOrder(answer.page.page_state_id, "viewport")
+        )
+    assert answer.outcome == "partial"
+    assert answer.page.url == PAGE_URL
+    assert answer.downloads == ()
+    assert [(issue.code, issue.message) for issue in answer.issues] == [(unkept.code, unkept.message)]
+    assert shot.page is not None, shot.issues
+    assert shot.page.capture is not None
+    assert shot.page.capture["requested_url"] == PAGE_URL
 
 
 async def test_closing_the_session_mid_download_releases_everything(tmp_path: Path) -> None:
