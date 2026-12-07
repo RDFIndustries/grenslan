@@ -1319,3 +1319,53 @@ async def test_a_release_after_another_ending_does_not_let_an_open_delivery_go_o
         assert harness.store.delivery_refusal(APP_A, delivery) == expected
         released(harness.store.release(APP_A, artifact_id))
         assert harness.store.delivery_refusal(APP_A, delivery) == expected
+
+
+def browser_facts(page_state_id: str | None = "ps_1") -> artifacts.CaptureFacts:
+    return replace(facts(method="browser"), browser_session_id="bs_1", page_state_id=page_state_id)
+
+
+def test_a_browser_capture_reports_its_session_and_page_state() -> None:
+    record = artifacts.CaptureRecord("cap_1", "src_1", owner_of(APP_A), browser_facts())
+    wire = record.to_wire()
+    assert wire["browser"] == {"browser_session_id": "bs_1", "page_state_id": "ps_1"}
+    assert wire["cache_status"] == "live"
+    assert_valid(CAPTURE_SCHEMA, wire)
+
+
+def test_a_capture_records_its_page_state_once() -> None:
+    record = artifacts.CaptureRecord("cap_1", "src_1", owner_of(APP_A), browser_facts(None))
+    assert record.to_wire()["browser"] == {"browser_session_id": "bs_1"}
+    record.record_page_state("ps_2")
+    record.record_page_state("ps_2")
+    assert record.to_wire()["browser"] == {"browser_session_id": "bs_1", "page_state_id": "ps_2"}
+    with pytest.raises(ValueError, match="another page state"):
+        record.record_page_state("ps_3")
+    assert record.to_wire()["browser"]["page_state_id"] == "ps_2"
+
+
+def test_a_capture_without_a_session_takes_no_page_state() -> None:
+    record = artifacts.CaptureRecord("cap_1", "src_1", owner_of(APP_A), facts())
+    assert "browser" not in record.to_wire()
+    with pytest.raises(ValueError, match="only a browser capture"):
+        record.record_page_state("ps_1")
+
+
+async def test_capture_of_returns_the_owners_capture_only(harness: Harness) -> None:
+    capture = harness.store.open_capture(APP_A, browser_facts())
+    published = await harness.store.publish(invocation(), capture, chunks([b"png"]), media_type="image/png")
+    artifact_id = str(artifact_of(published)["artifact_id"])
+    wire = harness.store.capture_of(APP_A, artifact_id)
+    assert wire is not None
+    assert wire["capture_id"] == capture.capture_id
+    assert wire["media_type"] == "image/png"
+    assert wire["cache_status"] == "live"
+    assert wire["browser"] == {"browser_session_id": "bs_1", "page_state_id": "ps_1"}
+    assert_valid(CAPTURE_SCHEMA, wire)
+    assert harness.store.capture_of(APP_B, artifact_id) is None
+    assert harness.store.capture_of(OTHER_USER, artifact_id) is None
+    assert harness.store.capture_of(APP_A, "art_forged") is None
+    harness.store.release(APP_A, artifact_id)
+    released = harness.store.capture_of(APP_A, artifact_id)
+    assert released is not None
+    assert released["capture_id"] == capture.capture_id

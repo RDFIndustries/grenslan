@@ -30,7 +30,7 @@ from __future__ import annotations
 import base64
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import anyio.lowlevel
@@ -191,7 +191,16 @@ class ArtifactGetHandler:
         artifact_id = artifact_id_from_uri(arguments["artifact_uri"])
         if artifact_id is None:
             return _failed(_NOT_FOUND)
-        delivery = arguments.get("delivery", "reference")
+        # Taken first, so an answer about an artifact released or ended while it is delivered still names it.
+        capture = self._store.capture_of(invocation.context, artifact_id)
+        outcome = await self._answer(invocation, artifact_id)
+        if capture is not None and outcome.result is not None and "artifact" in outcome.result:
+            return replace(outcome, result={**outcome.result, "capture": capture})
+        return outcome
+
+    async def _answer(self, invocation: Invocation, artifact_id: str) -> ToolOutcome:
+        """The answer for ``artifact_id``, before the capture it was published from is attached (TC-061)."""
+        delivery = invocation.arguments.get("delivery", "reference")
         if delivery == "inline":
             return await self._inline(invocation, artifact_id)
 

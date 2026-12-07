@@ -90,7 +90,7 @@ import time
 from collections import Counter, OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
@@ -258,16 +258,33 @@ class CaptureFacts:
     """Wall-clock seconds."""
     retrieval_conditions: tuple[str, ...] = ()
     """Conditions that qualify how the bytes were obtained, such as ``generated_by_page``."""
+    browser_session_id: str | None = None
+    """The public ID of the browser session a browser capture came from."""
+    page_state_id: str | None = None
+    """The public ID of the page state the bytes came from, when there was one (TC-061)."""
+    cache_status: Literal["live", "hit", "revalidated", "offline"] = "live"
+    """How the bytes were obtained when the capture was made."""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True, eq=False)
 class CaptureRecord:
+    """One observation. Every artifact published from it shares this object, so a page state recorded
+    on it is the one each of them reports."""
+
     capture_id: str
     source_id: str
     owner: Owner
     facts: CaptureFacts
 
-    def to_wire(self, *, cache_status: str, media_type: str | None = None) -> dict[str, Any]:
+    def record_page_state(self, page_state_id: str) -> None:
+        """Record the page state a browser capture's bytes came from; it is recorded once."""
+        if self.facts.browser_session_id is None:
+            raise ValueError("only a browser capture has a page state")
+        if self.facts.page_state_id is not None and self.facts.page_state_id != page_state_id:
+            raise ValueError("this capture already records another page state")
+        self.facts = replace(self.facts, page_state_id=page_state_id)
+
+    def to_wire(self, *, cache_status: str | None = None, media_type: str | None = None) -> dict[str, Any]:
         """The adopted ``Capture`` object for this observation."""
         wire: dict[str, Any] = {
             "source_id": self.source_id,
@@ -277,10 +294,15 @@ class CaptureRecord:
             "final_url": self.facts.final_url,
             "captured_at": _timestamp(self.facts.captured_at),
             "method": self.facts.method,
-            "cache_status": cache_status,
+            "cache_status": self.facts.cache_status if cache_status is None else cache_status,
         }
         if self.facts.retrieval_conditions:
             wire["retrieval_conditions"] = list(self.facts.retrieval_conditions)
+        if self.facts.method == "browser" and self.facts.browser_session_id is not None:
+            browser = {"browser_session_id": self.facts.browser_session_id}
+            if self.facts.page_state_id is not None:
+                browser["page_state_id"] = self.facts.page_state_id
+            wire["browser"] = browser
         if media_type is not None:
             wire["media_type"] = media_type
         return wire
@@ -663,6 +685,13 @@ class ArtifactStore:
         if record is None:
             return Published(None, _NOT_FOUND)
         return Published(record.descriptor(), None)
+
+    def capture_of(self, context: InvocationContext, artifact_id: str) -> dict[str, Any] | None:
+        """The public ``Capture`` of ``context``'s own artifact, live or remembered; None for anyone else's."""
+        record = self._owned(context, artifact_id)
+        if record is None:
+            return None
+        return record.capture.to_wire(media_type=record.media_type)
 
     def _access(self, context: InvocationContext, artifact_id: str) -> _Artifact | None:
         """The shared access check: the exact owner's unreleased record, when that context may fetch artifacts."""

@@ -7,6 +7,7 @@ import base64
 import math
 import secrets
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -17,6 +18,7 @@ from artifact_support import (
     APP_A,
     APP_B,
     LIFETIME_SECONDS,
+    WALL,
     Harness,
     chunks,
     facts,
@@ -148,8 +150,14 @@ def expiry(h: Harness, artifact_id: str) -> str:
 @pytest.mark.gate("R-G19")
 async def test_reference_returns_the_descriptor(harness: Harness) -> None:
     descriptor = await publish(harness, b"retained bytes")
-    assert completed(await get(harness, descriptor["uri"])) == {"artifact": descriptor}
-    assert completed(await get(harness, descriptor["uri"], delivery="reference")) == {"artifact": descriptor}
+    assert completed(await get(harness, descriptor["uri"])) == {
+        "artifact": descriptor,
+        "capture": capture_of(descriptor),
+    }
+    assert completed(await get(harness, descriptor["uri"], delivery="reference")) == {
+        "artifact": descriptor,
+        "capture": capture_of(descriptor),
+    }
     # A reference returns no bytes, so the artifact keeps its full life.
     assert expiry(harness, descriptor["artifact_id"]) == descriptor["expires_at"]
 
@@ -227,23 +235,23 @@ async def test_inline_image_returns_base64_counting_encoded_size(harness: Harnes
 
     other = await publish(harness, data, media_type="image/png")
     short = await get(harness, other["uri"], delivery="inline", execution={"max_output_bytes": encoded - 1})
-    assert completed(short, "partial") == {"artifact": other, "omitted": True}
+    assert completed(short, "partial") == {"artifact": other, "omitted": True, "capture": capture_of(other)}
 
 
 @pytest.mark.gate("R-G19")
 async def test_inline_over_limit_is_partial_with_omitted_and_no_delivery(harness: Harness) -> None:
     descriptor = await publish(harness, b"x" * (MAX_OUTPUT_BYTES + 1))
     result = await get(harness, descriptor["uri"], delivery="inline")
-    assert completed(result, "partial") == {"artifact": descriptor, "omitted": True}
+    assert completed(result, "partial") == {"artifact": descriptor, "omitted": True, "capture": capture_of(descriptor)}
     assert result.envelope is not None
     assert result.envelope["issues"] == [OVER_LIMIT.to_wire()]
     # The request's own limit applies when it is lower than the operator's.
     small = await publish(harness, b"y" * 10)
     lowered = await get(harness, small["uri"], delivery="inline", execution={"max_output_bytes": 9})
-    assert completed(lowered, "partial") == {"artifact": small, "omitted": True}
+    assert completed(lowered, "partial") == {"artifact": small, "omitted": True, "capture": capture_of(small)}
     # It never raises the operator's limit.
     raised = await get(harness, descriptor["uri"], delivery="inline", execution={"max_output_bytes": 10**6})
-    assert completed(raised, "partial") == {"artifact": descriptor, "omitted": True}
+    assert completed(raised, "partial") == {"artifact": descriptor, "omitted": True, "capture": capture_of(descriptor)}
     # Nothing was delivered, so neither artifact's life was cut.
     assert expiry(harness, descriptor["artifact_id"]) == descriptor["expires_at"]
     assert expiry(harness, small["artifact_id"]) == small["expires_at"]
@@ -266,7 +274,11 @@ async def test_inline_over_limit_is_answered_from_the_recorded_size_without_hash
     monkeypatch.setattr(artifacts, "_measure", spy)
     for descriptor in (text, binary):
         result = await get(harness, descriptor["uri"], delivery="inline")
-        assert completed(result, "partial") == {"artifact": descriptor, "omitted": True}
+        assert completed(result, "partial") == {
+            "artifact": descriptor,
+            "omitted": True,
+            "capture": capture_of(descriptor),
+        }
         assert result.envelope is not None
         assert result.envelope["issues"] == [OVER_LIMIT.to_wire()]
     assert measured == []
@@ -302,7 +314,7 @@ async def test_download_returns_an_https_url_on_the_request_host_without_secrets
     descriptor = await publish(harness, b"to download", media_type="application/octet-stream")
     result = completed(await get(harness, descriptor["uri"], delivery="download"))
     url = result.pop("download_url")
-    assert result == {"artifact": descriptor}
+    assert result == {"artifact": descriptor, "capture": capture_of(descriptor)}
     assert url == f"https://{HOST}/api/v1/artifacts/{descriptor['artifact_id']}"
     parts = urlsplit(url)
     assert (parts.scheme, parts.netloc, parts.path) == ("https", HOST, f"/api/v1/artifacts/{descriptor['artifact_id']}")
@@ -748,3 +760,58 @@ async def test_capabilities_get_lists_artifact_release_with_its_note() -> None:
             " a download or read already in progress completes first, and the bytes it holds are freed when it ends"
         ],
     }
+
+
+# The capture an artifact was published from (TC-061)
+
+
+def capture_of(descriptor: dict[str, Any]) -> dict[str, Any]:
+    """The ``Capture`` the test's ``publish`` made, as ``artifact_get`` reports it with ``descriptor``."""
+    return {
+        "source_id": descriptor["source_id"],
+        "capture_id": descriptor["capture_id"],
+        "origin": "web",
+        "requested_url": "https://example.test/",
+        "final_url": "https://example.test/page",
+        "captured_at": datetime.fromtimestamp(WALL, UTC).isoformat().replace("+00:00", "Z"),
+        "method": "http",
+        "cache_status": "live",
+        "media_type": descriptor["media_type"],
+    }
+
+
+async def test_artifact_get_returns_the_capture_with_the_descriptor(harness: Harness) -> None:
+    descriptor = await publish(harness, b"retained bytes")
+    result = await get(harness, descriptor["uri"])
+    assert completed(result) == {"artifact": descriptor, "capture": capture_of(descriptor)}
+    assert result.envelope is not None
+    assert REGISTRY.output_errors("artifact_get", result.envelope) == []
+    downloaded = completed(await get(harness, descriptor["uri"], delivery="download"))
+    assert downloaded["capture"] == capture_of(descriptor)
+
+
+async def test_artifact_get_returns_the_capture_with_inline_content(harness: Harness) -> None:
+    descriptor = await publish(harness, b"inline bytes")
+    result = completed(await get(harness, descriptor["uri"], delivery="inline"))
+    assert result["capture"] == capture_of(descriptor)
+    assert result["content"][0]["text"] == "inline bytes"
+
+
+async def test_artifact_get_returns_the_capture_when_omitted(harness: Harness) -> None:
+    descriptor = await publish(harness, b"x" * (MAX_OUTPUT_BYTES + 1))
+    result = completed(await get(harness, descriptor["uri"], delivery="inline"), "partial")
+    assert result == {"artifact": descriptor, "omitted": True, "capture": capture_of(descriptor)}
+
+
+async def test_artifact_get_returns_the_capture_for_a_released_inline_answer(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = completed(await _inline_while(harness, monkeypatch, "released"))
+    assert result["artifact"]["availability"] == "released"
+    assert result["capture"]["capture_id"] == result["artifact"]["capture_id"]
+
+
+async def test_artifact_get_for_another_owner_has_no_capture(harness: Harness) -> None:
+    descriptor = await publish(harness, b"owned bytes")
+    result = await get(harness, descriptor["uri"], context=APP_B)
+    failed_with(result, NOT_FOUND)
