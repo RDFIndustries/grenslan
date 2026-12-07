@@ -56,8 +56,9 @@ observed. Observation has the same deadline and cancellation as navigation.
 A navigation or an action owns the downloads it starts, popups' included (``downloads.ActionDownloads``): the
 context announces every page's downloads, and those that start between the call's input and the end of its settling
 belong to it. Before the input, the worker's egress allowance is renewed to the page allowance (``max_action_bytes``)
-plus the call's download limit. The downloads are waited for until the call's deadline, not the navigation timeout,
-and kept through the call's ``DownloadAccess``; a popup the call opened is closed only once they are settled. A
+plus the call's download limit, and the requests a download is traced back through are forgotten. The downloads are
+waited for until just before the call's deadline (``DOWNLOAD_RESERVE_S``), not the navigation timeout, and kept
+through the call's ``DownloadAccess``; a popup the call opened is closed only once they are settled. A
 navigation whose target is a download leaves the session's document and page state as they were. A download that
 starts while no call is running is discarded and reported, by origin, with the next action's or observation's
 refused requests.
@@ -203,6 +204,11 @@ SELECTOR_POLL_MS = 100
 # seconds and at most TITLE_RESERVE_SHARE of the time left.
 TITLE_RESERVE_S = 0.5
 TITLE_RESERVE_SHARE = 0.1
+# An action's downloads are waited for and read until this much before the call's deadline (at most this many
+# seconds and at most DOWNLOAD_RESERVE_SHARE of the time left), so the action still answers with its page and the
+# downloads it did not keep before the core stops waiting for it.
+DOWNLOAD_RESERVE_S = 1.0
+DOWNLOAD_RESERVE_SHARE = 0.1
 WEB_SCHEMES = frozenset({"http", "https"})
 # After a failed load Chromium commits its own error page to the main frame, after the navigation has already been
 # reported failed. A navigation started before that commit is interrupted by it, so a failed navigation waits for the
@@ -1443,9 +1449,10 @@ class PlaywrightController:
         """Run ``work``, an action of ``handle``, owning the downloads it starts, then wait for and keep them.
 
         Before the action, the worker's egress allowance is renewed to the page allowance plus the call's download
-        limit. Its downloads are waited for until the call's deadline and staged through ``context.resources``; any
-        that is not kept makes the answer ``partial``. Popups the action opened are closed once its downloads are
-        settled. An action that answers without a value keeps none of its downloads, and says so.
+        limit. Its downloads are waited for until just before the call's deadline and staged through
+        ``context.resources``; any that is not kept makes the answer ``partial``. Popups the action opened are closed
+        once its downloads are settled. An action that answers without a value keeps none of its downloads, and says
+        so.
         """
         downloads = self._downloads.get(handle)
         try:
@@ -1455,6 +1462,9 @@ class PlaywrightController:
         except KeyError:
             work.close()
             return _lost()
+        requests = self._requests.get(handle)
+        if requests is not None:
+            requests.clear()
         downloads.open(max_bytes=context.limits.max_download_bytes)
         self._popup_kinds[handle] = set()
         try:
@@ -1463,12 +1473,12 @@ class PlaywrightController:
             if result.value is None:
                 abandoned = downloads.abandon()
                 return replace(result, issues=(*result.issues, *abandoned)) if abandoned else result
+            deadline = context.deadline_monotonic
+            end = deadline - min(DOWNLOAD_RESERVE_S, max(0.0, deadline - time.monotonic()) * DOWNLOAD_RESERVE_SHARE)
             kept, issues = await downloads.finish(
-                context.resources,
-                context.deadline_monotonic,
-                lambda page: self._close_held_popup(handle, cast("Page", page)),
+                context.resources, end, lambda page: self._close_held_popup(handle, cast("Page", page))
             )
-            popups = await self._popup_issues(handle, context.deadline_monotonic)
+            popups = await self._popup_issues(handle, end)
         finally:
             downloads.discard()
             self._release_held_popups(handle)
@@ -1499,7 +1509,9 @@ class PlaywrightController:
             blank = popup.url in ("", "about:blank")
         except Exception:  # noqa: BLE001 - a popup that cannot be read is reported as a popup
             blank = False
-        downloaded = blank and downloads is not None and popup in downloads.pages
+        # A popup that turned into a download never commits a document, and Chromium names its opener as the
+        # download's page; so a popup closed still blank in a window in which a download started is that download's.
+        downloaded = blank and downloads is not None and (popup in downloads.pages or downloads.started)
         self._popup_kinds.setdefault(handle, set()).add("download" if downloaded else "popup")
         self._close_popup(handle, popup)
 

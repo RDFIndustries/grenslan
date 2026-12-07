@@ -6,7 +6,7 @@ action's input) to ``close_window`` (after the action settled). Any other
 download is late: it is cancelled and deleted at once, and reported by origin
 only in the next answer that reports the write guard's refusals.
 
-``finish`` waits for each owned download until the call's deadline, never the
+``finish`` waits for each owned download until the end it is given, never the
 navigation timeout. One that does not finish in time is cancelled; one that
 failed is reported with a fixed category, never Chromium's failure text. A
 finished one is streamed through Playwright's connection into the call's
@@ -148,7 +148,11 @@ class RequestLog:
     """A session's most recent http(s) requests by URL, with the media type each response declared.
 
     A download names only the URL its bytes came from; its request, found here,
-    leads back through ``redirected_from`` to the URL first requested.
+    leads back through ``redirected_from`` to the URL first requested. The log is
+    cleared when an action begins, so a download is traced only through requests
+    made since then, never through an earlier navigation to the same URL. A
+    download whose request was not observed (Chromium does not report the request
+    of a link's ``download`` attribute) is found nowhere here.
     """
 
     def __init__(self, limit: int = REMEMBERED_REQUESTS) -> None:
@@ -162,6 +166,10 @@ class RequestLog:
         self._entries.move_to_end(url)
         while len(self._entries) > self._limit:
             self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        """Forget every request remembered so far."""
+        self._entries.clear()
 
     def on_request(self, request: Request) -> None:
         # A request that cannot be read is not remembered.
@@ -238,8 +246,10 @@ class ActionDownloads:
         # While ``finish`` runs: the downloads it settles, and whom to tell when a page's downloads are settled.
         self._settling: list[_Owned] = []
         self._page_done: Callable[[object], None] | None = None
-        # The pages the current action's downloads started in, so a popup that only downloaded can be told apart.
+        # The pages the current action's downloads started in, and whether any download started in its window, so
+        # a popup that only downloaded can be told apart.
         self.pages: set[object] = set()
+        self.started = False
 
     @property
     def is_open(self) -> bool:
@@ -257,6 +267,7 @@ class ActionDownloads:
         self._issues = []
         self._too_many = False
         self.pages = set()
+        self.started = False
         self._max_bytes = max_bytes
         self._open = True
 
@@ -275,6 +286,7 @@ class ActionDownloads:
         if not self._open:
             self.late(download)
             return
+        self.started = True
         try:
             url = download.url
             suggested = download.suggested_filename

@@ -439,3 +439,23 @@ async def test_page_done_is_called_once_a_page_s_downloads_are_settled(tmp_path:
     done: list[object] = []
     await subject.finish(Staging(), time.monotonic() + 5, done.append)
     assert done == [popup, main]
+
+
+def test_a_cleared_request_log_traces_nothing_seen_before() -> None:
+    log = RequestLog()
+    request = FakeRequest("https://allowed.test/report.pdf", FakeRequest("https://allowed.test/old"))
+    log.on_request(cast(Any, request))
+    log.on_response(cast(Any, FakeResponse(request, {"content-type": "application/pdf"})))
+    log.clear()
+    assert log.lookup("https://allowed.test/report.pdf") == (None, None)
+
+
+async def test_an_action_s_window_records_whether_any_download_started(tmp_path: Path) -> None:
+    subject = collector(tmp_path)
+    subject.open(max_bytes=1000)
+    assert subject.started is False
+    own(subject, FakeDownload("file:///etc/passwd"))
+    assert subject.started is True
+    subject.open(max_bytes=1000)
+    assert subject.started is False
+    await subject.settle()

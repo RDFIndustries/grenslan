@@ -3094,3 +3094,116 @@ async def test_a_popup_without_a_download_is_closed_when_the_action_settles() ->
     assert result.value is not None
     assert len(result.value.page.downloads) == 1
     assert [issue.message for issue in result.issues if issue.code == "unsupported_capability"] == [POPUP_MESSAGE]
+
+
+class LoggedRequest:
+    def __init__(self, url: str, redirected_from: LoggedRequest | None = None) -> None:
+        self.url = url
+        self.redirected_from = redirected_from
+
+
+class LoggedResponse:
+    def __init__(self, request: LoggedRequest, content_type: str) -> None:
+        self.url = request.url
+        self.request = request
+        self.headers = {"content-type": content_type}
+
+
+async def test_a_request_seen_before_the_action_never_attributes_its_download() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    context = browser.contexts[0]
+    earlier = LoggedRequest(f"{ALLOWED}/report.pdf", LoggedRequest(f"{ALLOWED}/old"))
+    context.emit("request", earlier.redirected_from)
+    context.emit("request", earlier)
+    context.emit("response", LoggedResponse(earlier, "application/pdf"))
+    download = FakeDownload(f"{ALLOWED}/report.pdf", b"%PDF-1.7", page=page)
+
+    def click() -> None:
+        context.emit("download", download)
+        download.complete()
+
+    page.on_input = click
+    staging = Staging()
+    result = await controller.interact(scroll(), execution(resources=staging))
+
+    assert result.outcome == "completed", result.issues
+    (staged,) = staging.staged
+    assert (staged["requested_url"], staged["final_url"]) == (f"{ALLOWED}/report.pdf",) * 2
+    assert staged["media_type"] == "application/octet-stream"
+
+
+async def test_a_request_seen_during_the_action_attributes_its_download() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    context = browser.contexts[0]
+    download = FakeDownload(f"{ALLOWED}/report.pdf", b"%PDF-1.7", page=page)
+
+    def click() -> None:
+        final = LoggedRequest(f"{ALLOWED}/report.pdf", LoggedRequest(f"{ALLOWED}/redirect"))
+        context.emit("request", final.redirected_from)
+        context.emit("request", final)
+        context.emit("response", LoggedResponse(final, "application/pdf"))
+        context.emit("download", download)
+        download.complete()
+
+    page.on_input = click
+    staging = Staging()
+    await controller.interact(scroll(), execution(resources=staging))
+
+    (staged,) = staging.staged
+    assert (staged["requested_url"], staged["final_url"]) == (f"{ALLOWED}/redirect", f"{ALLOWED}/report.pdf")
+    assert staged["media_type"] == "application/pdf"
+
+
+async def test_a_blank_popup_whose_download_names_the_opener_is_reported_as_that_download() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    context = browser.contexts[0]
+    popups: list[ScriptedPage] = []
+
+    def click() -> None:
+        # Chromium names the opener as the page of a download a new tab turned into.
+        download = FakeDownload(f"{ALLOWED}/report.pdf", page=page)
+        context.emit("download", download)
+        download.complete()
+        popups.append(context.open())
+
+    page.on_input = click
+    result = await controller.interact(scroll(), execution(resources=Staging()))
+
+    assert popups[0].closed is True
+    assert result.value is not None
+    assert len(result.value.page.downloads) == 1
+    assert [issue.message for issue in result.issues if issue.code == "unsupported_capability"] == [
+        "a new page opened by the action was closed after its download was captured"
+    ]
+
+
+async def test_a_blank_popup_in_an_action_without_a_download_is_reported_as_a_popup() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    context = browser.contexts[0]
+
+    def click() -> None:
+        context.open()
+
+    page.on_input = click
+    result = await controller.interact(scroll(), execution(resources=Staging()))
+    assert [issue.message for issue in result.issues if issue.code == "unsupported_capability"] == [POPUP_MESSAGE]
+
+
+async def test_an_unfinished_download_is_answered_before_the_call_deadline() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    download = FakeDownload(f"{ALLOWED}/slow.bin", page=page)
+    page.on_input = lambda: browser.contexts[0].emit("download", download)
+    context = execution(2, resources=Staging())
+    result = await controller.interact(scroll(), context)
+    answered = time.monotonic()
+    await controller._downloads["h1"].settle()
+
+    assert result.outcome == "partial"
+    assert "timeout" in codes(result)
+    assert result.value is not None
+    assert answered < context.deadline_monotonic - 0.05
