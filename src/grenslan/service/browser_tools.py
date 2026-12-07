@@ -69,9 +69,11 @@ __all__ = [
     "BrowserScreenshotHandler",
     "BrowserSessionCloseHandler",
     "BrowserSessionCreateHandler",
+    "downloads_result",
     "interaction_note",
     "interaction_result",
     "navigation_note",
+    "navigation_result",
     "observation_note",
     "observation_result",
     "page_result",
@@ -189,11 +191,40 @@ def observation_result(answer: ObserveAnswer) -> dict[str, Any]:
     return result
 
 
+def downloads_result(downloads: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The public ``BrowserDownload`` items of an answer's downloads, in order."""
+    return [{"artifact": dict(item["artifact"]), "capture": dict(item["capture"])} for item in downloads]
+
+
+def navigation_result(answer: NavigateAnswer) -> dict[str, Any]:
+    """The public ``browser_navigate_result`` shape of an answer that carries a page, downloads or both.
+
+    ``page`` is absent only for a first navigation that only downloaded; ``downloads`` appears only when there are
+    some.
+    """
+    if answer.page is None and not answer.downloads:
+        raise ValueError("a navigation result needs a page or downloads")
+    result: dict[str, Any] = {}
+    if answer.page is not None:
+        result["page"] = page_result(answer.page)
+    if answer.downloads:
+        result["downloads"] = downloads_result(answer.downloads)
+    return result
+
+
 def interaction_result(answer: InteractAnswer) -> dict[str, Any]:
-    """The public ``browser_interact_result`` shape of an answer that carries a page."""
+    """The public ``browser_interact_result`` shape of an answer that carries a page; ``downloads`` appears only
+    when there are some."""
     if answer.page is None or answer.effect is None:
         raise ValueError("an interaction result needs a page and an effect")
-    return {"page": page_result(answer.page), "effect": answer.effect, "irreversible": answer.irreversible}
+    result: dict[str, Any] = {
+        "page": page_result(answer.page),
+        "effect": answer.effect,
+        "irreversible": answer.irreversible,
+    }
+    if answer.downloads:
+        result["downloads"] = downloads_result(answer.downloads)
+    return result
 
 
 def interaction_note() -> str:
@@ -303,8 +334,8 @@ class BrowserSessionCloseHandler:
 
 
 def _page_outcome(answer: NavigateAnswer) -> ToolOutcome:
-    if answer.page is not None and answer.outcome in ("completed", "partial"):
-        return ToolOutcome(Status(answer.outcome), result={"page": page_result(answer.page)}, issues=answer.issues)
+    if (answer.page is not None or answer.downloads) and answer.outcome in ("completed", "partial"):
+        return ToolOutcome(Status(answer.outcome), result=navigation_result(answer), issues=answer.issues)
     return ToolOutcome(Status(answer.outcome), issues=answer.issues)
 
 

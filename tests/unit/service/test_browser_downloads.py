@@ -222,13 +222,13 @@ async def test_no_store_records_that_nothing_is_published() -> None:
     assert issue.code is IssueCode.ARTIFACT_UNAVAILABLE
 
 
-async def test_a_failing_transfer_is_recorded_and_publishes_nothing(harness: Harness) -> None:
+async def test_a_failing_transfer_is_recorded_refused_and_publishes_nothing(harness: Harness) -> None:
     async def failing() -> AsyncIterator[bytes]:
         yield b"partial"
         raise ConnectionError("worker went away")
 
     staged = staging(harness)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(StagingRefused) as refused:
         await staged.stage_download(
             failing(),
             media_type="application/octet-stream",
@@ -237,6 +237,7 @@ async def test_a_failing_transfer_is_recorded_and_publishes_nothing(harness: Har
             generated_by_page=False,
             filename=None,
         )
+    assert isinstance(refused.value.__cause__, ConnectionError)
     (issue,) = staged.issues
     assert issue.code is IssueCode.EXTRACTION_FAILED
     assert "worker" not in issue.message

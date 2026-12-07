@@ -83,6 +83,16 @@ The release also runs when the observe itself is cancelled, so a close while
 the provider stages leaves nothing behind. Artifacts that were kept outlive the
 session.
 
+Downloads. A navigate or interact hands the provider a per-call
+``DownloadStaging`` (``browser_downloads``), whose allowance is the effective
+``max_download_bytes``: the lower of the request's and the provider's, or the
+provider's alone. Each file the provider lists is answered as an ``{artifact,
+capture}`` pair; one that was not kept is reported and makes the answer
+partial. A navigation whose target was a download leaves the session's
+document and requested URL as they were; in a session without a page it
+answers without one, and the session still has none. A call that does not
+complete, or whose task is cancelled, releases everything it downloaded.
+
 Crash. A lost browser is never replaced. The core learns of the loss when it
 next acts on the session, from the provider's answer, and reports an
 ``interrupted`` issue. A navigate that finds the browser lost closes the
@@ -112,6 +122,7 @@ from typing import Any, Literal, cast
 
 import anyio
 
+from grenslan.browser.controller import DEFAULT_MAX_DOWNLOADS_PER_ACTION
 from grenslan.config.provider_config import ProviderConfig
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.providers import contract as pc
@@ -120,6 +131,7 @@ from grenslan.providers.runtime import ProviderSet
 from grenslan.search.cursors import Owner, owner_of
 from grenslan.service.artifacts import ArtifactStore
 from grenslan.service.browser_capture import OUTPUT_ORDER, CaptureStaging
+from grenslan.service.browser_downloads import DownloadStaging
 from grenslan.service.browser_observation import (
     Cleaned,
     ElementView,
@@ -130,7 +142,7 @@ from grenslan.service.browser_observation import (
 )
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
-from grenslan.service.execution import CancelReason, InvocationCancellation, cancellation_outcome
+from grenslan.service.execution import CancelReason, InvocationBudget, InvocationCancellation, cancellation_outcome
 from grenslan.service.interaction_policy import Denied, classify, https_origin
 from grenslan.service.logins import Login, LoginRefused, LoginVault
 from grenslan.service.operations import Reach
@@ -213,6 +225,8 @@ class BrowserLimits:
     max_sessions_per_application: int | None
     max_sessions_per_context: int | None
     session_lifetime_ms: int
+    max_downloads_per_action: int = DEFAULT_MAX_DOWNLOADS_PER_ACTION
+    """How many files one navigate or action may download and keep."""
 
 
 def browser_limits(config: ProviderConfig) -> dict[str, BrowserLimits]:
@@ -229,6 +243,7 @@ def browser_limits(config: ProviderConfig) -> dict[str, BrowserLimits]:
             max_sessions_per_application=None if per_application is None else int(per_application),
             max_sessions_per_context=None if per_context is None else int(per_context),
             session_lifetime_ms=int(browser["session_lifetime_ms"]),
+            max_downloads_per_action=int(browser.get("max_downloads_per_action", DEFAULT_MAX_DOWNLOADS_PER_ACTION)),
         )
     return found
 
@@ -315,7 +330,10 @@ class PageView:
 class NavigateAnswer:
     outcome: PageOutcome
     page: PageView | None
+    """None also for a first navigation that only downloaded: the session still has no page."""
     issues: tuple[Issue, ...]
+    downloads: tuple[dict[str, Any], ...] = ()
+    """The public ``{artifact, capture}`` pair of each file the navigation downloaded and kept, in order."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -369,6 +387,8 @@ class InteractAnswer:
     effect: Literal["observed", "uncertain", "none"] | None
     irreversible: bool
     issues: tuple[Issue, ...]
+    downloads: tuple[dict[str, Any], ...] = ()
+    """The public ``{artifact, capture}`` pair of each file the action downloaded and kept, in order."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -580,15 +600,35 @@ def _observed_at(text: str) -> datetime | None:
     return moment.astimezone(UTC)
 
 
-def _valid_page(page: object) -> bool:
+def _valid_page(page: object, *, page_less: bool = False) -> bool:
+    """A provider page at an http(s) URL, with well-formed downloads.
+
+    With ``page_less`` the page may also be the answer of a navigation that only downloaded in a session without a
+    page: another URL, such as ``about:blank``, under an empty page state.
+    """
     return (
         isinstance(page, pc.BrowserPage)
         and isinstance(page.url, str)
         and without_surrogates(page.url) == page.url
-        and urllib.parse.urlsplit(page.url).scheme in ("http", "https")
+        and (_web_url(page.url) or (page_less and page.page_state == ""))
         and isinstance(page.observed_at, str)
         and _observed_at(page.observed_at) is not None
+        and isinstance(page.downloads, tuple)
+        and all(
+            isinstance(download, pc.BrowserDownload) and isinstance(download.original, pc.StagedResource)
+            for download in page.downloads
+        )
     )
+
+
+def _web_url(url: str) -> bool:
+    return urllib.parse.urlsplit(url).scheme in ("http", "https")
+
+
+def _download_issues(session: _Session, staging: DownloadStaging) -> tuple[Issue, ...]:
+    """The issues of the downloads an action that reached no page did not keep; none for a session that must read
+    as unknown."""
+    return () if session.discarded else staging.issues
 
 
 def _valid_screenshot(value: object) -> bool:
@@ -854,23 +894,81 @@ class BrowserSessionStore:
         return session.provider_id
 
     async def navigate(self, invocation: Invocation, session_id: str, navigation: NavigationRequest) -> NavigateAnswer:
-        """Navigate the caller's own open session and return its new page state."""
+        """Navigate the caller's own open session and return its new page state and the files it downloaded.
+
+        A navigation whose target is a download leaves the session's document as it was: the answer has a new page
+        state for it, and the session's requested URL is not changed. When the session has no page yet, such a
+        navigation answers with its downloads and no page, and the session still has none; when none of its
+        downloads was kept, it fails with their issues. A navigate that does not complete keeps nothing it
+        downloaded.
+        """
         session = self._acting_session(invocation, session_id)
         if isinstance(session, Issue):
             return _no_page(session)
         request = pc.Navigation(session.handle or "", navigation.url, navigation.wait_until, navigation.selector)
-        call, outer_cancelled = await self._run_action(
-            invocation,
-            session,
-            lambda context, cancellation, seconds: self._call(
-                "navigate", request, context, cancellation, seconds, _valid_page
-            ),
-            _NoResources(),
+        staging = self._download_staging(
+            invocation, session, f"a file downloaded in browser session {session_id} by a navigation"
         )
-        answer = self._page_answer(session, call, invocation.cancellation.reason, navigation.url)
+        had_page = session.page_state_id is not None
+
+        def valid(page: object) -> bool:
+            # Only a session without a page may be answered without one, and only for a navigation that downloaded.
+            page_less = not had_page and (bool(getattr(page, "downloads", ())) or bool(staging.issues))
+            return _valid_page(page, page_less=page_less)
+
+        listed: tuple[dict[str, Any], ...] = ()
+        kept = False
+        try:
+            call, outer_cancelled = await self._run_action(
+                invocation,
+                session,
+                lambda context, cancellation, seconds: self._call(
+                    "navigate", request, context, cancellation, seconds, valid
+                ),
+                staging,
+            )
+            answer = self._page_answer(session, call, invocation.cancellation.reason, navigation.url, staging)
+            listed = answer.downloads
+            kept = outer_cancelled is None
+        finally:
+            # Whatever stops the navigate before it answers, this task's own cancellation included, nothing it
+            # downloaded is left behind.
+            if not kept:
+                self._release_downloads(invocation, staging, listed)
         if outer_cancelled is not None:
             raise outer_cancelled
         return answer
+
+    def _download_staging(self, invocation: Invocation, session: _Session, description: str) -> DownloadStaging:
+        """The staging of one navigate or action's downloads, under the effective ``max_download_bytes``.
+
+        The effective limit is the lower of the request's ``execution.max_download_bytes`` and the provider's, or
+        the provider's alone when the request gives none; it caps each file and the call's total together.
+        """
+        provider_id = session.provider_id
+        allowance = int(self._providers.limits(provider_id)["max_download_bytes"])
+        requested = invocation.arguments.get("execution", {}).get("max_download_bytes")
+        if requested is not None:
+            allowance = min(allowance, int(requested))
+        deadline = invocation.deadline
+        if deadline is None:
+            deadline = time.monotonic() + self._timeout(provider_id)
+        return DownloadStaging(
+            self._artifacts,
+            invocation,
+            budget=InvocationBudget(deadline=deadline, download_bytes=allowance, output_bytes=1),
+            max_files=self._limits[provider_id].max_downloads_per_action,
+            page_url=session.page_url or "",
+            description=description,
+            wall=self._wall,
+        )
+
+    def _release_downloads(
+        self, invocation: Invocation, staging: DownloadStaging, listed: Iterable[Mapping[str, Any]]
+    ) -> None:
+        """Release everything a call published: what it still holds and what its answer listed."""
+        staging.release_all()
+        self.release_artifacts(invocation, (item["artifact"] for item in listed))
 
     def _acting_session(self, invocation: Invocation, session_id: str) -> _Session | Issue:
         """The caller's own open session, free for an action; or the issue refusing one."""
@@ -963,11 +1061,17 @@ class BrowserSessionStore:
         call: asyncio.Future[pc.ProviderResult[Any] | _Refused],
         reason: CancelReason | None,
         requested_url: str,
+        staging: DownloadStaging,
     ) -> NavigateAnswer:
-        """Record the page a finished navigate reached and answer for it."""
+        """Record the page a finished navigate reached and answer for it, with the files it downloaded.
+
+        A download that was not kept makes the answer partial. A navigation that only downloaded, in a session
+        without a page, answers with no page, or fails when it kept nothing.
+        """
         stopped = self._stopped_answer(session, call, reason)
         if stopped is not None:
-            return NavigateAnswer(stopped[0], None, stopped[1])
+            staging.release_all()
+            return NavigateAnswer(stopped[0], None, stopped[1] + _download_issues(session, staging))
         result = call.result()
         if isinstance(result, _Refused):  # _stopped_answer answers every refusal
             raise ValueError("a refused navigate has no page answer")
@@ -976,13 +1080,26 @@ class BrowserSessionStore:
         page = result.value
         if page is None:  # _stopped_answer answers every call without a page
             raise ValueError("a navigate that reached no page has no page answer")
+        downloads, unkept = staging.reconcile(page.downloads, provider_id=provider_id)
+        issues += unkept
         outcome: PageOutcome = result.outcome
+        if not _web_url(page.url):
+            # The page-less answer _call accepts only for a session without a page: the session still has none.
+            if not downloads:
+                not_kept = Issue(IssueCode.RETRIEVAL_FAILED, "the download was not kept", provider=provider_id)
+                return NavigateAnswer("failed", None, issues or (not_kept,))
+            return NavigateAnswer("partial" if unkept else outcome, None, issues, downloads)
         if outcome == "completed" and not page.complete:
             outcome = "partial"
             issues += (Issue(IssueCode.TIMEOUT, "the page was not completely rendered", provider=provider_id),)
-        session.navigated_url = requested_url
+        if outcome == "completed" and unkept:
+            outcome = "partial"
+        downloaded_only = page.page_state == session.provider_page_state and bool(downloads or staging.issues)
+        if not downloaded_only:
+            # A navigation whose target was a download leaves the session's document, and its URL, as they were.
+            session.navigated_url = requested_url
         session.typed_logins.clear()
-        return NavigateAnswer(outcome, self._record_page(session, page), issues)
+        return NavigateAnswer(outcome, self._record_page(session, page), issues, downloads)
 
     @staticmethod
     def _record_page(session: _Session, page: pc.BrowserPage) -> PageView:
@@ -1264,15 +1381,30 @@ class BrowserSessionStore:
             session.handle or "", session.provider_page_state, action, encode_effect_handle(verdict), secret
         )
         kept = (dict(session.elements), dict(session.element_facts))
-        call, outer_cancelled = await self._run_action(
+        staging = self._download_staging(
             invocation,
             session,
-            lambda context, cancellation, seconds: self._call(
-                "interact", provider_request, context, cancellation, seconds, _valid_interaction
-            ),
-            _NoResources(),
+            f"a file downloaded in browser session {session_id} by an action on page state {request.page_state_id}",
         )
-        answer = self._interaction_answer(session, call, invocation.cancellation.reason, kept)
+        listed: tuple[dict[str, Any], ...] = ()
+        answered = False
+        try:
+            call, outer_cancelled = await self._run_action(
+                invocation,
+                session,
+                lambda context, cancellation, seconds: self._call(
+                    "interact", provider_request, context, cancellation, seconds, _valid_interaction
+                ),
+                staging,
+            )
+            answer = self._interaction_answer(session, call, invocation.cancellation.reason, kept, staging)
+            listed = answer.downloads
+            answered = outer_cancelled is None
+        finally:
+            # Whatever stops the action before it answers, this task's own cancellation included, nothing it
+            # downloaded is left behind.
+            if not answered:
+                self._release_downloads(invocation, staging, listed)
         if verdict.effect_class == "authenticate" and not isinstance(action, pc.FillLogin) and form_key is not None:
             # A login form is submitted once per typing, whatever the submission's outcome.
             session.typed_logins.pop(form_key, None)
@@ -1295,30 +1427,37 @@ class BrowserSessionStore:
         call: asyncio.Future[pc.ProviderResult[Any] | _Refused],
         reason: CancelReason | None,
         kept: tuple[dict[str, str], dict[str, pc.ElementFacts | None]],
+        staging: DownloadStaging,
     ) -> InteractAnswer:
-        """Record the page a finished action left and answer for it.
+        """Record the page a finished action left and answer for it, with the files it downloaded.
 
         A provider that lost the browser answers ``interrupted`` with its own issues, which say the effect is
-        uncertain. An action the provider refused, without a page, keeps the page state and its element IDs.
+        uncertain. An action the provider refused, without a page, keeps the page state and its element IDs. An
+        action that reached no page keeps nothing it downloaded; a download that was not kept makes the answer
+        partial.
         """
         provider_id = session.provider_id
         if not call.cancelled():
             result = call.result()
             if isinstance(result, pc.ProviderResult) and result.outcome == "interrupted" and not session.discarded:
+                staging.release_all()
                 issues = tuple(_public(issue, provider_id) for issue in result.issues) or (_INTERRUPTED,)
-                return InteractAnswer("interrupted", None, None, False, issues)
+                return InteractAnswer("interrupted", None, None, False, issues + staging.issues)
         stopped = self._stopped_answer(session, call, reason)
         if stopped is not None:
+            staging.release_all()
             refused = None if call.cancelled() else call.result()
             if isinstance(refused, pc.ProviderResult) and refused.outcome == "failed" and session.ending is None:
                 session.elements, session.element_facts = dict(kept[0]), dict(kept[1])
-            return InteractAnswer(stopped[0], None, None, False, stopped[1])
+            return InteractAnswer(stopped[0], None, None, False, stopped[1] + _download_issues(session, staging))
         result = call.result()
         if isinstance(result, _Refused) or result.value is None:  # _stopped_answer answers these
             raise ValueError("an action that reached no page has no interaction answer")
         interaction: pc.InteractionResult = result.value
         issues = tuple(_public(issue, provider_id) for issue in result.issues)
         page = interaction.page
+        downloads, unkept = staging.reconcile(page.downloads, provider_id=provider_id)
+        issues += unkept
         if page.page_state == session.provider_page_state and session.page_state_id is not None:
             session.elements, session.element_facts = dict(kept[0]), dict(kept[1])
             session.page_url = page.url
@@ -1336,8 +1475,8 @@ class BrowserSessionStore:
         else:
             session.typed_logins.clear()
             view = self._record_page(session, page)
-        outcome: PageOutcome = result.outcome
-        return InteractAnswer(outcome, view, interaction.effect, interaction.irreversible, issues)
+        outcome: PageOutcome = "partial" if result.outcome == "completed" and unkept else result.outcome
+        return InteractAnswer(outcome, view, interaction.effect, interaction.irreversible, issues, downloads)
 
     # Screenshots
 
@@ -1700,6 +1839,9 @@ class BrowserSessionStore:
         resources: pc.ResourceAccess,
     ) -> pc.ProviderExecutionContext:
         effective = self._providers.limits(provider_id)
+        if isinstance(resources, DownloadStaging):
+            # The provider bounds the call's downloads by the call's own allowance, which a request may lower.
+            effective["max_download_bytes"] = resources.download_bytes
         return pc.ProviderExecutionContext(
             request_id=request_id,
             operation_id=None,

@@ -109,6 +109,11 @@ class DownloadStaging:
         self._settled = False
 
     @property
+    def download_bytes(self) -> int:
+        """The call's download allowance: what each file and all of them together may take."""
+        return self._budget.download_bytes
+
+    @property
     def issues(self) -> tuple[Issue, ...]:
         """The issues recorded at staging for downloads that were not kept."""
         return tuple(self._issues)
@@ -212,7 +217,8 @@ class DownloadStaging:
                 _LOGGER.warning("a browser download could not be published (%s)", type(error).__name__)
                 message = "a download could not be published"
             self._issues.append(Issue(IssueCode.EXTRACTION_FAILED, message, retryable=False))
-            raise
+            # Recorded here, so the provider reports nothing more for it.
+            raise StagingRefused("the download could not be published") from error
         if published.artifact is None:
             refusal = published.issue
             if refusal is None:  # a Published carries exactly one of the two
