@@ -70,8 +70,8 @@ async def test_a_screenshot_is_published_as_the_original_of_its_own_capture(tmp_
     assert answer.artifact["media_type"] == "image/png"
     assert answer.artifact["sha256"] == hashlib.sha256(SCREENSHOT_PNG).hexdigest()
     assert answer.artifact["metadata"]["description"] == (
-        f"a viewport screenshot of the rendered page in browser session {session_id}, page state {page_state}, "
-        "3x2 pixels"
+        f"a viewport screenshot of the rendered page in browser session {session_id}, requested for page state "
+        f"{page_state}, 3x2 pixels"
     )
 
 
@@ -271,3 +271,14 @@ async def test_a_screenshot_of_a_page_that_changed_names_the_new_page_state(tmp_
     assert answer.page.capture["browser"] == browser
     assert stored is not None
     assert stored["browser"] == browser
+
+
+async def test_a_changed_page_screenshot_describes_the_page_state_it_was_requested_for(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id, page_state, _ = await observed(r)
+        r.fake.screenshot_page_state = "provider.page.changed"
+        answer = await shoot(r, session_id, ScreenshotOrder(page_state, "viewport"))
+    assert answer.artifact is not None
+    assert answer.page is not None
+    assert answer.page.page_state_id != page_state
+    assert f"requested for page state {page_state}," in answer.artifact["metadata"]["description"]

@@ -266,10 +266,11 @@ class CaptureFacts:
     """How the bytes were obtained when the capture was made."""
 
 
-@dataclass(slots=True, eq=False)
+@dataclass(frozen=True, slots=True, eq=False)
 class CaptureRecord:
     """One observation. Every artifact published from it shares this object, so a page state recorded
-    on it is the one each of them reports."""
+    on it is the one each of them reports. Its owner and IDs never change; only ``record_page_state``
+    completes its facts."""
 
     capture_id: str
     source_id: str
@@ -282,7 +283,8 @@ class CaptureRecord:
             raise ValueError("only a browser capture has a page state")
         if self.facts.page_state_id is not None and self.facts.page_state_id != page_state_id:
             raise ValueError("this capture already records another page state")
-        self.facts = replace(self.facts, page_state_id=page_state_id)
+        # The record is frozen so that its owner and IDs cannot be reassigned; its facts are completed here only.
+        object.__setattr__(self, "facts", replace(self.facts, page_state_id=page_state_id))
 
     def to_wire(self, *, cache_status: str | None = None, media_type: str | None = None) -> dict[str, Any]:
         """The adopted ``Capture`` object for this observation."""
@@ -687,7 +689,12 @@ class ArtifactStore:
         return Published(record.descriptor(), None)
 
     def capture_of(self, context: InvocationContext, artifact_id: str) -> dict[str, Any] | None:
-        """The public ``Capture`` of ``context``'s own artifact, live or remembered; None for anyone else's."""
+        """The public ``Capture`` of ``context``'s own artifact, live or remembered; None for anyone else's.
+
+        It checks ownership only, not whether ``context`` may fetch artifacts or whether the artifact was
+        released: a caller discloses it only alongside an answer that has already passed that access check,
+        as ``artifact_get`` does.
+        """
         record = self._owned(context, artifact_id)
         if record is None:
             return None

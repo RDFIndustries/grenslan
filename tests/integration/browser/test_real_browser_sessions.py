@@ -1057,6 +1057,35 @@ def strings_in(value: Any) -> list[str]:
     return []
 
 
+@pytest.mark.gate("R-G06", "R-G09")
+def test_an_observations_dom_and_screenshot_name_the_page_state_they_show() -> None:
+    """Both artifacts of a real observation share one capture, which records the session and the page state the
+    answer reports, and ``artifact_get`` returns that capture with each artifact (TC-061)."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        url = lab.page("/observed", OBSERVED_PAGE)
+        async with service(lab, navigable=True) as running:
+            session_id = await running.open(APP_A)
+            await running.navigate(APP_A, session_id, url, selector=None)
+            observed = await running.observe(APP_A, session_id, include=EVERY_PART)
+            fetched = [
+                await running.artifact_bytes(APP_A, artifact["uri"])
+                for artifact in (observed["result"] or {}).get("artifacts", [])
+            ]
+            await running.close(APP_A, session_id)
+            return {"session_id": session_id, "observed": observed, "fetched": fetched}
+
+    result = in_lab(scenario)
+    page = result["observed"]["result"]["page"]
+    browser = {"browser_session_id": result["session_id"], "page_state_id": page["page_state_id"]}
+    assert page["capture"]["browser"] == browser
+    assert len(result["fetched"]) == 2
+    for fetched in result["fetched"]:
+        assert fetched["status"] == "completed", fetched
+        assert fetched["capture"]["capture_id"] == page["capture"]["capture_id"]
+        assert fetched["capture"]["browser"] == browser
+
+
 @pytest.mark.gate("R-G06", "R-G19")
 def test_observe_a_real_session_end_to_end() -> None:
     """``browser_observe`` of a navigated page answers every part, and its DOM and screenshot are fetched exactly.

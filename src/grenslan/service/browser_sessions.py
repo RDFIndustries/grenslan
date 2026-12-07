@@ -1513,7 +1513,7 @@ class BrowserSessionStore:
         request = pc.ScreenshotRequest(session.handle or "", session.provider_page_state, order.target, region, element)
         description = (
             f"a {_SHOT_WORDS[order.target]} screenshot of the rendered page in browser session {session_id}, "
-            f"page state {order.page_state_id}"
+            f"requested for page state {order.page_state_id}"
         )
         staging = CaptureStaging(
             self._artifacts,

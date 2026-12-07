@@ -8,7 +8,7 @@ import hashlib
 import os
 import stat
 from collections.abc import AsyncIterator, Callable
-from dataclasses import replace
+from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -1369,3 +1369,14 @@ async def test_capture_of_returns_the_owners_capture_only(harness: Harness) -> N
     released = harness.store.capture_of(APP_A, artifact_id)
     assert released is not None
     assert released["capture_id"] == capture.capture_id
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [("owner", owner_of(APP_B)), ("capture_id", "cap_2"), ("source_id", "src_2")]
+)
+def test_a_captures_owner_and_ids_cannot_be_reassigned(field: str, value: Any) -> None:
+    record = artifacts.CaptureRecord("cap_1", "src_1", owner_of(APP_A), browser_facts(None))
+    with pytest.raises(FrozenInstanceError):
+        setattr(record, field, value)
+    record.record_page_state("ps_1")
+    assert record.facts.page_state_id == "ps_1"
