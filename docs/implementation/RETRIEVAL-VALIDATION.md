@@ -2468,17 +2468,20 @@ Requirements implemented: TC-022 (a screenshot is recorded with its browser sess
 - `CaptureFacts` carries `browser_session_id`, `page_state_id` and the `cache_status` recorded when the capture was made. A `CaptureRecord` is shared by every artifact published from it and records its page state once; a second, different page state is refused.
 - Screenshot and DOM staging record the page state when the core builds the answer, after it has recorded the provider's page; the artifacts' IDs are not disclosed before then. Download staging records both IDs when it starts.
 - `artifact_get` attaches the capture to every answer that carries `artifact`: reference, download, inline, omitted, and an inline answer about an artifact released during the read. The capture's `media_type` is the artifact's. Another owner's, an unknown or a forged artifact is `not_found`, with no capture.
-- The existing `metadata.description` text is unchanged. No provider contract change.
+- A screenshot's `metadata.description` names the page state the screenshot was requested for ("requested for page state …"); it is fixed when the bytes are staged, before the core knows whether the page changed. The capture's `browser.page_state_id` names the page state the bytes show. No provider contract change.
+- A `CaptureRecord`'s owner and IDs cannot be reassigned; its facts are completed only by recording the page state once.
 
 ### 22.3 Tests
 
 - Wire: `tests/unit/contracts/test_capture_provenance_schemas.py`.
 - Store and `artifact_get`: `tests/unit/service/test_artifacts.py` (`test_a_browser_capture_reports_its_session_and_page_state`, `test_a_capture_records_its_page_state_once`, `test_a_capture_without_a_session_takes_no_page_state`, `test_capture_of_returns_the_owners_capture_only`), `tests/unit/service/test_artifact_tools.py` (the capture on each `artifact_get` answer, none for another owner).
 - Producers: `tests/unit/service/test_browser_session_screenshot.py` (`test_a_screenshots_capture_names_its_session_and_page_state`, `test_a_screenshot_of_a_page_that_changed_names_the_new_page_state`), `tests/unit/service/test_browser_capture.py` (`test_an_observations_dom_and_screenshot_share_one_capture`), `tests/unit/service/test_browser_session_downloads.py` (`test_a_download_names_the_page_its_action_ran_on`, a click that also navigates; `test_a_first_navigation_download_names_only_the_session`).
-- Real browser, in the image: `test_a_screenshots_capture_names_the_page_it_shows` (R-G09, `tests/integration/browser/test_screenshot_tool.py`) and `test_a_downloads_capture_names_the_page_its_action_ran_on` (R-G10, `tests/integration/browser/test_real_browser_downloads.py`), each also reading the capture back through `artifact_get`.
+- Real browser, in the image: `test_an_observations_dom_and_screenshot_name_the_page_state_they_show` (R-G06 and R-G09, `tests/integration/browser/test_real_browser_sessions.py`), `test_a_screenshots_capture_names_the_page_it_shows` (R-G09, `tests/integration/browser/test_screenshot_tool.py`) and `test_a_downloads_capture_names_the_page_its_action_ran_on` (R-G10, `tests/integration/browser/test_real_browser_downloads.py`), each also reading the capture back through `artifact_get`.
 
 ### 22.4 Commands and results
 
+- `scripts/browser-gates.sh` on `1d1214e` (frozen capture record, the screenshot description's wording, the real observation test), clean tree: exit 0; container run 506 passed, 1 skipped; no-browser-sandbox run 1 passed. Evidence `RETRIEVAL-GATES-2026-12-07-partial-3.md`: R-G09 PASS 55/0/0, R-G10 PASS 40/0/0, R-G08 238/0/0, R-G14 75/0/0, R-G15 78/0/0, R-G25 23/0/0 PASS. Image `sha256:dcf70671196fbd29e970029ec3f2801793429d43459ca48cda3168066036d635`.
+- `scripts/check.sh --run-slow` on `1d1214e`: exit 0, 3765 passed, 212 skipped.
 - `scripts/check.sh -q -x` on the producer change: exit 0, 3758 passed, 212 skipped.
 - `scripts/browser-gates.sh` on `c8c0ca3`, clean tree: exit 0; container run 504 passed, 1 skipped; no-browser-sandbox run 1 passed. Evidence `RETRIEVAL-GATES-2026-12-07-partial-2.md`: R-G09 PASS 53/0/0, R-G10 PASS 40/0/0; R-G08 238/0/0, R-G14 75/0/0, R-G15 78/0/0 and R-G25 23/0/0 PASS. Image `sha256:ae2a9a4a160908fa9354d43f24dc7ffc3b6351d9073d14f9e2566cba437efa82`.
 - `scripts/check.sh --run-slow` on `c8c0ca3`: exit 0, 3761 passed, 211 skipped. The store, `artifact_get` and observation tests of 22.3 carry no gate marker; this run is their evidence.
