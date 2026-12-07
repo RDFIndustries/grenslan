@@ -256,6 +256,8 @@ class CaptureFacts:
     final_url: str
     captured_at: float
     """Wall-clock seconds."""
+    retrieval_conditions: tuple[str, ...] = ()
+    """Conditions that qualify how the bytes were obtained, such as ``generated_by_page``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,6 +279,8 @@ class CaptureRecord:
             "method": self.facts.method,
             "cache_status": cache_status,
         }
+        if self.facts.retrieval_conditions:
+            wire["retrieval_conditions"] = list(self.facts.retrieval_conditions)
         if media_type is not None:
             wire["media_type"] = media_type
         return wire

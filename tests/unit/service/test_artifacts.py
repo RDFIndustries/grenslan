@@ -8,6 +8,7 @@ import hashlib
 import os
 import stat
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -114,6 +115,21 @@ async def test_two_observations_of_identical_bytes_get_distinct_capture_ids_and_
         "media_type": "text/html",
     }
     assert "media_type" not in first.to_wire(cache_status="live")
+
+
+async def test_capture_wire_carries_retrieval_conditions(harness: Harness) -> None:
+    conditioned = replace(facts(), retrieval_conditions=("generated_by_page",))
+    capture = harness.store.open_capture(APP_A, conditioned)
+
+    wire = capture.to_wire(cache_status="live")
+    assert wire["retrieval_conditions"] == ["generated_by_page"]
+    assert_valid(CAPTURE_SCHEMA, wire)
+
+
+async def test_capture_wire_omits_empty_conditions(harness: Harness) -> None:
+    capture = harness.store.open_capture(APP_A, facts())
+
+    assert "retrieval_conditions" not in capture.to_wire(cache_status="live")
 
 
 @pytest.mark.gate("R-G19")
