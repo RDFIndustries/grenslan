@@ -14,7 +14,7 @@ import ssl
 import sys
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,6 +30,10 @@ class SeenRequest:
     body: bytes
 
 
+Generated = tuple[int, list[tuple[str, str]], int, Iterable[bytes]]
+"""A generated response: status, headers, the body's length and its chunks."""
+
+
 @dataclass
 class Routes:
     """Responses by path: (status, headers, body). Unknown paths return 200 "ok".
@@ -40,6 +44,11 @@ class Routes:
     its full ``Content-Length`` but sends only the first half of the body
     before closing. ``closed`` records each path whose client went away
     before the body was fully written.
+
+    ``generated`` answers a path, matched without its query, by calling its
+    function with the request's full path: it gives the status, the headers,
+    the body's length and the body's chunks, which are written as they are
+    produced, so a large body is never held whole.
 
     When the server stops, ``stopping`` cuts every remaining delay short and
     the handler ends without writing more, so no handler thread outlives the
@@ -53,6 +62,7 @@ class Routes:
     unsized: set[str] = field(default_factory=set)
     truncated: set[str] = field(default_factory=set)
     closed: list[str] = field(default_factory=list)
+    generated: dict[str, Callable[[str], Generated]] = field(default_factory=dict)
     stopping: threading.Event = field(default_factory=threading.Event)
     handlers: set[threading.Thread] = field(default_factory=set)
     connections: int = 0
@@ -82,6 +92,10 @@ class _Handler(BaseHTTPRequestHandler):
         self.routes.seen.append(
             SeenRequest(self.command, self.path, {k.lower(): v for k, v in self.headers.items()}, body)
         )
+        generate = self.routes.generated.get(self.path.partition("?")[0])
+        if generate is not None:
+            self._generated(*generate(self.path))
+            return
         status, headers, payload = self.routes.responses.get(self.path, (200, [], b"ok"))
         before_headers, between_bytes = self.routes.slow.get(self.path, (0.0, 0.0))
         if before_headers and self.routes.stopping.wait(before_headers):
@@ -106,6 +120,23 @@ class _Handler(BaseHTTPRequestHandler):
                         return
             else:
                 self.wfile.write(payload)
+            self.wfile.flush()
+        except OSError:
+            self.routes.closed.append(self.path)
+            self.close_connection = True
+
+    def _generated(self, status: int, headers: list[tuple[str, str]], length: int, chunks: Iterable[bytes]) -> None:
+        self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(length))
+        self.end_headers()
+        try:
+            for chunk in chunks:
+                if self.routes.stopping.is_set():
+                    self.close_connection = True
+                    return
+                self.wfile.write(chunk)
             self.wfile.flush()
         except OSError:
             self.routes.closed.append(self.path)

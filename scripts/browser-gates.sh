@@ -36,13 +36,16 @@ IGNORED=(
 
 # /run is a small writable tmpfs for HOME and decoy files: the worker's private
 # root replaces /tmp and /dev/shm, so tests need a writable place outside them.
-# It adds no privilege.
+# It adds no privilege. /tmp holds the workers' directories and the artifact
+# stores; it is sized for the large-download tests of gate R-G10, which hold a
+# download in a worker's downloads/ while earlier ones are retained as artifacts.
+# A tmpfs takes memory only for what is written to it.
 STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 RUN=(
     docker run --rm
     --network none --read-only
-    --tmpfs /tmp:rw,nosuid,nodev,size=512m --shm-size=256m
+    --tmpfs /tmp:rw,nosuid,nodev,size=2g --shm-size=256m
     --tmpfs /run:rw,nosuid,nodev,size=16m,mode=1777 -e HOME=/run
     --cap-drop ALL --security-opt no-new-privileges
     --user 10001:10001 --security-opt seccomp=docker/seccomp.json
@@ -53,7 +56,7 @@ RUN=(
     -v "$ROOT/evidence/browser:/results"
     -w /src
     grenslan:browser-test
-    pytest -p no:cacheprovider --gate=R-G08 --gate=R-G09 --gate=R-G14 --gate=R-G15 --gate=R-G25 --run-slow -q
+    pytest -p no:cacheprovider --gate=R-G08 --gate=R-G09 --gate=R-G10 --gate=R-G14 --gate=R-G15 --gate=R-G25 --run-slow -q
     --gate-results=/results/results.json "${IGNORED[@]}" "$@"
 )
 
@@ -118,7 +121,7 @@ done
 # the gate evidence report. The exit status is non-zero unless both container
 # runs passed and every gate was demonstrated (a gate left NOT RUN or BLOCKED is not).
 gate_status=0
-scripts/gate-evidence.sh --milestone retrieval --gate R-G08 --gate R-G09 --gate R-G14 --gate R-G15 --gate R-G25 \
+scripts/gate-evidence.sh --milestone retrieval --gate R-G08 --gate R-G09 --gate R-G10 --gate R-G14 --gate R-G15 --gate R-G25 \
     --require-demonstrated \
     --import-results evidence/browser/results.json \
     --import-environment evidence/browser/environment.json \

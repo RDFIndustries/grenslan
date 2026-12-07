@@ -200,8 +200,11 @@ def browser_settings(*, allowed: list[str], selection: str = "default", max_sess
     }
 
 
-def in_lab[T](scenario: Callable[[Lab], Coroutine[Any, Any, T]]) -> T:
-    """Run ``scenario`` with the HTTPS fixture, as the test's own user, then require an untouched sentinel."""
+def in_lab[T](scenario: Callable[[Lab], Coroutine[Any, Any, T]], *, seconds: float = LAB_SECONDS) -> T:
+    """Run ``scenario`` with the HTTPS fixture, as the test's own user, then require an untouched sentinel.
+
+    The whole lab is stopped after ``seconds``.
+    """
     uid, gid = os.getuid(), os.getgid()
 
     def body() -> T:
@@ -211,7 +214,7 @@ def in_lab[T](scenario: Callable[[Lab], Coroutine[Any, Any, T]]) -> T:
             with fixture_server(tls, host=ALLOWED, port=PORT) as server, sentinel([FORBIDDEN]) as watch:
                 return run_lab(Lab(tls, server, StaticResolver({"allowed.test": [ALLOWED]}), watch), scenario)
 
-    return run_in_namespace(ADDRESSES, body, timeout=LAB_SECONDS)
+    return run_in_namespace(ADDRESSES, body, timeout=seconds)
 
 
 def run_lab[T](lab: Lab, scenario: Callable[[Lab], Coroutine[Any, Any, T]]) -> T:

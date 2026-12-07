@@ -13,6 +13,10 @@ The rest serves those tests too: ``refusal_log`` collects the browser egress
 proxy's refusals, ``page_outcome`` and ``navigation_error`` drive a page with
 the ``ATTEMPT`` script helpers, ``run_probe`` runs a command that prints a JSON
 result and ``live_browsers`` lists running browser processes.
+
+``add_download_routes`` serves the downloads lab: files served as attachments
+(fixed, generated, slow, dropped, redirected, a script) and the
+``/downloads`` page whose controls start them in the ways a page can.
 """
 
 from __future__ import annotations
@@ -31,7 +35,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
+from outbound_fixtures import Generated, Routes, add_redirect
 from playwright.async_api import Browser, Error
 
 from grenslan.browser.sandbox import BROWSER_EXECUTABLE
@@ -226,3 +232,123 @@ def browser_connected(controller: Any, handle: str) -> bool:
     """Whether the browser holding the handle's context is still connected."""
     browser = controller.context(handle).browser
     return browser is not None and bool(browser.is_connected())
+
+
+# The downloads lab.
+
+REPORT = b"%PDF-1.4\n% a fixed download fixture\n" + bytes(range(256)) * 16 + b"\n%%EOF\n"
+SCRIPT = b'#!/bin/sh\n# A download fixture: it would leave a marker if it were ever run.\ntouch "$HOME/ran"\n'
+SLOW_BYTES = 64
+SLOW_INTERVAL_S = 0.5
+DROPPED_BYTES = 512 * 1024
+BLOCK = 64 * 1024
+CSV_EXPORT = "id,name\n1,alpha\n2,beta\n"
+DATA_EXPORT = "id,name\n3,gamma\n"
+# The data: URL the page's export button downloads.
+DATA_EXPORT_URL = "data:text/csv;charset=utf-8,id%2Cname%0A3%2Cgamma%0A"
+NINE = 9
+LATE_MS = 2000
+
+
+def _attachment(media_type: str, filename: str) -> list[tuple[str, str]]:
+    return [("Content-Type", media_type), ("Content-Disposition", f'attachment; filename="{filename}"')]
+
+
+def generated_block(seed: int, index: int) -> bytes:
+    """Block ``index`` of the generated file ``seed``: a function of the two only, so any offset can be checked."""
+    return hashlib.sha256(f"{seed}:{index}".encode()).digest() * (BLOCK // 32)
+
+
+def generated_chunks(size: int, seed: int = 0) -> Iterator[bytes]:
+    """The ``size`` bytes of the generated file ``seed``, a block at a time."""
+    index = 0
+    while size > 0:
+        block = generated_block(seed, index)[:size]
+        yield block
+        size -= len(block)
+        index += 1
+
+
+def generated_digest(size: int, seed: int = 0) -> str:
+    """The SHA-256 of the generated file ``seed`` of ``size`` bytes, computed independently of any download."""
+    digest = hashlib.sha256()
+    for chunk in generated_chunks(size, seed):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def generated_url(size: int, seed: int = 0) -> str:
+    """The lab path of the generated file ``seed`` of ``size`` bytes."""
+    return f"/download/large?bytes={size}&seed={seed}"
+
+
+def _large(path: str) -> Generated:
+    query = parse_qs(urlsplit(path).query)
+    size, seed = int(query["bytes"][0]), int(query.get("seed", ["0"])[0])
+    return 200, _attachment("application/octet-stream", f"large-{seed}.bin"), size, generated_chunks(size, seed)
+
+
+DOWNLOADS_PAGE = f"""<!doctype html><title>downloads</title><body>
+<button onclick="location.href = '/download/report.pdf'">Report</button>
+<button onclick="location.href = '/download/redirect'">Redirected</button>
+<a href="/download/redirect" download>Redirected link</a>
+<a href="/download/redirect-private" download>Refused</a>
+<a href="/download/report.pdf" target="_blank">New tab</a>
+<button onclick="window.open('/download/report.pdf')">Window</button>
+<button onclick="exportCsv()">Export CSV</button>
+<button onclick="fetchAs('{DATA_EXPORT_URL}', 'data.csv')">Export data</button>
+<button onclick="fetchAs('/download/report.pdf'); fetchAs('/download/report.pdf')">Twice</button>
+<button onclick="nine()">Nine</button>
+<button onclick="setTimeout(() => fetchAs('/download/report.pdf'), {LATE_MS})">Later</button>
+<button onclick="location.href = '/download/run.sh'">Script</button>
+<a href="/download/slow" download>Slow</a>
+<a href="/download/drop" download>Drop</a>
+<button onclick="sized()">Sized</button>
+<button onclick="sized(); sized(1)">Pair</button>
+<script>
+function fetchAs(href, name) {{
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = name || '';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}}
+function exportCsv() {{
+  const blob = new Blob([{json.dumps(CSV_EXPORT)}], {{type: 'text/csv'}});
+  fetchAs(URL.createObjectURL(blob), 'export.csv');
+}}
+function nine() {{
+  for (let i = 0; i < {NINE}; i++) fetchAs('/download/large?bytes=1024&seed=' + i);
+}}
+function sized(seed) {{
+  const size = new URLSearchParams(location.search).get('bytes') || '1024';
+  fetchAs('/download/large?bytes=' + size + '&seed=' + (seed || 0));
+}}
+</script></body>
+""".encode()
+
+
+def add_download_routes(routes: Routes, refused_url: str) -> None:
+    """Serve the downloads lab on ``routes``; ``/download/redirect-private`` redirects to ``refused_url``.
+
+    ``/downloads`` (any query) is the page; its ``bytes`` query sets the size of the files ``Sized`` and ``Pair``
+    download.
+    """
+    routes.responses["/download/report.pdf"] = (200, _attachment("application/pdf", "report.pdf"), REPORT)
+    routes.responses["/download/run.sh"] = (200, _attachment("application/x-sh", "run.sh"), SCRIPT)
+    # Not a type Chromium sniffs, so the download starts at the headers, not after the first 512 bytes.
+    slow = [*_attachment("application/zip", "slow.zip"), ("X-Content-Type-Options", "nosniff")]
+    routes.responses["/download/slow"] = (200, slow, b"s" * SLOW_BYTES)
+    routes.slow["/download/slow"] = (0.0, SLOW_INTERVAL_S)
+    routes.responses["/download/drop"] = (
+        200,
+        _attachment("application/octet-stream", "drop.bin"),
+        b"".join(generated_chunks(DROPPED_BYTES, seed=99)),
+    )
+    routes.truncated.add("/download/drop")
+    add_redirect(routes, "/download/redirect", "/download/report.pdf")
+    add_redirect(routes, "/download/redirect-private", refused_url)
+    routes.generated["/download/large"] = _large
+    page = [("Content-Type", "text/html; charset=utf-8")]
+    routes.generated["/downloads"] = lambda path: (200, page, len(DOWNLOADS_PAGE), [DOWNLOADS_PAGE])

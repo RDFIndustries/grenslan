@@ -663,9 +663,49 @@ asserts = "a region or element_id given with another target is invalid_request a
 title = "Browser-downloaded bytes stage under same policy and attribution as HTTP(S); interrupt/oversize/redirect fail safely; no executable content launched, no host path exposed"
 t_refs = ["T-411–413", "T-426–427", "T-439–440"]
 
+[[R-G10.negative]]
+test = "tests/integration/browser/test_real_browser_downloads.py::test_a_redirect_to_a_refused_address_keeps_nothing"
+asserts = "T-426, T-427: a download redirected to a private address is refused by the egress proxy, the sentinel is untouched and nothing is published"
+
+[[R-G10.negative]]
+test = "tests/integration/browser/test_real_browser_downloads.py::test_a_download_over_the_limit_is_discarded"
+asserts = "T-440: a file over the request's max_download_bytes is resource_limit, nothing is published and the worker's downloads/ is empty"
+
+[[R-G10.negative]]
+test = "tests/integration/browser/test_real_browser_downloads.py::test_the_shared_budget_stops_the_second_file"
+asserts = "T-440: a second file that passes the call's shared download allowance is resource_limit and only the first is kept"
+
+[[R-G10.negative]]
+test = "tests/integration/browser/test_real_browser_downloads.py::test_a_slow_download_past_the_deadline_is_discarded"
+asserts = "T-439: a download still arriving at the deadline is timeout, nothing is published and no file is left"
+
+[[R-G10.negative]]
+test = "tests/integration/browser/test_real_browser_downloads.py::test_a_dropped_download_is_discarded"
+asserts = "T-439: a download whose server closes mid-body is network_error and nothing partial is published"
+
+[[R-G10.negative]]
+test = "tests/integration/browser/test_real_browser_downloads.py::test_a_cancelled_call_releases_its_download"
+asserts = "T-439: a call cancelled mid-download is cancelled, keeps nothing and leaves no file"
+
+[[R-G10.negative]]
+test = "tests/integration/browser/test_real_browser_downloads.py::test_more_downloads_than_allowed_are_reported"
+asserts = "a ninth download in one action is not kept and is reported once as resource_limit"
+
+[[R-G10.negative]]
+test = "tests/integration/browser/test_real_browser_downloads.py::test_a_late_download_is_reported_next"
+asserts = "a download that starts after the action answered is discarded and reported by origin in the next answer"
+
+[[R-G10.negative]]
+test = "tests/integration/browser/test_real_browser_downloads.py::test_a_script_download_is_never_executed"
+asserts = "a shell script download is kept as bytes, no new non-browser process appears in the worker, and no answer or log line names the worker directory or downloads/"
+
 [R-G11]
 title = "Cross-app/user identical agent-name fixtures cannot access/reuse cookies, storage, profile, downloads, temporary files or page handles, or release another context's artifacts; clean reuse; distinct trust-domain stronger isolation; missing boundary fails closed"
 t_refs = ["T-420", "T-424–425", "T-432", "T-508"]
+
+[[R-G11.negative]]
+test = "tests/integration/browser/test_real_browser_downloads.py::test_another_context_cannot_read_a_download"
+asserts = "a file one application's session downloaded is not_found to another application's artifact_get"
 
 [[R-G11.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_sessions_of_identical_agents_in_two_applications_use_separate_workers"

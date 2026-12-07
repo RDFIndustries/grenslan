@@ -341,6 +341,7 @@ async def service(
     public_web: bool = True,
     fetchable: Callable[[InvocationContext], bool] = lambda _: True,
     may_authenticate: Callable[[InvocationContext], bool] | None = None,
+    configure: Callable[[dict[str, Any]], None] | None = None,
 ) -> AsyncIterator[Service]:
     """The configured browser provider started by ``ProviderSet``, with a session store over it.
 
@@ -351,7 +352,7 @@ async def service(
     The provider's scope admits the public web when ``public_web`` is set. A ``navigable`` provider also trusts the
     lab's CA through ``browser.private_ca_ref`` and its scope admits the lab's HTTPS origin. Every engine launch after
     startup is recorded by its handle, and every navigation the provider is asked for by its URL; the startup probe's
-    own launch is not recorded.
+    own launch is not recorded. ``configure`` may change the configuration data last, before it is validated.
     """
     data = registry_config()
     settings = browser_settings(allowed=["desktop"], max_sessions=max_sessions)
@@ -366,6 +367,8 @@ async def service(
             ]
             work = stack.enter_context(tempfile.TemporaryDirectory(prefix="grenslan-ca-secrets-"))
             secrets_store = lab_secrets(lab, Path(work))
+        if configure is not None:
+            configure(data)
         registry = builtin_registry()
         config = validate_provider_config(data, registry.specs())
         providers = await ProviderSet.start(config, registry, secrets=secrets_store, resolver=lab.resolver)
