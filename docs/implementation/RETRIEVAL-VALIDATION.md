@@ -2451,3 +2451,39 @@ The code of `b64a6dc` to `b5b7766` (filename cleaning of format, separator, surr
 
 - The criteria stay partial (ACCEPTANCE-STATUS): browser downloads are one producer of originals; the public retrieval tools of R08 and the processing of downloaded formats (PRP-003, PRP-004) remain.
 - The exposure and limits of 21.4 stand, in particular the AppArmor rule, which was not enforced on any host used.
+
+## 22. Browser capture provenance
+
+Requirements implemented: TC-022 (a screenshot is recorded with its browser session, page state, timestamp and source URL) and TC-061 (Tool Contract revision 10), for every browser capture. Archon task 8d2c8a48.
+
+### 22.1 Maintainer decisions (2026-12-07)
+
+- The provenance is read by the calling agent and by a consuming application's own logs. Grenslan logs nothing for it; it puts the provenance, structured, on its public answers.
+- It lives on the `Capture` (`Capture.browser`), and `artifact_get` returns the capture with the artifact, so it is present wherever a browser artifact is handed out, including a later read.
+- `page_state_id` is the page state the bytes came from. A screenshot or DOM capture records the page state the answer reports; when the page changed during the call, that is the new page state. A download records the page state its action ran on; a download made by a first navigation, before the session had a page, records the session only.
+
+### 22.2 What was built
+
+- Wire (TC-061): `CaptureBrowser` (`browser_session_id` required, `page_state_id` optional, both 1–512 characters, closed), `Capture.browser`, and `artifact_get_result.capture`. 33 public tools; 129 shared definitions. Additive to wire contract 1.0.
+- `CaptureFacts` carries `browser_session_id`, `page_state_id` and the `cache_status` recorded when the capture was made. A `CaptureRecord` is shared by every artifact published from it and records its page state once; a second, different page state is refused.
+- Screenshot and DOM staging record the page state when the core builds the answer, after it has recorded the provider's page; the artifacts' IDs are not disclosed before then. Download staging records both IDs when it starts.
+- `artifact_get` attaches the capture to every answer that carries `artifact`: reference, download, inline, omitted, and an inline answer about an artifact released during the read. The capture's `media_type` is the artifact's. Another owner's, an unknown or a forged artifact is `not_found`, with no capture.
+- The existing `metadata.description` text is unchanged. No provider contract change.
+
+### 22.3 Tests
+
+- Wire: `tests/unit/contracts/test_capture_provenance_schemas.py`.
+- Store and `artifact_get`: `tests/unit/service/test_artifacts.py` (`test_a_browser_capture_reports_its_session_and_page_state`, `test_a_capture_records_its_page_state_once`, `test_a_capture_without_a_session_takes_no_page_state`, `test_capture_of_returns_the_owners_capture_only`), `tests/unit/service/test_artifact_tools.py` (the capture on each `artifact_get` answer, none for another owner).
+- Producers: `tests/unit/service/test_browser_session_screenshot.py` (`test_a_screenshots_capture_names_its_session_and_page_state`, `test_a_screenshot_of_a_page_that_changed_names_the_new_page_state`), `tests/unit/service/test_browser_capture.py` (`test_an_observations_dom_and_screenshot_share_one_capture`), `tests/unit/service/test_browser_session_downloads.py` (`test_a_download_names_the_page_its_action_ran_on`, a click that also navigates; `test_a_first_navigation_download_names_only_the_session`).
+- Real browser, in the image: `test_a_screenshots_capture_names_the_page_it_shows` (R-G09, `tests/integration/browser/test_screenshot_tool.py`) and `test_a_downloads_capture_names_the_page_its_action_ran_on` (R-G10, `tests/integration/browser/test_real_browser_downloads.py`), each also reading the capture back through `artifact_get`.
+
+### 22.4 Commands and results
+
+- `scripts/check.sh -q -x` on the producer change: exit 0, 3758 passed, 212 skipped.
+- `scripts/browser-gates.sh` on `c8c0ca3`, clean tree: exit 0; container run 504 passed, 1 skipped; no-browser-sandbox run 1 passed. Evidence `RETRIEVAL-GATES-2026-12-07-partial-2.md`: R-G09 PASS 53/0/0, R-G10 PASS 40/0/0; R-G08 238/0/0, R-G14 75/0/0, R-G15 78/0/0 and R-G25 23/0/0 PASS. Image `sha256:ae2a9a4a160908fa9354d43f24dc7ffc3b6351d9073d14f9e2566cba437efa82`.
+- `scripts/check.sh --run-slow` on `c8c0ca3`: exit 0, 3761 passed, 211 skipped.
+
+### 22.5 Limitations
+
+- `citation_get` and MCP `resources/read` carry no capture; a consumer reads it through `artifact_get` or from the answer that handed out the artifact.
+- A browser session's ID names a session that may have ended; it identifies the session and grants nothing (TC-048).
