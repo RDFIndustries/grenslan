@@ -3027,3 +3027,70 @@ async def test_a_popup_with_a_page_of_its_own_is_reported_as_a_popup() -> None:
     result = await controller.interact(scroll(), execution(resources=Staging()))
     assert popups[0].closed is True
     assert [issue.message for issue in result.issues if issue.code == "unsupported_capability"] == [POPUP_MESSAGE]
+
+
+async def test_a_refused_navigation_with_a_page_generated_download_is_still_refused() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    context = browser.contexts[0]
+    blob = FakeDownload("blob:https://allowed.test:8443/5b9e", page=page)
+
+    def timer() -> None:
+        context.emit("download", blob)
+        blob.complete()
+
+    page.on_goto = timer
+    page.failure = RuntimeError("net::ERR_TUNNEL_CONNECTION_FAILED")
+    page.error_page_after = None
+    staging = Staging()
+    result = await controller.navigate(Navigation("h1", "https://127.0.0.1/", "load"), execution(resources=staging))
+    await controller._downloads["h1"].settle()
+
+    assert result.outcome == "failed"
+    assert codes(result) == ["access_restricted", "retrieval_failed"]
+    assert "not kept" in result.issues[1].message
+    assert staging.staged == []
+    assert blob.cancelled
+    assert blob.deleted
+
+
+async def test_a_failed_navigation_with_an_unrelated_download_is_a_network_error() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    context = browser.contexts[0]
+    other = FakeDownload(f"{ALLOWED}/unrelated.csv", page=page)
+    page.on_goto = lambda: context.emit("download", other)
+    page.failure = RuntimeError("net::ERR_FAILED")
+    page.error_page_after = None
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/x", "load"), execution(resources=Staging()))
+    assert result.outcome == "failed"
+    assert codes(result)[0] == "network_error"
+    assert controller._states["h1"] == "p1"
+
+
+async def test_a_popup_without_a_download_is_closed_when_the_action_settles() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    context = browser.contexts[0]
+    popups: list[ScriptedPage] = []
+    closed_while_waiting: list[bool] = []
+    slow = FakeDownload(f"{ALLOWED}/slow.pdf", page=page)
+
+    class Watching(Staging):
+        async def stage_download(self, chunks: AsyncIterator[bytes], **facts: Any) -> StagedResource:
+            closed_while_waiting.append(popups[0].closed)
+            return await super().stage_download(chunks, **facts)
+
+    def click() -> None:
+        popup = context.open()
+        popup.url = f"{ALLOWED}/elsewhere"
+        popups.append(popup)
+        context.emit("download", slow)
+        asyncio.get_running_loop().call_later(0.5, slow.complete)
+
+    page.on_input = click
+    result = await controller.interact(scroll(), execution(resources=Watching()))
+    assert closed_while_waiting == [True]
+    assert result.value is not None
+    assert len(result.value.page.downloads) == 1
+    assert [issue.message for issue in result.issues if issue.code == "unsupported_capability"] == [POPUP_MESSAGE]

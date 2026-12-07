@@ -15,9 +15,12 @@ from typing import Any, cast
 from download_fakes import FakeDownload, Staging
 
 from grenslan.browser.downloads import (
+    ABANDONED_MESSAGE,
     LATE_MESSAGE,
     LIMIT_MESSAGE,
+    STREAM_MESSAGE,
     TIMEOUT_MESSAGE,
+    UNSTAGED_MESSAGE,
     ActionDownloads,
     RequestLog,
 )
@@ -323,7 +326,7 @@ async def test_a_call_without_download_staging_keeps_nothing(tmp_path: Path) -> 
 async def test_a_refused_staging_adds_no_issue_of_its_own_and_deletes_the_file(tmp_path: Path) -> None:
     class Refusing(Staging):
         async def stage_download(self, chunks: AsyncIterator[bytes], **facts: Any) -> StagedResource:
-            raise RuntimeError("over the budget")
+            raise PermissionError("over the budget")
 
     subject = collector(tmp_path)
     subject.open(max_bytes=1000)
@@ -360,3 +363,79 @@ async def test_opening_a_new_window_discards_what_the_last_one_left(tmp_path: Pa
     assert subject.owned == 0
     assert download.cancelled
     assert download.deleted
+
+
+async def test_a_download_whose_stream_cannot_be_read_is_reported_and_deleted(tmp_path: Path) -> None:
+    class Unreadable:
+        async def create_read_stream(self) -> Any:
+            raise RuntimeError("Target page, context or browser has been closed at /worker/downloads/abc")
+
+    subject = collector(tmp_path)
+    subject.open(max_bytes=1000)
+    download = FakeDownload(f"{PAGE}.pdf")
+    download._artifact = cast(Any, Unreadable())
+    download.complete()
+    own(subject, download)
+    staging = Staging()
+    kept, issues = await subject.finish(staging, time.monotonic() + 5)
+    await subject.settle()
+    assert kept == ()
+    assert staging.staged == []
+    assert issues == (Issue("retrieval_failed", STREAM_MESSAGE),)
+    assert download.deleted
+
+
+async def test_a_staging_failure_that_is_no_refusal_is_reported(tmp_path: Path) -> None:
+    class Failing(Staging):
+        async def stage_download(self, chunks: AsyncIterator[bytes], **facts: Any) -> StagedResource:
+            raise RuntimeError("disk failed at /var/lib/grenslan")
+
+    subject = collector(tmp_path)
+    subject.open(max_bytes=1000)
+    download = FakeDownload(f"{PAGE}.pdf")
+    download.complete()
+    own(subject, download)
+    kept, issues = await subject.finish(Failing(), time.monotonic() + 5)
+    await subject.settle()
+    assert kept == ()
+    assert issues == (Issue("retrieval_failed", UNSTAGED_MESSAGE),)
+    assert download.deleted
+
+
+async def test_a_network_download_matches_the_urls_it_was_requested_from_or_came_from(tmp_path: Path) -> None:
+    subject = collector(tmp_path)
+    subject.open(max_bytes=1000)
+    own(subject, FakeDownload("https://cdn.test/final.pdf"), requested_url="https://allowed.test/get")
+    own(subject, FakeDownload("blob:https://allowed.test/5b9e"))
+    assert subject.matches({"https://allowed.test/get"})
+    assert subject.matches({"https://cdn.test/final.pdf"})
+    assert not subject.matches({PAGE})
+
+
+async def test_an_abandoned_action_reports_its_downloads_and_deletes_them(tmp_path: Path) -> None:
+    subject = collector(tmp_path)
+    subject.open(max_bytes=1000)
+    download = FakeDownload("blob:https://allowed.test/5b9e")
+    own(subject, download)
+    own(subject, FakeDownload("file:///etc/passwd"))
+    issues = subject.abandon()
+    await subject.settle()
+    assert [issue.code for issue in issues] == ["unsupported_capability", "retrieval_failed"]
+    assert issues[1].message == ABANDONED_MESSAGE
+    assert download.cancelled
+    assert download.deleted
+    assert subject.abandon() == ()
+
+
+async def test_page_done_is_called_once_a_page_s_downloads_are_settled(tmp_path: Path) -> None:
+    subject = collector(tmp_path)
+    subject.open(max_bytes=1000)
+    popup, main = object(), object()
+    first = FakeDownload("https://allowed.test/a", page=popup)
+    second = FakeDownload("https://allowed.test/b", page=main)
+    for download in (first, second):
+        own(subject, download)
+        download.complete()
+    done: list[object] = []
+    await subject.finish(Staging(), time.monotonic() + 5, done.append)
+    assert done == [popup, main]

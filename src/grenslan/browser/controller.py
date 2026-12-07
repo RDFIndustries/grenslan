@@ -1089,6 +1089,8 @@ class PlaywrightController:
         self._downloads: dict[str, ActionDownloads] = {}
         self._requests: dict[str, RequestLog] = {}
         self._held_popups: dict[str, list[Page]] = {}
+        # Per engine handle, for the running action: how its closed popups are reported, "popup" or "download".
+        self._popup_kinds: dict[str, set[str]] = {}
 
     @property
     def close_seconds(self) -> float:
@@ -1199,6 +1201,7 @@ class PlaywrightController:
         self._drop_elements(session)
         self._requests.pop(session, None)
         self._held_popups.pop(session, None)
+        self._popup_kinds.pop(session, None)
         downloads = self._downloads.pop(session, None)
         if downloads is not None:
             downloads.discard()
@@ -1348,14 +1351,14 @@ class PlaywrightController:
             if self._is_lost(handle, page):
                 return _lost()
             await _await_error_page(error_page, end)
-            downloads = self._downloads.get(handle)
-            if downloads is not None and downloads.started:
-                # The target was served as a download: the session's document is unchanged.
-                return await self._downloaded(handle, page, end)
             if hops.over_bound:
                 return _too_long()
             if refused_hop(self._policy, _web([request.url, *hops.urls])):
                 return _refused()
+            downloads = self._downloads.get(handle)
+            if downloads is not None and downloads.matches({request.url, *hops.urls}):
+                # The target was served as a download: the session's document is unchanged.
+                return await self._downloaded(handle, page, end)
             logger.info("a browser navigation failed (%s)", type(error).__name__)
             return _failed("network_error", "the page could not be loaded")
         committed_url = page.url
@@ -1442,7 +1445,7 @@ class PlaywrightController:
         Before the action, the worker's egress allowance is renewed to the page allowance plus the call's download
         limit. Its downloads are waited for until the call's deadline and staged through ``context.resources``; any
         that is not kept makes the answer ``partial``. Popups the action opened are closed once its downloads are
-        settled. An action that answers without a value keeps none of its downloads.
+        settled. An action that answers without a value keeps none of its downloads, and says so.
         """
         downloads = self._downloads.get(handle)
         try:
@@ -1453,13 +1456,19 @@ class PlaywrightController:
             work.close()
             return _lost()
         downloads.open(max_bytes=context.limits.max_download_bytes)
+        self._popup_kinds[handle] = set()
         try:
             result = await work
-            downloads.close_window()
+            self._end_window(handle)
             if result.value is None:
-                return result
-            kept, issues = await downloads.finish(context.resources, context.deadline_monotonic)
-            popups = await self._close_held_popups(handle, downloads.pages, context.deadline_monotonic)
+                abandoned = downloads.abandon()
+                return replace(result, issues=(*result.issues, *abandoned)) if abandoned else result
+            kept, issues = await downloads.finish(
+                context.resources,
+                context.deadline_monotonic,
+                lambda page: self._close_held_popup(handle, cast("Page", page)),
+            )
+            popups = await self._popup_issues(handle, context.deadline_monotonic)
         finally:
             downloads.discard()
             self._release_held_popups(handle)
@@ -1469,34 +1478,51 @@ class PlaywrightController:
         outcome = "partial" if issues or popups or result.outcome == "partial" else result.outcome
         return ProviderResult(outcome, value, (*result.issues, *issues, *popups))
 
-    async def _close_held_popups(self, handle: str, pages: set[object], end: float) -> tuple[Issue, ...]:
-        """Close the popups the action opened, until ``end`` at most, and the issues that report them."""
-        held = self._held_popups.pop(handle, [])
-        if not held:
+    def _end_window(self, handle: str) -> None:
+        """End the running action's download window and close each popup it opened that started no download."""
+        downloads = self._downloads.get(handle)
+        if downloads is None:
+            return
+        downloads.close_window()
+        for popup in list(self._held_popups.get(handle, [])):
+            if popup not in downloads.pages:
+                self._close_held_popup(handle, popup)
+
+    def _close_held_popup(self, handle: str, popup: Page) -> None:
+        """Close a popup the running action opened, noting how its answer reports it."""
+        held = self._held_popups.get(handle, [])
+        if popup not in held:
+            return
+        held.remove(popup)
+        downloads = self._downloads.get(handle)
+        try:
+            blank = popup.url in ("", "about:blank")
+        except Exception:  # noqa: BLE001 - a popup that cannot be read is reported as a popup
+            blank = False
+        downloaded = blank and downloads is not None and popup in downloads.pages
+        self._popup_kinds.setdefault(handle, set()).add("download" if downloaded else "popup")
+        self._close_popup(handle, popup)
+
+    async def _popup_issues(self, handle: str, end: float) -> tuple[Issue, ...]:
+        """Close what the action's popups left open, wait until ``end`` at most, and report them."""
+        for popup in list(self._held_popups.get(handle, [])):
+            self._close_held_popup(handle, popup)
+        kinds = self._popup_kinds.pop(handle, set())
+        if not kinds:
             return ()
-        downloaded = other = False
-        for popup in held:
-            try:
-                blank = popup.url in ("", "about:blank")
-            except Exception:  # noqa: BLE001 - a popup that cannot be read is reported as a popup
-                blank = False
-            if blank and popup in pages:
-                downloaded = True
-            else:
-                other = True
-            self._close_popup(handle, popup)
         await self._settle_popups(handle, end)
         issues: list[Issue] = []
-        if other:
+        if "popup" in kinds:
             issues.append(Issue("unsupported_capability", POPUP_MESSAGE))
-        if downloaded:
+        if "download" in kinds:
             issues.append(Issue("unsupported_capability", POPUP_DOWNLOAD_MESSAGE))
         return tuple(issues)
 
     def _release_held_popups(self, handle: str) -> None:
-        """Close the popups an action that did not answer left open; the next answer reports them."""
+        """Close the popups of an action that did not report them; the next answer reports them."""
         held = self._held_popups.pop(handle, [])
-        if held:
+        kinds = self._popup_kinds.pop(handle, set())
+        if held or kinds:
             self._popups.add(handle)
         for popup in held:
             self._close_popup(handle, popup)
@@ -2065,9 +2091,7 @@ class PlaywrightController:
                     return _failed("invalid_request", problem)
                 await watch.settle(page, end)
             # The action has settled: a download that starts from now on is not the action's.
-            downloads = self._downloads.get(handle)
-            if downloads is not None:
-                downloads.close_window()
+            self._end_window(handle)
             return await self._answer_action(handle, page, guard, request, target, probe, watch, refused_before, end)
         finally:
             watch.close()

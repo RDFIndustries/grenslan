@@ -33,7 +33,7 @@ import os
 import re
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -73,6 +73,9 @@ TOO_MANY_MESSAGE = "more than {max_files} downloads were started by one action; 
 SCHEME_MESSAGE = "a download from a {scheme} URL was not kept"
 NO_STAGING_MESSAGE = "this call cannot keep downloads"
 TOO_LONG_MESSAGE = "a download's address is too long; it was not kept"
+STREAM_MESSAGE = "a finished download could not be read from the browser and was not kept"
+UNSTAGED_MESSAGE = "a download could not be kept"
+ABANDONED_MESSAGE = "a download the call started was not kept, because the call did not complete"
 
 _NETWORK_SCHEMES = frozenset({"http", "https"})
 _PAGE_SCHEMES = frozenset({"blob", "data"})
@@ -204,6 +207,7 @@ class _Owned:
     generated_by_page: bool
     media_type: str
     filename: str | None
+    page: object = None
     over_limit: bool = False
     released: bool = False
     failure: asyncio.Future[str | None] | None = field(default=None, repr=False)
@@ -228,10 +232,12 @@ class ActionDownloads:
         self._owned: list[_Owned] = []
         self._issues: list[Issue] = []
         self._too_many = False
-        self._started = 0
         self._late_origins: list[str] = []
         self._late_count = 0
         self._tasks: set[asyncio.Task[None]] = set()
+        # While ``finish`` runs: the downloads it settles, and whom to tell when a page's downloads are settled.
+        self._settling: list[_Owned] = []
+        self._page_done: Callable[[object], None] | None = None
         # The pages the current action's downloads started in, so a popup that only downloaded can be told apart.
         self.pages: set[object] = set()
 
@@ -245,17 +251,11 @@ class ActionDownloads:
         """How many downloads the current action owns and has not settled."""
         return len(self._owned)
 
-    @property
-    def started(self) -> int:
-        """How many downloads started in the current action's window, whether they were kept or refused."""
-        return self._started
-
     def open(self, *, max_bytes: int) -> None:
         """Start owning downloads for an action whose effective download limit is ``max_bytes``."""
         self._discard_owned()
         self._issues = []
         self._too_many = False
-        self._started = 0
         self.pages = set()
         self._max_bytes = max_bytes
         self._open = True
@@ -275,7 +275,6 @@ class ActionDownloads:
         if not self._open:
             self.late(download)
             return
-        self._started += 1
         try:
             url = download.url
             suggested = download.suggested_filename
@@ -313,7 +312,8 @@ class ActionDownloads:
                 self._issues.append(Issue("resource_limit", TOO_MANY_MESSAGE.format(max_files=self._max_files)))
             return
         with contextlib.suppress(Exception):
-            self.pages.add(download.page)
+            owned.page = download.page
+            self.pages.add(owned.page)
         self._owned.append(owned)
 
     def late(self, download: Download) -> None:
@@ -340,16 +340,42 @@ class ActionDownloads:
             message = LATE_MANY_MESSAGE.format(count=count, origins=named)
         return (Issue("access_restricted", message[:MAX_ISSUE_MESSAGE_CHARS]),)
 
+    def matches(self, urls: Collection[str]) -> bool:
+        """True when a network download the current action owns was requested from, or came from, one of
+        ``urls``: a navigation to one of them turned into that download."""
+        return any(
+            not entry.generated_by_page and (entry.requested_url in urls or entry.final_url in urls)
+            for entry in self._owned
+        )
+
+    def abandon(self) -> tuple[Issue, ...]:
+        """Cancel and delete the current action's downloads for a call that answers without a page.
+
+        The answer is what was recorded about them, and one issue when downloads were cancelled.
+        """
+        self._open = False
+        cancelled = bool(self._owned)
+        issues = self._issues
+        self._issues = []
+        self._discard_owned()
+        if cancelled:
+            issues.append(Issue("retrieval_failed", ABANDONED_MESSAGE))
+        return _unique(issues)
+
     def discard(self) -> None:
         """Cancel and delete the current action's downloads without reporting them: its answer lists none."""
         self._open = False
         self._discard_owned()
         self._issues = []
 
-    async def finish(self, staging: object, end: float) -> tuple[tuple[BrowserDownload, ...], tuple[Issue, ...]]:
+    async def finish(
+        self, staging: object, end: float, page_done: Callable[[object], None] | None = None
+    ) -> tuple[tuple[BrowserDownload, ...], tuple[Issue, ...]]:
         """Wait for the action's downloads until ``end`` and stage each finished one through ``staging``.
 
-        The answer is the downloads kept, in the order they started, and an issue for each one that was not.
+        ``page_done`` is called with each page the downloads started in, once all of that page's downloads
+        are kept or discarded. The answer is the downloads kept, in the order they started, and an issue for each
+        one that was not.
         A staging that refused a download records its own issue, so none is added for it here.
         """
         self._open = False
@@ -357,6 +383,15 @@ class ActionDownloads:
         issues, self._issues = self._issues, []
         if not owned:
             return (), _unique(issues)
+        self._settling, self._page_done = owned, page_done
+        try:
+            return await self._finish(owned, staging, end, issues)
+        finally:
+            self._settling, self._page_done = [], None
+
+    async def _finish(
+        self, owned: list[_Owned], staging: object, end: float, issues: list[Issue]
+    ) -> tuple[tuple[BrowserDownload, ...], tuple[Issue, ...]]:
         if not isinstance(staging, DownloadAccess):
             for entry in owned:
                 self._release_owned(entry, cancel=True)
@@ -409,6 +444,15 @@ class ActionDownloads:
             try:
                 async with asyncio.timeout(max(0.0, end - time.monotonic())):
                     stream = await _private_stream(entry.download).create_read_stream()
+            except TimeoutError:
+                issues.append(Issue("timeout", TIMEOUT_MESSAGE))
+                return None
+            except Exception as error:  # noqa: BLE001 - reported without its text
+                logger.warning("a browser download could not be read (%s)", type(error).__name__)
+                issues.append(Issue("retrieval_failed", STREAM_MESSAGE))
+                return None
+            try:
+                async with asyncio.timeout(max(0.0, end - time.monotonic())):
                     staged: StagedResource = await staging.stage_download(
                         _read(stream),
                         media_type=entry.media_type,
@@ -420,8 +464,13 @@ class ActionDownloads:
             except TimeoutError:
                 issues.append(Issue("timeout", TIMEOUT_MESSAGE))
                 return None
-            except Exception as error:  # noqa: BLE001 - the staging recorded why it did not keep the download
+            except PermissionError as error:
+                # A staging refusal (the core's StagingRefused) records why it did not keep the download.
                 logger.info("a browser download was not staged (%s)", type(error).__name__)
+                return None
+            except Exception as error:  # noqa: BLE001 - reported without its text
+                logger.info("a browser download could not be staged (%s)", type(error).__name__)
+                issues.append(Issue("retrieval_failed", UNSTAGED_MESSAGE))
                 return None
         finally:
             self._release_owned(entry, cancel=False)
@@ -463,6 +512,12 @@ class ActionDownloads:
             return
         entry.released = True
         self._release(entry.download, cancel=cancel)
+        done, page = self._page_done, entry.page
+        if done is None or page is None or entry not in self._settling:
+            return
+        if not any(other.page is page and not other.released for other in self._settling):
+            with contextlib.suppress(Exception):
+                done(page)
 
     def _cancel(self, download: Download) -> None:
         self._background(download.cancel(), "cancel")
