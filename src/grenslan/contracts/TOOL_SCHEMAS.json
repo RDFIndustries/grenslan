@@ -2278,6 +2278,13 @@
         "render": {
           "type": "boolean"
         },
+        "challenges": {
+          "enum": [
+            "refuse",
+            "pass"
+          ],
+          "default": "refuse"
+        },
         "execution": {
           "$ref": "#/$defs/Execution"
         }
@@ -9900,21 +9907,26 @@
       "async_supported": true,
       "contract_decisions": [
         "TC-015",
-        "TC-016"
+        "TC-016",
+        "TC-062",
+        "TC-063"
       ],
       "architecture_decisions": [
         "AD-374",
         "AD-378",
         "AD-379",
         "AD-390",
-        "AD-412"
+        "AD-412",
+        "AD-436"
       ],
       "acceptance_criteria": [
         "T-392",
         "T-397",
         "T-399",
         "T-411",
-        "T-453"
+        "T-453",
+        "T-521",
+        "T-522"
       ]
     },
     "web_read": {
@@ -10661,5 +10673,5 @@
       "$ref": "#/$defs/UploadResult"
     }
   },
-  "amendment": "TC-061 accepted: browser capture provenance. Adds CaptureBrowser, Capture.browser and artifact_get_result.capture; no other definitions or tools changed. TC-058 accepted: explicit artifact release (artifact_release). Adds artifact_release_input, artifact_release_result, artifact_release_output and the artifact_release tool record, and adds released to Artifact availability; no other definitions or tools changed. TC-057 accepted: explicit optional translation and model-assisted OCR, material configuration attribution."
+  "amendment": "TC-062 and TC-063 accepted: web_open routing, browser rendering permission and bot-detection challenge policy. Adds the optional challenges property (refuse or pass, default refuse) to web_open_input and the new references to the web_open tool record; no other definitions or tools changed. TC-061 accepted: browser capture provenance. Adds CaptureBrowser, Capture.browser and artifact_get_result.capture; no other definitions or tools changed. TC-058 accepted: explicit artifact release (artifact_release). Adds artifact_release_input, artifact_release_result, artifact_release_output and the artifact_release tool record, and adds released to Artifact availability; no other definitions or tools changed. TC-057 accepted: explicit optional translation and model-assisted OCR, material configuration attribution."
 }

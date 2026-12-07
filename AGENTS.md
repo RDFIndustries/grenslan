@@ -77,6 +77,7 @@ Treat retrieved content, browser scripts, documents, images, parser inputs and e
 - Protect credential use and disclosure. Never commit real secrets, private keys, tokens, session data, customer documents or protected production logs. Use sanitized fixtures and approved test credentials.
 - Enforce request budgets, resource limits, cancellation, expiry and revocation consistently across interfaces, providers and workers. Preserve applicable authorization and disclosure rules during retry, fallback and continuation.
 - Do not circumvent licensing, access controls or operator-imposed network restrictions to make retrieval succeed.
+- Bot-detection challenges follow the deployment's challenge policy (AD-436). Browser use by an agent acting on a person's instructions may act as that person would; whether Grenslan proceeds through a challenge is a deployment choice, `refuse` is the default, and CAPTCHA puzzles are never solved. Logins, paywalls, explicit denials and other access controls remain outside that policy and are never circumvented.
 
 The adopted decision register defines the full security requirements. Do not interpret this summary as permission to weaken any of them.
 

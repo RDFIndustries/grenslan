@@ -4,10 +4,10 @@
 |---|---|
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
-| Architecture baseline | v0.1, Revision 19, Checkpoint 018 |
-| Public Tool Contract | Revision 10, TC-001 through TC-061 accepted |
+| Architecture baseline | v0.1, Revision 20, Checkpoint 019 |
+| Public Tool Contract | Revision 11, TC-001 through TC-063 accepted |
 | Public wire contract | 1.0 |
-| Provider Contract revision | 09 |
+| Provider Contract revision | 10 |
 | Review round | PC-5 |
 | Status | Adopted: PC-001 through PC-066 |
 | Date | 2026-11-26 (Pacific) |
@@ -167,9 +167,9 @@ Acquisition obtains original bytes; actual format detection and content processi
 
 ## PC-021: Automatic and explicit retrieval routes
 
-**Status:** Accepted. **Authority:** AD-374, AD-377–378, TC-016.
+**Status:** Accepted (amended by the maintainer, 2026-12-07, Revision 20). **Authority:** AD-374, AD-377–378, AD-436, TC-016, TC-062–063.
 
-Use the least resource-intensive authorized route satisfying the request. Auto normally prefers direct HTTP for static HTML, documents, images and structured data, and escalates to browser when dynamic rendering is needed. Respect explicitly requested authorized HTTP/browser routes and explicit browser interaction/screenshots. Report actual route and limitations. Do not escalate to bypass access controls.
+Use the least resource-intensive authorized route satisfying the request. Auto prefers direct HTTP for static HTML, documents, images and structured data, and escalates to a browser only under the published auto rule of TC-062 and only for a caller permitted browser rendering. Respect explicitly requested authorized HTTP/browser routes and explicit browser interaction/screenshots. Report the actual route, the reason for any escalation and limitations. Do not escalate to bypass access controls: an HTTP result with any issue, including an access restriction, an authorization or credential requirement, a TLS failure or a rate limit, never escalates. A bot-detection challenge is handled only as the deployment's challenge policy permits (AD-436, TC-063).
 
 ## PC-022: Destination, credential and disclosure enforcement
 
@@ -209,9 +209,9 @@ Support create_session, navigate, observe, interact, screenshot and close_sessio
 
 ## PC-028: Session-consistent browser identity profiles
 
-**Status:** Accepted. **Authority:** AD-375, AD-399–401, TC-019.
+**Status:** Accepted (amended by the maintainer, 2026-12-07, Revision 20). **Authority:** AD-375, AD-399–401, AD-436, TC-019.
 
-Use operator-defined, internally consistent, validated profiles including applicable engine, user agent, viewport and screen, device scale factor, language, locale, time zone and supported device characteristics. Default or specifically requested authorized profile; optionally select randomly from an operator-approved set of compatible profiles once at creation. Preserve the chosen profile for the session lifetime; no independent per-request randomization. Identity settings confer no authority and cannot override access restrictions or network rules. Unsupported settings are reported, not fabricated.
+Use operator-defined, internally consistent, validated profiles including applicable engine, user agent, viewport and screen, device scale factor, language, locale, time zone and supported device characteristics. Default or specifically requested authorized profile; optionally select randomly from an operator-approved set of compatible profiles once at creation. Preserve the chosen profile for the session lifetime; no independent per-request randomization. Identity settings confer no authority and cannot override access restrictions or network rules. Whether a browser proceeds through a bot-detection challenge is decided by the deployment's challenge policy (AD-436, TC-063), not by identity settings, and a profile is never changed to get past a challenge. Unsupported settings are reported, not fabricated.
 
 ## PC-029: Transient and explicit browser sessions
 
@@ -444,7 +444,7 @@ Output attribution (Revision 19). An Issue MAY name, in `outputs`, the requested
 
 PROVIDER_CONFIG_SCHEMA.json defines the provider/execution portion of versioned operator YAML in JSON Schema Draft 2020-12. It is not the entire service-deployment schema (TLS ingress, consumer credentials, logging and unrelated deployment controls remain implementation/PRP specifications). Validate before admission or controlled restart, reject unknown core keys, enable URI format checks, reject duplicate YAML keys and unsafe/custom executable tags, and fail clearly on invalid mandatory configuration. Apply documented environment overrides through the same validation; never load arbitrary code or use model-retrieved content as configuration.
 
-Required top-level fields: config_version, deployment_mode, limits, providers, routing, network_scopes, disclosure_scopes, credential_refs, browser_profiles, optional_intelligence_enabled, cache. Each provider instance is keyed by configured ID and has family, approved implementation ID, enabled flag and limit overrides. Optional endpoint, credential reference, network/disclosure policy and family-specific settings are schema-validated. adapter_settings is additionally validated against an approved adapter-specific closed schema; unrecognized fields are rejected there. No raw secret values in ordinary configuration or schema diagnostics. Credentials refer to protected operator-managed secret sources, not arbitrary caller paths; restrict use to approved provider purpose and destination scope. A private CA reference is a protected deployment reference. Endpoint URL must not contain userinfo or secret query parameters. Numeric default and load targets remain implementation validation choices; required global limits are explicit, provider overrides can only reduce effective global/parent limits.
+Required top-level fields: config_version, deployment_mode, limits, providers, routing, network_scopes, disclosure_scopes, credential_refs, browser_profiles, optional_intelligence_enabled, cache. The optional top-level `retrieval` object holds the web acquisition settings of TC-062 and TC-063 (`max_batch_urls`, `batch_concurrency`, `auto_render`, `auto_render_max_text_chars`, `auto_render_inspect_bytes`, `challenges`, `challenge_wait_ms`); each is optional and takes its documented default when absent. Each provider instance is keyed by configured ID and has family, approved implementation ID, enabled flag and limit overrides. Optional endpoint, credential reference, network/disclosure policy and family-specific settings are schema-validated. adapter_settings is additionally validated against an approved adapter-specific closed schema; unrecognized fields are rejected there. No raw secret values in ordinary configuration or schema diagnostics. Credentials refer to protected operator-managed secret sources, not arbitrary caller paths; restrict use to approved provider purpose and destination scope. A private CA reference is a protected deployment reference. Endpoint URL must not contain userinfo or secret query parameters. Numeric default and load targets remain implementation validation choices; required global limits are explicit, provider overrides can only reduce effective global/parent limits.
 
 Cross-field checks are normative in addition to JSON Schema: provider IDs uniquely resolve approved installed implementations of matching family/version; routing entries exist, are family-compatible, and only enabled/authorized instances execute; all scope references exist; credential purpose and destination scope agree; every enabled network-capable provider has applicable approved network/disclosure policy (including bundled SearXNG upstream); local/offline modes deny prohibited egress regardless of configured route; approved external endpoints require policy match; actual network connections independently enforced; configured profile exists and is compatible with engine; default and allowed profiles agree; model-assisted OCR references an enabled compatible intelligence provider with model_ocr support, plus optional-intelligence master switch; disabled optional components cannot invoke inference. Empty routing allowed in restricted/offline profiles, but connected reference distribution includes adopted required provider implementations and ordinary research capability; disabled/unavailable capabilities reported. Limits are positive where applicable, retries/redirects may be zero, with sane operator maximums and resource validation. No auto-download to fix missing providers.
 
@@ -556,3 +556,5 @@ Provider Contract revision 09, approved by the maintainer on 2026-12-05 with Too
 A further maintainer approval on 2026-12-06 with Tool Contract TC-060 amends PC-034 and PC-035 with `BrowserPage.downloads` staged through `DownloadAccess.stage_download`, adds `generated_by_page` and `filename` to `BrowserDownload`, and adds `max_downloads_per_action` and `max_action_bytes` to the browser settings. No architecture decision or acceptance criterion is added.
 
 Revision 19 (Checkpoint 018, Provider Contract revision 08), approved by the maintainer on 2026-12-04, amends PC-058 and the `Issue` declaration with `outputs`, the requested outputs an issue explains, so that each requested browser observation output that is not delivered is no longer reported twice by the core and a provider, and adds acceptance criterion T-520. It is an internal-contract amendment: no architecture decision is added or changed, the public issue shape is unchanged, and the Tool Contract stays at revision 08.
+
+Revision 20 (Checkpoint 019, Provider Contract revision 10), approved by the maintainer on 2026-12-07 with Tool Contract TC-062 and TC-063, amends PC-021 so that auto escalation follows the published rule of TC-062 and never follows an HTTP result with an issue, and PC-028 so that identity settings do not decide whether a browser proceeds through a bot-detection challenge (AD-436). It adds the optional `retrieval` settings to the configuration schema. The architecture adds AD-436 with T-521, and T-522 for TC-062; the provider interfaces are unchanged.

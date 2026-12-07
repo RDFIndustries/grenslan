@@ -10,7 +10,7 @@ Developed by RDF Industries, Inc., Grenslan takes its name from the Old Norse wo
 
 ## Project status
 
-Grenslan is in development. The foundational v0.1 architecture is adopted as **Revision 19, Documentation Checkpoint 018**. The capabilities described below are the intended v0.1 scope; only those listed in the next paragraph are implemented.
+Grenslan is in development. The foundational v0.1 architecture is adopted as **Revision 20, Documentation Checkpoint 019**. The capabilities described below are the intended v0.1 scope; only those listed in the next paragraph are implemented.
 
 The first milestone (PRP-001, the foundation) is implemented and its 20 gate checks passed on 2026-11-29. It is awaiting maintainer review and is not released. What works today:
 
@@ -18,7 +18,7 @@ The first milestone (PRP-001, the foundation) is implemented and its 20 gate che
 - `capabilities_get`, and the operation tools `operation_status`, `operation_results` and `operation_cancel` for searches run asynchronously;
 - MCP (Streamable HTTP, revision 2026-07-28) and REST, over HTTPS only, with static application credentials or OAuth access tokens.
 
-The other 26 tools in the contract, including retrieval, browsing, document processing and artifact delivery, are not implemented yet; Grenslan reports them as unsupported. [`FOUNDATION-HANDOFF.md`](docs/implementation/FOUNDATION-HANDOFF.md) summarizes the milestone, [`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md) gives the status of each of the 137 acceptance criteria, and [`FOUNDATION-VALIDATION.md`](docs/implementation/FOUNDATION-VALIDATION.md) records how each part was validated.
+The other 26 tools in the contract, including retrieval, browsing, document processing and artifact delivery, are not implemented yet; Grenslan reports them as unsupported. [`FOUNDATION-HANDOFF.md`](docs/implementation/FOUNDATION-HANDOFF.md) summarizes the milestone, [`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md) gives the status of each of the 139 acceptance criteria, and [`FOUNDATION-VALIDATION.md`](docs/implementation/FOUNDATION-VALIDATION.md) records how each part was validated.
 
 ### Known limitations
 
@@ -114,7 +114,7 @@ Self-hosting does not imply that public web queries or retrieval requests remain
 
 The adopted architecture and active decision register define the v0.1 implementation baseline. They are intended to reside at `docs/ARCHITECTURE.md` and `docs/DECISION_REGISTER.md` in this repository. Earlier revisions are historical and do not impose additional implementation requirements.
 
-The baseline defines 137 acceptance criteria. Conformance is established only through executed and recorded tests. At the end of the foundation milestone, of the 120 criteria then adopted, 12 were verified, 58 partly demonstrated and 50 not yet tested; the current counts are 16 verified, 86 partly demonstrated and 35 not yet tested ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)). No v0.1 conformance is claimed. `scripts/check.sh` runs the test suite and `scripts/gate-evidence.sh` regenerates the gate evidence.
+The baseline defines 139 acceptance criteria. Conformance is established only through executed and recorded tests. At the end of the foundation milestone, of the 120 criteria then adopted, 12 were verified, 58 partly demonstrated and 50 not yet tested; the current counts are 16 verified, 88 partly demonstrated and 35 not yet tested ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)). No v0.1 conformance is claimed. `scripts/check.sh` runs the test suite and `scripts/gate-evidence.sh` regenerates the gate evidence.
 
 ## License
 

@@ -32,8 +32,8 @@ test = "tests/unit/retrieval/test_http_provider.py::test_untrusted_expired_and_w
 asserts = "an untrusted, expired or wrong-host certificate yields no capture and is reported as a TLS failure"
 
 [R-G03]
-title = "JS-dependent fixture: direct route differs from rendered DOM; authorized Chromium/Playwright browser rendering produces actual observed script-generated elements; auto selects route transparently, explicit HTTP/browser respected; no challenge bypass"
-t_refs = ["T-392", "T-396–397", "T-453"]
+title = "JS-dependent fixture: direct route differs from rendered DOM; authorized Chromium/Playwright browser rendering produces actual observed script-generated elements; auto selects route transparently, explicit HTTP/browser respected; challenge handling follows the deployment's policy"
+t_refs = ["T-392", "T-396–397", "T-453", "T-521", "T-522"]
 
 [R-G04]
 title = "Single/batch web_open partial item failures (success, timeout, denial, access challenge, provider failure); source snippets not captured evidence; batch cannot multiply download/time budgets"

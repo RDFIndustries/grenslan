@@ -4,13 +4,13 @@
 |---|---|
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
-| Architecture baseline | v0.1, Revision 19, Checkpoint 018 |
-| Contract revision | 10 |
-| Review round | TC-5 and TC-057 through TC-061 amendments |
-| Status | Adopted: TC-001 through TC-061 |
+| Architecture baseline | v0.1, Revision 20, Checkpoint 019 |
+| Contract revision | 11 |
+| Review round | TC-5 and TC-057 through TC-063 amendments |
+| Status | Adopted: TC-001 through TC-063 |
 | Date | 2026-12-07 |
 
-This is the adopted public Tool Contract. It consolidates the accepted common, discovery, web retrieval, browser, document, image, delivery, verification and operation decisions. It does not replace the adopted architecture or decision register or claim conformance. TC identifiers track contract refinements; they do not consume architecture decision IDs. Examples in TC-001 through TC-046 are historical illustrations of accepted direction; the companion machine-readable registry TOOL_SCHEMAS.json and TC-5 and TC-057 through TC-061 semantic rules govern exact wire details. Service implementation remains gated by the adopted Master PRP, including Provider Contract and PRP-001 approval.
+This is the adopted public Tool Contract. It consolidates the accepted common, discovery, web retrieval, browser, document, image, delivery, verification and operation decisions. It does not replace the adopted architecture or decision register or claim conformance. TC identifiers track contract refinements; they do not consume architecture decision IDs. Examples in TC-001 through TC-046 are historical illustrations of accepted direction; the companion machine-readable registry TOOL_SCHEMAS.json and TC-5 and TC-057 through TC-063 semantic rules govern exact wire details. Service implementation remains gated by the adopted Master PRP, including Provider Contract and PRP-001 approval.
 
 ## TC-001: MCP protocol and transport
 
@@ -184,7 +184,7 @@ Use opaque, expiring continuation cursors scoped to authorized context and appli
 
 **Status:** Accepted. **Authority:** AD-374, AD-377–379, AD-390, AD-412.
 
-`web_open` accepts a url or bounded urls batch, with optional route (auto, http, browser), representation, freshness, render and execution. Auto prefers direct HTTP when sufficient; browser escalation is authorized only to satisfy retrieval/rendering needs, not to bypass restrictions. Each batch item has independently attributable retrieval results and failures. Enclosing execution budgets apply to all items. Return available capture information and representations; preserve distinctions from discovery metadata.
+`web_open` accepts a url or bounded urls batch, with optional route (auto, http, browser), representation, freshness, render and execution. Auto prefers direct HTTP when sufficient; browser escalation is authorized only to satisfy retrieval/rendering needs, not to bypass restrictions. Each batch item has independently attributable retrieval results and failures. Enclosing execution budgets apply to all items. Return available capture information and representations; preserve distinctions from discovery metadata. TC-062 defines route resolution, the published auto rule, the `browser_render` permission and the outputs of each route; TC-063 defines the handling of bot-detection challenges.
 
 ## TC-017: Capture-specific web inspection
 
@@ -374,7 +374,7 @@ quotation_verify checks supplied text against an authorized available representa
 
 **Status:** Accepted. **Authority:** AD-368, AD-397, AD-416, AD-429.
 
-capabilities_get exposes effective available functions, formats, provider capabilities and limitations, with states enabled, disabled, unavailable and unsupported. Report only appropriately authorized information; no secrets or private topology. Optional provider failure does not disable unrelated core functions. Whether the caller holds `browser_authenticate` is reported as capability `browser.authenticate` (TC-059).
+capabilities_get exposes effective available functions, formats, provider capabilities and limitations, with states enabled, disabled, unavailable and unsupported. Report only appropriately authorized information; no secrets or private topology. Optional provider failure does not disable unrelated core functions. Whether the caller holds `browser_authenticate` is reported as capability `browser.authenticate` (TC-059). Browser rendering and automatic rendering in `web_open` are reported as capabilities `browser.render` and `web_open.auto_render` (TC-062), and proceeding through bot-detection challenges as `browser.challenge` (TC-063).
 
 ## TC-043: Configurable tool profiles
 
@@ -496,7 +496,7 @@ The schema registry records primary accepted TC, AD and T references for each of
 |---|---|---|---|---|
 | `web_search` | TC-010, TC-011, TC-012, TC-013, TC-015 | AD-370, AD-371, AD-372, AD-373, AD-379, AD-429 | T-388, T-389, T-390, T-391, T-397, T-398, T-399, T-461, T-485, T-486 | Sync / async |
 | `image_search` | TC-011, TC-014, TC-015 | AD-371, AD-387, AD-390 | T-389, T-407, T-486 | Sync / async |
-| `web_open` | TC-015, TC-016 | AD-374, AD-378, AD-379, AD-390, AD-412 | T-392, T-397, T-399, T-411, T-453 | Sync / async |
+| `web_open` | TC-015, TC-016, TC-062, TC-063 | AD-374, AD-378, AD-379, AD-390, AD-412, AD-436 | T-392, T-397, T-399, T-411, T-453, T-521, T-522 | Sync / async |
 | `web_read` | TC-017 | AD-382, AD-383, AD-384, AD-392, AD-430 | T-401, T-404, T-489 | Sync / async |
 | `web_find` | TC-017 | AD-384, AD-392 | T-404, T-414 | Sync / async |
 | `web_links` | TC-017 | AD-376, AD-382, AD-384 | T-394, T-401 | Sync / async |
@@ -611,11 +611,67 @@ The canonical TOOL_SCHEMAS.json incorporates this amendment: a `BrowserDownload`
 
 This is an additive amendment to wire contract 1.0. It adds the optional `browser` object to `Capture` and the optional `capture` to `artifact_get_result`.
 
-A capture made by a browser (`method: browser`) records the browser session and page state it came from in `browser`: `browser_session_id`, and `page_state_id` when the capture came from a page state. For a screenshot or DOM capture, `page_state_id` is the page state the answer reports, which is the page the bytes show; when the page changed during the call, it is the new page state the answer carries. For a download (TC-060), it is the page state the action that started the download ran on; a download made by a first navigation, when the session had no page, records the session only. The IDs are those the consumer holds; they grant no access (TC-048). This, with the capture's `captured_at`, `requested_url` and `final_url`, is the record TC-022 requires with a screenshot artifact, and it applies to every browser capture.
+A capture made by a browser (`method: browser`) records the browser session and page state it came from in `browser`: `browser_session_id`, and `page_state_id` when the capture came from a page state. For a screenshot or DOM capture, `page_state_id` is the page state the answer reports, which is the page the bytes show; when the page changed during the call, it is the new page state the answer carries. For a download (TC-060), it is the page state the action that started the download ran on; a download made by a first navigation, when the session had no page, records the session only. The IDs are those the consumer holds; they grant no access (TC-048). A capture made by a transient render of `web_open` (TC-062) carries the transient session's ID as `browser_session_id` and the captured page state as `page_state_id`; that session is closed before the answer is sent, cannot be addressed by any browser tool and is never reusable. This, with the capture's `captured_at`, `requested_url` and `final_url`, is the record TC-022 requires with a screenshot artifact, and it applies to every browser capture.
 
 `artifact_get` returns the capture the artifact was published from in `capture` whenever its answer has `artifact`, including an inline answer about an artifact released during the read (TC-058). An answer refused as expired, corrupt or unavailable carries no `artifact` and no capture. The capture's `cache_status` is the one recorded when it was made and its `media_type` is the artifact's. Access is unchanged: an artifact the caller may not read is `not_found`, with no capture.
 
 The canonical TOOL_SCHEMAS.json incorporates this amendment: a `CaptureBrowser` definition (`browser_session_id` required, `page_state_id` optional, both 1–512 characters), `Capture.browser`, and `artifact_get_result.capture`. 33 public tools; 129 shared definitions.
+
+## TC-062: `web_open` routing and browser rendering
+
+**Status:** Accepted (maintainer, 2026-12-07). **Authority:** AD-374, AD-377–379, AD-390, AD-397, AD-412, AD-429, AD-436; TC-016, TC-059, TC-061.
+
+This is an additive amendment to wire contract 1.0 and to TC-016. It adds the `browser_render` permission, the published rule by which `route: auto` escalates to a browser render, and the `retrieval_conditions` values that record a route decision. The `web_open` schemas change only as TC-063 states.
+
+**Permission.** `browser_render` is a permission name, not a tool, granted as `browser_authenticate` is (TC-059): in `credentials.*.permissions` or by an OAuth scope mapping, allowed by the `advanced` and `full` profiles and by a custom profile that lists it. It is implied neither by `web_open` nor by any browser tool permission. It is required for every browser route of `web_open`: `route: browser`, `render: true`, and the escalation of `route: auto`; it governs browser rendering inside other acquisition tools in the same way. `capabilities_get` reports capability `browser.render` as `enabled` or `disabled` for the caller, and capability `web_open.auto_render` as `enabled` when the operator setting `retrieval.auto_render` is on and `browser.render` is enabled for the caller, otherwise `disabled`. `limits.max_batch_items` reports the operator setting `retrieval.max_batch_urls`.
+
+**Requests and batches.** A request with more `urls` than `retrieval.max_batch_urls` is `invalid_request` naming the limit; nothing is truncated. `render: true` with `route: http` is `invalid_request`. `representation` defaults to `original`. Items are acquired in request order, at most `retrieval.batch_concurrency` at a time, and answered in request order whatever the order of completion; duplicate URLs are independent observations. One budget spans the call: every item and every escalation charges the same deadline and download allowance. An item started after the allowance is exhausted fails `resource_limit`; an item not started before the deadline is `timed_out`. The call is `completed` when every item completed, `partial` when some did, and `failed` when none did; an item's failure does not stop the other items.
+
+**Route resolution.** `route: http` uses direct HTTP only. `route: browser`, and `render: true` with `route: auto`, render in a browser: without `browser_render` the item fails `unauthorized`, and without an available browser provider it fails `provider_unavailable`, in both cases before anything is fetched. `route: auto` with `representation: image` renders in a browser when the caller holds `browser_render` and a browser provider is available, because a screenshot needs a rendered page. Otherwise `route: auto` uses direct HTTP first and escalates only under the auto rule. `representation: text` does not by itself cause escalation.
+
+**The auto rule.** An `auto` item escalates from its HTTP result to a browser render only when all of the following hold:
+
+1. The HTTP result is complete, its HTTP status is 2xx, and the media type of the received bytes is `text/html` or `application/xhtml+xml`.
+2. The HTTP result carries no issue of any kind. In particular `access_restricted`, `unauthorized`, `rate_limited`, TLS and other network failures, and HTTP 401, 403, 407 and 429 responses never escalate.
+3. No challenge marker was detected, unless the challenge policy lets the item through (TC-063).
+4. Parsing the first `retrieval.auto_render_inspect_bytes` of the HTML, without executing scripts or fetching anything, finds at least one `script` element and fewer than `retrieval.auto_render_max_text_chars` characters of visible text: text outside `script`, `style`, `noscript` and `template` elements, with whitespace collapsed.
+5. The operator setting `retrieval.auto_render` is on, the caller holds `browser_render`, and a browser provider is available.
+
+When 1 to 4 hold but 5 does not, the HTTP result is returned with an `unsupported_capability` issue saying that the page appears to need rendering and naming the missing condition: the permission, the browser provider or the operator setting. When an item escalates, the bytes of its HTTP attempt are discarded and the item reports the browser capture only. A render that fails after escalation is reported as that failure; the item never falls back to the discarded HTTP bytes.
+
+**HTTP route outputs.** A complete HTTP result is published as an `original` artifact with a capture of `method: http` and `cache_status: live`, so two live acquisitions of identical bytes have distinct capture IDs. `original` and `metadata` are satisfied by that artifact and its capture and artifact metadata. When the deployment does not produce `text`, `structured`, `html` or `image` from an HTTP original, the original is returned with an `unsupported_capability` issue saying the representation was not produced, and nothing is decoded or extracted. Provider outcomes keep their distinctions: an outage, an access restriction, a rate limit with `retry_after_ms` and a true empty body are answered differently.
+
+**Browser route outputs.** A render runs in a transient session (PC-029) with the operator's default identity profile, counted against the application's browser session limits, under the browser provider's own network scope and the write guard of TC-059. The session is never addressable by a browser tool and is closed before the answer is sent, also on failure or cancellation. The render waits for the bounded readiness of TC-019 and reports an incomplete render as `partial` with an issue. The rendered DOM is published as an `original` artifact (`text/html`) of a capture with `method: browser` and `cache_status: live`, whose `browser` object is as TC-061 states for transient renders. With `representation: text` the bounded rendered text is also returned inline as `content`; with `image` a PNG screenshot artifact is also published; with any other representation that the render does not produce, the DOM artifact is returned with an `unsupported_capability` issue. A render charges the call's deadline, and the bytes it captures (DOM and screenshot) to the call's download allowance; the page's own subresource traffic inside the browser is not metered against that allowance.
+
+**Freshness.** Without a retrieval cache, `default` and `fresh_independent` both perform a live acquisition, and `cache_only` and `revalidate` fail the item with `unsupported_capability` without any network or browser activity.
+
+**Recorded conditions.** The capture of an item records in `retrieval_conditions`: `redirected` when its final URL differs from its requested URL; `auto_escalated:script_shell` when rule 4 escalated an `auto` item; `auto_escalated:image_representation` when `representation: image` sent an `auto` item to the browser; and the challenge conditions of TC-063. The route actually used is the capture's `method`.
+
+## TC-063: Bot-detection challenges
+
+**Status:** Accepted (maintainer, 2026-12-07). **Authority:** AD-375, AD-376, AD-378, AD-397, AD-412, AD-436; TC-016, TC-059, TC-062.
+
+This is an additive amendment to wire contract 1.0. It adds the optional `challenges` property to `web_open_input`, `refuse` (the default) or `pass`, and the `browser_challenge` permission.
+
+**Detection.** Every `web_open` item is checked for a bot-detection challenge under every setting: the HTTP response's headers and the first `retrieval.auto_render_inspect_bytes` of its body, and the DOM of a browser render, are matched against Grenslan's published, versioned list of challenge markers. Markers match the headers, script sources and element structure of known challenge services, not prose, so a page that only discusses a challenge service is not taken for a challenge. The list does not recognize every challenge.
+
+**Policy.** Three layers decide whether an item may proceed through a challenge, each of which can only narrow the one above:
+
+1. the operator setting `retrieval.challenges`: `refuse` (the default), `allow_passive` or `allow_checkbox`;
+2. the `browser_challenge` permission, granted as `browser_render` is (TC-062) and implied by no other permission, `browser_render` included;
+3. the request's `challenges: pass`.
+
+`pass` is honored only when the operator setting is not `refuse` and the caller holds `browser_challenge`. Proceeding through a challenge also needs a browser render, and so `browser_render` and an available browser provider. An item whose request did not ask for `pass`, or whose `pass` is not honored, is handled as under `refuse`; when `pass` was asked for but not honored, the item's `access_restricted` issue names what was missing: the operator setting, `browser_challenge` or `browser_render`. `capabilities_get` reports capability `browser.challenge` as `enabled` when the caller holds `browser_challenge` and the operator setting is not `refuse`, otherwise `disabled`.
+
+**Refusing.** A challenge detected in an HTTP response prevents escalation, and a challenge detected in a rendered page ends the render. The item fails `access_restricted`, with a message saying the page presented an access challenge.
+
+**Passing.** When `pass` is honored, a challenge detected in the HTTP response of an `auto` item no longer prevents escalation (TC-062 rule 3); the other rules still apply. A browser render that finds a challenge waits, within the item's deadline and for at most `retrieval.challenge_wait_ms`, for the check to clear itself, re-checking the page without interacting with it. When no marker remains, the page then shown is captured and returned as the item's content. When markers remain at the end of the wait, the item fails `access_restricted`. `allow_checkbox` is accepted by configuration and behaves as `allow_passive` in `web_open`: no part of a challenge is clicked. A `route: http` item cannot wait for a check, so a challenge on it always fails the item `access_restricted`.
+
+**Provenance.** A challenge page is never published or returned as an item's content: an HTTP result that is a challenge page and is not escalated fails the item `access_restricted`. When an item carries a capture of a page on which a challenge was detected, its `retrieval_conditions` include `challenge_encountered` and either `challenge_cleared` or `challenge_not_cleared`.
+
+**Limits.** No CAPTCHA puzzle (image, audio or text) is solved under any setting. No setting switches provider or identity profile, or retries, to get past a challenge; the only route change it allows is the escalation of TC-062 rule 3. Credentialed logins remain TC-059. Access controls such as logins, paywalls and explicit denials, and operator network restrictions, are never circumvented.
+
+The canonical TOOL_SCHEMAS.json incorporates TC-062 and TC-063: the optional `challenges` property of `web_open_input` and the added references in the `web_open` tool record. 33 public tools; 129 shared definitions.
 
 ## Review record
 
@@ -631,5 +687,7 @@ The canonical TOOL_SCHEMAS.json incorporates this amendment: a `CaptureBrowser` 
 | TC-059 | User logins and the browser write guard amendment | Accepted |
 | TC-060 | Browser downloads amendment | Accepted |
 | TC-061 | Browser capture provenance amendment | Accepted |
+| TC-062 | `web_open` routing and browser rendering amendment | Accepted |
+| TC-063 | Bot-detection challenges amendment | Accepted |
 
-TC-057 adopts no new architecture decision or acceptance criterion. TC-058 is adopted with AD-435 and acceptance criteria T-508–513, in Architecture Revision 15, Checkpoint 014 (contract revision 08). TC-059 and TC-060 are additive amendments to wire contract 1.0 and adopt no new architecture decision or acceptance criterion; contract revision 09, approved by the maintainer on 2026-12-07, adopts them. TC-061 is an additive amendment to wire contract 1.0 and adopts no new architecture decision or acceptance criterion; contract revision 10, approved by the maintainer on 2026-12-07, adopts it. No runtime conformance tests have been executed by this contract. This revision is the adopted Tool Contract implementation baseline; no architecture acceptance test has been executed.
+TC-057 adopts no new architecture decision or acceptance criterion. TC-058 is adopted with AD-435 and acceptance criteria T-508–513, in Architecture Revision 15, Checkpoint 014 (contract revision 08). TC-059 and TC-060 are additive amendments to wire contract 1.0 and adopt no new architecture decision or acceptance criterion; contract revision 09, approved by the maintainer on 2026-12-07, adopts them. TC-061 is an additive amendment to wire contract 1.0 and adopts no new architecture decision or acceptance criterion; contract revision 10, approved by the maintainer on 2026-12-07, adopts it. TC-062 and TC-063 are additive amendments to wire contract 1.0, adopted with AD-436 and acceptance criteria T-521 and T-522 in Architecture Revision 20, Checkpoint 019 (contract revision 11, approved by the maintainer on 2026-12-07). No runtime conformance tests have been executed by this contract. This revision is the adopted Tool Contract implementation baseline; no architecture acceptance test has been executed.

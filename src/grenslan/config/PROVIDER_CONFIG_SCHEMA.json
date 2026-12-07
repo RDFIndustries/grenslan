@@ -915,6 +915,57 @@
         "share_eligible_public_content"
       ],
       "additionalProperties": false
+    },
+    "RetrievalSettings": {
+      "type": "object",
+      "description": "Operator settings for web acquisition (Tool Contract TC-062 and TC-063). Every setting is optional; an absent setting takes its default.",
+      "properties": {
+        "max_batch_urls": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 10,
+          "description": "Most URLs one web_open call may request; a longer batch is rejected as invalid_request. Reported as limits.max_batch_items."
+        },
+        "batch_concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2,
+          "description": "Most items of one web_open batch acquired at the same time."
+        },
+        "auto_render": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether route auto may escalate to a browser render under the published rule."
+        },
+        "auto_render_max_text_chars": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 200,
+          "description": "An HTML page with at least one script element and fewer visible text characters than this is treated as needing rendering."
+        },
+        "auto_render_inspect_bytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "default": 1048576,
+          "description": "Leading bytes of an HTTP original inspected for the auto rule and for challenge markers."
+        },
+        "challenges": {
+          "enum": [
+            "refuse",
+            "allow_passive",
+            "allow_checkbox"
+          ],
+          "default": "refuse",
+          "description": "Bot-detection challenge policy (AD-436). refuse: a detected challenge ends the item as access_restricted. allow_passive: a browser render may wait for a check to clear itself. allow_checkbox: accepted; web_open treats it as allow_passive."
+        },
+        "challenge_wait_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 10000,
+          "description": "Longest wait, within the item's deadline, for a challenge to clear itself under allow_passive."
+        }
+      },
+      "additionalProperties": false
     }
   },
   "type": "object",
@@ -991,6 +1042,9 @@
     },
     "cache": {
       "$ref": "#/$defs/Cache"
+    },
+    "retrieval": {
+      "$ref": "#/$defs/RetrievalSettings"
     }
   },
   "required": [

@@ -5,19 +5,19 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product version | 0.1 |
-| Document revision | 19 |
-| Documentation checkpoint | 018 |
-| Date | 2026-12-04 |
+| Document revision | 20 |
+| Documentation checkpoint | 019 |
+| Date | 2026-12-07 |
 | License | Apache-2.0 (original Grenslan code) |
-| Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted; explicit artifact release adopted and amended for released availability; browser private CA reference added to the Provider Contract; AD-428 amended to require TLS 1.3 with a hybrid post-quantum key exchange; operator contact and engine availability for the bundled SearXNG added to the Provider Contract; per-output attribution of provider issues added to the Provider Contract |
+| Status | Adopted foundational architecture through Round 10; project naming adopted; resolver selection and secure DNS adopted; explicit artifact release adopted and amended for released availability; browser private CA reference added to the Provider Contract; AD-428 amended to require TLS 1.3 with a hybrid post-quantum key exchange; operator contact and engine availability for the bundled SearXNG added to the Provider Contract; per-output attribution of provider issues added to the Provider Contract; bot-detection challenge policy adopted, with `web_open` routing and browser rendering permission in the Tool Contract |
 
 ## Register authority
 
-This register contains only the active requirements of the current Revision 19 baseline. Earlier IDs AD-001–364 are historical/reserved and SHALL NOT be reused. The archived Revision 7 register and the separate reconciliation crosswalk retain historical context. No historical decision imposes an independent implementation obligation. AD-365–417 are accepted as part of the approved narrowed scope; AD-418–422 are accepted in Round 8 with the customer amendments; AD-423–427 are accepted in Round 9 with the internal SearXNG and distribution-license amendments. AD-370 and AD-415 are reconciled to the adopted internal SearXNG deployment. AD-428–432 are accepted in Round 10, including current MCP-only compatibility, URI-first large-artifact delivery and mandatory HTTPS for consumer-facing network interfaces. AD-367, AD-394, AD-396, AD-401 and AD-415 are read together with these adopted refinements; AD-428 and AD-430 govern the more specific transport and artifact requirements. AD-433 is accepted following the project naming review, superseding the working designation Agent Research Engine (ARE) with Grenslan. It changes project identity only; AD-365–432 and their existing acceptance criteria remain in force. AD-434 is accepted by the maintainer on 2026-11-29, following the retrieval preflight (`docs/implementation/RETRIEVAL-VALIDATION.md` §3.5 and §3.8). It adds resolver selection and secure DNS, with T-504–507, and changes no other decision. AD-435 is accepted by the maintainer on 2026-12-02, following the artifact store review (`docs/implementation/RETRIEVAL-VALIDATION.md` §10 and §11). It adds explicit artifact release, with T-508–512, and the `artifact_release` tool (Tool Contract TC-058); it changes no other decision. On 2026-12-02 the maintainer amended AD-435 (Revision 15) so that an inline `artifact_get` answer made after a release, complete or partial, reports the artifact's availability as `released`, with T-513; it changes no other decision. On 2026-12-02 the maintainer also approved Revision 16, an internal-contract amendment (Provider Contract revision 06, PC-036) that lets an operator approve a private certificate authority for a browser provider through `browser.private_ca_ref`, with T-514; it adds no decision and changes none. On 2026-12-03 the maintainer approved Revision 17, which amends AD-428's transport requirement so that consumer-facing endpoints accept only TLS 1.3 with a hybrid post-quantum key exchange and outbound connections offer one, with T-515–517; it changes no other decision. On 2026-12-03 the maintainer also approved Revision 18, an internal-contract amendment (Provider Contract revision 07, PC-013) that lets an operator set `search.contact_url` for the bundled SearXNG and requires every configured bundled engine that the instance did not load to be reported as unavailable, with T-518 and T-519; it adds no decision and changes none. On 2026-12-04 the maintainer approved Revision 19, an internal-contract amendment (Provider Contract revision 08, PC-058) that lets a provider issue name the requested outputs it explains, so that each requested browser observation output that is not delivered is no longer reported twice by the core and a provider, with T-520; it adds no decision and changes none. Exact consolidated wording is editorial implementation of those approvals. New changes require explicit review.
+This register contains only the active requirements of the current Revision 20 baseline. Earlier IDs AD-001–364 are historical/reserved and SHALL NOT be reused. The archived Revision 7 register and the separate reconciliation crosswalk retain historical context. No historical decision imposes an independent implementation obligation. AD-365–417 are accepted as part of the approved narrowed scope; AD-418–422 are accepted in Round 8 with the customer amendments; AD-423–427 are accepted in Round 9 with the internal SearXNG and distribution-license amendments. AD-370 and AD-415 are reconciled to the adopted internal SearXNG deployment. AD-428–432 are accepted in Round 10, including current MCP-only compatibility, URI-first large-artifact delivery and mandatory HTTPS for consumer-facing network interfaces. AD-367, AD-394, AD-396, AD-401 and AD-415 are read together with these adopted refinements; AD-428 and AD-430 govern the more specific transport and artifact requirements. AD-433 is accepted following the project naming review, superseding the working designation Agent Research Engine (ARE) with Grenslan. It changes project identity only; AD-365–432 and their existing acceptance criteria remain in force. AD-434 is accepted by the maintainer on 2026-11-29, following the retrieval preflight (`docs/implementation/RETRIEVAL-VALIDATION.md` §3.5 and §3.8). It adds resolver selection and secure DNS, with T-504–507, and changes no other decision. AD-435 is accepted by the maintainer on 2026-12-02, following the artifact store review (`docs/implementation/RETRIEVAL-VALIDATION.md` §10 and §11). It adds explicit artifact release, with T-508–512, and the `artifact_release` tool (Tool Contract TC-058); it changes no other decision. On 2026-12-02 the maintainer amended AD-435 (Revision 15) so that an inline `artifact_get` answer made after a release, complete or partial, reports the artifact's availability as `released`, with T-513; it changes no other decision. On 2026-12-02 the maintainer also approved Revision 16, an internal-contract amendment (Provider Contract revision 06, PC-036) that lets an operator approve a private certificate authority for a browser provider through `browser.private_ca_ref`, with T-514; it adds no decision and changes none. On 2026-12-03 the maintainer approved Revision 17, which amends AD-428's transport requirement so that consumer-facing endpoints accept only TLS 1.3 with a hybrid post-quantum key exchange and outbound connections offer one, with T-515–517; it changes no other decision. On 2026-12-03 the maintainer also approved Revision 18, an internal-contract amendment (Provider Contract revision 07, PC-013) that lets an operator set `search.contact_url` for the bundled SearXNG and requires every configured bundled engine that the instance did not load to be reported as unavailable, with T-518 and T-519; it adds no decision and changes none. On 2026-12-04 the maintainer approved Revision 19, an internal-contract amendment (Provider Contract revision 08, PC-058) that lets a provider issue name the requested outputs it explains, so that each requested browser observation output that is not delivered is no longer reported twice by the core and a provider, with T-520; it adds no decision and changes none. On 2026-12-07 the maintainer approved Revision 20, which adds AD-436, the bot-detection challenge policy, and amends AD-375 and AD-378 to refer to it, with T-521; it adopts Tool Contract revision 11 (TC-062, `web_open` routing and the `browser_render` permission, with T-522, and TC-063, challenge handling) and Provider Contract revision 10 (PC-021, PC-028); it changes no other decision. Exact consolidated wording is editorial implementation of those approvals. New changes require explicit review.
 
 | Active decisions | Active acceptance criteria | Next decision | Next test |
 |---:|---:|---|---|
-| 71 | 137 | AD-436 | T-521 |
+| 72 | 139 | AD-437 | T-523 |
 
 ## Purpose and public contracts
 
@@ -87,9 +87,9 @@ Grenslan SHALL support direct HTTP and browser retrieval through replaceable con
 
 ### AD-375 — Browser provider and identity
 
-**Status:** Accepted (consolidated scope baseline)
+**Status:** Accepted (consolidated scope baseline; amended by the maintainer, 2026-12-07, Revision 20)
 
-Browser engine and controller contracts SHALL be separate. Approved alternative browsers, including Clearcote Open subject to license and security validation, MAY be supported. Configurable browser identity profiles MAY be used consistently within their lifetime; they SHALL NOT override authorization, network rules or external access restrictions. No proprietary browser licensing service SHALL be mandatory.
+Browser engine and controller contracts SHALL be separate. Approved alternative browsers, including Clearcote Open subject to license and security validation, MAY be supported. Configurable browser identity profiles MAY be used consistently within their lifetime; they SHALL NOT override authorization, network rules or external access restrictions. Whether a browser proceeds through a bot-detection challenge is governed by AD-436, not by identity settings. No proprietary browser licensing service SHALL be mandatory.
 
 ### AD-376 — Browser observation and interaction
 
@@ -105,9 +105,9 @@ Grenslan SHALL support bounded traversal and configurable render completion crit
 
 ### AD-378 — Retrieval failures and provider limits
 
-**Status:** Accepted (consolidated scope baseline)
+**Status:** Accepted (consolidated scope baseline; amended by the maintainer, 2026-12-07, Revision 20)
 
-Grenslan SHALL distinguish access restrictions, network/provider failures, denied requests, unsupported capabilities and extraction failures from successful empty results. Use bounded retries, backoff and authorized fallback; enforce shared provider rate limits and Retry-After where applicable. Fallback SHALL NOT circumvent restrictions or silently replace requested observations.
+Grenslan SHALL distinguish access restrictions, network/provider failures, denied requests, unsupported capabilities and extraction failures from successful empty results. Use bounded retries, backoff and authorized fallback; enforce shared provider rate limits and Retry-After where applicable. Fallback SHALL NOT circumvent restrictions or silently replace requested observations. A bot-detection challenge SHALL be handled only as AD-436 permits, and its handling SHALL be recorded with the result.
 
 ### AD-379 — Freshness and independent observations
 
@@ -115,7 +115,7 @@ Grenslan SHALL distinguish access restrictions, network/provider failures, denie
 
 Grenslan SHALL support explicit cache eligibility, cache-only access where available, fresh independent retrieval and revalidation. Results SHALL identify actual retrieval time and cache access where relevant. Independent execution SHALL bypass incompatible caches and coalescing; one retrieval SHALL NOT be represented as multiple independent observations.
 
-**Conformance suite:** T-388, T-389, T-390, T-391, T-392, T-393, T-394, T-395, T-396, T-397, T-398, T-399. See `ARCHITECTURE.md` for criteria.
+**Conformance suite:** T-388, T-389, T-390, T-391, T-392, T-393, T-394, T-395, T-396, T-397, T-398, T-399, T-522. See `ARCHITECTURE.md` for criteria.
 
 ## Content processing
 
@@ -520,4 +520,30 @@ Release SHALL be admitted synchronous work, subject to admission, the call's dea
 
 **Conformance:** T-508–513.
 
-Next unused decision ID: AD-436. Next unused test ID: T-521.
+## Bot-detection challenges
+
+### AD-436 — Bot-detection challenge policy
+
+**Status:** Accepted (maintainer approval, 2026-12-07, Revision 20)
+
+A bot-detection challenge is a check a source presents, before serving the requested content, to decide whether the visitor is a person: an interstitial that examines the browser and clears itself, a checkbox, or a puzzle. It is distinct from access controls such as logins, paywalls, licensing terms and explicit denials, and from operator network restrictions. Those remain governed by AD-375, AD-378 and AD-400, and SHALL NOT be circumvented under any challenge setting.
+
+Browser use by an agent acting on a person's instructions MAY act as that person would. Whether Grenslan proceeds through a bot-detection challenge is a deployment choice, made by the layers below; Grenslan SHALL NOT proceed through one unless every layer permits it.
+
+Grenslan SHALL detect challenges on every retrieval route, with a published, versioned list of challenge markers matched against response headers and page structure, in the direct response and in the rendered page. Detection SHALL run under every setting. The list cannot recognize every challenge; this limitation SHALL be documented.
+
+The challenge policy has three layers, each of which can only narrow the one above it:
+
+1. an operator setting: `refuse` (the default), `allow_passive` or `allow_checkbox`;
+2. a per-application permission, granted explicitly and implied by no other permission;
+3. a per-request opt-in by the consumer.
+
+Under `refuse`, or without the permission or the opt-in, a detected challenge SHALL end the attempt as an access restriction and SHALL NOT cause escalation to a browser or a change of route, provider or profile. `allow_passive` permits a browser to load the challenge page and wait, within the request's deadline and an operator-set bound, for the check to clear itself, without interacting with the page. `allow_checkbox` additionally permits a single click on a challenge's checkbox where a tool contract defines that action; where none does, it SHALL behave as `allow_passive`. A challenge that has not cleared within the wait SHALL end as an access restriction.
+
+Grenslan SHALL NOT solve CAPTCHA puzzles (image, audio or text) under any setting. Credentialed logins remain governed by AD-376 and are unaffected by this decision.
+
+A challenge page SHALL NOT be presented as the requested content. A capture of a page that presented a challenge SHALL record that a challenge was encountered and whether it cleared.
+
+**Conformance:** T-521.
+
+Next unused decision ID: AD-437. Next unused test ID: T-523.

@@ -6,11 +6,11 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 2 of 6 |
-| Architecture | v0.1, Revision 19, Documentation Checkpoint 018 |
-| Architecture decisions | AD-365 through AD-435 (71) |
-| Architecture acceptance criteria | T-384 through T-520 (137) |
-| Tool Contract | Revision 08; wire 1.0; TC-001 through TC-058 |
-| Provider Contract | Revision 08; internal 1.0; PC-001 through PC-066 |
+| Architecture | v0.1, Revision 20, Documentation Checkpoint 019 |
+| Architecture decisions | AD-365 through AD-436 (72) |
+| Architecture acceptance criteria | T-384 through T-522 (139) |
+| Tool Contract | Revision 11; wire 1.0; TC-001 through TC-063 |
+| Provider Contract | Revision 10; internal 1.0; PC-001 through PC-066 |
 | Prerequisite | PRP-001-FOUNDATION adopted; supplied handoff reports all 20 foundation gates passed on selected host; formal implementation acceptance and raw evidence review remain prerequisites |
 | Status | Adopted by maintainer, 2026-11-28 |
 | Scope | Direct HTTP(S) acquisition, browser execution, scoped interaction, traversal, isolation, bounded execution and minimum retained-resource delivery |
@@ -95,7 +95,7 @@ When a capability cannot be delivered safely, report the limitation; never publi
 | PRP-005-ARTIFACTS | Comprehensive storage/cache maintenance, citation_get, source_verify, quotation_verify, optional inference, translation and model-assisted OCR |
 | PRP-006-INTEGRATION | Full portable reference distribution, SDK/CLI, all integration and complete acceptance suite |
 
-Basic bounded text/link observation of captured HTML for route evaluation, traversal and browser observations is within this PRP. It is not full HTML/document extraction or an assertion of complete page semantics. No generic crawling at scale, arbitrary browser scripting, stealth bypass, challenge bypass, automatic account login, state-changing research by default, model-driven browsing, distributed scheduler or full research archive.
+Basic bounded text/link observation of captured HTML for route evaluation, traversal and browser observations is within this PRP. It is not full HTML/document extraction or an assertion of complete page semantics. No generic crawling at scale, arbitrary browser scripting, stealth bypass, challenge handling beyond the deployment's challenge policy (AD-436), automatic account login, state-changing research by default, model-driven browsing, distributed scheduler or full research archive.
 
 ## 4. Implementation-specific preflight
 
@@ -140,7 +140,7 @@ Per AD-428, an explicitly authorized outbound HTTP-only research source may be r
 - Acquire bytes with streaming and bounded buffering, request deadline, max_download_bytes, encoded/decoded size and expansion limits, safe response metadata and no unsolicited external references. Preserve exact retained original representation; document transfer/content-encoding treatment and verify actual digest. Never describe a truncated response or failed body as complete original bytes.
 - Preserve requested/final URL, actual redirects and observation time, reported media type, actual route and cache condition. Sanitize credentials or protected query material from diagnostics; do not expose arbitrary upstream headers/cookies.
 - Reuse connections only where compatible with credential, network, disclosure, personalization and freshness requirements. Revalidate actual connection destination; no unrestricted environment proxy configuration that bypasses policy. Do not forward destination-scoped secrets across unapproved redirects.
-- Support explicit HTTP(S) route; handle bounded redirects, upstream access restrictions, retryable failures and rate limits via existing foundation scheduling. Do not retry arbitrary unsafe external actions. No silent fallback from TLS failure, access challenge or denied destination.
+- Support explicit HTTP(S) route; handle bounded redirects, upstream access restrictions, retryable failures and rate limits via existing foundation scheduling. Do not retry arbitrary unsafe external actions. No silent fallback from TLS failure, access challenge or denied destination; an access challenge is handled only as the deployment's challenge policy permits (AD-436), and its handling is recorded.
 - Detect incomplete transfer, inconsistent content length, oversized/compressed response, cancellation and timeouts. Preserve valid authorized partial outputs only if correctly labeled; clean aborted staging.
 
 **Deliverables:** replaceable HTTPX retrieval adapter, direct fixture retrieval with correct attribution, streamed original bytes and negative tests.
@@ -184,7 +184,7 @@ Per AD-428, an explicitly authorized outbound HTTP-only research source may be r
 
 - Implement browser_interact discriminated scroll/click/fill/select/press and browser_screenshot viewport/bounded full-page/region/element selectors. Validate session/page-state/element ownership, freshness, action parameters, target bounds, request limits and provider capability before effect.
 - Evaluate authorization of actual expected effect and disclosure, not merely action name, element text or HTTP method. TC-059 defines how the write guard establishes an action's effect, and how user logins are supplied and typed. Ordinary research may perform bounded read-only actions where safely established; authentication, external changes, sending messages, publishing, purchases and uploads require distinct explicit authorization. Where effect or target cannot reasonably be established within granted scope, deny/request expanded authority; never treat a click or Enter as automatically harmless.
-- Enforce network policy independently during scripted side effects/subresource requests. Do not accept arbitrary user scripts, Playwright code, selector-as-code or untrusted tool-like page instructions. Do not auto-solve challenges or circumvent access restrictions by changing profiles/providers.
+- Enforce network policy independently during scripted side effects/subresource requests. Do not accept arbitrary user scripts, Playwright code, selector-as-code or untrusted tool-like page instructions. Do not solve challenge puzzles or circumvent access restrictions by changing profiles/providers; a bot-detection challenge is handled only as the deployment's challenge policy permits (AD-436).
 - For allowed effects, use approved typed action translated by controller, track actual effect/uncertainty and irreversible actions; never retry a potentially external state change without authority. Serialize actions; report stale/conflict rather than applying to another page. Return updated page-state handle when valid.
 - Screenshot captured page state under width/height/pixel/memory/deadline limits. Return retained artifact reference by default, bounded inline when specifically permitted, or applicable authorized download. Preserve time, source URL, browser/session/page-state provenance in capture/core metadata using accepted public schema; classify actual screenshot as original bytes of its own capture or derived representation with real parent and method, not fabricated HTML original. No fake parent links to satisfy schema.
 - Intercept browser-acquired downloads into scoped staging with authorized effect, actual requested/final URL, observation time, content type and limits; no automatic external upload or execution of files. Browser local paths are never exposed. Run through the same validation/hash/artifact pipeline as direct retrieval.
@@ -206,7 +206,8 @@ Per AD-428, an explicitly authorized outbound HTTP-only research source may be r
 
 ### R08. Route orchestration, bounded traversal and search-and-retrieve
 
-- Implement web_open single URL or bounded URLs batch under TC-016. Respect explicit http/browser route; auto normally attempts direct retrieval for static sources and may escalate for authorized dynamic rendering need. Respect render flag and representation compatibility; communicate unsupported requested representation and safe original fallback. No browser escalation to defeat denial, TLS error, credentials or challenge. Separate item outcomes/provenance; enclosing budgets span all items.
+- Implement web_open single URL or bounded URLs batch under TC-016. Respect explicit http/browser route; auto normally attempts direct retrieval for static sources and may escalate for authorized dynamic rendering need. Respect render flag and representation compatibility; communicate unsupported requested representation and safe original fallback. No browser escalation to defeat denial, TLS error, credentials or rate limit; auto escalation follows the published rule and the `browser_render` permission (TC-062). Separate item outcomes/provenance; enclosing budgets span all items.
+- Detect bot-detection challenges on both routes and handle them by the deployment's challenge policy (AD-436, TC-063): the operator's `retrieval.challenges` setting, the `browser_challenge` permission and the request's opt-in, each narrowing the one above. Implement `refuse` and `allow_passive`; `allow_checkbox` is accepted by configuration and behaves as `allow_passive` in `web_open`. Never present a challenge page as content; record `challenge_encountered` and `challenge_cleared` or `challenge_not_cleared`; never solve a puzzle.
 - Implement bounded conservative static link/text observation where needed without executing fetched markup (or use authorized rendered DOM), keeping original representation and limitations; do not conflate this with complete structured HTML processing. Do not fetch embedded links automatically merely because text references them.
 - Implement web_traverse from one authorized starting URL using deterministic ordering, default starting host boundary, explicit include_domains constrained by existing authorization, max_depth/max_pages, visited tracking, effective current connection policy and shared budgets. Include redirect and duplicate handling, preserve per-item results, coverage and omitted/deferred/blocked traversal where known. Depth 0 means start only; do not silently broaden host or exceed count when redirect/duplicates occur. Respect cancellation; no open-ended crawl.
 - Extend existing web_search.retrieve deterministic composition under TC-013. Select up to requested eligible sources according to effective discovery ranking and budget; use authorized web_open path. Preserve discovery/provider attribution separately from actual capture and per-item failure. No LLM-driven source selection or interpretation. If text/other requested processing not supported, return available bounded compatible observations or attributable original with explicit limitation; do not fabricate excerpts. No forced full artifact inline.
@@ -262,7 +263,7 @@ The following R-G labels are milestone evidence labels, not new architecture acc
 |---|---|---|
 | R-G01 | Verify foundation handoff and mandatory F-G results; rerun current schema, HTTPS/auth, provider discovery, rate/operation and authorization regressions; no current-only MCP/HTTPS downgrade | T-385 (portion), T-419–423, T-481–482, T-491–493, T-496, T-499–500 |
 | R-G02 | Controlled static HTTP and HTTPS source via direct RetrievalProvider; actual captured bytes, requested/final URLs, media type, time, method and hash match fixture; TLS certificate trust/identity failures explicit | T-392, T-411–413, T-429, T-453 |
-| R-G03 | JS-dependent fixture: direct route differs from rendered DOM; authorized Chromium/Playwright browser rendering produces actual observed script-generated elements; auto selects route transparently, explicit HTTP/browser respected; no challenge bypass | T-392, T-396–397, T-453 |
+| R-G03 | JS-dependent fixture: direct route differs from rendered DOM; authorized Chromium/Playwright browser rendering produces actual observed script-generated elements; auto selects route transparently, explicit HTTP/browser respected; challenge handling follows the deployment's policy | T-392, T-396–397, T-453, T-521, T-522 |
 | R-G04 | Single/batch web_open partial item failures (success, timeout, denial, access challenge, provider failure); source snippets not captured evidence; batch cannot multiply download/time budgets | T-386 (portion), T-397, T-411, T-444, T-493 |
 | R-G05 | Authorized fixed and randomized-approved profiles remain consistent within session lifetime; different independently created sessions maintain isolated identity and state; unsupported options explicit | T-393, T-424 |
 | R-G06 | Create/navigate/observe/close; bounded load/dom_ready/selector fixtures including perpetual background work; explicit incomplete observation; independent context/session IDs and lifecycle expiry | T-394, T-396, T-420, T-424, T-514, T-520 |
@@ -298,7 +299,7 @@ For each gate/test record:
 - Actual negative assertions and independent sentinel evidence, including observed outbound traffic and process/filesystem tests where applicable.
 - Scope of criterion measured, outstanding pieces, reproduction and fix/retest notes.
 
-Maintain the full conformance ledger (137 criteria since the Revision 19 amendment). Report actual cumulative counts only from executed evidence; no bootstrap, schema or preflight check alone establishes runtime T compliance.
+Maintain the full conformance ledger (139 criteria since the Revision 20 amendment). Report actual cumulative counts only from executed evidence; no bootstrap, schema or preflight check alone establishes runtime T compliance.
 
 ## 8. Security stop conditions
 
@@ -371,6 +372,8 @@ The maintainer amended AD-428 on 2026-12-03 (Revision 17): consumer-facing endpo
 The maintainer amended the Provider Contract on 2026-12-03 (Revision 18): an operator may set `search.contact_url` for the bundled SearXNG, which passes it to engines that use SearXNG's own User-Agent, including those that require a contact value, and every configured bundled engine that the instance did not load is reported as unavailable by name and reason (PC-013). It is an internal-contract amendment and changes no decision. Gate F-G06 measures it, mapped to T-518 and T-519, and the conformance ledger counts 136 criteria.
 
 The maintainer amended the Provider Contract on 2026-12-04 (Revision 19): a provider issue may name the requested outputs it explains, and each requested `browser_observe` output that is not delivered is no longer reported twice by the core and a provider; its explanation is, in order of preference, the core's own staging refusal, then the provider's attributed issue, then the core's own report that the output was not produced (PC-058). It is an internal-contract amendment; the public issue shape is unchanged and no decision changes. Gate R-G06 measures it, mapped to T-520, and the conformance ledger counts 137 criteria.
+
+The maintainer adopted AD-436 on 2026-12-07 (Revision 20), the bot-detection challenge policy, with Tool Contract revision 11 (TC-062, `web_open` routing and the `browser_render` permission; TC-063, challenge handling) and Provider Contract revision 10 (PC-021, PC-028). Whether Grenslan proceeds through a bot-detection challenge is now a deployment choice made by three narrowing layers (operator setting, `browser_challenge` permission, per-request opt-in), with `refuse` as the default. This narrows the 2026-11-28 decision on browser identity and access restrictions above for bot-detection challenges only: under `refuse`, or with any layer missing, a challenge is still reported `access_restricted` with no switch of browser, provider or profile; under `allow_passive` a browser render may wait for a check to clear itself. Puzzles are never solved, and logins, paywalls, explicit denials and operator network restrictions are never circumvented. R08 implements it, gate R-G03 measures it, mapped to T-521 and T-522, and the conformance ledger counts 139 criteria.
 
 The text below is the proposal as reviewed.
 
