@@ -46,6 +46,7 @@ Notes:
 - **User:** the image runs as uid and gid 10001. Mounted files must be readable by that user.
 - **Ports:** publish 8443 only where consumers should reach it. Nothing else listens: SearXNG and its egress proxy use owner-only Unix sockets in a private directory under `/tmp`.
 - **Docker socket:** do not mount it, or any other host control interface.
+- **Temporary space:** the artifact store and each browser session's downloads live under `/tmp`. The 64 MiB tmpfs above suits search and small retrievals only. With a browser provider that keeps downloads, mount `/tmp` on disk (a volume) or size the tmpfs for the downloads as well as for `cache.max_artifact_bytes`; a kept download is briefly held twice. See `docs/implementation/SERVICE-CONFIGURATION.md` §7c-1.
 
 ### Why the seccomp profile is needed
 
