@@ -5,12 +5,12 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Architecture baseline | v0.1, Revision 19, Checkpoint 018 |
-| Contract revision | 08 |
-| Review round | TC-5, TC-057 and TC-058 amendments |
-| Status | Adopted: TC-001 through TC-058 |
-| Date | 2026-12-02 |
+| Contract revision | 09 |
+| Review round | TC-5 and TC-057 through TC-060 amendments |
+| Status | Adopted: TC-001 through TC-060 |
+| Date | 2026-12-07 |
 
-This is the adopted public Tool Contract. It consolidates the accepted common, discovery, web retrieval, browser, document, image, delivery, verification and operation decisions. It does not replace the adopted architecture or decision register or claim conformance. TC identifiers track contract refinements; they do not consume architecture decision IDs. Examples in TC-001 through TC-046 are historical illustrations of accepted direction; the companion machine-readable registry TOOL_SCHEMAS.json and TC-5, TC-057 and TC-058 semantic rules govern exact wire details. Service implementation remains gated by the adopted Master PRP, including Provider Contract and PRP-001 approval.
+This is the adopted public Tool Contract. It consolidates the accepted common, discovery, web retrieval, browser, document, image, delivery, verification and operation decisions. It does not replace the adopted architecture or decision register or claim conformance. TC identifiers track contract refinements; they do not consume architecture decision IDs. Examples in TC-001 through TC-046 are historical illustrations of accepted direction; the companion machine-readable registry TOOL_SCHEMAS.json and TC-5 and TC-057 through TC-060 semantic rules govern exact wire details. Service implementation remains gated by the adopted Master PRP, including Provider Contract and PRP-001 approval.
 
 ## TC-001: MCP protocol and transport
 
@@ -619,4 +619,4 @@ The canonical TOOL_SCHEMAS.json incorporates this amendment: a `BrowserDownload`
 | TC-059 | User logins and the browser write guard amendment | Accepted |
 | TC-060 | Browser downloads amendment | Accepted |
 
-TC-057 adopts no new architecture decision or acceptance criterion. TC-058 is adopted with AD-435 and acceptance criteria T-508–513, in Architecture Revision 15, Checkpoint 014 (contract revision 08). No runtime conformance tests have been executed by this contract. This revision is the adopted Tool Contract implementation baseline; no architecture acceptance test has been executed.
+TC-057 adopts no new architecture decision or acceptance criterion. TC-058 is adopted with AD-435 and acceptance criteria T-508–513, in Architecture Revision 15, Checkpoint 014 (contract revision 08). TC-059 and TC-060 are additive amendments to wire contract 1.0 and adopt no new architecture decision or acceptance criterion; contract revision 09, approved by the maintainer on 2026-12-07, adopts them. No runtime conformance tests have been executed by this contract. This revision is the adopted Tool Contract implementation baseline; no architecture acceptance test has been executed.

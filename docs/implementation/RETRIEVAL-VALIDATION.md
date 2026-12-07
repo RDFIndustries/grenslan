@@ -2399,7 +2399,7 @@ This package lets `browser_interact` and `browser_navigate` keep the files a pag
 - Downloads started in a popup are captured.
 - Decision C of §7 is amended: `downloads/` is a directory in the worker's directory, owner-only (0700), mounted `noexec,nosuid,nodev`, not an in-memory tmpfs of the worker. It is on whatever storage backs the service's temporary directory (`SERVICE-CONFIGURATION.md` 7c-1).
 - A first navigation that only downloads answers without `page`.
-- TC-060 and the provider wording were added without a Tool Contract revision bump, as in `d8a9467`. Whether to bump is the maintainer's decision.
+- Tool Contract revision 09, approved by the maintainer on 2026-12-07, adopts TC-059 and TC-060. Wire contract 1.0 is unchanged: both amendments are additive.
 
 ### 21.2 What was built
 
