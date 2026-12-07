@@ -47,6 +47,8 @@ import anyio
 from grenslan import __version__
 from grenslan.browser.controller import (
     CONTROLLER_ID,
+    DEFAULT_MAX_ACTION_BYTES,
+    DEFAULT_MAX_DOWNLOADS_PER_ACTION,
     SUPPORTED_ENGINES,
     SUPPORTED_PROFILE_PROPERTIES,
     PlaywrightController,
@@ -539,11 +541,6 @@ class BrowserProvider:
         return identity_problem(profile.user_agent or observed.user_agent, observed)
 
 
-# Defaults for the optional browser settings of the same names.
-DEFAULT_MAX_DOWNLOADS_PER_ACTION = 8
-DEFAULT_MAX_ACTION_BYTES = 256 * 1024**2
-
-
 def create(instance: InstanceSettings) -> BrowserProvider:
     if instance.secret is not None or "credential_ref" in instance.settings:
         raise ConfigurationProblem("/credential_ref", "the browser provider does not send credentials")
@@ -583,6 +580,7 @@ def create(instance: InstanceSettings) -> BrowserProvider:
         screenshot_max=worker_settings.screenshot_max,
         max_screenshot_pixels=int(settings["max_screenshot_pixels"]),
         max_downloads_per_action=int(settings.get("max_downloads_per_action", DEFAULT_MAX_DOWNLOADS_PER_ACTION)),
+        max_action_bytes=worker_settings.max_bytes,
     )
     return BrowserProvider(
         settings=settings,

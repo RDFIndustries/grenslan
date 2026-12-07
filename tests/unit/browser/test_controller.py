@@ -9,14 +9,17 @@ from __future__ import annotations
 import asyncio
 import subprocess
 import sys
+import tempfile
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from download_fakes import FakeDownload, Staging
 
 from grenslan.browser.controller import (
     _CALL_FAILED,
@@ -24,11 +27,13 @@ from grenslan.browser.controller import (
     BOX_FAILED_MESSAGE,
     CDP_CLEANUP_S,
     CONTROLLER_ID,
+    DEFAULT_MAX_ACTION_BYTES,
     ERROR_PAGE_WAIT_S,
     IDENTITY_URL,
     LOGIN_DOM_MESSAGE,
     LOGIN_SCREENSHOT_MESSAGE,
     NO_BOX_MESSAGE,
+    POPUP_MESSAGE,
     STALE_ELEMENT_MESSAGE,
     SUPPORTED_ENGINES,
     SUPPORTED_PROFILE_PROPERTIES,
@@ -150,6 +155,10 @@ class FakeContext:
         self.routes: list[tuple[object, Any]] = []
         self.socket_routes: list[tuple[object, Any]] = []
         self.route_failure = route_failure
+        self.listeners: dict[str, list[Any]] = {}
+
+    def on(self, event: str, listener: Any) -> None:
+        self.listeners.setdefault(event, []).append(listener)
 
     async def route(self, url: object, handler: Any) -> None:
         if self.route_failure is not None:
@@ -217,9 +226,24 @@ class FakeBrowser:
 class FakeEngine:
     def __init__(self, **browsers: Any) -> None:
         self.browsers = browsers
+        # Each handle's downloads directory, empty, so the controller's watch of it finds nothing.
+        self.directory = Path(tempfile.mkdtemp(prefix="grenslan-downloads-"))
+        self.allowances: list[tuple[str, int]] = []
+        self.remaining = 1
 
     def browser(self, handle: str) -> Any:
         return self.browsers[handle]
+
+    def downloads_directory(self, handle: str) -> Path:
+        if handle not in self.browsers:
+            raise KeyError(handle)
+        return self.directory
+
+    def renew_egress(self, handle: str, allowance: int) -> None:
+        self.allowances.append((handle, allowance))
+
+    def egress_remaining(self, handle: str) -> int:
+        return self.remaining
 
 
 # Set while the controller reads a page's title, so the scripted browser marks the CDP sessions opened for it. The
@@ -276,7 +300,7 @@ def test_the_controller_identifies_itself_and_the_engines_it_drives() -> None:
 def test_context_options_carry_exactly_the_profile_s_set_properties() -> None:
     assert context_options(FULL) == {
         "viewport": {"width": 1280, "height": 800},
-        "accept_downloads": False,
+        "accept_downloads": True,
         "service_workers": "block",
         "screen": {"width": 1920, "height": 1080},
         "device_scale_factor": 2.0,
@@ -286,7 +310,7 @@ def test_context_options_carry_exactly_the_profile_s_set_properties() -> None:
     }
     assert context_options(MINIMAL) == {
         "viewport": {"width": 800, "height": 600},
-        "accept_downloads": False,
+        "accept_downloads": True,
         "service_workers": "block",
     }
 
@@ -580,6 +604,11 @@ class FakeCdp:
             return {"result": [*entries, {"name": "length", "value": {"type": "number", "value": len(entries)}}]}
         if method == "Runtime.releaseObjectGroup":
             return {}
+        if method.startswith("Input."):
+            page.inputs.append((method, params))
+            if page.on_input is not None:
+                page.on_input()
+            return {}
         raise AssertionError(f"unexpected CDP call {method}")
 
     async def detach(self) -> None:
@@ -641,6 +670,12 @@ class ScriptedPage:
         self.screenshot_png = b"\x89PNG-bytes"
         self.screenshot_failure: Exception | None = None
         self.screenshots: list[dict[str, Any]] = []
+        # The trusted input an action sent, and what the page does as it receives it.
+        self.inputs: list[tuple[str, dict[str, Any]]] = []
+        self.on_input: Callable[[], None] | None = None
+        # What the page does once its navigation's requests were sent, before it commits or fails.
+        self.on_goto: Callable[[], None] | None = None
+        self.viewport_size: dict[str, int] | None = None
 
     @property
     def cdp_sessions(self) -> list[FakeCdp]:
@@ -682,6 +717,8 @@ class ScriptedPage:
             listener(FakeRequest("https://127.0.0.1/pixel.png", self.main_frame, navigation=False))
         if self.hold is not None:
             await self.hold.wait()
+        if self.on_goto is not None:
+            self.on_goto()
         if self.failure is not None:
             if self.error_page_after is not None:
                 asyncio.get_running_loop().call_later(self.error_page_after, self.commit_error_page)
@@ -722,12 +759,20 @@ class ScriptedContext:
     def __init__(self, browser: ScriptedBrowser) -> None:
         self.browser = browser
         self.pages: list[ScriptedPage] = []
-        self.listeners: list[Any] = []
+        self.events: dict[str, list[Any]] = {}
         self.guard_routes: list[Any] = []
 
+    @property
+    def listeners(self) -> list[Any]:
+        """The context's ``page`` listeners."""
+        return self.events.setdefault("page", [])
+
     def on(self, event: str, listener: Any) -> None:
-        assert event == "page"
-        self.listeners.append(listener)
+        self.events.setdefault(event, []).append(listener)
+
+    def emit(self, event: str, value: object) -> None:
+        for listener in list(self.events.get(event, [])):
+            listener(value)
 
     async def route(self, url: object, handler: Any) -> None:
         self.guard_routes.append(handler)
@@ -797,6 +842,7 @@ def execution(
     cancellation: Cancel | None = None,
     resources: object | None = None,
     max_temp_bytes: int = 10_000_000,
+    max_download_bytes: int = 50_000_000,
 ) -> ProviderExecutionContext:
     return cast(
         ProviderExecutionContext,
@@ -804,7 +850,7 @@ def execution(
             deadline_monotonic=time.monotonic() + seconds,
             cancellation=Cancel() if cancellation is None else cancellation,
             resources=resources,
-            limits=SimpleNamespace(max_temp_bytes=max_temp_bytes),
+            limits=SimpleNamespace(max_temp_bytes=max_temp_bytes, max_download_bytes=max_download_bytes),
         ),
     )
 
@@ -2763,3 +2809,221 @@ def test_every_key_the_core_allows_can_be_pressed() -> None:
     from grenslan.service.interaction_policy import ALLOWED_KEYS
 
     assert set(KEYS) == ALLOWED_KEYS
+
+
+# Downloads (TC-060)
+
+
+def test_context_options_accept_downloads() -> None:
+    assert context_options(MINIMAL)["accept_downloads"] is True
+
+
+def engine_of(controller: PlaywrightController) -> Any:
+    return controller._engine
+
+
+def scroll(state: str = "p1") -> Any:
+    from grenslan.providers.contract import Scroll
+
+    return InteractionRequest("h1", state, Scroll("down", 10), encode_effect_handle(Allowed("read")), None)
+
+
+async def test_an_action_s_downloads_are_listed_with_its_page_under_a_renewed_allowance() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    context = browser.contexts[0]
+    engine = engine_of(controller)
+    engine.allowances.clear()
+    download = FakeDownload(f"{ALLOWED}/report.pdf", b"%PDF-1.7", page=page)
+    renewed_before_input: list[bool] = []
+
+    def click() -> None:
+        renewed_before_input.append(bool(engine.allowances))
+        context.emit("download", download)
+        download.complete()
+
+    page.on_input = click
+    staging = Staging()
+    result = await controller.interact(scroll(), execution(resources=staging, max_download_bytes=5_000))
+
+    assert result.outcome == "completed", result.issues
+    assert result.value is not None
+    (kept,) = result.value.page.downloads
+    assert (kept.requested_url, kept.final_url, kept.filename) == (f"{ALLOWED}/report.pdf",) * 2 + ("report.pdf",)
+    assert staging.staged[0]["data"] == b"%PDF-1.7"
+    assert engine.allowances == [("h1", DEFAULT_MAX_ACTION_BYTES + 5_000)]
+    assert renewed_before_input == [True]
+    await controller._downloads["h1"].settle()
+    assert download.deleted
+
+
+async def test_a_download_after_the_action_is_reported_by_the_next_observation() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    late = FakeDownload("https://late.test/secret/file.zip", page=page)
+    browser.contexts[0].emit("download", late)
+    observed = await controller.observe(observation(("text",)), execution())
+    await controller._downloads["h1"].settle()
+
+    assert late.cancelled
+    assert late.deleted
+    late_issues = [issue for issue in observed.issues if issue.code == "access_restricted"]
+    assert [issue.message for issue in late_issues] == [
+        "a download started while no action was running was not kept (https://late.test)"
+    ]
+    again = await controller.observe(observation(("text",)), execution())
+    assert "access_restricted" not in codes(again)
+
+
+async def test_a_download_between_actions_is_reported_by_the_next_action() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    browser.contexts[0].emit("download", FakeDownload("https://late.test/file.zip", page=page))
+    result = await controller.interact(scroll(), execution(resources=Staging()))
+    assert result.value is not None
+    assert result.value.page.downloads == ()
+    assert any("no action was running" in issue.message for issue in result.issues)
+
+
+async def test_a_navigation_to_an_attachment_keeps_the_page_and_its_state() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    context = browser.contexts[0]
+    download = FakeDownload(f"{ALLOWED}/data.csv", b"a,b\n1,2\n", name="data.csv", page=page)
+
+    def attachment() -> None:
+        context.emit("download", download)
+        download.complete()
+
+    page.on_goto = attachment
+    page.failure = RuntimeError("Download is starting")
+    page.error_page_after = None
+    staging = Staging()
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/data.csv", "load"), execution(resources=staging))
+
+    assert result.outcome == "completed", result.issues
+    assert result.value is not None
+    assert (result.value.page_state, result.value.url) == ("p1", f"{ALLOWED}/first")
+    assert [d.final_url for d in result.value.downloads] == [f"{ALLOWED}/data.csv"]
+    assert controller._states["h1"] == "p1"
+    assert staging.staged[0]["data"] == b"a,b\n1,2\n"
+
+
+async def test_a_first_navigation_to_an_attachment_answers_with_no_page() -> None:
+    controller, browser = await attached()
+    context = browser.contexts[0]
+
+    def opened(page: ScriptedPage) -> None:
+        download = FakeDownload(f"{ALLOWED}/data.csv", page=page)
+
+        def attachment() -> None:
+            context.emit("download", download)
+            download.complete()
+
+        page.on_goto = attachment
+        page.failure = RuntimeError("Download is starting")
+        page.error_page_after = None
+
+    context.on("page", opened)
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/data.csv", "load"), execution(resources=Staging()))
+
+    assert result.outcome == "completed", result.issues
+    assert result.value is not None
+    assert result.value.url == "about:blank"
+    assert len(result.value.downloads) == 1
+    assert "h1" not in controller._states
+
+
+async def test_a_failed_navigation_without_a_download_is_still_a_network_error() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.failure = RuntimeError("net::ERR_FAILED")
+    page.error_page_after = None
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/x", "load"), execution(resources=Staging()))
+    assert (result.outcome, codes(result)) == ("failed", ["network_error"])
+
+
+async def test_a_navigation_s_download_is_waited_for_until_the_call_deadline_not_the_navigation_timeout() -> None:
+    controller, browser = await attached(timeout_s=0.3)
+    page = await first_page(controller, browser)
+    context = browser.contexts[0]
+    download = FakeDownload(f"{ALLOWED}/big.bin", page=page)
+
+    def attachment() -> None:
+        context.emit("download", download)
+        asyncio.get_running_loop().call_later(0.8, download.complete)
+
+    page.on_goto = attachment
+    page.failure = RuntimeError("Download is starting")
+    page.error_page_after = None
+    result = await controller.navigate(
+        Navigation("h1", f"{ALLOWED}/big.bin", "load"), execution(5, resources=Staging())
+    )
+    assert result.outcome == "completed", result.issues
+    assert result.value is not None
+    assert len(result.value.downloads) == 1
+
+
+async def test_a_download_not_finished_by_the_call_deadline_makes_the_action_partial() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    download = FakeDownload(f"{ALLOWED}/slow.bin", page=page)
+    page.on_input = lambda: browser.contexts[0].emit("download", download)
+    result = await controller.interact(scroll(), execution(1.5, resources=Staging()))
+    await controller._downloads["h1"].settle()
+    assert result.outcome == "partial"
+    assert "timeout" in codes(result)
+    assert result.value is not None
+    assert result.value.page.downloads == ()
+    assert download.cancelled
+    assert download.deleted
+
+
+async def test_a_popup_that_only_downloaded_is_closed_after_its_download() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    context = browser.contexts[0]
+    popups: list[ScriptedPage] = []
+
+    class Watching(Staging):
+        async def stage_download(self, chunks: AsyncIterator[bytes], **facts: Any) -> StagedResource:
+            assert popups
+            assert popups[0].closed is False
+            return await super().stage_download(chunks, **facts)
+
+    def click() -> None:
+        popup = context.open()
+        popups.append(popup)
+        download = FakeDownload(f"{ALLOWED}/export.pdf", page=popup)
+        context.emit("download", download)
+        download.complete()
+
+    page.on_input = click
+    staging = Watching()
+    result = await controller.interact(scroll(), execution(resources=staging))
+
+    assert popups[0].closed is True
+    assert page.closed is False
+    assert result.outcome == "partial"
+    assert result.value is not None
+    assert len(result.value.page.downloads) == 1
+    assert [issue.message for issue in result.issues if issue.code == "unsupported_capability"] == [
+        "a new page opened by the action was closed after its download was captured"
+    ]
+
+
+async def test_a_popup_with_a_page_of_its_own_is_reported_as_a_popup() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    context = browser.contexts[0]
+    popups: list[ScriptedPage] = []
+
+    def click() -> None:
+        popup = context.open()
+        popup.url = f"{ALLOWED}/elsewhere"
+        popups.append(popup)
+
+    page.on_input = click
+    result = await controller.interact(scroll(), execution(resources=Staging()))
+    assert popups[0].closed is True
+    assert [issue.message for issue in result.issues if issue.code == "unsupported_capability"] == [POPUP_MESSAGE]

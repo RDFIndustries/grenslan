@@ -93,12 +93,14 @@ def test_defaults_apply_when_download_limits_are_absent() -> None:
     provider = browser_provider.create(instance())
     assert provider._controller._max_downloads_per_action == 8
     assert provider._engine._settings.max_bytes == 268_435_456
+    assert provider._controller._max_action_bytes == 268_435_456
 
 
 def test_download_limits_are_taken_from_the_settings() -> None:
     provider = browser_provider.create(instance(max_downloads_per_action=3, max_action_bytes=1_048_576))
     assert provider._controller._max_downloads_per_action == 3
     assert provider._engine._settings.max_bytes == 1_048_576
+    assert provider._controller._max_action_bytes == 1_048_576
 
 
 def test_artifact_store_smaller_than_a_download_is_refused() -> None:

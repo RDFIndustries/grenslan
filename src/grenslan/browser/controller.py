@@ -53,6 +53,15 @@ replies bounded independently of the page (``observation``), so the document's n
 A page that has left the web (``about:blank``, a ``blob:`` or an error page, after navigating itself) is not
 observed. Observation has the same deadline and cancellation as navigation.
 
+A navigation or an action owns the downloads it starts, popups' included (``downloads.ActionDownloads``): the
+context announces every page's downloads, and those that start between the call's input and the end of its settling
+belong to it. Before the input, the worker's egress allowance is renewed to the page allowance (``max_action_bytes``)
+plus the call's download limit. The downloads are waited for until the call's deadline, not the navigation timeout,
+and kept through the call's ``DownloadAccess``; a popup the call opened is closed only once they are settled. A
+navigation whose target is a download leaves the session's document and page state as they were. A download that
+starts while no call is running is discarded and reported, by origin, with the next action's or observation's
+refused requests.
+
 A page whose renderer crashed is lost, as is one whose browser disconnected: the page's ``crash`` event is
 recorded, a navigation or observation in progress stops waiting and answers ``interrupted`` at once, and so does
 every later one. A crashed renderer answers nothing more, so waiting for it would only end at the deadline.
@@ -78,6 +87,7 @@ from urllib.parse import urlsplit
 
 import anyio
 
+from grenslan.browser.downloads import ActionDownloads, RequestLog
 from grenslan.browser.navigation import refused_hop, remaining, status_issue
 from grenslan.browser.observation import (
     COLLECT_LIMIT,
@@ -110,6 +120,7 @@ from grenslan.browser.write_guard import Refusal, WriteGuard, origin_of, summary
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
     MAX_ISSUE_MESSAGE_CHARS,
+    BrowserDownload,
     BrowserPage,
     BrowserProfile,
     BrowserRepresentation,
@@ -146,11 +157,24 @@ from grenslan.providers.effects import Allowed, decode_effect_handle
 from grenslan.search.urls import MAX_URL_CHARS
 
 if TYPE_CHECKING:
-    from playwright.async_api import BrowserContext, CDPSession, Frame, Page, Request, Route, WebSocketRoute
+    from playwright.async_api import (
+        BrowserContext,
+        CDPSession,
+        Download,
+        Frame,
+        Page,
+        Request,
+        Route,
+        WebSocketRoute,
+    )
 
     from grenslan.browser.engine import ChromiumEngine
 
 CONTROLLER_ID = "playwright"
+# The operator's per-action download count, and the page traffic one action may make through the worker's egress
+# proxy, when the configuration does not set them.
+DEFAULT_MAX_DOWNLOADS_PER_ACTION = 8
+DEFAULT_MAX_ACTION_BYTES = 256 * 1024**2
 SUPPORTED_ENGINES = frozenset({"chromium"})
 SUPPORTED_PROFILE_PROPERTIES = ("viewport", "screen", "device_scale_factor", "user_agent", "locale", "timezone")
 
@@ -215,6 +239,7 @@ _SET_INPUT_TYPES = frozenset({"date", "datetime-local", "month", "week", "time"}
 _WHEEL = {"down": (0, 1), "up": (0, -1), "right": (1, 0), "left": (-1, 0)}
 ERROR_PAGE_WAIT_S = 1.0
 POPUP_MESSAGE = "the page opened a popup window, which was closed; a browser session has one page"
+POPUP_DOWNLOAD_MESSAGE = "a new page opened by the action was closed after its download was captured"
 # The isolated world the extraction runs in, the CDP object group its remote objects are held in, and the group
 # that holds the wrappers of the listed elements, kept while they are the current page state's handles.
 OBSERVE_WORLD = "grenslan-observe"
@@ -270,11 +295,13 @@ Readiness = Literal["ready", "timeout", "invalid", "failed"]
 
 
 def context_options(profile: BrowserProfile) -> dict[str, object]:
-    """The Playwright context options for a profile: the viewport, no downloads and no service workers, plus what the
-    profile sets. Service workers are blocked so that every request a page makes passes the write guard."""
+    """The Playwright context options for a profile: the viewport, downloads accepted and no service workers, plus
+    what the profile sets. Service workers are blocked so that every request a page makes passes the write guard.
+    Downloads land in the worker's own ``downloads/`` directory and are kept only through an action's
+    ``ActionDownloads``."""
     options: dict[str, object] = {
         "viewport": {"width": profile.viewport[0], "height": profile.viewport[1]},
-        "accept_downloads": False,
+        "accept_downloads": True,
         "service_workers": "block",
     }
     if profile.screen is not None:
@@ -992,6 +1019,18 @@ async def _first(until: float, *events: asyncio.Event) -> None:
             wait.cancel()
 
 
+def _navigation_downloads(page: BrowserPage, kept: tuple[BrowserDownload, ...], popup: bool) -> BrowserPage:
+    """A navigation's page with the downloads it kept; a popup it opened leaves the navigation incomplete."""
+    return replace(page, downloads=kept, complete=page.complete and not popup)
+
+
+def _interaction_downloads(
+    result: InteractionResult, kept: tuple[BrowserDownload, ...], popup: bool
+) -> InteractionResult:
+    """An action's result with the downloads it kept on its page."""
+    return replace(result, page=replace(result.page, downloads=kept))
+
+
 class PlaywrightController:
     """Holds one Playwright context per attached engine handle."""
 
@@ -1003,15 +1042,19 @@ class PlaywrightController:
         navigation_timeout_s: float,
         screenshot_max: tuple[int, int],
         max_screenshot_pixels: int,
-        max_downloads_per_action: int = 8,
+        max_downloads_per_action: int = DEFAULT_MAX_DOWNLOADS_PER_ACTION,
+        max_action_bytes: int = DEFAULT_MAX_ACTION_BYTES,
         close_seconds: float | None = None,
     ) -> None:
+        """``max_action_bytes`` is the page traffic one action may make through the worker's egress proxy; each
+        action's allowance is that plus the call's download limit."""
         self._engine = engine
         self._policy = policy
         self._navigation_timeout_s = navigation_timeout_s
         self._screenshot_max = screenshot_max
         self._max_screenshot_pixels = max_screenshot_pixels
         self._max_downloads_per_action = max_downloads_per_action
+        self._max_action_bytes = max_action_bytes
         # Per engine handle: the profile's device scale factor, which converts the screenshot limits.
         self._scales: dict[str, float] = {}
         self._close_seconds = close_seconds
@@ -1041,6 +1084,11 @@ class PlaywrightController:
         # Releases of CDP sessions in the background: those of replaced page states, and those the browser created
         # after their observation stopped waiting for them.
         self._releases: set[asyncio.Task[None]] = set()
+        # Per engine handle: the downloads its actions own, the requests a download is traced back through, and
+        # the popups an action opened, kept open until the action's downloads are settled.
+        self._downloads: dict[str, ActionDownloads] = {}
+        self._requests: dict[str, RequestLog] = {}
+        self._held_popups: dict[str, list[Page]] = {}
 
     @property
     def close_seconds(self) -> float:
@@ -1064,6 +1112,7 @@ class PlaywrightController:
             return _failed("conflict", "the engine handle already has a browser context")
         try:
             browser = self._engine.browser(handle)
+            directory = self._engine.downloads_directory(handle)
         except KeyError:
             return _failed("not_found", "the engine handle is not a running browser")
         self._attaching.add(handle)
@@ -1086,6 +1135,17 @@ class PlaywrightController:
             return _failed("provider_unavailable", "the browser context could not be guarded")
         finally:
             self._attaching.discard(handle)
+        requests = RequestLog()
+        self._downloads[handle] = ActionDownloads(
+            max_files=self._max_downloads_per_action,
+            watch_directory=directory,
+            egress_spent=lambda: self._egress_spent(handle),
+        )
+        self._requests[handle] = requests
+        # The context announces the downloads of every page it holds, popups included.
+        created.on("request", requests.on_request)
+        created.on("response", requests.on_response)
+        created.on("download", lambda download: self._on_download(handle, download))
         self._contexts[handle] = created
         self._guards[handle] = guard
         self._worker_watchers[handle] = watcher
@@ -1137,6 +1197,11 @@ class PlaywrightController:
                 await asyncio.wait_for(watcher.detach(), self.close_seconds)
         self._typed_logins.discard(session)
         self._drop_elements(session)
+        self._requests.pop(session, None)
+        self._held_popups.pop(session, None)
+        downloads = self._downloads.pop(session, None)
+        if downloads is not None:
+            downloads.discard()
         if created is not None:
             try:
                 await asyncio.wait_for(created.close(), self.close_seconds)
@@ -1148,7 +1213,9 @@ class PlaywrightController:
         """Load ``request.url`` in the handle's page and wait for the requested readiness until the deadline.
 
         The navigation races ``context.cancellation``: once it is requested, the navigation is stopped where it
-        is, its listeners removed, and the answer is ``cancelled``.
+        is, its listeners removed, and the answer is ``cancelled``. The files it downloads are listed in the page's
+        ``downloads``; a target served as a download answers with the session's unchanged page, or ``about:blank``
+        under an empty page state when the session had no page yet.
         """
         crashed = self._crash_event(request.session)
         return await _race(self._navigate(request, context), context, "the navigation was cancelled", crashed)
@@ -1200,7 +1267,9 @@ class PlaywrightController:
         page.on("request", record)
         page.on("framenavigated", committed)
         try:
-            return await self._load(handle, page, request, hops, end, error_page)
+            return await self._with_downloads(
+                handle, context, self._load(handle, page, request, hops, end, error_page), _navigation_downloads
+            )
         finally:
             page.remove_listener("request", record)
             page.remove_listener("framenavigated", committed)
@@ -1217,11 +1286,13 @@ class PlaywrightController:
                 # The session's own page is announced before new_page returns, while no page is recorded yet.
                 if self._pages.get(handle) in (None, opened):
                     return
+                downloads = self._downloads.get(handle)
+                if downloads is not None and downloads.is_open:
+                    # Opened by the running action: it may be a download, which is captured before it is closed.
+                    self._held_popups.setdefault(handle, []).append(opened)
+                    return
                 self._popups.add(handle)
-                closing = self._closing.setdefault(handle, set())
-                task = asyncio.ensure_future(_close_quietly(opened))
-                closing.add(task)
-                task.add_done_callback(closing.discard)
+                self._close_popup(handle, opened)
 
             created.on("page", on_page)
         # A creation cut off by an earlier deadline may still have opened the page; it is adopted, not duplicated.
@@ -1231,6 +1302,12 @@ class PlaywrightController:
         page.on("crash", lambda _crashed: crashed.set())
         self._pages[handle] = page
         return page
+
+    def _close_popup(self, handle: str, opened: Page) -> None:
+        closing = self._closing.setdefault(handle, set())
+        task = asyncio.ensure_future(_close_quietly(opened))
+        closing.add(task)
+        task.add_done_callback(closing.discard)
 
     def _crash_event(self, handle: str) -> asyncio.Event:
         """The event set when the handle's page reports that its renderer crashed.
@@ -1271,6 +1348,10 @@ class PlaywrightController:
             if self._is_lost(handle, page):
                 return _lost()
             await _await_error_page(error_page, end)
+            downloads = self._downloads.get(handle)
+            if downloads is not None and downloads.started:
+                # The target was served as a download: the session's document is unchanged.
+                return await self._downloaded(handle, page, end)
             if hops.over_bound:
                 return _too_long()
             if refused_hop(self._policy, _web([request.url, *hops.urls])):
@@ -1324,6 +1405,129 @@ class PlaywrightController:
             title=title,
         )
         return ProviderResult("partial" if issues else "completed", state, tuple(issues))
+
+    async def _downloaded(self, handle: str, page: Page, end: float) -> ProviderResult[BrowserPage]:
+        """The answer to a navigation whose target was a download: the page as it was, under its page state.
+
+        A session with no page yet answers with ``about:blank``, and the session still has no page.
+        """
+        url = page.url
+        if _over_bound(url):
+            return _too_long()
+        if url == "about:blank":
+            blank = BrowserPage(
+                session=handle, page_state=self._states.get(handle, ""), url=url, observed_at=_now_utc(), complete=True
+            )
+            return ProviderResult("completed", blank)
+        state = self._states.get(handle) or self._next_page_state(handle)
+        current = BrowserPage(
+            session=handle,
+            page_state=state,
+            url=url,
+            observed_at=_now_utc(),
+            complete=True,
+            title=await self._title(page, end),
+        )
+        return ProviderResult("completed", current)
+
+    async def _with_downloads[T](
+        self,
+        handle: str,
+        context: ProviderExecutionContext,
+        work: Coroutine[Any, Any, ProviderResult[T]],
+        place: Callable[[T, tuple[BrowserDownload, ...], bool], T],
+    ) -> ProviderResult[T]:
+        """Run ``work``, an action of ``handle``, owning the downloads it starts, then wait for and keep them.
+
+        Before the action, the worker's egress allowance is renewed to the page allowance plus the call's download
+        limit. Its downloads are waited for until the call's deadline and staged through ``context.resources``; any
+        that is not kept makes the answer ``partial``. Popups the action opened are closed once its downloads are
+        settled. An action that answers without a value keeps none of its downloads.
+        """
+        downloads = self._downloads.get(handle)
+        try:
+            if downloads is None:
+                raise KeyError(handle)
+            self._engine.renew_egress(handle, self._max_action_bytes + context.limits.max_download_bytes)
+        except KeyError:
+            work.close()
+            return _lost()
+        downloads.open(max_bytes=context.limits.max_download_bytes)
+        try:
+            result = await work
+            downloads.close_window()
+            if result.value is None:
+                return result
+            kept, issues = await downloads.finish(context.resources, context.deadline_monotonic)
+            popups = await self._close_held_popups(handle, downloads.pages, context.deadline_monotonic)
+        finally:
+            downloads.discard()
+            self._release_held_popups(handle)
+        if not kept and not issues and not popups:
+            return result
+        value = place(result.value, kept, bool(popups))
+        outcome = "partial" if issues or popups or result.outcome == "partial" else result.outcome
+        return ProviderResult(outcome, value, (*result.issues, *issues, *popups))
+
+    async def _close_held_popups(self, handle: str, pages: set[object], end: float) -> tuple[Issue, ...]:
+        """Close the popups the action opened, until ``end`` at most, and the issues that report them."""
+        held = self._held_popups.pop(handle, [])
+        if not held:
+            return ()
+        downloaded = other = False
+        for popup in held:
+            try:
+                blank = popup.url in ("", "about:blank")
+            except Exception:  # noqa: BLE001 - a popup that cannot be read is reported as a popup
+                blank = False
+            if blank and popup in pages:
+                downloaded = True
+            else:
+                other = True
+            self._close_popup(handle, popup)
+        await self._settle_popups(handle, end)
+        issues: list[Issue] = []
+        if other:
+            issues.append(Issue("unsupported_capability", POPUP_MESSAGE))
+        if downloaded:
+            issues.append(Issue("unsupported_capability", POPUP_DOWNLOAD_MESSAGE))
+        return tuple(issues)
+
+    def _release_held_popups(self, handle: str) -> None:
+        """Close the popups an action that did not answer left open; the next answer reports them."""
+        held = self._held_popups.pop(handle, [])
+        if held:
+            self._popups.add(handle)
+        for popup in held:
+            self._close_popup(handle, popup)
+
+    def _on_download(self, handle: str, download: Download) -> None:
+        """Pass a download the context announced to the handle's ``ActionDownloads``, traced to its request."""
+        downloads = self._downloads.get(handle)
+        if downloads is None:
+            # The context is being detached; closing it deletes the download.
+            return
+        try:
+            page_url = download.page.url
+        except Exception:  # noqa: BLE001 - a page that cannot be read gives a page-generated download no address
+            page_url = ""
+        requests = self._requests.get(handle)
+        try:
+            requested, content_type = requests.lookup(download.url) if requests is not None else (None, None)
+        except Exception:  # noqa: BLE001 - a download whose address cannot be read is classified by the collector
+            requested, content_type = None, None
+        downloads.on_download(download, page_url=page_url, requested_url=requested, content_type=content_type)
+
+    def _egress_spent(self, handle: str) -> bool:
+        """True when the handle's worker has spent its egress allowance, so its proxy refuses for budget."""
+        try:
+            return self._engine.egress_remaining(handle) <= 0
+        except KeyError:
+            return False
+
+    def _late_issues(self, handle: str) -> tuple[Issue, ...]:
+        downloads = self._downloads.get(handle)
+        return () if downloads is None else downloads.drain_late()
 
     async def _ready(self, page: Page, request: Navigation, ready_by: float) -> Readiness:
         """Wait for the requested readiness until ``ready_by``."""
@@ -1542,6 +1746,7 @@ class PlaywrightController:
         # Requests the guard refused since the last answer are reported here, by method and origin only; they say
         # nothing about this observation's completeness.
         issues.extend(self._refusal_issues(self._guards.get(handle)))
+        issues.extend(self._late_issues(handle))
         return ProviderResult("partial" if issues else "completed", observed, tuple(issues))
 
     async def _stage_outputs(
@@ -1759,7 +1964,9 @@ class PlaywrightController:
         the action or the change could not be read. A navigation gives a new page state; otherwise the page state,
         and its element handles, stay current. The requests the guard refused since the last answer are reported
         as one ``access_restricted`` issue. An action after which the browser was lost, or whose page cannot be
-        represented, answers ``interrupted`` with its effect uncertain. Actions are never retried.
+        represented, answers ``interrupted`` with its effect uncertain. Actions are never retried. The files the
+        action downloads are listed in its page's ``downloads``, and downloads that started while no action was
+        running are reported as one ``access_restricted`` issue.
         """
         crashed = self._crash_event(request.session)
         result = await _race(self._interact(request, context), context, "the action was cancelled", crashed)
@@ -1804,7 +2011,9 @@ class PlaywrightController:
             assert target is not None  # noqa: S101 - fill_login always names an element
             if origin_of(page.url) != allowed.login_origin or target.facts.frame_origin != allowed.login_origin:
                 return _failed("unauthorized", LOGIN_ORIGIN_MESSAGE)
-        return await self._act(handle, page, guard, request, allowed, target, end)
+        return await self._with_downloads(
+            handle, context, self._act(handle, page, guard, request, allowed, target, end), _interaction_downloads
+        )
 
     async def _target(self, handle: str, element_id: str, end: float) -> _Target | ProviderResult[Any]:
         """The current page state's element ``element_id``, with its facts read again; stale when they changed."""
@@ -1855,6 +2064,10 @@ class PlaywrightController:
                 if problem is not None:
                     return _failed("invalid_request", problem)
                 await watch.settle(page, end)
+            # The action has settled: a download that starts from now on is not the action's.
+            downloads = self._downloads.get(handle)
+            if downloads is not None:
+                downloads.close_window()
             return await self._answer_action(handle, page, guard, request, target, probe, watch, refused_before, end)
         finally:
             watch.close()
@@ -1886,7 +2099,7 @@ class PlaywrightController:
             self._states.pop(handle, None)
             self._typed_logins.discard(handle)
             failure = Issue("network_error", "the page the action led to could not be loaded")
-            return ProviderResult("failed", None, (failure, *self._refusal_issues(guard)))
+            return ProviderResult("failed", None, (failure, *self._refusal_issues(guard), *self._late_issues(handle)))
         if watch.committed.is_set() and (_over_bound(url) or not _is_web(url)):
             return self._uncertain(handle, "the page it led to cannot be represented")
         counts = await _read_probe(probe, end) if probe is not None else None
@@ -1918,6 +2131,7 @@ class PlaywrightController:
         if watch.timed_out:
             issues.append(Issue("timeout", "the page the action led to did not finish loading before the deadline"))
         issues.extend(self._refusal_issues(guard))
+        issues.extend(self._late_issues(handle))
         current = BrowserPage(
             session=handle,
             page_state=state,
@@ -1944,6 +2158,7 @@ class PlaywrightController:
         issues = (
             Issue("interrupted", UNCERTAIN_MESSAGE.format(reason=reason)),
             *self._refusal_issues(self._guards.get(handle)),
+            *self._late_issues(handle),
         )
         return ProviderResult("interrupted", None, issues)
 

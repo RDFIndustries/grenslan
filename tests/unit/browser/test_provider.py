@@ -761,6 +761,9 @@ class StubContext:
         self.hang = hang
         self.guard_routes: list[Any] = []
 
+    def on(self, event: str, listener: Any) -> None:
+        pass
+
     async def route(self, url: object, handler: Any) -> None:
         self.guard_routes.append(handler)
 
@@ -807,6 +810,10 @@ class BrowsingEngine(FakeEngine):
     def browser(self, handle: str) -> StubBrowser:
         assert handle in self.running
         return StubBrowser(self.hang)
+
+    def downloads_directory(self, handle: str) -> Path:
+        assert handle in self.running
+        return Path("/nonexistent/downloads")
 
 
 async def test_a_close_whose_context_close_hangs_ends_within_the_bound_and_terminates_the_worker() -> None:

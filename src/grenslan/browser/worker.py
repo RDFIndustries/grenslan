@@ -271,6 +271,11 @@ class BrowserWorker:
         """Make what is left of the egress proxy's byte allowance exactly ``allowance``; negative raises ValueError."""
         self._proxy.renew(allowance)
 
+    @property
+    def egress_remaining(self) -> int:
+        """What is left of the egress proxy's byte allowance; at 0 the proxy refuses and closes every tunnel."""
+        return self._proxy.bytes_remaining
+
     async def __aenter__(self) -> Browser:
         return await self.start()
 

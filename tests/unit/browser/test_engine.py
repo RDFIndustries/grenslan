@@ -103,6 +103,10 @@ class FakeWorker:
     def renew_egress(self, allowance: int) -> None:
         self.allowances.append(allowance)
 
+    @property
+    def egress_remaining(self) -> int:
+        return self.allowances[-1] if self.allowances else self.settings.max_bytes
+
 
 class Factory:
     def __init__(self, **worker_options: Any) -> None:
@@ -466,12 +470,15 @@ async def test_engine_renews_the_handles_worker() -> None:
     second.downloads_directory = Path("/other/downloads")
     chromium.renew_egress("h1", 4096)
     assert (first.allowances, second.allowances) == ([4096], [])
+    assert (chromium.egress_remaining("h1"), chromium.egress_remaining("h2")) == (4096, second.settings.max_bytes)
     assert chromium.downloads_directory("h1") == Path("/worker/downloads")
     assert chromium.downloads_directory("h2") == Path("/other/downloads")
     with pytest.raises(KeyError):
         chromium.renew_egress("unknown", 1)
     with pytest.raises(KeyError):
         chromium.downloads_directory("unknown")
+    with pytest.raises(KeyError):
+        chromium.egress_remaining("unknown")
     await chromium.terminate(EngineHandle("h1"), None)
     with pytest.raises(KeyError):
         chromium.renew_egress("h1", 1)

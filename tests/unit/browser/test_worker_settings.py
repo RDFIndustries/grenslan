@@ -91,5 +91,6 @@ def test_renew_egress_renews_the_proxy_s_allowance(tmp_path: Path, monkeypatch: 
     subject = worker(tmp_path, monkeypatch)
     subject.renew_egress(12345)
     assert subject._proxy.bytes_remaining == 12345
+    assert subject.egress_remaining == 12345
     with pytest.raises(ValueError, match="allowance"):
         subject.renew_egress(-1)
