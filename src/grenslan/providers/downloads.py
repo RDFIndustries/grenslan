@@ -13,7 +13,7 @@ __all__ = ["DEFAULT_MEDIA_TYPE", "MAX_FILENAME_BYTES", "clean_filename", "downlo
 DEFAULT_MEDIA_TYPE = "application/octet-stream"
 MAX_FILENAME_BYTES = 255
 _MAX_EXTENSION = 16
-_MEDIA_TYPE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*")
+_MEDIA_TYPE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 

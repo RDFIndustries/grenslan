@@ -131,7 +131,12 @@ class DownloadStaging:
         generated_by_page: bool,
         filename: str | None,
     ) -> pc.StagedResource:
-        """Publish ``chunks`` as a downloaded file's original; ``StagingRefused`` when it is not kept."""
+        """Publish ``chunks`` as a downloaded file's original; ``StagingRefused`` when it is not kept.
+
+        The capture's ``captured_at`` is taken when staging begins, which the
+        browser does only after the download has completed, so it is the
+        download's completion time.
+        """
         if self._settled:
             await _close(chunks)
             raise StagingRefused("the call was settled")
@@ -167,7 +172,18 @@ class DownloadStaging:
         facts = CaptureFacts(
             "browser", requested_url, final_url, self._wall(), (PAGE_GENERATED,) if generated_by_page else ()
         )
-        capture = self._artifacts.open_capture(self._invocation.context, facts)
+        try:
+            capture = self._artifacts.open_capture(self._invocation.context, facts)
+        except ValueError as error:
+            await _close(chunks)
+            self._issues.append(
+                Issue(
+                    IssueCode.RETRIEVAL_FAILED,
+                    "a download was not kept: it has no http or https address to attribute it to",
+                    retryable=False,
+                )
+            )
+            raise StagingRefused("a download needs an http or https address") from error
         kind = download_media_type(media_type)
         metadata = {"description": self._description}
         name = clean_filename(filename)

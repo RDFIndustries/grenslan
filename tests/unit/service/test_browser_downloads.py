@@ -242,3 +242,32 @@ async def test_a_failing_transfer_is_recorded_and_publishes_nothing(harness: Har
     assert "worker" not in issue.message
     assert live_files(harness) == []
     await harness.store.shutdown(drain_seconds=0)
+
+
+async def test_a_download_without_an_http_address_is_refused_and_its_stream_closed(harness: Harness) -> None:
+    closed = []
+
+    async def pieces() -> AsyncIterator[bytes]:
+        try:
+            yield b"data"
+        finally:
+            closed.append(True)
+
+    generator = pieces()
+    await anext(generator)  # started, so closing it runs its cleanup
+    staged = staging(harness)
+    with pytest.raises(StagingRefused):
+        await staged.stage_download(
+            generator,
+            media_type="application/octet-stream",
+            requested_url="blob:https://example.test/1",
+            final_url="blob:https://example.test/1",
+            generated_by_page=False,
+            filename=None,
+        )
+    assert closed == [True]
+    (issue,) = staged.issues
+    assert issue.code is IssueCode.RETRIEVAL_FAILED
+    assert "blob" not in issue.message
+    assert live_files(harness) == []
+    await harness.store.shutdown(drain_seconds=0)

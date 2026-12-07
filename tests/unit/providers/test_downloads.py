@@ -53,6 +53,9 @@ def test_a_long_name_without_an_extension_is_cut() -> None:
         ("garbage", "application/octet-stream"),
         ("text/", "application/octet-stream"),
         ("Application/PDF", "application/pdf"),
+        ("a/" + "b" * 200, "application/octet-stream"),
+        ("a" * 200 + "/b", "application/octet-stream"),
+        ("a" * 127 + "/" + "b" * 127, "a" * 127 + "/" + "b" * 127),
     ],
 )
 def test_media_type_falls_back_to_octet_stream(content_type: str | None, expected: str) -> None:
