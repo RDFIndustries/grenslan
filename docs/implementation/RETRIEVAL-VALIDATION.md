@@ -2481,7 +2481,7 @@ Requirements implemented: TC-022 (a screenshot is recorded with its browser sess
 
 - `scripts/check.sh -q -x` on the producer change: exit 0, 3758 passed, 212 skipped.
 - `scripts/browser-gates.sh` on `c8c0ca3`, clean tree: exit 0; container run 504 passed, 1 skipped; no-browser-sandbox run 1 passed. Evidence `RETRIEVAL-GATES-2026-12-07-partial-2.md`: R-G09 PASS 53/0/0, R-G10 PASS 40/0/0; R-G08 238/0/0, R-G14 75/0/0, R-G15 78/0/0 and R-G25 23/0/0 PASS. Image `sha256:ae2a9a4a160908fa9354d43f24dc7ffc3b6351d9073d14f9e2566cba437efa82`.
-- `scripts/check.sh --run-slow` on `c8c0ca3`: exit 0, 3761 passed, 211 skipped.
+- `scripts/check.sh --run-slow` on `c8c0ca3`: exit 0, 3761 passed, 211 skipped. The store, `artifact_get` and observation tests of 22.3 carry no gate marker; this run is their evidence.
 
 ### 22.5 Limitations
 
