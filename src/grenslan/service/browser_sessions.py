@@ -1601,10 +1601,10 @@ class BrowserSessionStore:
         return ScreenshotAnswer("partial" if issues else "completed", view, artifacts[0], issues)
 
     def release_artifacts(self, invocation: Invocation, artifacts: Iterable[Mapping[str, Any]]) -> None:
-        """Release artifacts an observe answered with that cannot be delivered to ``invocation``'s caller.
+        """Release the artifacts a call answered with that cannot be delivered to ``invocation``'s caller.
 
-        Each is released as its owner, the caller's context; one not found is
-        already gone.
+        They are an observation's or a screenshot's outputs, or the files a navigate or action downloaded. Each is
+        released as its owner, the caller's context; one not found is already gone.
         """
         if self._artifacts is None:
             return
