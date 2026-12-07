@@ -2386,3 +2386,65 @@ After the merge, a beyond-viewport capture was made to detect page changes (20.1
 - A capture beyond the viewport enlarges it, which a page can notice (20.2). A page that changes its document meanwhile moves to a new page state, so a page that changes on its own does so on every such capture.
 - Frames and shadow roots are captured as rendered, but their elements cannot be targeted.
 - A region of an earlier screenshot artifact is not supported.
+
+## 21. Browser downloads (R06.3)
+
+This package lets `browser_interact` and `browser_navigate` keep the files a page downloads as artifacts. It applies TC-060 and PC-034/PC-035 (browser downloads enter the same staged, bounded, hashed and published pipeline as direct retrieval) and gate R-G10 (T-411 to T-413, T-426, T-427, T-439 and T-440). The authority is AD-376, AD-391, AD-392, AD-394, AD-397, AD-399, AD-400, AD-402, AD-412 and AD-430.
+
+### 21.1 Maintainer decisions (2026-12-06)
+
+- A call's `downloads` is an array of `{artifact, capture}` pairs (TC-060), because no other public path exposes a capture's URLs.
+- The action that starts a download owns it. A download that arrives after the action answered is discarded and reported by origin in the next answer.
+- `blob:` and `data:` downloads are accepted. They are attributed to the page's main-frame URL, and the capture's retrieval condition is `generated_by_page`.
+- Downloads started in a popup are captured.
+- Decision C of §7 is amended: `downloads/` is a disk-backed directory, owner-only (0700), mounted `noexec,nosuid,nodev`, no longer an in-memory tmpfs.
+- A first navigation that only downloads answers without `page`.
+- TC-060 and the provider wording were added without a Tool Contract revision bump, as in `d8a9467`. Whether to bump is the maintainer's decision.
+
+### 21.2 What was built
+
+- Configuration (`SERVICE-CONFIGURATION.md` 7c-1): `browser.max_downloads_per_action` (default 8), `browser.max_action_bytes` (default 268435456), and `limits.max_download_bytes`. The effective download limit is the lower of the request's `execution.max_download_bytes` and the operator's value, and it caps each file and the call's downloads together. An artifact store smaller than that limit is refused at configuration time.
+- Capture in the browser package (`src/grenslan/browser/downloads.py`): each download is streamed in bounded chunks and staged. It is published only when complete and within every limit. Over-limit, interrupted, late, cancelled and surplus downloads publish nothing and leave no file.
+- Publication (`src/grenslan/service/`): each download is an `original` of a capture of its own, under the call's download budget, with the same attribution as an HTTP(S) retrieval. The shared helpers for file names and media types are in `src/grenslan/providers/downloads.py`.
+- Nothing in the browser path opens or executes a downloaded file, and no answer, log line or artifact metadata carries a local path.
+
+### 21.3 Private Playwright API
+
+The download's bytes are read through the private `_impl` artifact's `create_read_stream`. The Playwright 1.65.2 Python port has no public equivalent. `tests/unit/browser/test_playwright_private_stream.py` guards that API, so a Playwright upgrade that removes or changes it fails a test and does not break downloads silently. Playwright is pinned as `playwright==1.65.2` in the `browser` extra.
+
+### 21.4 Known exposure and limits
+
+- **Service-process exposure.** A download's bytes reach the service process over Playwright's connection, in bounded chunks. This is a known exposure and is tracked by Archon task 491706d4.
+- A follow-up for structured page-state provenance (TC-022) is Archon task 8d2c8a48.
+- Requests of `<a download>` links are not reported to Playwright by Chromium. Such a download records its own URL as both requested and final URL, with media type `application/octet-stream`.
+- `blob:` and `data:` downloads the page generates are bounded by the worker's in-memory `tmp/` (Chromium's blob storage; half of `local_data_bytes`, 128 MiB by default), not by the disk.
+- `<a href="data:..." download>` links are refused by the core's link scope check before the browser is called. Script-made `data:` exports work.
+- A popup that stays blank is reported as closed after its download was captured when the opener downloaded in the same action window.
+- A popup an interact action opens is now reported in the same answer (partial), not the next one.
+- After a navigation that turned into a download, the page state is kept, but element IDs must be observed again (`stale_handle`).
+- `noexec` on `downloads/` is defence in depth. It holds against Chromium's normal download path and sandboxed renderers. A compromised unsandboxed browser process keeps the namespace owner's capabilities and could remount it (not new).
+- The AppArmor rule added for the `noexec` remount is parsed (`tests/unit/packaging/test_apparmor_profile.py`) but not enforced on the reference WSL2 host, which has no AppArmor (maintainer decision 2026-11-29).
+- Synchronous calls bound a download by `timeout_ms` under the operator's `limits.timeout_ms`. Asynchronous browser calls are not part of R06.3 (R09).
+
+### 21.5 Tests
+
+- **Unit:** `tests/unit/browser/test_action_downloads.py`, `test_controller.py`, `test_engine.py`, `test_provider.py`, `test_worker_settings.py`, `test_playwright_private_stream.py`; `tests/unit/providers/test_downloads.py`; `tests/unit/service/test_browser_downloads.py`, `test_browser_session_downloads.py`, `test_artifacts.py`; `tests/unit/config/test_browser_download_config.py`; `tests/unit/contracts/test_browser_download_schemas.py`; `tests/unit/network/test_browser_proxy_allowance.py`; `tests/unit/workers/test_confine_mounts.py`, `test_private_root.py`.
+- **Browser, in the confined test image:** `tests/integration/browser/test_real_browser_downloads.py`, with its fixtures in `tests/support/browser_fixtures.py` and `tests/support/outbound_fixtures.py`. Besides the nine negative assertions of R-G10 in `tests/retrieval-gates.toml` (a redirect to a refused address, a file over the limit, the shared budget, a download past the deadline, a dropped download, a cancelled call, more downloads than allowed, a late download, a script download never executed), it covers another context's read of a download (R-G11).
+- **Measured:** in the large-download test, the peak memory growth of a 512 MiB download is within 32 MiB of that of a 128 MiB one, and both are at most 128 MiB. Three downloads of 300 MiB in one session were kept.
+
+### 21.6 Commands and results
+
+All on `d73cf11`, tree clean, 2026-12-06 to 2026-12-07.
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow` | Exit 0. ruff: all checks passed, 316 files already formatted; mypy: no issues in 306 source files; pytest: 3 720 passed, 209 skipped (browser tests, which run in the image), 855.26 s |
+| `scripts/browser-gates.sh` (no `-k`) | Exit 0. Container (`grenslan:browser-test`, `sha256:82f052edc82f8e43c633049b3101fc13cd7af255215847b5232f40e64336bf29`): 494 passed, 1 skipped (the fail-closed test the second run executes), 2954 deselected, 959.46 s; no-browser-sandbox run: 1 passed. The script then ran `scripts/gate-evidence.sh --milestone retrieval --gate R-G08 --gate R-G09 --gate R-G10 --gate R-G14 --gate R-G15 --gate R-G25 --require-demonstrated` with the results and environment records of both runs imported |
+| Gate report | [`RETRIEVAL-GATES-2026-12-07-partial.md`](evidence/RETRIEVAL-GATES-2026-12-07-partial.md), `git_commit` `d73cf11`, tree clean: **R-G10 PASS (33 / 0 / 0)**, R-G08 PASS (238 / 0 / 0), R-G09 PASS (50 / 0 / 0), R-G14 PASS (75 / 0 / 0), R-G15 PASS (78 / 0 / 0), R-G25 PASS (23 / 0 / 0) |
+
+No test failed and no check was rerun.
+
+### 21.7 Limitations
+
+- The criteria stay partial (ACCEPTANCE-STATUS): browser downloads are one producer of originals; the public retrieval tools of R08 and the processing of downloaded formats (PRP-003, PRP-004) remain.
+- The exposure and limits of 21.4 stand, in particular the AppArmor rule, which was not enforced on any host used.
