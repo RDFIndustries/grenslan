@@ -5,12 +5,12 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Architecture baseline | v0.1, Revision 19, Checkpoint 018 |
-| Contract revision | 09 |
-| Review round | TC-5 and TC-057 through TC-060 amendments |
-| Status | Adopted: TC-001 through TC-060 |
+| Contract revision | 10 |
+| Review round | TC-5 and TC-057 through TC-061 amendments |
+| Status | Adopted: TC-001 through TC-061 |
 | Date | 2026-12-07 |
 
-This is the adopted public Tool Contract. It consolidates the accepted common, discovery, web retrieval, browser, document, image, delivery, verification and operation decisions. It does not replace the adopted architecture or decision register or claim conformance. TC identifiers track contract refinements; they do not consume architecture decision IDs. Examples in TC-001 through TC-046 are historical illustrations of accepted direction; the companion machine-readable registry TOOL_SCHEMAS.json and TC-5 and TC-057 through TC-060 semantic rules govern exact wire details. Service implementation remains gated by the adopted Master PRP, including Provider Contract and PRP-001 approval.
+This is the adopted public Tool Contract. It consolidates the accepted common, discovery, web retrieval, browser, document, image, delivery, verification and operation decisions. It does not replace the adopted architecture or decision register or claim conformance. TC identifiers track contract refinements; they do not consume architecture decision IDs. Examples in TC-001 through TC-046 are historical illustrations of accepted direction; the companion machine-readable registry TOOL_SCHEMAS.json and TC-5 and TC-057 through TC-061 semantic rules govern exact wire details. Service implementation remains gated by the adopted Master PRP, including Provider Contract and PRP-001 approval.
 
 ## TC-001: MCP protocol and transport
 
@@ -505,7 +505,7 @@ The schema registry records primary accepted TC, AD and T references for each of
 | `browser_navigate` | TC-019 | AD-374, AD-376, AD-400, AD-412 | T-392, T-396, T-426, T-427 | Sync |
 | `browser_observe` | TC-020 | AD-376, AD-391, AD-397 | T-394, T-424 | Sync |
 | `browser_interact` | TC-021 | AD-376, AD-397, AD-400, AD-402, AD-405, AD-412 | T-394, T-395, T-431 | Sync |
-| `browser_screenshot` | TC-022 | AD-376, AD-387, AD-392, AD-430 | T-394, T-488 | Sync |
+| `browser_screenshot` | TC-022, TC-061 | AD-376, AD-387, AD-392, AD-430 | T-394, T-488 | Sync |
 | `browser_session_close` | TC-019 | AD-399, AD-405, AD-412 | T-424, T-444 | Sync |
 | `document_open` | TC-023, TC-024, TC-025, TC-034 | AD-380, AD-381, AD-395, AD-420, AD-430 | T-400, T-402, T-418, T-463, T-497 | Sync / async |
 | `document_inspect` | TC-026 | AD-381, AD-382, AD-385, AD-388 | T-400, T-405, T-408 | Sync / async |
@@ -518,7 +518,7 @@ The schema registry records primary accepted TC, AD and T references for each of
 | `image_inspect` | TC-031, TC-033 | AD-387, AD-390, AD-421 | T-407, T-457, T-488 | Sync / async |
 | `image_transform` | TC-032 | AD-387, AD-389, AD-391, AD-394 | T-407, T-410, T-412 | Sync / async |
 | `image_ocr` | TC-033, TC-034 | AD-383, AD-387, AD-389 | T-403, T-407, T-410 | Sync / async |
-| `artifact_get` | TC-035, TC-036, TC-037 | AD-392, AD-394, AD-397, AD-430 | T-413, T-417, T-421, T-439, T-487, T-490, T-497, T-498, T-513 | Sync |
+| `artifact_get` | TC-035, TC-036, TC-037, TC-061 | AD-392, AD-394, AD-397, AD-430 | T-413, T-417, T-421, T-439, T-487, T-490, T-497, T-498, T-513 | Sync |
 | `artifact_release` | TC-037, TC-058 | AD-394, AD-397, AD-430, AD-435 | T-421, T-490, T-508, T-509, T-510, T-511, T-512 | Sync |
 | `source_verify` | TC-039, TC-040 | AD-379, AD-392, AD-393, AD-413 | T-399, T-413, T-416, T-446 | Sync / async |
 | `quotation_verify` | TC-041 | AD-383, AD-384, AD-392, AD-393 | T-415 | Sync / async |
@@ -605,6 +605,18 @@ A `browser_interact` action or `browser_navigate` that makes the browser downloa
 
 The canonical TOOL_SCHEMAS.json incorporates this amendment: a `BrowserDownload` definition (`artifact` and `capture`, both required), the `downloads` array (at least one item) on both results, and `browser_navigate_result` requiring `page` or `downloads`. 33 public tools; 128 shared definitions.
 
+## TC-061: Browser capture provenance
+
+**Status:** Accepted (maintainer, 2026-12-07). **Authority:** AD-376, AD-391, AD-392, AD-394, AD-430.
+
+This is an additive amendment to wire contract 1.0. It adds the optional `browser` object to `Capture` and the optional `capture` to `artifact_get_result`.
+
+A capture made by a browser (`method: browser`) records the browser session and page state it came from in `browser`: `browser_session_id`, and `page_state_id` when the capture came from a page state. For a screenshot or DOM capture, `page_state_id` is the page state the answer reports, which is the page the bytes show; when the page changed during the call, it is the new page state the answer carries. For a download (TC-060), it is the page state the action that started the download ran on; a download made by a first navigation, when the session had no page, records the session only. The IDs are those the consumer holds; they grant no access (TC-048). This, with the capture's `captured_at`, `requested_url` and `final_url`, is the record TC-022 requires with a screenshot artifact, and it applies to every browser capture.
+
+`artifact_get` returns the capture the artifact was published from in `capture` whenever its answer has `artifact`, including for an artifact remembered as expired or released. The capture's `cache_status` is the one recorded when it was made and its `media_type` is the artifact's. Access is unchanged: an artifact the caller may not read is `not_found`, with no capture.
+
+The canonical TOOL_SCHEMAS.json incorporates this amendment: a `CaptureBrowser` definition (`browser_session_id` required, `page_state_id` optional, both 1–512 characters), `Capture.browser`, and `artifact_get_result.capture`. 33 public tools; 129 shared definitions.
+
 ## Review record
 
 | Round | Scope | Status |
@@ -618,5 +630,6 @@ The canonical TOOL_SCHEMAS.json incorporates this amendment: a `BrowserDownload`
 | TC-058 | Explicit artifact release amendment | Accepted |
 | TC-059 | User logins and the browser write guard amendment | Accepted |
 | TC-060 | Browser downloads amendment | Accepted |
+| TC-061 | Browser capture provenance amendment | Accepted |
 
-TC-057 adopts no new architecture decision or acceptance criterion. TC-058 is adopted with AD-435 and acceptance criteria T-508–513, in Architecture Revision 15, Checkpoint 014 (contract revision 08). TC-059 and TC-060 are additive amendments to wire contract 1.0 and adopt no new architecture decision or acceptance criterion; contract revision 09, approved by the maintainer on 2026-12-07, adopts them. No runtime conformance tests have been executed by this contract. This revision is the adopted Tool Contract implementation baseline; no architecture acceptance test has been executed.
+TC-057 adopts no new architecture decision or acceptance criterion. TC-058 is adopted with AD-435 and acceptance criteria T-508–513, in Architecture Revision 15, Checkpoint 014 (contract revision 08). TC-059 and TC-060 are additive amendments to wire contract 1.0 and adopt no new architecture decision or acceptance criterion; contract revision 09, approved by the maintainer on 2026-12-07, adopts them. TC-061 is an additive amendment to wire contract 1.0 and adopts no new architecture decision or acceptance criterion; contract revision 10, approved by the maintainer on 2026-12-07, adopts it. No runtime conformance tests have been executed by this contract. This revision is the adopted Tool Contract implementation baseline; no architecture acceptance test has been executed.

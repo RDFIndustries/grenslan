@@ -5,7 +5,7 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Architecture baseline | v0.1, Revision 19, Checkpoint 018 |
-| Public Tool Contract | Revision 09, TC-001 through TC-060 accepted |
+| Public Tool Contract | Revision 10, TC-001 through TC-061 accepted |
 | Public wire contract | 1.0 |
 | Provider Contract revision | 09 |
 | Review round | PC-5 |

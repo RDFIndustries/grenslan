@@ -754,6 +754,9 @@
         },
         "metadata": {
           "$ref": "#/$defs/Metadata"
+        },
+        "browser": {
+          "$ref": "#/$defs/CaptureBrowser"
         }
       },
       "required": [
@@ -782,6 +785,25 @@
           }
         }
       ]
+    },
+    "CaptureBrowser": {
+      "type": "object",
+      "properties": {
+        "browser_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "page_state_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "browser_session_id"
+      ],
+      "additionalProperties": false
     },
     "Artifact": {
       "type": "object",
@@ -7596,6 +7618,9 @@
         },
         "omitted": {
           "type": "boolean"
+        },
+        "capture": {
+          "$ref": "#/$defs/Capture"
         }
       },
       "required": [
@@ -10092,7 +10117,8 @@
       },
       "async_supported": false,
       "contract_decisions": [
-        "TC-022"
+        "TC-022",
+        "TC-061"
       ],
       "architecture_decisions": [
         "AD-376",
@@ -10413,7 +10439,8 @@
       "contract_decisions": [
         "TC-035",
         "TC-036",
-        "TC-037"
+        "TC-037",
+        "TC-061"
       ],
       "architecture_decisions": [
         "AD-392",
@@ -10634,5 +10661,5 @@
       "$ref": "#/$defs/UploadResult"
     }
   },
-  "amendment": "TC-058 accepted: explicit artifact release (artifact_release). Adds artifact_release_input, artifact_release_result, artifact_release_output and the artifact_release tool record, and adds released to Artifact availability; no other definitions or tools changed. TC-057 accepted: explicit optional translation and model-assisted OCR, material configuration attribution."
+  "amendment": "TC-061 accepted: browser capture provenance. Adds CaptureBrowser, Capture.browser and artifact_get_result.capture; no other definitions or tools changed. TC-058 accepted: explicit artifact release (artifact_release). Adds artifact_release_input, artifact_release_result, artifact_release_output and the artifact_release tool record, and adds released to Artifact availability; no other definitions or tools changed. TC-057 accepted: explicit optional translation and model-assisted OCR, material configuration attribution."
 }
