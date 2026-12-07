@@ -907,3 +907,28 @@ def test_several_large_downloads_in_one_session() -> None:
         (item,) = downloads_of(answer)
         assert (item["artifact"]["sha256"], item["artifact"]["size_bytes"]) == (expected, SEVERAL_BYTES)
     assert [(read["sha256"], read["size"]) for read in result["read"]] == [(expected, SEVERAL_BYTES)] * 3
+
+
+def test_a_downloads_capture_names_the_page_its_action_ran_on() -> None:
+    """A clicked download's capture records the session and the page state the click was sent with, and
+    ``artifact_get`` returns that capture with the artifact (TC-061)."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        lab_with_downloads(lab)
+        async with service(lab, navigable=True) as running:
+            session_id, page_state, ids = await opened(running)
+            clicked = await click(running, session_id, page_state, ids["Report"])
+            fetched = [await fetch(running, item) for item in downloads_of(clicked)]
+            await running.close(APP_A, session_id)
+            return {"session_id": session_id, "page_state": page_state, "clicked": clicked, "fetched": fetched}
+
+    result = in_lab(scenario)
+    clicked = result["clicked"]
+    assert clicked["status"] == "completed", clicked
+    (item,) = downloads_of(clicked)
+    browser = {"browser_session_id": result["session_id"], "page_state_id": result["page_state"]}
+    assert item["capture"]["browser"] == browser
+    (fetched,) = result["fetched"]
+    assert fetched["status"] == "completed", fetched
+    assert fetched["capture"]["capture_id"] == item["capture"]["capture_id"]
+    assert fetched["capture"]["browser"] == browser

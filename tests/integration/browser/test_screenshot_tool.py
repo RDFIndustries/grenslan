@@ -151,3 +151,27 @@ def test_a_page_that_moved_since_it_was_observed_keeps_no_screenshot() -> None:
     assert shot["status"] == "failed", shot
     assert [issue["code"] for issue in shot["issues"]] == ["retrieval_failed"]
     assert result["held"] == 0
+
+
+def test_a_screenshots_capture_names_the_page_it_shows() -> None:
+    """The screenshot's capture records the session and the page state the answer reports, and ``artifact_get``
+    returns that capture with the artifact (TC-022, TC-061)."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with service(lab, navigable=True) as running:
+            session_id, page_state, _ = await opened(lab, running)
+            shot = await shoot(running, session_id, page_state)
+            fetched = await running.artifact_bytes(APP_A, shot["result"]["artifact"]["uri"])
+            await running.close(APP_A, session_id)
+            return {"session_id": session_id, "shot": shot, "fetched": fetched}
+
+    result = in_lab(scenario)
+    shot = result["shot"]
+    assert shot["status"] == "completed", shot
+    page = shot["result"]["page"]
+    browser = {"browser_session_id": result["session_id"], "page_state_id": page["page_state_id"]}
+    assert page["capture"]["browser"] == browser
+    fetched = result["fetched"]
+    assert fetched["status"] == "completed", fetched
+    assert fetched["capture"]["capture_id"] == shot["result"]["artifact"]["capture_id"]
+    assert fetched["capture"]["browser"] == browser

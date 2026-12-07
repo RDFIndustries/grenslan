@@ -246,7 +246,7 @@ class Service:
         }
 
     async def artifact_bytes(self, context: InvocationContext, uri: str) -> dict[str, Any]:
-        """``artifact_get`` of ``uri`` delivered inline through its handler, with the bytes it returned."""
+        """``artifact_get`` of ``uri`` delivered inline through its handler, with the bytes and capture it returned."""
         arguments = {"artifact_uri": uri, "delivery": "inline"}
         handler = ArtifactGetHandler(self.artifacts, self.config.data["limits"])
         outcome = await handler(invocation(context, "artifact_get", arguments=arguments))
@@ -258,6 +258,7 @@ class Service:
             "status": outcome.status.value,
             "issues": [issue.to_wire() for issue in outcome.issues],
             "artifact": None if outcome.result is None else json.loads(json.dumps(outcome.result["artifact"])),
+            "capture": None if outcome.result is None else json.loads(json.dumps(outcome.result.get("capture"))),
             "data": data,
         }
 
