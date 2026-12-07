@@ -18,6 +18,17 @@ from grenslan.providers.downloads import clean_filename, download_media_type
         (".", None),
         ("..", None),
         (None, None),
+        ("invoice\u202efdp.exe", "invoicefdp.exe"),
+        ("a\u2028b", "ab"),
+        ("a\u2029b", "ab"),
+        ("x\ufeff.pdf", "x.pdf"),
+        ("x\ue000.pdf", "x.pdf"),
+        ("x\ud800.pdf", "x.pdf"),
+        ("...", None),
+        (" . . ", None),
+        # The name is display metadata only and never a path, so a reserved
+        # Windows device name is published as it is.
+        ("CON", "CON"),
     ],
 )
 def test_filenames_are_cleaned(name: str | None, expected: str | None) -> None:
@@ -28,8 +39,12 @@ def test_a_long_name_is_cut_on_a_character_boundary_and_keeps_its_extension() ->
     cleaned = clean_filename("é" * 10_000 + ".pdf")
     assert cleaned is not None
     assert len(cleaned.encode()) <= 255
-    assert cleaned.endswith(".pdf")
-    cleaned.encode()  # a whole character is never split
+    assert cleaned == "é" * 125 + ".pdf"
+
+
+def test_a_long_name_full_of_control_characters_is_cleaned_and_cut() -> None:
+    cleaned = clean_filename("a\x00\u202e\ufeff\u2028" * 2_000 + ".csv")
+    assert cleaned == "a" * 251 + ".csv"
 
 
 def test_a_long_name_with_a_long_extension_is_cut_whole() -> None:

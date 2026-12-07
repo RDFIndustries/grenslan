@@ -7,6 +7,7 @@ used to choose a path: a file is stored under an identifier of the core's own.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 __all__ = ["DEFAULT_MEDIA_TYPE", "MAX_FILENAME_BYTES", "clean_filename", "download_media_type"]
 
@@ -14,20 +15,24 @@ DEFAULT_MEDIA_TYPE = "application/octet-stream"
 MAX_FILENAME_BYTES = 255
 _MAX_EXTENSION = 16
 _MEDIA_TYPE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}")
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# Control, format (bidirectional overrides, zero-width characters, byte-order
+# marks), surrogate, private-use and line/paragraph separator characters.
+_DROPPED_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Zl", "Zp"})
 
 
 def clean_filename(name: str | None) -> str | None:
-    """The last path component of ``name`` without control characters, in at most 255 UTF-8 bytes; else None.
+    """The last path component of ``name`` without invisible characters, in at most 255 UTF-8 bytes; else None.
 
-    A name cut to fit keeps its extension when the extension, dot included, is
-    16 characters or fewer.
+    Control, format, surrogate, private-use and line or paragraph separator
+    characters are dropped, so a name cannot hide or reorder what it shows. A
+    name left with only dots and spaces is None. A name cut to fit keeps its
+    extension when the extension, dot included, is 16 characters or fewer.
     """
     if not name:
         return None
     last = name.replace("\\", "/").rsplit("/", 1)[-1]
-    cleaned = _CONTROL.sub("", last).strip()
-    if cleaned in ("", ".", ".."):
+    cleaned = "".join(c for c in last if unicodedata.category(c) not in _DROPPED_CATEGORIES).strip()
+    if not cleaned.strip(". "):
         return None
     if len(cleaned.encode()) <= MAX_FILENAME_BYTES:
         return cleaned
