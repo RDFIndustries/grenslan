@@ -171,6 +171,7 @@ class CaptureStaging:
         *,
         requested_url: str,
         final_url: str,
+        browser_session_id: str,
         outputs: frozenset[str],
         wall: Callable[[], float] = time.time,
         descriptions: Mapping[str, str] | None = None,
@@ -178,7 +179,8 @@ class CaptureStaging:
         """``artifacts`` is None in a deployment that does not publish browser artifacts.
 
         ``requested_url`` is the URL the session's last navigate requested and
-        ``final_url`` the page URL the core last recorded for it; ``outputs`` are
+        ``final_url`` the page URL the core last recorded for it; ``browser_session_id``
+        is the public ID of the session the capture comes from; ``outputs`` are
         the requested outputs among ``dom`` and ``screenshot``. ``descriptions``
         replaces an output's default description; a screenshot's description
         also gives its size in pixels, read from the PNG.
@@ -187,6 +189,7 @@ class CaptureStaging:
         self._invocation = invocation
         self.requested_url = requested_url
         self.final_url = final_url
+        self._browser_session_id = browser_session_id
         self._outputs = outputs
         self._wall = wall
         self._descriptions = dict(descriptions or {})
@@ -235,7 +238,13 @@ class CaptureStaging:
             await _close(chunks)
             raise StagingRefused("this deployment does not publish browser artifacts")
         if self._capture is None:
-            facts = CaptureFacts("browser", self.requested_url, self.final_url, self._wall())
+            facts = CaptureFacts(
+                "browser",
+                self.requested_url,
+                self.final_url,
+                self._wall(),
+                browser_session_id=self._browser_session_id,
+            )
             self._capture = self._artifacts.open_capture(self._invocation.context, facts)
         producer = _Producer(chunks)
         metadata = dict(_METADATA[output])
@@ -370,11 +379,16 @@ class CaptureStaging:
         for output in list(self._published):
             self._release(output)
 
-    def capture_wire(self) -> dict[str, Any] | None:
-        """The public ``Capture`` of this call's kept artifacts; None when none was kept."""
+    def capture_wire(self, page_state_id: str) -> dict[str, Any] | None:
+        """The public ``Capture`` of this call's kept artifacts, from ``page_state_id``; None when none was kept.
+
+        ``page_state_id`` is the page state the answer reports, which is the page the bytes show (TC-061). It is
+        recorded on the capture every kept artifact shares, before the answer discloses any of them.
+        """
         if self._capture is None or not self._kept:
             return None
-        return self._capture.to_wire(cache_status="live")
+        self._capture.record_page_state(page_state_id)
+        return self._capture.to_wire()
 
     def _settle(self) -> None:
         self._settled = True

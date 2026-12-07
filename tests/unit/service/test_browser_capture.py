@@ -180,6 +180,7 @@ async def test_dom_and_screenshot_are_originals_of_one_capture(tmp_path: Path) -
         "captured_at": datetime.fromtimestamp(WALL, UTC).isoformat().replace("+00:00", "Z"),
         "method": "browser",
         "cache_status": "live",
+        "browser": {"browser_session_id": session_id, "page_state_id": answer.page.page_state_id},
     }
     dom, screenshot = answer.artifacts
     for artifact in (dom, screenshot):
@@ -663,6 +664,7 @@ def direct(
         call(),
         requested_url=NAVIGATED,
         final_url=NAVIGATED,
+        browser_session_id="bs_direct",
         outputs=outputs,
         wall=lambda: WALL,
         descriptions=descriptions,
@@ -691,7 +693,7 @@ async def test_a_staged_resource_reports_the_published_size_and_digest(tmp_path:
         len(DOM),
         hashlib.sha256(DOM).hexdigest(),
     )
-    assert d.staging.capture_wire() is None
+    assert d.staging.capture_wire("ps_direct") is None
     artifacts, issues = d.staging.reconcile((representation(resource),))
     assert issues == (
         Issue(
@@ -700,7 +702,7 @@ async def test_a_staged_resource_reports_the_published_size_and_digest(tmp_path:
     )
     (artifact,) = artifacts
     assert artifact["artifact_id"] not in resource.handle
-    assert d.staging.capture_wire() is not None
+    assert d.staging.capture_wire("ps_direct") is not None
 
 
 async def test_a_second_stage_of_one_output_is_refused_unread(tmp_path: Path) -> None:
@@ -744,7 +746,7 @@ async def test_reconcile_lists_dom_before_screenshot_and_ignores_unknown_handles
     )
     assert issues == ()
     assert [artifact["media_type"] for artifact in artifacts] == ["text/html", "image/png"]
-    wire = d.staging.capture_wire()
+    wire = d.staging.capture_wire("ps_direct")
     assert wire is not None
     assert {artifact["capture_id"] for artifact in artifacts} == {wire["capture_id"]}
 
@@ -759,7 +761,7 @@ async def test_release_all_releases_every_published_artifact(tmp_path: Path) -> 
     assert d.artifacts.store._live == {}
     assert d.artifacts.budget.used == 0
     assert list(d.artifacts.directory.iterdir()) == []
-    assert d.staging.capture_wire() is None
+    assert d.staging.capture_wire("ps_direct") is None
 
 
 def test_staging_has_no_input_resources(tmp_path: Path) -> None:
@@ -1010,3 +1012,20 @@ async def test_a_given_description_replaces_the_default(tmp_path: Path) -> None:
     resource = await d.staging.stage(stream(png_image(4, 4)), "image/png")
     (artifact,), _ = d.staging.reconcile((representation(resource),))
     assert artifact["metadata"]["description"] == "a viewport screenshot, 4x4 pixels"
+
+
+async def test_an_observations_dom_and_screenshot_share_one_capture(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.stage(("text/html", stream(DOM)), ("image/png", stream(PNG)))
+        answer = await r.observe(session_id)
+        stored = [r.artifacts.store.capture_of(FETCHER, artifact["artifact_id"]) for artifact in answer.artifacts]
+    assert answer.page is not None
+    assert answer.page.capture is not None
+    browser = {"browser_session_id": session_id, "page_state_id": answer.page.page_state_id}
+    assert answer.page.capture["browser"] == browser
+    assert len(stored) == 2
+    for capture in stored:
+        assert capture is not None
+        assert capture["capture_id"] == answer.page.capture["capture_id"]
+        assert capture["browser"] == browser

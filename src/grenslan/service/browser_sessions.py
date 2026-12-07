@@ -960,6 +960,8 @@ class BrowserSessionStore:
             max_files=self._limits[provider_id].max_downloads_per_action,
             page_url=session.page_url or "",
             description=description,
+            browser_session_id=session.session_id,
+            page_state_id=session.page_state_id,
             wall=self._wall,
         )
 
@@ -1183,6 +1185,7 @@ class BrowserSessionStore:
                 invocation,
                 requested_url=session.navigated_url or session.page_url or "",
                 final_url=session.page_url or "",
+                browser_session_id=session.session_id,
                 outputs=outputs,
                 wall=self._wall,
             )
@@ -1292,7 +1295,7 @@ class BrowserSessionStore:
                 artifacts, unkept_issues = staging.reconcile(
                     observed.staged, provider_id=provider_id, explained=explained
                 )
-                capture = staging.capture_wire()
+                capture = staging.capture_wire(view.page_state_id)
             issues += unkept_issues
             unkept = bool(staging.unkept_outputs)
             refused = staging.refused_outputs
@@ -1517,6 +1520,7 @@ class BrowserSessionStore:
             invocation,
             requested_url=session.navigated_url or session.page_url or "",
             final_url=session.page_url or "",
+            browser_session_id=session.session_id,
             outputs=frozenset({"screenshot"}),
             wall=self._wall,
             descriptions={"screenshot": description},
@@ -1587,7 +1591,8 @@ class BrowserSessionStore:
             changed = Issue(
                 IssueCode.STALE_HANDLE, PAGE_CHANGED_MESSAGE.format(page_state=session.page_state_id), retryable=False
             )
-            view = replace(self._record_page(session, page), capture=staging.capture_wire())
+            recorded = self._record_page(session, page)
+            view = replace(recorded, capture=staging.capture_wire(recorded.page_state_id))
             return ScreenshotAnswer("partial", view, artifacts[0], (changed, *issues))
         view = PageView(
             session_id=session.session_id,
@@ -1596,7 +1601,7 @@ class BrowserSessionStore:
             title=_page_title(page.title),
             observed_at=observed_at,
             complete=page.complete,
-            capture=staging.capture_wire(),
+            capture=staging.capture_wire(session.page_state_id),
         )
         return ScreenshotAnswer("partial" if issues else "completed", view, artifacts[0], issues)
 

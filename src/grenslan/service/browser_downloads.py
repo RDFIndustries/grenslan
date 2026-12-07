@@ -88,12 +88,17 @@ class DownloadStaging:
         max_files: int,
         page_url: str,
         description: str,
+        browser_session_id: str,
+        page_state_id: str | None,
         wall: Callable[[], float] = time.time,
     ) -> None:
         """``artifacts`` is None in a deployment that does not publish browser artifacts.
 
         ``page_url`` is the page URL the core last recorded; ``description``
-        is the description each published file carries.
+        is the description each published file carries. ``browser_session_id`` and
+        ``page_state_id`` are the public IDs of the session and of the page state the
+        action ran on, recorded on each download's capture (TC-061); the page state is
+        None for a navigation made before the session had a page.
         """
         self._artifacts = artifacts
         self._invocation = invocation
@@ -101,6 +106,8 @@ class DownloadStaging:
         self._max_files = max_files
         self._page_url = page_url
         self._description = description
+        self._browser_session_id = browser_session_id
+        self._page_state_id = page_state_id
         self._wall = wall
         self._started = 0
         self._published: dict[str, _Kept] = {}
@@ -175,7 +182,13 @@ class DownloadStaging:
             )
             raise StagingRefused("a page-generated download is captured at the page's address")
         facts = CaptureFacts(
-            "browser", requested_url, final_url, self._wall(), (PAGE_GENERATED,) if generated_by_page else ()
+            "browser",
+            requested_url,
+            final_url,
+            self._wall(),
+            (PAGE_GENERATED,) if generated_by_page else (),
+            browser_session_id=self._browser_session_id,
+            page_state_id=self._page_state_id,
         )
         try:
             capture = self._artifacts.open_capture(self._invocation.context, facts)

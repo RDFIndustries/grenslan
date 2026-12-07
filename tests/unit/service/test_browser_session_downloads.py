@@ -484,3 +484,30 @@ async def test_wire_results_validate_against_the_schemas(tmp_path: Path) -> None
     none_result = _wire(none, INTERACT_RESULT)
     assert none_result is not None
     assert "downloads" not in none_result
+
+
+async def test_a_download_names_the_page_its_action_ran_on(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id, page_state = await r.opened()
+        r.fake.interact_navigates = True
+        r.fake.files = [b"%PDF-from the click"]
+        answer = await r.act(session_id, page_state)
+        (item,) = answer.downloads
+        stored = r.artifacts.store.capture_of(FETCHER, item["artifact"]["artifact_id"])
+    assert answer.page is not None
+    assert answer.page.page_state_id != page_state
+    browser = {"browser_session_id": session_id, "page_state_id": page_state}
+    assert item["capture"]["browser"] == browser
+    assert stored is not None
+    assert stored["browser"] == browser
+
+
+async def test_a_first_navigation_download_names_only_the_session(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.fake.attachment = True
+        r.fake.files = [b"%PDF-attachment"]
+        session_id = await r.create()
+        answer = await r.navigate(session_id, ATTACHMENT)
+    (item,) = answer.downloads
+    assert item["capture"]["browser"] == {"browser_session_id": session_id}
+    assert_valid(CAPTURE_SCHEMA, item["capture"])

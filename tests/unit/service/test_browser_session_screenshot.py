@@ -239,3 +239,35 @@ async def test_a_session_without_a_page_is_invalid(tmp_path: Path) -> None:
         assert created.session is not None
         answer = await shoot(r, created.session.session_id, ScreenshotOrder("ps_any", "viewport"))
     assert (answer.outcome, codes(answer)) == ("failed", ["invalid_request"])
+
+
+async def test_a_screenshots_capture_names_its_session_and_page_state(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id, page_state, _ = await observed(r)
+        answer = await shoot(r, session_id, ScreenshotOrder(page_state, "viewport"))
+        assert answer.artifact is not None
+        stored = r.artifacts.store.capture_of(FETCHER, answer.artifact["artifact_id"])
+    assert answer.page is not None
+    assert answer.page.capture is not None
+    browser = {"browser_session_id": session_id, "page_state_id": page_state}
+    assert answer.page.capture["browser"] == browser
+    assert stored is not None
+    assert stored["browser"] == browser
+
+
+async def test_a_screenshot_of_a_page_that_changed_names_the_new_page_state(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id, page_state, _ = await observed(r)
+        r.fake.screenshot_page_state = "provider.page.changed"
+        answer = await shoot(r, session_id, ScreenshotOrder(page_state, "full_page"))
+        assert answer.artifact is not None
+        stored = r.artifacts.store.capture_of(FETCHER, answer.artifact["artifact_id"])
+    assert answer.outcome == "partial"
+    assert codes(answer) == ["stale_handle"]
+    assert answer.page is not None
+    assert answer.page.page_state_id != page_state
+    assert answer.page.capture is not None
+    browser = {"browser_session_id": session_id, "page_state_id": answer.page.page_state_id}
+    assert answer.page.capture["browser"] == browser
+    assert stored is not None
+    assert stored["browser"] == browser

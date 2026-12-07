@@ -59,6 +59,8 @@ def staging(harness: Harness, *, budget: int = 1000, max_files: int = 8, page_ur
         max_files=max_files,
         page_url=page_url,
         description=DESCRIPTION,
+        browser_session_id="bs_1",
+        page_state_id="ps_1",
     )
 
 
@@ -214,6 +216,8 @@ async def test_no_store_records_that_nothing_is_published() -> None:
         max_files=2,
         page_url=PAGE,
         description=DESCRIPTION,
+        browser_session_id="bs_1",
+        page_state_id="ps_1",
     )
     for _ in range(2):
         with pytest.raises(StagingRefused):

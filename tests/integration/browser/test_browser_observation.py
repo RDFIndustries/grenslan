@@ -813,7 +813,12 @@ async def published_under(lab: Lab, body: bytes, *, artifact_bytes: int, temp_by
                 )
                 url = loaded.value.url
                 staging = CaptureStaging(
-                    store, invocation, requested_url=url, final_url=url, outputs=frozenset({"dom"})
+                    store,
+                    invocation,
+                    requested_url=url,
+                    final_url=url,
+                    browser_session_id="bs_probe",
+                    outputs=frozenset({"dom"}),
                 )
                 context = dataclasses.replace(execution(), resources=staging, limits=limits(max_temp_bytes=temp_bytes))
                 result = await controller.observe(ObservationRequest(session.handle, ("dom",), 16000), context)
