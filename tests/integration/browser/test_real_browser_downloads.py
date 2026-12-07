@@ -75,11 +75,15 @@ LARGE_BYTES = 512 * MIB
 SEVERAL_BYTES = 300 * MIB
 LARGE_LAB_SECONDS = 1200.0
 LARGE_TIMEOUT_MS = 600_000
-PEAK_RSS_GROWTH = 64 * MIB
+SMALLER_BYTES = 128 * MIB
+# How much more the service's peak memory may grow for the larger file than for the smaller one, and at most.
+RSS_GROWTH_SLACK = 32 * MIB
+RSS_GROWTH_LIMIT = 128 * MIB
 RSS_SAMPLE_S = 0.02
 SLOW_DEADLINE_S = 6.0
 LATE_WAIT_S = 3.5
 LATE_ISSUE = ("access_restricted", f"a download started while no action was running was not kept ({ORIGIN})")
+TIMEOUT_MESSAGE = "a download did not finish before the deadline and was not kept"
 TOO_MANY_ISSUE = ("resource_limit", "more than 8 downloads were started by one action; the rest were not kept")
 
 
@@ -471,7 +475,7 @@ def test_a_slow_download_past_the_deadline_is_discarded() -> None:
     # The click happened: the answer reports its page, with the download that was not kept.
     assert clicked["status"] == "partial", clicked
     assert clicked["result"]["page"]["url"] == f"{ORIGIN}/downloads"
-    assert "timeout" in codes_of(clicked), clicked
+    assert issues_of(clicked) == [("timeout", TIMEOUT_MESSAGE)], clicked
 
 
 def test_a_dropped_download_is_discarded() -> None:
@@ -565,7 +569,7 @@ def test_more_downloads_than_allowed_are_reported() -> None:
     [("Export CSV", CSV_EXPORT.encode(), "export.csv"), ("Export data", DATA_EXPORT.encode(), "data.csv")],
     ids=["blob", "data"],
 )
-def test_a_blob_export_is_attributed_to_the_page(control: str, data: bytes, filename: str) -> None:
+def test_a_script_generated_export_is_attributed_to_the_page(control: str, data: bytes, filename: str) -> None:
     """A file the page's script generated (a ``blob:`` or ``data:`` URL) is kept as the page's: both URLs are the
     page's address, and the capture says ``generated_by_page``."""
 
@@ -710,6 +714,19 @@ def processes(namespace: str) -> dict[int, str]:
     return found
 
 
+def worker_home(namespace: str, directory: str) -> list[str] | None:
+    """The names in a running worker's ``home/``, an in-memory mount seen only inside the worker, read through a
+    worker process's root; None when no process's root can be read."""
+    for pid in namespace_members(namespace):
+        try:
+            return sorted(
+                entry.name for entry in (Path("/proc") / str(pid) / "root" / directory.lstrip("/") / "home").iterdir()
+            )
+        except OSError:
+            continue
+    return None
+
+
 def test_a_script_download_is_never_executed() -> None:
     """A shell script served as an attachment is kept as bytes and never run: no new process other than the
     browser's own appears in the worker, and no answer, issue or log line names the worker's directory or its
@@ -727,6 +744,7 @@ def test_a_script_download_is_never_executed() -> None:
                 observed = await running.observe(APP_A, session_id, ("text", "links"))
                 await asyncio.sleep(1)
                 after = processes(worker.namespace)
+                home = worker_home(worker.namespace, worker.directory)
                 closed = await running.close(APP_A, session_id)
         return {
             "clicked": clicked,
@@ -735,6 +753,7 @@ def test_a_script_download_is_never_executed() -> None:
             "closed": closed,
             "before": before,
             "after": after,
+            "home": home,
             "directory": worker.directory,
             "logs": list(logs),
         }
@@ -744,6 +763,10 @@ def test_a_script_download_is_never_executed() -> None:
     new = {pid: line for pid, line in result["after"].items() if pid not in result["before"]}
     assert all(BROWSER_EXECUTABLE in line for line in new.values()), new
     assert not any("run.sh" in line or line.startswith(("/bin/sh", "sh ")) for line in result["after"].values())
+    home = result["home"]
+    assert home is not None, "the worker's home could not be read"
+    assert ".pki" in home, home
+    assert "ran" not in home, home
     answers = json.dumps([clicked, result["observed"], result["closed"]])
     directory = result["directory"]
     assert directory not in answers
@@ -825,28 +848,39 @@ def large_limits(max_download_bytes: int) -> Any:
 @pytest.mark.slow
 def test_a_large_download_completes() -> None:
     """A 512 MiB file, larger than the worker's in-memory directories and its first egress allowance, is kept
-    whole with ``max_download_bytes`` at 1 GiB; the service's memory grows by less than 64 MiB while it streams."""
+    whole with ``max_download_bytes`` at 1 GiB. The service streams it and never holds the whole file: its peak
+    memory growth while a 512 MiB file streams is within 32 MiB of that for a 128 MiB file, and both stay under
+    128 MiB."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         lab_with_downloads(lab)
         async with service(lab, navigable=True, configure=large_limits(GIB)) as running:
-            session_id, page_state, ids = await opened(running, f"?bytes={LARGE_BYTES}")
-            with PeakRss() as rss:
-                clicked = await click(running, session_id, page_state, ids["Sized"])
-            read = [await streamed_digest(running, item) for item in downloads_of(clicked)]
+            session_id = await running.open(APP_A)
+            answers, read, growth = {}, {}, {}
+            for size in (SMALLER_BYTES, LARGE_BYTES):
+                navigated = await navigate(running, session_id, f"{ORIGIN}/downloads?bytes={size}")
+                assert navigated["status"] == "completed", navigated
+                page_state, ids = await elements(running, session_id)
+                with PeakRss() as rss:
+                    answers[size] = await click(running, session_id, page_state, ids["Sized"])
+                growth[size] = rss.peak - rss.baseline
+                read[size] = [await streamed_digest(running, item) for item in downloads_of(answers[size])]
             await running.close(APP_A, session_id)
-            return {"clicked": clicked, "read": read, "growth": rss.peak - rss.baseline}
+            return {"answers": answers, "read": read, "growth": growth}
 
     result = in_lab(scenario, seconds=LARGE_LAB_SECONDS)
-    clicked = result["clicked"]
-    assert clicked["status"] == "completed", clicked
-    (item,) = downloads_of(clicked)
-    (read,) = result["read"]
-    expected = generated_digest(LARGE_BYTES)
-    assert read["status"] == "partial", read  # too large to inline: described by reference
-    assert (read["sha256"], read["size"]) == (expected, LARGE_BYTES)
-    assert (item["artifact"]["sha256"], item["artifact"]["size_bytes"]) == (expected, LARGE_BYTES)
-    assert result["growth"] < PEAK_RSS_GROWTH, result["growth"]
+    for size in (SMALLER_BYTES, LARGE_BYTES):
+        clicked = result["answers"][size]
+        assert clicked["status"] == "completed", clicked
+        (item,) = downloads_of(clicked)
+        (read,) = result["read"][size]
+        expected = generated_digest(size)
+        assert read["status"] == "partial", read  # too large to inline: described by reference
+        assert (read["sha256"], read["size"]) == (expected, size)
+        assert (item["artifact"]["sha256"], item["artifact"]["size_bytes"]) == (expected, size)
+    growth = result["growth"]
+    assert growth[LARGE_BYTES] <= growth[SMALLER_BYTES] + RSS_GROWTH_SLACK, growth
+    assert max(growth.values()) <= RSS_GROWTH_LIMIT, growth
 
 
 @pytest.mark.slow
