@@ -32,8 +32,11 @@ PID namespace. The init has the kernel kill it when the launcher exits, brings
 up loopback and, before the relays or the command start, pivots into a fresh
 read-only root that holds only: the host's top-level ``/bin``, ``/sbin`` and
 ``/lib*`` entries (recreated as symlinks where the host has symlinks, bound
-read-only otherwise), each ``--bind-ro`` path (read-only, with everything mounted beneath it) and
-``--bind-rw`` path (read-write) at its own absolute path, each ``--tmpfs
+read-only otherwise), each ``--bind-ro`` path (read-only, with everything mounted beneath it),
+``--bind-rw`` path (read-write) and ``--bind-rw-noexec`` path (read-write,
+``noexec``, ``nosuid`` and ``nodev``, without anything mounted beneath it; if
+the kernel refuses those flags the confinement fails rather than using the
+bind without them) at its own absolute path, each ``--tmpfs
 PATH:SIZE`` (an owner-only ``nosuid``, ``nodev``, ``noexec`` tmpfs of at
 most SIZE bytes at PATH, so what the command writes there stays in memory,
 within that cap, and never reaches the directory beneath), the ``--etc`` names from
@@ -78,6 +81,7 @@ import sys
 import traceback
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Literal
 
 SIOCGIFFLAGS = 0x8913
 SIOCSIFFLAGS = 0x8914
@@ -126,6 +130,10 @@ PROC_MASKED_FILES = ("interrupts", "kcore", "keys", "latency_stats", "timer_list
 PROC_MASKED_DIRECTORIES = ("acpi", "asound", "scsi")
 PROC_READ_ONLY = ("bus", "fs", "irq", "sys", "sysrq-trigger")
 ETC_ALLOWLIST: tuple[str, ...] = ("ld.so.cache", "fonts", "passwd", "group", "nsswitch.conf", "localtime")
+
+
+# How a bound path is mounted: read-only, read-write, or read-write with noexec, nosuid and nodev.
+type BindKind = Literal["ro", "rw", "rw-noexec"]
 
 
 class ConfinementError(Exception):
@@ -215,6 +223,21 @@ class _Mounts:
             for submount in _mount_points_beneath(target):
                 self.mount(None, submount, None, MS_REMOUNT | MS_BIND | MS_RDONLY | _locked_flags(submount))
 
+    def bind_noexec(self, source: str, target: Path) -> None:
+        """Bind ``source`` read-write at ``target``, remounted ``noexec``, ``nosuid`` and ``nodev``.
+
+        The bind is not recursive, so no mount beneath ``source``, which could
+        allow execution, comes along. The remount repeats the source mount's
+        locked flags; if the kernel still refuses it, ConfinementError is
+        raised and the bind is never used without the three flags.
+        """
+        self.mount(source, str(target), None, MS_BIND)
+        flags = MS_REMOUNT | MS_BIND | MS_NOEXEC | MS_NOSUID | MS_NODEV | _locked_flags(source)
+        try:
+            self.mount(None, str(target), None, flags)
+        except ConfinementError as error:
+            raise ConfinementError(f"bind {source} noexec, nosuid, nodev: {error}") from error
+
 
 def _locked_flags(path: str) -> int:
     """The mount flags of the mount at ``path`` that a user namespace keeps a remount from clearing."""
@@ -286,7 +309,12 @@ def tmpfs_option(value: str) -> tuple[str, int]:
 
 
 def build_private_root(
-    ro: Sequence[str], rw: Sequence[str], etc: Sequence[str], tmpfs: Sequence[tuple[str, int]] = ()
+    ro: Sequence[str],
+    rw: Sequence[str],
+    etc: Sequence[str],
+    tmpfs: Sequence[tuple[str, int]] = (),
+    *,
+    rw_noexec: Sequence[str] = (),
 ) -> None:
     """Pivot into a new read-only root holding only the given paths (see the module description).
 
@@ -295,7 +323,9 @@ def build_private_root(
     tmpfs mounts keep their own absolute paths; a parent is mounted before
     anything beneath it.
     """
-    binds = [(os.path.normpath(path), True) for path in ro] + [(os.path.normpath(path), False) for path in rw]
+    binds: list[tuple[str, BindKind]] = [(os.path.normpath(path), "ro") for path in ro]
+    binds += [(os.path.normpath(path), "rw") for path in rw]
+    binds += [(os.path.normpath(path), "rw-noexec") for path in rw_noexec]
     for path, _ in binds:
         if not os.path.isabs(path):
             raise ConfinementError(f"bind {path}: not an absolute path")
@@ -339,12 +369,15 @@ def build_private_root(
     for name, link in DEVICE_LINKS:
         os.symlink(link, new / "dev" / name)
     # After the tmpfs mounts, which would otherwise hide a bound path beneath them.
-    placed: list[tuple[str, bool | int]] = [*binds, *tmpfs]
+    placed: list[tuple[str, BindKind | int]] = [*binds, *tmpfs]
     for path, kind in sorted(placed, key=lambda entry: len(Path(entry[0]).parts)):
         target = _inside(new, path)
-        if isinstance(kind, bool):
+        if kind == "rw-noexec":
             _mount_point(target, Path(path))
-            mounts.bind(path, target, read_only=kind)
+            mounts.bind_noexec(path, target)
+        elif isinstance(kind, str):
+            _mount_point(target, Path(path))
+            mounts.bind(path, target, read_only=kind == "ro")
         else:
             target.mkdir(parents=True, exist_ok=True)
             flags = MS_NOSUID | MS_NODEV | MS_NOEXEC
@@ -492,7 +525,9 @@ def _namespace_init(arguments: argparse.Namespace, parent_alive: int) -> int:
         _exit_if_parent_gone(parent_alive)
         bring_up_loopback()
         require_loopback_only()
-        build_private_root(arguments.bind_ro, arguments.bind_rw, arguments.etc, arguments.tmpfs)
+        build_private_root(
+            arguments.bind_ro, arguments.bind_rw, arguments.etc, arguments.tmpfs, rw_noexec=arguments.bind_rw_noexec
+        )
     except (ConfinementError, OSError) as error:
         print(f"confinement failed: {error}", file=sys.stderr)
         return NAMESPACE_UNAVAILABLE
@@ -567,6 +602,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--bind-ro", action="append", default=[], metavar="PATH", help="bind PATH read-only")
     parser.add_argument("--bind-rw", action="append", default=[], metavar="PATH", help="bind PATH read-write")
     parser.add_argument(
+        "--bind-rw-noexec",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="bind PATH alone read-write with noexec, nosuid and nodev",
+    )
+    parser.add_argument(
         "--tmpfs",
         action="append",
         default=[],
@@ -578,8 +620,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--probe", action="store_true", help="check that confinement works, then exit")
     parser.add_argument("command", nargs="*")
     arguments = parser.parse_args(argv)
-    if not arguments.private_root and (arguments.bind_ro or arguments.bind_rw or arguments.etc or arguments.tmpfs):
-        parser.error("--bind-ro, --bind-rw, --tmpfs and --etc require --private-root")
+    shapes_root = (arguments.bind_ro, arguments.bind_rw, arguments.bind_rw_noexec, arguments.etc, arguments.tmpfs)
+    if not arguments.private_root and any(shapes_root):
+        parser.error("--bind-ro, --bind-rw, --bind-rw-noexec, --tmpfs and --etc require --private-root")
     if arguments.private_root:
         if not arguments.probe and not arguments.command:
             parser.error("a command is required")

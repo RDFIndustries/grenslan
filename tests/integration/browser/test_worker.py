@@ -694,13 +694,14 @@ def outer_entries(directory: Path) -> dict[str, list[str]]:
 
 @pytest.mark.gate("R-G15")
 def test_page_data_stays_in_the_worker_s_sized_memory_directories() -> None:
-    """A page's IndexedDB data and a download four times the downloads cap never grow the worker's directory.
+    """A page's IndexedDB data never grows the worker's directory; a download reaches only its downloads directory.
 
-    The download fails at the cap; the worker then still loads a page.
+    The page data stops at the memory cap. The download completes into the disk-backed ``downloads/``
+    and nowhere else; the worker then still loads a page. A page-generated download passes through
+    Chromium's blob storage in the memory-backed ``tmp/``, so it is kept below that directory's cap.
     """
     cap = 32 * 1024**2
-    download_mebibytes = 4 * WorkerSettings(trust_anchors=(), local_data_bytes=cap).local_data_sizes()["downloads"]
-    download_mebibytes //= 1024**2
+    download_mebibytes = 8
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         lab.server.routes.responses["/fill"] = (200, [("Content-Type", "text/html")], FILL_PAGE)
@@ -715,20 +716,30 @@ def test_page_data_stays_in_the_worker_s_sized_memory_directories() -> None:
             download = await started.value
             failure = await asyncio.wait_for(download.failure(), 120)
             entries = outer_entries(worker.directory)
-            grown = outer_bytes(worker.directory) - before
+            downloaded = outer_bytes(worker.downloads_directory)
+            grown = outer_bytes(worker.directory) - downloaded - before
             await page.close()
             page = await browser.new_page()
             await page.goto(PAGE_URL)
             usable = await page.title() == "script ran"
             await page.close()
-        return {"stored": stored, "failure": failure, "grown": grown, "entries": entries, "usable": usable}
+        return {
+            "stored": stored,
+            "failure": failure,
+            "grown": grown,
+            "downloaded": downloaded,
+            "entries": entries,
+            "usable": usable,
+        }
 
     result = in_lab(scenario)
     assert result["stored"]["written"] >= 1, result["stored"]
-    assert result["failure"] is not None, "a download larger than the downloads cap completed"
+    assert result["failure"] is None, result
+    assert result["downloaded"] == download_mebibytes * 1024**2, result
+    assert len(result["entries"]["downloads"]) == 1, result
     assert result["grown"] <= 64 * 1024, result
     home = result["entries"]["home"]
     assert home[:2] == ["home/.pki", "home/.pki/nssdb"], home
     assert all(entry.startswith("home/.pki/nssdb/") for entry in home[2:]), home
-    assert (result["entries"]["tmp"], result["entries"]["downloads"]) == ([], [])
+    assert result["entries"]["tmp"] == []
     assert result["usable"] is True

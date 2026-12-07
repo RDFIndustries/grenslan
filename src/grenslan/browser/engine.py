@@ -48,10 +48,17 @@ logger = logging.getLogger(__name__)
 
 
 class WorkerLike(Protocol):
-    """What the engine needs of a browser worker: start it once, stop it any number of times."""
+    """What the engine needs of a browser worker: start it once, stop it any number of times.
 
+    Between the two, its egress allowance can be renewed, and ``downloads_directory`` says
+    where its browser writes downloads, for the service to watch; it is never part of an answer.
+    """
+
+    @property
+    def downloads_directory(self) -> Path: ...
     async def start(self) -> Browser: ...
     async def stop(self) -> None: ...
+    def renew_egress(self, allowance: int) -> None: ...
 
 
 WorkerFactory = Callable[["WorkerSettings", "NetworkPolicy", "Resolver"], WorkerLike]
@@ -263,6 +270,14 @@ class ChromiumEngine:
     def browser(self, handle: str) -> Browser:
         """The connected browser of a launched handle; ``KeyError`` for an unknown or terminated one."""
         return self._sessions[handle].browser
+
+    def renew_egress(self, handle: str, allowance: int) -> None:
+        """Make what is left of the handle's egress allowance exactly ``allowance``; ``KeyError`` for an unknown one."""
+        self._sessions[handle].worker.renew_egress(allowance)
+
+    def downloads_directory(self, handle: str) -> Path:
+        """Where the handle's browser writes downloads; ``KeyError`` for an unknown or terminated handle."""
+        return self._sessions[handle].worker.downloads_directory
 
     def version(self, handle: str) -> str:
         """The browser version reported by the handle's engine, such as ``141.0.7390.37``."""

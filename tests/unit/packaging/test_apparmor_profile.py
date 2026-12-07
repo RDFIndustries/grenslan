@@ -21,6 +21,7 @@ LAUNCHER_RULES = [
     "mount options=(rw, rbind),",
     "mount options=(rw, bind),",
     "mount options=(ro, remount, bind) options in (nosuid, nodev, noexec, noatime, nodiratime, relatime),",
+    "mount options=(rw, remount, bind, nosuid, nodev, noexec) options in (noatime, nodiratime, relatime),",
     "pivot_root,",
     "umount,",
 ]

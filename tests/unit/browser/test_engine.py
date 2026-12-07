@@ -79,6 +79,8 @@ class FakeWorker:
         self.started = asyncio.Event()
         self.stops = 0
         self.on_stop: Callable[[], None] | None = None
+        self.allowances: list[int] = []
+        self.downloads_directory = Path("/worker/downloads")
 
     async def start(self) -> Any:
         self.started.set()
@@ -97,6 +99,9 @@ class FakeWorker:
         self.stops += 1
         if self.on_stop is not None:
             self.on_stop()
+
+    def renew_egress(self, allowance: int) -> None:
+        self.allowances.append(allowance)
 
 
 class Factory:
@@ -450,3 +455,23 @@ async def test_trust_applies_to_later_launches_only() -> None:
     chromium.trust(anchors)
     await chromium.launch_within(launch("h2"), time.monotonic() + 10, Cancel())
     assert [worker.settings.trust_anchors for worker in factory.workers] == [(), anchors]
+
+
+async def test_engine_renews_the_handles_worker() -> None:
+    factory = Factory()
+    chromium = engine(factory)
+    for handle in ("h1", "h2"):
+        assert (await chromium.launch_within(launch(handle), time.monotonic() + 10, Cancel())).outcome == "completed"
+    first, second = factory.workers
+    second.downloads_directory = Path("/other/downloads")
+    chromium.renew_egress("h1", 4096)
+    assert (first.allowances, second.allowances) == ([4096], [])
+    assert chromium.downloads_directory("h1") == Path("/worker/downloads")
+    assert chromium.downloads_directory("h2") == Path("/other/downloads")
+    with pytest.raises(KeyError):
+        chromium.renew_egress("unknown", 1)
+    with pytest.raises(KeyError):
+        chromium.downloads_directory("unknown")
+    await chromium.terminate(EngineHandle("h1"), None)
+    with pytest.raises(KeyError):
+        chromium.renew_egress("h1", 1)

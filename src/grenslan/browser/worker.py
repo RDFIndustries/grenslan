@@ -5,19 +5,27 @@ server:
 
 - The directory (``grenslan-browser-<worker id>``, mode 0700) holds the
   egress and control sockets, a fresh NSS store under ``home/.pki/nssdb``
-  to which the configured anchors are added as trusted CAs, and the mount
-  points ``home/``, ``tmp/`` and ``downloads/``. Inside the confinement
-  those three are owner-only ``noexec`` tmpfs mounts sized from
-  ``WorkerSettings.local_data_bytes``, so the browser's profile, caches,
-  page storage and downloads stay in memory within that cap; only the NSS
-  store is bound into ``home/`` (read-write: Chromium does not use an NSS
-  store it cannot open for writing). Chromium verifies certificates
+  to which the configured anchors are added as trusted CAs, the mount
+  points ``home/`` and ``tmp/``, and ``downloads/``. Inside the confinement
+  ``home/`` and ``tmp/`` are owner-only ``noexec`` tmpfs mounts sized from
+  ``WorkerSettings.local_data_bytes``, so the browser's profile, caches and
+  page storage stay in memory within that cap; only the NSS store is bound
+  into ``home/`` (read-write: Chromium does not use an NSS store it cannot
+  open for writing). ``downloads/``, where Chromium writes downloaded
+  files, is an owner-only (0700) directory on the service's disk, bound
+  read-write with ``noexec``, ``nosuid`` and ``nodev``; the launcher fails
+  closed if those flags cannot be set. Its size is bounded by the egress
+  allowance (Chromium cannot write more than it receives), and
+  ``downloads_directory`` names it for the service to watch from outside.
+  It is deleted with the directory. Chromium verifies certificates
   against its built-in Chrome Root Store as well as the anchors in this NSS
   store, so the anchors add trust and do not replace the public roots; the
   network scope, not the trust store, decides which destinations are
   reachable (RETRIEVAL-VALIDATION §7.9).
 - A ``BrowserEgressProxy`` with the worker's own scope, tunnel limit and byte
-  budget listens on ``egress.sock``. It is the browser's only way out, and
+  allowance listens on ``egress.sock``. The allowance starts at
+  ``WorkerSettings.max_bytes``; ``renew_egress`` sets what is left of it,
+  so each action can be given its own. It is the browser's only way out, and
   it serves only processes in the worker's PID namespace (the init's relay),
   so another process of the service's user cannot use it.
 - ``python -m grenslan.workers.confine`` runs Playwright's Node with
@@ -93,8 +101,10 @@ CLOSE_SECONDS = 5.0
 # Upper bound for a whole stop(): two closes, two grace periods and the task cleanup.
 STOP_SECONDS = 2 * CLOSE_SECONDS + 2 * STOP_GRACE_SECONDS + 10
 SANDBOX_POLL_SECONDS = 0.2
-# The directories that hold what the browser and its pages write, each a sized tmpfs inside the confinement.
-LOCAL_DATA = ("home", "tmp", "downloads")
+# The directories that hold what the browser and its pages store, each a sized tmpfs inside the confinement.
+LOCAL_DATA = ("home", "tmp")
+# Where Chromium writes downloads: on disk, bound noexec, nosuid and nodev inside the confinement.
+DOWNLOADS = "downloads"
 # The browser's NSS store, built outside and bound into the home tmpfs; Chromium needs it writable.
 NSS_DATABASE = Path("home") / ".pki" / "nssdb"
 DIAGNOSTIC_BYTES = 2000
@@ -108,10 +118,11 @@ class BrowserWorkerUnavailable(Exception):
 class WorkerSettings:
     """Limits and trust for one worker. ``runtime_parent`` defaults to the system temporary directory.
 
-    ``local_data_bytes`` caps, in total, the worker's ``home``, ``tmp`` and
-    ``downloads`` directories, which inside the confinement are tmpfs mounts
+    ``local_data_bytes`` caps, in total, the worker's ``home`` and ``tmp``
+    directories, which inside the confinement are tmpfs mounts
     (``local_data_sizes``), so what the browser and its pages store there is
-    held in memory and never reaches the service's disk.
+    held in memory and never reaches the service's disk. ``max_bytes`` is
+    the egress proxy's first allowance, in bytes both ways.
     """
 
     trust_anchors: tuple[Path, ...]
@@ -128,12 +139,11 @@ class WorkerSettings:
     runtime_parent: Path | None = None
 
     def local_data_sizes(self) -> dict[str, int]:
-        """Each in-memory directory's cap in bytes: half of ``local_data_bytes`` for ``tmp``, a quarter each else."""
+        """Each in-memory directory's cap in bytes: half of ``local_data_bytes`` for ``tmp``, the rest for ``home``."""
         if self.local_data_bytes < len(LOCAL_DATA):
             raise ValueError(f"local_data_bytes must be at least {len(LOCAL_DATA)}")
         tmp = self.local_data_bytes // 2
-        home = self.local_data_bytes // 4
-        return {"tmp": tmp, "home": home, "downloads": self.local_data_bytes - tmp - home}
+        return {"tmp": tmp, "home": self.local_data_bytes - tmp}
 
 
 def playwright_driver() -> Path:
@@ -249,6 +259,15 @@ class BrowserWorker:
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
 
+    @property
+    def downloads_directory(self) -> Path:
+        """Where the browser writes downloads, as the service sees it; never part of an answer."""
+        return self.directory / DOWNLOADS
+
+    def renew_egress(self, allowance: int) -> None:
+        """Make what is left of the egress proxy's byte allowance exactly ``allowance``; negative raises ValueError."""
+        self._proxy.renew(allowance)
+
     async def __aenter__(self) -> Browser:
         return await self.start()
 
@@ -289,6 +308,7 @@ class BrowserWorker:
         arguments += ["--bind-rw", str(self.directory)]
         for name, size in self._settings.local_data_sizes().items():
             arguments += ["--tmpfs", f"{self.directory / name}:{size}"]
+        arguments += ["--bind-rw-noexec", str(self.downloads_directory)]
         arguments += ["--bind-rw", str(self.directory / NSS_DATABASE)]
         for name in ETC_ALLOWLIST:
             arguments += ["--etc", name]
@@ -339,11 +359,14 @@ class BrowserWorker:
         return remaining
 
     def create_directory(self) -> None:
-        """Create the worker's private directory, its in-memory directories' mount points and an empty NSS store."""
+        """Create the worker's private directory, its mount points, its downloads directory and an empty NSS store."""
         self.directory.mkdir(mode=0o700)
         self._created = True
         for name in LOCAL_DATA:
             (self.directory / name).mkdir(mode=0o700)
+        self.downloads_directory.mkdir(mode=0o700)
+        # Owner-only whatever the umask left; mkdir has just created it, so it is no link.
+        self.downloads_directory.chmod(0o700)
         (self.directory / NSS_DATABASE).mkdir(mode=0o700, parents=True)
 
     async def _start(self, deadline: float) -> Browser:
@@ -419,7 +442,7 @@ class BrowserWorker:
             "port": self._control_port,
             "wsPath": self._ws_path,
             "args": self._chromium_arguments(),
-            "downloadsPath": str(self.directory / "downloads"),
+            "downloadsPath": str(self.downloads_directory),
             "handleSIGTERM": False,
             "handleSIGINT": False,
             "handleSIGHUP": False,

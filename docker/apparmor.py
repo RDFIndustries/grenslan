@@ -22,16 +22,20 @@ daemon profile ``unconfined``), with these changes:
   - ``rprivate`` on ``/``, so nothing propagates to or from the container;
   - ``tmpfs`` read-write with ``nosuid, nodev`` (the new root, ``/tmp`` and
     ``/dev/shm``), read-write with ``nosuid, nodev, noexec`` (the sized
-    ``--tmpfs`` mounts, such as a browser worker's home, temporary and
-    downloads directories), and read-only with ``nosuid, nodev, noexec`` (the
+    ``--tmpfs`` mounts, such as a browser worker's home and temporary
+    directories), and read-only with ``nosuid, nodev, noexec`` (the
     directories Docker masks in ``/proc``);
   - a fresh ``proc`` with ``nosuid, nodev, noexec``;
   - recursive binds (bound paths, and ``/proc`` paths Docker makes read-only,
     bound onto themselves) and plain binds (``/dev/null`` over the files
-    Docker masks in ``/proc``, and the ``/dev`` nodes);
+    Docker masks in ``/proc``, the ``/dev`` nodes and ``--bind-rw-noexec``
+    paths, such as a browser worker's downloads directory);
   - read-only bind remounts, which also repeat whichever of ``nosuid, nodev,
     noexec, noatime, nodiratime, relatime`` the source mount carries, because a
     user namespace refuses a remount that would clear them;
+  - read-write bind remounts with ``nosuid, nodev, noexec`` (a
+    ``--bind-rw-noexec`` path), which likewise repeat whichever of
+    ``noatime, nodiratime, relatime`` the source mount carries;
 - ``pivot_root,`` lets the launcher enter the private root. The template's own
   ``umount,`` already allows detaching the old root.
 
@@ -75,6 +79,7 @@ LAUNCHER_RULES = [
     "mount options=(rw, rbind),",
     "mount options=(rw, bind),",
     "mount options=(ro, remount, bind) options in (nosuid, nodev, noexec, noatime, nodiratime, relatime),",
+    "mount options=(rw, remount, bind, nosuid, nodev, noexec) options in (noatime, nodiratime, relatime),",
     "pivot_root,",
 ]
 

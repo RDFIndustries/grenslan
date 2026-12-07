@@ -3,9 +3,11 @@
 A confined browser worker has no network of its own. Its only way out is
 this proxy on a Unix socket. One instance serves one worker: it carries that
 worker's network scope, its own tunnel limit and a byte budget shared by
-all of the worker's tunnels. The budget counts both ways: bytes returned to
-the worker and bytes sent upstream for it (request heads and bodies, tunnel
-and WebSocket uploads). It is checked before each upstream connection is
+all of the worker's tunnels. ``renew`` sets what is left of the budget, so
+the controller can give each action an allowance of its own; tunnels already
+open count against the renewed allowance. The budget counts both ways: bytes
+returned to the worker and bytes sent upstream for it (request heads and
+bodies, tunnel and WebSocket uploads). It is checked before each upstream connection is
 opened, a plain-HTTP request whose head and body would overrun it is
 refused (403) before any connection, and a tunnel is closed as soon as
 either direction spends it, with the refusal logged.
@@ -268,6 +270,21 @@ class BrowserEgressProxy(EgressProxy):
     def bytes_sent(self) -> int:
         """Bytes sent upstream for the worker so far, across all tunnels."""
         return self._sent
+
+    @property
+    def bytes_remaining(self) -> int:
+        """Bytes the worker may still spend, both ways together, before its tunnels are closed and requests refused."""
+        return max(self._remaining(), 0)
+
+    def renew(self, allowance: int) -> None:
+        """Make the bytes left exactly ``allowance``, whatever was spent before.
+
+        Tunnels already open keep counting against the new allowance; the
+        totals ``bytes_returned`` and ``bytes_sent`` keep counting too.
+        """
+        if allowance < 0:
+            raise ValueError("the egress allowance must not be negative")
+        self._max_bytes = self._returned + self._sent + allowance
 
     def _remaining(self) -> int:
         return self._max_bytes - self._returned - self._sent

@@ -482,3 +482,43 @@ def test_a_malformed_tmpfs_option_is_refused(tmp_path: Path, worker: Path, value
     result = launch(tmp_path, sys.executable, "-c", f"open({str(marker)!r}, 'w')", extra=extra)
     assert result.returncode != 0
     assert not marker.exists()
+
+
+NOEXEC_BIND = """
+import errno, os, shutil, subprocess, sys
+target = os.path.join(sys.argv[1], 'true')
+shutil.copy('/usr/bin/true', target)
+os.chmod(target, 0o700)
+try:
+    subprocess.run([target], check=True)
+    print('ran')
+except OSError as error:
+    print(errno.errorcode[error.errno])
+mounts = {}
+for line in open('/proc/self/mountinfo'):
+    fields = line.split()
+    mounts[fields[4]] = fields[5].split(',')
+print(','.join(sorted(mounts[sys.argv[1]])))
+"""
+
+
+def test_a_noexec_bind_is_written_through_to_disk_and_is_not_executable(tmp_path: Path, worker: Path) -> None:
+    downloads = worker / "downloads"
+    downloads.mkdir(mode=0o700)
+    extra = [*runtime_binds(), "--bind-rw", str(worker), "--bind-rw-noexec", str(downloads)]
+    result = launch(tmp_path, sys.executable, "-c", NOEXEC_BIND, str(downloads), extra=extra)
+    assert result.returncode == 0, result.stderr
+    executed, options = result.stdout.splitlines()
+    assert executed == errno.errorcode[errno.EACCES]
+    assert {"rw", "noexec", "nosuid", "nodev"} <= set(options.split(","))
+    # The bind is the directory itself, not a tmpfs over it: what is written inside is on the outside's disk.
+    assert (downloads / "true").read_bytes() == Path("/usr/bin/true").read_bytes()
+
+
+def test_a_noexec_bind_of_a_missing_path_fails_closed(tmp_path: Path, worker: Path) -> None:
+    marker = worker / "ran"
+    extra = [*runtime_binds(), "--bind-rw", str(worker), "--bind-rw-noexec", str(worker / "missing")]
+    result = launch(tmp_path, sys.executable, "-c", f"open({str(marker)!r}, 'w')", extra=extra)
+    assert result.returncode == NAMESPACE_UNAVAILABLE
+    assert str(worker / "missing") in result.stderr
+    assert not marker.exists()
