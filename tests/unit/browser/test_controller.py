@@ -2875,6 +2875,39 @@ async def test_a_download_after_the_action_is_reported_by_the_next_observation()
     assert "access_restricted" not in codes(again)
 
 
+class SlowlyDeletedDownload(FakeDownload):
+    """A download whose deletion takes a few event-loop turns."""
+
+    async def delete(self) -> None:
+        for _ in range(20):
+            await asyncio.sleep(0)
+        await super().delete()
+
+
+async def test_detach_waits_for_the_background_release_of_its_downloads() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    late = SlowlyDeletedDownload("https://late.test/file.zip", page=page)
+    browser.contexts[0].emit("download", late)
+
+    await controller.detach("h1", CONTEXT)
+
+    assert late.cancelled
+    assert late.deleted
+
+
+async def test_settle_waits_for_the_background_release_of_an_attached_handle_s_downloads() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    late = SlowlyDeletedDownload("https://late.test/file.zip", page=page)
+    browser.contexts[0].emit("download", late)
+
+    await controller.settle()
+
+    assert late.cancelled
+    assert late.deleted
+
+
 async def test_a_download_between_actions_is_reported_by_the_next_action() -> None:
     controller, browser = await attached()
     page = await first_page(controller, browser)

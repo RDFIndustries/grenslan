@@ -1216,6 +1216,12 @@ class PlaywrightController:
                 await asyncio.wait_for(created.close(), self.close_seconds)
             except TimeoutError:
                 logger.warning("a browser context did not close within %.1f s; it was dropped", self.close_seconds)
+        if downloads is not None:
+            # Cancelling and deleting the handle's downloads ran in the background; they end with the context.
+            try:
+                await asyncio.wait_for(downloads.settle(), self.close_seconds)
+            except TimeoutError:
+                logger.warning("a browser session's downloads were not released within %.1f s", self.close_seconds)
         return ProviderResult("completed", None)
 
     async def navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]:
@@ -1664,13 +1670,17 @@ class PlaywrightController:
         task.add_done_callback(self._releases.discard)
 
     async def settle(self) -> None:
-        """Wait for every release of a CDP session running in the background, including those started meanwhile.
+        """Wait for the background work of the controller: releases of CDP sessions and of downloads.
 
-        Each takes at most two cleanup steps of ``CDP_CLEANUP_S``; the provider waits for them at shutdown, once its
-        sessions have ended, so none is left pending.
+        That is every release of a CDP session, including those started meanwhile, and the cancellation and deletion
+        of the downloads of each handle still attached. Each CDP release takes at most two cleanup steps of
+        ``CDP_CLEANUP_S``; the provider waits for them at shutdown, once its sessions have ended, so none is left
+        pending. A detached handle's downloads were waited for by ``detach``.
         """
         while self._releases:
             await asyncio.wait(set(self._releases))
+        for downloads in list(self._downloads.values()):
+            await downloads.settle()
 
     async def observe(
         self, request: ObservationRequest, context: ProviderExecutionContext
