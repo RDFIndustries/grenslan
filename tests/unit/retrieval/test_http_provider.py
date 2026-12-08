@@ -11,6 +11,7 @@ or bodies.
 from __future__ import annotations
 
 import errno
+import functools
 import gzip
 import hashlib
 import logging
@@ -33,6 +34,7 @@ from retrieval_fixtures import MIB, Cancel, budget, context
 
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import ProviderResult, RetrievalRequest, RetrievalResult
+from grenslan.retrieval import http, status
 from grenslan.retrieval.http import DirectHttpProvider, redact_url
 from grenslan.retrieval.staging import RequestStaging
 from grenslan.service.execution import LEDGER, InvocationBudget
@@ -569,9 +571,10 @@ def _retried(result: ProviderResult[RetrievalResult]) -> list[str]:
     return [condition for condition in result.value.retrieval_conditions if condition.startswith("retried:")]
 
 
-async def test_503_then_200_is_retried_and_recorded(tmp_path: Path) -> None:
+@pytest.mark.parametrize("first", [503, 408, 425, 429])
+async def test_503_then_200_is_retried_and_recorded(tmp_path: Path, first: int) -> None:
     with plain_fixture_server() as origin:
-        _in_turn(origin, "/flaky", [(503, [], b"busy"), (200, [("Content-Type", "text/plain")], b"the page")])
+        _in_turn(origin, "/flaky", [(first, [], b"busy"), (200, [("Content-Type", "text/plain")], b"the page")])
         result, content, _ = await _retrieve(
             _plain(origin.port), f"http://origin.test:{origin.port}/flaky", tmp_path, max_retries=2
         )
@@ -796,3 +799,149 @@ async def test_connection_failures_count_as_retries(tmp_path: Path) -> None:
     assert result.outcome == "completed"
     assert content == b"second time lucky"
     assert _retried(result) == ["retried:1"]
+
+
+async def test_429_with_a_short_retry_after_is_retried_after_it(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/limited", [(429, [("Retry-After", "1")], b"slow down"), (200, [], b"the page")])
+        started = time.monotonic()
+        result, content, _ = await _retrieve(
+            _plain(origin.port), f"http://origin.test:{origin.port}/limited", tmp_path, max_retries=1
+        )
+        elapsed = time.monotonic() - started
+        count = _count(origin, "/limited")
+    assert count == 2
+    assert elapsed >= 1.0
+    assert result.outcome == "completed"
+    assert content == b"the page"
+    assert _retried(result) == ["retried:1"]
+
+
+async def test_marked_429_is_not_retried_and_keeps_its_prefix(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        _in_turn(
+            origin, "/limited", [(429, [("Content-Type", "text/html")], CLOUDFLARE_INTERSTITIAL), (200, [], b"ok")]
+        )
+        url = f"http://origin.test:{origin.port}/limited"
+        request = RetrievalRequest(url=url, freshness="default", inspect_refused_bytes=len(CLOUDFLARE_INTERSTITIAL))
+        result, content, held = await _retrieve(_plain(origin.port), url, tmp_path, request=request, max_retries=2)
+        count = _count(origin, "/limited")
+    assert count == 1
+    assert result.outcome == "failed"
+    assert _codes(result) == ["rate_limited"]
+    assert result.value is not None
+    assert result.value.inspection_prefix == CLOUDFLARE_INTERSTITIAL
+    assert result.value.original is None
+    assert content is None
+    assert held == []
+
+
+@pytest.mark.parametrize("requested", [100, None])
+async def test_a_marker_beyond_the_inspected_prefix_does_not_block_a_retry(
+    tmp_path: Path, requested: int | None
+) -> None:
+    padding = 200 if requested is not None else status.DEFAULT_INSPECT_BYTES + 1000
+    body = b"<p>" + b"x" * padding + b"</p>" + CLOUDFLARE_INTERSTITIAL
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/limited", [(429, [("Content-Type", "text/html")], body), (200, [], b"the page")])
+        url = f"http://origin.test:{origin.port}/limited"
+        request = RetrievalRequest(url=url, freshness="default", inspect_refused_bytes=requested)
+        result, content, _ = await _retrieve(_plain(origin.port), url, tmp_path, request=request, max_retries=1)
+        count = _count(origin, "/limited")
+    assert count == 2
+    assert result.outcome == "completed"
+    assert content == b"the page"
+    assert _retried(result) == ["retried:1"]
+
+
+async def test_a_repeated_challenge_header_blocks_a_retry(tmp_path: Path) -> None:
+    headers = [("cf-mitigated", "none"), ("cf-mitigated", "challenge")]
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/guarded", [(503, headers, b"wait"), (200, [], b"open")])
+        result, content, _ = await _retrieve(
+            _plain(origin.port), f"http://origin.test:{origin.port}/guarded", tmp_path, max_retries=2
+        )
+        count = _count(origin, "/guarded")
+    assert count == 1
+    assert result.outcome == "completed"
+    assert content == b"wait"
+    assert _retried(result) == []
+
+
+async def test_a_slow_prefix_read_leaves_no_retry_and_answers_by_the_deadline(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        # The Retry-After fits when the head arrives, but not once the slow body has been read.
+        origin.routes.responses["/busy"] = (503, [("Retry-After", "1")], b"b" * 24)
+        origin.routes.slow["/busy"] = (0.0, 0.05)
+        started = time.monotonic()
+        result, content, _ = await _retrieve(
+            _plain(origin.port), f"http://origin.test:{origin.port}/busy", tmp_path, seconds=2.0, max_retries=2
+        )
+        elapsed = time.monotonic() - started
+        count = _count(origin, "/busy")
+    assert count == 1
+    assert elapsed < 2.0 + 0.25
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert result.value.http_status == 503
+    assert result.value.retry_after_ms == 1000
+    assert content == b"b" * 24
+    assert _retried(result) == []
+
+
+@pytest.mark.parametrize("first", [503, 429])
+async def test_a_retry_after_that_fits_only_when_clipped_is_answered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: int
+) -> None:
+    # The largest spread makes the pause run past the remaining time, so it is clipped to all of it.
+    monkeypatch.setattr(http, "retry_delay_s", functools.partial(status.retry_delay_s, rng=lambda: 1.0))
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/busy", [(first, [("Retry-After", "1")], b"busy"), (200, [], b"the page")])
+        result, _, held = await _retrieve(
+            _plain(origin.port), f"http://origin.test:{origin.port}/busy", tmp_path, seconds=1.08, max_retries=2
+        )
+        count = _count(origin, "/busy")
+    assert count == 1
+    assert result.outcome != "timed_out"
+    assert result.value is not None
+    assert result.value.http_status == first
+    assert result.value.retry_after_ms == 1000
+    if first == 429:
+        assert _codes(result) == ["rate_limited"]
+        assert result.issues[0].retry_after_ms == 1000
+        assert held == []
+    else:
+        assert result.outcome == "completed"
+
+
+async def test_a_refusal_prefix_cut_short_is_logged_without_content(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    body = b"PR3F1XMARK" + bytes(20_000)
+    allowance = InvocationBudget(deadline=time.monotonic() + 600, download_bytes=50, output_bytes=1)
+    handle = LEDGER.open(allowance)
+    try:
+        with plain_fixture_server() as origin:
+            origin.routes.responses["/door"] = (403, [], body)
+            url = f"http://origin.test:{origin.port}/door?token=T0KENVALUE"
+            origin.routes.responses["/door?token=T0KENVALUE"] = (403, [], body)
+            async with RequestStaging(max_temp_bytes=MIB, root=tmp_path) as staging:
+                result = await _plain(origin.port).retrieve(
+                    RetrievalRequest(url=url, freshness="default", inspect_refused_bytes=10_000),
+                    context(staging, handle),
+                )
+    finally:
+        LEDGER.close(handle)
+    assert result.outcome == "failed"
+    assert _codes(result) == ["access_restricted"]
+    assert result.value is not None
+    assert result.value.inspection_prefix is not None
+    assert len(result.value.inspection_prefix) < 10_000
+    cut = [record for record in caplog.records if "cut short" in record.getMessage()]
+    assert len(cut) == 1
+    assert cut[0].levelno == logging.INFO
+    assert "token=redacted" in cut[0].getMessage()
+    assert "PR3F1XMARK" not in caplog.text
+    assert "T0KENVALUE" not in caplog.text
+    assert "PR3F1XMARK" not in repr(result)

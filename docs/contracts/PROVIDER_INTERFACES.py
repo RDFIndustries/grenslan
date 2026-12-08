@@ -451,7 +451,7 @@ class RetrievalResult:
     original: StagedResource | None = None
     not_modified: bool = False
     retrieval_conditions: tuple[str, ...] = ()
-    inspection_prefix: bytes | None = None
+    inspection_prefix: bytes | None = field(default=None, repr=False)
     retry_after_ms: int | None = None
 
 

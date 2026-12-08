@@ -215,6 +215,30 @@ async def _read_prefix(chunks: AsyncIterator[bytes], size: int, *, tolerant: boo
     return bytes(read), True
 
 
+def _fitting_pause(attempt: int, retry_after_ms: int | None, deadline: float) -> float | None:
+    """The pause before retry ``attempt``, or None when no retry can start before ``deadline``.
+
+    A pause that would end at or after the deadline, as a Retry-After clipped
+    to the remaining time does, leaves no time for the attempt, so it is no retry.
+    """
+    left = deadline - time.monotonic()
+    pause = retry_delay_s(attempt, retry_after_ms=retry_after_ms, remaining_s=left)
+    if pause is None or pause >= left:
+        return None
+    return pause
+
+
+def _marked(head: ResponseHead, prefix: bytes, size: int) -> bool:
+    """Whether any header line, every value of a repeated header included, or the prefix carries a challenge marker."""
+    if any(detect_challenge({name: value}, None, limit=0) for name, value in head.headers):
+        return True
+    return bool(detect_challenge({}, prefix, limit=size))
+
+
+def _cut_short(request: RetrievalRequest) -> None:
+    _logger.info("direct retrieval of %s: the refused body's inspection prefix was cut short", redact_url(request.url))
+
+
 async def _replayed(first: bytes, rest: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
     if first:
         yield first
@@ -333,7 +357,8 @@ class DirectHttpProvider:
             pause = answer
             _logger.debug("direct retrieval of %s: retry %d in %.3f s", redact_url(request.url), retries + 1, pause)
             retries += 1
-            await anyio.sleep(pause)
+            with anyio.move_on_after(context.deadline_monotonic - time.monotonic()):
+                await anyio.sleep(pause)
 
     async def _once(
         self,
@@ -352,21 +377,30 @@ class DirectHttpProvider:
             status = head.status
             refused = status in REFUSED_BODY_STATUSES
             wanted = request.inspect_refused_bytes
-            pause = None
-            if may_retry and status in RETRYABLE_STATUSES:
-                left = context.deadline_monotonic - time.monotonic()
-                pause = retry_delay_s(attempt, retry_after_ms=_retry_after_ms(head), remaining_s=left)
-            if pause is not None:
+            retry_after = _retry_after_ms(head)
+            deadline = context.deadline_monotonic
+            if (
+                may_retry
+                and status in RETRYABLE_STATUSES
+                and _fitting_pause(attempt, retry_after, deadline) is not None
+            ):
                 size = wanted if wanted is not None else DEFAULT_INSPECT_BYTES
                 read, clean = await _read_prefix(chunks, size, tolerant=refused)
-                if clean and not detect_challenge(_header_map(head), read, limit=size):
-                    return _Body(retry_in_s=pause)
+                if not clean:
+                    _cut_short(request)
+                elif not _marked(head, read, size):
+                    # The read took time: the pause must still end before the deadline.
+                    pause = _fitting_pause(attempt, retry_after, deadline)
+                    if pause is not None:
+                        return _Body(retry_in_s=pause)
                 if not refused:
                     staged = await context.resources.stage(_replayed(read, chunks), _media_type(head))
                     return _Body(original=staged)
                 return _Body(prefix=None if wanted is None else read[:wanted])
             if refused and wanted is not None:
-                read, _ = await _read_prefix(chunks, wanted, tolerant=True)
+                read, clean = await _read_prefix(chunks, wanted, tolerant=True)
+                if not clean:
+                    _cut_short(request)
                 return _Body(prefix=read[:wanted])
             if status in _NO_ORIGINAL:
                 return _Body()
@@ -395,10 +429,8 @@ class DirectHttpProvider:
                 )
         except OutboundError as error:
             head = error.head or (heads[-1] if heads else None)
-            pause = None
             if may_retry and error.kind in _RETRIED_BEFORE_A_RESPONSE and head is None:
-                left = context.deadline_monotonic - time.monotonic()
-                pause = retry_delay_s(attempt, retry_after_ms=None, remaining_s=left)
+                pause = _fitting_pause(attempt, None, context.deadline_monotonic)
                 if pause is not None:
                     return pause
             return self._transfer_failure(request, error.kind, head)
@@ -450,7 +482,8 @@ class DirectHttpProvider:
         if status in REFUSED_BODY_STATUSES:
             value = self._value(request, head, complete=False, inspection_prefix=streamed.value.prefix)
             refusal = http_status_issue(status, retry_after_ms=value.retry_after_ms)
-            assert refusal is not None  # noqa: S101 - a refused status is at least 400
+            if refusal is None:
+                raise RuntimeError(f"HTTP {status} is a refused status without a status issue")
             return ProviderResult(outcome="failed", value=value, issues=(refusal,))
         value = self._value(request, head, complete=True, original=streamed.value.original, streamed=streamed)
         return ProviderResult(outcome="completed", value=value)
