@@ -935,7 +935,7 @@
         "auto_render": {
           "type": "boolean",
           "default": true,
-          "description": "Whether route auto may escalate to a browser render under the published rule."
+          "description": "Whether route auto may send an item to a browser render at all: both the escalation of a script-only HTML page and the browser route for representation image. When off, auto items stay on direct HTTP."
         },
         "auto_render_max_text_chars": {
           "type": "integer",

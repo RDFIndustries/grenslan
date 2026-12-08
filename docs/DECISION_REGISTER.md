@@ -107,7 +107,7 @@ Grenslan SHALL support bounded traversal and configurable render completion crit
 
 **Status:** Accepted (consolidated scope baseline; amended by the maintainer, 2026-12-07, Revision 20)
 
-Grenslan SHALL distinguish access restrictions, network/provider failures, denied requests, unsupported capabilities and extraction failures from successful empty results. Use bounded retries, backoff and authorized fallback; enforce shared provider rate limits and Retry-After where applicable. Fallback SHALL NOT circumvent restrictions or silently replace requested observations. A bot-detection challenge SHALL be handled only as AD-436 permits, and its handling SHALL be recorded with the result.
+Grenslan SHALL distinguish access restrictions, network/provider failures, denied requests, unsupported capabilities and extraction failures from successful empty results. Use bounded retries, backoff and authorized fallback; enforce shared provider rate limits and Retry-After where applicable. Fallback SHALL NOT circumvent restrictions or silently replace requested observations. A bot-detection challenge SHALL be handled only as AD-436 permits, and its handling SHALL be recorded in the retrieval conditions of the capture the result carries.
 
 ### AD-379 — Freshness and independent observations
 
@@ -530,19 +530,19 @@ A bot-detection challenge is a check a source presents, before serving the reque
 
 Browser use by an agent acting on a person's instructions MAY act as that person would. Whether Grenslan proceeds through a bot-detection challenge is a deployment choice, made by the layers below; Grenslan SHALL NOT proceed through one unless every layer permits it.
 
-Grenslan SHALL detect challenges on every retrieval route, with a published, versioned list of challenge markers matched against response headers and page structure, in the direct response and in the rendered page. Detection SHALL run under every setting. The list cannot recognize every challenge; this limitation SHALL be documented.
+The requirements of this decision apply to acquisition tools whose tool contract defines challenge handling: `web_open` (Tool Contract TC-063), and `web_traverse` and the retrieval step of `web_search` when their contracts adopt it. Explicit browser sessions (the `browser_*` tools) are unchanged by this decision until a tool contract defines their challenge handling. In those acquisition tools, Grenslan SHALL detect challenges on every route, with a published, versioned list of challenge markers matched against response headers and page structure, in the direct response and in the rendered page. Detection SHALL run under every setting. The list cannot recognize every challenge; this limitation SHALL be documented.
 
 The challenge policy has three layers, each of which can only narrow the one above it:
 
 1. an operator setting: `refuse` (the default), `allow_passive` or `allow_checkbox`;
-2. a per-application permission, granted explicitly and implied by no other permission;
+2. a permission, granted like other permissions per credential or by OAuth scope mapping, and implied by no other permission;
 3. a per-request opt-in by the consumer.
 
 Under `refuse`, or without the permission or the opt-in, a detected challenge SHALL end the attempt as an access restriction and SHALL NOT cause escalation to a browser or a change of route, provider or profile. `allow_passive` permits a browser to load the challenge page and wait, within the request's deadline and an operator-set bound, for the check to clear itself, without interacting with the page. `allow_checkbox` additionally permits a single click on a challenge's checkbox where a tool contract defines that action; where none does, it SHALL behave as `allow_passive`. A challenge that has not cleared within the wait SHALL end as an access restriction.
 
 Grenslan SHALL NOT solve CAPTCHA puzzles (image, audio or text) under any setting. Credentialed logins remain governed by AD-376 and are unaffected by this decision.
 
-A challenge page SHALL NOT be presented as the requested content. A capture of a page that presented a challenge SHALL record that a challenge was encountered and whether it cleared.
+A challenge page SHALL NOT be presented as the requested content, and its bytes SHALL NOT be published. A result for a page that presented a challenge SHALL carry a capture whose retrieval conditions record that a challenge was encountered and whether it cleared, including when the challenge ended the attempt as an access restriction.
 
 **Conformance:** T-521.
 
