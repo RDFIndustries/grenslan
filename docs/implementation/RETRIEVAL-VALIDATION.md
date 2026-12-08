@@ -2511,7 +2511,21 @@ Requirements implemented: TC-016, TC-062 and TC-063 (Tool Contract revision 11),
 - **End to end, in the confined browser image:** `tests/integration/browser/test_web_open_gates.py` (R-G03, R-G04) starts the service from configuration files inside the lab of `test_browser_provider` and calls it only through HTTPS REST and MCP with `IndependentClient`, as three credentials: one with `web_open` only, one also holding `browser_render`, one also holding `browser_challenge`. Every envelope is validated against the tool's published output schema. The fixtures are in `tests/support/web_open_fixtures.py`: a static page, a script-only page whose element is made by script, a page with a widget script and no challenge, a self-clearing and a never-clearing 200 challenge, a 403 challenge marked only by its `cf-mitigated` header that loads the protected page once it clears, plain 401, 403, 429 and 503 responses, a TLS identity failure (`mismatch.test`, not named by the certificate), an unreachable port, an empty page, a slow source and two large bodies. Absence of escalation is shown by the fixture server's request counts and by recording each browser session the provider is asked to create; the denied destination is the lab's sentinel, which must stay untouched. `tests/integration/browser/test_real_browser_render.py` covers the store's render with the real browser (R-G03, R-G04, R-G14).
 - The direct HTTP provider has no private-CA setting, so the end-to-end tests register it with an outbound TLS context that trusts only the lab's CA; it is otherwise the built-in provider.
 
-### 23.3 Known limitations
+### 23.3 Commands and results
+
+2026-12-08, host WSL2 (Linux 6.18.58.1, Python 3.15.2).
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow -q` on `bdf5eb4`, tree clean | Exit 0. ruff: all checks passed, 332 files already formatted; mypy: no issues in 322 source files; pytest: 3 980 passed, 231 skipped (browser tests, which run in the image), 804.21 s |
+| `scripts/browser-gates.sh` on `00b5392`, tree clean | Exit 1. Container (`grenslan:browser-test`, `sha256:fffecb35e7d07d46c3920a43c4a26fba7292c202ef74ce780dc96d67604856ad`): 524 passed, 1 failed, 1 skipped (the fail-closed test the second run executes), 3 194 deselected, 1 027.91 s; no-browser-sandbox run: 1 passed. The script then ran `scripts/gate-evidence.sh --milestone retrieval --gate R-G03 --gate R-G04 --gate R-G08 --gate R-G09 --gate R-G10 --gate R-G14 --gate R-G15 --gate R-G25 --require-demonstrated` with both runs' results and environment records imported |
+| Gate report | [`RETRIEVAL-GATES-2026-12-08-partial.md`](evidence/RETRIEVAL-GATES-2026-12-08-partial.md), `git_commit` `00b5392`, tree clean: **R-G03 FAIL (11 / 1 / 0)**, **R-G04 PASS (8 / 0 / 0)**, R-G08 PASS (238 / 0 / 0), R-G09 PASS (55 / 0 / 0), R-G10 PASS (40 / 0 / 0), R-G14 PASS (76 / 0 / 0), R-G15 PASS (78 / 0 / 0), R-G25 PASS (23 / 0 / 0) |
+
+The one failure is `test_a_cleared_403_challenge_reports_only_the_page_it_returns` (§23.4, a 403 challenge that clears keeps the 403's issue). It is left failing: it states the behaviour the item should have, pending the maintainer's decision. Every other R-G03 test, including every assertion of T-522, passed.
+
+An earlier run of `scripts/browser-gates.sh` on `bdf5eb4` had the same test outcomes (524 passed, 1 failed, 1 skipped) but listed a test of gate R-G14 as a negative assertion of R-G03, which the report counted as missing; the manifest was corrected in `00b5392` (only `tests/retrieval-gates.toml` changed) and the run repeated. That report was not kept. `scripts/check.sh` was not rerun for the manifest change; `tests/unit/test_gate_evidence.py` passed on it (74 passed).
+
+### 23.4 Known limitations
 
 - **Unmetered subresource traffic.** A render charges the call's download allowance for the bytes it captures (DOM and screenshot) only. The page's own subresource traffic inside the browser is not counted against the allowance; it is bounded by the browser worker's egress allowance for the navigation, `browser.max_action_bytes` plus the effective `max_download_bytes`.
 - **Challenge markers can miss.** The marker list recognizes known challenge structures only, so a challenge it does not recognize is a false negative and is handled as an ordinary page. Its accuracy against live vendor pages has not been verified: every fixture is a sanitized page written for these tests, and no live challenge page was used.
