@@ -18,7 +18,13 @@ The first milestone (PRP-001, the foundation) is implemented and its 20 gate che
 - `capabilities_get`, and the operation tools `operation_status`, `operation_results` and `operation_cancel` for searches run asynchronously;
 - MCP (Streamable HTTP, revision 2026-07-28) and REST, over HTTPS only, with static application credentials or OAuth access tokens.
 
-The other 26 tools in the contract, including retrieval, browsing, document processing and artifact delivery, are not implemented yet; Grenslan reports them as unsupported. [`FOUNDATION-HANDOFF.md`](docs/implementation/FOUNDATION-HANDOFF.md) summarizes the milestone, [`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md) gives the status of each of the 139 acceptance criteria, and [`FOUNDATION-VALIDATION.md`](docs/implementation/FOUNDATION-VALIDATION.md) records how each part was validated.
+The second milestone (PRP-002, retrieval) is in progress and its gates are not all demonstrated. Implemented so far, each subject to the caller's permissions and the operator's configuration:
+
+- `web_open`: one URL or a bounded batch over direct HTTP(S), or rendered in a transient confined Chromium session for a caller holding `browser_render`, with a published rule for when `route: auto` renders, and bot-detection challenges handled by the deployment's policy (refused by default);
+- the browser session tools `browser_session_create`, `browser_navigate`, `browser_observe`, `browser_interact`, `browser_screenshot` and `browser_session_close`;
+- `artifact_get` and `artifact_release` for the originals, DOMs, screenshots and downloads these tools retain.
+
+The other 17 tools in the contract, including traversal, document processing and verification, are not implemented yet; Grenslan reports them as unsupported. [`FOUNDATION-HANDOFF.md`](docs/implementation/FOUNDATION-HANDOFF.md) summarizes the milestone, [`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md) gives the status of each of the 139 acceptance criteria, and [`FOUNDATION-VALIDATION.md`](docs/implementation/FOUNDATION-VALIDATION.md) records how each part was validated.
 
 ### Known limitations
 

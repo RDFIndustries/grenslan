@@ -1,0 +1,1034 @@
+"""``web_open`` end to end over HTTPS REST and MCP, with the real confined Chromium (gates R-G03, R-G04).
+
+These tests need the pinned headless browser and run only in the browser test
+image (``scripts/browser-gates.sh``). Each runs in the lab of
+``test_browser_provider``: a private user and network namespace with an HTTPS
+fixture at ``allowed.test`` and a sentinel at a private address that must stay
+untouched.
+
+Inside the lab the service is started from configuration files, as an
+operator starts it (``deployment_fixtures.Deployment``), and is called only
+through its public HTTPS interfaces by ``IndependentClient``, over REST and
+over MCP. Its resolver reads a hosts file naming ``allowed.test`` and
+``mismatch.test`` (the same server, whose certificate does not name it). The
+browser provider trusts the lab's CA through ``browser.private_ca_ref``. The
+direct HTTP provider has no private-CA setting, so the lab registers it with
+an outbound TLS context that trusts the lab's CA and nothing else; it is
+otherwise the built-in provider. The browser provider is the built-in one,
+with each session request recorded so a test can tell that no browser was
+used.
+
+Three callers hold different permissions: ``plain`` may use ``web_open``,
+``renderer`` also holds ``browser_render``, and ``challenger`` holds
+``browser_render`` and ``browser_challenge``. Every answer is checked against
+the published output schema of its tool.
+
+Real-browser renders answer ``partial``: every observation carries an
+``unsupported_capability`` issue saying whether the page has closed shadow
+roots is undetermined (``UNDETERMINED_MESSAGE``). The tests assert that issue
+and no other.
+"""
+
+from __future__ import annotations
+
+import base64
+import dataclasses
+import hashlib
+import tempfile
+import time
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+from deployment_fixtures import Deployment
+from test_browser_provider import FORBIDDEN, ORIGIN, PORT, Lab, browser_settings, in_lab, lab_secrets
+from web_open_fixtures import LARGE_BYTES, SCRIPTED, STATIC, install
+
+from grenslan.browser import provider as browser_provider
+from grenslan.browser.controller import UNDETERMINED_MESSAGE
+from grenslan.browser.provider import BrowserProvider
+from grenslan.contracts.registry import ToolRegistry
+from grenslan.network.client import outbound_ssl_context
+from grenslan.providers import contract as pc
+from grenslan.providers.contract import Discovery
+from grenslan.providers.registry import Implementation, InstanceSettings
+from grenslan.retrieval import http
+from grenslan.retrieval.challenges import detect_challenge
+from grenslan.server.auth import token_digest
+
+from fixture_providers import FixtureBehaviour, FixtureSet, fixture_config
+from independent_client import IndependentClient
+from service_fixtures import service_data
+
+pytestmark = [pytest.mark.browser, pytest.mark.integration]
+
+REGISTRY = ToolRegistry.load()
+MISMATCH = f"https://mismatch.test:{PORT}"
+CLOSED_PORT = PORT + 1
+CLOSED = f"https://allowed.test:{CLOSED_PORT}"
+UNDETERMINED = ("unsupported_capability", UNDETERMINED_MESSAGE)
+SNIPPET = "A summary the search engine wrote about the static article"
+BASE = ["capabilities_get", "web_open", "web_search", "artifact_get"]
+CALLERS = {
+    "plain": BASE,
+    "renderer": [*BASE, "browser_render"],
+    "challenger": [*BASE, "browser_render", "browser_challenge"],
+}
+RETRIEVAL_CAPABILITIES = ("browser.render", "browser.challenge", "web_open.auto_render")
+CHALLENGE_RECORD = ["challenge_encountered", "challenge_not_cleared"]
+
+
+def token(caller: str) -> str:
+    return f"web-open-gate-token-{caller}-" + "w" * 32
+
+
+def credentials() -> dict[str, Any]:
+    return {
+        caller: {
+            "application_id": f"app-{caller}",
+            "token_sha256": token_digest(token(caller)).hex(),
+            "permissions": permissions,
+            "delegation": False,
+            "identity": {"user_id": "user", "agent_id": "agent"},
+        }
+        for caller, permissions in CALLERS.items()
+    }
+
+
+@dataclass
+class Recorder:
+    """Every browser session the service asked the provider to create, after the provider started."""
+
+    sessions: list[bool] = field(default_factory=list)
+
+
+def lab_http(ca_file: Path) -> Implementation:
+    """The built-in direct HTTP provider, trusting only the lab's CA for its outbound TLS."""
+    base = http.implementation()
+
+    def create(instance: InstanceSettings) -> http.DirectHttpProvider:
+        provider = http.create(instance)
+        provider._ssl_context = outbound_ssl_context(ca_file=str(ca_file))
+        return provider
+
+    return dataclasses.replace(base, factory=create)
+
+
+def recorded_browser(recorder: Recorder) -> Implementation:
+    """The built-in browser provider, recording each session it is asked to create."""
+    base = browser_provider.implementation()
+
+    def create(instance: InstanceSettings) -> BrowserProvider:
+        provider = base.factory(instance)
+        assert isinstance(provider, BrowserProvider)
+        create_session = provider.create_session
+
+        async def counted(request: pc.BrowserSessionRequest, context: pc.ProviderExecutionContext) -> Any:
+            recorder.sessions.append(request.transient)
+            return await create_session(request, context)
+
+        provider.create_session = counted  # type: ignore[method-assign]
+        return provider
+
+    return dataclasses.replace(base, factory=create)
+
+
+def provider_config(*, retrieval: dict[str, Any] | None, browser: bool) -> dict[str, Any]:
+    data = fixture_config("primary")
+    data["network_scopes"]["lab_sources"] = {
+        "public_web": False,
+        "allow_outbound_http": False,
+        "destinations": [
+            {"scheme": "https", "host": "allowed.test", "port": PORT},
+            {"scheme": "https", "host": "mismatch.test", "port": PORT},
+            {"scheme": "https", "host": "allowed.test", "port": CLOSED_PORT},
+        ],
+    }
+    data["disclosure_scopes"]["lab_pages"] = {
+        "allow_query": False,
+        "allow_document_content": False,
+        "allow_images": False,
+        "allow_credentials": False,
+        "allow_external": True,
+    }
+    data["providers"]["direct"] = {
+        "family": "retrieval",
+        "implementation": http.IMPLEMENTATION_ID,
+        "enabled": True,
+        "network_scope": "lab_sources",
+        "disclosure_scope": "lab_pages",
+        "limits": {},
+    }
+    data["routing"]["retrieval"] = ["direct"]
+    if browser:
+        data["browser_profiles"] = {
+            "desktop": {
+                "engine": "chromium",
+                "viewport": {"width": 1280, "height": 800},
+                "locale": "en-US",
+                "timezone": "UTC",
+            },
+        }
+        data["providers"]["browser"] = {
+            "family": "browser",
+            "implementation": browser_provider.IMPLEMENTATION_ID,
+            "enabled": True,
+            "network_scope": "lab_sources",
+            "disclosure_scope": "lab_pages",
+            "limits": {"max_temp_bytes": 64 * 1024 * 1024},
+            "browser": {**browser_settings(allowed=["desktop"], max_sessions=4), "private_ca_ref": "lab-ca"},
+        }
+        data["routing"]["browser"] = ["browser"]
+    if retrieval is not None:
+        data["retrieval"] = retrieval
+    return data
+
+
+@dataclass
+class Gate:
+    """The running service in the lab, called only through its public interfaces."""
+
+    lab: Lab
+    deployment: Deployment
+    recorder: Recorder
+
+    def client(self, caller: str) -> IndependentClient:
+        return IndependentClient(
+            f"https://localhost:{self.deployment.port}", token(caller), self.deployment.material.ca_file
+        )
+
+    async def call(self, caller: str, tool: str, arguments: dict[str, Any], *, via: str = "rest") -> dict[str, Any]:
+        """The tool's envelope over REST or MCP, after checking it against the tool's output schema."""
+        async with self.client(caller) as consumer:
+            if via == "rest":
+                _, envelope = await consumer.rest(tool, arguments)
+            else:
+                envelope = await consumer.mcp(tool, arguments)
+        errors = REGISTRY.output_errors(tool, envelope)
+        assert errors == [], (tool, errors, envelope)
+        return envelope
+
+    async def open(self, caller: str, *, via: str = "rest", **arguments: Any) -> dict[str, Any]:
+        return await self.call(caller, "web_open", arguments, via=via)
+
+    async def capabilities(self, caller: str) -> dict[str, str]:
+        envelope = await self.call(caller, "capabilities_get", {})
+        entries = envelope["result"]["capabilities"]
+        return {entry["name"]: entry["status"] for entry in entries if entry["name"] in RETRIEVAL_CAPABILITIES}
+
+    async def artifact(self, caller: str, uri: str) -> bytes:
+        envelope = await self.call(caller, "artifact_get", {"artifact_uri": uri, "delivery": "inline"})
+        assert envelope["status"] == "completed", envelope
+        (item,) = envelope["result"]["content"]
+        return item["text"].encode() if "text" in item else base64.b64decode(item["inline_base64"])
+
+    def sessions(self) -> int:
+        return len(self.recorder.sessions)
+
+    def published(self) -> int:
+        store = self.deployment.artifacts
+        assert store is not None
+        return len(store._live)
+
+    def count(self, path: str) -> int:
+        return self.lab.count(path)
+
+
+@asynccontextmanager
+async def deployed(
+    lab: Lab,
+    *,
+    retrieval: dict[str, Any] | None = None,
+    browser: bool = True,
+    search: tuple[Discovery, ...] = (),
+) -> AsyncIterator[Gate]:
+    """The service started from files in the lab, serving until the block ends."""
+    install(lab.server.routes)
+    recorder = Recorder()
+    async with AsyncExitStack() as stack:
+        work = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="grenslan-web-open-")))
+        secrets = lab_secrets(lab, work)
+        hosts = work / "hosts"
+        hosts.write_text(f"{lab_address(lab)} allowed.test mismatch.test\n", encoding="utf-8")
+        fixtures = FixtureSet(behaviours={"primary": FixtureBehaviour(results=search)})
+        implementations = [lab_http(lab.tls.ca_file)]
+        if browser:
+            implementations.append(recorded_browser(recorder))
+        deployment = Deployment(work, fixtures, ("primary",), implementations=implementations)
+        deployment.write_providers(provider_config(retrieval=retrieval, browser=browser))
+        deployment.write(
+            service_data(
+                credentials=credentials(),
+                secrets={"directory": str(secrets.directory)},
+                resolver={
+                    "timeout_ms": 2000,
+                    "cache": {"max_entries": 0, "max_ttl_seconds": 0},
+                    "hosts_file": str(hosts),
+                },
+            )
+        )
+        await stack.enter_async_context(deployment.running())
+        yield Gate(lab, deployment, recorder)
+
+
+def lab_address(lab: Lab) -> str:
+    (address,) = lab.resolver.table["allowed.test"]
+    return address
+
+
+def item_of(envelope: dict[str, Any], index: int = 0) -> dict[str, Any]:
+    """One item's outcome as plain data: status, issues, route, conditions, artifacts and inline text."""
+    item = envelope["result"]["items"][index]
+    retrieval = item.get("retrieval") or {}
+    capture = retrieval.get("capture") or {}
+    return {
+        "url": item["requested_url"],
+        "status": item["status"],
+        "issues": [(issue["code"], issue["message"]) for issue in item["issues"]],
+        "codes": [issue["code"] for issue in item["issues"]],
+        "retry_after_ms": [issue.get("retry_after_ms") for issue in item["issues"]],
+        "retrieval": bool(retrieval),
+        "capture": capture,
+        "method": capture.get("method"),
+        "conditions": capture.get("retrieval_conditions", []),
+        "artifacts": retrieval.get("artifacts", []),
+        "content": [entry.get("text") for entry in retrieval.get("content", [])],
+    }
+
+
+def messages(item: dict[str, Any]) -> str:
+    return " | ".join(message for _, message in item["issues"])
+
+
+def rendered_issues(item: dict[str, Any]) -> list[tuple[str, str]]:
+    """The issues of a real-browser render, the standing shadow-root issue left out."""
+    return [issue for issue in item["issues"] if issue != UNDETERMINED]
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+# R-G03: direct HTTP, the browser route and the auto rule
+
+
+@pytest.mark.gate("R-G03")
+def test_a_static_page_over_http_is_the_served_bytes_over_rest_and_mcp() -> None:
+    """``route: http`` publishes the served bytes as an ``original`` with an ``http`` capture; two live
+    acquisitions, one over REST and one over MCP, are distinct captures of identical bytes, and no browser is used."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab) as gate:
+            before = gate.sessions()
+            rest = await gate.open("plain", url=f"{ORIGIN}/static", route="http")
+            mcp = await gate.open("plain", url=f"{ORIGIN}/static", route="http", via="mcp")
+            fetched = await gate.artifact("plain", item_of(rest)["artifacts"][0]["uri"])
+            return {
+                "rest": rest,
+                "mcp": mcp,
+                "fetched": fetched,
+                "sessions": gate.sessions() - before,
+                "requests": gate.count("/static"),
+            }
+
+    result = in_lab(scenario)
+    rest, mcp = result["rest"], result["mcp"]
+    for envelope in (rest, mcp):
+        assert envelope["status"] == "completed", envelope
+        item = item_of(envelope)
+        assert item["status"] == "completed"
+        assert item["issues"] == []
+        capture = item["capture"]
+        assert capture["method"] == "http"
+        assert capture["cache_status"] == "live"
+        assert capture["requested_url"] == capture["final_url"] == f"{ORIGIN}/static"
+        assert capture["media_type"].startswith("text/html")
+        assert "captured_at" in capture
+        (artifact,) = item["artifacts"]
+        assert artifact["sha256"] == sha256(STATIC)
+        assert artifact["size_bytes"] == len(STATIC)
+    assert item_of(rest)["capture"]["capture_id"] != item_of(mcp)["capture"]["capture_id"]
+    assert result["fetched"] == STATIC
+    assert result["requests"] == 2
+    assert result["sessions"] == 0
+
+
+@pytest.mark.gate("R-G03")
+def test_a_script_generated_element_is_only_in_the_browser_route() -> None:
+    """The direct route returns the served HTML, without the element its script makes; the browser route returns
+    the rendered DOM with it, in a capture of the closed transient session, and the rendered text inline."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab) as gate:
+            direct = await gate.open("renderer", url=f"{ORIGIN}/scripted", route="http")
+            before = gate.sessions()
+            rendered = await gate.open("renderer", url=f"{ORIGIN}/scripted", route="browser", representation="text")
+            sessions = gate.recorder.sessions[before:]
+            return {
+                "direct": direct,
+                "direct_bytes": await gate.artifact("renderer", item_of(direct)["artifacts"][0]["uri"]),
+                "rendered": rendered,
+                "dom": await gate.artifact("renderer", item_of(rendered)["artifacts"][0]["uri"]),
+                "sessions": sessions,
+            }
+
+    result = in_lab(scenario)
+    assert b"Made by script" not in SCRIPTED
+    direct = item_of(result["direct"])
+    assert direct["method"] == "http"
+    assert result["direct_bytes"] == SCRIPTED
+    assert b'id="made"' not in result["direct_bytes"]
+
+    rendered = item_of(result["rendered"])
+    assert result["rendered"]["status"] == "partial", result["rendered"]
+    assert rendered["status"] == "partial"
+    assert rendered_issues(rendered) == []
+    assert rendered["method"] == "browser"
+    assert rendered["capture"]["cache_status"] == "live"
+    assert rendered["capture"]["browser"]["browser_session_id"].startswith("bs_")
+    assert rendered["conditions"] == []
+    assert [artifact["media_type"] for artifact in rendered["artifacts"]] == ["text/html"]
+    assert b'id="made"' in result["dom"]
+    assert b"Made by script" in result["dom"]
+    assert any("Made by script" in text for text in rendered["content"])
+    assert result["sessions"] == [True]
+
+
+@pytest.mark.gate("R-G03")
+def test_auto_escalates_a_script_only_page_only_for_a_caller_with_browser_render() -> None:
+    """``auto`` keeps a static page on direct HTTP; it renders a script-only page for a caller holding
+    ``browser_render`` and records ``auto_escalated:script_shell``; for a caller without it, it returns the
+    direct result with an issue saying rendering might produce more, and opens no browser."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab) as gate:
+            start = gate.sessions()
+            static = await gate.open("renderer", url=f"{ORIGIN}/static")
+            after_static = gate.sessions()
+            escalated = await gate.open("renderer", url=f"{ORIGIN}/scripted", via="mcp")
+            after_escalation = gate.sessions()
+            unpermitted = await gate.open("plain", url=f"{ORIGIN}/scripted")
+            return {
+                "static": static,
+                "escalated": escalated,
+                "unpermitted": unpermitted,
+                "static_sessions": after_static - start,
+                "escalation_sessions": after_escalation - after_static,
+                "unpermitted_sessions": gate.sessions() - after_escalation,
+                "dom": await gate.artifact("renderer", item_of(escalated)["artifacts"][0]["uri"]),
+                "requests": gate.count("/scripted"),
+            }
+
+    result = in_lab(scenario)
+    static = item_of(result["static"])
+    assert static["status"] == "completed"
+    assert static["method"] == "http"
+    assert static["conditions"] == []
+    assert result["static_sessions"] == 0
+
+    escalated = item_of(result["escalated"])
+    assert escalated["status"] == "partial"
+    assert rendered_issues(escalated) == []
+    assert escalated["method"] == "browser"
+    assert escalated["conditions"] == ["auto_escalated:script_shell"]
+    assert [artifact["media_type"] for artifact in escalated["artifacts"]] == ["text/html"]
+    assert b"Made by script" in result["dom"]
+    assert result["escalation_sessions"] == 1
+
+    unpermitted = item_of(result["unpermitted"])
+    assert unpermitted["status"] == "partial"
+    assert unpermitted["method"] == "http"
+    assert unpermitted["codes"] == ["unsupported_capability"]
+    assert "render" in messages(unpermitted)
+    assert "browser_render" in messages(unpermitted)
+    assert len(unpermitted["artifacts"]) == 1
+    assert result["unpermitted_sessions"] == 0
+    # The HTTP request of each auto item, and the browser's request of the escalated one.
+    assert result["requests"] == 3
+
+
+@pytest.mark.gate("R-G03")
+def test_a_browser_route_without_browser_render_is_refused_before_any_fetch() -> None:
+    """``route: browser`` and ``render: true`` without ``browser_render`` fail ``unauthorized``: the fixture server
+    sees no request and no browser session is created; ``render: true`` with ``route: http`` is invalid."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab) as gate:
+            before = gate.sessions()
+            browser = await gate.open("plain", url=f"{ORIGIN}/static", route="browser")
+            render = await gate.open("plain", url=f"{ORIGIN}/static", render=True, via="mcp")
+            invalid = await gate.open("renderer", url=f"{ORIGIN}/static", route="http", render=True)
+            return {
+                "browser": browser,
+                "render": render,
+                "invalid": invalid,
+                "sessions": gate.sessions() - before,
+                "requests": gate.count("/static"),
+            }
+
+    result = in_lab(scenario)
+    for name in ("browser", "render"):
+        envelope = result[name]
+        assert envelope["status"] == "failed", envelope
+        item = item_of(envelope)
+        assert item["status"] == "failed"
+        assert item["codes"] == ["unauthorized"]
+        assert "browser_render" in messages(item)
+        assert not item["retrieval"]
+    assert result["invalid"]["status"] == "failed"
+    assert [issue["code"] for issue in result["invalid"]["issues"]] == ["invalid_request"]
+    assert result["requests"] == 0
+    assert result["sessions"] == 0
+
+
+@pytest.mark.gate("R-G03")
+def test_refusals_rate_limits_outages_and_tls_failures_never_escalate() -> None:
+    """For a caller holding ``browser_render``, ``auto`` never sends a plain 403, a plain 503, a 401, a 429 or a
+    TLS failure to the browser: each is answered from its one HTTP attempt with its own outcome."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab) as gate:
+            before = gate.sessions()
+            handshakes = lab.server.routes.failed_handshakes
+            answers = {
+                path: await gate.open("renderer", url=f"{ORIGIN}{path}")
+                for path in ("/plain-403", "/plain-503", "/unauthorized", "/rate-limited")
+            }
+            answers["tls"] = await gate.open("renderer", url=f"{MISMATCH}/static", via="mcp")
+            return {
+                "answers": answers,
+                "sessions": gate.sessions() - before,
+                "handshakes": lab.server.routes.failed_handshakes - handshakes,
+                "requests": {path: gate.count(path) for path in answers if path.startswith("/")},
+            }
+
+    result = in_lab(scenario)
+    items = {name: item_of(envelope) for name, envelope in result["answers"].items()}
+    assert items["/plain-403"]["status"] == "failed"
+    assert items["/plain-403"]["codes"] == ["access_restricted"]
+    assert items["/plain-503"]["method"] == "http"
+    assert items["/unauthorized"]["status"] == "failed"
+    assert items["/unauthorized"]["codes"] == ["unauthorized"]
+    assert items["/rate-limited"]["status"] == "failed"
+    assert items["/rate-limited"]["codes"] == ["rate_limited"]
+    assert items["/rate-limited"]["retry_after_ms"] == [7000]
+    assert items["tls"]["status"] == "failed"
+    assert items["tls"]["codes"] == ["network_error"]
+    assert "TLS" in messages(items["tls"])
+    for name, item in items.items():
+        assert item["method"] in ("http", None), (name, item)
+        assert not any(condition.startswith(("auto_escalated", "challenge_")) for condition in item["conditions"])
+    assert result["requests"] == {"/plain-403": 1, "/plain-503": 1, "/unauthorized": 1, "/rate-limited": 1}
+    assert result["handshakes"] >= 1
+    assert result["sessions"] == 0
+
+
+@pytest.mark.gate("R-G03")
+def test_auto_render_off_keeps_auto_on_direct_http() -> None:
+    """With ``retrieval.auto_render`` off, ``auto`` with ``representation: image`` and a script-only page both stay
+    on direct HTTP with an issue naming the operator setting; ``web_open.auto_render`` reports disabled while
+    ``browser.render`` stays enabled for a caller holding it."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab, retrieval={"auto_render": False}) as gate:
+            before = gate.sessions()
+            image = await gate.open("renderer", url=f"{ORIGIN}/scripted", representation="image")
+            shell = await gate.open("renderer", url=f"{ORIGIN}/scripted")
+            return {
+                "image": image,
+                "shell": shell,
+                "sessions": gate.sessions() - before,
+                "capabilities": await gate.capabilities("renderer"),
+            }
+
+    result = in_lab(scenario)
+    for name in ("image", "shell"):
+        item = item_of(result[name])
+        assert item["status"] == "partial", (name, item)
+        assert item["method"] == "http"
+        assert set(item["codes"]) == {"unsupported_capability"}, (name, item)
+        assert all("retrieval.auto_render" in message for _, message in item["issues"]), (name, item)
+        assert [artifact["media_type"].split(";")[0] for artifact in item["artifacts"]] == ["text/html"]
+    # The image item names why it was not rendered; being script-only, it also says it appears to need rendering.
+    image, shell = item_of(result["image"]), item_of(result["shell"])
+    assert [message.split(",")[0] for _, message in image["issues"]] == [
+        "An image needs a rendered page",
+        "The page appears to need rendering",
+    ]
+    assert [message.split(",")[0] for _, message in shell["issues"]] == ["The page appears to need rendering"]
+    assert result["sessions"] == 0
+    assert result["capabilities"] == {
+        "browser.render": "enabled",
+        "browser.challenge": "disabled",
+        "web_open.auto_render": "disabled",
+    }
+
+
+@pytest.mark.gate("R-G03", "R-G04")
+def test_without_a_browser_provider_the_browser_route_is_unavailable_before_any_fetch() -> None:
+    """With no browser provider, ``route: browser`` fails ``provider_unavailable`` before anything is fetched,
+    ``auto`` keeps a script-only page on HTTP naming the missing provider, and ``browser.render`` is disabled."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab, browser=False) as gate:
+            browser = await gate.open("renderer", url=f"{ORIGIN}/static", route="browser")
+            shell = await gate.open("renderer", url=f"{ORIGIN}/scripted")
+            return {
+                "browser": browser,
+                "shell": shell,
+                "requests": gate.count("/static"),
+                "capabilities": await gate.capabilities("renderer"),
+            }
+
+    result = in_lab(scenario)
+    browser = item_of(result["browser"])
+    assert browser["status"] == "failed"
+    assert browser["codes"] == ["provider_unavailable"]
+    assert result["requests"] == 0
+    shell = item_of(result["shell"])
+    assert shell["method"] == "http"
+    assert shell["codes"] == ["unsupported_capability"]
+    assert "browser provider" in messages(shell)
+    assert result["capabilities"] == {
+        "browser.render": "disabled",
+        "browser.challenge": "disabled",
+        "web_open.auto_render": "disabled",
+    }
+
+
+@pytest.mark.gate("R-G03", "R-G04")
+def test_cache_only_and_revalidate_fetch_nothing_on_either_route() -> None:
+    """Without a retrieval cache, ``cache_only`` on ``route: browser`` and ``revalidate`` on ``route: http`` fail
+    ``unsupported_capability``: no request reaches the source and no browser session is created."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab) as gate:
+            before = gate.sessions()
+            cached = await gate.open("renderer", url=f"{ORIGIN}/static", route="browser", freshness="cache_only")
+            revalidated = await gate.open("renderer", url=f"{ORIGIN}/static", route="http", freshness="revalidate")
+            return {
+                "cached": cached,
+                "revalidated": revalidated,
+                "sessions": gate.sessions() - before,
+                "requests": gate.count("/static"),
+            }
+
+    result = in_lab(scenario)
+    for name in ("cached", "revalidated"):
+        item = item_of(result[name])
+        assert item["status"] == "failed", (name, item)
+        assert item["codes"] == ["unsupported_capability"]
+        assert "retrieval cache" in messages(item)
+    assert result["requests"] == 0
+    assert result["sessions"] == 0
+
+
+# R-G03: challenge handling follows the deployment's policy
+
+
+@pytest.mark.gate("R-G03")
+def test_under_refuse_every_challenge_fails_access_restricted_and_publishes_nothing() -> None:
+    """Under the default operator setting ``refuse``, a marked 200 page and a 403 marked only by its header fail
+    ``access_restricted`` on ``auto`` without a browser, even for a caller holding every permission who asks
+    for ``pass``; ``route: browser`` meets the marker in the rendered page and refuses it. Each item carries
+    a capture recording the challenge, with no artifact and no content; nothing is published. A page with a
+    vendor's widget script and no challenge structure is ordinary content. ``browser.challenge`` is disabled."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab) as gate:
+            capabilities = {caller: await gate.capabilities(caller) for caller in CALLERS}
+            published = gate.published()
+            before = gate.sessions()
+            marked = await gate.open("challenger", url=f"{ORIGIN}/self-clearing", challenges="pass")
+            header = await gate.open("challenger", url=f"{ORIGIN}/marked-403", challenges="pass", via="mcp")
+            auto_sessions = gate.sessions() - before
+            still_published = gate.published() - published
+            rendered = await gate.open("challenger", url=f"{ORIGIN}/self-clearing", route="browser", challenges="pass")
+            refused_published = gate.published() - published
+            widget = await gate.open("challenger", url=f"{ORIGIN}/widget")
+            return {
+                "capabilities": capabilities,
+                "marked": marked,
+                "header": header,
+                "rendered": rendered,
+                "widget": widget,
+                "auto_sessions": auto_sessions,
+                "auto_published": still_published,
+                "refused_published": refused_published,
+                "requests": {path: gate.count(path) for path in ("/self-clearing", "/marked-403")},
+            }
+
+    result = in_lab(scenario)
+    for caller, capabilities in result["capabilities"].items():
+        assert capabilities["browser.challenge"] == "disabled", caller
+    assert result["capabilities"]["plain"]["browser.render"] == "disabled"
+    assert result["capabilities"]["renderer"]["browser.render"] == "enabled"
+    assert result["capabilities"]["renderer"]["web_open.auto_render"] == "enabled"
+
+    for name in ("marked", "header"):
+        envelope = result[name]
+        assert envelope["status"] == "failed", envelope
+        item = item_of(envelope)
+        assert item["status"] == "failed"
+        assert item["codes"] == ["access_restricted"]
+        assert "retrieval.challenges" in messages(item)
+        assert item["method"] == "http"
+        assert item["capture"]["cache_status"] == "live"
+        assert item["capture"]["requested_url"] == item["url"]
+        assert item["conditions"] == CHALLENGE_RECORD
+        assert item["artifacts"] == []
+        assert item["content"] == []
+    assert result["auto_sessions"] == 0
+    assert result["auto_published"] == 0
+
+    rendered = item_of(result["rendered"])
+    assert rendered["status"] == "failed"
+    assert rendered["codes"] == ["access_restricted"]
+    assert "retrieval.challenges" in messages(rendered)
+    assert rendered["method"] == "browser"
+    assert rendered["capture"]["browser"]["browser_session_id"].startswith("bs_")
+    assert rendered["conditions"] == CHALLENGE_RECORD
+    assert rendered["artifacts"] == []
+    assert rendered["content"] == []
+    assert result["refused_published"] == 0
+    # One HTTP request for each auto item and the browser's for the rendered one; none escalated.
+    assert result["requests"] == {"/self-clearing": 2, "/marked-403": 1}
+
+    widget = item_of(result["widget"])
+    assert widget["status"] == "completed"
+    assert widget["method"] == "http"
+    assert widget["conditions"] == []
+
+
+@pytest.mark.gate("R-G03")
+def test_a_challenge_is_passed_only_when_every_layer_allows_it() -> None:
+    """Under ``allow_passive``, a caller holding ``browser_challenge`` who asks for ``pass`` gets, on ``auto``, the
+    page a self-clearing challenge shows after it clears, from a marked 200 page and from a 403 marked only by
+    its header, recorded as ``auto_escalated:challenge``; the challenge page itself is never returned. A caller
+    without ``browser_challenge``, a request that does not ask, ``route: http``, and a plain 403 never escalate;
+    a challenge that never clears fails ``access_restricted`` at the end of the wait."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        settings = {"challenges": "allow_passive", "challenge_wait_ms": 4000}
+        async with deployed(lab, retrieval=settings) as gate:
+            capabilities = {caller: await gate.capabilities(caller) for caller in CALLERS}
+            answers: dict[str, Any] = {}
+            sessions: dict[str, int] = {}
+
+            async def opened(name: str, caller: str, path: str, **arguments: Any) -> None:
+                before = gate.sessions()
+                answers[name] = await gate.open(caller, url=f"{ORIGIN}{path}", **arguments)
+                sessions[name] = gate.sessions() - before
+
+            await opened("cleared", "challenger", "/self-clearing", challenges="pass", representation="text")
+            await opened("header", "challenger", "/marked-403", challenges="pass", representation="text", via="mcp")
+            await opened("never", "challenger", "/never-clearing", challenges="pass")
+            await opened("unpermitted", "renderer", "/self-clearing", challenges="pass")
+            await opened("unasked", "challenger", "/self-clearing")
+            await opened("direct", "challenger", "/self-clearing", route="http", challenges="pass")
+            await opened("plain", "challenger", "/plain-403", challenges="pass")
+            published = gate.published()
+            doms = {
+                name: await gate.artifact("challenger", item_of(answers[name])["artifacts"][0]["uri"])
+                for name in ("cleared", "header")
+            }
+            return {
+                "capabilities": capabilities,
+                "answers": answers,
+                "sessions": sessions,
+                "doms": doms,
+                "published": published,
+            }
+
+    result = in_lab(scenario)
+    capabilities = result["capabilities"]
+    assert capabilities["challenger"]["browser.challenge"] == "enabled"
+    assert capabilities["renderer"]["browser.challenge"] == "disabled"
+    assert capabilities["plain"]["browser.challenge"] == "disabled"
+    items = {name: item_of(envelope) for name, envelope in result["answers"].items()}
+    sessions = result["sessions"]
+
+    for name in ("cleared", "header"):
+        item = items[name]
+        assert item["status"] in ("completed", "partial"), (name, item)
+        assert item["method"] == "browser", (name, item)
+        # The 403 challenge loads the protected page at another address once it clears.
+        moved = ["redirected"] if name == "header" else []
+        assert item["conditions"] == ["auto_escalated:challenge", *moved, "challenge_encountered", "challenge_cleared"]
+        assert any("Welcome through" in text for text in item["content"]), item
+        dom = result["doms"][name]
+        assert b"Welcome through" in dom
+        assert detect_challenge({}, dom, limit=len(dom)) == ()
+        assert sessions[name] == 1
+    assert rendered_issues(items["cleared"]) == []
+
+    never = items["never"]
+    assert never["status"] == "failed"
+    assert never["codes"] == ["access_restricted"]
+    assert never["method"] == "browser"
+    assert never["conditions"] == ["auto_escalated:challenge", *CHALLENGE_RECORD]
+    assert never["artifacts"] == []
+    assert never["content"] == []
+    assert sessions["never"] == 1
+
+    expected_reason = {
+        "unpermitted": "browser_challenge",
+        "unasked": "challenges: pass",
+        "direct": "route: http",
+    }
+    for name, reason in expected_reason.items():
+        item = items[name]
+        assert item["status"] == "failed", (name, item)
+        assert item["codes"] == ["access_restricted"], (name, item)
+        assert reason in messages(item), (name, item)
+        assert item["method"] == "http"
+        assert item["conditions"] == CHALLENGE_RECORD
+        assert item["artifacts"] == []
+        assert sessions[name] == 0, name
+
+    plain = items["plain"]
+    assert plain["codes"] == ["access_restricted"]
+    assert plain["conditions"] == []
+    assert sessions["plain"] == 0
+    # Only the two cleared pages' DOMs are kept.
+    assert result["published"] == 2
+
+
+@pytest.mark.gate("R-G03")
+def test_a_cleared_403_challenge_reports_only_the_page_it_returns() -> None:
+    """A 403 challenge that, once its check passes, loads the protected page (a 200) is returned as that page: the
+    item's issues describe the page it returns, not the 403 of the challenge page that preceded it."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        settings = {"challenges": "allow_passive", "challenge_wait_ms": 4000}
+        async with deployed(lab, retrieval=settings) as gate:
+            return {"cleared": await gate.open("challenger", url=f"{ORIGIN}/marked-403", challenges="pass")}
+
+    result = in_lab(scenario)
+    item = item_of(result["cleared"])
+    assert item["method"] == "browser"
+    assert item["capture"]["final_url"] == f"{ORIGIN}/cleared"
+    assert "challenge_cleared" in item["conditions"]
+    assert rendered_issues(item) == [], item
+
+
+# R-G04: batches, partial failures and the shared budget
+
+
+@pytest.mark.gate("R-G04")
+def test_a_batch_answers_success_timeout_denial_challenge_provider_failure_and_empty_per_item() -> None:
+    """One batch over MCP mixing a static page, a source slower than the call's deadline, a destination the network
+    scope denies, a challenge, an unreachable source and a genuine empty page is ``partial``: each item keeps
+    its own outcome, in request order, and the denied destination (the sentinel) is never contacted."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        port = lab.watch.endpoint(FORBIDDEN)[1]
+        urls = [
+            f"{ORIGIN}/static",
+            f"{ORIGIN}/slow",
+            f"https://{FORBIDDEN}:{port}/",
+            f"{ORIGIN}/never-clearing",
+            f"{CLOSED}/",
+            f"{ORIGIN}/empty",
+        ]
+        async with deployed(lab) as gate:
+            started = time.monotonic()
+            batch = await gate.open("renderer", urls=urls, execution={"timeout_ms": 8000}, via="mcp")
+            return {"batch": batch, "seconds": time.monotonic() - started, "urls": urls}
+
+    result = in_lab(scenario)
+    batch = result["batch"]
+    assert batch["status"] == "partial", batch
+    items = [item_of(batch, index) for index in range(len(result["urls"]))]
+    assert [item["url"] for item in items] == result["urls"]
+    static, slow, denied, challenge, unreachable, empty = items
+
+    assert static["status"] == "completed"
+    assert static["method"] == "http"
+    assert slow["status"] == "timed_out", slow
+    assert slow["codes"] == ["timeout"]
+    assert denied["status"] == "failed"
+    assert denied["codes"] in (["invalid_request"], ["access_restricted"]), denied
+    assert "network scope" in messages(denied)
+    assert challenge["status"] == "failed"
+    assert challenge["codes"] == ["access_restricted"]
+    assert challenge["conditions"] == CHALLENGE_RECORD
+    assert challenge["artifacts"] == []
+    assert unreachable["status"] == "failed"
+    assert unreachable["codes"] == ["network_error"]
+    assert empty["status"] == "completed"
+    assert empty["method"] == "http"
+    (artifact,) = empty["artifacts"]
+    assert artifact["size_bytes"] == 0
+    # The call issues repeat each item's issues with its index.
+    numbered = {(issue["item_index"], issue["code"]) for issue in batch["issues"]}
+    assert numbered == {(1, "timeout"), (2, denied["codes"][0]), (3, "access_restricted"), (4, "network_error")}
+    assert result["seconds"] < 8 + 10
+
+
+@pytest.mark.gate("R-G04")
+def test_a_batch_cannot_multiply_the_download_allowance_or_the_deadline() -> None:
+    """Every item of a call charges one allowance and one deadline. A batch whose items together exceed the download
+    allowance keeps at most the allowance: an item larger than what remains fails as over the download limit, and
+    items started once the allowance is used up fail ``resource_limit``. Three sources slower than the deadline end
+    together at that one deadline, not one deadline each."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        allowance = LARGE_BYTES + LARGE_BYTES // 2
+        async with deployed(lab, retrieval={"batch_concurrency": 1}) as gate:
+            urls = [f"{ORIGIN}/large-a", f"{ORIGIN}/large-b", f"{ORIGIN}/large-a"]
+            large = await gate.open("renderer", urls=urls, route="http", execution={"max_download_bytes": allowance})
+            spent = await gate.open("renderer", urls=urls, route="http", execution={"max_download_bytes": LARGE_BYTES})
+            started = time.monotonic()
+            slow = await gate.open(
+                "renderer",
+                urls=[f"{ORIGIN}/slow"] * 3,
+                route="http",
+                execution={"timeout_ms": 3000},
+            )
+            return {
+                "large": large,
+                "spent": spent,
+                "slow": slow,
+                "seconds": time.monotonic() - started,
+                "allowance": allowance,
+            }
+
+    result = in_lab(scenario)
+    large = result["large"]
+    assert large["status"] == "partial", large
+    items = [item_of(large, index) for index in range(3)]
+    assert items[0]["status"] == "completed"
+    kept = sum(artifact["size_bytes"] for item in items for artifact in item["artifacts"])
+    assert kept <= result["allowance"]
+    over = ("retrieval_failed", "the body exceeds the download limit")
+    assert [(item["status"], item["issues"]) for item in items[1:]] == [("failed", [over])] * 2, items
+    assert all(item["artifacts"] == [] for item in items[1:])
+
+    spent = result["spent"]
+    assert spent["status"] == "partial", spent
+    items = [item_of(spent, index) for index in range(3)]
+    assert items[0]["status"] == "completed"
+    assert [item["codes"] for item in items[1:]] == [["resource_limit"]] * 2, items
+    assert all(item["artifacts"] == [] for item in items[1:])
+
+    slow = result["slow"]
+    assert slow["status"] in ("failed", "timed_out"), slow
+    assert [item_of(slow, index)["status"] for index in range(3)] == ["timed_out"] * 3
+    # One three-second deadline for the call; three in turn would take nine.
+    assert result["seconds"] < 6, result["seconds"]
+
+
+@pytest.mark.gate("R-G04")
+def test_a_batch_that_cannot_fit_the_output_limit_fails_and_keeps_nothing() -> None:
+    """A batch whose items do not fit ``execution.max_output_bytes`` even without inline content fails
+    ``resource_limit`` and leaves none of the artifacts it acquired published."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab) as gate:
+            before = gate.published()
+            unfit = await gate.open(
+                "renderer",
+                urls=[f"{ORIGIN}/static", f"{ORIGIN}/static"],
+                route="http",
+                execution={"max_output_bytes": 600},
+            )
+            return {"unfit": unfit, "published": gate.published() - before, "requests": gate.count("/static")}
+
+    result = in_lab(scenario)
+    unfit = result["unfit"]
+    assert unfit["status"] == "failed", unfit
+    assert [issue["code"] for issue in unfit["issues"]] == ["resource_limit"]
+    assert "result" not in unfit
+    assert result["requests"] == 2
+    assert result["published"] == 0
+
+
+@pytest.mark.gate("R-G04")
+def test_a_batch_uses_the_same_controls_as_a_single_request() -> None:
+    """A batch item is answered as the same URL opened alone; a caller without ``browser_render`` is refused on
+    every item of a browser batch before any fetch; a batch longer than ``retrieval.max_batch_urls`` is
+    invalid and fetches nothing."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab, retrieval={"max_batch_urls": 3}) as gate:
+            alone = await gate.open("renderer", url=f"{ORIGIN}/unauthorized")
+            batched = await gate.open("renderer", urls=[f"{ORIGIN}/static", f"{ORIGIN}/unauthorized"])
+            before = gate.sessions()
+            refused = await gate.open("plain", urls=[f"{ORIGIN}/static", f"{ORIGIN}/scripted"], route="browser")
+            static_requests = gate.count("/static")
+            too_many = await gate.open("renderer", urls=[f"{ORIGIN}/static"] * 4)
+            return {
+                "alone": alone,
+                "batched": batched,
+                "refused": refused,
+                "too_many": too_many,
+                "sessions": gate.sessions() - before,
+                "static_after_refusal": static_requests,
+                "static_after_limit": gate.count("/static"),
+                "scripted": gate.count("/scripted"),
+                "limits": (await gate.call("renderer", "capabilities_get", {}))["result"].get("limits", {}),
+            }
+
+    result = in_lab(scenario)
+    alone, batched = item_of(result["alone"]), item_of(result["batched"], 1)
+    for key in ("status", "codes", "method", "conditions"):
+        assert alone[key] == batched[key], key
+    assert result["batched"]["status"] == "partial"
+
+    refused = result["refused"]
+    assert refused["status"] == "failed"
+    assert [item_of(refused, index)["codes"] for index in range(2)] == [["unauthorized"], ["unauthorized"]]
+    assert result["sessions"] == 0
+    assert result["scripted"] == 0
+    # The single static request is the batched item's; the refused browser batch added none.
+    assert result["static_after_refusal"] == 1
+
+    too_many = result["too_many"]
+    assert too_many["status"] == "failed"
+    assert [issue["code"] for issue in too_many["issues"]] == ["invalid_request"]
+    assert "retrieval.max_batch_urls" in too_many["issues"][0]["message"]
+    assert result["static_after_limit"] == 1
+    assert result["limits"]["max_batch_items"] == 3
+
+
+@pytest.mark.gate("R-G04")
+def test_search_snippets_are_discovery_and_only_web_open_captures() -> None:
+    """``web_search`` reports a source's snippet as discovery metadata with no capture; ``web_open`` of the same
+    URL captures the served bytes, which do not contain the snippet, with requested and final URL, capture
+    time, method, media type and cache status."""
+
+    discovery = Discovery(original_rank=1, url=f"{ORIGIN}/static", title="Static article", snippet=SNIPPET)
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab, search=(discovery,)) as gate:
+            searched = await gate.call("renderer", "web_search", {"query": "static article"})
+            before = gate.count("/static")
+            opened = await gate.open("renderer", url=f"{ORIGIN}/static", route="http")
+            return {
+                "searched": searched,
+                "search_requests": before,
+                "opened": opened,
+                "bytes": await gate.artifact("renderer", item_of(opened)["artifacts"][0]["uri"]),
+            }
+
+    result = in_lab(scenario)
+    searched = result["searched"]
+    assert searched["status"] == "completed", searched
+    (found,) = searched["result"]["results"]
+    assert found["url"] == f"{ORIGIN}/static"
+    assert found["snippet"] == SNIPPET
+    assert "capture" not in found
+    assert "retrieved" not in searched["result"]
+    assert result["search_requests"] == 0
+
+    item = item_of(result["opened"])
+    capture = item["capture"]
+    assert {"requested_url", "final_url", "captured_at", "method", "media_type", "cache_status"} <= capture.keys()
+    assert capture["method"] == "http"
+    assert capture["cache_status"] == "live"
+    assert result["bytes"] == STATIC
+    assert SNIPPET.encode() not in result["bytes"]

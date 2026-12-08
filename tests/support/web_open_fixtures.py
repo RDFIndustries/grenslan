@@ -1,0 +1,115 @@
+"""Pages and responses for the ``web_open`` gate tests (TC-062, TC-063).
+
+Each page is served by the lab's HTTPS fixture server (``outbound_fixtures``)
+at a fixed path; ``install`` adds them all to a server's routes. The bodies
+are sanitized fixtures written for these tests, not copies of any vendor's
+pages: a challenge page carries only the structural marker Grenslan's
+detection reads (an element ``cf-challenge-running``, or the response header
+``cf-mitigated: challenge``), so detection is exercised without reproducing a
+real interstitial.
+
+- ``/static``: a server-rendered article, no script.
+- ``/scripted``: a script-only page whose element ``made`` and its text are
+  assembled by script, so neither occurs in the served HTML.
+- ``/widget``: an ordinary article with a vendor's widget script and no
+  challenge structure; it is not a challenge.
+- ``/self-clearing``: a 200 challenge page that removes its marker after a
+  short delay and then shows the page.
+- ``/never-clearing``: a 200 challenge page whose marker stays.
+- ``/marked-403``: a 403 with ``cf-mitigated: challenge`` whose page, after a
+  short delay, loads ``/cleared`` (a 200 article), as a challenge service
+  does once its check passes; the direct route keeps no body for a 403, so on
+  that route the header is the only marker.
+- ``/plain-403``, ``/plain-503``, ``/unauthorized`` (401), ``/rate-limited``
+  (429 with ``Retry-After``): refusals and outages with no challenge marker.
+- ``/empty``: a 200 with an empty body, a genuine empty result.
+- ``/slow``: answers only after ``SLOW_SECONDS``.
+- ``/large-a``, ``/large-b``: ``LARGE_BYTES`` each, for the shared allowance.
+"""
+
+from __future__ import annotations
+
+from outbound_fixtures import Routes
+
+HTML = [("Content-Type", "text/html; charset=utf-8")]
+SLOW_SECONDS = 30.0
+LARGE_BYTES = 48 * 1024
+
+STATIC = (
+    b"<!doctype html><html><head><title>Static article</title></head><body><h1>Static article</h1><p>"
+    + b"A server-rendered article with plenty of visible text. " * 12
+    + b"</p></body></html>"
+)
+
+# The text and the element's ID are assembled by the script, so neither occurs in the served HTML.
+SCRIPTED = b"""<!doctype html><title>scripted</title><body><script>
+const made = document.createElement('p');
+made.id = 'ma' + 'de';
+made.textContent = 'Made ' + 'by script';
+document.body.appendChild(made);
+</script></body>"""
+
+# A contact form with a widget script; widgets sit on ordinary forms and are never markers on their own.
+WIDGET = (
+    b"<!doctype html><html><head><title>Contact</title>"
+    b'<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>'
+    b"</head><body><h1>Contact us</h1><p>"
+    + b"Write to us with any question about the article and we will answer. " * 8
+    + b'</p><form><div class="cf-turnstile" data-sitekey="test"></div></form></body></html>'
+)
+
+# A challenge page that removes its own marker after a short delay and then shows the page.
+SELF_CLEARING = b"""<!doctype html><title>Just a moment...</title><body>
+<div id="cf-challenge-running">Checking your browser</div>
+<script>
+setTimeout(() => {
+  document.getElementById('cf-' + 'challenge-running').remove();
+  const page = document.createElement('p');
+  page.id = 'ma' + 'de';
+  page.textContent = 'Welcome ' + 'through';
+  document.body.appendChild(page);
+}, 1500);
+</script></body>"""
+
+# A challenge page that, once its check passes, loads the page it was protecting, as challenge services do.
+RELOADING = b"""<!doctype html><title>Just a moment...</title><body>
+<div id="cf-challenge-running">Checking your browser</div>
+<script>
+setTimeout(() => { location.replace('/cleared'); }, 1500);
+</script></body>"""
+
+CLEARED = b"<!doctype html><title>Article</title><body><p id='made'>Welcome through</p></body>"
+
+# A challenge page whose marker never goes away.
+NEVER_CLEARING = b"""<!doctype html><title>Just a moment...</title><body>
+<div id="cf-challenge-running">Checking your browser</div>
+<script>setInterval(() => {}, 1000);</script></body>"""
+
+PLAIN_REFUSAL = b"<!doctype html><title>Forbidden</title><body><p>Access to this page is not allowed.</p></body>"
+OUTAGE = b"<!doctype html><title>Unavailable</title><body><p>The service is down for maintenance.</p></body>"
+
+MARKED = [*HTML, ("cf-mitigated", "challenge")]
+
+PAGES: dict[str, tuple[int, list[tuple[str, str]], bytes]] = {
+    "/static": (200, HTML, STATIC),
+    "/scripted": (200, HTML, SCRIPTED),
+    "/widget": (200, HTML, WIDGET),
+    "/self-clearing": (200, HTML, SELF_CLEARING),
+    "/never-clearing": (200, HTML, NEVER_CLEARING),
+    "/marked-403": (403, MARKED, RELOADING),
+    "/cleared": (200, HTML, CLEARED),
+    "/plain-403": (403, HTML, PLAIN_REFUSAL),
+    "/plain-503": (503, HTML, OUTAGE),
+    "/unauthorized": (401, [*HTML, ("WWW-Authenticate", 'Basic realm="fixture"')], PLAIN_REFUSAL),
+    "/rate-limited": (429, [*HTML, ("Retry-After", "7")], PLAIN_REFUSAL),
+    "/empty": (200, [("Content-Type", "text/plain")], b""),
+    "/slow": (200, HTML, STATIC),
+    "/large-a": (200, [("Content-Type", "application/octet-stream")], b"a" * LARGE_BYTES),
+    "/large-b": (200, [("Content-Type", "application/octet-stream")], b"b" * LARGE_BYTES),
+}
+
+
+def install(routes: Routes) -> None:
+    """Serve every page of this module from ``routes``."""
+    routes.responses.update(PAGES)
+    routes.slow["/slow"] = (SLOW_SECONDS, 0.0)

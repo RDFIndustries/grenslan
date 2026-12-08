@@ -35,9 +35,53 @@ asserts = "an untrusted, expired or wrong-host certificate yields no capture and
 title = "JS-dependent fixture: direct route differs from rendered DOM; authorized Chromium/Playwright browser rendering produces actual observed script-generated elements; auto selects route transparently, explicit HTTP/browser respected; challenge handling follows the deployment's policy"
 t_refs = ["T-392", "T-396–397", "T-453", "T-521", "T-522"]
 
+[[R-G03.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_a_browser_route_without_browser_render_is_refused_before_any_fetch"
+asserts = "route: browser and render: true without browser_render fail unauthorized over REST and MCP; the fixture server sees no request and no browser session is created"
+
+[[R-G03.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_refusals_rate_limits_outages_and_tls_failures_never_escalate"
+asserts = "for a caller holding browser_render, auto never renders a plain 403, a plain 503, a 401, a 429 or a TLS identity failure: one HTTP attempt each and no browser session"
+
+[[R-G03.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_under_refuse_every_challenge_fails_access_restricted_and_publishes_nothing"
+asserts = "under the operator setting refuse, a marked 200 page and a 403 marked by its header fail access_restricted without a browser even for a caller asking for pass, a rendered challenge is refused; each carries the challenge record with no artifact and no content, and nothing is published"
+
+[[R-G03.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_a_challenge_is_passed_only_when_every_layer_allows_it"
+asserts = "without browser_challenge, without the request's pass, on route: http, and for a plain 403 no challenge escalates and no browser session is created; a challenge that never clears fails access_restricted and publishes nothing"
+
+[[R-G03.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_cache_only_and_revalidate_fetch_nothing_on_either_route"
+asserts = "cache_only on route: browser and revalidate on route: http fail unsupported_capability with no request to the source and no browser session"
+
+[[R-G03.negative]]
+test = "tests/integration/browser/test_real_browser_render.py::test_render_redirect_to_denied_host_is_access_restricted"
+asserts = "a render redirected or script-navigated to a denied private address publishes nothing and the sentinel is never contacted"
+
 [R-G04]
 title = "Single/batch web_open partial item failures (success, timeout, denial, access challenge, provider failure); source snippets not captured evidence; batch cannot multiply download/time budgets"
 t_refs = ["T-386 (portion)", "T-397", "T-411", "T-444", "T-493"]
+
+[[R-G04.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_a_batch_answers_success_timeout_denial_challenge_provider_failure_and_empty_per_item"
+asserts = "a mixed batch is partial with each item's own outcome in request order; the denied destination is refused and the sentinel is never contacted; the challenge item publishes nothing"
+
+[[R-G04.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_a_batch_cannot_multiply_the_download_allowance_or_the_deadline"
+asserts = "items past the call's one download allowance fail resource_limit and keep nothing beyond it; three slow items end at the one call deadline, not one deadline each"
+
+[[R-G04.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_a_batch_that_cannot_fit_the_output_limit_fails_and_keeps_nothing"
+asserts = "a batch that cannot fit execution.max_output_bytes fails resource_limit and leaves no artifact published"
+
+[[R-G04.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_a_batch_uses_the_same_controls_as_a_single_request"
+asserts = "a caller without browser_render is refused on every item of a browser batch with no request and no session; a batch over retrieval.max_batch_urls is invalid and fetches nothing"
+
+[[R-G04.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_search_snippets_are_discovery_and_only_web_open_captures"
+asserts = "a search snippet carries no capture and the source is not fetched by the search; the captured bytes do not contain the snippet"
 
 [R-G05]
 title = "Authorized fixed and randomized-approved profiles remain consistent within session lifetime; different independently created sessions maintain isolated identity and state; unsupported options explicit"

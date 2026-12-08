@@ -273,6 +273,37 @@ These settings are in a browser provider's `browser` block of the provider file,
 
 **Time.** A download shares the action's `timeout_ms`. A file of `max_download_bytes` needs `max_download_bytes` divided by the source's speed in seconds, which must fit within `timeout_ms`; a slow source with a large limit ends in a partial or interrupted result, never a truncated file.
 
+## 7c-2. Web acquisition (`retrieval`)
+
+The optional `retrieval` section of the provider file holds the operator settings of `web_open` (Tool Contract TC-062 and TC-063, Provider Contract revision 10). Every key is optional; an absent key, or an absent section, takes its default. No other key is accepted. The defaults and minimums below are those of `RetrievalSettings` in `PROVIDER_CONFIG_SCHEMA.json` in `docs/contracts/` and in the packaged copy in `src/grenslan/config/`.
+
+| Key | Type | Default | Minimum | Effect |
+|---|---|---|---|---|
+| `retrieval.max_batch_urls` | integer | 10 | 1 | The most URLs one `web_open` call may request. A longer batch is refused as `invalid_request` naming this setting; nothing is fetched or truncated. `capabilities_get` reports it as `limits.max_batch_items`. |
+| `retrieval.batch_concurrency` | integer | 2 | 1 | The most items of one call acquired at the same time. Items start in request order and are answered in request order. |
+| `retrieval.auto_render` | boolean | `true` | — | Whether `route: auto` may send an item to a browser render at all: the escalation of a script-only HTML page, the challenge escalation and the browser route for `representation: image`. When `false`, `auto` items stay on direct HTTP and an item that would have been rendered carries an `unsupported_capability` issue naming this setting; `web_open.auto_render` reports `disabled`. |
+| `retrieval.auto_render_max_text_chars` | integer | 200 | 0 | An HTML page with at least one `script` element and fewer visible text characters than this is treated as needing rendering. |
+| `retrieval.auto_render_inspect_bytes` | integer | 1048576 | 1024 | The leading bytes of a direct HTTP original that are inspected for the auto rule and for challenge markers. |
+| `retrieval.challenges` | `refuse`, `allow_passive` or `allow_checkbox` | `refuse` | — | The bot-detection challenge policy (AD-436). `refuse`: a detected challenge ends the item `access_restricted`. `allow_passive`: a browser render may wait for a check to clear itself, for a caller that holds `browser_challenge` and asks for `challenges: pass`. `allow_checkbox`: accepted, and treated as `allow_passive`; nothing is clicked. |
+| `retrieval.challenge_wait_ms` | integer | 10000 | 0 | The longest wait, within the item's deadline, for a challenge to clear itself under `allow_passive`. |
+
+```yaml
+retrieval:
+  max_batch_urls: 10
+  batch_concurrency: 2
+  auto_render: true
+  auto_render_max_text_chars: 200
+  auto_render_inspect_bytes: 1048576
+  challenges: refuse
+  challenge_wait_ms: 10000
+```
+
+**Permissions.** `web_open` uses direct HTTP only, unless the caller also holds `browser_render`: it is needed for `route: browser`, for `render: true` and for the escalation of `route: auto`. Proceeding through a challenge also needs `browser_challenge`. Both are granted in `credentials.*.permissions` (or by an OAuth scope mapping), are implied by no other permission, and are allowed by the `advanced` and `full` profiles and by a custom profile that lists them. A browser render also needs an enabled browser provider (§7c-1). `capabilities_get` reports `browser.render`, `browser.challenge` and `web_open.auto_render` for the calling credential.
+
+**Shared budget.** One `web_open` call has one deadline (`execution.timeout_ms`, at most `limits.timeout_ms`) and one download allowance (`execution.max_download_bytes`, at most `limits.max_download_bytes`) for all of its items and escalations. A browser render charges the call's deadline and the bytes it captures (DOM and screenshot) to the allowance; the page's own subresource traffic inside the browser is not counted against it. That traffic is bounded only by the browser worker's egress allowance for the navigation, `browser.max_action_bytes` plus the effective `max_download_bytes` (§7c-1).
+
+[RETRIEVAL-VALIDATION.md](RETRIEVAL-VALIDATION.md) §23 records the behaviour and its known limitations.
+
 ## 7d. Bundled SearXNG: contact value and engine availability
 
 These settings are in the provider file (PROVIDER_CONTRACT.md PC-013, Revision 18).
