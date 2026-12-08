@@ -509,7 +509,12 @@ def test_refusals_rate_limits_outages_and_tls_failures_never_escalate() -> None:
     items = {name: item_of(envelope) for name, envelope in result["answers"].items()}
     assert items["/plain-403"]["status"] == "failed"
     assert items["/plain-403"]["codes"] == ["access_restricted"]
+    # The direct route answers an unmapped error status as a completed item without an issue, publishing the error
+    # page as the original; the status itself is not carried on the wire (RETRIEVAL-VALIDATION.md §23.4).
+    assert items["/plain-503"]["status"] == "completed"
+    assert items["/plain-503"]["codes"] == []
     assert items["/plain-503"]["method"] == "http"
+    assert [artifact["media_type"].split(";")[0] for artifact in items["/plain-503"]["artifacts"]] == ["text/html"]
     assert items["/unauthorized"]["status"] == "failed"
     assert items["/unauthorized"]["codes"] == ["unauthorized"]
     assert items["/rate-limited"]["status"] == "failed"
