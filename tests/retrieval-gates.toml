@@ -56,6 +56,10 @@ test = "tests/integration/browser/test_web_open_gates.py::test_a_body_marked_403
 asserts = "a 403 marked only in its body is detected from the refused body's inspection prefix: without pass it fails access_restricted with the challenge record, no artifact and no browser session; with pass under allow_passive the cleared page is returned without the challenge page's 403 issue and the challenge page is never published"
 
 [[R-G03.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_a_challenge_wait_the_deadline_ends_is_a_timeout"
+asserts = "a challenge wait the call's deadline ends before retrieval.challenge_wait_ms is never answered as content or as access_restricted: it fails with a retryable timeout, carries the challenge record, and publishes nothing"
+
+[[R-G03.negative]]
 test = "tests/integration/browser/test_web_open_gates.py::test_cache_only_and_revalidate_fetch_nothing_on_either_route"
 asserts = "cache_only on route: browser and revalidate on route: http fail unsupported_capability with no request to the source and no browser session"
 
@@ -101,7 +105,7 @@ asserts = "route: browser with render: false is invalid_request over REST and MC
 
 [[R-G04.negative]]
 test = "tests/integration/browser/test_web_open_gates.py::test_a_batch_of_always_failing_items_ends_within_the_deadline"
-asserts = "three always-502 items retried at once under max_retries 50 end within the call's one 3 s deadline: each is answered partial with its last 502 page, a retryable retrieval_failed issue and retried:<n>, and none retries past the deadline"
+asserts = "three always-502 items retried at once under max_retries 50 end within the call's one 3 s deadline: none is completed or retries past the deadline or up to the limit; each is its last 502 page partial with retried:<n>, or a retryable timeout when the deadline cut its last attempt"
 
 [R-G05]
 title = "Authorized fixed and randomized-approved profiles remain consistent within session lifetime; different independently created sessions maintain isolated identity and state; unsupported options explicit"

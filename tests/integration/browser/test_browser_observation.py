@@ -409,12 +409,13 @@ def test_a_wrapper_from_a_destroyed_world_reaches_no_element() -> None:
                 after: object = await through_wrappers(controller, session.handle, HREF)
             except Exception as error:  # noqa: BLE001 - the protocol error is what the test expects
                 after = type(error).__name__
-            return {"observed": observed.outcome, "before": before, "after": after}
+            undetermined = None if observed.value is None else observed.value.shadow_roots_undetermined
+            return {"observed": (observed.outcome, undetermined), "before": before, "after": after}
         finally:
             await provider.shutdown(lifecycle())
 
     result = in_lab(scenario)
-    assert result == {"observed": "partial", "before": ["/gone"], "after": "Error"}
+    assert result == {"observed": ("completed", True), "before": ["/gone"], "after": "Error"}
 
 
 @pytest.mark.gate("R-G06")
@@ -773,7 +774,7 @@ def test_a_screenshot_of_a_scaled_profile_stays_within_both_limits_in_device_pix
     assert width <= 1280
     assert height <= 16384
     assert width * height <= pixels
-    assert result["codes"] == ["unsupported_capability", "resource_limit"]
+    assert (result["codes"], result["undetermined"]) == (["resource_limit"], True)
 
 
 @pytest.mark.gate("R-G06")

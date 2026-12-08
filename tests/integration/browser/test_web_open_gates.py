@@ -137,9 +137,10 @@ def recorded_browser(recorder: Recorder) -> Implementation:
 
 
 def provider_config(
-    *, retrieval: dict[str, Any] | None, browser: bool, direct_limits: dict[str, Any] | None = None
+    *, retrieval: dict[str, Any] | None, browser: bool, limits: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     data = fixture_config("primary")
+    data["limits"] = {**data["limits"], **(limits or {})}
     data["network_scopes"]["lab_sources"] = {
         "public_web": False,
         "allow_outbound_http": False,
@@ -162,7 +163,7 @@ def provider_config(
         "enabled": True,
         "network_scope": "lab_sources",
         "disclosure_scope": "lab_pages",
-        "limits": direct_limits or {},
+        "limits": {},
     }
     data["routing"]["retrieval"] = ["direct"]
     if browser:
@@ -246,11 +247,11 @@ async def deployed(
     retrieval: dict[str, Any] | None = None,
     browser: bool = True,
     search: tuple[Discovery, ...] = (),
-    direct_limits: dict[str, Any] | None = None,
+    limits: dict[str, Any] | None = None,
 ) -> AsyncIterator[Gate]:
     """The service started from files in the lab, serving until the block ends.
 
-    ``direct_limits`` are the direct HTTP instance's own ``limits``; without them it takes the global ones.
+    ``limits`` replace the named global limits, which every provider instance without its own value takes.
     """
     install(lab.server.routes)
     recorder = Recorder()
@@ -264,7 +265,7 @@ async def deployed(
         if browser:
             implementations.append(recorded_browser(recorder))
         deployment = Deployment(work, fixtures, ("primary",), implementations=implementations)
-        deployment.write_providers(provider_config(retrieval=retrieval, browser=browser, direct_limits=direct_limits))
+        deployment.write_providers(provider_config(retrieval=retrieval, browser=browser, limits=limits))
         deployment.write(
             service_data(
                 credentials=credentials(),
@@ -893,6 +894,43 @@ def test_a_body_marked_403_challenge_escalates_under_allow_passive() -> None:
     assert result["requests"] == 3
 
 
+@pytest.mark.gate("R-G03")
+def test_a_challenge_wait_the_deadline_ends_is_a_timeout() -> None:
+    """A challenge that never clears, rendered for a caller allowed to pass it, waits within the call's deadline:
+    when that deadline ends the wait before ``retrieval.challenge_wait_ms`` has elapsed, the item fails with a
+    retryable ``timeout`` saying so, not ``access_restricted``, and still carries the challenge record with no
+    artifact and nothing published."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        settings = {"challenges": "allow_passive", "challenge_wait_ms": 60_000}
+        async with deployed(lab, retrieval=settings) as gate:
+            published = gate.published()
+            started = time.monotonic()
+            cut = await gate.open(
+                "challenger",
+                url=f"{ORIGIN}/never-clearing",
+                route="browser",
+                challenges="pass",
+                execution={"timeout_ms": 6000},
+            )
+            return {"cut": cut, "seconds": time.monotonic() - started, "published": gate.published() - published}
+
+    result = in_lab(scenario)
+    envelope = result["cut"]
+    assert envelope["status"] == "failed", envelope
+    item = item_of(envelope)
+    assert item["status"] == "failed"
+    assert item["issues"] == [("timeout", "the call's deadline ended the wait for the access challenge to clear")]
+    assert [issue["retryable"] for issue in envelope["result"]["items"][0]["issues"]] == [True]
+    assert item["method"] == "browser"
+    assert item["conditions"] == CHALLENGE_RECORD
+    assert item["artifacts"] == []
+    assert item["content"] == []
+    assert result["published"] == 0
+    # The six-second deadline ended the wait, long before the sixty seconds it allowed.
+    assert result["seconds"] < 6 + 6, result["seconds"]
+
+
 # R-G04: batches, partial failures and the shared budget
 
 
@@ -1327,12 +1365,14 @@ def test_route_browser_with_render_false_is_invalid() -> None:
 @pytest.mark.gate("R-G04")
 def test_a_batch_of_always_failing_items_ends_within_the_deadline() -> None:
     """Three items that always answer 502, retried at once under a retry limit far above what the deadline allows,
-    share one deadline: the batch ends within it, each item answering its last 502 page ``partial`` with a
-    retryable ``retrieval_failed`` issue and the retries it made, rather than retrying past the deadline."""
+    share one deadline: the batch ends within it and no item retries past it. Each item is answered by how its
+    retries ended: its last 502 page, ``partial`` with a retryable ``retrieval_failed`` issue and ``retried:<n>``,
+    when a pause would have reached the deadline; a retryable ``timeout`` when the deadline cut an attempt that
+    started before it. No item is ``completed`` and none is retried up to the limit."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         settings = {"batch_concurrency": 3}
-        async with deployed(lab, retrieval=settings, direct_limits={"max_retries": 50}) as gate:
+        async with deployed(lab, retrieval=settings, limits={"max_retries": 50}) as gate:
             started = time.monotonic()
             batch = await gate.open(
                 "renderer", urls=[f"{ORIGIN}/always-502"] * 3, route="http", execution={"timeout_ms": 3000}
@@ -1341,19 +1381,25 @@ def test_a_batch_of_always_failing_items_ends_within_the_deadline() -> None:
 
     result = in_lab(scenario)
     batch = result["batch"]
-    assert batch["status"] == "partial", batch
     items = [item_of(batch, index) for index in range(3)]
     for item in items:
-        assert item["status"] == "partial", item
-        assert item["issues"] == [("retrieval_failed", "the page answered HTTP 502")], item
-        assert item["method"] == "http"
-        (condition,) = item["conditions"]
-        assert condition.startswith("retried:"), item
-        assert int(condition.partition(":")[2]) >= 1, item
-        (artifact,) = item["artifacts"]
-        assert artifact["media_type"].split(";")[0] == "text/html"
+        if item["status"] == "partial":
+            assert item["issues"] == [("retrieval_failed", "the page answered HTTP 502")], item
+            assert item["method"] == "http"
+            (condition,) = item["conditions"]
+            assert condition.startswith("retried:"), item
+            assert int(condition.partition(":")[2]) >= 1, item
+            (artifact,) = item["artifacts"]
+            assert artifact["media_type"].split(";")[0] == "text/html"
+        else:
+            assert item["status"] == "timed_out", item
+            assert item["issues"] == [("timeout", "the provider did not answer in time")], item
+            assert not item["retrieval"], item
+    answered = any(item["status"] == "partial" for item in items)
+    assert batch["status"] == ("partial" if answered else "failed"), batch
+    assert batch["issues"], batch
     assert all(issue["retryable"] is True for issue in batch["issues"]), batch["issues"]
     # Each item made one request and at least one retry; the retry limit of 50 was never reached.
-    assert 6 <= result["requests"] < 3 * 51
+    assert 6 <= result["requests"] < 3 * 51, result["requests"]
     # One three-second deadline for the call, with the service's own start and answer around it.
     assert result["seconds"] < 6, result["seconds"]

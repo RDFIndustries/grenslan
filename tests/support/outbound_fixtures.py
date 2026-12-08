@@ -208,6 +208,10 @@ _HANDLER_STOP_SECONDS = 5.0
 """How long a stopping server waits for its handler threads; a handler still reading a request may stay longer."""
 
 
+_HANDSHAKE_SECONDS = 10.0
+"""How long the server waits for a client's TLS handshake on its accepting thread before dropping the connection."""
+
+
 class _CountingServer(ThreadingHTTPServer):
     """Counts every accepted TCP connection, and every TLS handshake that fails, before any request is read.
 
@@ -223,8 +227,14 @@ class _CountingServer(ThreadingHTTPServer):
         self.routes.connections += 1
         if self.tls_context is None:
             return raw, address
+        # The handshake runs on the accepting thread, so a client that connects and then sends nothing (one cut
+        # short by its deadline before its handshake began) must not hold that thread, and the server's shutdown,
+        # for ever.
+        raw.settimeout(_HANDSHAKE_SECONDS)
         try:
-            return self.tls_context.wrap_socket(raw, server_side=True), address
+            wrapped = self.tls_context.wrap_socket(raw, server_side=True)
+            wrapped.settimeout(None)
+            return wrapped, address
         except OSError:
             self.routes.failed_handshakes += 1
             raw.close()
