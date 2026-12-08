@@ -9,7 +9,9 @@ untouched.
 A render goes through ``BrowserSessionStore.render``, as ``web_open`` does,
 with the provider configured as ``test_real_browser_sessions`` configures it
 for navigation: its scope admits only the lab's HTTPS origin. The published
-DOM is read back through ``artifact_get``'s handler.
+DOM is read back through ``artifact_get``'s handler. The real browser cannot
+determine whether a page has closed shadow roots, so a render records the
+capture condition ``shadow_roots_undetermined``, which is not an issue.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from grenslan.service.execution import InvocationBudget
 pytestmark = [pytest.mark.browser, pytest.mark.integration]
 
 PROVIDER = "browser"
+SHADOW = "shadow_roots_undetermined"
 ALLOWANCE = 64 * 1024 * 1024
 # The text and the element's ID are assembled by the script, so neither occurs in the served HTML.
 SCRIPTED = b"""<!doctype html><title>scripted</title><body><script>
@@ -97,8 +100,8 @@ def test_render_sees_script_generated_element() -> None:
 
     result = in_lab(scenario)
     assert b"Made by script" not in SCRIPTED
-    assert result["outcome"] in ("completed", "partial"), result
-    assert set(result["codes"]) <= {"unsupported_capability"}, result
+    assert result["outcome"] == "completed", result
+    assert result["codes"] == [], result
     assert result["media_types"] == ["text/html", "image/png"]
     dom = result["data"][0]
     assert b'id="made"' in dom
@@ -110,7 +113,8 @@ def test_render_sees_script_generated_element() -> None:
     assert capture["cache_status"] == "live"
     assert capture["browser"]["browser_session_id"].startswith("bs_")
     assert capture["browser"]["page_state_id"].startswith("ps_")
-    assert result["conditions"] == []
+    assert result["conditions"] == [SHADOW]
+    assert capture["retrieval_conditions"] == [SHADOW]
     assert result["sessions_left"] == 0
 
 
@@ -178,10 +182,10 @@ def test_self_clearing_challenge_fixture() -> None:
     assert refused["sessions_left"] == 0
 
     cleared = result["cleared"]
-    assert cleared["outcome"] in ("completed", "partial"), cleared
-    assert set(cleared["codes"]) <= {"unsupported_capability"}, cleared
-    assert cleared["conditions"] == ["challenge_encountered", "challenge_cleared"]
-    assert cleared["capture"]["retrieval_conditions"] == ["challenge_encountered", "challenge_cleared"]
+    assert cleared["outcome"] == "completed", cleared
+    assert cleared["codes"] == [], cleared
+    assert cleared["conditions"] == [SHADOW, "challenge_encountered", "challenge_cleared"]
+    assert cleared["capture"]["retrieval_conditions"] == [SHADOW, "challenge_encountered", "challenge_cleared"]
     assert "Welcome through" in cleared["text"]
     (dom,) = cleared["data"]
     assert b'id="made"' in dom

@@ -23,10 +23,11 @@ Three callers hold different permissions: ``plain`` may use ``web_open``,
 ``browser_render`` and ``browser_challenge``. Every answer is checked against
 the published output schema of its tool.
 
-Real-browser renders answer ``partial``: every observation carries an
-``unsupported_capability`` issue saying whether the page has closed shadow
-roots is undetermined (``UNDETERMINED_MESSAGE``). The tests assert that issue
-and no other.
+A real-browser render cannot determine whether a page has closed shadow
+roots, so every render capture records the condition
+``shadow_roots_undetermined``; it is a condition, not an issue, so a render of
+a page without frames or open shadow roots and with no other omission is
+``completed``.
 """
 
 from __future__ import annotations
@@ -56,7 +57,6 @@ from grenslan.providers.contract import Discovery
 from grenslan.providers.registry import Implementation, InstanceSettings
 from grenslan.retrieval import http
 from grenslan.retrieval.challenges import detect_challenge
-from grenslan.retrieval.status import UNDETERMINED_MESSAGE
 from grenslan.server.auth import token_digest
 
 from fixture_providers import FixtureBehaviour, FixtureSet, fixture_config
@@ -69,7 +69,7 @@ REGISTRY = ToolRegistry.load()
 MISMATCH = f"https://mismatch.test:{PORT}"
 CLOSED_PORT = PORT + 1
 CLOSED = f"https://allowed.test:{CLOSED_PORT}"
-UNDETERMINED = ("unsupported_capability", UNDETERMINED_MESSAGE)
+SHADOW = "shadow_roots_undetermined"
 SNIPPET = "A summary the search engine wrote about the static article"
 BASE = ["capabilities_get", "web_open", "web_search", "artifact_get"]
 CALLERS = {
@@ -303,11 +303,6 @@ def messages(item: dict[str, Any]) -> str:
     return " | ".join(message for _, message in item["issues"])
 
 
-def rendered_issues(item: dict[str, Any]) -> list[tuple[str, str]]:
-    """The issues of a real-browser render, the standing shadow-root issue left out."""
-    return [issue for issue in item["issues"] if issue != UNDETERMINED]
-
-
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -383,13 +378,13 @@ def test_a_script_generated_element_is_only_in_the_browser_route() -> None:
     assert b'id="made"' not in result["direct_bytes"]
 
     rendered = item_of(result["rendered"])
-    assert result["rendered"]["status"] == "partial", result["rendered"]
-    assert rendered["status"] == "partial"
-    assert rendered_issues(rendered) == []
+    assert result["rendered"]["status"] == "completed", result["rendered"]
+    assert rendered["status"] == "completed"
+    assert rendered["issues"] == []
     assert rendered["method"] == "browser"
     assert rendered["capture"]["cache_status"] == "live"
     assert rendered["capture"]["browser"]["browser_session_id"].startswith("bs_")
-    assert rendered["conditions"] == []
+    assert rendered["conditions"] == [SHADOW]
     assert [artifact["media_type"] for artifact in rendered["artifacts"]] == ["text/html"]
     assert b'id="made"' in result["dom"]
     assert b"Made by script" in result["dom"]
@@ -430,10 +425,10 @@ def test_auto_escalates_a_script_only_page_only_for_a_caller_with_browser_render
     assert result["static_sessions"] == 0
 
     escalated = item_of(result["escalated"])
-    assert escalated["status"] == "partial"
-    assert rendered_issues(escalated) == []
+    assert escalated["status"] == "completed"
+    assert escalated["issues"] == []
     assert escalated["method"] == "browser"
-    assert escalated["conditions"] == ["auto_escalated:script_shell"]
+    assert escalated["conditions"] == ["auto_escalated:script_shell", SHADOW]
     assert [artifact["media_type"] for artifact in escalated["artifacts"]] == ["text/html"]
     assert b"Made by script" in result["dom"]
     assert result["escalation_sessions"] == 1
@@ -762,13 +757,20 @@ def test_a_challenge_is_passed_only_when_every_layer_allows_it() -> None:
         assert item["method"] == "browser", (name, item)
         # The 403 challenge loads the protected page at another address once it clears.
         moved = ["redirected"] if name == "header" else []
-        assert item["conditions"] == ["auto_escalated:challenge", *moved, "challenge_encountered", "challenge_cleared"]
+        assert item["conditions"] == [
+            "auto_escalated:challenge",
+            *moved,
+            SHADOW,
+            "challenge_encountered",
+            "challenge_cleared",
+        ]
         assert any("Welcome through" in text for text in item["content"]), item
         dom = result["doms"][name]
         assert b"Welcome through" in dom
         assert detect_challenge({}, dom, limit=len(dom)) == ()
         assert sessions[name] == 1
-    assert rendered_issues(items["cleared"]) == []
+    assert items["cleared"]["status"] == "completed"
+    assert items["cleared"]["issues"] == []
 
     never = items["never"]
     assert never["status"] == "failed"
@@ -817,7 +819,8 @@ def test_a_cleared_403_challenge_reports_only_the_page_it_returns() -> None:
     assert item["method"] == "browser"
     assert item["capture"]["final_url"] == f"{ORIGIN}/cleared"
     assert "challenge_cleared" in item["conditions"]
-    assert rendered_issues(item) == [], item
+    assert SHADOW in item["conditions"]
+    assert item["issues"] == [], item
 
 
 # R-G04: batches, partial failures and the shared budget

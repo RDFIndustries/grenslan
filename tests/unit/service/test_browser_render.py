@@ -79,7 +79,7 @@ class RenderingBrowser(FakeBrowser):
     With ``download`` set, a navigation's target is served as that file: it is staged as a download and the answer
     has no page. ``after_observe`` runs after each observation has staged its outputs. ``navigate_issues`` are
     added to every navigation's answer, which is then partial. ``undetermined`` sets every observation's
-    ``shadow_roots_undetermined``.
+    ``shadow_roots_undetermined``. ``statuses``, while it lasts, gives each navigation in turn its ``http_status``.
     """
 
     def __init__(self) -> None:
@@ -91,6 +91,7 @@ class RenderingBrowser(FakeBrowser):
         self.after_observe: Callable[[], None] | None = None
         self.navigate_issues: tuple[pc.Issue, ...] = ()
         self.undetermined = False
+        self.statuses: list[int | None] = []
 
     async def navigate(
         self, request: pc.Navigation, context: pc.ProviderExecutionContext
@@ -112,6 +113,8 @@ class RenderingBrowser(FakeBrowser):
                 request.session, "", "about:blank", "2026-12-02T10:00:00Z", True, downloads=(download,)
             )
             return pc.ProviderResult("completed", page)
+        if self.statuses:
+            self.http_status = self.statuses.pop(0)
         answer = await super().navigate(request, context)
         if self.navigate_result is not None:
             return self.navigate_result
@@ -217,9 +220,14 @@ class Grants:
 
 
 @contextlib.asynccontextmanager
-async def rig(tmp_path: Path, *, per_application: int | None = None, reach: Grants | None = None) -> AsyncIterator[Rig]:
+async def rig(
+    tmp_path: Path, *, per_application: int | None = None, reach: Grants | None = None, max_retries: int | None = None
+) -> AsyncIterator[Rig]:
     fake = RenderingBrowser()
-    config = validated(browser_config({PROVIDER: browser_settings()}), fake)
+    data = browser_config({PROVIDER: browser_settings()})
+    if max_retries is not None:
+        data["providers"][PROVIDER]["limits"]["max_retries"] = max_retries
+    config = validated(data, fake)
     providers = await ProviderSet.start(config, registry(fake), resolver=system_resolver)
     artifacts = make_harness(tmp_path)
     limits = {PROVIDER: BrowserLimits(8, per_application, None, LIFETIME_MS, default_profile=PROFILE)}
@@ -477,14 +485,17 @@ async def test_render_challenge_refused_publishes_nothing(tmp_path: Path) -> Non
         r.nothing_open()
 
 
-async def test_render_challenge_not_cleared_within_wait_publishes_nothing(tmp_path: Path) -> None:
+async def test_full_challenge_wait_is_access_restricted(tmp_path: Path) -> None:
+    """A challenge still shown when the whole wait has run, well before the deadline, is refused."""
     async with rig(tmp_path) as r:
         r.fake.pages = [(CHALLENGE, "Checking your browser")]
         started = time.monotonic()
         answer = await r.render(challenge_wait_ms=100)
         assert time.monotonic() - started >= 0.1
         assert answer.outcome == "failed"
-        assert codes(answer) == ["access_restricted"]
+        assert [(issue.code.value, issue.message, issue.retryable) for issue in answer.issues] == [
+            ("access_restricted", "the page presented an access challenge that did not clear within the wait", False)
+        ]
         assert answer.conditions == ("challenge_encountered", "challenge_not_cleared")
         assert answer.capture is not None
         assert answer.artifacts == ()
@@ -493,15 +504,21 @@ async def test_render_challenge_not_cleared_within_wait_publishes_nothing(tmp_pa
         r.nothing_open()
 
 
-async def test_render_challenge_wait_ends_at_the_deadline(tmp_path: Path) -> None:
+async def test_deadline_cut_challenge_wait_is_timeout(tmp_path: Path) -> None:
+    """The call's deadline ends the wait before the challenge wait has run: the item times out, retryably (TC-063)."""
     async with rig(tmp_path) as r:
         r.fake.pages = [(CHALLENGE, "Checking your browser")]
         started = time.monotonic()
         answer = await r.render(challenge_wait_ms=60_000, budget=allowance(seconds=0.3))
         assert time.monotonic() - started < 5
         assert answer.outcome == "failed"
-        assert codes(answer) == ["access_restricted"]
+        assert [(issue.code.value, issue.message, issue.retryable) for issue in answer.issues] == [
+            ("timeout", "the call's deadline ended the wait for the access challenge to clear", True)
+        ]
         assert answer.conditions == ("challenge_encountered", "challenge_not_cleared")
+        assert answer.capture is not None
+        assert answer.capture["retrieval_conditions"] == ["challenge_encountered", "challenge_not_cleared"]
+        assert answer.artifacts == ()
         r.nothing_published()
         r.nothing_open()
 
@@ -819,31 +836,199 @@ async def test_a_status_issue_stays_when_the_browser_saw_no_challenge(tmp_path: 
     [
         (404, None, ("retrieval_failed", "the page answered HTTP 404", False, None)),
         (401, None, ("unauthorized", "the page answered HTTP 401, which restricts access", False, None)),
-        (429, 5_000, ("rate_limited", "the source is limiting the rate of requests", True, 5_000)),
+        (429, 60_000, ("rate_limited", "the source is limiting the rate of requests", True, 60_000)),
     ],
 )
 async def test_a_render_carries_the_status_issue_the_core_builds(
     tmp_path: Path, status: int, retry_after_ms: int | None, expected: tuple[str, str, bool, int | None]
 ) -> None:
-    """The rendered page is kept and the item is partial with the issue its status maps to (TC-062)."""
+    """The rendered page is kept and the item is partial with the issue its status maps to (TC-062). A 429 whose
+    Retry-After is longer than the remaining deadline is not reloaded, and its issue carries the Retry-After."""
     async with rig(tmp_path) as r:
         r.fake.http_status = status
         r.fake.retry_after_ms = retry_after_ms
         answer = await r.render()
         assert answer.outcome == "partial"
         assert answer.artifacts
+        assert len(r.fake.navigations) == 1
+        assert answer.conditions == ()
         assert [
             (issue.code.value, issue.message, issue.retryable, issue.retry_after_ms) for issue in answer.issues
         ] == [expected]
         r.nothing_open()
 
 
-async def test_a_render_reports_undetermined_shadow_roots_from_the_observation_flag(tmp_path: Path) -> None:
+UNOBSERVED = pc.Issue("unsupported_capability", "content in frames or shadow roots was not observed")
+ERROR_PAGE = b"<!DOCTYPE html><html><head><title>Unavailable</title></head><body><p>Try later</p></body></html>"
+
+
+async def test_clean_render_is_completed_with_shadow_condition(tmp_path: Path) -> None:
+    """Undetermined closed shadow roots are a capture condition of a render, not an issue (TC-062, PC-067)."""
     async with rig(tmp_path) as r:
         r.fake.undetermined = True
+        answer = await r.render(conditions=("auto_escalated:script_shell",))
+        assert answer.outcome == "completed", answer.issues
+        assert answer.issues == ()
+        assert answer.conditions == ("auto_escalated:script_shell", "shadow_roots_undetermined")
+        assert answer.capture is not None
+        assert answer.capture["retrieval_conditions"] == ["auto_escalated:script_shell", "shadow_roots_undetermined"]
+        assert answer.artifacts
+        r.nothing_open()
+
+        r.fake.undetermined = False
+        determined = await r.render()
+        assert determined.outcome == "completed", determined.issues
+        assert determined.conditions == ()
+
+
+async def test_frames_issue_still_makes_render_partial(tmp_path: Path) -> None:
+    """Content in frames or open shadow roots that was not observed stays an issue beside the condition."""
+    async with rig(tmp_path) as r:
+        r.fake.undetermined = True
+        r.fake.observation_issues = (UNOBSERVED,)
         answer = await r.render()
         assert answer.outcome == "partial"
         assert [(issue.code.value, issue.message) for issue in answer.issues] == [
-            ("unsupported_capability", "whether the page has content in shadow roots could not be determined")
+            ("unsupported_capability", "content in frames or shadow roots was not observed")
         ]
+        assert answer.conditions == ("shadow_roots_undetermined",)
         r.nothing_open()
+
+
+async def test_render_reloads_a_503_and_records_retried(tmp_path: Path) -> None:
+    """A page answered 503 is reloaded in the same transient session; the page held from before the reload is
+    neither published nor charged, and the capture records the retry (TC-062)."""
+    async with rig(tmp_path) as r:
+        r.fake.statuses = [503, 200]
+        r.fake.pages = [(ERROR_PAGE, "Try later"), (PAGE, "Made by script")]
+        budget = allowance()
+        answer = await r.render(budget=budget)
+        assert answer.outcome == "completed", answer.issues
+        assert answer.issues == ()
+        assert answer.conditions == ("retried:1",)
+        assert answer.capture is not None
+        assert answer.capture["retrieval_conditions"] == ["retried:1"]
+        (dom,) = answer.artifacts
+        assert dom["sha256"] == hashlib.sha256(PAGE).hexdigest()
+        assert budget.remaining_download == ALLOWANCE - len(PAGE)
+        assert [request.url for request, _ in r.fake.navigations] == [URL, URL]
+        assert len({request.session for request, _ in r.fake.navigations}) == 1
+        assert len(r.fake.handles) == 1
+        assert len(r.artifacts.store._live) == 1
+        r.nothing_open()
+
+
+async def test_render_answers_the_last_page_when_reloads_run_out(tmp_path: Path) -> None:
+    """When the provider's retries are used up, the last page is published and the item is partial with its
+    status issue."""
+    async with rig(tmp_path, max_retries=2) as r:
+        r.fake.http_status = 503
+        budget = allowance()
+        answer = await r.render(budget=budget)
+        assert len(r.fake.navigations) == 3
+        assert answer.outcome == "partial"
+        assert [(issue.code.value, issue.message, issue.retryable) for issue in answer.issues] == [
+            ("retrieval_failed", "the page answered HTTP 503", True)
+        ]
+        assert answer.conditions == ("retried:2",)
+        assert answer.capture is not None
+        assert answer.capture["retrieval_conditions"] == ["retried:2"]
+        assert answer.artifacts
+        assert budget.remaining_download == ALLOWANCE - len(PAGE)
+        r.nothing_open()
+
+
+async def test_render_max_retries_zero(tmp_path: Path) -> None:
+    async with rig(tmp_path, max_retries=0) as r:
+        r.fake.http_status = 503
+        answer = await r.render()
+        assert len(r.fake.navigations) == 1
+        assert answer.outcome == "partial"
+        assert [(issue.code.value, issue.message) for issue in answer.issues] == [
+            ("retrieval_failed", "the page answered HTTP 503")
+        ]
+        assert answer.conditions == ()
+        assert answer.artifacts
+        r.nothing_open()
+
+
+async def test_render_does_not_reload_a_404(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.fake.http_status = 404
+        answer = await r.render()
+        assert len(r.fake.navigations) == 1
+        assert answer.outcome == "partial"
+        assert [(issue.code.value, issue.message, issue.retryable) for issue in answer.issues] == [
+            ("retrieval_failed", "the page answered HTTP 404", False)
+        ]
+        assert answer.conditions == ()
+        r.nothing_open()
+
+
+async def test_render_does_not_reload_a_challenged_page(tmp_path: Path) -> None:
+    """A rendered page with a challenge marker goes to the challenge refusal or wait, never to a reload (TC-063)."""
+    async with rig(tmp_path) as r:
+        r.fake.http_status = 503
+        r.fake.pages = [(CHALLENGE, "Checking your browser")]
+        refused = await r.render()
+        assert len(r.fake.navigations) == 1
+        assert codes(refused) == ["access_restricted"]
+        assert refused.conditions == ("challenge_encountered", "challenge_not_cleared")
+
+        waited = await r.render(challenge_wait_ms=100)
+        assert len(r.fake.navigations) == 2
+        assert codes(waited) == ["access_restricted"]
+        assert waited.conditions == ("challenge_encountered", "challenge_not_cleared")
+
+        r.fake.pages = [(CHALLENGE, "Checking your browser"), (PAGE, "Made by script")]
+        cleared = await r.render(challenge_wait_ms=5_000)
+        assert len(r.fake.navigations) == 3
+        assert cleared.outcome == "completed", cleared.issues
+        assert cleared.conditions == ("challenge_encountered", "challenge_cleared")
+        r.nothing_open()
+
+
+async def test_render_does_not_reload_when_the_retry_after_outlasts_the_deadline(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.fake.http_status = 503
+        r.fake.retry_after_ms = 10_000
+        answer = await r.render(budget=allowance(seconds=2.0))
+        assert len(r.fake.navigations) == 1
+        assert answer.outcome == "partial"
+        assert [(issue.code.value, issue.retry_after_ms) for issue in answer.issues] == [("retrieval_failed", 10_000)]
+        assert answer.conditions == ()
+        r.nothing_open()
+
+
+async def test_cancel_during_reload_backoff_closes_the_session(tmp_path: Path) -> None:
+    """A render stopped while it waits to reload answers the stop, publishes nothing and closes its session."""
+    async with rig(tmp_path, per_application=1) as r:
+        r.fake.http_status = 503
+        r.fake.retry_after_ms = 20_000
+        invocation = call()
+        budget = allowance()
+        task = asyncio.ensure_future(r.render(invocation=invocation, budget=budget))
+        await until(lambda: len(r.fake.observations) == 1)
+        await asyncio.sleep(0.05)
+        invocation.cancellation.cancel(CancelReason.CANCELLED)
+        answer = await asyncio.wait_for(task, 5)
+        assert answer.outcome == "cancelled"
+        assert codes(answer) == ["cancelled"]
+        assert answer.artifacts == ()
+        assert len(r.fake.navigations) == 1
+        assert budget.remaining_download == ALLOWANCE
+        r.nothing_published()
+        r.nothing_open()
+
+        # The task itself cancelled while it waits to reload: the session is closed as well.
+        task = asyncio.ensure_future(r.render())
+        await until(lambda: len(r.fake.observations) == 2)
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        r.nothing_open()
+
+        # The application's one slot is free again.
+        r.fake.http_status = 200
+        assert (await r.render()).outcome == "completed"

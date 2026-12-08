@@ -148,7 +148,13 @@ from grenslan.providers import contract as pc
 from grenslan.providers.effects import encode_effect_handle
 from grenslan.providers.runtime import ProviderSet
 from grenslan.retrieval.challenges import detect_challenge
-from grenslan.retrieval.status import UNDETERMINED_MESSAGE, page_status_issue
+from grenslan.retrieval.status import (
+    RETRYABLE_STATUSES,
+    UNDETERMINED_MESSAGE,
+    page_status_issue,
+    retried_condition,
+    retry_delay_s,
+)
 from grenslan.search.cursors import Owner, owner_of
 from grenslan.service.artifacts import ArtifactStore, CaptureFacts
 from grenslan.service.browser_capture import OUTPUT_MEDIA_TYPES, OUTPUT_ORDER, CaptureStaging, StagingRefused
@@ -263,6 +269,10 @@ _CHALLENGE_NOT_CLEARED = Issue(
     "the page presented an access challenge that did not clear within the wait",
     retryable=False,
 )
+_CHALLENGE_WAIT_CUT = Issue(
+    IssueCode.TIMEOUT, "the call's deadline ended the wait for the access challenge to clear", retryable=True
+)
+SHADOW_ROOTS_UNDETERMINED = "shadow_roots_undetermined"
 _OVER_ALLOWANCE = Issue(
     IssueCode.RESOURCE_LIMIT,
     "the rendered page is larger than the call's remaining download allowance; nothing was published",
@@ -396,6 +406,10 @@ class NavigateAnswer:
     status_issue: Issue | None = None
     """The issue the core built from the page's final HTTP status, when it has one; this object is also in
     ``issues``, so it can be told apart from a provider issue with the same words."""
+    http_status: int | None = None
+    """The final HTTP status of the document response that loaded the page, when the provider reported one."""
+    retry_after_ms: int | None = None
+    """That response's Retry-After in milliseconds, when the provider reported one."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1333,7 +1347,9 @@ class BrowserSessionStore:
             # A navigation whose target was a download leaves the session's document, and its URL, as they were.
             session.navigated_url = requested_url
         session.typed_logins.clear()
-        return NavigateAnswer(outcome, self._record_page(session, page), issues, downloads, status)
+        return NavigateAnswer(
+            outcome, self._record_page(session, page), issues, downloads, status, page.http_status, page.retry_after_ms
+        )
 
     @staticmethod
     def _record_page(session: _Session, page: pc.BrowserPage) -> PageView:
@@ -1917,29 +1933,30 @@ class BrowserSessionStore:
         The first observation takes everything ``wants`` asks for. While the page is a challenge, it is observed
         again for its DOM only; once a DOM shows no marker, the page is observed in full once more, and that
         observation is captured only when it shows none either.
+
+        A page without a marker whose navigation answered a retried status (TC-062) is reloaded in the same session
+        after a backoff, within the provider instance's ``max_retries`` and the deadline; the observation held from
+        before the reload is discarded, neither published nor charged. A page with a marker is never reloaded. When
+        no reload is left or fits, the last page is the answer.
         """
         provider_id = session.provider_id
         encountered = challenge_seen
+        max_retries = int(self._providers.limits(provider_id)["max_retries"])
+        retries = 0
+
+        def leading() -> tuple[str, ...]:
+            return conditions + ((retried_condition(retries),) if retries else ())
 
         def unobserved(outcome: PageOutcome, issues: tuple[Issue, ...]) -> RenderAnswer:
             # No page was observed, so there is no capture; a challenge seen before the render is still recorded.
-            found = conditions + ((CHALLENGE_ENCOUNTERED, CHALLENGE_NOT_CLEARED) if encountered else ())
+            found = leading() + ((CHALLENGE_ENCOUNTERED, CHALLENGE_NOT_CLEARED) if encountered else ())
             return RenderAnswer(outcome, None, (), None, issues, found)
 
-        navigated = await self._navigate(invocation, session, NavigationRequest(url, "load", None), budget)
-        # A render keeps no download: what it delivers is the page it captures.
-        self.release_artifacts(invocation, (item["artifact"] for item in navigated.downloads))
-        if session.discarded:
-            return unobserved("failed", (_RENDER_REVOKED,))
-        if navigated.page is None:
-            if navigated.outcome in ("completed", "partial"):
-                issue = Issue(
-                    IssueCode.RETRIEVAL_FAILED,
-                    "the address served a download, not a page to render",
-                    provider=provider_id,
-                )
-                return unobserved("failed", (issue,))
-            return unobserved(navigated.outcome, navigated.issues)
+        def stopped(reason: CancelReason | None) -> tuple[PageOutcome, Issue]:
+            if reason is None:  # _pause answers True only for a stopped invocation
+                raise ValueError("a pause ended early without a cancellation")
+            status, issue = cancellation_outcome(reason)
+            return _STOPPED_OUTCOMES[status], issue
 
         full: tuple[Literal["text", "headings", "links", "elements", "dom", "screenshot"], ...] = ("dom",)
         if wants.text_chars is not None:
@@ -1951,78 +1968,110 @@ class BrowserSessionStore:
         )
         # One character more than the text wanted, so that a longer text is seen to be cut.
         max_chars = 1 if wants.text_chars is None else wants.text_chars + 1
-        include = full
-        wait_ends: float | None = None
-        last: _Seen | None = None
-        # Whether the browser itself saw a marker on the page, so that the navigated document served a challenge.
-        challenged_here = False
         while True:
-            if (
-                encountered
-                and last is not None
-                and invocation.deadline is not None
-                and time.monotonic() >= invocation.deadline
-            ):
-                # Only a page found to be a challenge is observed again; the deadline ends its wait.
-                return self._challenged(invocation, session, url, last, conditions, "failed", (_CHALLENGE_NOT_CLEARED,))
-            request = pc.ObservationRequest(session.handle or "", include, max_chars)
-            seen = await self._observe_held(invocation, session, request, budget, counted)
-            if not isinstance(seen, _Seen):
-                if encountered and last is not None:
-                    return self._challenged(invocation, session, url, last, conditions, seen[0], seen[1])
-                return unobserved(seen[0], seen[1])
-            last = seen
-            if seen.held.over:
-                if encountered:
-                    return self._challenged(invocation, session, url, seen, conditions, "failed", (_OVER_ALLOWANCE,))
-                return unobserved("failed", (_OVER_ALLOWANCE,))
-            dom = seen.held.output(seen.observed.staged, "text/html")
-            if dom is None:
-                # A page whose DOM could not be checked is never delivered: it might be a challenge.
-                issues = seen.dom_issues
-                if not issues:
-                    issues = (
-                        Issue(
-                            IssueCode.EXTRACTION_FAILED,
-                            "the rendered DOM was not captured, so the page could not be checked",
-                            provider=provider_id,
-                        ),
+            navigated = await self._navigate(invocation, session, NavigationRequest(url, "load", None), budget)
+            # A render keeps no download: what it delivers is the page it captures.
+            self.release_artifacts(invocation, (item["artifact"] for item in navigated.downloads))
+            if session.discarded:
+                return unobserved("failed", (_RENDER_REVOKED,))
+            if navigated.page is None:
+                if navigated.outcome in ("completed", "partial"):
+                    issue = Issue(
+                        IssueCode.RETRIEVAL_FAILED,
+                        "the address served a download, not a page to render",
+                        provider=provider_id,
                     )
-                if encountered:
-                    return self._challenged(invocation, session, url, seen, conditions, "failed", issues)
-                return unobserved("failed", issues)
-            # Parsing a large DOM takes long enough to stall every other request, so it runs in a worker thread.
-            markers = await anyio.to_thread.run_sync(functools.partial(detect_challenge, {}, dom, limit=len(dom)))
-            if not markers:
-                if include == full:
-                    break
-                # The challenge cleared in a DOM-only observation: the page is observed in full and checked again.
-                include = full
-                continue
-            encountered = True
-            challenged_here = True
-            include = ("dom",)
-            if challenge_wait_ms is None:
-                return self._challenged(invocation, session, url, seen, conditions, "failed", (_CHALLENGE_REFUSED,))
-            now = time.monotonic()
-            if wait_ends is None:
-                wait_ends = now + challenge_wait_ms / 1000
-                if invocation.deadline is not None:
-                    wait_ends = min(wait_ends, invocation.deadline)
-            if now >= wait_ends:
-                return self._challenged(invocation, session, url, seen, conditions, "failed", (_CHALLENGE_NOT_CLEARED,))
-            if await self._pause(invocation, min(CHALLENGE_POLL_SECONDS, wait_ends - now)):
-                reason = invocation.cancellation.reason
-                if reason is None:  # _pause answers True only for a stopped invocation
-                    raise ValueError("a pause ended early without a cancellation")
-                status, stopped = cancellation_outcome(reason)
-                return self._challenged(
-                    invocation, session, url, seen, conditions, _STOPPED_OUTCOMES[status], (stopped,)
-                )
+                    return unobserved("failed", (issue,))
+                return unobserved(navigated.outcome, navigated.issues)
+
+            include = full
+            wait_ends: float | None = None
+            # Whether the call's deadline, not ``challenge_wait_ms``, bounds the wait for a challenge to clear.
+            wait_cut = False
+            last: _Seen | None = None
+            # Whether the browser itself saw a marker on the page, so that the navigated document served a challenge.
+            challenged_here = False
+            while True:
+                if (
+                    encountered
+                    and last is not None
+                    and invocation.deadline is not None
+                    and time.monotonic() >= invocation.deadline
+                ):
+                    # Only a page found to be a challenge is observed again; the deadline ends its wait.
+                    issue = _CHALLENGE_WAIT_CUT if wait_cut else _CHALLENGE_NOT_CLEARED
+                    return self._challenged(invocation, session, url, last, leading(), "failed", (issue,))
+                request = pc.ObservationRequest(session.handle or "", include, max_chars)
+                seen = await self._observe_held(invocation, session, request, budget, counted)
+                if not isinstance(seen, _Seen):
+                    if encountered and last is not None:
+                        return self._challenged(invocation, session, url, last, leading(), seen[0], seen[1])
+                    return unobserved(seen[0], seen[1])
+                last = seen
+                if seen.held.over:
+                    if encountered:
+                        return self._challenged(invocation, session, url, seen, leading(), "failed", (_OVER_ALLOWANCE,))
+                    return unobserved("failed", (_OVER_ALLOWANCE,))
+                dom = seen.held.output(seen.observed.staged, "text/html")
+                if dom is None:
+                    # A page whose DOM could not be checked is never delivered: it might be a challenge.
+                    issues = seen.dom_issues
+                    if not issues:
+                        issues = (
+                            Issue(
+                                IssueCode.EXTRACTION_FAILED,
+                                "the rendered DOM was not captured, so the page could not be checked",
+                                provider=provider_id,
+                            ),
+                        )
+                    if encountered:
+                        return self._challenged(invocation, session, url, seen, leading(), "failed", issues)
+                    return unobserved("failed", issues)
+                # Parsing a large DOM takes long enough to stall every other request, so it runs in a worker thread.
+                markers = await anyio.to_thread.run_sync(functools.partial(detect_challenge, {}, dom, limit=len(dom)))
+                if not markers:
+                    if include == full:
+                        break
+                    # The challenge cleared in a DOM-only observation: the page is observed in full and checked again.
+                    include = full
+                    continue
+                encountered = True
+                challenged_here = True
+                include = ("dom",)
+                if challenge_wait_ms is None:
+                    return self._challenged(invocation, session, url, seen, leading(), "failed", (_CHALLENGE_REFUSED,))
+                now = time.monotonic()
+                if wait_ends is None:
+                    wait_ends = now + challenge_wait_ms / 1000
+                    if invocation.deadline is not None and invocation.deadline < wait_ends:
+                        wait_ends = invocation.deadline
+                        wait_cut = True
+                if now >= wait_ends:
+                    issue = _CHALLENGE_WAIT_CUT if wait_cut else _CHALLENGE_NOT_CLEARED
+                    return self._challenged(invocation, session, url, seen, leading(), "failed", (issue,))
+                if await self._pause(invocation, min(CHALLENGE_POLL_SECONDS, wait_ends - now)):
+                    outcome, issue = stopped(invocation.cancellation.reason)
+                    return self._challenged(invocation, session, url, seen, leading(), outcome, (issue,))
+
+            if challenged_here or navigated.http_status not in RETRYABLE_STATUSES or retries >= max_retries:
+                break
+            deadline = invocation.deadline
+            remaining = float("inf") if deadline is None else deadline - time.monotonic()
+            pause = retry_delay_s(retries, retry_after_ms=navigated.retry_after_ms, remaining_s=remaining)
+            if pause is None:
+                break
+            if await self._pause(invocation, pause):
+                outcome, issue = stopped(invocation.cancellation.reason)
+                return unobserved(outcome, (issue,))
+            if deadline is not None and time.monotonic() >= deadline:
+                # No reload starts at or after the deadline: the page already observed is the answer.
+                break
+            retries += 1
 
         found = (
-            conditions
+            leading()
             + _redirected(url, last.view.url)
+            + ((SHADOW_ROOTS_UNDETERMINED,) if last.observed.shadow_roots_undetermined else ())
             + ((CHALLENGE_ENCOUNTERED, CHALLENGE_CLEARED) if encountered else ())
         )
         navigation_issues = navigated.issues
@@ -2077,11 +2126,11 @@ class BrowserSessionStore:
             raise ValueError("an observe that reached no page has no observation")
         observed: pc.Observation = result.value
         view = self._record_page(session, observed.page)
+        # Undetermined shadow roots are a capture condition of a render, not an issue (TC-062, PC-067).
         return _Seen(
             view,
             observed,
-            _undetermined(observed, session.provider_id)
-            + tuple(_public(issue, session.provider_id) for issue in result.issues),
+            tuple(_public(issue, session.provider_id) for issue in result.issues),
             frozenset(output for issue in result.issues for output in issue.outputs),
             tuple(_public(issue, session.provider_id) for issue in result.issues if "dom" in issue.outputs),
             held,
