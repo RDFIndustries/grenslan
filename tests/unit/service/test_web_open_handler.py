@@ -142,6 +142,8 @@ class Page:
     gate: asyncio.Event | None = None
     staged_gate: asyncio.Event | None = None
     delay: float = 0.0
+    prefix: bytes | None = None
+    conditions: tuple[str, ...] = ()
 
 
 @dataclass
@@ -150,6 +152,7 @@ class Site:
 
     pages: dict[str, Page] = field(default_factory=dict)
     requested: list[str] = field(default_factory=list)
+    inspect_bytes: list[int | None] = field(default_factory=list)
     finished: list[str] = field(default_factory=list)
     running: int = 0
     most: int = 0
@@ -158,6 +161,7 @@ class Site:
         self, request: pc.RetrievalRequest, context: pc.ProviderExecutionContext
     ) -> pc.ProviderResult[pc.RetrievalResult]:
         self.requested.append(request.url)
+        self.inspect_bytes.append(request.inspect_refused_bytes)
         self.running += 1
         self.most = max(self.most, self.running)
         try:
@@ -184,6 +188,8 @@ class Site:
                 complete=page.outcome == "completed",
                 original=original,
                 safe_metadata=page.metadata,
+                retrieval_conditions=page.conditions,
+                inspection_prefix=page.prefix,
             )
             return pc.ProviderResult(page.outcome, value, page.issues)  # type: ignore[arg-type]
         finally:
@@ -349,6 +355,11 @@ def test_semantic_issues_reject_http_render_and_oversized_batches() -> None:
     assert "2" in issue.message
     assert handler.semantic_issues({"urls": [STATIC_URL] * 2, "challenges": "pass"}) == []
     assert handler.semantic_issues({"url": STATIC_URL, "route": "auto", "render": True}) == []
+    (issue,) = handler.semantic_issues({"url": STATIC_URL, "route": "browser", "render": False})
+    assert issue.code.value == "invalid_request"
+    assert issue.message.endswith("render: false contradicts route: browser")
+    assert handler.semantic_issues({"url": STATIC_URL, "route": "auto", "render": False}) == []
+    assert handler.semantic_issues({"url": STATIC_URL, "route": "browser", "render": True}) == []
 
 
 # Batching
@@ -646,7 +657,7 @@ async def test_marked_407_without_issue_fails_access_restricted(tmp_path: Path) 
         assert item["status"] == "failed"
         (issue,) = item["issues"]
         assert issue["code"] == "access_restricted"
-        assert "access challenge" in issue["message"]
+        assert issue["message"] == "the source requires proxy authentication"
         assert conditions(item) == ["challenge_encountered", "challenge_not_cleared"]
         assert r.published() == 0
 
@@ -659,6 +670,216 @@ async def test_marked_429_keeps_its_own_issue(tmp_path: Path) -> None:
         (item,) = items(outcome)
         assert codes(item) == ["rate_limited"]
         assert conditions(item) == ["challenge_encountered", "challenge_not_cleared"]
+
+
+async def test_404_page_is_published_and_partial(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        missing = "https://example.org/missing"
+        r.site.pages[missing] = Page(b"<html><body><p>Not found</p></body></html>", status=404)
+        for route in ("auto", "http"):
+            outcome = await r.open(url=missing, route=route)
+            (item,) = items(outcome)
+            assert item["status"] == "partial", item
+            (issue,) = item["issues"]
+            assert issue["code"] == "retrieval_failed"
+            assert issue["message"] == "the page answered HTTP 404"
+            assert issue["retryable"] is False
+            assert item["retrieval"]["capture"]["method"] == "http"
+            (artifact,) = item["retrieval"]["artifacts"]
+            assert artifact["representation"] == "original"
+            assert outcome.status is Status.PARTIAL
+        assert r.browser.created == []
+
+
+async def test_503_page_is_partial_retrieval_failed(tmp_path: Path) -> None:
+    async with rig(tmp_path, retrieval={"challenges": "allow_passive"}) as r:
+        busy = "https://example.org/busy"
+        r.site.pages[busy] = Page(SHELL, status=503)
+        outcome = await r.open(CHALLENGER, url=busy, challenges="pass")
+        (item,) = items(outcome)
+        assert item["status"] == "partial", item
+        (issue,) = item["issues"]
+        assert issue["code"] == "retrieval_failed"
+        assert issue["message"] == "the page answered HTTP 503"
+        assert issue["retryable"] is True
+        assert item["retrieval"]["capture"]["method"] == "http"
+        assert len(item["retrieval"]["artifacts"]) == 1
+        assert r.browser.created == []
+
+
+async def test_last_attempt_still_retryable_publishes_partial_with_retried(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        busy = "https://example.org/busy"
+        r.site.pages[busy] = Page(STATIC, status=503, conditions=("retried:2",))
+        outcome = await r.open(url=busy)
+        (item,) = items(outcome)
+        assert item["status"] == "partial", item
+        (issue,) = item["issues"]
+        assert issue["code"] == "retrieval_failed"
+        assert issue["retryable"] is True
+        assert conditions(item) == ["retried:2"]
+        assert len(item["retrieval"]["artifacts"]) == 1
+
+
+async def test_marked_503_still_escalates_when_pass_is_honored(tmp_path: Path) -> None:
+    async with rig(tmp_path, retrieval={"challenges": "allow_passive"}) as r:
+        r.site.pages[CHALLENGE_URL] = Page(CHALLENGE, status=503)
+        outcome = await r.open(CHALLENGER, url=CHALLENGE_URL, challenges="pass")
+        (item,) = items(outcome)
+        assert item["status"] == "completed", item
+        assert item["retrieval"]["capture"]["method"] == "browser"
+        assert conditions(item) == ["auto_escalated:challenge", "challenge_encountered", "challenge_cleared"]
+        assert len(r.browser.navigations) == 1
+        r.nothing_open()
+
+
+async def test_refused_marked_503_carries_only_the_challenge_refusal(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.site.pages[CHALLENGE_URL] = Page(CHALLENGE, status=503)
+        outcome = await r.open(url=CHALLENGE_URL)
+        (item,) = items(outcome)
+        assert item["status"] == "failed"
+        (issue,) = item["issues"]
+        assert issue["code"] == "access_restricted"
+        assert "access challenge" in issue["message"]
+        assert conditions(item) == ["challenge_encountered", "challenge_not_cleared"]
+        assert item["retrieval"]["artifacts"] == []
+        assert r.published() == 0
+
+
+async def test_marked_404_keeps_its_status_issue_and_publishes_nothing(tmp_path: Path) -> None:
+    async with rig(tmp_path, retrieval={"challenges": "allow_passive"}) as r:
+        r.site.pages[CHALLENGE_URL] = Page(CHALLENGE, status=404)
+        outcome = await r.open(CHALLENGER, url=CHALLENGE_URL, challenges="pass")
+        (item,) = items(outcome)
+        assert item["status"] == "failed"
+        (issue,) = item["issues"]
+        assert issue["code"] == "retrieval_failed"
+        assert issue["message"] == "the page answered HTTP 404"
+        assert conditions(item) == ["challenge_encountered", "challenge_not_cleared"]
+        assert item["retrieval"]["artifacts"] == []
+        assert r.published() == 0
+        assert r.browser.created == []
+
+
+SENTINEL = b"PR3F1X-SENTINEL-7Q"
+MARKED_PREFIX = b"<html><body><div id='cf-challenge-running'>" + SENTINEL + b"</div></body></html>"
+FORBIDDEN = pc.Issue("access_restricted", "the source refused access")
+UNAUTHORIZED = pc.Issue("unauthorized", "the source requires authentication")
+
+
+async def test_body_marked_403_escalates_when_pass_is_honored(tmp_path: Path) -> None:
+    async with rig(tmp_path, retrieval={"challenges": "allow_passive", "auto_render_inspect_bytes": 4096}) as r:
+        r.site.pages[CHALLENGE_URL] = Page(
+            None, status=403, issues=(FORBIDDEN,), outcome="failed", prefix=MARKED_PREFIX
+        )
+        outcome = await r.open(CHALLENGER, url=CHALLENGE_URL, challenges="pass")
+        (item,) = items(outcome)
+        assert item["status"] == "completed", item
+        assert item["retrieval"]["capture"]["method"] == "browser"
+        assert conditions(item) == ["auto_escalated:challenge", "challenge_encountered", "challenge_cleared"]
+        assert r.site.inspect_bytes == [4096]
+        assert len(r.browser.navigations) == 1
+        r.nothing_open()
+
+
+async def test_body_marked_403_is_refused_without_pass(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.site.pages[CHALLENGE_URL] = Page(
+            None, status=403, issues=(FORBIDDEN,), outcome="failed", prefix=MARKED_PREFIX
+        )
+        outcome = await r.open(url=CHALLENGE_URL)
+        (item,) = items(outcome)
+        assert item["status"] == "failed"
+        (issue,) = item["issues"]
+        assert issue["code"] == "access_restricted"
+        assert "access challenge" in issue["message"]
+        assert conditions(item) == ["challenge_encountered", "challenge_not_cleared"]
+        assert r.browser.created == []
+
+
+@pytest.mark.parametrize(
+    ("status", "issue"),
+    [
+        (401, UNAUTHORIZED),
+        (407, pc.Issue("access_restricted", "the source requires proxy authentication")),
+        (429, pc.Issue("rate_limited", "the source is limiting the rate of requests", retryable=True)),
+    ],
+)
+async def test_body_marked_401_keeps_unauthorized_and_records_the_challenge(
+    tmp_path: Path, status: int, issue: pc.Issue
+) -> None:
+    async with rig(tmp_path, retrieval={"challenges": "allow_passive"}) as r:
+        r.site.pages[CHALLENGE_URL] = Page(None, status=status, issues=(issue,), outcome="failed", prefix=MARKED_PREFIX)
+        outcome = await r.open(CHALLENGER, url=CHALLENGE_URL, challenges="pass")
+        (item,) = items(outcome)
+        assert item["status"] == "failed"
+        assert [(wire["code"], wire["message"]) for wire in item["issues"]] == [(issue.code, issue.message)]
+        assert item["retrieval"]["capture"]["method"] == "http"
+        assert conditions(item) == ["challenge_encountered", "challenge_not_cleared"]
+        assert item["retrieval"]["artifacts"] == []
+        assert r.browser.created == []
+        assert r.browser.navigations == []
+        assert r.published() == 0
+
+
+async def test_inspection_prefix_never_reaches_an_artifact_or_the_wire(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("DEBUG")
+    plain = b"<html><body><p>" + SENTINEL + b"</p></body></html>"
+    urls = {
+        "https://example.org/escalated": Page(
+            None, status=403, issues=(FORBIDDEN,), outcome="failed", prefix=MARKED_PREFIX
+        ),
+        "https://example.org/unauthorized": Page(
+            None, status=401, issues=(UNAUTHORIZED,), outcome="failed", prefix=MARKED_PREFIX
+        ),
+        "https://example.org/plain": Page(None, status=403, issues=(FORBIDDEN,), outcome="failed", prefix=plain),
+    }
+    async with rig(tmp_path, retrieval={"challenges": "allow_passive"}) as r:
+        r.site.pages.update(urls)
+        outcome = await r.open(CHALLENGER, urls=list(urls), challenges="pass")
+        escalated, unauthorized, refused = items(outcome)
+        assert escalated["retrieval"]["capture"]["method"] == "browser"
+        assert codes(unauthorized) == ["unauthorized"]
+        assert codes(refused) == ["access_restricted"]
+        assert "retrieval" not in refused
+        wire = json.dumps({"result": outcome.result, "issues": [issue.to_wire() for issue in outcome.issues]})
+        assert SENTINEL.decode() not in wire
+        assert SENTINEL.decode() not in caplog.text
+        assert r.published() == 1
+        stored = [path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()]
+        assert stored
+        assert not any(SENTINEL in data for data in stored)
+
+
+async def test_route_browser_with_render_false_is_invalid(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        dispatcher = ToolDispatcher(
+            REGISTRY,
+            handlers={"web_open": r.handler},
+            policy=_Granted(),
+            profile=profile_tools("full"),
+            max_request_bytes=65536,
+            argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=64, max_depth=8),
+            cancel_grace_seconds=0.5,
+            admission=None,
+            max_wait_seconds=1.0,
+        )
+        body = json.dumps({"url": STATIC_URL, "route": "browser", "render": False}).encode()
+        for context in (PLAIN, RENDERER):
+            rejected = await dispatcher.invoke_body("web_open", body, context, principal="principal-a")
+            assert rejected.kind is DispatchKind.INVALID_REQUEST
+            assert rejected.envelope is not None
+            (issue,) = rejected.envelope["issues"]
+            assert issue["code"] == "invalid_request"
+            assert "render: false contradicts route: browser" in issue["message"]
+        assert r.site.requested == []
+        assert r.browser.created == []
+        assert r.browser.navigations == []
+        assert r.sessions._live == {}
+        assert r.published() == 0
 
 
 async def test_browser_route_challenge_refusal_names_the_missing_layer(tmp_path: Path) -> None:

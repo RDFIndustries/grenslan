@@ -17,7 +17,12 @@ from grenslan.contracts.envelope import Issue, IssueCode
 from grenslan.retrieval.html_signals import HtmlSignals
 
 _HTML_TYPES = frozenset({"text/html", "application/xhtml+xml"})
-_CHALLENGE_STATUSES = frozenset({403, 503})
+# The issue each non-2xx status that may carry a passable challenge maps to (TC-062 HTTP statuses).
+_CHALLENGE_STATUS_ISSUES: dict[int, IssueCode] = {
+    403: IssueCode.ACCESS_RESTRICTED,
+    503: IssueCode.RETRIEVAL_FAILED,
+}
+_INVALID_RENDER = "render: false contradicts route: browser"
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,8 +111,12 @@ def initial_route(
     ``representation: image`` renders when ``auto_render``, the permission and
     a provider all hold, and otherwise stays on HTTP with an
     ``unsupported_capability`` issue naming what is missing.
-    ``route: http`` with ``render: true`` is rejected by request validation.
+    ``route: http`` with ``render: true``, and ``route: browser`` with
+    ``render: false``, are rejected by request validation; the latter is also
+    answered here as ``invalid_request`` before any permission is considered.
     """
+    if route == "browser" and render is False:
+        return Issue(IssueCode.INVALID_REQUEST, _INVALID_RENDER)
     if route == "browser" or (route == "auto" and render):
         if not may_render:
             return Issue(IssueCode.UNAUTHORIZED, "Rendering in a browser needs the browser_render permission.")
@@ -152,7 +161,10 @@ def escalation(
     """Decide whether an ``auto`` item's HTTP result escalates to a browser render.
 
     ``status`` is the HTTP status, or None when there was no response.
-    ``issues`` holds the HTTP result's issue codes. ``challenge`` holds the
+    ``issues`` holds the HTTP result's issue codes, including the one its
+    status maps to: a marked 403 or 503 escalates only when that is its one
+    issue (``access_restricted`` or ``retrieval_failed``), and a marked 2xx
+    only without any issue. ``challenge`` holds the
     detected challenge markers. ``challenge_gate`` states whether
     ``challenges: pass`` is honored and, when it is not, why; the reason is
     named in the refusal.
@@ -169,17 +181,15 @@ def escalation(
     )
 
     if challenge:
-        if status in _CHALLENGE_STATUSES or 200 <= status < 300:
+        if status in _CHALLENGE_STATUS_ISSUES or 200 <= status < 300:
             reasons: list[str] = []
             if not challenge_gate.honored:
                 reasons.append(challenge_gate.reason or "challenges: pass was not honored")
-            if status == 403 and issues != (IssueCode.ACCESS_RESTRICTED,):
-                if issues:
-                    reasons.append("the HTTP result carried another issue")
-                else:
-                    reasons.append("the 403 response did not carry its access_restricted issue")
-            elif status != 403 and issues:
+            expected = _CHALLENGE_STATUS_ISSUES.get(status)
+            if any(code is not expected for code in issues):
                 reasons.append("the HTTP result carried another issue")
+            elif expected is not None and expected not in issues:
+                reasons.append(f"the {status} response did not carry its {expected.value} issue")
             reasons.extend(missing)
             if reasons:
                 return _challenge_refusal(reasons)

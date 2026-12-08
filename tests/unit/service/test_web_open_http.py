@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -10,9 +12,12 @@ from typing import Any
 
 import pytest
 from artifact_support import CAPTURE_SCHEMA, NO_FETCH, Harness, _validator, assert_valid, invocation, make_harness
+from boundary_fixtures import destination
+from outbound_fixtures import StaticResolver, plain_fixture_server
 
 from grenslan.config.retrieval_settings import RetrievalSettings
 from grenslan.contracts.envelope import Issue, IssueCode
+from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
     Issue as ProviderIssue,
 )
@@ -22,6 +27,7 @@ from grenslan.providers.contract import (
     RetrievalRequest,
     RetrievalResult,
 )
+from grenslan.retrieval.http import DirectHttpProvider
 from grenslan.retrieval.staging import RequestStaging
 from grenslan.service.execution import LEDGER, InvocationBudget
 from grenslan.service.web_open import HttpItem, challenge_failure_item, discard_http, keep_http, open_http
@@ -50,6 +56,9 @@ def _serve(
     issues: tuple[ProviderIssue, ...] = (),
     outcome: str = "completed",
     calls: list[RetrievalRequest] | None = None,
+    prefix: bytes | None = None,
+    conditions: tuple[str, ...] = (),
+    retry_after_ms: int | None = None,
 ) -> Any:
     async def behaviour(
         request: RetrievalRequest, context: ProviderExecutionContext
@@ -65,6 +74,9 @@ def _serve(
             complete=outcome == "completed",
             original=original,
             safe_metadata=metadata,
+            retrieval_conditions=conditions,
+            inspection_prefix=prefix,
+            retry_after_ms=retry_after_ms,
         )
         return ProviderResult(outcome=outcome, value=value, issues=issues)  # type: ignore[arg-type]
 
@@ -377,14 +389,14 @@ async def test_a_refused_publication_fails_the_item(tmp_path: Path) -> None:
 
 
 async def test_challenge_failure_without_any_issue_is_refused(opened: Opened) -> None:
-    http = await opened.open(_serve(b"proxy page", media_type="text/plain", status=407, metadata=MARKED))
+    http = await opened.open(_serve(b"held page", media_type="text/plain", metadata=MARKED))
     assert http.challenge == ("cloudflare.header",)
     assert http.issues == ()
     with pytest.raises(ValueError, match="needs an issue"):
         opened.fail(http)
     assert http.disposition == "held"
-    issue = Issue(IssueCode.UNAUTHORIZED, "The proxy requires authentication.")
-    assert [i["code"] for i in opened.fail(http, issue)["issues"]] == ["unauthorized"]
+    issue = Issue(IssueCode.ACCESS_RESTRICTED, "The page presented an access challenge.")
+    assert [i["code"] for i in opened.fail(http, issue)["issues"]] == ["access_restricted"]
 
 
 async def test_failed_inspection_releases_the_staged_original(opened: Opened, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -443,3 +455,171 @@ async def test_server_header_alone_is_not_a_challenge(opened: Opened) -> None:
         _serve(None, status=403, issues=(forbidden,), outcome="failed", metadata=(("server", "cloudflare"),))
     )
     assert refused.challenge == ()
+
+
+# Status issues and the refused-body inspection prefix
+
+FORBIDDEN = ProviderIssue(code="access_restricted", message="the source refused access")
+UNAUTHORIZED = ProviderIssue(code="unauthorized", message="the source requires authentication")
+SENTINEL = b"PR3F1X-SENTINEL-7Q"
+MARKED_PREFIX = b'<html><body><div id="cf-challenge-running">' + SENTINEL + b"</div></body></html>"
+PLAIN_PREFIX = b"<html><body><p>" + SENTINEL + b"</p></body></html>"
+
+
+async def test_404_page_is_published_and_partial(opened: Opened) -> None:
+    item = await opened.keep(await opened.open(_serve(b"<html>gone</html>", status=404)))
+    assert item["status"] == "partial"
+    (issue,) = item["issues"]
+    assert issue["code"] == "retrieval_failed"
+    assert issue["message"] == "the page answered HTTP 404"
+    assert issue["retryable"] is False
+    assert issue["provider"] == "direct"
+    (artifact,) = item["retrieval"]["artifacts"]
+    assert artifact["representation"] == "original"
+    assert _capture(item)["method"] == "http"
+    assert opened.harness.budget.used == len(b"<html>gone</html>")
+
+
+async def test_503_page_is_partial_retrieval_failed(opened: Opened) -> None:
+    http = await opened.open(_serve(b"busy", media_type="text/plain", status=503, retry_after_ms=9000))
+    item = await opened.keep(http)
+    assert item["status"] == "partial"
+    (issue,) = item["issues"]
+    assert issue["code"] == "retrieval_failed"
+    assert issue["message"] == "the page answered HTTP 503"
+    assert issue["retryable"] is True
+    assert issue["retry_after_ms"] == 9000
+    assert len(item["retrieval"]["artifacts"]) == 1
+
+
+async def test_status_below_400_adds_no_issue(opened: Opened) -> None:
+    item = await opened.keep(await opened.open(_serve(status=203)))
+    assert item["status"] == "completed"
+    assert item["issues"] == []
+
+
+async def test_last_attempt_still_retryable_publishes_partial_with_retried(opened: Opened) -> None:
+    http = await opened.open(_serve(b"still busy", media_type="text/plain", status=502, conditions=("retried:2",)))
+    item = await opened.keep(http)
+    assert item["status"] == "partial"
+    (issue,) = item["issues"]
+    assert issue["code"] == "retrieval_failed"
+    assert issue["retryable"] is True
+    assert _capture(item)["retrieval_conditions"] == ["retried:2"]
+    assert len(item["retrieval"]["artifacts"]) == 1
+
+
+async def test_request_asks_for_the_inspection_prefix_of_a_refused_body(opened: Opened) -> None:
+    calls: list[RetrievalRequest] = []
+    await opened.open(_serve(calls=calls), settings=RetrievalSettings(auto_render_inspect_bytes=4096))
+    (request,) = calls
+    assert request.inspect_refused_bytes == 4096
+
+
+@pytest.mark.parametrize(("status", "issue"), [(401, UNAUTHORIZED), (403, FORBIDDEN)])
+async def test_marker_in_a_refused_body_prefix_is_detected(opened: Opened, status: int, issue: ProviderIssue) -> None:
+    http = await opened.open(_serve(None, status=status, issues=(issue,), outcome="failed", prefix=MARKED_PREFIX))
+    assert http.challenge == ("cloudflare.interstitial",)
+    assert [i.code.value for i in http.issues] == [issue.code]
+
+
+async def test_refused_body_prefix_without_a_marker_is_no_challenge(opened: Opened) -> None:
+    http = await opened.open(_serve(None, status=403, issues=(FORBIDDEN,), outcome="failed", prefix=PLAIN_PREFIX))
+    assert http.challenge == ()
+
+
+async def test_inspection_prefix_is_dropped_after_the_check(opened: Opened) -> None:
+    http = await opened.open(_serve(None, status=403, issues=(FORBIDDEN,), outcome="failed", prefix=MARKED_PREFIX))
+    assert http.answer.result is not None
+    assert http.answer.result.inspection_prefix is None
+    assert SENTINEL not in repr(http).encode()
+    item = opened.fail(http)
+    assert SENTINEL not in json.dumps(item).encode()
+
+
+async def test_a_refused_status_body_is_never_kept(opened: Opened) -> None:
+    http = await opened.open(_serve(b"<p>" + SENTINEL + b"</p>", status=403))
+    item = await opened.keep(http)
+    assert item["status"] == "failed"
+    (issue,) = item["issues"]
+    assert issue["code"] == "access_restricted"
+    assert issue["message"] == "the source refused access"
+    assert "retrieval" not in item
+    assert opened.harness.budget.used == 0
+    assert not any(SENTINEL in path.read_bytes() for path in opened.tmp_path.rglob("*") if path.is_file())
+
+
+# Against a local origin, through the direct HTTP provider
+
+
+def _direct(port: int) -> Any:
+    scope = {
+        "destinations": [destination("origin.test", port, "http", private=True)],
+        "public_web": False,
+        "allow_outbound_http": True,
+    }
+    provider = DirectHttpProvider(
+        NetworkPolicy.from_scope(scope, retrieval=True), resolver=StaticResolver({"origin.test": ["127.0.0.1"]})
+    )
+
+    async def behaviour(
+        request: RetrievalRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[RetrievalResult]:
+        return await provider.retrieve(request, context)
+
+    return behaviour
+
+
+async def test_origin_body_marked_403_is_detected_and_never_kept(
+    opened: Opened, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/door"] = (403, [("Content-Type", "text/html")], MARKED_PREFIX)
+        providers = await retrieval_providers({"direct": _direct(origin.port)})
+        http = await open_http(
+            invocation(),
+            providers,
+            "direct",
+            f"http://origin.test:{origin.port}/door",
+            freshness="default",
+            representation="original",
+            budget=(opened.handle, opened.budget),
+            staging=opened.staging,
+            settings=RetrievalSettings(),
+        )
+    assert http.status == 403
+    assert http.challenge == ("cloudflare.interstitial",)
+    assert http.original is None
+    item = opened.fail(http)
+    assert [i["code"] for i in item["issues"]] == ["access_restricted"]
+    assert SENTINEL not in json.dumps(item).encode()
+    assert SENTINEL.decode() not in caplog.text
+    assert not any(SENTINEL in path.read_bytes() for path in opened.tmp_path.rglob("*") if path.is_file())
+
+
+async def test_origin_503_on_every_attempt_is_published_partial_with_retried(opened: Opened) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/busy"] = (503, [("Content-Type", "text/plain")], b"busy")
+        providers = await retrieval_providers({"direct": _direct(origin.port)})
+        http = await open_http(
+            invocation(),
+            providers,
+            "direct",
+            f"http://origin.test:{origin.port}/busy",
+            freshness="default",
+            representation="original",
+            budget=(opened.handle, opened.budget),
+            staging=opened.staging,
+            settings=RetrievalSettings(),
+        )
+        attempts = sum(1 for seen in origin.routes.seen if seen.path == "/busy")
+    item = await opened.keep(http)
+    assert attempts == 3
+    assert item["status"] == "partial"
+    (issue,) = item["issues"]
+    assert issue["code"] == "retrieval_failed"
+    assert issue["message"] == "the page answered HTTP 503"
+    assert issue["retryable"] is True
+    assert _capture(item)["retrieval_conditions"] == ["retried:2"]
+    assert len(item["retrieval"]["artifacts"]) == 1

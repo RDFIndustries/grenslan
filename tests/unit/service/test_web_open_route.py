@@ -68,7 +68,7 @@ def decide(**overrides: Any) -> Escalate | Stay:
         ("auto", True, "original", True, True, True, "browser"),
         ("auto", True, "original", True, True, False, "browser"),
         ("browser", None, "original", True, True, True, "browser"),
-        ("browser", False, "text", True, True, False, "browser"),
+        ("browser", True, "text", True, True, False, "browser"),
     ],
 )
 def test_initial_route(
@@ -111,6 +111,16 @@ def test_initial_route_fails_before_fetching(
     assert isinstance(result, Issue)
     assert result.code is code
     assert needle in result.message
+
+
+@pytest.mark.parametrize(("may_render", "available"), [(True, True), (False, False)])
+def test_route_browser_with_render_false_is_invalid(may_render: bool, available: bool) -> None:
+    result = initial_route(
+        "browser", False, "original", may_render=may_render, browser_available=available, auto_render=True
+    )
+    assert isinstance(result, Issue)
+    assert result.code is IssueCode.INVALID_REQUEST
+    assert result.message == "render: false contradicts route: browser"
 
 
 @pytest.mark.parametrize(
@@ -227,13 +237,13 @@ def test_marked_403_escalates_when_pass_honored() -> None:
 
 
 def test_marked_503_escalates_when_pass_honored() -> None:
-    assert decide(status=503, challenge=MARKER) == Escalate("challenge")
+    assert decide(status=503, issues=(IssueCode.RETRIEVAL_FAILED,), challenge=MARKER) == Escalate("challenge")
 
 
 def test_plain_403_never_escalates() -> None:
     result = decide(status=403, issues=(IssueCode.ACCESS_RESTRICTED,), signals=SHELL)
     assert result == Stay(None)
-    assert decide(status=503, signals=SHELL) == Stay(None)
+    assert decide(status=503, issues=(IssueCode.RETRIEVAL_FAILED,), signals=SHELL) == Stay(None)
 
 
 @pytest.mark.parametrize("status", [401, 407, 429])
@@ -263,7 +273,7 @@ def test_refused_challenge_names_missing_layer(gate: str, needle: str) -> None:
 
 def test_refused_marked_403_and_503_fail_access_restricted() -> None:
     gate = "challenges: pass was not requested"
-    for status, issues in ((403, (IssueCode.ACCESS_RESTRICTED,)), (503, ())):
+    for status, issues in ((403, (IssueCode.ACCESS_RESTRICTED,)), (503, (IssueCode.RETRIEVAL_FAILED,))):
         result = decide(status=status, issues=issues, challenge=MARKER, challenge_gate=ChallengeGate.refused(gate))
         assert isinstance(result, Stay)
         assert result.issue is not None
@@ -291,7 +301,8 @@ def test_challenge_stays_when_render_gate_missing(overrides: dict[str, Any], nee
     [
         (403, (IssueCode.ACCESS_RESTRICTED, IssueCode.UNAUTHORIZED)),
         (403, (IssueCode.UNAUTHORIZED,)),
-        (503, (IssueCode.RETRIEVAL_FAILED,)),
+        (503, (IssueCode.RETRIEVAL_FAILED, IssueCode.RESOURCE_LIMIT)),
+        (503, (IssueCode.ACCESS_RESTRICTED,)),
         (200, (IssueCode.RESOURCE_LIMIT,)),
     ],
 )
@@ -351,3 +362,12 @@ def test_text_at_the_threshold_does_not_escalate() -> None:
     just_under = replace(edge, visible_text_chars=SETTINGS.auto_render_max_text_chars - 1)
     assert decide(signals=edge) == Stay(None)
     assert decide(signals=just_under) == Escalate("script_shell")
+
+
+def test_marked_503_without_its_issue_is_refused_accurately() -> None:
+    result = decide(status=503, issues=(), challenge=MARKER)
+    assert isinstance(result, Stay)
+    assert result.issue is not None
+    assert result.issue.code is IssueCode.ACCESS_RESTRICTED
+    assert "another issue" not in result.issue.message
+    assert "retrieval_failed issue" in result.issue.message

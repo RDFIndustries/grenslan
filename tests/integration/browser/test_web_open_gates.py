@@ -482,7 +482,7 @@ def test_a_browser_route_without_browser_render_is_refused_before_any_fetch() ->
 @pytest.mark.gate("R-G03")
 def test_refusals_rate_limits_outages_and_tls_failures_never_escalate() -> None:
     """For a caller holding ``browser_render``, ``auto`` never sends a plain 403, a plain 503, a 401, a 429 or a
-    TLS failure to the browser: each is answered from its one HTTP attempt with its own outcome."""
+    TLS failure to the browser: each is answered over direct HTTP with its own outcome."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         async with deployed(lab) as gate:
@@ -504,11 +504,12 @@ def test_refusals_rate_limits_outages_and_tls_failures_never_escalate() -> None:
     items = {name: item_of(envelope) for name, envelope in result["answers"].items()}
     assert items["/plain-403"]["status"] == "failed"
     assert items["/plain-403"]["codes"] == ["access_restricted"]
-    # The direct route answers an unmapped error status as a completed item without an issue, publishing the error
-    # page as the original; the status itself is not carried on the wire (RETRIEVAL-VALIDATION.md §23.4).
-    assert items["/plain-503"]["status"] == "completed"
-    assert items["/plain-503"]["codes"] == []
+    # The direct route keeps an error page other than a refusal: it is published as the original and the item is
+    # partial with the issue its status maps to (TC-062). A 503 is retried within max_retries (2 here) first.
+    assert items["/plain-503"]["status"] == "partial"
+    assert items["/plain-503"]["issues"] == [("retrieval_failed", "the page answered HTTP 503")]
     assert items["/plain-503"]["method"] == "http"
+    assert items["/plain-503"]["conditions"] == ["retried:2"]
     assert [artifact["media_type"].split(";")[0] for artifact in items["/plain-503"]["artifacts"]] == ["text/html"]
     assert items["/unauthorized"]["status"] == "failed"
     assert items["/unauthorized"]["codes"] == ["unauthorized"]
@@ -521,7 +522,8 @@ def test_refusals_rate_limits_outages_and_tls_failures_never_escalate() -> None:
     for name, item in items.items():
         assert item["method"] in ("http", None), (name, item)
         assert not any(condition.startswith(("auto_escalated", "challenge_")) for condition in item["conditions"])
-    assert result["requests"] == {"/plain-403": 1, "/plain-503": 1, "/unauthorized": 1, "/rate-limited": 1}
+    # A 503 and a 429 whose Retry-After fits the deadline are retried; a 401 and a 403 never are.
+    assert result["requests"] == {"/plain-403": 1, "/plain-503": 3, "/unauthorized": 1, "/rate-limited": 3}
     assert result["handshakes"] >= 1
     assert result["sessions"] == 0
 

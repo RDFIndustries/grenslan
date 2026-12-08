@@ -13,6 +13,13 @@ returned ``HttpItem``:
 * ``challenge_failure_item`` answers an item whose response was a challenge
   page. Such a page is never published or returned as content.
 
+A final status of 400 or above maps to its issue by the shared table of TC-062.
+The body of a 401, 403, 407 or 429 response is never kept: the provider reads
+only a prefix of it into memory, which is checked for challenge markers and
+then dropped, so it never reaches staging, an artifact, the wire or a log
+(TC-063). Any other error page is kept and published, and the item is
+``partial`` with its ``retrieval_failed`` issue.
+
 One budget spans the call. The provider charges the download allowance as the
 body arrives, so discarded bytes stay charged and publication charges nothing
 more.
@@ -54,6 +61,7 @@ from grenslan.retrieval.challenges import detect_challenge
 from grenslan.retrieval.html_signals import HtmlSignals, inspect_html
 from grenslan.retrieval.invoke import RetrievalAnswer, retrieve
 from grenslan.retrieval.staging import RequestStaging
+from grenslan.retrieval.status import REFUSED_BODY_STATUSES, http_status_issue
 from grenslan.service.artifacts import ArtifactStore, CaptureFacts
 from grenslan.service.browser_observation import DEFAULT_MAX_CHARS
 from grenslan.service.browser_sessions import (
@@ -90,12 +98,14 @@ class HttpItem:
     published by none of the others, and an item is disposed of once.
 
     ``status`` is the HTTP status, or None when no response arrived.
-    ``issues`` are the item's public issues: the provider's, plus an
-    ``unsupported_capability`` issue for a representation the HTTP route does
-    not produce. ``signals`` is set only for an HTML original and covers only
-    the inspected prefix. ``challenge`` holds the detected marker names,
-    from the response headers and, for an HTML original, the inspected prefix.
-    ``captured_at`` is wall-clock seconds.
+    ``issues`` are the item's public issues: the provider's, the issue a
+    completed response's status of 400 or above maps to (``status_issue``),
+    and an ``unsupported_capability`` issue for a representation the HTTP route
+    does not produce. ``signals`` is set only for an HTML original and covers
+    only the inspected prefix. ``challenge`` holds the detected marker names,
+    from the response headers and either the inspected prefix of an HTML
+    original or the in-memory prefix of a refused body. ``captured_at`` is
+    wall-clock seconds.
     """
 
     answer: RetrievalAnswer
@@ -111,6 +121,7 @@ class HttpItem:
     original: pc.StagedResource | None
     staging: RequestStaging = field(repr=False)
     disposition: Literal["held", "keeping", "kept", "discarded"] = "held"
+    status_issue: Issue | None = None
 
     @property
     def complete(self) -> bool:
@@ -139,9 +150,20 @@ def _headers(result: pc.RetrievalResult) -> dict[str, str]:
 
 
 def _inspect(
-    staging: RequestStaging, original: pc.StagedResource | None, headers: Mapping[str, str], limit: int, html: bool
+    staging: RequestStaging,
+    original: pc.StagedResource | None,
+    headers: Mapping[str, str],
+    limit: int,
+    html: bool,
+    refused_prefix: bytes | None = None,
 ) -> tuple[HtmlSignals | None, tuple[str, ...]]:
-    """Signals and challenge markers over at most ``limit`` bytes of the staged original (blocking)."""
+    """Signals and challenge markers over at most ``limit`` bytes of the staged original (blocking).
+
+    A refused response has no original; its markers are looked for in the headers and ``refused_prefix``, the
+    in-memory prefix of its body, and it has no signals.
+    """
+    if refused_prefix is not None:
+        return None, detect_challenge(headers, refused_prefix, limit=limit)
     body: bytes | None = None
     if html and original is not None:
         with staging.open(original.handle) as stream:
@@ -182,33 +204,54 @@ async def open_http(
         )
         return HttpItem(answer, url, url, None, None, None, (), tuple(answer.issues), now, (), None, staging)
     seconds = max(0.0, budget[1].deadline - time.monotonic())
+    request = pc.RetrievalRequest(
+        url=url, freshness=freshness, inspect_refused_bytes=settings.auto_render_inspect_bytes
+    )
     answer = await retrieve(
-        providers,
-        provider_id,
-        pc.RetrievalRequest(url=url, freshness=freshness),
-        invocation,
-        timeout=seconds,
-        budget=budget,
-        staging=staging,
+        providers, provider_id, request, invocation, timeout=seconds, budget=budget, staging=staging
     )
     result = answer.result
     issues = list(answer.issues)
     if result is None:
         return HttpItem(answer, url, url, None, None, None, (), tuple(issues), now, (), None, staging)
+    # The refused body's prefix is inspected below and nowhere else: the result keeps no reference to it.
+    refused_prefix = result.inspection_prefix
+    if refused_prefix is not None:
+        result = dataclasses.replace(result, inspection_prefix=None)
+        answer.result = result
     original = result.original
     try:
         media_type = original.media_type if original is not None else None
         html = media_type is not None and media_type.split(";", 1)[0].strip().lower() in _HTML_TYPES
-        # A refused status (401, 403, 429) stores no original, so a challenge on one is recognized by the
-        # response headers alone; its body is never read.
         signals, challenge = await anyio.to_thread.run_sync(
-            _inspect, staging, original, _headers(result), settings.auto_render_inspect_bytes, html
+            _inspect, staging, original, _headers(result), settings.auto_render_inspect_bytes, html, refused_prefix
         )
     except BaseException:
         # Cancelled or failed while inspecting: no caller will hold this item, so its bytes are released here.
         if original is not None:
             staging.discard(original)
         raise
+    finally:
+        del refused_prefix
+    status_issue: Issue | None = None
+    status = result.http_status
+    if answer.outcome == "completed" and status is not None:
+        found = http_status_issue(status, retry_after_ms=result.retry_after_ms)
+        if found is not None:
+            status_issue = Issue(
+                IssueCode(found.code),
+                found.message,
+                retryable=found.retryable,
+                provider=answer.provider,
+                retry_after_ms=found.retry_after_ms,
+            )
+            issues.append(status_issue)
+        if status in REFUSED_BODY_STATUSES:
+            # A refusal's body is never kept (TC-062), even from a provider that completed it.
+            if original is not None:
+                staging.discard(original)
+                original = None
+            answer.outcome = "failed"
     complete = answer.outcome == "completed" and result.complete
     if (original is not None or complete) and representation not in _SATISFIED_BY_ORIGINAL:
         issues.append(_unsupported(f"the {representation} representation is not produced; the original is returned"))
@@ -227,6 +270,7 @@ async def open_http(
         conditions,
         original,
         staging,
+        status_issue=status_issue,
     )
 
 
@@ -545,8 +589,11 @@ class WebOpenHandler:
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         issues: list[Issue] = []
-        if arguments.get("route", "auto") == "http" and arguments.get("render") is True:
+        route = arguments.get("route", "auto")
+        if route == "http" and arguments.get("render") is True:
             issues.append(Issue(IssueCode.INVALID_REQUEST, "/render: render: true cannot be used with route: http"))
+        if route == "browser" and arguments.get("render") is False:
+            issues.append(Issue(IssueCode.INVALID_REQUEST, "/render: render: false contradicts route: browser"))
         limit = self._settings.max_batch_urls
         if len(arguments.get("urls", ())) > limit:
             issues.append(
@@ -793,8 +840,14 @@ class WebOpenHandler:
         return await keep_http(http, artifacts=self._artifacts, invocation=call.invocation)
 
     def _decide(self, call: _Call, http: HttpItem) -> Escalate | Stay:
-        """The auto rule over the HTTP result. Only the provider's issues count as the result's issues."""
+        """The auto rule over the HTTP result.
+
+        The result's issues are the provider's and the one its status maps to; an issue the core adds for the
+        requested representation does not count.
+        """
         provider_issues = tuple(issue.code for issue in http.answer.issues)
+        if http.status_issue is not None:
+            provider_issues = (*provider_issues, http.status_issue.code)
         if call.declined:
             # Judged as if rendering were available, so the item's issue names render: false alone.
             decision = escalation(
