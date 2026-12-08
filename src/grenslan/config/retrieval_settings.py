@@ -27,5 +27,8 @@ class RetrievalSettings:
 
 
 def retrieval_settings(config: ProviderConfig) -> RetrievalSettings:
-    """The validated ``retrieval`` section with defaults for whatever it leaves out."""
+    """The ``retrieval`` section with defaults for whatever it leaves out.
+
+    ``config`` must already have passed schema validation; the values are not checked again.
+    """
     return RetrievalSettings(**dict(config.data.get("retrieval", {})))

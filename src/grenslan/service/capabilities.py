@@ -126,14 +126,14 @@ class CapabilitiesHandler:
             if _INTERACT in visible:
                 entries.append(self._authenticate_entry(invocation))
             if _WEB_OPEN in visible:
-                entries += [self._retrieval_entry(name, invocation) for name in _RETRIEVAL_CAPABILITIES]
+                entries += [self._retrieval_entry(name, invocation, visible) for name in _RETRIEVAL_CAPABILITIES]
         else:
             entries = []
             for name in dict.fromkeys(requested):
                 if name == AUTHENTICATE_CAPABILITY:
                     entries.append(self._authenticate_entry(invocation))
                 elif name in _RETRIEVAL_CAPABILITIES:
-                    entries.append(self._retrieval_entry(name, invocation))
+                    entries.append(self._retrieval_entry(name, invocation, visible))
                 elif name in visible:
                     entries.append(self._entry(name))
                 elif name in self._tools:
@@ -157,8 +157,14 @@ class CapabilitiesHandler:
         holds = AUTHENTICATE_PERMISSION in permissions and AUTHENTICATE_PERMISSION in self._profile
         return {"name": AUTHENTICATE_CAPABILITY, "status": "enabled" if holds else "disabled"}
 
-    def _retrieval_entry(self, name: str, invocation: Invocation) -> dict[str, Any]:
-        """Whether browser rendering, challenge waiting or automatic rendering applies to this caller."""
+    def _retrieval_entry(self, name: str, invocation: Invocation, visible: Sequence[str]) -> dict[str, Any]:
+        """Whether browser rendering, challenge waiting or automatic rendering applies to this caller.
+
+        Each is disabled unless the caller can use ``web_open``, it is advertised and a browser provider
+        can open sessions, so no capability is offered that the service could not carry out.
+        """
+        if not self._renderable(visible):
+            return {"name": name, "status": "disabled"}
         renders = self._holds(invocation, RENDER_PERMISSION)
         if name == CHALLENGE_CAPABILITY:
             enabled = self._holds(invocation, CHALLENGE_PERMISSION) and self._retrieval.challenges != "refuse"
@@ -167,6 +173,11 @@ class CapabilitiesHandler:
         else:
             enabled = renders
         return {"name": name, "status": "enabled" if enabled else "disabled"}
+
+    def _renderable(self, visible: Sequence[str]) -> bool:
+        if _WEB_OPEN not in visible or not self.advertised(_WEB_OPEN):
+            return False
+        return bool(self._providers.eligible("browser", "browser.session"))
 
     def _holds(self, invocation: Invocation, permission: str) -> bool:
         return permission in invocation.context.permissions and permission in self._profile

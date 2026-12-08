@@ -290,6 +290,7 @@ async def test_tools_outside_the_profile_are_omitted() -> None:
     assert "document_read" not in entries
     assert "web_search" in entries
     assert {name for name in entries if "." not in name} <= profile_tools("basic")
+    assert {entries[name]["status"] for name in entries if "." in name} <= {"disabled"}
 
 
 async def test_requested_tools_are_reported_in_order_without_revealing_authorization() -> None:
@@ -516,44 +517,94 @@ async def test_limits_report_max_batch_items() -> None:
     assert result["limits"]["max_batch_items"] == 4
 
 
-async def test_capabilities_report_render_challenge_and_auto_render() -> None:
-    providers, config = await providers_for(FixtureSet(), "primary")
-    entries = by_name(
-        await capabilities(
-            providers, config, profile="basic", caller=context(frozenset({"web_open", "capabilities_get"}))
+WEB_OPEN_TOOLS = (*SEARCH_TOOLS, "web_open")
+RETRIEVAL_ENTRIES = ("browser.render", "browser.challenge", "web_open.auto_render")
+
+
+async def rendering(
+    caller: InvocationContext,
+    *,
+    retrieval: RetrievalSettings | None = None,
+    profile: str = "advanced",
+    implemented: tuple[str, ...] = WEB_OPEN_TOOLS,
+    with_browser: bool = True,
+    arguments: dict[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Capabilities as one caller sees them, with or without a browser provider."""
+    if with_browser:
+        providers, config = await browsers_for({"browser_a": fixture_browser_settings()})
+    else:
+        providers, config = await providers_for(FixtureSet(), "primary")
+    try:
+        result = await capabilities(
+            providers,
+            config,
+            caller=caller,
+            profile=profile,
+            implemented=implemented,
+            retrieval=retrieval,
+            arguments=arguments,
         )
-    )
-    for name in ("browser.render", "browser.challenge", "web_open.auto_render"):
-        assert entries[name] == {"name": name, "status": "disabled"}
+    finally:
+        await providers.shutdown()
+    return by_name(result)
+
+
+def statuses(entries: dict[str, dict[str, Any]]) -> dict[str, str]:
+    return {name: entries[name]["status"] for name in RETRIEVAL_ENTRIES}
+
+
+async def test_capabilities_report_render_challenge_and_auto_render() -> None:
+    basic = context(frozenset({"web_open", "capabilities_get"}))
+    entries = await rendering(basic, profile="basic")
+    assert statuses(entries) == dict.fromkeys(RETRIEVAL_ENTRIES, "disabled")
     holder = context(EVERYTHING | {RENDER_PERMISSION, CHALLENGE_PERMISSION})
     passive = retrieval_with(challenges="allow_passive")
-    entries = by_name(await capabilities(providers, config, profile="advanced", caller=holder, retrieval=passive))
-    for name in ("browser.render", "browser.challenge", "web_open.auto_render"):
-        assert entries[name] == {"name": name, "status": "enabled"}
+    entries = await rendering(holder, retrieval=passive)
+    assert statuses(entries) == dict.fromkeys(RETRIEVAL_ENTRIES, "enabled")
+    assert entries["browser.render"] == {"name": "browser.render", "status": "enabled"}
 
 
 async def test_browser_challenge_is_disabled_while_the_operator_policy_refuses_challenges() -> None:
-    providers, config = await providers_for(FixtureSet(), "primary")
     holder = context(EVERYTHING | {RENDER_PERMISSION, CHALLENGE_PERMISSION})
-    entries = by_name(await capabilities(providers, config, profile="advanced", caller=holder))
+    entries = await rendering(holder)
     assert entries["browser.challenge"]["status"] == "disabled"
     assert entries["browser.render"]["status"] == "enabled"
 
 
 async def test_auto_render_needs_the_setting_and_render_for_the_caller() -> None:
-    providers, config = await providers_for(FixtureSet(), "primary")
     holder = context(EVERYTHING | {RENDER_PERMISSION})
-    off = retrieval_with(auto_render=False)
-    entries = by_name(await capabilities(providers, config, profile="advanced", caller=holder, retrieval=off))
+    entries = await rendering(holder, retrieval=retrieval_with(auto_render=False))
     assert entries["web_open.auto_render"]["status"] == "disabled"
     assert entries["browser.render"]["status"] == "enabled"
-    entries = by_name(await capabilities(providers, config, profile="advanced", caller=context(EVERYTHING)))
+    entries = await rendering(context(EVERYTHING))
     assert entries["web_open.auto_render"]["status"] == "disabled"
 
 
 async def test_render_entries_can_be_requested_by_name() -> None:
-    providers, config = await providers_for(FixtureSet(), "primary")
     holder = context(EVERYTHING | {RENDER_PERMISSION})
-    arguments = {"tools": ["browser.render"]}
-    entries = by_name(await capabilities(providers, config, caller=holder, arguments=arguments))
+    entries = await rendering(holder, arguments={"tools": ["browser.render"]})
     assert entries == {"browser.render": {"name": "browser.render", "status": "enabled"}}
+
+
+async def test_render_entries_are_disabled_while_web_open_is_not_implemented() -> None:
+    holder = context(EVERYTHING | {RENDER_PERMISSION, CHALLENGE_PERMISSION})
+    passive = retrieval_with(challenges="allow_passive")
+    entries = await rendering(holder, retrieval=passive, implemented=SEARCH_TOOLS)
+    assert entries["web_open"]["status"] == "unsupported"
+    assert statuses(entries) == dict.fromkeys(RETRIEVAL_ENTRIES, "disabled")
+
+
+async def test_render_entries_are_disabled_without_an_eligible_browser_provider() -> None:
+    holder = context(EVERYTHING | {RENDER_PERMISSION, CHALLENGE_PERMISSION})
+    passive = retrieval_with(challenges="allow_passive")
+    entries = await rendering(holder, retrieval=passive, with_browser=False)
+    assert entries["web_open"]["status"] == "enabled"
+    assert statuses(entries) == dict.fromkeys(RETRIEVAL_ENTRIES, "disabled")
+
+
+async def test_render_entries_requested_by_name_are_disabled_for_a_caller_without_web_open() -> None:
+    holder = context((EVERYTHING - {"web_open"}) | {RENDER_PERMISSION, CHALLENGE_PERMISSION})
+    passive = retrieval_with(challenges="allow_passive")
+    entries = await rendering(holder, retrieval=passive, arguments={"tools": list(RETRIEVAL_ENTRIES)})
+    assert statuses(entries) == dict.fromkeys(RETRIEVAL_ENTRIES, "disabled")
