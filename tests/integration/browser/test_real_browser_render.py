@@ -140,10 +140,12 @@ def test_render_redirect_to_denied_host_is_access_restricted() -> None:
     assert redirected["artifacts_kept"] == 0
     assert redirected["sessions_left"] == 0
     scripted = result["scripted"]
-    # Whatever the browser shows after refusing the script's navigation, it is never the denied page.
-    assert "access_restricted" in scripted["codes"], scripted
-    if scripted["capture"] is not None:
-        assert FORBIDDEN not in scripted["capture"]["final_url"]
+    # The script navigates while the page loads, so the navigation itself meets the refusal: no page is captured.
+    assert scripted["outcome"] == "failed", scripted
+    assert scripted["codes"] == ["access_restricted"], scripted
+    assert scripted["capture"] is None
+    assert scripted["media_types"] == []
+    assert scripted["artifacts_kept"] == 0
     assert scripted["sessions_left"] == 0
 
 

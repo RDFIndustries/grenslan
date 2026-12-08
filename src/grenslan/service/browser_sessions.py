@@ -125,6 +125,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import logging
 import re
@@ -171,7 +172,7 @@ from grenslan.service.execution import (
 from grenslan.service.interaction_policy import Denied, classify, https_origin
 from grenslan.service.logins import Login, LoginRefused, LoginVault
 from grenslan.service.operations import Reach
-from grenslan.service.profiles import AUTHENTICATE_PERMISSION
+from grenslan.service.profiles import AUTHENTICATE_PERMISSION, RENDER_PERMISSION
 
 __all__ = [
     "ENDED_KEPT",
@@ -573,8 +574,8 @@ class _Session:
     """User logins supplied for this session (TC-059); discarded when it ends or loses its authority."""
     transient: bool = False
     """A render's session: never found by a browser tool, and its final state is not kept."""
-    reach_tool: str = SESSION_TOOL
-    """The tool whose reach keeps the session alive across credential replacements."""
+    reach_tools: tuple[str, ...] = (SESSION_TOOL,)
+    """The tools and permissions whose reach keeps the session alive across credential replacements."""
 
 
 @dataclass(frozen=True)
@@ -625,12 +626,14 @@ async def _outlast(
 class _Held:
     """The ``ResourceAccess`` of a render's observe: it holds the DOM and screenshot in memory, unpublished.
 
-    Each output is accepted once, under its own media type, only while the outputs held stay within ``allowance``
-    bytes together; a larger one is refused and sets ``over``. The provider's chunks are always closed.
+    Each output is accepted once, under its own media type. The outputs of the ``counted`` media types, the ones the
+    render will publish and charge, are accepted only while they stay within ``allowance`` bytes together; a larger
+    one is refused and sets ``over``. The provider's chunks are always closed.
     """
 
-    def __init__(self, allowance: int) -> None:
+    def __init__(self, allowance: int, counted: frozenset[str]) -> None:
         self._allowance = allowance
+        self._counted = counted
         self._held: dict[str, tuple[str, bytes]] = {}
         self._seen: set[str] = set()
         self._size = 0
@@ -646,8 +649,10 @@ class _Held:
             if media_type not in OUTPUT_MEDIA_TYPES or media_type in self._seen:
                 raise StagingRefused("this output is not accepted for this render")
             self._seen.add(media_type)
+            counted = media_type in self._counted
             async for chunk in chunks:
-                size += len(chunk)
+                if counted:
+                    size += len(chunk)
                 if size > self._allowance:
                     self.over = True
                     raise StagingRefused("the output is larger than the call's remaining download allowance")
@@ -895,7 +900,8 @@ class BrowserSessionStore:
         """Open a provider session and return its answer and, when it opened, the session itself.
 
         A ``transient`` request opens a render's session: it holds a slot like any other, but no browser tool finds
-        it, and only ``invocation``'s own tool keeps it alive across credential replacements.
+        it, and it stays alive across credential replacements only while ``invocation``'s own tool and
+        ``browser_render`` both still reach its context.
         """
         self.expire()
         context = invocation.context
@@ -917,7 +923,7 @@ class BrowserSessionStore:
             expires_wall=wall + lifetime_ms / 1000,
             keep_seconds=cap / 1000,
             transient=request.transient,
-            reach_tool=invocation.tool if request.transient else SESSION_TOOL,
+            reach_tools=(invocation.tool, RENDER_PERMISSION) if request.transient else (SESSION_TOOL,),
         )
         # The slot is reserved here, before the first await.
         self._live[session.session_id] = session
@@ -1089,12 +1095,17 @@ class BrowserSessionStore:
         return await self._navigate(invocation, session, navigation)
 
     async def _navigate(
-        self, invocation: Invocation, session: _Session, navigation: NavigationRequest
+        self,
+        invocation: Invocation,
+        session: _Session,
+        navigation: NavigationRequest,
+        budget: InvocationBudget | None = None,
     ) -> NavigateAnswer:
-        """Navigate ``session``, which is free for an action, as ``navigate`` describes."""
+        """Navigate ``session``, which is free for an action, as ``navigate`` describes; with ``budget``, what it
+        downloads is charged to that call's shared allowance."""
         request = pc.Navigation(session.handle or "", navigation.url, navigation.wait_until, navigation.selector)
         staging = self._download_staging(
-            invocation, session, f"a file downloaded in browser session {session.session_id} by a navigation"
+            invocation, session, f"a file downloaded in browser session {session.session_id} by a navigation", budget
         )
         had_page = session.page_state_id is not None
 
@@ -1126,24 +1137,30 @@ class BrowserSessionStore:
             raise outer_cancelled
         return answer
 
-    def _download_staging(self, invocation: Invocation, session: _Session, description: str) -> DownloadStaging:
+    def _download_staging(
+        self, invocation: Invocation, session: _Session, description: str, budget: InvocationBudget | None = None
+    ) -> DownloadStaging:
         """The staging of one navigate or action's downloads, under the effective ``max_download_bytes``.
 
         The effective limit is the lower of the request's ``execution.max_download_bytes`` and the provider's, or
-        the provider's alone when the request gives none; it caps each file and the call's total together.
+        the provider's alone when the request gives none; it caps each file and the call's total together. A
+        ``budget`` given instead is the call's own, shared with the rest of the call: the downloads are charged to
+        it, and the provider is bounded by the lower of its limit and what remains of the allowance.
         """
         provider_id = session.provider_id
-        allowance = int(self._providers.limits(provider_id)["max_download_bytes"])
-        requested = invocation.arguments.get("execution", {}).get("max_download_bytes")
-        if requested is not None:
-            allowance = min(allowance, int(requested))
-        deadline = invocation.deadline
-        if deadline is None:
-            deadline = time.monotonic() + self._timeout(provider_id)
+        if budget is None:
+            allowance = int(self._providers.limits(provider_id)["max_download_bytes"])
+            requested = invocation.arguments.get("execution", {}).get("max_download_bytes")
+            if requested is not None:
+                allowance = min(allowance, int(requested))
+            deadline = invocation.deadline
+            if deadline is None:
+                deadline = time.monotonic() + self._timeout(provider_id)
+            budget = InvocationBudget(deadline=deadline, download_bytes=allowance, output_bytes=1)
         return DownloadStaging(
             self._artifacts,
             invocation,
-            budget=InvocationBudget(deadline=deadline, download_bytes=allowance, output_bytes=1),
+            budget=budget,
             max_files=self._limits[provider_id].max_downloads_per_action,
             page_url=session.page_url or "",
             description=description,
@@ -1804,38 +1821,49 @@ class BrowserSessionStore:
         challenge_wait_ms: int | None,
         budget: InvocationBudget,
         conditions: tuple[str, ...] = (),
+        challenge_seen: bool = False,
     ) -> RenderAnswer:
         """Render ``url`` once in a transient session of ``provider_id`` and publish what ``wants`` asks for.
 
         ``challenge_wait_ms`` is how long a challenge may take to clear itself; None refuses one at once. ``budget``
-        is the call's: its deadline bounds the render together with the invocation's, and the bytes to be published
-        are charged to its download allowance before anything is published. ``conditions`` lead the capture's
-        ``retrieval_conditions``, followed by ``redirected`` and the challenge conditions where they apply.
+        is the call's: its deadline bounds the render together with the invocation's, and both the bytes to be
+        published and anything the navigation downloads are charged to its download allowance. ``conditions`` lead
+        the capture's ``retrieval_conditions``, followed by ``redirected`` and the challenge conditions.
+
+        The render records every challenge condition itself, so ``conditions`` may hold none. ``challenge_seen`` says
+        a challenge was already detected before the render, in the response that led to it: the answer then records
+        ``challenge_encountered`` even when the browser never shows a marker, with ``challenge_cleared`` when the
+        page it captures has none. A challenge is recorded once, however often it is seen.
 
         The session is closed before this returns or raises. When this task is cancelled while the session closes,
         the answer is never delivered, so what it published is released.
         """
+        if any(condition.startswith("challenge_") for condition in conditions):
+            raise ValueError("a render records the challenge conditions itself; pass challenge_seen instead")
+        not_cleared = (CHALLENGE_ENCOUNTERED, CHALLENGE_NOT_CLEARED) if challenge_seen else ()
         if not _web_url(url):
             issue = Issue(IssueCode.INVALID_REQUEST, "only http and https pages can be rendered", retryable=False)
-            return _no_render(issue)
+            return replace(_no_render(issue), conditions=conditions + not_cleared)
         if budget.remaining_download < 1:
-            return _no_render(
-                Issue(IssueCode.RESOURCE_LIMIT, "the call's download allowance is exhausted", retryable=False)
-            )
+            issue = Issue(IssueCode.RESOURCE_LIMIT, "the call's download allowance is exhausted", retryable=False)
+            return replace(_no_render(issue), conditions=conditions + not_cleared)
         limits = self._limits.get(provider_id)
         if limits is None or limits.default_profile is None:
             message = "the browser provider is not available" if limits is None else _NO_DEFAULT_PROFILE
-            return _no_render(Issue(IssueCode.PROVIDER_UNAVAILABLE, message, provider=provider_id))
+            issue = Issue(IssueCode.PROVIDER_UNAVAILABLE, message, provider=provider_id)
+            return replace(_no_render(issue), conditions=conditions + not_cleared)
         deadline = budget.deadline if invocation.deadline is None else min(invocation.deadline, budget.deadline)
         bounded = replace(invocation, deadline=deadline)
         request = pc.BrowserSessionRequest(limits.default_profile, limits.session_lifetime_ms, transient=True)
         created, session = await self._create(bounded, provider_id, request)
         if session is None:
             outcome: PageOutcome = "failed" if created.outcome == "completed" else created.outcome
-            return RenderAnswer(outcome, None, (), None, created.issues, ())
+            return RenderAnswer(outcome, None, (), None, created.issues, conditions + not_cleared)
         answer: RenderAnswer | None = None
         try:
-            answer = await self._render_in(bounded, session, url, wants, challenge_wait_ms, budget, conditions)
+            answer = await self._render_in(
+                bounded, session, url, wants, challenge_wait_ms, budget, conditions, challenge_seen
+            )
         finally:
             try:
                 await self._wait_out(self._end(session, "closed", request_id=invocation.request_id))
@@ -1854,14 +1882,27 @@ class BrowserSessionStore:
         challenge_wait_ms: int | None,
         budget: InvocationBudget,
         conditions: tuple[str, ...],
+        challenge_seen: bool,
     ) -> RenderAnswer:
-        """Navigate the open transient ``session`` to ``url``, wait out or refuse a challenge, and publish."""
+        """Navigate the open transient ``session`` to ``url``, wait out or refuse a challenge, and publish.
+
+        The first observation takes everything ``wants`` asks for. While the page is a challenge, it is observed
+        again for its DOM only; once a DOM shows no marker, the page is observed in full once more, and that
+        observation is captured only when it shows none either.
+        """
         provider_id = session.provider_id
-        navigated = await self._navigate(invocation, session, NavigationRequest(url, "load", None))
+        encountered = challenge_seen
+
+        def unobserved(outcome: PageOutcome, issues: tuple[Issue, ...]) -> RenderAnswer:
+            # No page was observed, so there is no capture; a challenge seen before the render is still recorded.
+            found = conditions + ((CHALLENGE_ENCOUNTERED, CHALLENGE_NOT_CLEARED) if encountered else ())
+            return RenderAnswer(outcome, None, (), None, issues, found)
+
+        navigated = await self._navigate(invocation, session, NavigationRequest(url, "load", None), budget)
         # A render keeps no download: what it delivers is the page it captures.
         self.release_artifacts(invocation, (item["artifact"] for item in navigated.downloads))
         if session.discarded:
-            return _no_render(_RENDER_REVOKED)
+            return unobserved("failed", (_RENDER_REVOKED,))
         if navigated.page is None:
             if navigated.outcome in ("completed", "partial"):
                 issue = Issue(
@@ -1869,35 +1910,42 @@ class BrowserSessionStore:
                     "the address served a download, not a page to render",
                     provider=provider_id,
                 )
-                return _no_render(issue)
-            return RenderAnswer(navigated.outcome, None, (), None, navigated.issues, ())
+                return unobserved("failed", (issue,))
+            return unobserved(navigated.outcome, navigated.issues)
 
-        include: tuple[Literal["text", "headings", "links", "elements", "dom", "screenshot"], ...] = ("dom",)
+        full: tuple[Literal["text", "headings", "links", "elements", "dom", "screenshot"], ...] = ("dom",)
         if wants.text_chars is not None:
-            include += ("text",)
+            full += ("text",)
         if wants.screenshot:
-            include += ("screenshot",)
+            full += ("screenshot",)
+        counted = frozenset(
+            media_type for media_type, wanted in (("text/html", wants.dom), ("image/png", wants.screenshot)) if wanted
+        )
         # One character more than the text wanted, so that a longer text is seen to be cut.
         max_chars = 1 if wants.text_chars is None else wants.text_chars + 1
-        encountered = False
+        include = full
         wait_ends: float | None = None
         last: _Seen | None = None
         while True:
-            if last is not None and invocation.deadline is not None and time.monotonic() >= invocation.deadline:
+            if (
+                encountered
+                and last is not None
+                and invocation.deadline is not None
+                and time.monotonic() >= invocation.deadline
+            ):
                 # Only a page found to be a challenge is observed again; the deadline ends its wait.
                 return self._challenged(invocation, session, url, last, conditions, "failed", (_CHALLENGE_NOT_CLEARED,))
-            seen = await self._observe_held(
-                invocation, session, pc.ObservationRequest(session.handle or "", include, max_chars), budget
-            )
+            request = pc.ObservationRequest(session.handle or "", include, max_chars)
+            seen = await self._observe_held(invocation, session, request, budget, counted)
             if not isinstance(seen, _Seen):
                 if encountered and last is not None:
                     return self._challenged(invocation, session, url, last, conditions, seen[0], seen[1])
-                return RenderAnswer(seen[0], None, (), None, seen[1], ())
+                return unobserved(seen[0], seen[1])
             last = seen
             if seen.held.over:
                 if encountered:
                     return self._challenged(invocation, session, url, seen, conditions, "failed", (_OVER_ALLOWANCE,))
-                return _no_render(_OVER_ALLOWANCE)
+                return unobserved("failed", (_OVER_ALLOWANCE,))
             dom = seen.held.output(seen.observed.staged, "text/html")
             if dom is None:
                 # A page whose DOM could not be checked is never delivered: it might be a challenge.
@@ -1912,10 +1960,17 @@ class BrowserSessionStore:
                     )
                 if encountered:
                     return self._challenged(invocation, session, url, seen, conditions, "failed", issues)
-                return RenderAnswer("failed", None, (), None, issues, ())
-            if not detect_challenge({}, dom, limit=len(dom)):
-                break
+                return unobserved("failed", issues)
+            # Parsing a large DOM takes long enough to stall every other request, so it runs in a worker thread.
+            markers = await anyio.to_thread.run_sync(functools.partial(detect_challenge, {}, dom, limit=len(dom)))
+            if not markers:
+                if include == full:
+                    break
+                # The challenge cleared in a DOM-only observation: the page is observed in full and checked again.
+                include = full
+                continue
             encountered = True
+            include = ("dom",)
             if challenge_wait_ms is None:
                 return self._challenged(invocation, session, url, seen, conditions, "failed", (_CHALLENGE_REFUSED,))
             now = time.monotonic()
@@ -1942,14 +1997,19 @@ class BrowserSessionStore:
         return await self._publish_render(invocation, session, url, wants, budget, last, found, navigated.issues)
 
     async def _observe_held(
-        self, invocation: Invocation, session: _Session, request: pc.ObservationRequest, budget: InvocationBudget
+        self,
+        invocation: Invocation,
+        session: _Session,
+        request: pc.ObservationRequest,
+        budget: InvocationBudget,
+        counted: frozenset[str],
     ) -> _Seen | tuple[PageOutcome, tuple[Issue, ...]]:
         """Observe the render's page with its outputs held, not published; or the outcome and issues of a failure."""
         if session.discarded:
             return "failed", (_RENDER_REVOKED,)
         if session.ending is not None:
             return "interrupted", (_INTERRUPTED,)
-        held = _Held(budget.remaining_download)
+        held = _Held(budget.remaining_download, counted)
         captured_at = self._wall()
         call, outer_cancelled = await self._run_action(
             invocation,
@@ -2321,7 +2381,9 @@ class BrowserSessionStore:
         for session in [*self._live.values(), *self._ended.values()]:
             if not self._reach.still_reaches(session.principal, session.owner, AUTHENTICATE_PERMISSION):
                 session.logins.clear()
-            if session.discarded or self._reach.still_reaches(session.principal, session.owner, session.reach_tool):
+            if session.discarded or all(
+                self._reach.still_reaches(session.principal, session.owner, tool) for tool in session.reach_tools
+            ):
                 continue
             session.discarded = True
             if session.state == _CREATING:
@@ -2367,7 +2429,7 @@ class BrowserSessionStore:
         effective = self._providers.limits(provider_id)
         if isinstance(resources, DownloadStaging):
             # The provider bounds the call's downloads by the call's own allowance, which a request may lower.
-            effective["max_download_bytes"] = resources.download_bytes
+            effective["max_download_bytes"] = min(int(effective["max_download_bytes"]), resources.download_bytes)
         return pc.ProviderExecutionContext(
             request_id=request_id,
             operation_id=None,

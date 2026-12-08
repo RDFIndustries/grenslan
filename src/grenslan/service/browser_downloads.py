@@ -117,8 +117,8 @@ class DownloadStaging:
 
     @property
     def download_bytes(self) -> int:
-        """The call's download allowance: what each file and all of them together may take."""
-        return self._budget.download_bytes
+        """What remains of the call's download allowance: what each file and all of them together may still take."""
+        return self._budget.remaining_download
 
     @property
     def issues(self) -> tuple[Issue, ...]:

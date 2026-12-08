@@ -15,9 +15,10 @@ import asyncio
 import contextlib
 import hashlib
 import secrets
+import threading
 import time
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,7 @@ from grenslan.contracts.envelope import IssueCode
 from grenslan.network.backend import system_resolver
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
+from grenslan.search.cursors import Owner
 from grenslan.service import browser_sessions
 from grenslan.service.artifacts import ARTIFACT_TOOL
 from grenslan.service.browser_sessions import (
@@ -54,6 +56,7 @@ from grenslan.service.browser_sessions import (
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
 from grenslan.service.execution import CancelReason, InvocationBudget
+from grenslan.service.profiles import RENDER_PERMISSION
 
 URL = "https://example.test/start"
 CALLER = InvocationContext("app-a", "user-1", "agent-1", "i-1", permissions=frozenset({ARTIFACT_TOOL}))
@@ -73,6 +76,8 @@ class RenderingBrowser(FakeBrowser):
 
     Each page is a (DOM, text) pair; an observation stages the DOM when it asks for ``dom`` and ``PNG`` when it
     asks for ``screenshot``, unless ``stage_dom`` is off. ``navigate_result`` replaces every navigation's answer.
+    With ``download`` set, a navigation's target is served as that file: it is staged as a download and the answer
+    has no page. ``after_observe`` runs after each observation has staged its outputs.
     """
 
     def __init__(self) -> None:
@@ -80,10 +85,29 @@ class RenderingBrowser(FakeBrowser):
         self.pages: list[tuple[bytes, str]] = [(PAGE, "Made by script")]
         self.navigate_result: pc.ProviderResult[pc.BrowserPage] | None = None
         self.stage_dom = True
+        self.download: bytes | None = None
+        self.after_observe: Callable[[], None] | None = None
 
     async def navigate(
         self, request: pc.Navigation, context: pc.ProviderExecutionContext
     ) -> pc.ProviderResult[pc.BrowserPage]:
+        if self.download is not None:
+            self.navigations.append((request, context))
+            resources = context.resources
+            assert isinstance(resources, pc.DownloadAccess)
+            staged = await resources.stage_download(
+                _stream(self.download),
+                media_type="application/pdf",
+                requested_url=request.url,
+                final_url=request.url,
+                generated_by_page=False,
+                filename="report.pdf",
+            )
+            download = pc.BrowserDownload(request.url, request.url, "2026-12-02T10:00:00Z", staged, True)
+            page = pc.BrowserPage(
+                request.session, "", "about:blank", "2026-12-02T10:00:00Z", True, downloads=(download,)
+            )
+            return pc.ProviderResult("completed", page)
         answer = await super().navigate(request, context)
         return answer if self.navigate_result is None else self.navigate_result
 
@@ -100,7 +124,10 @@ class RenderingBrowser(FakeBrowser):
         url = self.page_urls.get(request.session, URL)
         base = default_observation(url, self.page_title)
         self.observation = pc.Observation(page=base.page, text=text)
-        return await super().observe(request, context)
+        answer = await super().observe(request, context)
+        if self.after_observe is not None:
+            self.after_observe()
+        return answer
 
 
 async def _stream(data: bytes) -> AsyncIterator[bytes]:
@@ -123,6 +150,7 @@ class Rig:
         invocation: Invocation | None = None,
         url: str = URL,
         conditions: tuple[str, ...] = (),
+        challenge_seen: bool = False,
     ) -> RenderAnswer:
         return await self.sessions.render(
             invocation or call(),
@@ -132,6 +160,7 @@ class Rig:
             challenge_wait_ms=challenge_wait_ms,
             budget=budget or allowance(),
             conditions=conditions,
+            challenge_seen=challenge_seen,
         )
 
     def nothing_published(self) -> None:
@@ -160,14 +189,33 @@ def codes(answer: RenderAnswer) -> list[str]:
     return [issue.code.value for issue in answer.issues]
 
 
+@dataclass
+class Grants:
+    """A ``Reach`` granting every context the tools and permissions in ``granted``."""
+
+    granted: set[str] = field(default_factory=lambda: {"web_open", RENDER_PERMISSION})
+    callbacks: list[Callable[[], None]] = field(default_factory=list)
+
+    def still_reaches(self, principal: object, owner: Owner, tool: str) -> bool:
+        return tool in self.granted
+
+    def on_replace(self, callback: Callable[[], None]) -> None:
+        self.callbacks.append(callback)
+
+    def revoke(self, tool: str) -> None:
+        self.granted.discard(tool)
+        for callback in self.callbacks:
+            callback()
+
+
 @contextlib.asynccontextmanager
-async def rig(tmp_path: Path, *, per_application: int | None = None) -> AsyncIterator[Rig]:
+async def rig(tmp_path: Path, *, per_application: int | None = None, reach: Grants | None = None) -> AsyncIterator[Rig]:
     fake = RenderingBrowser()
     config = validated(browser_config({PROVIDER: browser_settings()}), fake)
     providers = await ProviderSet.start(config, registry(fake), resolver=system_resolver)
     artifacts = make_harness(tmp_path)
     limits = {PROVIDER: BrowserLimits(8, per_application, None, LIFETIME_MS, default_profile=PROFILE)}
-    sessions = BrowserSessionStore(providers, limits, artifacts=artifacts.store, wall=lambda: WALL)
+    sessions = BrowserSessionStore(providers, limits, reach=reach, artifacts=artifacts.store, wall=lambda: WALL)
     try:
         yield Rig(fake, sessions, artifacts)
     finally:
@@ -467,7 +515,9 @@ async def test_render_challenge_cleared_within_wait(tmp_path: Path) -> None:
         # Only the page shown after clearing is charged and published.
         assert budget.remaining_download == ALLOWANCE - len(PAGE)
         assert len(r.artifacts.store._live) == 1
-        assert len(r.fake.observations) == 3
+        # Observed in full, then for the DOM only while the challenge lasts, then in full once it cleared.
+        includes = [request.include for request, _ in r.fake.observations]
+        assert includes == [("dom", "text"), ("dom",), ("dom",), ("dom", "text")]
         r.nothing_open()
 
 
@@ -486,5 +536,183 @@ async def test_render_without_a_dom_delivers_nothing(tmp_path: Path) -> None:
         assert codes(answer) == ["extraction_failed"]
         assert answer.text is None
         assert answer.capture is None
+        r.nothing_published()
+        r.nothing_open()
+
+
+async def test_render_rechecks_the_full_observation_after_a_challenge_clears(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.fake.pages = [
+            (CHALLENGE, "Checking your browser"),
+            (PAGE, "Made by script"),
+            (CHALLENGE, "Checking your browser"),
+            (PAGE, "Made by script"),
+            (PAGE, "Made by script"),
+        ]
+        answer = await r.render(wants=RenderWants(screenshot=True), challenge_wait_ms=5_000)
+        assert answer.outcome == "completed", answer.issues
+        assert answer.conditions == ("challenge_encountered", "challenge_cleared")
+        includes = [request.include for request, _ in r.fake.observations]
+        assert includes == [
+            ("dom", "screenshot"),
+            ("dom",),
+            ("dom", "screenshot"),
+            ("dom",),
+            ("dom", "screenshot"),
+        ]
+        assert answer.artifacts[0]["sha256"] == hashlib.sha256(PAGE).hexdigest()
+        r.nothing_open()
+
+
+async def test_challenge_detection_does_not_block_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Detection waits, in its own thread, for a task on the event loop; on the loop itself it would never see it."""
+    started, released = threading.Event(), threading.Event()
+
+    def detect(headers: object, body: bytes | None, *, limit: int) -> tuple[str, ...]:
+        started.set()
+        return () if released.wait(timeout=2) else ("blocked",)
+
+    async def release() -> None:
+        while not started.is_set():
+            await asyncio.sleep(0.001)
+        released.set()
+
+    monkeypatch.setattr(browser_sessions, "detect_challenge", detect)
+    async with rig(tmp_path) as r:
+        releasing = asyncio.ensure_future(release())
+        answer = await r.render()
+        await releasing
+        assert answer.outcome == "completed", answer.issues
+        assert answer.conditions == ()
+
+
+async def test_render_records_a_challenge_seen_before_the_render(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        cleared = await r.render(challenge_seen=True, conditions=("auto_escalated:challenge",))
+        assert cleared.outcome == "completed", cleared.issues
+        assert cleared.conditions == ("auto_escalated:challenge", "challenge_encountered", "challenge_cleared")
+        assert cleared.capture is not None
+        assert cleared.capture["retrieval_conditions"] == list(cleared.conditions)
+
+        # Seen before and again in the browser: recorded once.
+        r.fake.pages = [(CHALLENGE, "Checking your browser"), (PAGE, "Made by script")]
+        again = await r.render(challenge_seen=True, challenge_wait_ms=5_000)
+        assert again.conditions == ("challenge_encountered", "challenge_cleared")
+
+        r.fake.pages = [(CHALLENGE, "Checking your browser")]
+        refused = await r.render(challenge_seen=True)
+        assert codes(refused) == ["access_restricted"]
+        assert refused.conditions == ("challenge_encountered", "challenge_not_cleared")
+        assert refused.capture is not None
+        assert refused.capture["retrieval_conditions"] == ["challenge_encountered", "challenge_not_cleared"]
+
+        # A render that fails before observing anything still records the challenge seen before it.
+        r.fake.navigate_result = pc.ProviderResult(
+            "failed", None, (pc.Issue("retrieval_failed", "the fake page did not load"),)
+        )
+        failed = await r.render(challenge_seen=True)
+        assert failed.capture is None
+        assert failed.conditions == ("challenge_encountered", "challenge_not_cleared")
+        r.nothing_open()
+
+
+@pytest.mark.parametrize("condition", ["challenge_encountered", "challenge_cleared", "challenge_not_cleared"])
+async def test_render_refuses_challenge_conditions_from_the_caller(tmp_path: Path, condition: str) -> None:
+    async with rig(tmp_path) as r:
+        with pytest.raises(ValueError, match="challenge"):
+            await r.render(conditions=("auto_escalated:challenge", condition))
+        assert r.fake.created == []
+
+
+async def test_render_download_charges_the_shared_budget(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.fake.download = b"%PDF-" + bytes(1000)
+        budget = allowance()
+        answer = await r.render(budget=budget)
+        assert codes(answer) == ["retrieval_failed"]
+        assert budget.remaining_download == ALLOWANCE - len(r.fake.download)
+        _, context = r.fake.navigations[-1]
+        assert context.limits.max_download_bytes <= ALLOWANCE
+        r.nothing_published()
+        r.nothing_open()
+
+        # A download larger than what remains of the call's allowance is not kept, and nothing more is charged.
+        short = allowance(500)
+        refused = await r.render(budget=short)
+        assert refused.outcome == "failed"
+        assert short.remaining_download == 500
+        _, context = r.fake.navigations[-1]
+        assert context.limits.max_download_bytes == 500
+        r.nothing_published()
+
+
+async def test_render_ends_when_browser_render_is_revoked(tmp_path: Path) -> None:
+    grants = Grants()
+    async with rig(tmp_path, reach=grants) as r:
+        r.fake.navigate_gate = asyncio.Event()
+        task = asyncio.ensure_future(r.render())
+        await until(lambda: len(r.fake.navigations) == 1)
+        grants.revoke(RENDER_PERMISSION)
+        r.fake.navigate_gate.set()
+        answer = await task
+        assert answer.outcome == "failed"
+        assert codes(answer) == ["unauthorized"]
+        r.nothing_published()
+        assert r.fake.closed == r.fake.handles
+        assert r.sessions._live == {}
+
+
+async def test_render_screenshot_only_charges_only_the_screenshot(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        budget = allowance(len(PNG))
+        answer = await r.render(wants=RenderWants(dom=False, screenshot=True), budget=budget)
+        assert answer.outcome == "completed", answer.issues
+        assert [artifact["media_type"] for artifact in answer.artifacts] == ["image/png"]
+        assert budget.remaining_download == 0
+
+
+async def test_render_cancelled_during_challenge_wait_closes_the_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(browser_sessions, "CHALLENGE_POLL_SECONDS", 30.0)
+    async with rig(tmp_path, per_application=1) as r:
+        r.fake.pages = [(CHALLENGE, "Checking your browser")]
+        invocation = call()
+        task = asyncio.ensure_future(r.render(invocation=invocation, challenge_wait_ms=60_000))
+        await until(lambda: len(r.fake.observations) == 1)
+        await asyncio.sleep(0.05)
+        invocation.cancellation.cancel(CancelReason.CANCELLED)
+        answer = await asyncio.wait_for(task, 5)
+        assert answer.outcome == "cancelled"
+        assert codes(answer) == ["cancelled"]
+        assert answer.conditions == ("challenge_encountered", "challenge_not_cleared")
+        r.nothing_published()
+        r.nothing_open()
+
+        # The task itself cancelled while it waits: the session is closed as well.
+        task = asyncio.ensure_future(r.render(challenge_wait_ms=60_000))
+        await until(lambda: len(r.fake.observations) == 2)
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        r.nothing_open()
+
+        # The application's one slot is free again.
+        r.fake.pages = [(PAGE, "Made by script")]
+        assert (await r.render()).outcome == "completed"
+
+
+async def test_render_allowance_drained_before_publishing_publishes_nothing(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        budget = allowance()
+        r.fake.after_observe = lambda: budget.charge_download(budget.remaining_download - 1)
+        answer = await r.render(budget=budget)
+        assert answer.outcome == "failed"
+        assert codes(answer) == ["resource_limit"]
+        assert answer.artifacts == ()
+        assert budget.remaining_download == 1
         r.nothing_published()
         r.nothing_open()
