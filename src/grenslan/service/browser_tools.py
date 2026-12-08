@@ -66,6 +66,7 @@ __all__ = [
     "BrowserInteractHandler",
     "BrowserNavigateHandler",
     "BrowserObserveHandler",
+    "BrowserScopes",
     "BrowserScreenshotHandler",
     "BrowserSessionCloseHandler",
     "BrowserSessionCreateHandler",
@@ -339,7 +340,7 @@ def _page_outcome(answer: NavigateAnswer) -> ToolOutcome:
     return ToolOutcome(Status(answer.outcome), issues=answer.issues)
 
 
-class _Policies:
+class BrowserScopes:
     """Each browser provider's network scope, built once."""
 
     def __init__(self, config: ProviderConfig) -> None:
@@ -359,7 +360,7 @@ class BrowserNavigateHandler:
 
     def __init__(self, store: BrowserSessionStore, config: ProviderConfig) -> None:
         self._store = store
-        self._policies = _Policies(config)
+        self._policies = BrowserScopes(config)
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         selector = arguments.get("selector")
@@ -458,7 +459,7 @@ class BrowserInteractHandler:
 
     def __init__(self, store: BrowserSessionStore, config: ProviderConfig) -> None:
         self._store = store
-        self._policies = _Policies(config)
+        self._policies = BrowserScopes(config)
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         return ()

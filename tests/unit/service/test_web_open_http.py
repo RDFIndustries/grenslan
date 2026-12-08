@@ -213,7 +213,7 @@ async def test_cache_only_and_revalidate_fail_without_network(opened: Opened, fr
 
 
 @pytest.mark.parametrize("freshness", ["default", "fresh_independent"])
-async def test_default_and_fresh_independent_fetch_live_placeholder(opened: Opened, freshness: str) -> None:
+async def test_default_and_fresh_independent_fetch_live(opened: Opened, freshness: str) -> None:
     calls: list[RetrievalRequest] = []
     await opened.open(_serve(calls=calls), freshness=freshness)
     assert [call.freshness for call in calls] == [freshness]

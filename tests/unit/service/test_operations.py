@@ -349,3 +349,22 @@ async def test_a_submit_during_shutdown_is_unavailable_even_when_the_store_is_fu
         assert refused.kind is DispatchKind.UNAVAILABLE
         assert refused.envelope is not None
         assert [issue["code"] for issue in refused.envelope["issues"]] == ["provider_unavailable"]
+
+
+async def test_an_operation_runs_with_the_principal_that_started_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Work that publishes artifacts or opens browser sessions holds them for the operation's own principal."""
+    from grenslan.search.web_search import WebSearchHandler
+
+    seen: list[object] = []
+    original = WebSearchHandler.__call__
+
+    async def recording(self: WebSearchHandler, invocation: Invocation) -> ToolOutcome:
+        seen.append(invocation.principal)
+        return await original(self, invocation)
+
+    monkeypatch.setattr(WebSearchHandler, "__call__", recording)
+    principal = object()
+    async with harness({"fast": FAST}) as h:
+        operation_id = await h.start(principal=principal)
+        await h.until_terminal(operation_id)
+    assert seen == [principal]

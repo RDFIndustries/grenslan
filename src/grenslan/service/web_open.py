@@ -16,20 +16,37 @@ returned ``HttpItem``:
 One budget spans the call. The provider charges the download allowance as the
 body arrives, so discarded bytes stay charged and publication charges nothing
 more.
+
+``WebOpenHandler`` is the tool. It resolves each item's route, runs at most
+``retrieval.batch_concurrency`` items at once under the call's one budget, and
+answers them in request order (TC-062). An ``auto`` item is opened over direct
+HTTP first and escalates to a transient browser render only under the
+published rule; its HTTP bytes are then discarded and never returned. Whether
+``challenges: pass`` is honored is decided once per call from the request, the
+operator setting and the caller's ``browser_challenge`` (TC-063).
+
+``render: false`` with ``route: auto`` is read as the caller declining every
+browser render for the item: an image is not rendered, a script-only page and
+a challenge do not escalate, and the item's issue names ``render: false``.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Literal
 
+import anyio
 import anyio.to_thread
 
-from grenslan.config.retrieval_settings import RetrievalSettings
-from grenslan.contracts.envelope import Issue, IssueCode
+from grenslan.browser.navigation import refused
+from grenslan.config.provider_config import ProviderConfig
+from grenslan.config.retrieval_settings import RetrievalSettings, retrieval_settings
+from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
 from grenslan.retrieval.challenges import detect_challenge
@@ -37,15 +54,22 @@ from grenslan.retrieval.html_signals import HtmlSignals, inspect_html
 from grenslan.retrieval.invoke import RetrievalAnswer, retrieve
 from grenslan.retrieval.staging import RequestStaging
 from grenslan.service.artifacts import ArtifactStore, CaptureFacts
+from grenslan.service.browser_observation import DEFAULT_MAX_CHARS
 from grenslan.service.browser_sessions import (
     CHALLENGE_ENCOUNTERED,
     CHALLENGE_NOT_CLEARED,
     REDIRECTED,
+    BrowserSessionStore,
+    RenderAnswer,
+    RenderWants,
 )
-from grenslan.service.dispatch import Invocation
-from grenslan.service.execution import InvocationBudget
+from grenslan.service.browser_tools import BrowserScopes
+from grenslan.service.dispatch import Invocation, ToolOutcome
+from grenslan.service.execution import LEDGER, InvocationBudget, cancellation_outcome
+from grenslan.service.profiles import CHALLENGE_PERMISSION, RENDER_PERMISSION
+from grenslan.service.web_open_route import ChallengeGate, Escalate, RouteChoice, Stay, escalation, initial_route
 
-__all__ = ["HttpItem", "challenge_failure_item", "discard_http", "keep_http", "open_http"]
+__all__ = ["HttpItem", "WebOpenHandler", "challenge_failure_item", "discard_http", "keep_http", "open_http"]
 
 _HTML_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 _REPRESENTATIONS = frozenset({"original", "text", "structured", "image", "html", "metadata"})
@@ -334,3 +358,430 @@ def challenge_failure_item(
     item = _failed_item(http, "failed", issues)
     item["retrieval"] = {"capture": capture.to_wire(), "artifacts": [], "issues": []}
     return item
+
+
+# The tool
+
+_ANSWERED = frozenset({"completed", "partial"})
+_CHALLENGE_STATUSES = frozenset({403, 503})
+# What a render delivers: the DOM as the original (with its capture's metadata), its text inline and a screenshot.
+_RENDER_PRODUCES = frozenset({"original", "metadata", "text", "image"})
+_RENDERED_TEXT = {"method": "rendered_text", "kind": "deterministic"}
+_PRESENTED = "The page presented an access challenge."
+_DECLINED = "the request set render: false"
+_UNSTARTED = Issue(IssueCode.TIMEOUT, "the item was not started before the call's deadline", retryable=True)
+_NO_ALLOWANCE = Issue(
+    IssueCode.RESOURCE_LIMIT, "the call's download allowance was exhausted before the item started", retryable=False
+)
+_NO_HTTP = Issue(IssueCode.PROVIDER_UNAVAILABLE, "no direct HTTP retrieval provider is available")
+_SCOPE_DENIED = Issue(
+    IssueCode.ACCESS_RESTRICTED, "the destination is not permitted by the browser's network scope", retryable=False
+)
+_NO_CAUSE = Issue(IssueCode.INTERNAL_ERROR, "the item could not be completed")
+
+
+@dataclass(frozen=True, slots=True)
+class _Call:
+    """What every item of one call shares: the request's choices, the caller's standing and the call's budget."""
+
+    invocation: Invocation
+    budget: tuple[str, InvocationBudget]
+    staging: RequestStaging
+    route: str
+    declined: bool
+    representation: str
+    freshness: pc.Freshness
+    choice: RouteChoice | Issue
+    gate: ChallengeGate
+    may_render: bool
+    http_provider: str | None
+    browser: str | None
+    text_chars: int
+
+
+def _failed(url: str, status: str, *issues: Issue) -> dict[str, Any]:
+    return {"requested_url": url, "status": status, "issues": _wire_issues(issues or (_NO_CAUSE,))}
+
+
+def _numbered(item: Mapping[str, Any], index: int) -> list[Issue]:
+    """The item's issues as call issues that name the item by its position in the request."""
+    return [
+        Issue(
+            IssueCode(wire["code"]),
+            wire["message"],
+            retryable=wire.get("retryable"),
+            provider=wire.get("provider"),
+            item_index=index,
+            retry_after_ms=wire.get("retry_after_ms"),
+        )
+        for wire in item["issues"]
+    ]
+
+
+def _refusal(reason: str) -> Issue:
+    return Issue(IssueCode.ACCESS_RESTRICTED, f"{_PRESENTED} It was not passed: {reason}.")
+
+
+def _declined(decision: Escalate) -> Stay:
+    """What an ``auto`` item whose request set ``render: false`` reports instead of escalating."""
+    if decision.clause == "challenge":
+        return Stay(_refusal(_DECLINED))
+    return Stay(Issue(IssueCode.UNSUPPORTED_CAPABILITY, f"The page appears to need rendering, but {_DECLINED}."))
+
+
+class WebOpenHandler:
+    """``web_open``: one URL or a bounded batch, over direct HTTP or a transient browser render (TC-016, TC-062).
+
+    Items run concurrently up to ``retrieval.batch_concurrency`` and are answered in request order. The call is
+    ``completed`` when every item completed, ``partial`` when some item returned a result, and ``failed`` when
+    none did; a cancelled call answers its finished items and reports the rest as stopped. Each item's issues are
+    repeated as call issues carrying its ``item_index``.
+    """
+
+    tool = "web_open"
+
+    def __init__(
+        self,
+        *,
+        providers: ProviderSet,
+        sessions: BrowserSessionStore,
+        artifacts: ArtifactStore,
+        config: ProviderConfig,
+        profile: frozenset[str],
+        staging_root: Path | None = None,
+    ) -> None:
+        """``profile`` is the exposure profile, which must allow ``browser_render`` and ``browser_challenge`` as
+        well as the caller holding them. ``staging_root`` is where each call's temporary originals are staged."""
+        self._providers = providers
+        self._sessions = sessions
+        self._artifacts = artifacts
+        self._settings = retrieval_settings(config)
+        self._limits = dict(config.data["limits"])
+        self._scopes = BrowserScopes(config)
+        self._profile = profile
+        self._staging_root = staging_root
+
+    def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
+        issues: list[Issue] = []
+        if arguments.get("route", "auto") == "http" and arguments.get("render") is True:
+            issues.append(Issue(IssueCode.INVALID_REQUEST, "/render: render: true cannot be used with route: http"))
+        limit = self._settings.max_batch_urls
+        if len(arguments.get("urls", ())) > limit:
+            issues.append(
+                Issue(
+                    IssueCode.INVALID_REQUEST,
+                    f"/urls: at most {limit} URLs may be opened in one call (retrieval.max_batch_urls)",
+                )
+            )
+        return issues
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        arguments = invocation.arguments
+        urls: list[str] = [arguments["url"]] if "url" in arguments else list(arguments["urls"])
+        execution = arguments.get("execution", {})
+        timeout = self._requested("timeout_ms", execution) / 1000
+        if invocation.deadline is not None:
+            timeout = min(timeout, max(0.0, invocation.deadline - time.monotonic()))
+        budget = InvocationBudget(
+            deadline=time.monotonic() + timeout,
+            download_bytes=self._requested("max_download_bytes", execution),
+            output_bytes=self._requested("max_output_bytes", execution),
+        )
+        answers: list[dict[str, Any] | None] = [None] * len(urls)
+        stop = invocation.cancellation
+        slots = anyio.Semaphore(self._settings.batch_concurrency)
+        report = invocation.progress
+
+        def progressed() -> None:
+            if report is not None:
+                processed = sum(1 for answer in answers if answer is not None)
+                report({"unit": "items", "processed": processed, "total": len(urls)})
+
+        handle = LEDGER.open(budget)
+        try:
+            async with RequestStaging(
+                max_temp_bytes=int(self._limits["max_temp_bytes"]), root=self._staging_root
+            ) as staging:
+                call = self._call(invocation, (handle, budget), staging, execution)
+
+                async def one(index: int, url: str) -> None:
+                    try:
+                        answers[index] = await self._item(call, url)
+                    finally:
+                        slots.release()
+                    progressed()
+
+                progressed()
+                async with anyio.create_task_group() as group:
+
+                    async def watch() -> None:
+                        await stop.wait()
+                        group.cancel_scope.cancel()
+
+                    async def batch() -> None:
+                        async with anyio.create_task_group() as running:
+                            # Items start in request order, each once a slot is free.
+                            for index, url in enumerate(urls):
+                                await slots.acquire()
+                                running.start_soon(one, index, url)
+                        group.cancel_scope.cancel()
+
+                    group.start_soon(watch)
+                    group.start_soon(batch)
+        finally:
+            LEDGER.close(handle)
+        return self._outcome(urls, answers, stop.reason)
+
+    def _outcome(self, urls: list[str], answers: list[dict[str, Any] | None], reason: Any) -> ToolOutcome:
+        stopped: Status | None = None
+        if any(answer is None for answer in answers):
+            if reason is None:
+                raise RuntimeError("an item ended without an answer although the call was not stopped")
+            stopped, issue = cancellation_outcome(reason)
+            answers = [
+                answer if answer is not None else _failed(url, stopped.value, issue)
+                for url, answer in zip(urls, answers, strict=True)
+            ]
+        items = [answer for answer in answers if answer is not None]
+        issues = [issue for index, item in enumerate(items) for issue in _numbered(item, index)]
+        result = {"items": items}
+        if stopped is not None:
+            return ToolOutcome(stopped, result=result, issues=issues)
+        statuses = [item["status"] for item in items]
+        if all(status == "completed" for status in statuses):
+            return ToolOutcome(Status.COMPLETED, result=result, issues=issues)
+        if any(status in _ANSWERED for status in statuses):
+            return ToolOutcome(Status.PARTIAL, result=result, issues=issues)
+        return ToolOutcome(Status.FAILED, result=result, issues=issues)
+
+    def _requested(self, name: str, execution: Mapping[str, Any]) -> int:
+        """The lower of the operator's limit and the request's own, for one shared allowance."""
+        limit = int(self._limits[name])
+        return min(limit, int(execution[name])) if name in execution else limit
+
+    def _holds(self, invocation: Invocation, permission: str) -> bool:
+        return permission in invocation.context.permissions and permission in self._profile
+
+    def _gate(self, invocation: Invocation, requested: str) -> ChallengeGate:
+        """Whether ``challenges: pass`` is honored; when not, the first layer that refuses it."""
+        if requested != "pass":
+            return ChallengeGate.refused("the request did not ask for challenges: pass")
+        if self._settings.challenges == "refuse":
+            return ChallengeGate.refused("the operator setting retrieval.challenges refuses challenges")
+        if not self._holds(invocation, CHALLENGE_PERMISSION):
+            return ChallengeGate.refused("the caller does not hold browser_challenge")
+        return ChallengeGate.honored_gate()
+
+    def _call(
+        self,
+        invocation: Invocation,
+        budget: tuple[str, InvocationBudget],
+        staging: RequestStaging,
+        execution: Mapping[str, Any],
+    ) -> _Call:
+        arguments = invocation.arguments
+        route = arguments.get("route", "auto")
+        render = arguments.get("render")
+        representation = arguments.get("representation", "original")
+        declined = route == "auto" and render is False
+        may_render = self._holds(invocation, RENDER_PERMISSION)
+        browsers = self._providers.eligible("browser", "browser.session")
+        direct = self._providers.eligible("retrieval", "retrieval.http")
+        choice: RouteChoice | Issue
+        if declined and representation == "image":
+            message = f"An image needs a rendered page, so the original was returned: {_DECLINED}."
+            choice = RouteChoice("http", issue=Issue(IssueCode.UNSUPPORTED_CAPABILITY, message))
+        else:
+            choice = initial_route(
+                route,
+                render,
+                representation,
+                may_render=may_render,
+                browser_available=bool(browsers),
+                auto_render=self._settings.auto_render,
+            )
+        return _Call(
+            invocation=invocation,
+            budget=budget,
+            staging=staging,
+            route=route,
+            declined=declined,
+            representation=representation,
+            freshness=arguments.get("freshness", "default"),
+            choice=choice,
+            gate=self._gate(invocation, arguments.get("challenges", "refuse")),
+            may_render=may_render,
+            http_provider=direct[0] if direct else None,
+            browser=browsers[0] if browsers else None,
+            text_chars=min(DEFAULT_MAX_CHARS, self._requested("max_output_bytes", execution)),
+        )
+
+    # One item
+
+    async def _item(self, call: _Call, url: str) -> dict[str, Any]:
+        budget = call.budget[1]
+        if time.monotonic() >= budget.deadline:
+            return _failed(url, "timed_out", _UNSTARTED)
+        if budget.remaining_download < 1:
+            return _failed(url, "failed", _NO_ALLOWANCE)
+        choice = call.choice
+        if isinstance(choice, Issue):
+            return _failed(url, "failed", choice)
+        if choice.route == "browser":
+            conditions = (choice.condition,) if choice.condition is not None else ()
+            return await self._render(call, url, conditions=conditions)
+        return await self._over_http(call, url, choice)
+
+    async def _over_http(self, call: _Call, url: str, choice: RouteChoice) -> dict[str, Any]:
+        if call.http_provider is None:
+            return _failed(url, "failed", _NO_HTTP)
+        # An image item left on HTTP reports why it was not rendered, once, in place of the generic issue.
+        representation = "original" if choice.issue is not None else call.representation
+        http = await open_http(
+            call.invocation,
+            self._providers,
+            call.http_provider,
+            url,
+            freshness=call.freshness,
+            representation=representation,
+            budget=call.budget,
+            staging=call.staging,
+            settings=self._settings,
+        )
+        if choice.issue is not None and http.complete and not http.challenge:
+            http.issues = (*http.issues, choice.issue)
+        decision = self._decide(call, http) if call.route == "auto" else Stay()
+        if isinstance(decision, Escalate):
+            return await self._escalate(call, url, http, decision)
+        if http.challenge:
+            return self._challenge_failure(call, http, decision)
+        if decision.issue is not None:
+            http.issues = (*http.issues, decision.issue)
+        return await keep_http(http, artifacts=self._artifacts, invocation=call.invocation)
+
+    def _decide(self, call: _Call, http: HttpItem) -> Escalate | Stay:
+        """The auto rule over the HTTP result. Only the provider's issues count as the result's issues."""
+        provider_issues = tuple(issue.code for issue in http.answer.issues)
+        if call.declined:
+            # Judged as if rendering were available, so the item's issue names render: false alone.
+            decision = escalation(
+                http.status,
+                provider_issues,
+                http.media_type,
+                http.signals,
+                http.challenge,
+                call.gate,
+                settings=dataclasses.replace(self._settings, auto_render=True),
+                may_render=True,
+                browser_available=True,
+            )
+            return _declined(decision) if isinstance(decision, Escalate) else decision
+        return escalation(
+            http.status,
+            provider_issues,
+            http.media_type,
+            http.signals,
+            http.challenge,
+            call.gate,
+            settings=self._settings,
+            may_render=call.may_render,
+            browser_available=call.browser is not None,
+        )
+
+    def _challenge_failure(self, call: _Call, http: HttpItem, decision: Stay) -> dict[str, Any]:
+        """A response with a challenge marker that is not escalated: never content, always the TC-063 record."""
+        status = http.status
+        if status is not None and (200 <= status < 300 or status in _CHALLENGE_STATUSES):
+            issue = decision.issue
+            if call.route == "http":
+                issue = _refusal("a route: http item cannot wait for a check to clear")
+            if issue is None:
+                issue = Issue(IssueCode.ACCESS_RESTRICTED, _PRESENTED)
+            return challenge_failure_item(http, artifacts=self._artifacts, invocation=call.invocation, issue=issue)
+        if http.issues:
+            return challenge_failure_item(http, artifacts=self._artifacts, invocation=call.invocation)
+        issue = Issue(IssueCode.ACCESS_RESTRICTED, _PRESENTED)
+        return challenge_failure_item(http, artifacts=self._artifacts, invocation=call.invocation, issue=issue)
+
+    async def _escalate(self, call: _Call, url: str, http: HttpItem, decision: Escalate) -> dict[str, Any]:
+        """Discard the HTTP attempt and render instead; a challenge escalation keeps its HTTP challenge record."""
+        challenged = decision.clause == "challenge"
+        record: dict[str, Any] | None = None
+        if challenged:
+            # Built from the response's metadata alone; the bytes are released here.
+            presented = Issue(IssueCode.ACCESS_RESTRICTED, _PRESENTED)
+            failure = challenge_failure_item(
+                http, artifacts=self._artifacts, invocation=call.invocation, issue=presented
+            )
+            record = failure["retrieval"]
+        else:
+            discard_http(http)
+        return await self._render(call, url, conditions=(decision.condition,), challenge_seen=challenged, record=record)
+
+    async def _render(
+        self,
+        call: _Call,
+        url: str,
+        *,
+        conditions: tuple[str, ...],
+        challenge_seen: bool = False,
+        record: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        browser = call.browser
+        if browser is None:
+            raise ValueError("a render needs an available browser provider")
+        if refused(self._scopes.get(browser), url):
+            return self._render_failure(url, "failed", (_SCOPE_DENIED,), record)
+        wants = RenderWants(
+            dom=True,
+            text_chars=call.text_chars if call.representation == "text" else None,
+            screenshot=call.representation == "image",
+        )
+        answer = await self._sessions.render(
+            call.invocation,
+            browser,
+            url,
+            wants=wants,
+            challenge_wait_ms=self._settings.challenge_wait_ms if call.gate.honored else None,
+            budget=call.budget[1],
+            conditions=conditions,
+            challenge_seen=challenge_seen,
+        )
+        return self._render_item(call, url, answer, record)
+
+    @staticmethod
+    def _render_failure(
+        url: str, status: str, issues: tuple[Issue, ...], record: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        item = _failed(url, status, *issues)
+        if record is not None:
+            item["retrieval"] = record
+        return item
+
+    def _render_item(
+        self, call: _Call, url: str, answer: RenderAnswer, record: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        issues = answer.issues
+        refused_here = not call.gate.honored and CHALLENGE_NOT_CLEARED in answer.conditions
+        if refused_here and call.gate.reason is not None:
+            # The render refuses a challenge in its own words; the item names the layer that refused it.
+            reason = call.gate.reason
+            issues = tuple(
+                _refusal(reason) if issue.code is IssueCode.ACCESS_RESTRICTED and issue.provider is None else issue
+                for issue in issues
+            )
+        if answer.capture is None or answer.outcome not in _ANSWERED:
+            status = answer.outcome if answer.outcome not in _ANSWERED else "failed"
+            if answer.capture is not None:
+                record = {"capture": answer.capture, "artifacts": list(answer.artifacts), "issues": []}
+            return self._render_failure(url, status, issues, record)
+        retrieval: dict[str, Any] = {"capture": answer.capture, "artifacts": list(answer.artifacts), "issues": []}
+        if answer.text is not None:
+            retrieval["content"] = [
+                {"text": answer.text, "locator": {"type": "whole"}, "processing": dict(_RENDERED_TEXT)}
+            ]
+        if call.representation not in _RENDER_PRODUCES:
+            message = f"the {call.representation} representation is not produced; the rendered DOM is returned"
+            issues = (*issues, Issue(IssueCode.UNSUPPORTED_CAPABILITY, message))
+        status = "partial" if issues else answer.outcome
+        return {"requested_url": url, "status": status, "retrieval": retrieval, "issues": _wire_issues(issues)}

@@ -87,6 +87,7 @@ from grenslan.service.dispatch import ToolDispatcher, ToolHandler
 from grenslan.service.operation_tools import OperationCancelHandler, OperationResultsHandler, OperationStatusHandler
 from grenslan.service.operations import OperationStore
 from grenslan.service.profiles import AUTHENTICATE_PERMISSION
+from grenslan.service.web_open import WebOpenHandler
 
 DEFAULT_SERVICE_CONFIG = Path("/etc/grenslan/service.yaml")
 DEFAULT_PROVIDER_CONFIG = Path("/etc/grenslan/providers.yaml")
@@ -95,6 +96,7 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "capabilities_get": (),
     "web_search": ("search.query",),
     "image_search": ("search.query#images",),
+    "web_open": ("retrieval.http",),
     "operation_status": (),
     "operation_results": (),
     "operation_cancel": (),
@@ -107,7 +109,7 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "artifact_get": (),
     "artifact_release": (),
 }
-ASYNC_TOOLS = frozenset({"web_search", "image_search"})
+ASYNC_TOOLS = frozenset({"web_search", "image_search", "web_open"})
 # Synchronous tools that still take an admission slot, a deadline and drain tracking.
 ADMITTED_SYNC_TOOLS = frozenset({
     "browser_session_create", "browser_session_close", "browser_navigate", "browser_observe", "browser_interact",
@@ -301,6 +303,13 @@ async def run_service(
                 "capabilities_get": capabilities,
                 "web_search": web_search,
                 "image_search": image_search,
+                "web_open": WebOpenHandler(
+                    providers=providers,
+                    sessions=sessions,
+                    artifacts=artifacts,
+                    config=validated.providers,
+                    profile=profile,
+                ),
                 "operation_status": OperationStatusHandler(operations),
                 "operation_results": OperationResultsHandler(operations),
                 "operation_cancel": OperationCancelHandler(operations),

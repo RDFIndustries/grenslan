@@ -198,11 +198,14 @@ class OperationStore:
                 release()
                 return
             record.state = RUNNING
+            # The work runs for the principal that started it, so what it publishes or opens is held for that
+            # principal and ends with it, as the operation does.
             running = replace(
                 invocation,
                 cancellation=record.cancellation,
                 progress=self._progress(record),
                 deadline=time.monotonic() + remaining,
+                principal=principal,
             )
             self._group.start_soon(self._execute, record, running, work, release, remaining)
 

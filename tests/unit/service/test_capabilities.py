@@ -15,19 +15,22 @@ from grenslan.config.retrieval_settings import RetrievalSettings
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.network.backend import system_resolver
 from grenslan.providers.contract import CapabilityDeclaration
-from grenslan.providers.registry import ImplementationRegistry
+from grenslan.providers.registry import Implementation, ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
 from grenslan.server.runner import TOOL_REQUIREMENTS
 from grenslan.service.browser_sessions import browser_limits, session_limits_note
 from grenslan.service.browser_tools import observation_note
 from grenslan.service.capabilities import ASYNC_SUPPORTED, CapabilitiesHandler, public_limits
 from grenslan.service.context import InvocationContext
-from grenslan.service.dispatch import ArgumentLimits, DispatchKind, ToolDispatcher
+from grenslan.service.dispatch import ArgumentLimits, DispatchKind, Invocation, ToolDispatcher
 from grenslan.service.profiles import CHALLENGE_PERMISSION, RENDER_PERMISSION, profile_tools
 
 from fixture_providers import (
+    FIXTURE_RETRIEVAL_IMPLEMENTATION,
+    FIXTURE_RETRIEVAL_MANIFEST,
     FixtureBehaviour,
     FixtureBrowsers,
+    FixtureRetrievalProvider,
     FixtureSearchProvider,
     FixtureSet,
     fixture_browser_settings,
@@ -608,3 +611,50 @@ async def test_render_entries_requested_by_name_are_disabled_for_a_caller_withou
     passive = retrieval_with(challenges="allow_passive")
     entries = await rendering(holder, retrieval=passive, arguments={"tools": list(RETRIEVAL_ENTRIES)})
     assert statuses(entries) == dict.fromkeys(RETRIEVAL_ENTRIES, "disabled")
+
+
+async def test_render_entries_enabled_once_web_open_is_registered() -> None:
+    """The deployment's own requirements advertise web_open with a direct HTTP provider, and with it rendering."""
+
+    async def unused(request: Any, provider_context: Any) -> Any:
+        raise AssertionError("capability discovery retrieves nothing")
+
+    retrieval = Implementation(
+        implementation_id=FIXTURE_RETRIEVAL_IMPLEMENTATION,
+        family="retrieval",
+        factory=lambda settings: FixtureRetrievalProvider(settings.provider_id, unused),
+        manifest=FIXTURE_RETRIEVAL_MANIFEST,
+    )
+    fixtures = FixtureSet()
+    registry = ImplementationRegistry([fixtures.implementation(), FixtureBrowsers().implementation(), retrieval])
+    raw = with_fixture_browsers(fixture_config("primary"), {"browser_a": fixture_browser_settings()})
+    raw["providers"]["direct"] = {
+        "family": "retrieval",
+        "implementation": FIXTURE_RETRIEVAL_IMPLEMENTATION,
+        "enabled": True,
+        "network_scope": "public_web",
+        "disclosure_scope": "search_queries",
+        "limits": {},
+    }
+    raw["routing"]["retrieval"] = ["direct"]
+    config = validate_provider_config(raw, registry.specs())
+    providers = await ProviderSet.start(config, registry, resolver=system_resolver)
+    try:
+        handler = CapabilitiesHandler(
+            registry=REGISTRY,
+            providers=providers,
+            requirements=TOOL_REQUIREMENTS,
+            profile_name="full",
+            profile=profile_tools("full"),
+            limits=public_limits(config),
+            retrieval=retrieval_with(challenges="allow_passive"),
+        )
+        holder = context(EVERYTHING | {RENDER_PERMISSION, CHALLENGE_PERMISSION})
+        outcome = await handler(Invocation(request_id="req_1", tool="capabilities_get", arguments={}, context=holder))
+    finally:
+        await providers.shutdown()
+    assert outcome.result is not None
+    entries = by_name(dict(outcome.result))
+    assert handler.advertised("web_open")
+    assert entries["web_open"]["status"] == "enabled"
+    assert statuses(entries) == dict.fromkeys(RETRIEVAL_ENTRIES, "enabled")

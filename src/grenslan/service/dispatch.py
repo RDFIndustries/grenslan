@@ -78,10 +78,10 @@ class Invocation:
     deadline: float | None = None
     """A ``time.monotonic()`` deadline fixed before the handler started (an operation's, set at acceptance)."""
     principal: object | None = None
-    """The authenticated credential or token principal of a synchronous call, for later revocation checks.
+    """The authenticated credential or token principal of the call, for later revocation checks.
 
-    An operation's (asynchronous) handler receives None here; the operation
-    store keeps the operation's own principal and checks revocation itself.
+    An operation's (asynchronous) handler receives the principal that started
+    the operation; the operation store also checks its revocation itself.
     """
     host: str | None = None
     """The ingress-validated Host of the HTTP request, for building download URLs; None when there is none."""
