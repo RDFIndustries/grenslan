@@ -48,7 +48,6 @@ from test_browser_provider import FORBIDDEN, ORIGIN, PORT, Lab, browser_settings
 from web_open_fixtures import LARGE_BYTES, SCRIPTED, STATIC, install
 
 from grenslan.browser import provider as browser_provider
-from grenslan.browser.controller import UNDETERMINED_MESSAGE
 from grenslan.browser.provider import BrowserProvider
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.network.client import outbound_ssl_context
@@ -57,6 +56,7 @@ from grenslan.providers.contract import Discovery
 from grenslan.providers.registry import Implementation, InstanceSettings
 from grenslan.retrieval import http
 from grenslan.retrieval.challenges import detect_challenge
+from grenslan.retrieval.status import UNDETERMINED_MESSAGE
 from grenslan.server.auth import token_digest
 
 from fixture_providers import FixtureBehaviour, FixtureSet, fixture_config

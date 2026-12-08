@@ -1,4 +1,5 @@
-"""The shared mapping from a final HTTP status to an issue, and the retry timing for retrieval.
+"""The shared mapping from a final HTTP status to an issue, the retry timing for retrieval, and the words the
+core uses for a structural page fact.
 
 Direct HTTP retrieval, browser renders in ``web_open`` and ``browser_navigate`` all turn a
 final status into an issue through this module (TC-062, PC-067).
@@ -28,6 +29,10 @@ _HTTP_REFUSALS: dict[int, tuple[IssueCode, str]] = {
 }
 _MAX_DELTA_DIGITS = 10
 _RATE_LIMITED = "the source is limiting the rate of requests"
+
+# The message of the issue the core builds when a browser provider reports that it could not determine whether a
+# page has content in closed shadow roots (``Observation.shadow_roots_undetermined``, PC-067).
+UNDETERMINED_MESSAGE = "whether the page has content in shadow roots could not be determined"
 
 
 def http_status_issue(status: int, *, retry_after_ms: int | None = None) -> Issue | None:

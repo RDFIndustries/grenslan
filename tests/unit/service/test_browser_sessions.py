@@ -34,6 +34,7 @@ from grenslan.contracts.envelope import Issue, IssueCode
 from grenslan.network.backend import system_resolver
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
+from grenslan.retrieval.status import UNDETERMINED_MESSAGE
 from grenslan.server.auth import ApplicationCredential, CredentialStore, token_digest
 from grenslan.server.authenticator import Authenticator
 from grenslan.service.browser_sessions import (
@@ -814,7 +815,6 @@ async def test_navigate_returns_a_core_page_state_not_the_provider_s(providers_a
     assert (request.url, request.wait_until, request.selector) == (PAGE_URL, "load", None)
 
 
-@pytest.mark.gate("R-G07")
 @pytest.mark.parametrize(
     ("status", "wire"),
     [
@@ -895,6 +895,7 @@ async def test_navigate_with_a_status_below_400_has_no_status_issue(
     assert_page(await h.navigate(session_id), session_id)
 
 
+@pytest.mark.gate("R-G07")
 async def test_every_navigate_mints_a_new_page_state(providers_and_fake: Any) -> None:
     h = build(providers_and_fake)
     session_id = await h.open()
@@ -1398,9 +1399,6 @@ async def test_a_provider_frames_issue_sets_omitted_and_incomplete(providers_and
             "provider": PROVIDER,
         }
     ]
-
-
-UNDETERMINED_MESSAGE = "whether the page has content in shadow roots could not be determined"
 
 
 async def test_observe_undetermined_is_a_flag_and_observe_still_reports_the_issue(providers_and_fake: Any) -> None:

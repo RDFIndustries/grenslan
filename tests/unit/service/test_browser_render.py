@@ -763,6 +763,28 @@ async def test_unrelated_issue_with_status_like_words_is_kept(tmp_path: Path) ->
         r.nothing_open()
 
 
+async def test_a_provider_issue_equal_to_the_status_issue_is_kept_when_a_challenge_clears(tmp_path: Path) -> None:
+    """The core drops its own status issue by identity, not by equality: a provider issue equal to it in every field
+    is the provider's, so exactly one copy remains once the challenge clears."""
+    same = pc.Issue("access_restricted", "the page answered HTTP 403, which restricts access")
+    async with rig(tmp_path) as r:
+        r.fake.http_status = 403
+        r.fake.navigate_issues = (same,)
+        r.fake.pages = [(CHALLENGE, "Checking your browser"), (PAGE, "Made by script")]
+        answer = await r.render(challenge_wait_ms=5_000)
+        assert answer.conditions == ("challenge_encountered", "challenge_cleared")
+        assert [issue.to_wire() for issue in answer.issues] == [
+            {
+                "code": "access_restricted",
+                "message": "the page answered HTTP 403, which restricts access",
+                "retryable": False,
+                "provider": PROVIDER,
+            }
+        ]
+        assert answer.outcome == "partial"
+        r.nothing_open()
+
+
 @pytest.mark.parametrize("status", [403, 503])
 async def test_a_challenge_that_does_not_clear_is_answered_by_the_challenge_alone(tmp_path: Path, status: int) -> None:
     """A challenge that does not clear is the item's only issue, whatever status served it."""

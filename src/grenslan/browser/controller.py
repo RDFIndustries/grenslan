@@ -256,7 +256,6 @@ ELEMENT_GROUP = "grenslan-elements"
 # browser drops a detached session's objects anyway.
 CDP_CLEANUP_S = 1.0
 UNOBSERVED_MESSAGE = "content in frames or shadow roots was not observed"
-UNDETERMINED_MESSAGE = "whether the page has content in shadow roots could not be determined"
 # The screenshot is staged in chunks of this many bytes; the DOM goes in slices of DOM_SLICE_UNITS units.
 STAGE_CHUNK_BYTES = 64 * 1024
 DOM_FAILED_MESSAGE = "the dom could not be serialized"

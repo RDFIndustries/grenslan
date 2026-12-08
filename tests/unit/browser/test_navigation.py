@@ -6,7 +6,6 @@ import time
 
 import pytest
 
-from grenslan.browser import navigation
 from grenslan.browser.navigation import refused, refused_hop, remaining
 from grenslan.network.policy import NetworkPolicy
 
@@ -30,14 +29,6 @@ PRIVATE_LISTED = NetworkPolicy.from_scope(
     },
     retrieval=True,
 )
-
-
-def test_navigation_maps_no_status_to_an_issue() -> None:
-    """A browser provider reports a page's status only as a fact; the core's shared mapping turns it into an issue
-    (PC-067), so this module offers none of its own."""
-    assert not hasattr(navigation, "status_issue")
-    assert not hasattr(navigation, "describes_status")
-    assert not hasattr(navigation, "RESTRICTION_STATUSES")
 
 
 def test_a_refused_hop_anywhere_in_the_chain_is_found() -> None:

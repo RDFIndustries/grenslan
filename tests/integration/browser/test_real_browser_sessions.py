@@ -61,13 +61,14 @@ from test_browser_provider import (
     worker_of,
 )
 
-from grenslan.browser.controller import CDP_CLEANUP_S, UNDETERMINED_MESSAGE
+from grenslan.browser.controller import CDP_CLEANUP_S
 from grenslan.browser.engine import ChromiumEngine
 from grenslan.browser.provider import BrowserProvider
 from grenslan.config.provider_config import ProviderConfig, validate_provider_config
 from grenslan.providers import contract as pc
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.runtime import ProviderSet
+from grenslan.retrieval.status import UNDETERMINED_MESSAGE
 from grenslan.search.cursors import Owner
 from grenslan.service.artifact_tools import ArtifactGetHandler
 from grenslan.service.artifacts import ArtifactSettings, ArtifactStore

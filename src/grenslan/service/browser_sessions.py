@@ -140,7 +140,7 @@ from typing import Any, Literal, cast
 
 import anyio
 
-from grenslan.browser.controller import DEFAULT_MAX_DOWNLOADS_PER_ACTION, UNDETERMINED_MESSAGE
+from grenslan.browser.controller import DEFAULT_MAX_DOWNLOADS_PER_ACTION
 from grenslan.browser.profiles import profile_from_config
 from grenslan.config.provider_config import ProviderConfig
 from grenslan.contracts.envelope import Issue, IssueCode, Status
@@ -148,7 +148,7 @@ from grenslan.providers import contract as pc
 from grenslan.providers.effects import encode_effect_handle
 from grenslan.providers.runtime import ProviderSet
 from grenslan.retrieval.challenges import detect_challenge
-from grenslan.retrieval.status import page_status_issue
+from grenslan.retrieval.status import UNDETERMINED_MESSAGE, page_status_issue
 from grenslan.search.cursors import Owner, owner_of
 from grenslan.service.artifacts import ArtifactStore, CaptureFacts
 from grenslan.service.browser_capture import OUTPUT_MEDIA_TYPES, OUTPUT_ORDER, CaptureStaging, StagingRefused
