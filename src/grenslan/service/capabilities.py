@@ -19,6 +19,13 @@ When ``browser_interact`` is visible, the caller also gets the capability
 ``browser_authenticate`` permission and the profile allows it, otherwise
 ``disabled``. It can also be requested by that name.
 
+When ``web_open`` is visible, the caller also gets ``browser.render`` (the
+``browser_render`` permission, allowed by the profile), ``browser.challenge``
+(the ``browser_challenge`` permission, allowed by the profile, and an operator
+challenge policy other than ``refuse``) and ``web_open.auto_render`` (the
+operator allows automatic rendering and ``browser.render`` is enabled). Each is
+``enabled`` or ``disabled`` and can also be requested by name.
+
 Tools the caller cannot see are omitted. Requested by name, they are reported
 as ``disabled`` with no further detail, so the response reveals no more than
 an invocation would; unknown names are ``unsupported``. Provider instance and
@@ -33,16 +40,22 @@ from typing import Any, get_args
 
 from grenslan import __version__
 from grenslan.config.provider_config import ProviderConfig
+from grenslan.config.retrieval_settings import RetrievalSettings, retrieval_settings
 from grenslan.contracts.envelope import Issue, Status
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.providers.contract import Format
 from grenslan.providers.registry import capability_family
 from grenslan.providers.runtime import ProviderSet
 from grenslan.service.dispatch import Invocation, ToolOutcome
-from grenslan.service.profiles import AUTHENTICATE_PERMISSION
+from grenslan.service.profiles import AUTHENTICATE_PERMISSION, CHALLENGE_PERMISSION, RENDER_PERMISSION
 
 AUTHENTICATE_CAPABILITY = "browser.authenticate"
+RENDER_CAPABILITY = "browser.render"
+CHALLENGE_CAPABILITY = "browser.challenge"
+AUTO_RENDER_CAPABILITY = "web_open.auto_render"
+_RETRIEVAL_CAPABILITIES = (RENDER_CAPABILITY, CHALLENGE_CAPABILITY, AUTO_RENDER_CAPABILITY)
 _INTERACT = "browser_interact"
+_WEB_OPEN = "web_open"
 _FORMAT_ORDER = {name: index for index, name in enumerate(get_args(Format))}
 _DEGRADED = "a provider for this function is degraded; results may be incomplete"
 ASYNC_SUPPORTED = (
@@ -61,7 +74,9 @@ _LIMITS = {
 def public_limits(config: ProviderConfig) -> dict[str, int]:
     """The operator's global limits that a consumer may plan around."""
     limits = config.data["limits"]
-    return {public: int(limits[name]) for public, name in _LIMITS.items()}
+    reported = {public: int(limits[name]) for public, name in _LIMITS.items()}
+    reported["max_batch_items"] = retrieval_settings(config).max_batch_urls
+    return reported
 
 
 class CapabilitiesHandler:
@@ -76,11 +91,13 @@ class CapabilitiesHandler:
         limits: Mapping[str, int],
         notes: Mapping[str, Callable[[], str]] | None = None,
         asynchronous: frozenset[str] = frozenset(),
+        retrieval: RetrievalSettings | None = None,
     ) -> None:
         """``requirements`` maps every implemented tool to the provider capabilities it needs (empty for core tools).
 
         ``notes`` adds a service-level statement to an enabled tool's limitations, read at each call.
         ``asynchronous`` names the tools that accept ``execution.mode: "async"`` in this deployment.
+        ``retrieval`` holds the operator's web acquisition settings; the defaults apply when omitted.
         """
         if "capabilities_get" not in requirements:
             raise ValueError("requirements must declare capabilities_get, as for every implemented tool")
@@ -95,6 +112,7 @@ class CapabilitiesHandler:
         self._limits = dict(limits)
         self._notes = dict(notes or {})
         self._asynchronous = asynchronous
+        self._retrieval = retrieval or RetrievalSettings()
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         return ()
@@ -107,11 +125,15 @@ class CapabilitiesHandler:
             entries = [self._entry(tool) for tool in visible]
             if _INTERACT in visible:
                 entries.append(self._authenticate_entry(invocation))
+            if _WEB_OPEN in visible:
+                entries += [self._retrieval_entry(name, invocation) for name in _RETRIEVAL_CAPABILITIES]
         else:
             entries = []
             for name in dict.fromkeys(requested):
                 if name == AUTHENTICATE_CAPABILITY:
                     entries.append(self._authenticate_entry(invocation))
+                elif name in _RETRIEVAL_CAPABILITIES:
+                    entries.append(self._retrieval_entry(name, invocation))
                 elif name in visible:
                     entries.append(self._entry(name))
                 elif name in self._tools:
@@ -134,6 +156,20 @@ class CapabilitiesHandler:
         permissions = invocation.context.permissions
         holds = AUTHENTICATE_PERMISSION in permissions and AUTHENTICATE_PERMISSION in self._profile
         return {"name": AUTHENTICATE_CAPABILITY, "status": "enabled" if holds else "disabled"}
+
+    def _retrieval_entry(self, name: str, invocation: Invocation) -> dict[str, Any]:
+        """Whether browser rendering, challenge waiting or automatic rendering applies to this caller."""
+        renders = self._holds(invocation, RENDER_PERMISSION)
+        if name == CHALLENGE_CAPABILITY:
+            enabled = self._holds(invocation, CHALLENGE_PERMISSION) and self._retrieval.challenges != "refuse"
+        elif name == AUTO_RENDER_CAPABILITY:
+            enabled = renders and self._retrieval.auto_render
+        else:
+            enabled = renders
+        return {"name": name, "status": "enabled" if enabled else "disabled"}
+
+    def _holds(self, invocation: Invocation, permission: str) -> bool:
+        return permission in invocation.context.permissions and permission in self._profile
 
     def advertised(self, tool: str) -> bool:
         """Whether ``tool`` is implemented and not ``disabled``: an enabled instance declares all it needs.

@@ -8,7 +8,10 @@ from grenslan.contracts.registry import ToolRegistry
 from grenslan.service.profiles import (
     ALWAYS_AVAILABLE,
     AUTHENTICATE_PERMISSION,
+    CHALLENGE_PERMISSION,
+    PERMISSION_NAMES,
     PROFILES,
+    RENDER_PERMISSION,
     UnknownProfileError,
     profile_tools,
 )
@@ -27,6 +30,23 @@ BROWSER = {
 }  # fmt: skip
 
 
+PERMISSIONS = {AUTHENTICATE_PERMISSION, RENDER_PERMISSION, CHALLENGE_PERMISSION}
+
+
+def test_render_and_challenge_permissions_in_advanced_and_full_only() -> None:
+    assert (RENDER_PERMISSION, CHALLENGE_PERMISSION) == ("browser_render", "browser_challenge")
+    assert {RENDER_PERMISSION, CHALLENGE_PERMISSION} <= PERMISSION_NAMES
+    for name in ("advanced", "full"):
+        assert {RENDER_PERMISSION, CHALLENGE_PERMISSION} <= PROFILES[name]
+    for name in ("basic", "technical"):
+        assert not {RENDER_PERMISSION, CHALLENGE_PERMISSION} & PROFILES[name]
+
+
+def test_a_custom_profile_may_list_the_render_and_challenge_permissions() -> None:
+    tools = profile_tools("custom", custom=["web_open", RENDER_PERMISSION, CHALLENGE_PERMISSION])
+    assert {RENDER_PERMISSION, CHALLENGE_PERMISSION} <= tools
+
+
 def test_capability_and_operation_tools_are_outside_research_profiles() -> None:
     assert {"capabilities_get", "operation_status", "operation_results", "operation_cancel"} == ALWAYS_AVAILABLE
 
@@ -40,12 +60,12 @@ def test_technical_profile() -> None:
 
 
 def test_advanced_profile() -> None:
-    expected = BASIC_RESEARCH | TECHNICAL_ADDITIONS | BROWSER | ALWAYS_AVAILABLE | {AUTHENTICATE_PERMISSION}
+    expected = BASIC_RESEARCH | TECHNICAL_ADDITIONS | BROWSER | ALWAYS_AVAILABLE | PERMISSIONS
     assert profile_tools("advanced") == expected
 
 
 def test_full_profile_is_every_registry_tool() -> None:
-    assert profile_tools("full") == set(ToolRegistry.load().tool_names) | {AUTHENTICATE_PERMISSION}
+    assert profile_tools("full") == set(ToolRegistry.load().tool_names) | PERMISSIONS
 
 
 def test_profile_names() -> None:

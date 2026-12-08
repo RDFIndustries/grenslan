@@ -28,14 +28,22 @@ _BROWSER = frozenset({
 AUTHENTICATE_PERMISSION = "browser_authenticate"
 """A permission that is not a tool: supplying user logins to a browser session and typing them (TC-059)."""
 
-PERMISSION_NAMES = frozenset({AUTHENTICATE_PERMISSION})
+RENDER_PERMISSION = "browser_render"
+"""A permission that is not a tool: having a page rendered in a browser, including by route auto (TC-062)."""
+
+CHALLENGE_PERMISSION = "browser_challenge"
+"""A permission that is not a tool: letting a browser render wait out a bot-detection check (TC-063)."""
+
+_PERMISSIONS = frozenset({AUTHENTICATE_PERMISSION, RENDER_PERMISSION, CHALLENGE_PERMISSION})
+
+PERMISSION_NAMES = _PERMISSIONS
 """Permission names a credential, scope or profile may list besides tool names."""
 
 PROFILES: dict[str, frozenset[str]] = {
     "basic": _BASIC | ALWAYS_AVAILABLE,
     "technical": _BASIC | _TECHNICAL | ALWAYS_AVAILABLE,
-    "advanced": _BASIC | _TECHNICAL | _BROWSER | {AUTHENTICATE_PERMISSION} | ALWAYS_AVAILABLE,
-    "full": _BASIC | _TECHNICAL | _BROWSER | {AUTHENTICATE_PERMISSION} | ALWAYS_AVAILABLE,
+    "advanced": _BASIC | _TECHNICAL | _BROWSER | _PERMISSIONS | ALWAYS_AVAILABLE,
+    "full": _BASIC | _TECHNICAL | _BROWSER | _PERMISSIONS | ALWAYS_AVAILABLE,
 }
 
 

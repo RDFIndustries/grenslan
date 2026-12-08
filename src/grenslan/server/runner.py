@@ -30,6 +30,7 @@ import uvicorn
 
 from grenslan.config.loader import ConfigLoadError, LoadProblem, load_provider_config_file
 from grenslan.config.provider_config import ProviderConfig
+from grenslan.config.retrieval_settings import retrieval_settings
 from grenslan.config.secrets import SecretStore, SecretUnavailable
 from grenslan.config.service_config import (
     PROVIDER_CONFIG_VARIABLE,
@@ -271,6 +272,7 @@ async def run_service(
                     "artifact_release": release_note,
                 },
                 asynchronous=ASYNC_TOOLS,
+                retrieval=retrieval_settings(validated.providers),
             )
             search_settings = {
                 "providers": providers,

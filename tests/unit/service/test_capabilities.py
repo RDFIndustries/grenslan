@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 from typing import Any
@@ -10,6 +11,7 @@ import pytest
 
 from grenslan import __version__
 from grenslan.config.provider_config import validate_provider_config
+from grenslan.config.retrieval_settings import RetrievalSettings
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.network.backend import system_resolver
 from grenslan.providers.contract import CapabilityDeclaration
@@ -21,7 +23,7 @@ from grenslan.service.browser_tools import observation_note
 from grenslan.service.capabilities import ASYNC_SUPPORTED, CapabilitiesHandler, public_limits
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ArgumentLimits, DispatchKind, ToolDispatcher
-from grenslan.service.profiles import profile_tools
+from grenslan.service.profiles import CHALLENGE_PERMISSION, RENDER_PERMISSION, profile_tools
 
 from fixture_providers import (
     FixtureBehaviour,
@@ -67,6 +69,7 @@ async def capabilities(
     implemented: tuple[str, ...] = SEARCH_TOOLS,
     notes: dict[str, Any] | None = None,
     asynchronous: frozenset[str] = frozenset(),
+    retrieval: RetrievalSettings | None = None,
 ) -> dict[str, Any]:
     handler = CapabilitiesHandler(
         registry=REGISTRY,
@@ -77,6 +80,7 @@ async def capabilities(
         limits=public_limits(config),
         notes=notes,
         asynchronous=asynchronous,
+        retrieval=retrieval,
     )
     handlers: dict[str, Any] = {"capabilities_get": handler}
     for tool in implemented:
@@ -117,6 +121,7 @@ async def test_reports_service_identity_profile_and_limits() -> None:
         "max_download_bytes": limits["max_download_bytes"],
         "max_timeout_ms": limits["timeout_ms"],
         "max_concurrency": limits["max_concurrency"],
+        "max_batch_items": 10,
     }
 
 
@@ -284,7 +289,7 @@ async def test_tools_outside_the_profile_are_omitted() -> None:
     entries = by_name(await capabilities(providers, config, profile="basic"))
     assert "document_read" not in entries
     assert "web_search" in entries
-    assert set(entries) <= profile_tools("basic")
+    assert {name for name in entries if "." not in name} <= profile_tools("basic")
 
 
 async def test_requested_tools_are_reported_in_order_without_revealing_authorization() -> None:
@@ -495,3 +500,60 @@ async def test_browser_authenticate_can_be_requested_by_name() -> None:
     arguments = {"tools": ["browser.authenticate"]}
     entries = by_name(await capabilities(providers, config, caller=holder, arguments=arguments))
     assert entries == {"browser.authenticate": {"name": "browser.authenticate", "status": "enabled"}}
+
+
+def retrieval_with(**changes: Any) -> RetrievalSettings:
+    return dataclasses.replace(RetrievalSettings(), **changes)
+
+
+async def test_limits_report_max_batch_items() -> None:
+    providers, _ = await providers_for(FixtureSet(), "primary")
+    data = fixture_config("primary")
+    data["retrieval"] = {"max_batch_urls": 4}
+    registry = ImplementationRegistry([FixtureSet().implementation()])
+    config = validate_provider_config(data, registry.specs())
+    result = await capabilities(providers, config)
+    assert result["limits"]["max_batch_items"] == 4
+
+
+async def test_capabilities_report_render_challenge_and_auto_render() -> None:
+    providers, config = await providers_for(FixtureSet(), "primary")
+    entries = by_name(
+        await capabilities(
+            providers, config, profile="basic", caller=context(frozenset({"web_open", "capabilities_get"}))
+        )
+    )
+    for name in ("browser.render", "browser.challenge", "web_open.auto_render"):
+        assert entries[name] == {"name": name, "status": "disabled"}
+    holder = context(EVERYTHING | {RENDER_PERMISSION, CHALLENGE_PERMISSION})
+    passive = retrieval_with(challenges="allow_passive")
+    entries = by_name(await capabilities(providers, config, profile="advanced", caller=holder, retrieval=passive))
+    for name in ("browser.render", "browser.challenge", "web_open.auto_render"):
+        assert entries[name] == {"name": name, "status": "enabled"}
+
+
+async def test_browser_challenge_is_disabled_while_the_operator_policy_refuses_challenges() -> None:
+    providers, config = await providers_for(FixtureSet(), "primary")
+    holder = context(EVERYTHING | {RENDER_PERMISSION, CHALLENGE_PERMISSION})
+    entries = by_name(await capabilities(providers, config, profile="advanced", caller=holder))
+    assert entries["browser.challenge"]["status"] == "disabled"
+    assert entries["browser.render"]["status"] == "enabled"
+
+
+async def test_auto_render_needs_the_setting_and_render_for_the_caller() -> None:
+    providers, config = await providers_for(FixtureSet(), "primary")
+    holder = context(EVERYTHING | {RENDER_PERMISSION})
+    off = retrieval_with(auto_render=False)
+    entries = by_name(await capabilities(providers, config, profile="advanced", caller=holder, retrieval=off))
+    assert entries["web_open.auto_render"]["status"] == "disabled"
+    assert entries["browser.render"]["status"] == "enabled"
+    entries = by_name(await capabilities(providers, config, profile="advanced", caller=context(EVERYTHING)))
+    assert entries["web_open.auto_render"]["status"] == "disabled"
+
+
+async def test_render_entries_can_be_requested_by_name() -> None:
+    providers, config = await providers_for(FixtureSet(), "primary")
+    holder = context(EVERYTHING | {RENDER_PERMISSION})
+    arguments = {"tools": ["browser.render"]}
+    entries = by_name(await capabilities(providers, config, caller=holder, arguments=arguments))
+    assert entries == {"browser.render": {"name": "browser.render", "status": "enabled"}}
