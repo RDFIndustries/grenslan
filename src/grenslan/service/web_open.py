@@ -76,7 +76,15 @@ from grenslan.service.browser_tools import BrowserScopes
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.execution import LEDGER, InvocationBudget, cancellation_outcome
 from grenslan.service.profiles import CHALLENGE_PERMISSION, RENDER_PERMISSION
-from grenslan.service.web_open_route import ChallengeGate, Escalate, RouteChoice, Stay, escalation, initial_route
+from grenslan.service.web_open_route import (
+    CHALLENGE_STATUS_ISSUES,
+    ChallengeGate,
+    Escalate,
+    RouteChoice,
+    Stay,
+    escalation,
+    initial_route,
+)
 
 __all__ = ["HttpItem", "WebOpenHandler", "challenge_failure_item", "discard_http", "keep_http", "open_http"]
 
@@ -408,7 +416,8 @@ def challenge_failure_item(
 # The tool
 
 _ANSWERED = frozenset({"completed", "partial"})
-_CHALLENGE_STATUSES = frozenset({403, 503})
+# The non-2xx statuses whose marked response is a challenge refusal or escalation, not a status failure (TC-063).
+_CHALLENGE_STATUSES = frozenset(CHALLENGE_STATUS_ISSUES)
 # What a render delivers: the DOM as the original (with its capture's metadata), its text inline and a screenshot.
 _RENDER_PRODUCES = frozenset({"original", "metadata", "text", "image"})
 _INLINE_ELSE = frozenset({"artifact", "inline_base64"})

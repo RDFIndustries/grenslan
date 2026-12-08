@@ -41,7 +41,7 @@ asserts = "route: browser and render: true without browser_render fail unauthori
 
 [[R-G03.negative]]
 test = "tests/integration/browser/test_web_open_gates.py::test_refusals_rate_limits_outages_and_tls_failures_never_escalate"
-asserts = "for a caller holding browser_render, auto never renders a plain 403, a plain 503, a 401, a 429 or a TLS identity failure: one HTTP attempt each and no browser session"
+asserts = "for a caller holding browser_render, auto never renders a plain 403, a plain 503, a 401, a 429 or a TLS identity failure: no browser session; the 403 and 401 get one HTTP attempt, the 503 and the 429 are retried twice, and the 503 page is published partial with retrieval_failed and retried:2"
 
 [[R-G03.negative]]
 test = "tests/integration/browser/test_web_open_gates.py::test_under_refuse_every_challenge_fails_access_restricted_and_publishes_nothing"
@@ -50,6 +50,10 @@ asserts = "under the operator setting refuse, a marked 200 page and a 403 marked
 [[R-G03.negative]]
 test = "tests/integration/browser/test_web_open_gates.py::test_a_challenge_is_passed_only_when_every_layer_allows_it"
 asserts = "without browser_challenge, without the request's pass, on route: http, and for a plain 403 no challenge escalates and no browser session is created; a challenge that never clears fails access_restricted and publishes nothing"
+
+[[R-G03.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_a_body_marked_403_challenge_escalates_under_allow_passive"
+asserts = "a 403 marked only in its body is detected from the refused body's inspection prefix: without pass it fails access_restricted with the challenge record, no artifact and no browser session; with pass under allow_passive the cleared page is returned without the challenge page's 403 issue and the challenge page is never published"
 
 [[R-G03.negative]]
 test = "tests/integration/browser/test_web_open_gates.py::test_cache_only_and_revalidate_fetch_nothing_on_either_route"
@@ -78,6 +82,26 @@ asserts = "a caller without browser_render is refused on every item of a browser
 [[R-G04.negative]]
 test = "tests/integration/browser/test_web_open_gates.py::test_search_snippets_are_discovery_and_only_web_open_captures"
 asserts = "a search snippet carries no capture and the source is not fetched by the search; the captured bytes do not contain the snippet"
+
+[[R-G04.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_a_missing_page_is_published_partial_on_both_routes_alike"
+asserts = "a 404 is never completed and never retried: on route: http and route: browser the page is published and the item is partial with the one non-retryable retrieval_failed issue naming 404"
+
+[[R-G04.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_a_long_retry_after_is_returned_not_waited"
+asserts = "a 429 whose Retry-After is longer than the deadline is not retried or waited for: it fails rate_limited at once after one request, carrying retry_after_ms; a 429 whose Retry-After fits is retried only after waiting that long"
+
+[[R-G04.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_a_rate_limited_render_keeps_the_page_and_its_retry_after"
+asserts = "a rendered 429 is never completed: it is partial rate_limited with the page's Retry-After as retry_after_ms; a Retry-After longer than the deadline causes no reload"
+
+[[R-G04.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_route_browser_with_render_false_is_invalid"
+asserts = "route: browser with render: false is invalid_request over REST and MCP, also for a caller without browser_render; nothing is fetched and no browser session is created"
+
+[[R-G04.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_a_batch_of_always_failing_items_ends_within_the_deadline"
+asserts = "three always-502 items retried at once under max_retries 50 end within the call's one 3 s deadline: each is answered partial with its last 502 page, a retryable retrieval_failed issue and retried:<n>, and none retries past the deadline"
 
 [R-G05]
 title = "Authorized fixed and randomized-approved profiles remain consistent within session lifetime; different independently created sessions maintain isolated identity and state; unsupported options explicit"
@@ -132,12 +156,16 @@ test = "tests/integration/browser/test_browser_navigation.py::test_an_invalid_se
 asserts = "a selector the browser cannot parse fails invalid_request with a fixed message and no page"
 
 [[R-G06.negative]]
-test = "tests/integration/browser/test_browser_navigation.py::test_a_restricted_status_is_access_restricted"
-asserts = "a final HTTP 403 is never completed: the page is returned partial with an access_restricted issue"
+test = "tests/integration/browser/test_browser_navigation.py::test_a_restricted_status_is_reported_as_a_fact"
+asserts = "the browser provider adds no issue of its own for a final HTTP 403: it reports the page with http_status 403 and no Retry-After, and the core maps the status"
 
 [[R-G06.negative]]
-test = "tests/integration/browser/test_browser_navigation.py::test_an_error_status_is_retrieval_failed"
-asserts = "a final HTTP 404 is never completed: the page is returned partial with a retrieval_failed issue naming 404"
+test = "tests/integration/browser/test_browser_navigation.py::test_an_error_status_is_reported_as_a_fact"
+asserts = "the browser provider adds no issue of its own for a final HTTP 404: it reports the page with http_status 404, and the core maps the status"
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_navigate_maps_a_page_s_final_status_to_its_issue"
+asserts = "browser_navigate never answers a 401, 403, 404, 429 or 503 page completed: each is partial with the one issue the TC-062 table maps its status to, a 429 carries its Retry-After as retry_after_ms, and each page is requested once"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_navigation.py::test_a_refused_destination_is_access_restricted"

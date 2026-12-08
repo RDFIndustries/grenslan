@@ -46,7 +46,7 @@ from typing import Any
 import pytest
 from deployment_fixtures import Deployment
 from test_browser_provider import FORBIDDEN, ORIGIN, PORT, Lab, browser_settings, in_lab, lab_secrets
-from web_open_fixtures import LARGE_BYTES, SCRIPTED, STATIC, install
+from web_open_fixtures import LARGE_BYTES, NOT_FOUND, SCRIPTED, STATIC, install
 
 from grenslan.browser import provider as browser_provider
 from grenslan.browser.provider import BrowserProvider
@@ -136,7 +136,9 @@ def recorded_browser(recorder: Recorder) -> Implementation:
     return dataclasses.replace(base, factory=create)
 
 
-def provider_config(*, retrieval: dict[str, Any] | None, browser: bool) -> dict[str, Any]:
+def provider_config(
+    *, retrieval: dict[str, Any] | None, browser: bool, direct_limits: dict[str, Any] | None = None
+) -> dict[str, Any]:
     data = fixture_config("primary")
     data["network_scopes"]["lab_sources"] = {
         "public_web": False,
@@ -160,7 +162,7 @@ def provider_config(*, retrieval: dict[str, Any] | None, browser: bool) -> dict[
         "enabled": True,
         "network_scope": "lab_sources",
         "disclosure_scope": "lab_pages",
-        "limits": {},
+        "limits": direct_limits or {},
     }
     data["routing"]["retrieval"] = ["direct"]
     if browser:
@@ -244,8 +246,12 @@ async def deployed(
     retrieval: dict[str, Any] | None = None,
     browser: bool = True,
     search: tuple[Discovery, ...] = (),
+    direct_limits: dict[str, Any] | None = None,
 ) -> AsyncIterator[Gate]:
-    """The service started from files in the lab, serving until the block ends."""
+    """The service started from files in the lab, serving until the block ends.
+
+    ``direct_limits`` are the direct HTTP instance's own ``limits``; without them it takes the global ones.
+    """
     install(lab.server.routes)
     recorder = Recorder()
     async with AsyncExitStack() as stack:
@@ -258,7 +264,7 @@ async def deployed(
         if browser:
             implementations.append(recorded_browser(recorder))
         deployment = Deployment(work, fixtures, ("primary",), implementations=implementations)
-        deployment.write_providers(provider_config(retrieval=retrieval, browser=browser))
+        deployment.write_providers(provider_config(retrieval=retrieval, browser=browser, direct_limits=direct_limits))
         deployment.write(
             service_data(
                 credentials=credentials(),
@@ -633,7 +639,7 @@ def test_cache_only_and_revalidate_fetch_nothing_on_either_route() -> None:
 
 @pytest.mark.gate("R-G03")
 def test_under_refuse_every_challenge_fails_access_restricted_and_publishes_nothing() -> None:
-    """Under the default operator setting ``refuse``, a marked 200 page and a 403 marked only by its header fail
+    """Under the default operator setting ``refuse``, a marked 200 page and a 403 marked by its header fail
     ``access_restricted`` on ``auto`` without a browser, even for a caller holding every permission who asks
     for ``pass``; ``route: browser`` meets the marker in the rendered page and refuses it. Each item carries
     a capture recording the challenge, with no artifact and no content; nothing is published. A page with a
@@ -708,8 +714,8 @@ def test_under_refuse_every_challenge_fails_access_restricted_and_publishes_noth
 @pytest.mark.gate("R-G03")
 def test_a_challenge_is_passed_only_when_every_layer_allows_it() -> None:
     """Under ``allow_passive``, a caller holding ``browser_challenge`` who asks for ``pass`` gets, on ``auto``, the
-    page a self-clearing challenge shows after it clears, from a marked 200 page and from a 403 marked only by
-    its header, recorded as ``auto_escalated:challenge``; the challenge page itself is never returned. A caller
+    page a self-clearing challenge shows after it clears, from a marked 200 page and from a 403 marked by its
+    header, recorded as ``auto_escalated:challenge``; the challenge page itself is never returned. A caller
     without ``browser_challenge``, a request that does not ask, ``route: http``, and a plain 403 never escalate;
     a challenge that never clears fails ``access_restricted`` at the end of the wait."""
 
@@ -823,6 +829,68 @@ def test_a_cleared_403_challenge_reports_only_the_page_it_returns() -> None:
     assert "challenge_cleared" in item["conditions"]
     assert SHADOW in item["conditions"]
     assert item["issues"] == [], item
+
+
+@pytest.mark.gate("R-G03")
+def test_a_body_marked_403_challenge_escalates_under_allow_passive() -> None:
+    """A 403 marked only in its body, with no challenge header, is found in the refused body's inspection prefix:
+    under ``allow_passive`` a caller holding ``browser_challenge`` who asks for ``pass`` gets the page shown once the
+    challenge clears, recorded as ``auto_escalated:challenge``, without the challenge page's 403 issue. Without
+    ``pass`` the same response fails ``access_restricted`` over direct HTTP with the challenge record, no artifact
+    and no browser session. The refused body itself is never published."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        settings = {"challenges": "allow_passive", "challenge_wait_ms": 4000}
+        async with deployed(lab, retrieval=settings) as gate:
+            published = gate.published()
+            before = gate.sessions()
+            unasked = await gate.open("challenger", url=f"{ORIGIN}/body-challenge-403")
+            unasked_sessions = gate.sessions() - before
+            unasked_published = gate.published() - published
+            passed = await gate.open(
+                "challenger", url=f"{ORIGIN}/body-challenge-403", challenges="pass", representation="text", via="mcp"
+            )
+            return {
+                "unasked": unasked,
+                "passed": passed,
+                "unasked_sessions": unasked_sessions,
+                "unasked_published": unasked_published,
+                "passed_sessions": gate.sessions() - before - unasked_sessions,
+                "dom": await gate.artifact("challenger", item_of(passed)["artifacts"][0]["uri"]),
+                "requests": gate.count("/body-challenge-403"),
+            }
+
+    result = in_lab(scenario)
+    unasked = item_of(result["unasked"])
+    assert unasked["status"] == "failed"
+    assert unasked["codes"] == ["access_restricted"]
+    assert "challenges: pass" in messages(unasked)
+    assert unasked["method"] == "http"
+    assert unasked["conditions"] == CHALLENGE_RECORD
+    assert unasked["artifacts"] == []
+    assert unasked["content"] == []
+    assert result["unasked_sessions"] == 0
+    assert result["unasked_published"] == 0
+
+    passed = item_of(result["passed"])
+    assert result["passed"]["status"] == "completed", result["passed"]
+    assert passed["status"] == "completed"
+    assert passed["issues"] == []
+    assert passed["method"] == "browser"
+    assert passed["capture"]["final_url"] == f"{ORIGIN}/cleared"
+    assert passed["conditions"] == [
+        "auto_escalated:challenge",
+        "redirected",
+        SHADOW,
+        "challenge_encountered",
+        "challenge_cleared",
+    ]
+    assert any("Welcome through" in text for text in passed["content"])
+    assert b"Welcome through" in result["dom"]
+    assert detect_challenge({}, result["dom"], limit=len(result["dom"])) == ()
+    assert result["passed_sessions"] == 1
+    # One HTTP request for each item, and the browser's request of the escalated one; a refusal is never retried.
+    assert result["requests"] == 3
 
 
 # R-G04: batches, partial failures and the shared budget
@@ -1042,3 +1110,250 @@ def test_search_snippets_are_discovery_and_only_web_open_captures() -> None:
     assert capture["cache_status"] == "live"
     assert result["bytes"] == STATIC
     assert SNIPPET.encode() not in result["bytes"]
+
+
+# R-G04: HTTP statuses, retries and route validation on both routes
+
+
+@pytest.mark.gate("R-G04")
+def test_a_flaky_503_is_retried_on_http_and_records_it() -> None:
+    """A source that answers 503 once and then the page is retried by the direct HTTP provider, over REST and over
+    MCP: the item is ``completed`` with the page's bytes and its capture records ``retried:1``; the 503 page is
+    not published and no browser is used."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab) as gate:
+            before = gate.sessions()
+            published = gate.published()
+            rest = await gate.open("plain", url=f"{ORIGIN}/flaky-503?via=rest", route="http")
+            mcp = await gate.open("renderer", url=f"{ORIGIN}/flaky-503?via=mcp", via="mcp")
+            return {
+                "rest": rest,
+                "mcp": mcp,
+                "bytes": await gate.artifact("plain", item_of(rest)["artifacts"][0]["uri"]),
+                "published": gate.published() - published,
+                "sessions": gate.sessions() - before,
+                "requests": [gate.count(f"/flaky-503?via={via}") for via in ("rest", "mcp")],
+            }
+
+    result = in_lab(scenario)
+    for name in ("rest", "mcp"):
+        envelope = result[name]
+        assert envelope["status"] == "completed", envelope
+        item = item_of(envelope)
+        assert item["status"] == "completed"
+        assert item["issues"] == []
+        assert item["method"] == "http"
+        assert item["conditions"] == ["retried:1"]
+        (artifact,) = item["artifacts"]
+        assert artifact["sha256"] == sha256(STATIC)
+    assert result["bytes"] == STATIC
+    # Only the page answered after the retry is published, one for each item.
+    assert result["published"] == 2
+    assert result["requests"] == [2, 2]
+    assert result["sessions"] == 0
+
+
+@pytest.mark.gate("R-G04")
+def test_a_flaky_503_is_retried_on_the_browser_route() -> None:
+    """On ``route: browser`` a page that answered 503 is reloaded in the same transient session: the item is
+    ``completed`` with the page shown after the reload and its capture records ``retried:1``."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab) as gate:
+            before = gate.sessions()
+            rendered = await gate.open(
+                "renderer", url=f"{ORIGIN}/flaky-503?via=browser", route="browser", representation="text", via="mcp"
+            )
+            return {
+                "rendered": rendered,
+                "dom": await gate.artifact("renderer", item_of(rendered)["artifacts"][0]["uri"]),
+                "sessions": gate.sessions() - before,
+                "requests": gate.count("/flaky-503?via=browser"),
+            }
+
+    result = in_lab(scenario)
+    assert result["rendered"]["status"] == "completed", result["rendered"]
+    item = item_of(result["rendered"])
+    assert item["status"] == "completed"
+    assert item["issues"] == []
+    assert item["method"] == "browser"
+    assert item["conditions"] == ["retried:1", SHADOW]
+    assert any("Static article" in text for text in item["content"])
+    assert b"Static article" in result["dom"]
+    assert b"down for maintenance" not in result["dom"]
+    # One session for the render: the reload is in the same transient session.
+    assert result["sessions"] == 1
+    assert result["requests"] == 2
+
+
+@pytest.mark.gate("R-G04")
+def test_a_missing_page_is_published_partial_on_both_routes_alike() -> None:
+    """A 404 is never ``completed`` and never retried: on ``route: http`` its error page is published as the original,
+    and on ``route: browser`` the rendered page is published; on both the item is ``partial`` with the one issue
+    ``retrieval_failed`` "the page answered HTTP 404", not retryable."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab) as gate:
+            direct = await gate.open("renderer", url=f"{ORIGIN}/missing", route="http")
+            rendered = await gate.open("renderer", url=f"{ORIGIN}/missing", route="browser", via="mcp")
+            return {
+                "direct": direct,
+                "rendered": rendered,
+                "direct_bytes": await gate.artifact("renderer", item_of(direct)["artifacts"][0]["uri"]),
+                "dom": await gate.artifact("renderer", item_of(rendered)["artifacts"][0]["uri"]),
+                "requests": gate.count("/missing"),
+            }
+
+    result = in_lab(scenario)
+    for name, method in (("direct", "http"), ("rendered", "browser")):
+        envelope = result[name]
+        assert envelope["status"] == "partial", envelope
+        item = item_of(envelope)
+        assert item["status"] == "partial", (name, item)
+        assert item["issues"] == [("retrieval_failed", "the page answered HTTP 404")], (name, item)
+        assert [issue["retryable"] for issue in envelope["result"]["items"][0]["issues"]] == [False]
+        assert item["method"] == method
+        assert not any(condition.startswith("retried:") for condition in item["conditions"]), (name, item)
+        (artifact,) = item["artifacts"]
+        assert artifact["media_type"].split(";")[0] == "text/html"
+    assert item_of(result["rendered"])["conditions"] == [SHADOW]
+    assert result["direct_bytes"] == NOT_FOUND
+    assert b"There is no page at this address." in result["dom"]
+    # One request for each route: a 404 is not retried.
+    assert result["requests"] == 2
+
+
+@pytest.mark.gate("R-G04")
+def test_a_long_retry_after_is_returned_not_waited() -> None:
+    """A 429 whose Retry-After (one hour) is longer than the call's deadline is not retried: the item fails
+    ``rate_limited`` at once, carrying the Retry-After as ``retry_after_ms``, after one request. A 429 whose
+    Retry-After (one second) fits the deadline is retried after waiting at least that long each time."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab) as gate:
+            started = time.monotonic()
+            long = await gate.open("plain", url=f"{ORIGIN}/rate-limited-long", route="http")
+            long_seconds = time.monotonic() - started
+            started = time.monotonic()
+            short = await gate.open("plain", url=f"{ORIGIN}/rate-limited-short", route="http", via="mcp")
+            return {
+                "long": long,
+                "short": short,
+                "long_seconds": long_seconds,
+                "short_seconds": time.monotonic() - started,
+                "requests": {path: gate.count(path) for path in ("/rate-limited-long", "/rate-limited-short")},
+            }
+
+    result = in_lab(scenario)
+    long, short = item_of(result["long"]), item_of(result["short"])
+    assert long["status"] == "failed"
+    assert long["issues"] == [("rate_limited", "the source is limiting the rate of requests")]
+    assert long["retry_after_ms"] == [3_600_000]
+    assert result["long"]["result"]["items"][0]["issues"][0]["retryable"] is True
+    assert long["artifacts"] == []
+    assert result["long_seconds"] < 10, result["long_seconds"]
+
+    assert short["status"] == "failed"
+    assert short["codes"] == ["rate_limited"]
+    assert short["retry_after_ms"] == [1000]
+    assert short["artifacts"] == []
+    # Two retries, each after at least the second the source asked for.
+    assert result["short_seconds"] >= 2, result["short_seconds"]
+    assert result["requests"] == {"/rate-limited-long": 1, "/rate-limited-short": 3}
+
+
+@pytest.mark.gate("R-G04")
+def test_a_rate_limited_render_keeps_the_page_and_its_retry_after() -> None:
+    """On ``route: browser`` a 429 is ``rate_limited`` with the page's Retry-After as ``retry_after_ms``, and the
+    rendered page is published with the item ``partial``. A Retry-After longer than the deadline is not waited for
+    (no reload); one that fits is honoured by reloading, recorded as ``retried:<n>``."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab) as gate:
+            started = time.monotonic()
+            long = await gate.open("renderer", url=f"{ORIGIN}/rate-limited-long", route="browser")
+            long_seconds = time.monotonic() - started
+            short = await gate.open("renderer", url=f"{ORIGIN}/rate-limited-short", route="browser", via="mcp")
+            return {
+                "long": long,
+                "short": short,
+                "long_seconds": long_seconds,
+                "requests": {path: gate.count(path) for path in ("/rate-limited-long", "/rate-limited-short")},
+            }
+
+    result = in_lab(scenario)
+    for name, after, retried in (("long", 3_600_000, []), ("short", 1000, ["retried:2"])):
+        envelope = result[name]
+        assert envelope["status"] == "partial", envelope
+        item = item_of(envelope)
+        assert item["status"] == "partial", (name, item)
+        assert item["issues"] == [("rate_limited", "the source is limiting the rate of requests")], (name, item)
+        assert item["retry_after_ms"] == [after], (name, item)
+        assert envelope["result"]["items"][0]["issues"][0]["retryable"] is True
+        assert item["method"] == "browser"
+        assert item["conditions"] == [*retried, SHADOW], (name, item)
+        assert [artifact["media_type"] for artifact in item["artifacts"]] == ["text/html"]
+    assert result["long_seconds"] < 20, result["long_seconds"]
+    assert result["requests"] == {"/rate-limited-long": 1, "/rate-limited-short": 3}
+
+
+@pytest.mark.gate("R-G04")
+def test_route_browser_with_render_false_is_invalid() -> None:
+    """``route: browser`` with ``render: false`` is ``invalid_request`` over REST and MCP, found by request validation
+    before any permission is considered: also for a caller without ``browser_render``. Nothing is fetched and no
+    browser session is created."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab) as gate:
+            before = gate.sessions()
+            answers = {
+                "rest": await gate.open("renderer", url=f"{ORIGIN}/static", route="browser", render=False),
+                "mcp": await gate.open("renderer", url=f"{ORIGIN}/static", route="browser", render=False, via="mcp"),
+                "plain": await gate.open("plain", url=f"{ORIGIN}/static", route="browser", render=False),
+            }
+            return {"answers": answers, "sessions": gate.sessions() - before, "requests": gate.count("/static")}
+
+    result = in_lab(scenario)
+    for name, envelope in result["answers"].items():
+        assert envelope["status"] == "failed", (name, envelope)
+        assert [issue["code"] for issue in envelope["issues"]] == ["invalid_request"], (name, envelope)
+        assert "render: false contradicts route: browser" in envelope["issues"][0]["message"], (name, envelope)
+        assert "result" not in envelope, (name, envelope)
+    assert result["requests"] == 0
+    assert result["sessions"] == 0
+
+
+@pytest.mark.gate("R-G04")
+def test_a_batch_of_always_failing_items_ends_within_the_deadline() -> None:
+    """Three items that always answer 502, retried at once under a retry limit far above what the deadline allows,
+    share one deadline: the batch ends within it, each item answering its last 502 page ``partial`` with a
+    retryable ``retrieval_failed`` issue and the retries it made, rather than retrying past the deadline."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        settings = {"batch_concurrency": 3}
+        async with deployed(lab, retrieval=settings, direct_limits={"max_retries": 50}) as gate:
+            started = time.monotonic()
+            batch = await gate.open(
+                "renderer", urls=[f"{ORIGIN}/always-502"] * 3, route="http", execution={"timeout_ms": 3000}
+            )
+            return {"batch": batch, "seconds": time.monotonic() - started, "requests": gate.count("/always-502")}
+
+    result = in_lab(scenario)
+    batch = result["batch"]
+    assert batch["status"] == "partial", batch
+    items = [item_of(batch, index) for index in range(3)]
+    for item in items:
+        assert item["status"] == "partial", item
+        assert item["issues"] == [("retrieval_failed", "the page answered HTTP 502")], item
+        assert item["method"] == "http"
+        (condition,) = item["conditions"]
+        assert condition.startswith("retried:"), item
+        assert int(condition.partition(":")[2]) >= 1, item
+        (artifact,) = item["artifacts"]
+        assert artifact["media_type"].split(";")[0] == "text/html"
+    assert all(issue["retryable"] is True for issue in batch["issues"]), batch["issues"]
+    # Each item made one request and at least one retry; the retry limit of 50 was never reached.
+    assert 6 <= result["requests"] < 3 * 51
+    # One three-second deadline for the call, with the service's own start and answer around it.
+    assert result["seconds"] < 6, result["seconds"]

@@ -4,9 +4,9 @@ Each page is served by the lab's HTTPS fixture server (``outbound_fixtures``)
 at a fixed path; ``install`` adds them all to a server's routes. The bodies
 are sanitized fixtures written for these tests, not copies of any vendor's
 pages: a challenge page carries only the structural marker Grenslan's
-detection reads (an element ``cf-challenge-running``, or the response header
-``cf-mitigated: challenge``), so detection is exercised without reproducing a
-real interstitial.
+detection reads (an element ``cf-challenge-running`` or ``px-captcha``, or
+the response header ``cf-mitigated: challenge``), so detection is exercised
+without reproducing a real interstitial.
 
 - ``/static``: a server-rendered article, no script.
 - ``/scripted``: a script-only page whose element ``made`` and its text are
@@ -18,10 +18,21 @@ real interstitial.
 - ``/never-clearing``: a 200 challenge page whose marker stays.
 - ``/marked-403``: a 403 with ``cf-mitigated: challenge`` whose page, after a
   short delay, loads ``/cleared`` (a 200 article), as a challenge service
-  does once its check passes; the direct route keeps no body for a 403, so on
-  that route the header is the only marker.
+  does once its check passes; its body carries the element marker too.
+- ``/body-challenge-403``: a 403 marked only in its body, by a PerimeterX
+  element ``px-captcha``, with no challenge header, whose page loads
+  ``/cleared`` after a short delay as ``/marked-403`` does; the direct route
+  sees the marker only in the refused body's inspection prefix.
 - ``/plain-403``, ``/plain-503``, ``/unauthorized`` (401), ``/rate-limited``
-  (429 with ``Retry-After``): refusals and outages with no challenge marker.
+  (429 with ``Retry-After: 7``): refusals and outages with no challenge marker.
+- ``/rate-limited-short`` and ``/rate-limited-long``: a 429 with
+  ``Retry-After: 1``, which fits a call's deadline, and with
+  ``Retry-After: 3600``, which does not.
+- ``/flaky-503``: a 503 the first time each full path, query included, is
+  requested, and the static article after that, so a URL with its own query
+  starts flaky in any test.
+- ``/always-502``: a 502 on every request.
+- ``/missing``: a 404 with an error page.
 - ``/empty``: a 200 with an empty body, a genuine empty result.
 - ``/slow``: answers only after ``SLOW_SECONDS``.
 - ``/large-a``, ``/large-b``: ``LARGE_BYTES`` each, for the shared allowance.
@@ -29,7 +40,9 @@ real interstitial.
 
 from __future__ import annotations
 
-from outbound_fixtures import Routes
+from collections.abc import Callable
+
+from outbound_fixtures import Generated, Routes
 
 HTML = [("Content-Type", "text/html; charset=utf-8")]
 SLOW_SECONDS = 30.0
@@ -85,8 +98,17 @@ NEVER_CLEARING = b"""<!doctype html><title>Just a moment...</title><body>
 <div id="cf-challenge-running">Checking your browser</div>
 <script>setInterval(() => {}, 1000);</script></body>"""
 
+# A 403 challenge page marked only by its structure, no header, that loads the protected page once its check passes.
+BODY_MARKED = b"""<!doctype html><title>Access check</title><body>
+<div id="px-captcha">Checking your browser</div>
+<script>
+setTimeout(() => { location.replace('/cleared'); }, 1500);
+</script></body>"""
+
 PLAIN_REFUSAL = b"<!doctype html><title>Forbidden</title><body><p>Access to this page is not allowed.</p></body>"
 OUTAGE = b"<!doctype html><title>Unavailable</title><body><p>The service is down for maintenance.</p></body>"
+BAD_GATEWAY = b"<!doctype html><title>Bad gateway</title><body><p>The upstream server did not answer.</p></body>"
+NOT_FOUND = b"<!doctype html><title>Not found</title><body><p>There is no page at this address.</p></body>"
 
 MARKED = [*HTML, ("cf-mitigated", "challenge")]
 
@@ -102,6 +124,11 @@ PAGES: dict[str, tuple[int, list[tuple[str, str]], bytes]] = {
     "/plain-503": (503, HTML, OUTAGE),
     "/unauthorized": (401, [*HTML, ("WWW-Authenticate", 'Basic realm="fixture"')], PLAIN_REFUSAL),
     "/rate-limited": (429, [*HTML, ("Retry-After", "7")], PLAIN_REFUSAL),
+    "/rate-limited-short": (429, [*HTML, ("Retry-After", "1")], PLAIN_REFUSAL),
+    "/rate-limited-long": (429, [*HTML, ("Retry-After", "3600")], PLAIN_REFUSAL),
+    "/body-challenge-403": (403, HTML, BODY_MARKED),
+    "/always-502": (502, HTML, BAD_GATEWAY),
+    "/missing": (404, HTML, NOT_FOUND),
     "/empty": (200, [("Content-Type", "text/plain")], b""),
     "/slow": (200, HTML, STATIC),
     "/large-a": (200, [("Content-Type", "application/octet-stream")], b"a" * LARGE_BYTES),
@@ -109,7 +136,20 @@ PAGES: dict[str, tuple[int, list[tuple[str, str]], bytes]] = {
 }
 
 
+def _flaky(routes: Routes) -> Callable[[str], Generated]:
+    """``/flaky-503``: a 503 on the first request of each full path, then the static article."""
+
+    def answer(path: str) -> Generated:
+        # The server records each request before answering it, so the first request of a path counts one.
+        first = sum(1 for seen in routes.seen if seen.path == path) == 1
+        status, body = (503, OUTAGE) if first else (200, STATIC)
+        return status, HTML, len(body), [body]
+
+    return answer
+
+
 def install(routes: Routes) -> None:
     """Serve every page of this module from ``routes``."""
     routes.responses.update(PAGES)
     routes.slow["/slow"] = (SLOW_SECONDS, 0.0)
+    routes.generated["/flaky-503"] = _flaky(routes)

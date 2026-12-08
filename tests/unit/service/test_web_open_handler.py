@@ -649,7 +649,7 @@ async def test_marked_403_escalates_with_pass_honored(tmp_path: Path) -> None:
         r.nothing_open()
 
 
-async def test_marked_407_without_issue_fails_access_restricted(tmp_path: Path) -> None:
+async def test_a_header_marked_407_keeps_its_status_issue_and_records_the_challenge(tmp_path: Path) -> None:
     async with rig(tmp_path) as r:
         r.site.pages[CHALLENGE_URL] = Page(b"", status=407, metadata=MARKED)
         outcome = await r.open(url=CHALLENGE_URL)
@@ -806,7 +806,7 @@ async def test_body_marked_403_is_refused_without_pass(tmp_path: Path) -> None:
         (429, pc.Issue("rate_limited", "the source is limiting the rate of requests", retryable=True)),
     ],
 )
-async def test_body_marked_401_keeps_unauthorized_and_records_the_challenge(
+async def test_a_body_marked_401_407_or_429_keeps_its_status_issue_and_records_the_challenge(
     tmp_path: Path, status: int, issue: pc.Issue
 ) -> None:
     async with rig(tmp_path, retrieval={"challenges": "allow_passive"}) as r:

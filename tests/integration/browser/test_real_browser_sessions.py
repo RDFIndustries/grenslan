@@ -713,6 +713,47 @@ def test_navigate_a_real_session_end_to_end() -> None:
     assert result["closed"] == {"outcome": "completed", "state": "closed", "issues": []}
 
 
+@pytest.mark.gate("R-G06")
+def test_navigate_maps_a_page_s_final_status_to_its_issue() -> None:
+    """``browser_navigate`` maps the final HTTP status of the page it loads by the table of TC-062: the page is
+    returned ``partial`` with that issue, never ``completed``; a 429's Retry-After is carried as ``retry_after_ms``,
+    and nothing is reloaded."""
+
+    pages = {
+        "/status-401": (401, "unauthorized", "the page answered HTTP 401, which restricts access", None),
+        "/status-403": (403, "access_restricted", "the page answered HTTP 403, which restricts access", None),
+        "/status-404": (404, "retrieval_failed", "the page answered HTTP 404", None),
+        "/status-429": (429, "rate_limited", "the source is limiting the rate of requests", 120_000),
+        "/status-503": (503, "retrieval_failed", "the page answered HTTP 503", None),
+    }
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        page_type = [("Content-Type", "text/html; charset=utf-8")]
+        for path, (status, _, _, _) in pages.items():
+            headers = [*page_type, ("Retry-After", "120")] if status == 429 else page_type
+            lab.server.routes.responses[path] = (status, headers, f"<!doctype html><title>{status}</title>".encode())
+        async with service(lab, navigable=True) as running:
+            session_id = await running.open(APP_A)
+            answers = {
+                path: await running.navigate(APP_A, session_id, f"{ORIGIN}{path}", selector=None) for path in pages
+            }
+            await running.close(APP_A, session_id)
+            return {"answers": answers, "requests": {path: lab.count(path) for path in pages}}
+
+    result = in_lab(scenario)
+    for path, (status, code, message, retry_after_ms) in pages.items():
+        answer = result["answers"][path]
+        assert answer["status"] == "partial", (path, answer)
+        assert answer["page"] is not None
+        assert (answer["page"]["url"], answer["page"]["title"]) == (f"{ORIGIN}{path}", str(status))
+        (issue,) = answer["issues"]
+        assert (issue["code"], issue["message"]) == (code, message), (path, issue)
+        assert issue.get("retry_after_ms") == retry_after_ms, (path, issue)
+        assert issue["retryable"] is (status in (429, 503)), (path, issue)
+    # browser_navigate never retries.
+    assert result["requests"] == dict.fromkeys(pages, 1)
+
+
 @pytest.mark.gate("R-G11")
 def test_sessions_of_one_context_share_no_cookies_or_storage() -> None:
     """A cookie, localStorage entry and IndexedDB record a page sets in one session are absent from another session

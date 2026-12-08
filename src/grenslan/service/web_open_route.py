@@ -18,7 +18,7 @@ from grenslan.retrieval.html_signals import HtmlSignals
 
 _HTML_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 # The issue each non-2xx status that may carry a passable challenge maps to (TC-062 HTTP statuses).
-_CHALLENGE_STATUS_ISSUES: dict[int, IssueCode] = {
+CHALLENGE_STATUS_ISSUES: dict[int, IssueCode] = {
     403: IssueCode.ACCESS_RESTRICTED,
     503: IssueCode.RETRIEVAL_FAILED,
 }
@@ -181,11 +181,11 @@ def escalation(
     )
 
     if challenge:
-        if status in _CHALLENGE_STATUS_ISSUES or 200 <= status < 300:
+        if status in CHALLENGE_STATUS_ISSUES or 200 <= status < 300:
             reasons: list[str] = []
             if not challenge_gate.honored:
                 reasons.append(challenge_gate.reason or "challenges: pass was not honored")
-            expected = _CHALLENGE_STATUS_ISSUES.get(status)
+            expected = CHALLENGE_STATUS_ISSUES.get(status)
             if any(code is not expected for code in issues):
                 reasons.append("the HTTP result carried another issue")
             elif expected is not None and expected not in issues:
