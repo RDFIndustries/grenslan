@@ -1293,8 +1293,11 @@ def test_a_long_retry_after_is_returned_not_waited() -> None:
     assert result["long_seconds"] < 10, result["long_seconds"]
 
     assert short["status"] == "failed"
-    assert short["codes"] == ["rate_limited"]
+    assert short["issues"] == [("rate_limited", "the source is limiting the rate of requests")]
     assert short["retry_after_ms"] == [1000]
+    assert result["short"]["result"]["items"][0]["issues"][0]["retryable"] is True
+    # A refused 429 keeps no body and has no capture, so its two retries are shown by the requests below.
+    assert not short["retrieval"]
     assert short["artifacts"] == []
     # Two retries, each after at least the second the source asked for.
     assert result["short_seconds"] >= 2, result["short_seconds"]
