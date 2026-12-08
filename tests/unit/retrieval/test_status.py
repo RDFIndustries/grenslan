@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 import pytest
@@ -24,7 +25,7 @@ NOW = datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC)
         (503, ("retrieval_failed", "the page answered HTTP 503"), "the page answered HTTP 503", True),
     ],
 )  # fmt: skip
-def test_status_mapping_table(code, http_words, browser_words, retryable) -> None:
+def test_status_mapping_table(code: int, http_words: tuple[str, str], browser_words: str, retryable: bool) -> None:
     http = status.http_status_issue(code)
     page = status.page_status_issue(code)
     assert http is not None
@@ -45,8 +46,12 @@ def test_statuses_below_400_have_no_issue(code: int) -> None:
 
 @pytest.mark.parametrize("code", [401, 403, 407, 429, 500, 503])
 def test_status_issue_carries_retry_after_when_known(code: int) -> None:
-    assert status.http_status_issue(code, retry_after_ms=1500).retry_after_ms == 1500
-    assert status.page_status_issue(code, retry_after_ms=1500).retry_after_ms == 1500
+    http = status.http_status_issue(code, retry_after_ms=1500)
+    page = status.page_status_issue(code, retry_after_ms=1500)
+    assert http is not None
+    assert page is not None
+    assert http.retry_after_ms == 1500
+    assert page.retry_after_ms == 1500
 
 
 def test_429_carries_retry_after() -> None:
@@ -72,9 +77,13 @@ def test_backoff_is_bounded_and_jittered() -> None:
     assert status.retry_delay_s(5, retry_after_ms=None, remaining_s=60, rng=lambda: 0.5) == 2.0
 
 
+def _fixed(draw: float) -> Callable[[], float]:
+    return lambda: draw
+
+
 def test_backoff_never_exceeds_the_remaining_time_and_is_never_refused_by_the_draw() -> None:
     for draw in (0.0, 0.5, 0.999999):
-        pause = status.retry_delay_s(5, retry_after_ms=None, remaining_s=1.0, rng=lambda draw=draw: draw)
+        pause = status.retry_delay_s(5, retry_after_ms=None, remaining_s=1.0, rng=_fixed(draw))
         assert pause is not None
         assert 0.0 <= pause < 1.0
     assert status.retry_delay_s(5, retry_after_ms=None, remaining_s=0.0, rng=lambda: 0.0) is None
