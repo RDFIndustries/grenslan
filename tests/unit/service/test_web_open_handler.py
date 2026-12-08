@@ -43,6 +43,7 @@ from grenslan.providers import contract as pc
 from grenslan.providers.registry import Implementation, ImplementationRegistry, InstanceSettings
 from grenslan.providers.runtime import ProviderSet
 from grenslan.service import browser_sessions
+from grenslan.service import web_open as web_open_module
 from grenslan.service.admission import Admission
 from grenslan.service.artifacts import ARTIFACT_TOOL
 from grenslan.service.browser_sessions import BrowserLimits, BrowserSessionStore
@@ -885,6 +886,20 @@ async def test_an_unrelated_resource_limit_issue_leaves_rendered_text_whole(
         (content,) = item["retrieval"]["content"]
         assert content["text"] == "Fixture text"
         assert content["locator"] == {"type": "whole"}
+
+
+async def test_a_result_that_cannot_be_built_releases_what_the_items_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unbuildable(result: dict[str, Any], limit: int) -> bool:
+        raise RuntimeError("the result could not be bounded")
+
+    async with rig(tmp_path) as r:
+        monkeypatch.setattr(web_open_module, "_bound_output", unbuildable)
+        with pytest.raises(RuntimeError, match="could not be bounded"):
+            await r.open(urls=[STATIC_URL, SHELL_URL], route="http")
+        assert sorted(r.site.requested) == sorted([STATIC_URL, SHELL_URL])
+        assert r.published() == 0
 
 
 async def test_unexplained_failures_and_partials_carry_an_issue(

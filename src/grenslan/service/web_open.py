@@ -612,7 +612,13 @@ class WebOpenHandler:
                     group.start_soon(batch)
         finally:
             LEDGER.close(handle)
-        return self._outcome(invocation, urls, answers, stop.reason, budget.output_bytes)
+        try:
+            return self._outcome(invocation, urls, answers, stop.reason, budget.output_bytes)
+        except BaseException:
+            # A result that cannot be built is never delivered, so the artifacts its items published could never
+            # be fetched.
+            self._release_all(invocation, [answer for answer in answers if answer is not None])
+            raise
 
     def _outcome(
         self,
@@ -659,9 +665,7 @@ class WebOpenHandler:
         Its artifacts could never be fetched by reference, so every one the call published is released.
         """
         needed = _size(result)
-        for item in result["items"]:
-            for artifact in item.get("retrieval", {}).get("artifacts", ()):
-                self._artifacts.release(invocation.context, str(artifact["artifact_id"]))
+        self._release_all(invocation, result["items"])
         issue = Issue(
             IssueCode.RESOURCE_LIMIT,
             f"the items need {needed} bytes even with all inline content removed, more than the output limit of "
@@ -671,6 +675,12 @@ class WebOpenHandler:
         if stopped is not None and stop_issue is not None:
             return ToolOutcome(stopped, issues=[stop_issue, issue])
         return ToolOutcome(Status.FAILED, issues=[issue])
+
+    def _release_all(self, invocation: Invocation, items: Sequence[Mapping[str, Any]]) -> None:
+        """Release every artifact ``items`` list."""
+        for item in items:
+            for artifact in item.get("retrieval", {}).get("artifacts", ()):
+                self._artifacts.release(invocation.context, str(artifact["artifact_id"]))
 
     def _requested(self, name: str, execution: Mapping[str, Any]) -> int:
         """The lower of the operator's limit and the request's own, for one shared allowance."""
