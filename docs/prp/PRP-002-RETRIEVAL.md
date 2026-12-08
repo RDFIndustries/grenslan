@@ -6,11 +6,11 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 2 of 6 |
-| Architecture | v0.1, Revision 20, Documentation Checkpoint 019 |
+| Architecture | v0.1, Revision 21, Documentation Checkpoint 020 |
 | Architecture decisions | AD-365 through AD-436 (72) |
 | Architecture acceptance criteria | T-384 through T-522 (139) |
-| Tool Contract | Revision 11; wire 1.0; TC-001 through TC-063 |
-| Provider Contract | Revision 10; internal 1.0; PC-001 through PC-066 |
+| Tool Contract | Revision 12; wire 1.0; TC-001 through TC-063 |
+| Provider Contract | Revision 11; internal 1.0; PC-001 through PC-067 |
 | Prerequisite | PRP-001-FOUNDATION adopted; supplied handoff reports all 20 foundation gates passed on selected host; formal implementation acceptance and raw evidence review remain prerequisites |
 | Status | Adopted by maintainer, 2026-11-28 |
 | Scope | Direct HTTP(S) acquisition, browser execution, scoped interaction, traversal, isolation, bounded execution and minimum retained-resource delivery |
@@ -213,6 +213,7 @@ Per AD-428, an explicitly authorized outbound HTTP-only research source may be r
 - Extend existing web_search.retrieve deterministic composition under TC-013. Select up to requested eligible sources according to effective discovery ranking and budget; use authorized web_open path. Preserve discovery/provider attribution separately from actual capture and per-item failure. No LLM-driven source selection or interpretation. If text/other requested processing not supported, return available bounded compatible observations or attributable original with explicit limitation; do not fabricate excerpts. No forced full artifact inline.
 - Support applicable cache freshness for acquired observations: default, cache_only, revalidate, fresh_independent. Cache-only causes no network or browser navigation; distinguish stored access from live capture. Conditional unchanged observation identifies revalidation without claiming downloaded new original bytes. Independent acquisition bypasses incompatible cached/coalesced observation, uses independently scoped transient session where applicable. Cache entries distinguish context, credentials, route, representation and capture settings. Do not silently re-fetch a requested retained artifact.
 - Report true empty results separately from provider/access/network or extraction errors. Respect shared limits, Retry-After and bounded permitted retries/fallback; do not bypass access or limit by alternate providers.
+- Map final HTTP statuses to issues with one core mapping for both `web_open` routes and `browser_navigate` (TC-062, PC-067): an HTTP error page other than 401, 403, 407 and 429 is kept and published with a `partial` item. Retry 408, 425, 429, 500, 502, 503 and 504 within `limits.max_retries` and the deadline, with jittered backoff and Retry-After, in the direct HTTP provider and by reloading a `web_open` render's transient session; never retry a challenge, and record `retried:<n>`. Refuse `render: false` with `route: browser`. Record an undetermined shadow-root limitation as `shadow_roots_undetermined`. Inspect an in-memory prefix of 401, 403, 407 and 429 bodies for challenge markers without staging it, and answer a challenge wait the deadline ends as `timeout` (TC-063).
 
 **Deliverables:** integrated authorized direct/browser web_open, traversal, and search composition with deterministic fixture evidence and actual provenance.
 
@@ -374,6 +375,8 @@ The maintainer amended the Provider Contract on 2026-12-03 (Revision 18): an ope
 The maintainer amended the Provider Contract on 2026-12-04 (Revision 19): a provider issue may name the requested outputs it explains, and each requested `browser_observe` output that is not delivered is no longer reported twice by the core and a provider; its explanation is, in order of preference, the core's own staging refusal, then the provider's attributed issue, then the core's own report that the output was not produced (PC-058). It is an internal-contract amendment; the public issue shape is unchanged and no decision changes. Gate R-G06 measures it, mapped to T-520, and the conformance ledger counts 137 criteria.
 
 The maintainer adopted AD-436 on 2026-12-07 (Revision 20), the bot-detection challenge policy, with Tool Contract revision 11 (TC-062, `web_open` routing and the `browser_render` permission; TC-063, challenge handling) and Provider Contract revision 10 (PC-021, PC-028). Whether Grenslan proceeds through a bot-detection challenge is now a deployment choice made by three narrowing layers (operator setting, `browser_challenge` permission, per-request opt-in), with `refuse` as the default. This narrows the 2026-11-28 decision on browser identity and access restrictions above for bot-detection challenges only: under `refuse`, or with any layer missing, a challenge is still reported `access_restricted` with no switch of browser, provider or profile; under `allow_passive` a browser render may wait for a check to clear itself. Puzzles are never solved, and logins, paywalls, explicit denials and operator network restrictions are never circumvented. R08 implements it, gate R-G03 measures it, mapped to T-521 and T-522, and the conformance ledger counts 139 criteria.
+
+The maintainer approved Revision 21 on 2026-12-08, with Tool Contract revision 12 (TC-062 and TC-063 amended) and Provider Contract revision 11 (PC-067), and amended AD-436 so that a challenge wait the deadline ends is a `timeout`. `web_open` maps final HTTP statuses to issues with one core mapping that `browser_navigate` shares, keeps and publishes an HTTP error page with a `partial` item, retries transient statuses on both routes within the instance's retry limit and the deadline, refuses `render: false` with `route: browser`, records the undetermined shadow-root limitation as a condition, and inspects the bodies of refused responses for challenge markers without staging them. R08 implements it, gates R-G03 and R-G04 measure it, mapped to T-397, T-521 and T-522; no criterion is added and the conformance ledger still counts 139 criteria.
 
 The text below is the proposal as reviewed.
 
