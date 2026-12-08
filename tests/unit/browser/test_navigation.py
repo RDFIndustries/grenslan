@@ -6,7 +6,14 @@ import time
 
 import pytest
 
-from grenslan.browser.navigation import RESTRICTION_STATUSES, refused, refused_hop, remaining, status_issue
+from grenslan.browser.navigation import (
+    RESTRICTION_STATUSES,
+    describes_status,
+    refused,
+    refused_hop,
+    remaining,
+    status_issue,
+)
 from grenslan.network.policy import NetworkPolicy
 
 ALLOWED = "https://allowed.test:8443/page"
@@ -95,3 +102,16 @@ def test_a_listed_private_destination_literal_is_admitted() -> None:
 def test_a_url_outside_the_scope_is_refused() -> None:
     assert refused(POLICY, "https://example.com/") is True
     assert refused(PUBLIC_WEB, "https://example.com:8443/") is True
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 407, 429, 500, 503])
+def test_describes_status_recognizes_each_status_issue(status: int) -> None:
+    issue = status_issue(status)
+    assert issue is not None
+    assert describes_status(issue.code, issue.message)
+
+
+def test_describes_status_recognizes_no_other_issue() -> None:
+    assert not describes_status("access_restricted", "the source refused access")
+    assert not describes_status("timeout", "the page did not become ready before the deadline")
+    assert not describes_status("retrieval_failed", "the page answered HTTP 503, which restricts access")

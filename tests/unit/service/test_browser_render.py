@@ -38,6 +38,7 @@ from browser_session_support import (
 )
 from png_fixtures import png_image
 
+from grenslan.browser.navigation import status_issue
 from grenslan.contracts.envelope import IssueCode
 from grenslan.network.backend import system_resolver
 from grenslan.providers import contract as pc
@@ -77,7 +78,8 @@ class RenderingBrowser(FakeBrowser):
     Each page is a (DOM, text) pair; an observation stages the DOM when it asks for ``dom`` and ``PNG`` when it
     asks for ``screenshot``, unless ``stage_dom`` is off. ``navigate_result`` replaces every navigation's answer.
     With ``download`` set, a navigation's target is served as that file: it is staged as a download and the answer
-    has no page. ``after_observe`` runs after each observation has staged its outputs.
+    has no page. ``after_observe`` runs after each observation has staged its outputs. ``navigate_issues`` are
+    added to every navigation's answer, which is then partial.
     """
 
     def __init__(self) -> None:
@@ -87,6 +89,7 @@ class RenderingBrowser(FakeBrowser):
         self.stage_dom = True
         self.download: bytes | None = None
         self.after_observe: Callable[[], None] | None = None
+        self.navigate_issues: tuple[pc.Issue, ...] = ()
 
     async def navigate(
         self, request: pc.Navigation, context: pc.ProviderExecutionContext
@@ -109,7 +112,11 @@ class RenderingBrowser(FakeBrowser):
             )
             return pc.ProviderResult("completed", page)
         answer = await super().navigate(request, context)
-        return answer if self.navigate_result is None else self.navigate_result
+        if self.navigate_result is not None:
+            return self.navigate_result
+        if self.navigate_issues:
+            return pc.ProviderResult("partial", answer.value, (*answer.issues, *self.navigate_issues))
+        return answer
 
     async def observe(
         self, request: pc.ObservationRequest, context: pc.ProviderExecutionContext
@@ -715,4 +722,58 @@ async def test_render_allowance_drained_before_publishing_publishes_nothing(tmp_
         assert answer.artifacts == ()
         assert budget.remaining_download == 1
         r.nothing_published()
+        r.nothing_open()
+
+
+SLOW_READINESS = pc.Issue("timeout", "the page did not become ready before the deadline")
+
+
+@pytest.mark.parametrize("status", [403, 503])
+async def test_a_cleared_challenge_drops_only_the_issue_of_the_status_that_served_it(
+    tmp_path: Path, status: int
+) -> None:
+    """The navigation's status was the challenge page's, so once the challenge clears its issue is not the
+    captured page's; the navigation's other issues stay."""
+    served = status_issue(status)
+    assert served is not None
+    async with rig(tmp_path) as r:
+        r.fake.navigate_issues = (served, SLOW_READINESS)
+        r.fake.pages = [(CHALLENGE, "Checking your browser"), (PAGE, "Made by script")]
+        answer = await r.render(challenge_wait_ms=5_000)
+        assert answer.conditions == ("challenge_encountered", "challenge_cleared")
+        assert [(issue.code.value, issue.message) for issue in answer.issues] == [
+            (SLOW_READINESS.code, SLOW_READINESS.message)
+        ]
+        assert answer.outcome == "partial"
+        r.nothing_open()
+
+
+@pytest.mark.parametrize("status", [403, 503])
+async def test_a_challenge_that_does_not_clear_is_answered_by_the_challenge_alone(tmp_path: Path, status: int) -> None:
+    """A challenge that does not clear is the item's only issue, whatever status served it."""
+    served = status_issue(status)
+    assert served is not None
+    async with rig(tmp_path) as r:
+        r.fake.navigate_issues = (served,)
+        r.fake.pages = [(CHALLENGE, "Checking your browser")]
+        answer = await r.render(challenge_wait_ms=50)
+        assert answer.outcome == "failed"
+        assert answer.conditions == ("challenge_encountered", "challenge_not_cleared")
+        assert [(issue.code.value, issue.message) for issue in answer.issues] == [
+            ("access_restricted", "the page presented an access challenge that did not clear within the wait")
+        ]
+        r.nothing_published()
+        r.nothing_open()
+
+
+async def test_a_status_issue_stays_when_the_browser_saw_no_challenge(tmp_path: Path) -> None:
+    """A challenge seen only in the HTTP response does not make the browser's own page a challenge: the page the
+    browser captured answered with the status, so its issue stays."""
+    served = status_issue(403)
+    assert served is not None
+    async with rig(tmp_path) as r:
+        r.fake.navigate_issues = (served,)
+        answer = await r.render(challenge_seen=True)
+        assert answer.conditions == ("challenge_encountered", "challenge_cleared")
+        assert [(issue.code.value, issue.message) for issue in answer.issues] == [(served.code, served.message)]
         r.nothing_open()

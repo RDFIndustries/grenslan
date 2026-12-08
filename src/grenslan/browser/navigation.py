@@ -29,6 +29,22 @@ def status_issue(status: int) -> Issue | None:
     return None
 
 
+# Every issue ``status_issue`` can make, by code and message.
+_STATUS_ISSUES = frozenset(
+    (issue.code, issue.message) for status in range(400, 1000) if (issue := status_issue(status)) is not None
+)
+
+
+def describes_status(code: str, message: str) -> bool:
+    """Whether an issue with ``code`` and ``message`` is one ``status_issue`` makes.
+
+    Such an issue describes the final HTTP status of the document a navigation loaded, not anything shown in that
+    document later. The pair is compared whole with what ``status_issue`` returns, so this recognizes only the
+    issues it makes.
+    """
+    return (code, message) in _STATUS_ISSUES
+
+
 def refused(policy: NetworkPolicy, url: str) -> bool:
     """True when ``policy`` refuses ``url``, judging an IP-literal host by its address too.
 

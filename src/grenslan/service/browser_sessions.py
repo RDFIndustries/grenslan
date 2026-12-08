@@ -141,6 +141,7 @@ from typing import Any, Literal, cast
 import anyio
 
 from grenslan.browser.controller import DEFAULT_MAX_DOWNLOADS_PER_ACTION
+from grenslan.browser.navigation import describes_status
 from grenslan.browser.profiles import profile_from_config
 from grenslan.config.provider_config import ProviderConfig
 from grenslan.contracts.envelope import Issue, IssueCode, Status
@@ -1926,6 +1927,8 @@ class BrowserSessionStore:
         include = full
         wait_ends: float | None = None
         last: _Seen | None = None
+        # Whether the browser itself saw a marker on the page, so that the navigated document served a challenge.
+        challenged_here = False
         while True:
             if (
                 encountered
@@ -1970,6 +1973,7 @@ class BrowserSessionStore:
                 include = full
                 continue
             encountered = True
+            challenged_here = True
             include = ("dom",)
             if challenge_wait_ms is None:
                 return self._challenged(invocation, session, url, seen, conditions, "failed", (_CHALLENGE_REFUSED,))
@@ -1994,7 +1998,15 @@ class BrowserSessionStore:
             + _redirected(url, last.view.url)
             + ((CHALLENGE_ENCOUNTERED, CHALLENGE_CLEARED) if encountered else ())
         )
-        return await self._publish_render(invocation, session, url, wants, budget, last, found, navigated.issues)
+        navigation_issues = navigated.issues
+        if challenged_here:
+            # The navigation's final status was the challenge page's (TC-063: a challenge page is never the
+            # item's content), so its issue does not describe the page captured once the challenge cleared. The
+            # status of a page the challenge's script loaded afterwards is not known and is not reported.
+            navigation_issues = tuple(
+                issue for issue in navigation_issues if not describes_status(issue.code.value, issue.message)
+            )
+        return await self._publish_render(invocation, session, url, wants, budget, last, found, navigation_issues)
 
     async def _observe_held(
         self,
