@@ -380,6 +380,11 @@ _SCOPE_DENIED = Issue(
     IssueCode.ACCESS_RESTRICTED, "the destination is not permitted by the browser's network scope", retryable=False
 )
 _NO_CAUSE = Issue(IssueCode.INTERNAL_ERROR, "the item could not be completed")
+_TRIMMED = Issue(
+    IssueCode.RESOURCE_LIMIT,
+    "the item's inline content was trimmed to stay within the output limit; its artifacts are complete",
+    retryable=False,
+)
 _UNEXPLAINED_PARTIAL = Issue(IssueCode.INTERNAL_ERROR, "the item is incomplete for a reason that was not reported")
 
 
@@ -451,22 +456,46 @@ def _cut(text: str, drop: int) -> str:
     return data[: max(0, len(data) - drop)].decode("utf-8", errors="ignore")
 
 
-def _bound_output(result: dict[str, Any], limit: int, issues: list[Issue]) -> bool:
-    """Bound the serialized ``result`` by ``limit`` bytes; whether any inline content was trimmed.
+def _offset(text: str) -> dict[str, Any]:
+    """The locator of a text that is only the beginning of the page's text."""
+    return {"type": "offset", "character_range": {"start": 0, "end": len(text)}}
+
+
+def _mark_trimmed(item: dict[str, Any]) -> None:
+    """Record on ``item`` that its inline content no longer holds everything the render returned."""
+    item["retrieval"]["omitted"] = True
+    item["issues"].append(_TRIMMED.to_wire())
+    if item["status"] == "completed":
+        item["status"] = "partial"
+
+
+def _bound_output(result: dict[str, Any], limit: int) -> bool:
+    """Bound the serialized ``result`` by ``limit`` bytes; whether it fits.
 
     Inline text is shortened first, from the last item backwards; when that is not enough, inline content is
-    dropped, again from the last item backwards. Items, their captures and their artifact references are always
-    kept, so every item stays attributable. Each trimmed item is named by a ``resource_limit`` issue; a result
-    that still exceeds the limit, with nothing left to trim, is returned as it is and says so.
+    dropped, again from the last item backwards. A trimmed item says so: its retrieval is marked ``omitted``, it
+    carries a ``resource_limit`` issue and is ``partial``, and a shortened text is located as the offset range it
+    still holds. Items, their captures and their artifact references are never removed, so a result that does not
+    fit with every inline content gone does not fit at all.
     """
     items = result["items"]
     touched: set[int] = set()
+
+    def touch(index: int) -> None:
+        if index not in touched:
+            touched.add(index)
+            _mark_trimmed(items[index])
+
     for index in reversed(range(len(items))):
         retrieval = items[index].get("retrieval", {})
         for entry in retrieval.get("content", ()):
-            while "text" in entry and entry["text"] and (over := _size(result) - limit) > 0:
+            while "text" in entry and entry["text"] and _size(result) > limit:
+                touch(index)
+                over = _size(result) - limit
+                if over <= 0:
+                    break
                 entry["text"] = _cut(entry["text"], over)
-                touched.add(index)
+                entry["locator"] = _offset(entry["text"])
         if index in touched and "content" in retrieval:
             # Text cut away entirely leaves no content worth an entry.
             kept = [entry for entry in retrieval["content"] if entry.get("text") != "" or _INLINE_ELSE & entry.keys()]
@@ -477,24 +506,9 @@ def _bound_output(result: dict[str, Any], limit: int, issues: list[Issue]) -> bo
     for index in reversed(range(len(items))):
         retrieval = items[index].get("retrieval", {})
         if "content" in retrieval and _size(result) > limit:
+            touch(index)
             del retrieval["content"]
-            touched.add(index)
-    for index in sorted(touched):
-        issues.append(
-            Issue(
-                IssueCode.RESOURCE_LIMIT,
-                "the item's inline content was trimmed to stay within the output limit; its artifacts are complete",
-                item_index=index,
-            )
-        )
-    if _size(result) > limit:
-        issues.append(
-            Issue(
-                IssueCode.RESOURCE_LIMIT,
-                "the result exceeds the output limit with no inline content left to trim; every item is kept",
-            )
-        )
-    return bool(touched)
+    return _size(result) <= limit
 
 
 class WebOpenHandler:
@@ -598,32 +612,65 @@ class WebOpenHandler:
                     group.start_soon(batch)
         finally:
             LEDGER.close(handle)
-        return self._outcome(urls, answers, stop.reason, budget.output_bytes)
+        return self._outcome(invocation, urls, answers, stop.reason, budget.output_bytes)
 
     def _outcome(
-        self, urls: list[str], answers: list[dict[str, Any] | None], reason: Any, output_bytes: int
+        self,
+        invocation: Invocation,
+        urls: list[str],
+        answers: list[dict[str, Any] | None],
+        reason: Any,
+        output_bytes: int,
     ) -> ToolOutcome:
         stopped: Status | None = None
+        stop_issue: Issue | None = None
         if any(answer is None for answer in answers):
             if reason is None:
                 raise RuntimeError("an item ended without an answer although the call was not stopped")
-            stopped, issue = cancellation_outcome(reason)
+            stopped, stop_issue = cancellation_outcome(reason)
             answers = [
-                answer if answer is not None else _failed(url, stopped.value, issue)
+                answer if answer is not None else _failed(url, stopped.value, stop_issue)
                 for url, answer in zip(urls, answers, strict=True)
             ]
         items = [_explained(answer) for answer in answers if answer is not None]
-        issues = [issue for index, item in enumerate(items) for issue in _numbered(item, index)]
         result = {"items": items}
-        trimmed = _bound_output(result, output_bytes, issues)
+        if not _bound_output(result, output_bytes):
+            return self._unfit(invocation, result, output_bytes, stopped, stop_issue)
+        issues = [issue for index, item in enumerate(items) for issue in _numbered(item, index)]
         if stopped is not None:
             return ToolOutcome(stopped, result=result, issues=issues)
         statuses = [item["status"] for item in items]
-        if all(status == "completed" for status in statuses) and not trimmed:
+        if all(status == "completed" for status in statuses):
             return ToolOutcome(Status.COMPLETED, result=result, issues=issues)
         if any(status in _ANSWERED for status in statuses):
             return ToolOutcome(Status.PARTIAL, result=result, issues=issues)
         return ToolOutcome(Status.FAILED, result=result, issues=issues)
+
+    def _unfit(
+        self,
+        invocation: Invocation,
+        result: Mapping[str, Any],
+        limit: int,
+        stopped: Status | None,
+        stop_issue: Issue | None,
+    ) -> ToolOutcome:
+        """Fail a call whose items do not fit the output limit even with every inline content removed.
+
+        Its artifacts could never be fetched by reference, so every one the call published is released.
+        """
+        needed = _size(result)
+        for item in result["items"]:
+            for artifact in item.get("retrieval", {}).get("artifacts", ()):
+                self._artifacts.release(invocation.context, str(artifact["artifact_id"]))
+        issue = Issue(
+            IssueCode.RESOURCE_LIMIT,
+            f"the items need {needed} bytes even with all inline content removed, more than the output limit of "
+            f"{limit} bytes; raise execution.max_output_bytes or open fewer URLs per call",
+            retryable=False,
+        )
+        if stopped is not None and stop_issue is not None:
+            return ToolOutcome(stopped, issues=[stop_issue, issue])
+        return ToolOutcome(Status.FAILED, issues=[issue])
 
     def _requested(self, name: str, execution: Mapping[str, Any]) -> int:
         """The lower of the operator's limit and the request's own, for one shared allowance."""
@@ -856,9 +903,12 @@ class WebOpenHandler:
             return self._render_failure(url, status, issues, record)
         retrieval: dict[str, Any] = {"capture": answer.capture, "artifacts": list(answer.artifacts), "issues": []}
         if answer.text is not None:
-            retrieval["content"] = [
-                {"text": answer.text, "locator": {"type": "whole"}, "processing": dict(_RENDERED_TEXT)}
-            ]
+            # A render reports text it cut at the requested length as its only uncredited resource_limit issue.
+            cut = any(issue.code is IssueCode.RESOURCE_LIMIT and issue.provider is None for issue in answer.issues)
+            locator = _offset(answer.text) if cut else {"type": "whole"}
+            retrieval["content"] = [{"text": answer.text, "locator": locator, "processing": dict(_RENDERED_TEXT)}]
+            if cut:
+                retrieval["omitted"] = True
         if call.representation not in _RENDER_PRODUCES:
             message = f"the {call.representation} representation is not produced; the rendered DOM is returned"
             issues = (*issues, Issue(IssueCode.UNSUPPORTED_CAPABILITY, message))

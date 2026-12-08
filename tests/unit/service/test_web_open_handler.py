@@ -805,6 +805,61 @@ async def test_text_batch_is_trimmed_to_the_output_limit(tmp_path: Path, mode: s
         assert trimmed
         assert trimmed[-1] == 9
         assert all(text is None or (text and MULTIBYTE.startswith(text)) for text in texts)
+        for index, item in enumerate(listed):
+            if index in trimmed:
+                assert item["status"] == "partial"
+                assert item["retrieval"]["omitted"] is True
+                assert "resource_limit" in codes(item)
+                for entry in item["retrieval"].get("content", ()):
+                    assert entry["locator"] == {
+                        "type": "offset",
+                        "character_range": {"start": 0, "end": len(entry["text"])},
+                    }
+            else:
+                assert item["status"] == "completed"
+                assert "omitted" not in item["retrieval"]
+                assert item["retrieval"]["content"][0]["locator"] == {"type": "whole"}
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_items_over_the_limit_without_inline_content_fail_and_release_everything(
+    tmp_path: Path, mode: str
+) -> None:
+    limit = 2000
+    async with rig(tmp_path) as r:
+        arguments: dict[str, Any] = {"urls": [STATIC_URL] * 5, "execution": {"max_output_bytes": limit}}
+        if mode == "sync":
+            outcome = await r.open(**arguments)
+            assert outcome.status is Status.FAILED
+            assert outcome.result is None
+            issues = [issue.to_wire() for issue in outcome.issues]
+        else:
+            arguments["execution"] = {**arguments["execution"], "mode": "async"}
+            async with operations(r) as dispatch:
+                output = await dispatch.finished(arguments, OPERATOR)
+            assert output["status"] == "failed"
+            assert output["result"] is None
+            issues = output["issues"]
+        (issue,) = issues
+        assert issue["code"] == "resource_limit"
+        assert f"output limit of {limit} bytes" in issue["message"]
+        assert "max_output_bytes" in issue["message"]
+        assert len(r.site.requested) == 5
+        assert r.published() == 0
+
+
+async def test_render_text_cut_at_its_cap_is_located_as_an_offset(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.browser.text = "word " * 5000
+        outcome = await r.open(url=STATIC_URL, route="browser", representation="text")
+        (item,) = items(outcome)
+        assert item["status"] == "partial"
+        assert "resource_limit" in codes(item)
+        assert item["retrieval"]["omitted"] is True
+        (content,) = item["retrieval"]["content"]
+        assert content["locator"] == {"type": "offset", "character_range": {"start": 0, "end": len(content["text"])}}
+        assert len(content["text"]) <= 16_000
+        assert outcome.status is Status.PARTIAL
 
 
 async def test_unexplained_failures_and_partials_carry_an_issue(
@@ -870,10 +925,12 @@ class Operations:
         assert results.envelope is not None
         assert_valid(RESULTS_SCHEMA, results.envelope)
         found = results.envelope["result"]
-        assert found["output"]["tool_name"] == "web_open"
+        output = found.get("output")
+        if output is not None:
+            assert output["tool_name"] == "web_open"
         return {
             "status": found["operation"]["state"],
-            "result": found["output"]["result"],
+            "result": None if output is None else output["result"],
             "issues": found["operation_issues"],
         }
 
