@@ -1,4 +1,4 @@
-"""How a browser navigation is classified: final statuses, refused hops and the navigation deadline.
+"""How a browser navigation is classified: refused hops and the navigation deadline.
 
 These helpers are kept apart from Playwright so they can be tested without a
 browser. The egress proxy inside the worker answers every failed tunnel the
@@ -14,35 +14,6 @@ from collections.abc import Sequence
 
 from grenslan.network.errors import DestinationDenied
 from grenslan.network.policy import NetworkPolicy, parse_origin
-from grenslan.providers.contract import Issue
-
-# Final statuses meaning access is restricted; the restriction is reported, never evaded.
-RESTRICTION_STATUSES = frozenset({401, 403, 407, 429})
-
-
-def status_issue(status: int) -> Issue | None:
-    """The issue a final HTTP status adds to a navigation, or None for a status below 400."""
-    if status in RESTRICTION_STATUSES:
-        return Issue("access_restricted", f"the page answered HTTP {status}, which restricts access")
-    if status >= 400:
-        return Issue("retrieval_failed", f"the page answered HTTP {status}")
-    return None
-
-
-# Every issue ``status_issue`` can make, by code and message.
-_STATUS_ISSUES = frozenset(
-    (issue.code, issue.message) for status in range(400, 1000) if (issue := status_issue(status)) is not None
-)
-
-
-def describes_status(code: str, message: str) -> bool:
-    """Whether an issue with ``code`` and ``message`` is one ``status_issue`` makes.
-
-    Such an issue describes the final HTTP status of the document a navigation loaded, not anything shown in that
-    document later. The pair is compared whole with what ``status_issue`` returns, so this recognizes only the
-    issues it makes.
-    """
-    return (code, message) in _STATUS_ISSUES
 
 
 def refused(policy: NetworkPolicy, url: str) -> bool:

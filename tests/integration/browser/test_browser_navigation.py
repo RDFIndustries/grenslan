@@ -195,30 +195,31 @@ def test_an_invalid_selector_is_invalid_request() -> None:
 
 
 @pytest.mark.gate("R-G06")
-def test_a_restricted_status_is_access_restricted() -> None:
-    """A final HTTP 403 gives the page with an access-restricted issue, never a completed navigation."""
+def test_a_restricted_status_is_reported_as_a_fact() -> None:
+    """A final HTTP 403 gives the page with its status and no issue: the core maps the status (PC-067)."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         lab.server.routes.responses["/forbidden"] = (403, HTML, b"<!doctype html><title>denied</title>")
         return await navigate_once(lab, f"{ORIGIN}/forbidden")
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["codes"]) == ("partial", ["access_restricted"])
+    assert (result["outcome"], result["codes"]) == ("completed", [])
     assert (result["page"].url, result["page"].title) == (f"{ORIGIN}/forbidden", "denied")
+    assert (result["page"].http_status, result["page"].retry_after_ms) == (403, None)
 
 
 @pytest.mark.gate("R-G06")
-def test_an_error_status_is_retrieval_failed() -> None:
-    """A final HTTP 404 gives the page with a retrieval-failed issue naming the status."""
+def test_an_error_status_is_reported_as_a_fact() -> None:
+    """A final HTTP 404 gives the page with its status and no issue: the core maps the status (PC-067)."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         lab.server.routes.responses["/missing"] = (404, HTML, b"<!doctype html><title>missing</title>")
         return await navigate_once(lab, f"{ORIGIN}/missing")
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["codes"]) == ("partial", ["retrieval_failed"])
-    assert "404" in result["messages"][0]
+    assert (result["outcome"], result["codes"]) == ("completed", [])
     assert result["page"].url == f"{ORIGIN}/missing"
+    assert result["page"].http_status == 404
 
 
 @pytest.mark.gate("R-G06")

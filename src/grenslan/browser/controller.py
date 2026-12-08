@@ -89,7 +89,7 @@ from urllib.parse import urlsplit
 import anyio
 
 from grenslan.browser.downloads import ActionDownloads, RequestLog
-from grenslan.browser.navigation import refused_hop, remaining, status_issue
+from grenslan.browser.navigation import refused_hop, remaining
 from grenslan.browser.observation import (
     COLLECT_LIMIT,
     DOM_SERIALIZE_SCRIPT,
@@ -155,6 +155,7 @@ from grenslan.providers.contract import (
     StagedResource,
 )
 from grenslan.providers.effects import Allowed, decode_effect_handle
+from grenslan.retrieval.status import parse_retry_after_ms
 from grenslan.search.urls import MAX_URL_CHARS
 
 if TYPE_CHECKING:
@@ -774,6 +775,26 @@ def _milliseconds(seconds: float) -> float:
 
 def _now_utc() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _status_facts(response: Any) -> tuple[int | None, int | None]:
+    """The final HTTP status and Retry-After, in milliseconds, of a navigation's document response.
+
+    Either is None when there was no response, or when the controller could not read a valid value: a status
+    outside 100-599, or a Retry-After that is absent, past, unparseable or negative.
+    """
+    if response is None:
+        return None, None
+    status = response.status
+    if isinstance(status, bool) or not isinstance(status, int) or not 100 <= status <= 599:
+        return None, None
+    try:
+        headers = response.headers
+    except Exception:  # noqa: BLE001 - headers that cannot be read leave the Retry-After unknown
+        return status, None
+    if not isinstance(headers, dict):
+        return status, None
+    return status, parse_retry_after_ms(headers, now=datetime.now(UTC))
 
 
 async def _close_quietly(page: Page) -> None:
@@ -1399,10 +1420,9 @@ class PlaywrightController:
             issues.append(Issue("timeout", "the page did not become ready before the deadline"))
         elif readiness == "failed":
             issues.append(Issue("extraction_failed", "the page's readiness could not be checked"))
-        if response is not None:
-            found = status_issue(response.status)
-            if found is not None:
-                issues.append(found)
+        # The document response's status and Retry-After are reported as facts; the core maps them to an issue
+        # (PC-067). ``headers`` is read from the response already received, so it costs no further wait.
+        http_status, retry_after_ms = _status_facts(response)
         title = await self._title(page, end)
         await self._settle_popups(handle, end)
         popup = handle in self._popups
@@ -1418,6 +1438,8 @@ class PlaywrightController:
             observed_at=_now_utc(),
             complete=complete,
             title=title,
+            http_status=http_status,
+            retry_after_ms=retry_after_ms,
         )
         return ProviderResult("partial" if issues else "completed", state, tuple(issues))
 
@@ -1750,6 +1772,7 @@ class PlaywrightController:
             return _lost()
 
         issues: list[Issue] = []
+        undetermined = False
         parsed = parse_extraction(extracted.data) if extracted is not None else None
         if extracted is None or parsed is None:
             # The screenshot is sized from the extraction, so it is not taken either; the DOM does not need it.
@@ -1758,7 +1781,9 @@ class PlaywrightController:
         elif len(page.frames) > 1 or extracted.open_shadow:
             issues.append(Issue("unsupported_capability", UNOBSERVED_MESSAGE))
         else:
-            issues.append(Issue("unsupported_capability", UNDETERMINED_MESSAGE))
+            # Whether closed shadow roots hold content cannot be determined; that is reported only as a fact, which
+            # the core turns into an issue or a capture condition (PC-067).
+            undetermined = True
         staged = await self._stage_outputs(handle, page, parsed, request.include, context, end, issues)
         if self._is_lost(handle, page):
             return _lost()
@@ -1790,7 +1815,7 @@ class PlaywrightController:
             observed = self._observation(handle, state, parsed, extracted.handles, request.include)
             if self._elements.get(handle):
                 self._element_sessions[handle] = extracted.session
-        observed = replace(observed, staged=staged)
+        observed = replace(observed, staged=staged, shadow_roots_undetermined=undetermined)
         # Requests the guard refused since the last answer are reported here, by method and origin only; they say
         # nothing about this observation's completeness.
         issues.extend(self._refusal_issues(self._guards.get(handle)))

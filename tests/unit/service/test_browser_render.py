@@ -38,7 +38,6 @@ from browser_session_support import (
 )
 from png_fixtures import png_image
 
-from grenslan.browser.navigation import status_issue
 from grenslan.contracts.envelope import IssueCode
 from grenslan.network.backend import system_resolver
 from grenslan.providers import contract as pc
@@ -79,7 +78,8 @@ class RenderingBrowser(FakeBrowser):
     asks for ``screenshot``, unless ``stage_dom`` is off. ``navigate_result`` replaces every navigation's answer.
     With ``download`` set, a navigation's target is served as that file: it is staged as a download and the answer
     has no page. ``after_observe`` runs after each observation has staged its outputs. ``navigate_issues`` are
-    added to every navigation's answer, which is then partial.
+    added to every navigation's answer, which is then partial. ``undetermined`` sets every observation's
+    ``shadow_roots_undetermined``.
     """
 
     def __init__(self) -> None:
@@ -90,6 +90,7 @@ class RenderingBrowser(FakeBrowser):
         self.download: bytes | None = None
         self.after_observe: Callable[[], None] | None = None
         self.navigate_issues: tuple[pc.Issue, ...] = ()
+        self.undetermined = False
 
     async def navigate(
         self, request: pc.Navigation, context: pc.ProviderExecutionContext
@@ -130,7 +131,7 @@ class RenderingBrowser(FakeBrowser):
         self.stage_outputs = outputs
         url = self.page_urls.get(request.session, URL)
         base = default_observation(url, self.page_title)
-        self.observation = pc.Observation(page=base.page, text=text)
+        self.observation = pc.Observation(page=base.page, text=text, shadow_roots_undetermined=self.undetermined)
         answer = await super().observe(request, context)
         if self.after_observe is not None:
             self.after_observe()
@@ -731,15 +732,12 @@ SLOW_READINESS = pc.Issue("timeout", "the page did not become ready before the d
 
 
 @pytest.mark.parametrize("status", [403, 503])
-async def test_a_cleared_challenge_drops_only_the_issue_of_the_status_that_served_it(
-    tmp_path: Path, status: int
-) -> None:
-    """The navigation's status was the challenge page's, so once the challenge clears its issue is not the
-    captured page's; the navigation's other issues stay."""
-    served = status_issue(status)
-    assert served is not None
+async def test_cleared_challenge_drops_the_status_issue_by_identity(tmp_path: Path, status: int) -> None:
+    """The navigation's status was the challenge page's, so once the challenge clears the issue the core built for
+    it is not the captured page's; the navigation's other issues stay."""
     async with rig(tmp_path) as r:
-        r.fake.navigate_issues = (served, SLOW_READINESS)
+        r.fake.http_status = status
+        r.fake.navigate_issues = (SLOW_READINESS,)
         r.fake.pages = [(CHALLENGE, "Checking your browser"), (PAGE, "Made by script")]
         answer = await r.render(challenge_wait_ms=5_000)
         assert answer.conditions == ("challenge_encountered", "challenge_cleared")
@@ -750,13 +748,26 @@ async def test_a_cleared_challenge_drops_only_the_issue_of_the_status_that_serve
         r.nothing_open()
 
 
+async def test_unrelated_issue_with_status_like_words_is_kept(tmp_path: Path) -> None:
+    """Only the issue the core built from the status is dropped: a provider issue worded like a status issue is not
+    the status's, so it stays when a challenge clears."""
+    worded = pc.Issue("retrieval_failed", "the page answered HTTP 503")
+    async with rig(tmp_path) as r:
+        r.fake.http_status = 403
+        r.fake.navigate_issues = (worded,)
+        r.fake.pages = [(CHALLENGE, "Checking your browser"), (PAGE, "Made by script")]
+        answer = await r.render(challenge_wait_ms=5_000)
+        assert answer.conditions == ("challenge_encountered", "challenge_cleared")
+        assert [(issue.code.value, issue.message) for issue in answer.issues] == [(worded.code, worded.message)]
+        assert answer.outcome == "partial"
+        r.nothing_open()
+
+
 @pytest.mark.parametrize("status", [403, 503])
 async def test_a_challenge_that_does_not_clear_is_answered_by_the_challenge_alone(tmp_path: Path, status: int) -> None:
     """A challenge that does not clear is the item's only issue, whatever status served it."""
-    served = status_issue(status)
-    assert served is not None
     async with rig(tmp_path) as r:
-        r.fake.navigate_issues = (served,)
+        r.fake.http_status = status
         r.fake.pages = [(CHALLENGE, "Checking your browser")]
         answer = await r.render(challenge_wait_ms=50)
         assert answer.outcome == "failed"
@@ -771,11 +782,46 @@ async def test_a_challenge_that_does_not_clear_is_answered_by_the_challenge_alon
 async def test_a_status_issue_stays_when_the_browser_saw_no_challenge(tmp_path: Path) -> None:
     """A challenge seen only in the HTTP response does not make the browser's own page a challenge: the page the
     browser captured answered with the status, so its issue stays."""
-    served = status_issue(403)
-    assert served is not None
     async with rig(tmp_path) as r:
-        r.fake.navigate_issues = (served,)
+        r.fake.http_status = 403
         answer = await r.render(challenge_seen=True)
         assert answer.conditions == ("challenge_encountered", "challenge_cleared")
-        assert [(issue.code.value, issue.message) for issue in answer.issues] == [(served.code, served.message)]
+        assert [(issue.code.value, issue.message) for issue in answer.issues] == [
+            ("access_restricted", "the page answered HTTP 403, which restricts access")
+        ]
+        r.nothing_open()
+
+
+@pytest.mark.parametrize(
+    ("status", "retry_after_ms", "expected"),
+    [
+        (404, None, ("retrieval_failed", "the page answered HTTP 404", False, None)),
+        (401, None, ("unauthorized", "the page answered HTTP 401, which restricts access", False, None)),
+        (429, 5_000, ("rate_limited", "the source is limiting the rate of requests", True, 5_000)),
+    ],
+)
+async def test_a_render_carries_the_status_issue_the_core_builds(
+    tmp_path: Path, status: int, retry_after_ms: int | None, expected: tuple[str, str, bool, int | None]
+) -> None:
+    """The rendered page is kept and the item is partial with the issue its status maps to (TC-062)."""
+    async with rig(tmp_path) as r:
+        r.fake.http_status = status
+        r.fake.retry_after_ms = retry_after_ms
+        answer = await r.render()
+        assert answer.outcome == "partial"
+        assert answer.artifacts
+        assert [
+            (issue.code.value, issue.message, issue.retryable, issue.retry_after_ms) for issue in answer.issues
+        ] == [expected]
+        r.nothing_open()
+
+
+async def test_a_render_reports_undetermined_shadow_roots_from_the_observation_flag(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.fake.undetermined = True
+        answer = await r.render()
+        assert answer.outcome == "partial"
+        assert [(issue.code.value, issue.message) for issue in answer.issues] == [
+            ("unsupported_capability", "whether the page has content in shadow roots could not be determined")
+        ]
         r.nothing_open()

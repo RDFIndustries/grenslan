@@ -31,7 +31,6 @@ from test_browser_provider import FIXED, Lab, execution, in_lab, lifecycle, open
 from grenslan.browser.controller import (
     ADDRESS_TOO_LONG_MESSAGE,
     DOM_LIMIT_MESSAGE,
-    UNDETERMINED_MESSAGE,
     UNOBSERVED_MESSAGE,
 )
 from grenslan.browser.observation import ELEMENT_PROPERTY, OPEN_SHADOW_SEARCH_MAX_NODES, ROLE_ACTIONS
@@ -58,9 +57,10 @@ SHORT_DEADLINE_S = 3.0
 # A profile whose device pixels are CSS pixels, so a screenshot's size is its clip's.
 UNSCALED = BrowserProfile("unscaled", "chromium", (1280, 720))
 PASSWORD = "hunter2-secret"  # noqa: S105 - a fixture value the observation must never show
-# What an observation of a page without frames or an open shadow root answers besides any issue of its own: closed
-# shadow roots cannot be located with bounded CDP replies, so whether the page has any is undetermined.
-UNDETERMINED = ("partial", [UNDETERMINED_MESSAGE])
+# What an observation of a page without frames or an open shadow root answers when nothing else is wrong: closed
+# shadow roots cannot be located with bounded CDP replies, so whether the page has any is undetermined. The provider
+# reports that only as the observation's ``shadow_roots_undetermined``, not as an issue (PC-067).
+UNDETERMINED: tuple[str, list[str], bool] = ("completed", [], True)
 # Reads a listed element's tag name through its wrapper, in the isolated world, as a later action reaches it.
 LOCAL_NAME = f"function () {{ return this.{ELEMENT_PROPERTY}.localName; }}"
 HREF = f"function () {{ return this.{ELEMENT_PROPERTY}.getAttribute('href'); }}"
@@ -111,6 +111,7 @@ async def observe(
             "outcome": result.outcome,
             "codes": [issue.code for issue in result.issues],
             "messages": [issue.message for issue in result.issues],
+            "undetermined": None if result.value is None else result.value.shadow_roots_undetermined,
             "observation": result.value,
             "seconds": elapsed,
             "staged": resources.staged,
@@ -148,10 +149,9 @@ def test_observe_returns_title_text_headings_links_and_elements() -> None:
         return observed
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["codes"]) == ("partial", ["unsupported_capability"])
-    assert result["messages"] == [UNDETERMINED_MESSAGE]
+    assert (result["outcome"], result["codes"], result["undetermined"]) == ("completed", [], True)
     observation: Observation = result["observation"]
-    assert observation.page.complete is False
+    assert observation.page.complete is True
     assert observation.page.title == "obs"
     assert observation.text is not None
     assert "One" in observation.text
@@ -187,7 +187,7 @@ def test_hidden_and_disabled_elements_are_skipped() -> None:
         return await observe(lab, body)
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
+    assert (result["outcome"], result["messages"], result["undetermined"]) == UNDETERMINED, result["messages"]
     assert [element.name for element in result["observation"].elements] == ["Shown"]
 
 
@@ -202,7 +202,7 @@ def test_password_fields_never_show_a_value() -> None:
         return await observe(lab, body)
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
+    assert (result["outcome"], result["messages"], result["undetermined"]) == UNDETERMINED, result["messages"]
     observation = result["observation"]
     assert PASSWORD not in repr(observation)
     assert elements_of(observation) == [("textbox", "Password", None, ("press",))]
@@ -239,9 +239,8 @@ def test_a_closed_shadow_root_is_reported_undetermined() -> None:
         return await observe(lab, body)
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["codes"]) == ("partial", ["unsupported_capability"])
-    assert result["messages"] == [UNDETERMINED_MESSAGE]
-    assert result["observation"].page.complete is False
+    assert (result["outcome"], result["codes"], result["undetermined"]) == ("completed", [], True)
+    assert result["observation"].page.complete is True
     assert "Light" in result["observation"].text
     assert "Hidden away" not in repr(result["observation"])
 
@@ -261,28 +260,33 @@ NODES_BEFORE_THE_HOST = 5
 
 @pytest.mark.gate("R-G06")
 @pytest.mark.parametrize(
-    ("comments", "message"),
+    ("comments", "unobserved"),
     [
-        (0, UNOBSERVED_MESSAGE),
-        (OPEN_SHADOW_SEARCH_MAX_NODES - NODES_BEFORE_THE_HOST - 1, UNOBSERVED_MESSAGE),
-        (OPEN_SHADOW_SEARCH_MAX_NODES - NODES_BEFORE_THE_HOST, UNDETERMINED_MESSAGE),
-        (1_000_000, UNDETERMINED_MESSAGE),
+        (0, True),
+        (OPEN_SHADOW_SEARCH_MAX_NODES - NODES_BEFORE_THE_HOST - 1, True),
+        (OPEN_SHADOW_SEARCH_MAX_NODES - NODES_BEFORE_THE_HOST, False),
+        (1_000_000, False),
     ],
     ids=["first", "at_the_search_bound", "one_node_past_the_bound", "a_million_nodes_past"],
 )
-def test_an_open_shadow_root_is_reported_unobserved_within_the_search_bound(comments: int, message: str) -> None:
-    """An open shadow root found within ``OPEN_SHADOW_SEARCH_MAX_NODES`` nodes is reported unobserved; one whose
-    host is the next node past the bound, or far past it, is not found, and the page is reported undetermined.
-    Either way the observation is partial and incomplete and the shadow root's content never appears."""
+def test_an_open_shadow_root_is_reported_unobserved_within_the_search_bound(comments: int, unobserved: bool) -> None:
+    """An open shadow root found within ``OPEN_SHADOW_SEARCH_MAX_NODES`` nodes is reported unobserved, an issue that
+    makes the observation partial and incomplete; one whose host is the next node past the bound, or far past it, is
+    not found, and the page is reported undetermined, as a fact rather than an issue. Either way the shadow root's
+    content never appears."""
     body = OPEN_ROOT_PAGE.format(comments=comments).encode()
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         return await observe(lab, body, include=("text", "elements"))
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["codes"]) == ("partial", ["unsupported_capability"])
-    assert result["messages"] == [message]
-    assert result["observation"].page.complete is False
+    if unobserved:
+        assert (result["outcome"], result["codes"]) == ("partial", ["unsupported_capability"])
+        assert result["messages"] == [UNOBSERVED_MESSAGE]
+    else:
+        assert (result["outcome"], result["codes"]) == ("completed", [])
+    assert result["undetermined"] is not unobserved
+    assert result["observation"].page.complete is not unobserved
     assert "Hidden away" not in repr(result["observation"])
 
 
@@ -365,7 +369,9 @@ def test_elements_with_megabyte_attributes_are_listed_promptly_without_transferr
         f"change {result['peak_rss_kib_change']} KiB"
     )
     first, second = result["first"], result["second"]
-    assert (first.outcome, [issue.message for issue in first.issues]) == UNDETERMINED
+    assert (first.outcome, [issue.message for issue in first.issues], first.value.shadow_roots_undetermined) == (
+        UNDETERMINED
+    )
     assert len(first.value.elements) == 200
     assert [element.name for element in first.value.elements] == [f"link {index}" for index in range(200)]
     assert result["seconds"] < result["deadline"] / 10, result["seconds"]
@@ -498,7 +504,7 @@ def test_a_page_that_overrides_built_ins_is_still_observed_correctly() -> None:
         return observed
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
+    assert (result["outcome"], result["messages"], result["undetermined"]) == UNDETERMINED, result["messages"]
     observation = result["observation"]
     assert "FAKE" not in repr(observation)
     assert PASSWORD not in repr(observation)
@@ -566,7 +572,7 @@ def test_a_password_input_with_another_role_is_still_a_textbox() -> None:
         return await observe(lab, body)
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
+    assert (result["outcome"], result["messages"], result["undetermined"]) == UNDETERMINED, result["messages"]
     assert PASSWORD not in repr(result["observation"])
     assert elements_of(result["observation"]) == [("textbox", "Secret", None, ("press",))]
 
@@ -586,7 +592,7 @@ def test_hidden_headings_and_links_are_not_reported() -> None:
         return await observe(lab, body)
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
+    assert (result["outcome"], result["messages"], result["undetermined"]) == UNDETERMINED, result["messages"]
     observation = result["observation"]
     assert [heading.title for heading in observation.headings] == ["Shown heading"]
     hrefs = [link.original_url for link in observation.links]
@@ -615,7 +621,7 @@ def test_masked_and_password_autocomplete_fields_never_show_a_value() -> None:
         return await observe(lab, body)
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
+    assert (result["outcome"], result["messages"], result["undetermined"]) == UNDETERMINED, result["messages"]
     observation = result["observation"]
     assert not any(secret in repr(observation) for secret in secrets)
     assert elements_of(observation) == [
@@ -637,7 +643,7 @@ def test_the_dom_is_the_rendered_dom() -> None:
         return await observe(lab, body, include=("dom",))
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
+    assert (result["outcome"], result["messages"], result["undetermined"]) == UNDETERMINED, result["messages"]
     observation: Observation = result["observation"]
     assert [item.representation for item in observation.staged] == ["html"]
     ((media_type, data),) = result["staged"]
@@ -662,8 +668,7 @@ def test_the_screenshot_is_a_png_clipped_to_the_limits() -> None:
     ((media_type, data),) = result["staged"]
     assert media_type == "image/png"
     assert png_size(data) == (1280, 3125)
-    assert result["codes"] == ["unsupported_capability", "resource_limit"]
-    assert result["messages"][0] == UNDETERMINED_MESSAGE
+    assert (result["codes"], result["undetermined"]) == (["resource_limit"], True)
     assert result["outcome"] == "partial"
     assert observation.page.complete is False
 
@@ -685,7 +690,7 @@ def test_a_password_value_is_not_in_the_dom() -> None:
         return await observe(lab, body, include=("dom",))
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
+    assert (result["outcome"], result["messages"], result["undetermined"]) == UNDETERMINED, result["messages"]
     ((_, data),) = result["staged"]
     assert b'id="pw"' in data
     assert PASSWORD.encode() not in data
@@ -705,7 +710,7 @@ def test_a_dom_of_many_slices_is_byte_identical_to_the_pages_own_serialization()
         return await observe(lab, body, include=("dom",))
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
+    assert (result["outcome"], result["messages"], result["undetermined"]) == UNDETERMINED, result["messages"]
     ((media_type, data),) = result["staged"]
     assert media_type == "text/html"
     assert len(data) > 2 * 65536
@@ -743,7 +748,7 @@ def test_a_page_script_changing_the_dom_during_the_transfer_does_not_change_the_
         return await observe(lab, body, include=("dom",), resources_for=MutatingResources)
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["messages"]) == UNDETERMINED, result["messages"]
+    assert (result["outcome"], result["messages"], result["undetermined"]) == UNDETERMINED, result["messages"]
     ((_, data),) = result["staged"]
     assert b"MUTATED" not in data
     assert b"a" * 200_000 in data
@@ -783,12 +788,12 @@ def test_a_page_script_that_removes_the_root_element_does_not_stop_the_extractio
     assert observation.text == ""
     assert observation.headings == ()
     assert result["staged"] == []
-    assert sorted(result["codes"]) == ["extraction_failed", "extraction_failed", "unsupported_capability"]
+    assert sorted(result["codes"]) == ["extraction_failed", "extraction_failed"]
     assert sorted(result["messages"]) == [
         "the page has no root element, so its DOM could not be serialized",
         "the page size could not be read",
-        UNDETERMINED_MESSAGE,
     ]
+    assert result["undetermined"] is True
     assert observation.page.complete is False
 
 
@@ -853,7 +858,7 @@ def test_a_dom_refused_for_its_size_is_reported_by_whichever_limit_refused_it() 
     result = in_lab(scenario)
     # The artifact budget is the smaller: the provider stages without an issue of its own, and the core reports.
     core = result["artifact budget"]
-    assert (core["outcome"], core["provider"]) == ("partial", [("unsupported_capability", UNDETERMINED_MESSAGE)])
+    assert (core["outcome"], core["provider"]) == ("completed", [])
     assert core["core"] == [
         {
             "code": "resource_limit",
@@ -864,10 +869,7 @@ def test_a_dom_refused_for_its_size_is_reported_by_whichever_limit_refused_it() 
     # The staging limit is the smaller: the provider refuses before anything is staged, says why and names the DOM
     # as the output its issue explains, so the core adds no issue of its own for it (PC-058, T-520).
     controller = result["staging limit"]
-    assert (controller["outcome"], controller["provider"]) == (
-        "partial",
-        [("unsupported_capability", UNDETERMINED_MESSAGE), ("resource_limit", DOM_LIMIT_MESSAGE)],
-    )
+    assert (controller["outcome"], controller["provider"]) == ("partial", [("resource_limit", DOM_LIMIT_MESSAGE)])
     assert controller["core"] == []
     for run in (core, controller):
         assert (run["artifacts"], run["live"], run["used"], run["files"]) == (0, 0, 0, [])

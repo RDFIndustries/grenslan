@@ -140,8 +140,7 @@ from typing import Any, Literal, cast
 
 import anyio
 
-from grenslan.browser.controller import DEFAULT_MAX_DOWNLOADS_PER_ACTION
-from grenslan.browser.navigation import describes_status
+from grenslan.browser.controller import DEFAULT_MAX_DOWNLOADS_PER_ACTION, UNDETERMINED_MESSAGE
 from grenslan.browser.profiles import profile_from_config
 from grenslan.config.provider_config import ProviderConfig
 from grenslan.contracts.envelope import Issue, IssueCode, Status
@@ -149,6 +148,7 @@ from grenslan.providers import contract as pc
 from grenslan.providers.effects import encode_effect_handle
 from grenslan.providers.runtime import ProviderSet
 from grenslan.retrieval.challenges import detect_challenge
+from grenslan.retrieval.status import page_status_issue
 from grenslan.search.cursors import Owner, owner_of
 from grenslan.service.artifacts import ArtifactStore, CaptureFacts
 from grenslan.service.browser_capture import OUTPUT_MEDIA_TYPES, OUTPUT_ORDER, CaptureStaging, StagingRefused
@@ -393,6 +393,9 @@ class NavigateAnswer:
     issues: tuple[Issue, ...]
     downloads: tuple[dict[str, Any], ...] = ()
     """The public ``{artifact, capture}`` pair of each file the navigation downloaded and kept, in order."""
+    status_issue: Issue | None = None
+    """The issue the core built from the page's final HTTP status, when it has one; this object is also in
+    ``issues``, so it can be told apart from a provider issue with the same words."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -855,6 +858,21 @@ def _public(issue: pc.Issue, provider_id: str) -> Issue:
     )
 
 
+def _status_issue(page: pc.BrowserPage, provider_id: str) -> Issue | None:
+    """The issue the page's final HTTP status maps to under the shared mapping (TC-062, PC-067), or None."""
+    if page.http_status is None:
+        return None
+    found = page_status_issue(page.http_status, retry_after_ms=page.retry_after_ms)
+    return None if found is None else _public(found, provider_id)
+
+
+def _undetermined(observed: pc.Observation, provider_id: str) -> tuple[Issue, ...]:
+    """The issue for shadow roots the provider could not examine, which it reports only as a fact (PC-067)."""
+    if not observed.shadow_roots_undetermined:
+        return ()
+    return (Issue(IssueCode.UNSUPPORTED_CAPABILITY, UNDETERMINED_MESSAGE, retryable=False, provider=provider_id),)
+
+
 class BrowserSessionStore:
     """The owner-scoped, in-memory registry of public browser sessions."""
 
@@ -1285,12 +1303,12 @@ class BrowserSessionStore:
         if isinstance(result, _Refused):  # _stopped_answer answers every refusal
             raise ValueError("a refused navigate has no page answer")
         provider_id = session.provider_id
-        issues = tuple(_public(issue, provider_id) for issue in result.issues)
+        provider_issues = tuple(_public(issue, provider_id) for issue in result.issues)
         page = result.value
         if page is None:  # _stopped_answer answers every call without a page
             raise ValueError("a navigate that reached no page has no page answer")
         downloads, unkept = staging.reconcile(page.downloads, provider_id=provider_id)
-        issues += unkept
+        issues = provider_issues + unkept
         outcome: PageOutcome = result.outcome
         if not _web_url(page.url):
             # The page-less answer _call accepts only for a session without a page: the session still has none.
@@ -1298,6 +1316,11 @@ class BrowserSessionStore:
                 not_kept = Issue(IssueCode.RETRIEVAL_FAILED, "the download was not kept", provider=provider_id)
                 return NavigateAnswer("failed", None, issues or (not_kept,))
             return NavigateAnswer("partial" if unkept else outcome, None, issues, downloads)
+        status = _status_issue(page, provider_id)
+        if status is not None:
+            issues = (*provider_issues, status, *unkept)
+            if outcome == "completed":
+                outcome = "partial"
         if outcome == "completed" and not page.complete:
             outcome = "partial"
             issues += (Issue(IssueCode.TIMEOUT, "the page was not completely rendered", provider=provider_id),)
@@ -1310,7 +1333,7 @@ class BrowserSessionStore:
             # A navigation whose target was a download leaves the session's document, and its URL, as they were.
             session.navigated_url = requested_url
         session.typed_logins.clear()
-        return NavigateAnswer(outcome, self._record_page(session, page), issues, downloads)
+        return NavigateAnswer(outcome, self._record_page(session, page), issues, downloads, status)
 
     @staticmethod
     def _record_page(session: _Session, page: pc.BrowserPage) -> PageView:
@@ -1459,7 +1482,9 @@ class BrowserSessionStore:
             raise ValueError("an observe that reached no page has no observation answer")
         provider_issues = tuple(_public(issue, provider_id) for issue in result.issues)
         explained = frozenset(output for issue in result.issues for output in issue.outputs)
-        issues = provider_issues
+        # It names no output, so no refusal of an output supersedes it.
+        undetermined = _undetermined(observed, provider_id)
+        issues = undetermined + provider_issues
         cleaned: Cleaned = clean(observed, page_url=observed.page.url, include=frozenset(include), max_chars=max_chars)
         view = self._record_page(session, observed.page)
         elements: list[ElementView] | None = None
@@ -1515,13 +1540,13 @@ class BrowserSessionStore:
                 kept_provider_issues = tuple(
                     issue for index, issue in enumerate(provider_issues) if index not in superseded
                 )
-                issues = kept_provider_issues + issues[len(provider_issues) :]
+                issues = undetermined + kept_provider_issues + issues[len(undetermined) + len(provider_issues) :]
             # An output the core refused for a limit or a failed transfer was not reported, as when the provider
             # refuses it.
             omitted = omitted or any(issue.code in _OMITTING_CODES for issue in staging.refusals)
         # Only a provider issue still reported marks the answer omitted: one the core's own refusal replaced says
         # nothing about what the caller receives.
-        omitted = omitted or any(issue.code in _OMITTING_CODES for issue in kept_provider_issues)
+        omitted = omitted or any(issue.code in _OMITTING_CODES for issue in undetermined + kept_provider_issues)
         complete = observed.page.complete and not omitted and not cleaned.missing and not unkept
         if not complete and not issues:
             issues = (Issue(IssueCode.EXTRACTION_FAILED, "the page was not completely observed", provider=provider_id),)
@@ -2001,13 +2026,14 @@ class BrowserSessionStore:
             + ((CHALLENGE_ENCOUNTERED, CHALLENGE_CLEARED) if encountered else ())
         )
         navigation_issues = navigated.issues
-        if challenged_here:
+        if challenged_here and navigated.status_issue is not None:
             # The navigation's final status was the challenge page's (TC-063: a challenge page is never the
             # item's content), so its issue does not describe the page captured once the challenge cleared. The
-            # status of a page the challenge's script loaded afterwards is not known and is not reported.
-            navigation_issues = tuple(
-                issue for issue in navigation_issues if not describes_status(issue.code.value, issue.message)
-            )
+            # status of a page the challenge's script loaded afterwards is not known and is not reported. Only the
+            # issue the core built from that status is dropped, by identity (PC-067): a provider issue with the
+            # same words is not the status's.
+            dropped = navigated.status_issue
+            navigation_issues = tuple(issue for issue in navigation_issues if issue is not dropped)
         return await self._publish_render(invocation, session, url, wants, budget, last, found, navigation_issues)
 
     async def _observe_held(
@@ -2054,7 +2080,8 @@ class BrowserSessionStore:
         return _Seen(
             view,
             observed,
-            tuple(_public(issue, session.provider_id) for issue in result.issues),
+            _undetermined(observed, session.provider_id)
+            + tuple(_public(issue, session.provider_id) for issue in result.issues),
             frozenset(output for issue in result.issues for output in issue.outputs),
             tuple(_public(issue, session.provider_id) for issue in result.issues if "dom" in issue.outputs),
             held,

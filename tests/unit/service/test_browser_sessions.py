@@ -815,6 +815,86 @@ async def test_navigate_returns_a_core_page_state_not_the_provider_s(providers_a
 
 
 @pytest.mark.gate("R-G07")
+@pytest.mark.parametrize(
+    ("status", "wire"),
+    [
+        (
+            404,
+            {"code": "retrieval_failed", "message": "the page answered HTTP 404", "retryable": False},
+        ),
+        (
+            503,
+            {"code": "retrieval_failed", "message": "the page answered HTTP 503", "retryable": True},
+        ),
+        (
+            401,
+            {
+                "code": "unauthorized",
+                "message": "the page answered HTTP 401, which restricts access",
+                "retryable": False,
+            },
+        ),
+        (
+            403,
+            {
+                "code": "access_restricted",
+                "message": "the page answered HTTP 403, which restricts access",
+                "retryable": False,
+            },
+        ),
+        (
+            407,
+            {
+                "code": "access_restricted",
+                "message": "the page answered HTTP 407, which restricts access",
+                "retryable": False,
+            },
+        ),
+    ],
+)
+async def test_store_navigate_builds_the_status_issue(
+    providers_and_fake: Any, status: int, wire: dict[str, Any]
+) -> None:
+    """The provider reports the page's final status as a fact; the core maps it to the navigate's issue (TC-062)."""
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    h.fake.http_status = status
+    answer = await h.navigate(session_id)
+    assert answer.outcome == "partial"
+    assert answer.page is not None
+    assert answer.page.url == PAGE_URL
+    assert [issue.to_wire() for issue in answer.issues] == [{**wire, "provider": PROVIDER}]
+
+
+async def test_navigate_429_is_rate_limited_with_retry_after(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    h.fake.http_status = 429
+    h.fake.retry_after_ms = 30_000
+    answer = await h.navigate(session_id)
+    assert answer.outcome == "partial"
+    assert answer.page is not None
+    assert [issue.to_wire() for issue in answer.issues] == [
+        {
+            "code": "rate_limited",
+            "message": "the source is limiting the rate of requests",
+            "retryable": True,
+            "provider": PROVIDER,
+            "retry_after_ms": 30_000,
+        }
+    ]
+
+
+@pytest.mark.parametrize("status", [200, 204, 304, None])
+async def test_navigate_with_a_status_below_400_has_no_status_issue(
+    providers_and_fake: Any, status: int | None
+) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    h.fake.http_status = status
+    assert_page(await h.navigate(session_id), session_id)
+
+
 async def test_every_navigate_mints_a_new_page_state(providers_and_fake: Any) -> None:
     h = build(providers_and_fake)
     session_id = await h.open()
@@ -1318,6 +1398,36 @@ async def test_a_provider_frames_issue_sets_omitted_and_incomplete(providers_and
             "provider": PROVIDER,
         }
     ]
+
+
+UNDETERMINED_MESSAGE = "whether the page has content in shadow roots could not be determined"
+
+
+async def test_observe_undetermined_is_a_flag_and_observe_still_reports_the_issue(providers_and_fake: Any) -> None:
+    """The provider reports undetermined shadow roots only as a fact; ``browser_observe`` answers it as the
+    ``unsupported_capability`` issue it always has, with the observation omitted and incomplete (PC-067)."""
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+    h.fake.observation = replace(default_observation(PAGE_URL), shadow_roots_undetermined=True)
+    answer = await observe(h, session_id)
+    assert answer.outcome == "partial"
+    assert answer.omitted is True
+    assert answer.page is not None
+    assert answer.page.complete is False
+    assert answer.content is not None
+    assert answer.content.text == "Fixture text"
+    assert [issue.to_wire() for issue in answer.issues] == [
+        {"code": "unsupported_capability", "message": UNDETERMINED_MESSAGE, "retryable": False, "provider": PROVIDER}
+    ]
+
+
+async def test_observe_without_the_flag_adds_no_undetermined_issue(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert_page(await h.navigate(session_id), session_id)
+    answer = await observe(h, session_id)
+    assert (answer.outcome, answer.issues, answer.omitted) == ("completed", (), False)
 
 
 @pytest.mark.gate("R-G06")

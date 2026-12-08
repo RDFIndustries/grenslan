@@ -39,7 +39,6 @@ from grenslan.browser.controller import (
     SUPPORTED_PROFILE_PROPERTIES,
     TITLE_CHARS,
     TITLE_SCRIPT,
-    UNDETERMINED_MESSAGE,
     UNOBSERVED_MESSAGE,
     PlaywrightController,
     context_options,
@@ -99,9 +98,6 @@ HEADLESS_UA = (
 CONTEXT = cast(ProviderExecutionContext, None)
 SCREENSHOT_MAX = (1280, 16384)
 MAX_SCREENSHOT_PIXELS = 10_000_000
-# Every observation of a page without frames or an open shadow root carries this issue, because closed shadow
-# roots cannot be located with bounded CDP replies.
-UNDETERMINED = Issue("unsupported_capability", UNDETERMINED_MESSAGE)
 ALLOWED = "https://allowed.test:8443"
 POLICY = NetworkPolicy.from_scope(
     {
@@ -467,8 +463,9 @@ class FakeRequest:
 
 
 class FakeResponse:
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, headers: dict[str, str] | None = None) -> None:
         self.status = status
+        self.headers = headers or {}
 
 
 class FakeHandle:
@@ -635,6 +632,8 @@ class ScriptedPage:
         self.hops: list[str] | None = None
         self.final: str | None = None
         self.status: int | None = 200
+        # The lower-cased headers of the response the next navigation commits with.
+        self.response_headers: dict[str, str] = {}
         self.failure: Exception | None = None
         self.title_text = "page"
         # What the title read answers instead of the cut title, as a misbehaving browser might.
@@ -724,7 +723,7 @@ class ScriptedPage:
                 asyncio.get_running_loop().call_later(self.error_page_after, self.commit_error_page)
             raise self.failure
         self.url = self.final or url
-        return None if self.status is None else FakeResponse(self.status)
+        return None if self.status is None else FakeResponse(self.status, self.response_headers)
 
     def commit_error_page(self) -> None:
         self.url = self.main_frame.url = "chrome-error://chromewebdata/"
@@ -1280,17 +1279,55 @@ async def test_a_final_address_that_is_not_http_fails() -> None:
     assert (result.outcome, result.value, codes(result)) == ("failed", None, ["retrieval_failed"])
 
 
-@pytest.mark.parametrize(
-    ("status", "code"), [(401, "access_restricted"), (429, "access_restricted"), (404, "retrieval_failed")]
-)
-async def test_an_error_status_is_partial_with_the_page(status: int, code: str) -> None:
+@pytest.mark.parametrize("status", [200, 401, 403, 404, 407, 429, 503])
+async def test_navigate_reports_status_as_a_fact(status: int) -> None:
+    """The provider reports the document's final status and adds no issue for it; the core maps it (PC-067)."""
     controller, browser = await attached()
     page = await first_page(controller, browser)
     page.status = status
     result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
-    assert (result.outcome, codes(result)) == ("partial", [code])
+    assert (result.outcome, result.issues) == ("completed", ())
     assert result.value is not None
-    assert result.value.url == f"{ALLOWED}/a"
+    assert (result.value.url, result.value.http_status, result.value.retry_after_ms) == (f"{ALLOWED}/a", status, None)
+    assert result.value.complete is True
+
+
+async def test_navigate_without_a_document_response_reports_no_status() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = None
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert (result.outcome, result.issues) == ("completed", ())
+    assert result.value is not None
+    assert (result.value.http_status, result.value.retry_after_ms) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("30", 30_000),
+        ("0", 0),
+        ("soon", None),
+        ("-5", None),
+        ("Wed, 21 Oct 2015 07:28:00 GMT", None),
+        ("Fri, 31 Dec 9999 23:59:59 GMT", "future"),
+    ],
+    ids=["seconds", "zero", "unparseable", "negative", "past_date", "future_date"],
+)
+async def test_navigate_reads_retry_after_from_the_document_response(value: str, expected: int | str | None) -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = 429
+    page.response_headers = {"retry-after": value}
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert (result.outcome, result.issues) == ("completed", ())
+    assert result.value is not None
+    assert result.value.http_status == 429
+    if expected == "future":
+        assert result.value.retry_after_ms is not None
+        assert result.value.retry_after_ms > 0
+    else:
+        assert result.value.retry_after_ms == expected
 
 
 async def test_selector_readiness_polls_the_fixed_function_with_the_selector_as_argument() -> None:
@@ -1499,11 +1536,14 @@ async def test_observe_reports_the_page_s_title_text_headings_links_and_elements
     page = await first_page(controller, browser)
     result = await controller.observe(observation(), execution())
 
-    assert (result.outcome, result.issues) == ("partial", (UNDETERMINED,))
+    assert (result.outcome, result.issues) == ("completed", ())
     observed = result.value
     assert observed is not None
+    # Closed shadow roots cannot be located with bounded CDP replies, so whether they hold content is reported
+    # undetermined, as a fact rather than an issue.
+    assert observed.shadow_roots_undetermined is True
     state = observed.page
-    assert (state.session, state.url, state.title, state.complete) == ("h1", f"{ALLOWED}/first", "obs", False)
+    assert (state.session, state.url, state.title, state.complete) == ("h1", f"{ALLOWED}/first", "obs", True)
     assert state.observed_at.endswith("Z")
     assert observed.text == "One\nNext\nGo"
     assert observed.headings == (Heading("One", Locator(type="element"), 1),)
@@ -1527,8 +1567,8 @@ async def test_observe_reports_the_writes_refused_since_the_last_answer_once() -
     reported = await controller.observe(observation(), execution())
     again = await controller.observe(observation(), execution())
     message = f"the browser refused 1 request(s) that would change data on a server: POST {ALLOWED}"
-    assert reported.issues == (UNDETERMINED, Issue("access_restricted", message))
-    assert again.issues == (UNDETERMINED,)
+    assert reported.issues == (Issue("access_restricted", message),)
+    assert again.issues == ()
 
 
 async def test_observe_returns_only_what_was_included() -> None:
@@ -1646,8 +1686,8 @@ async def test_the_object_group_is_released_and_the_cdp_session_detached_on_ever
     timed_out = await controller.observe(observation(), execution(seconds=0.3))
     await settled(controller)
 
-    assert [observed.outcome, failed.outcome, timed_out.outcome] == ["partial", "partial", "timed_out"]
-    assert observed.issues == (UNDETERMINED,)
+    assert [observed.outcome, failed.outcome, timed_out.outcome] == ["completed", "partial", "timed_out"]
+    assert observed.issues == ()
     assert codes(failed) == ["extraction_failed"]
     assert len(page.cdp_sessions) == 3
     for cdp in page.cdp_sessions:
@@ -1743,6 +1783,8 @@ async def test_a_page_with_frames_is_never_read_whole() -> None:
 
     assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability"])
     assert result.issues[0].message == UNOBSERVED_MESSAGE
+    assert result.value is not None
+    assert result.value.shadow_roots_undetermined is False
     assert_no_document_read(page)
     assert kept_session(controller) is page.cdp_sessions[0]
 
@@ -1757,6 +1799,7 @@ async def test_a_page_with_an_open_shadow_root_is_reported_partially_observed() 
     assert result.issues[0].message == UNOBSERVED_MESSAGE
     assert result.value is not None
     assert result.value.page.complete is False
+    assert result.value.shadow_roots_undetermined is False
     assert_no_document_read(page)
 
 
@@ -1776,16 +1819,17 @@ async def test_closed_shadow_roots_are_undetermined_and_the_document_is_never_re
     """No CDP command locates closed shadow roots with replies bounded independently of the page, so the browser
     is never asked for the document's nodes, however small the page reports itself: unless the extraction reports
     an open shadow root (or the page has frames), whether the page has content in shadow roots is reported
-    undetermined. Only ``true`` reports an open root."""
+    undetermined. Only ``true`` reports an open root. That is reported as a fact, not as an issue: the core decides
+    what it means (PC-067)."""
     controller, browser = await attached()
     page = await first_page(controller, browser)
     page.extraction = {**extraction(), **reported}
     result = await controller.observe(observation(), execution())
 
-    assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability"])
-    assert result.issues[0].message == UNDETERMINED_MESSAGE
+    assert (result.outcome, result.issues) == ("completed", ())
     assert result.value is not None
-    assert result.value.page.complete is False
+    assert result.value.shadow_roots_undetermined is True
+    assert result.value.page.complete is True
     assert len(result.value.elements) == 2
     assert_no_document_read(page)
     assert kept_session(controller) is page.cdp_sessions[0]
@@ -1797,9 +1841,8 @@ async def test_a_popup_is_reported_by_the_next_observation() -> None:
     popup = browser.contexts[0].open()
     result = await controller.observe(observation(), execution())
     assert popup.closed is True
-    assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability", "unsupported_capability"])
-    assert result.issues[0] == UNDETERMINED
-    assert "popup" in result.issues[1].message
+    assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability"])
+    assert "popup" in result.issues[0].message
     assert result.value is not None
     assert result.value.page.complete is False
 
@@ -2234,7 +2277,7 @@ async def test_the_dom_is_staged_as_text_html_in_slices_of_64_ki_units() -> None
     resources = ChunkSizes()
     result = await controller.observe(observation(("dom",)), execution(resources=resources))
 
-    assert (result.outcome, result.issues) == ("partial", (UNDETERMINED,))
+    assert (result.outcome, result.issues) == ("completed", ())
     assert result.value is not None
     assert [(item.representation, item.staged.media_type) for item in result.value.staged] == [("html", "text/html")]
     assert resources.staged == [("text/html", page.dom_html.encode())]
@@ -2321,7 +2364,7 @@ async def test_the_screenshot_is_a_full_page_png_clipped_to_the_page() -> None:
     resources = CollectingResources()
     result = await controller.observe(observation(("screenshot",)), execution(resources=resources))
 
-    assert (result.outcome, result.issues) == ("partial", (UNDETERMINED,))
+    assert (result.outcome, result.issues) == ("completed", ())
     assert result.value is not None
     assert [(item.representation, item.staged.media_type) for item in result.value.staged] == [("image", "image/png")]
     assert resources.staged == [("image/png", page.screenshot_png)]
@@ -2344,10 +2387,9 @@ async def test_a_screenshot_over_the_limits_is_clipped_and_says_so() -> None:
     assert page.screenshots[0]["clip"] == {"x": 0, "y": 0, "width": 1280, "height": 7812}
     assert result.outcome == "partial"
     assert [(issue.code, issue.message) for issue in result.issues] == [
-        (UNDETERMINED.code, UNDETERMINED.message),
         ("resource_limit", "the screenshot was clipped to 1280x7812 CSS pixels by the browser's screenshot limits"),
     ]
-    assert [issue.outputs for issue in result.issues] == [(), ("screenshot",)]
+    assert [issue.outputs for issue in result.issues] == [("screenshot",)]
     assert result.value is not None
     assert [item.representation for item in result.value.staged] == ["image"]
     assert result.value.page.complete is False
@@ -2379,7 +2421,7 @@ async def test_a_stage_that_raises_drops_the_output_without_an_issue() -> None:
     refusing = RefusingResources(PermissionError("internal detail 10.0.0.1"))
     result = await controller.observe(observation(("text", "dom", "screenshot")), execution(resources=refusing))
 
-    assert (result.outcome, result.issues) == ("partial", (UNDETERMINED,))
+    assert (result.outcome, result.issues) == ("completed", ())
     assert result.value is not None
     assert result.value.staged == ()
     assert result.value.text == "One\nNext\nGo"
@@ -2391,7 +2433,7 @@ async def test_a_stage_that_fails_while_reading_drops_the_output_without_an_issu
     await first_page(controller, browser)
     refusing = RefusingResources(RuntimeError("store failed"), reads=1)
     result = await controller.observe(observation(("dom",)), execution(resources=refusing))
-    assert (result.outcome, result.issues) == ("partial", (UNDETERMINED,))
+    assert (result.outcome, result.issues) == ("completed", ())
     assert result.value is not None
     assert result.value.staged == ()
 
@@ -2405,10 +2447,9 @@ async def test_a_failing_serialization_is_extraction_failed() -> None:
 
     assert result.outcome == "partial"
     assert [(issue.code, issue.message) for issue in result.issues] == [
-        (UNDETERMINED.code, UNDETERMINED.message),
         ("extraction_failed", "the dom could not be serialized"),
     ]
-    assert [issue.outputs for issue in result.issues] == [(), ("dom",)]
+    assert [issue.outputs for issue in result.issues] == [("dom",)]
     assert_no_internal_detail(result)
     assert result.value is not None
     assert [item.representation for item in result.value.staged] == ["image"]
@@ -2424,10 +2465,9 @@ async def test_a_failing_screenshot_is_extraction_failed() -> None:
 
     assert result.outcome == "partial"
     assert [(issue.code, issue.message) for issue in result.issues] == [
-        (UNDETERMINED.code, UNDETERMINED.message),
         ("extraction_failed", "the screenshot could not be taken"),
     ]
-    assert [issue.outputs for issue in result.issues] == [(), ("screenshot",)]
+    assert [issue.outputs for issue in result.issues] == [("screenshot",)]
     assert_no_internal_detail(result)
     assert result.value is not None
     assert [item.representation for item in result.value.staged] == ["html"]
@@ -2458,10 +2498,9 @@ async def test_a_dom_over_the_limit_is_refused_and_nothing_is_transferred() -> N
 
     assert result.outcome == "partial"
     assert [(issue.code, issue.message) for issue in result.issues] == [
-        (UNDETERMINED.code, UNDETERMINED.message),
         ("resource_limit", "the rendered DOM is larger than the DOM limit"),
     ]
-    assert [issue.outputs for issue in result.issues] == [(), ("dom",)]
+    assert [issue.outputs for issue in result.issues] == [("dom",)]
     assert page.dom_calls == ["serialize", "size"]
     assert [media for media, _ in resources.staged] == ["image/png"]
     assert result.value is not None
@@ -2475,7 +2514,7 @@ async def test_a_dom_exactly_at_the_limit_is_staged() -> None:
     page.dom_html = "é" * 500
     resources = CollectingResources()
     result = await controller.observe(observation(("dom",)), execution(resources=resources, max_temp_bytes=1000))
-    assert (result.outcome, result.issues) == ("partial", (UNDETERMINED,))
+    assert (result.outcome, result.issues) == ("completed", ())
     assert resources.staged == [("text/html", page.dom_html.encode())]
 
 
@@ -2509,7 +2548,6 @@ async def test_slices_that_add_up_to_more_than_the_limit_stage_nothing_complete(
     assert result.value is not None
     assert result.value.staged == ()
     assert [(issue.code, issue.message) for issue in result.issues] == [
-        (UNDETERMINED.code, UNDETERMINED.message),
         ("resource_limit", "the rendered DOM is larger than the DOM limit"),
     ]
 
@@ -2520,7 +2558,7 @@ async def test_a_surrogate_pair_at_a_slice_boundary_is_not_split() -> None:
     page.dom_html = "x" * (DOM_SLICE_UNITS - 1) + "\U0001f600" + "y" * 10
     resources = CollectingResources()
     result = await controller.observe(observation(("dom",)), execution(resources=resources))
-    assert (result.outcome, result.issues) == ("partial", (UNDETERMINED,))
+    assert (result.outcome, result.issues) == ("completed", ())
     assert resources.staged == [("text/html", page.dom_html.encode())]
     assert page.dom_calls.count("slice") == 2
 
@@ -2531,7 +2569,7 @@ async def test_a_lone_surrogate_in_the_dom_becomes_a_replacement_character() -> 
     page.dom_html = "<p>a\ud800b</p>"
     resources = CollectingResources()
     result = await controller.observe(observation(("dom",)), execution(resources=resources))
-    assert (result.outcome, result.issues) == ("partial", (UNDETERMINED,))
+    assert (result.outcome, result.issues) == ("completed", ())
     assert resources.staged == [("text/html", "<p>a\ufffdb</p>".encode())]
 
 
@@ -2543,7 +2581,6 @@ async def test_a_document_without_a_root_element_has_no_dom() -> None:
     result = await controller.observe(observation(("dom",)), execution(resources=resources))
     assert result.outcome == "partial"
     assert [(issue.code, issue.message) for issue in result.issues] == [
-        (UNDETERMINED.code, UNDETERMINED.message),
         ("extraction_failed", "the page has no root element, so its DOM could not be serialized"),
     ]
     assert resources.staged == []
@@ -2558,7 +2595,6 @@ async def test_a_failing_slice_is_extraction_failed_and_stages_nothing_complete(
     result = await controller.observe(observation(("dom",)), execution(resources=resources))
     assert result.outcome == "partial"
     assert [(issue.code, issue.message) for issue in result.issues] == [
-        (UNDETERMINED.code, UNDETERMINED.message),
         ("extraction_failed", "the dom could not be serialized"),
     ]
     assert_no_internal_detail(result)
@@ -2576,7 +2612,6 @@ async def test_an_unknown_page_size_is_not_a_one_pixel_screenshot() -> None:
     assert resources.staged == []
     assert result.outcome == "partial"
     assert [(issue.code, issue.message) for issue in result.issues] == [
-        (UNDETERMINED.code, UNDETERMINED.message),
         ("extraction_failed", "the page size could not be read"),
     ]
 
@@ -2598,7 +2633,6 @@ async def test_a_deadline_during_the_dom_transfer_is_reported() -> None:
 
     assert result.outcome == "partial"
     assert [(issue.code, issue.message) for issue in result.issues] == [
-        (UNDETERMINED.code, UNDETERMINED.message),
         ("extraction_failed", "the dom could not be serialized"),
     ]
     assert resources.staged == []
@@ -2614,7 +2648,6 @@ async def test_a_deadline_while_a_screenshot_is_staged_is_reported() -> None:
 
     assert result.outcome == "partial"
     assert [(issue.code, issue.message) for issue in result.issues] == [
-        (UNDETERMINED.code, UNDETERMINED.message),
         ("extraction_failed", "the screenshot could not be taken"),
     ]
     assert result.value is not None
@@ -2634,7 +2667,6 @@ async def test_a_deadline_before_the_screenshot_is_taken_is_reported() -> None:
         observation(("screenshot",)), execution(seconds=1, resources=CollectingResources())
     )
     assert [(issue.code, issue.message) for issue in result.issues] == [
-        (UNDETERMINED.code, UNDETERMINED.message),
         ("extraction_failed", "the screenshot could not be taken"),
     ]
 

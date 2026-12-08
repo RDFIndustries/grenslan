@@ -1,4 +1,4 @@
-"""Classification helpers for browser navigation: final statuses, refused hops and the navigation deadline."""
+"""Classification helpers for browser navigation: refused hops and the navigation deadline."""
 
 from __future__ import annotations
 
@@ -6,14 +6,8 @@ import time
 
 import pytest
 
-from grenslan.browser.navigation import (
-    RESTRICTION_STATUSES,
-    describes_status,
-    refused,
-    refused_hop,
-    remaining,
-    status_issue,
-)
+from grenslan.browser import navigation
+from grenslan.browser.navigation import refused, refused_hop, remaining
 from grenslan.network.policy import NetworkPolicy
 
 ALLOWED = "https://allowed.test:8443/page"
@@ -38,25 +32,12 @@ PRIVATE_LISTED = NetworkPolicy.from_scope(
 )
 
 
-@pytest.mark.parametrize("status", [401, 403, 407, 429])
-def test_restriction_statuses_are_access_restricted(status: int) -> None:
-    assert status in RESTRICTION_STATUSES
-    issue = status_issue(status)
-    assert issue is not None
-    assert issue.code == "access_restricted"
-
-
-@pytest.mark.parametrize("status", [400, 404, 410, 500, 503])
-def test_other_error_statuses_name_the_status(status: int) -> None:
-    issue = status_issue(status)
-    assert issue is not None
-    assert issue.code == "retrieval_failed"
-    assert str(status) in issue.message
-
-
-@pytest.mark.parametrize("status", [200, 204, 304, 399])
-def test_success_and_redirect_statuses_have_no_issue(status: int) -> None:
-    assert status_issue(status) is None
+def test_navigation_maps_no_status_to_an_issue() -> None:
+    """A browser provider reports a page's status only as a fact; the core's shared mapping turns it into an issue
+    (PC-067), so this module offers none of its own."""
+    assert not hasattr(navigation, "status_issue")
+    assert not hasattr(navigation, "describes_status")
+    assert not hasattr(navigation, "RESTRICTION_STATUSES")
 
 
 def test_a_refused_hop_anywhere_in_the_chain_is_found() -> None:
@@ -102,16 +83,3 @@ def test_a_listed_private_destination_literal_is_admitted() -> None:
 def test_a_url_outside_the_scope_is_refused() -> None:
     assert refused(POLICY, "https://example.com/") is True
     assert refused(PUBLIC_WEB, "https://example.com:8443/") is True
-
-
-@pytest.mark.parametrize("status", [401, 403, 404, 407, 429, 500, 503])
-def test_describes_status_recognizes_each_status_issue(status: int) -> None:
-    issue = status_issue(status)
-    assert issue is not None
-    assert describes_status(issue.code, issue.message)
-
-
-def test_describes_status_recognizes_no_other_issue() -> None:
-    assert not describes_status("access_restricted", "the source refused access")
-    assert not describes_status("timeout", "the page did not become ready before the deadline")
-    assert not describes_status("retrieval_failed", "the page answered HTTP 503, which restricts access")

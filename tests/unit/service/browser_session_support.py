@@ -39,7 +39,8 @@ class FakeBrowser:
     """A browser provider that records its calls and can be held, failed, made to report a lost browser or not ready.
 
     A navigation answers with the requested URL as a fully rendered page, or an incomplete one with
-    ``incomplete_pages``, titled ``page_title``; one on a handle in ``lost`` answers ``interrupted``.
+    ``incomplete_pages``, titled ``page_title`` and reporting ``http_status`` and ``retry_after_ms`` as the facts of
+    its document response; one on a handle in ``lost`` answers ``interrupted``.
 
     An observation answers ``observation`` when one is set, with ``observation_issues`` making it partial;
     otherwise it answers ``default_observation`` of the page last navigated to. It is held while ``observe_gate``
@@ -76,6 +77,8 @@ class FakeBrowser:
         self.stage_held = asyncio.Event()
         self.list_staged = True
         self.incomplete_pages = False
+        self.http_status: int | None = None
+        self.retry_after_ms: int | None = None
         self.page_title: str | None = "Fixture page"
         self.fail_create = False
         self.fail_close = False
@@ -154,7 +157,14 @@ class FakeBrowser:
         if request.session in self.lost:
             return pc.ProviderResult("interrupted", None, (pc.Issue("interrupted", "the fake browser was lost"),))
         page = pc.BrowserPage(
-            request.session, PAGE_STATE, request.url, OBSERVED_AT, not self.incomplete_pages, self.page_title
+            request.session,
+            PAGE_STATE,
+            request.url,
+            OBSERVED_AT,
+            not self.incomplete_pages,
+            self.page_title,
+            http_status=self.http_status,
+            retry_after_ms=self.retry_after_ms,
         )
         self.page_urls[request.session] = request.url
         return pc.ProviderResult("completed", page)
