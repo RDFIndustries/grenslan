@@ -24,7 +24,7 @@ The second milestone (PRP-002, retrieval) is in progress and its gates are not a
 - the browser session tools `browser_session_create`, `browser_navigate`, `browser_observe`, `browser_interact`, `browser_screenshot` and `browser_session_close`;
 - `artifact_get` and `artifact_release` for the originals, DOMs, screenshots and downloads these tools retain.
 
-The other 17 tools in the contract, including traversal, document processing and verification, are not implemented yet; Grenslan reports them as unsupported. [`FOUNDATION-HANDOFF.md`](docs/implementation/FOUNDATION-HANDOFF.md) summarizes the milestone, [`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md) gives the status of each of the 139 acceptance criteria, and [`FOUNDATION-VALIDATION.md`](docs/implementation/FOUNDATION-VALIDATION.md) records how each part was validated.
+The other 18 tools in the contract, including traversal, document processing, citation and verification, are not implemented yet; Grenslan reports them as unsupported. [`FOUNDATION-HANDOFF.md`](docs/implementation/FOUNDATION-HANDOFF.md) summarizes the milestone, [`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md) gives the status of each of the 139 acceptance criteria, and [`FOUNDATION-VALIDATION.md`](docs/implementation/FOUNDATION-VALIDATION.md) records how each part was validated.
 
 ### Known limitations
 
@@ -120,7 +120,7 @@ Self-hosting does not imply that public web queries or retrieval requests remain
 
 The adopted architecture and active decision register define the v0.1 implementation baseline. They are intended to reside at `docs/ARCHITECTURE.md` and `docs/DECISION_REGISTER.md` in this repository. Earlier revisions are historical and do not impose additional implementation requirements.
 
-The baseline defines 139 acceptance criteria. Conformance is established only through executed and recorded tests. At the end of the foundation milestone, of the 120 criteria then adopted, 12 were verified, 58 partly demonstrated and 50 not yet tested; the current counts are 16 verified, 88 partly demonstrated and 35 not yet tested ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)). No v0.1 conformance is claimed. `scripts/check.sh` runs the test suite and `scripts/gate-evidence.sh` regenerates the gate evidence.
+The baseline defines 139 acceptance criteria. Conformance is established only through executed and recorded tests. At the end of the foundation milestone, of the 120 criteria then adopted, 12 were verified, 58 partly demonstrated and 50 not yet tested; the current counts are 16 verified, 91 partly demonstrated and 32 not yet tested ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)). No v0.1 conformance is claimed. `scripts/check.sh` runs the test suite and `scripts/gate-evidence.sh` regenerates the gate evidence.
 
 ## License
 
