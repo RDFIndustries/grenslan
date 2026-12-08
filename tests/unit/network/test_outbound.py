@@ -680,3 +680,64 @@ def test_a_runtime_without_hybrid_groups_is_reported_with_its_openssl_version(mo
     monkeypatch.setattr(ssl.SSLContext, "set_groups", refuse)
     with pytest.raises(OutboundTlsUnavailable, match=re.escape(ssl.OPENSSL_VERSION)):
         outbound_ssl_context()
+
+
+class _SilentTlsPeer:
+    """A TCP listener that accepts one connection, reads whatever arrives and never answers a TLS ClientHello.
+
+    ``closed_at`` is when it saw the client close the connection (end of stream or reset).
+    """
+
+    def __init__(self) -> None:
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self.port: int = self._listener.getsockname()[1]
+        self.closed = threading.Event()
+        self.closed_at: float | None = None
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        connection, _ = self._listener.accept()
+        connection.settimeout(10.0)
+        with connection:
+            try:
+                while connection.recv(4096):
+                    pass
+            except TimeoutError:
+                return
+            except OSError:
+                pass
+            self.closed_at = time.monotonic()
+            self.closed.set()
+
+    def close(self) -> None:
+        self._listener.close()
+        self._thread.join(timeout=15)
+
+
+async def test_a_connection_whose_tls_handshake_times_out_is_closed_at_once() -> None:
+    peer = _SilentTlsPeer()
+    try:
+        resolver = StaticResolver({"fixture.test": LOOPBACK})
+        async with client(scope(dest("fixture.test", peer.port, "https")), resolver) as outbound:
+
+            async def sink(head: object, chunks: object) -> None:
+                return None
+
+            with pytest.raises(OutboundError):
+                await outbound.stream_to(
+                    "GET",
+                    f"https://fixture.test:{peer.port}/",
+                    sink,
+                    timeout=0.2,
+                    max_bytes=1024,
+                    max_decoded_bytes=1024,
+                )
+            returned = time.monotonic()
+            # The client's socket is closed when its handshake is cut short, not when the client or the
+            # connection object is later released.
+            assert peer.closed.wait(1.0), "the cut handshake left the connection open"
+            assert peer.closed_at is not None
+            assert peer.closed_at - returned < 1.0
+    finally:
+        peer.close()
