@@ -1,0 +1,103 @@
+"""Structural recognition of bot-detection challenge pages."""
+
+from __future__ import annotations
+
+from grenslan.retrieval.challenges import CHALLENGE_MARKERS_VERSION, detect_challenge
+
+LIMIT = 65536
+
+
+def _detect(html: str, headers: dict[str, str] | None = None, *, limit: int = LIMIT) -> tuple[str, ...]:
+    return detect_challenge(headers or {}, html.encode(), limit=limit)
+
+
+def test_detects_header_marker() -> None:
+    assert detect_challenge({"CF-Mitigated": "challenge"}, None, limit=LIMIT) == ("cloudflare.header",)
+    assert detect_challenge({"cf-mitigated": "block"}, None, limit=LIMIT) == ()
+
+
+def test_detects_turnstile_script() -> None:
+    html = (
+        '<body class="cf-challenge-running">'
+        '<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script>'
+        '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>'
+        '<div class="cf-turnstile"></div></body>'
+    )
+    assert _detect(html) == ("cloudflare.interstitial",)
+
+
+def test_platform_script_alone_is_not_a_challenge() -> None:
+    html = '<body><p>Hello</p><script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script></body>'
+    assert _detect(html) == ()
+
+
+def test_challenge_form_needs_the_platform_script() -> None:
+    form = '<form id="challenge-form"></form>'
+    assert _detect(f"<body>{form}</body>") == ()
+    assert _detect(f'<body>{form}<script src="/cdn-cgi/challenge-platform/x"></script></body>') == (
+        "cloudflare.interstitial",
+    )
+
+
+def test_article_mentioning_recaptcha_is_not_a_challenge() -> None:
+    html = (
+        "<body><p>Sites use reCAPTCHA, hCaptcha, Turnstile, px-captcha and cf-challenge-running"
+        " to stop bots.</p></body>"
+    )
+    assert _detect(html) == ()
+
+
+def test_contact_page_with_recaptcha_widget_is_not_a_challenge() -> None:
+    html = (
+        "<body><h1>Contact us</h1><form><input name=email></form>"
+        '<script src="https://www.google.com/recaptcha/api.js"></script><div class="g-recaptcha"></div></body>'
+    )
+    assert _detect(html) == ()
+
+
+def test_sitewide_vendor_scripts_are_not_markers() -> None:
+    html = (
+        "<body><p>Welcome</p>"
+        '<script src="https://js.hcaptcha.com/1/api.js"></script>'
+        '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>'
+        '<script src="https://client.px-cloud.net/PX123/main.min.js"></script>'
+        '<script src="https://js.datadome.co/tags.js"></script>'
+        '<script src="/akam/13/pixel_abc"></script><script src="/_Incapsula_Resource?SWJIYLWA=1"></script></body>'
+    )
+    assert _detect(html) == ()
+
+
+def test_vendor_interstitials() -> None:
+    assert _detect('<div id="px-captcha"></div>') == ("perimeterx.captcha",)
+    assert _detect('<iframe src="https://geo.captcha-delivery.com/captcha/?x=1"></iframe>') == ("datadome.captcha",)
+    assert _detect('<iframe src="/_Incapsula_Resource?SWUDNSAI=1"></iframe>') == ("imperva.resource",)
+    assert _detect('<div id="sec-if-cpt-container"></div>') == ("akamai.interstitial",)
+    assert _detect('<script src="/_sec/cp_challenge/ak-challenge-3-0.htm"></script>') == ("akamai.interstitial",)
+
+
+def test_marker_names_are_stable_and_sorted() -> None:
+    html = (
+        '<div id="px-captcha"></div><div class="cf-chl-widget"></div><iframe src="//x.captcha-delivery.com/c"></iframe>'
+    )
+    assert _detect(html, {"cf-mitigated": "challenge"}) == (
+        "cloudflare.header",
+        "cloudflare.interstitial",
+        "datadome.captcha",
+        "perimeterx.captcha",
+    )
+    assert CHALLENGE_MARKERS_VERSION
+
+
+def test_markers_beyond_the_limit_are_not_seen() -> None:
+    html = "<body>" + " " * 100 + '<div id="px-captcha"></div>'
+    assert _detect(html, limit=50) == ()
+
+
+def test_invalid_utf8_and_cut_mid_tag_do_not_raise() -> None:
+    body = b'<div id="px-captcha"></div>\xff\xfe<div id="'
+    assert detect_challenge({}, body, limit=len(body) - 2) == ("perimeterx.captcha",)
+
+
+def test_bogus_charset_and_empty_body() -> None:
+    assert _detect('<meta charset="nope"><div id="px-captcha"></div>') == ("perimeterx.captcha",)
+    assert detect_challenge({}, b"", limit=10) == ()

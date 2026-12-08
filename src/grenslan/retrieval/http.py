@@ -104,6 +104,7 @@ _FAILURES: dict[FailureKind, tuple[IssueCode, str]] = {
 }
 _RETRIED_BEFORE_A_RESPONSE: frozenset[FailureKind] = frozenset({"connect", "timeout"})
 _METADATA_TEXT_LIMIT = 1024
+_SIGNAL_HEADER_LIMIT = 256
 _MEDIA_TYPE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -389,6 +390,10 @@ class DirectHttpProvider:
         for name, header in (("etag", "etag"), ("last_modified", "last-modified")):
             text = _text(head.header(header))
             if text is not None:
+                metadata.append((name, text))
+        for name, header in (("cf_mitigated", "cf-mitigated"), ("server", "server")):
+            text = _text(head.header(header))
+            if text is not None and len(text) <= _SIGNAL_HEADER_LIMIT:
                 metadata.append((name, text))
         metadata.append(("route", "http"))
         return RetrievalResult(
