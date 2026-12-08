@@ -36,7 +36,7 @@ from png_fixtures import png_image
 
 from grenslan.config.provider_config import ProviderConfig, validate_provider_config
 from grenslan.config.service_config import ExecutionSettings
-from grenslan.contracts.envelope import Status
+from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.network.backend import system_resolver
 from grenslan.providers import contract as pc
@@ -860,6 +860,31 @@ async def test_render_text_cut_at_its_cap_is_located_as_an_offset(tmp_path: Path
         assert content["locator"] == {"type": "offset", "character_range": {"start": 0, "end": len(content["text"])}}
         assert len(content["text"]) <= 16_000
         assert outcome.status is Status.PARTIAL
+
+
+async def test_an_unrelated_resource_limit_issue_leaves_rendered_text_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with rig(tmp_path) as r:
+        render = r.sessions.render
+        # A download refused during the navigation is reported without a provider, like a text cut.
+        refused_download = Issue(
+            IssueCode.RESOURCE_LIMIT, "a download the page started was over the allowance", retryable=False
+        )
+
+        async def with_refused_download(*args: Any, **kwargs: Any) -> Any:
+            answer = await render(*args, **kwargs)
+            return dataclasses.replace(answer, outcome="partial", issues=(*answer.issues, refused_download))
+
+        monkeypatch.setattr(r.sessions, "render", with_refused_download)
+        outcome = await r.open(url=STATIC_URL, route="browser", representation="text")
+        (item,) = items(outcome)
+        assert item["status"] == "partial"
+        assert codes(item) == ["resource_limit"]
+        assert "omitted" not in item["retrieval"]
+        (content,) = item["retrieval"]["content"]
+        assert content["text"] == "Fixture text"
+        assert content["locator"] == {"type": "whole"}
 
 
 async def test_unexplained_failures_and_partials_carry_an_issue(

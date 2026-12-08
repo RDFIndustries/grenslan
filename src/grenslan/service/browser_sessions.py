@@ -487,6 +487,7 @@ class RenderAnswer:
 
     ``capture`` is the public ``Capture`` of the rendered page, also when a challenge kept anything from being
     published; it is None when no page was reached. ``artifacts`` are public ``Artifact`` objects in output order.
+    ``text_cut`` is true when ``text`` is only the beginning of the page's text, cut at the requested length.
     """
 
     outcome: PageOutcome
@@ -495,6 +496,7 @@ class RenderAnswer:
     text: str | None
     issues: tuple[Issue, ...]
     conditions: tuple[str, ...]
+    text_cut: bool = False
 
 
 def _no_render(issue: Issue, outcome: PageOutcome = "failed") -> RenderAnswer:
@@ -2119,6 +2121,7 @@ class BrowserSessionStore:
             capture = self._bare_capture(invocation, session, url, seen, conditions)
         issues = navigation_issues + seen.issues + unkept
         text: str | None = None
+        text_cut = False
         if wants.text_chars is not None:
             cleaned = clean(
                 seen.observed, page_url=seen.view.url, include=frozenset({"text"}), max_chars=wants.text_chars
@@ -2135,6 +2138,7 @@ class BrowserSessionStore:
                         ),
                     )
             elif cleaned.cut:
+                text_cut = True
                 issues += (
                     Issue(
                         IssueCode.RESOURCE_LIMIT,
@@ -2146,7 +2150,7 @@ class BrowserSessionStore:
         outcome: PageOutcome = "partial" if issues else "completed"
         if wanted and not artifacts and text is None:
             outcome = "failed"
-        return RenderAnswer(outcome, capture, artifacts, text, issues, conditions)
+        return RenderAnswer(outcome, capture, artifacts, text, issues, conditions, text_cut=text_cut)
 
     def _challenged(
         self,

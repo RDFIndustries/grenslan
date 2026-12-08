@@ -409,6 +409,7 @@ async def test_render_text_bounded_by_text_chars(tmp_path: Path) -> None:
     async with rig(tmp_path) as r:
         answer = await r.render(wants=RenderWants(text_chars=4))
         assert answer.text == "Made"
+        assert answer.text_cut is True
         assert answer.outcome == "partial"
         assert codes(answer) == ["resource_limit"]
         request, _ = r.fake.observations[-1]
@@ -418,6 +419,7 @@ async def test_render_text_bounded_by_text_chars(tmp_path: Path) -> None:
 
         whole = await r.render(wants=RenderWants(text_chars=100))
         assert whole.text == "Made by script"
+        assert whole.text_cut is False
         assert whole.outcome == "completed", whole.issues
 
 

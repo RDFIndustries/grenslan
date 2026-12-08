@@ -903,11 +903,9 @@ class WebOpenHandler:
             return self._render_failure(url, status, issues, record)
         retrieval: dict[str, Any] = {"capture": answer.capture, "artifacts": list(answer.artifacts), "issues": []}
         if answer.text is not None:
-            # A render reports text it cut at the requested length as its only uncredited resource_limit issue.
-            cut = any(issue.code is IssueCode.RESOURCE_LIMIT and issue.provider is None for issue in answer.issues)
-            locator = _offset(answer.text) if cut else {"type": "whole"}
+            locator = _offset(answer.text) if answer.text_cut else {"type": "whole"}
             retrieval["content"] = [{"text": answer.text, "locator": locator, "processing": dict(_RENDERED_TEXT)}]
-            if cut:
+            if answer.text_cut:
                 retrieval["omitted"] = True
         if call.representation not in _RENDER_PRODUCES:
             message = f"the {call.representation} representation is not produced; the rendered DOM is returned"
