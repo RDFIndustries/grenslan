@@ -1,0 +1,372 @@
+"""The direct HTTP part of a ``web_open`` item: acquisition, inspection, publication and challenge handling."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from artifact_support import CAPTURE_SCHEMA, NO_FETCH, Harness, assert_valid, invocation, make_harness
+
+from grenslan.config.retrieval_settings import RetrievalSettings
+from grenslan.contracts.envelope import Issue, IssueCode
+from grenslan.providers.contract import (
+    Issue as ProviderIssue,
+)
+from grenslan.providers.contract import (
+    ProviderExecutionContext,
+    ProviderResult,
+    RetrievalRequest,
+    RetrievalResult,
+)
+from grenslan.retrieval.staging import RequestStaging
+from grenslan.service.execution import LEDGER, InvocationBudget
+from grenslan.service.web_open import HttpItem, challenge_failure_item, discard_http, keep_http, open_http
+
+from fixture_providers import retrieval_providers
+
+URL = "https://example.org/page"
+HTML = b"<html><body><p>Hello there</p><script>1</script></body></html>"
+CHALLENGE_HTML = b'<html><body><div id="cf-challenge-running"></div></body></html>'
+MARKED = (("cf_mitigated", "challenge"),)
+
+
+async def _body(*parts: bytes) -> AsyncIterator[bytes]:
+    for part in parts:
+        yield part
+
+
+def _serve(
+    body: bytes | None = HTML,
+    *,
+    media_type: str = "text/html",
+    status: int = 200,
+    final_url: str | None = None,
+    metadata: tuple[tuple[str, Any], ...] = (),
+    issues: tuple[ProviderIssue, ...] = (),
+    outcome: str = "completed",
+    calls: list[RetrievalRequest] | None = None,
+) -> Any:
+    async def behaviour(
+        request: RetrievalRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[RetrievalResult]:
+        if calls is not None:
+            calls.append(request)
+        original = None if body is None else await context.resources.stage(_body(body), media_type)
+        value = RetrievalResult(
+            requested_url=request.url,
+            final_url=final_url or request.url,
+            observed_at="2026-11-29T12:00:00.000Z",
+            http_status=status,
+            complete=outcome == "completed",
+            original=original,
+            safe_metadata=metadata,
+        )
+        return ProviderResult(outcome=outcome, value=value, issues=issues)  # type: ignore[arg-type]
+
+    return behaviour
+
+
+async def _outage(request: RetrievalRequest, context: ProviderExecutionContext) -> ProviderResult[RetrievalResult]:
+    return ProviderResult(
+        outcome="failed", value=None, issues=(ProviderIssue(code="network_error", message="no route", retryable=True),)
+    )
+
+
+class Opened:
+    def __init__(self, tmp_path: Path, harness: Harness, staging: RequestStaging, budget: InvocationBudget) -> None:
+        self.tmp_path = tmp_path
+        self.harness = harness
+        self.staging = staging
+        self.budget = budget
+        self.handle = LEDGER.open(budget)
+
+    async def open(
+        self,
+        behaviour: Any,
+        *,
+        freshness: Any = "default",
+        representation: str = "original",
+        settings: RetrievalSettings | None = None,
+    ) -> HttpItem:
+        providers = await retrieval_providers({"direct": behaviour})
+        return await open_http(
+            invocation(),
+            providers,
+            "direct",
+            URL,
+            freshness=freshness,
+            representation=representation,
+            budget=(self.handle, self.budget),
+            staging=self.staging,
+            settings=settings or RetrievalSettings(),
+        )
+
+    async def keep(self, http: HttpItem, **kwargs: Any) -> dict[str, Any]:
+        return await keep_http(http, artifacts=self.harness.store, invocation=invocation(), **kwargs)
+
+    def fail(self, http: HttpItem, issue: Issue | None = None) -> dict[str, Any]:
+        return challenge_failure_item(http, artifacts=self.harness.store, invocation=invocation(), issue=issue)
+
+
+def _harness(tmp_path: Path) -> Harness:
+    (tmp_path / "artifacts").mkdir()
+    return make_harness(tmp_path / "artifacts")
+
+
+@pytest.fixture
+async def opened(tmp_path: Path) -> AsyncIterator[Opened]:
+    harness = _harness(tmp_path)
+    budget = InvocationBudget(deadline=time.monotonic() + 60, download_bytes=10_000_000, output_bytes=1000)
+    async with RequestStaging(max_temp_bytes=1_000_000, root=tmp_path) as staging:
+        yield Opened(tmp_path, harness, staging, budget)
+    await harness.store.shutdown(drain_seconds=0)
+
+
+def _capture(item: dict[str, Any]) -> dict[str, Any]:
+    capture: dict[str, Any] = item["retrieval"]["capture"]
+    assert_valid(CAPTURE_SCHEMA, capture)
+    return capture
+
+
+async def test_completed_item_publishes_original_with_http_capture(opened: Opened) -> None:
+    http = await opened.open(_serve(final_url="https://example.org/final"))
+    item = await opened.keep(http)
+    assert item["status"] == "completed"
+    assert item["issues"] == []
+    capture = _capture(item)
+    assert capture["method"] == "http"
+    assert capture["cache_status"] == "live"
+    assert capture["requested_url"] == URL
+    assert capture["final_url"] == "https://example.org/final"
+    assert capture["retrieval_conditions"] == ["redirected"]
+    assert capture["captured_at"] == "2026-11-29T12:00:00Z"
+    (artifact,) = item["retrieval"]["artifacts"]
+    assert artifact["representation"] == "original"
+    assert artifact["capture_id"] == capture["capture_id"]
+    assert artifact["size_bytes"] == len(HTML)
+    assert http.disposition == "kept"
+
+
+async def test_unredirected_item_records_no_conditions(opened: Opened) -> None:
+    item = await opened.keep(await opened.open(_serve()))
+    assert "retrieval_conditions" not in _capture(item)
+
+
+async def test_two_opens_of_identical_bytes_have_distinct_capture_ids(opened: Opened) -> None:
+    first = await opened.keep(await opened.open(_serve()))
+    second = await opened.keep(await opened.open(_serve()))
+    assert _capture(first)["capture_id"] != _capture(second)["capture_id"]
+    assert first["retrieval"]["artifacts"][0]["sha256"] == second["retrieval"]["artifacts"][0]["sha256"]
+
+
+async def test_provider_issue_kinds_stay_distinct(opened: Opened) -> None:
+    outage = await opened.keep(await opened.open(_outage))
+    assert outage["status"] == "failed"
+    assert [i["code"] for i in outage["issues"]] == ["network_error"]
+    assert "retrieval" not in outage
+
+    forbidden = ProviderIssue(code="access_restricted", message="refused")
+    refused = await opened.keep(await opened.open(_serve(None, status=403, issues=(forbidden,), outcome="failed")))
+    assert [i["code"] for i in refused["issues"]] == ["access_restricted"]
+
+    limited = ProviderIssue(code="rate_limited", message="slow down", retryable=True, retry_after_ms=3000)
+    throttled = await opened.keep(await opened.open(_serve(None, status=429, issues=(limited,), outcome="failed")))
+    assert throttled["issues"][0]["code"] == "rate_limited"
+    assert throttled["issues"][0]["retry_after_ms"] == 3000
+
+    empty = await opened.keep(await opened.open(_serve(b"")))
+    assert empty["status"] == "completed"
+    assert empty["issues"] == []
+    assert empty["retrieval"]["artifacts"][0]["size_bytes"] == 0
+
+
+async def test_non_original_representation_adds_unsupported_issue(opened: Opened) -> None:
+    item = await opened.keep(await opened.open(_serve(), representation="text"))
+    assert item["status"] == "partial"
+    assert [i["code"] for i in item["issues"]] == ["unsupported_capability"]
+    assert item["retrieval"]["artifacts"][0]["representation"] == "original"
+    assert "content" not in item["retrieval"]
+
+
+async def test_metadata_representation_is_satisfied_by_the_original(opened: Opened) -> None:
+    item = await opened.keep(await opened.open(_serve(), representation="metadata"))
+    assert item["status"] == "completed"
+
+
+@pytest.mark.parametrize("freshness", ["cache_only", "revalidate"])
+async def test_cache_only_and_revalidate_fail_without_network(opened: Opened, freshness: str) -> None:
+    calls: list[RetrievalRequest] = []
+    http = await opened.open(_serve(calls=calls), freshness=freshness)
+    assert calls == []
+    item = await opened.keep(http)
+    assert item["status"] == "failed"
+    assert [i["code"] for i in item["issues"]] == ["unsupported_capability"]
+
+
+@pytest.mark.parametrize("freshness", ["default", "fresh_independent"])
+async def test_default_and_fresh_independent_fetch_live(opened: Opened, freshness: str) -> None:
+    calls: list[RetrievalRequest] = []
+    await opened.open(_serve(calls=calls), freshness=freshness)
+    assert [call.freshness for call in calls] == [freshness]
+
+
+async def test_discarded_original_is_not_published(opened: Opened) -> None:
+    before = opened.budget.remaining_download
+    http = await opened.open(_serve())
+    assert http.original is not None
+    discard_http(http)
+    assert http.disposition == "discarded"
+    assert not opened.harness.store._live
+    with pytest.raises(Exception, match="not known"):
+        opened.staging.open(http.original.handle)
+    assert opened.budget.remaining_download == before
+    with pytest.raises(ValueError, match="already disposed"):
+        await opened.keep(http)
+
+
+async def test_kept_item_cannot_be_discarded_or_kept_twice(opened: Opened) -> None:
+    http = await opened.open(_serve())
+    await opened.keep(http)
+    with pytest.raises(ValueError, match="kept"):
+        discard_http(http)
+    with pytest.raises(ValueError, match="already disposed"):
+        await opened.keep(http)
+
+
+async def test_challenge_original_is_never_published(opened: Opened) -> None:
+    http = await opened.open(_serve(CHALLENGE_HTML))
+    assert http.challenge == ("cloudflare.interstitial",)
+    with pytest.raises(ValueError, match="never published"):
+        await opened.keep(http)
+    assert not opened.harness.store._live
+    issue = Issue(IssueCode.ACCESS_RESTRICTED, "The page presented an access challenge.")
+    item = opened.fail(http, issue)
+    assert item["status"] == "failed"
+    assert [i["code"] for i in item["issues"]] == ["access_restricted"]
+    capture = _capture(item)
+    assert capture["method"] == "http"
+    assert capture["cache_status"] == "live"
+    assert capture["retrieval_conditions"] == ["challenge_encountered", "challenge_not_cleared"]
+    assert item["retrieval"]["artifacts"] == []
+    assert "content" not in item["retrieval"]
+    assert not opened.harness.store._live
+    assert http.disposition == "discarded"
+
+
+async def test_challenge_failure_requires_a_detected_challenge(opened: Opened) -> None:
+    http = await opened.open(_serve())
+    with pytest.raises(ValueError, match="no challenge"):
+        opened.fail(http)
+
+
+async def test_signals_only_over_inspect_bytes(opened: Opened) -> None:
+    visible = b"<p>" + b"x" * 400 + b"</p>"
+    body = b"<html><body>" + b"<script>1</script>" + b" " * 2000 + visible + b"</body></html>"
+    http = await opened.open(_serve(body), settings=RetrievalSettings(auto_render_inspect_bytes=100))
+    assert http.signals is not None
+    assert http.signals.inspected_bytes == 100
+    assert http.signals.cut
+    assert http.signals.script_elements == 1
+    assert http.signals.visible_text_chars == 0
+    full = await opened.open(_serve(body))
+    assert full.signals is not None
+    assert not full.signals.cut
+    assert full.signals.visible_text_chars >= 400
+
+
+async def test_challenge_markers_beyond_inspect_bytes_are_not_seen(opened: Opened) -> None:
+    body = b"<html><body>" + b" " * 500 + b'<div id="cf-challenge-running"></div></body></html>'
+    http = await opened.open(_serve(body), settings=RetrievalSettings(auto_render_inspect_bytes=100))
+    assert http.challenge == ()
+
+
+async def test_signals_are_computed_only_for_html(opened: Opened) -> None:
+    http = await opened.open(_serve(b"%PDF-1.7 <script>", media_type="application/pdf"))
+    assert http.signals is None
+    assert http.challenge == ()
+    assert http.media_type == "application/pdf"
+
+
+async def test_header_challenge_marker_on_a_pdf_is_detected(opened: Opened) -> None:
+    http = await opened.open(_serve(b"%PDF-", media_type="application/pdf", metadata=MARKED))
+    assert http.challenge == ("cloudflare.header",)
+
+
+async def test_marked_403_detected_from_headers(opened: Opened) -> None:
+    forbidden = ProviderIssue(code="access_restricted", message="refused")
+    http = await opened.open(_serve(None, status=403, issues=(forbidden,), outcome="failed", metadata=MARKED))
+    assert http.status == 403
+    assert http.challenge == ("cloudflare.header",)
+    assert [i.code for i in http.issues] == [IssueCode.ACCESS_RESTRICTED]
+    assert http.original is None
+
+
+async def test_marked_429_keeps_rate_limited_and_records_challenge(opened: Opened) -> None:
+    limited = ProviderIssue(code="rate_limited", message="slow down", retryable=True, retry_after_ms=1500)
+    http = await opened.open(_serve(None, status=429, issues=(limited,), outcome="failed", metadata=MARKED))
+    assert http.challenge == ("cloudflare.header",)
+    item = opened.fail(http)
+    assert [i["code"] for i in item["issues"]] == ["rate_limited"]
+    assert item["issues"][0]["retry_after_ms"] == 1500
+    assert _capture(item)["retrieval_conditions"] == ["challenge_encountered", "challenge_not_cleared"]
+    assert item["retrieval"]["artifacts"] == []
+
+
+async def test_conditions_are_recorded_after_the_items_own(opened: Opened) -> None:
+    http = await opened.open(_serve(final_url="https://example.org/final"))
+    item = await opened.keep(http, conditions=("auto_escalated:script_shell",))
+    assert _capture(item)["retrieval_conditions"] == ["redirected", "auto_escalated:script_shell"]
+
+
+@pytest.mark.parametrize("condition", ["challenge_cleared", "challenge_encountered", ""])
+async def test_invalid_conditions_are_refused(opened: Opened, condition: str) -> None:
+    http = await opened.open(_serve())
+    with pytest.raises(ValueError, match="condition"):
+        await opened.keep(http, conditions=(condition,))
+
+
+async def test_discarded_bytes_stay_charged_and_publication_charges_nothing(opened: Opened) -> None:
+    async def charging(request: RetrievalRequest, context: ProviderExecutionContext) -> ProviderResult[RetrievalResult]:
+        LEDGER.charge(context.budget_handle, len(HTML))
+        served: ProviderResult[RetrievalResult] = await _serve()(request, context)
+        return served
+
+    http = await opened.open(charging)
+    after_fetch = opened.budget.remaining_download
+    await opened.keep(http)
+    assert opened.budget.remaining_download == after_fetch
+    other = await opened.open(charging)
+    drained = opened.budget.remaining_download
+    discard_http(other)
+    assert opened.budget.remaining_download == drained
+
+
+async def test_unknown_representation_is_rejected(opened: Opened) -> None:
+    with pytest.raises(ValueError, match="representation"):
+        await opened.open(_serve(), representation="bogus")
+
+
+async def test_a_refused_publication_fails_the_item(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    budget = InvocationBudget(deadline=time.monotonic() + 60, download_bytes=10_000_000, output_bytes=1000)
+    async with RequestStaging(max_temp_bytes=1_000_000, root=tmp_path) as staging:
+        providers = await retrieval_providers({"direct": _serve()})
+        http = await open_http(
+            invocation(),
+            providers,
+            "direct",
+            URL,
+            freshness="default",
+            representation="original",
+            budget=(LEDGER.open(budget), budget),
+            staging=staging,
+            settings=RetrievalSettings(),
+        )
+        item = await keep_http(http, artifacts=harness.store, invocation=invocation(NO_FETCH))
+    assert item["status"] == "failed"
+    assert "retrieval" not in item
+    assert http.disposition == "discarded"
+    await harness.store.shutdown(drain_seconds=0)
