@@ -104,11 +104,28 @@ Shutdown refuses new sessions with ``provider_unavailable`` and closes every
 open session, within a bound derived from the providers' timeouts. A create in
 progress answers ``interrupted``, whatever the provider answers, and a session
 the provider still opens is closed.
+
+Renders. ``render`` gives ``web_open`` a one-shot page render (TC-061, TC-062,
+TC-063). It opens a transient session with the provider's default identity
+profile, which takes a slot under the same limits as any other session but is
+never found by a browser tool: every lookup of its ID answers ``not_found``,
+and its final state is not kept. It navigates with the same request, network
+scope and download handling as ``navigate``, then observes the page with the
+provider's DOM and screenshot held in memory, not published. The rendered DOM
+is checked for a bot-detection challenge (``detect_challenge``); a challenge is
+waited out by re-observing the page, without interacting with it, only when
+the caller allows a wait, and never past the invocation's deadline. A page
+that is still a challenge is never published: the answer carries a capture
+record with no artifacts. Otherwise the held bytes are charged to the call's
+download allowance and published as originals of one browser capture. The
+session is closed before ``render`` returns or raises, cancellation included.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import hashlib
 import logging
 import re
 import secrets
@@ -123,14 +140,16 @@ from typing import Any, Literal, cast
 import anyio
 
 from grenslan.browser.controller import DEFAULT_MAX_DOWNLOADS_PER_ACTION
+from grenslan.browser.profiles import profile_from_config
 from grenslan.config.provider_config import ProviderConfig
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.providers import contract as pc
 from grenslan.providers.effects import encode_effect_handle
 from grenslan.providers.runtime import ProviderSet
+from grenslan.retrieval.challenges import detect_challenge
 from grenslan.search.cursors import Owner, owner_of
-from grenslan.service.artifacts import ArtifactStore
-from grenslan.service.browser_capture import OUTPUT_ORDER, CaptureStaging
+from grenslan.service.artifacts import ArtifactStore, CaptureFacts
+from grenslan.service.browser_capture import OUTPUT_MEDIA_TYPES, OUTPUT_ORDER, CaptureStaging, StagingRefused
 from grenslan.service.browser_downloads import DownloadStaging
 from grenslan.service.browser_observation import (
     Cleaned,
@@ -142,7 +161,13 @@ from grenslan.service.browser_observation import (
 )
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
-from grenslan.service.execution import CancelReason, InvocationBudget, InvocationCancellation, cancellation_outcome
+from grenslan.service.execution import (
+    BudgetExhausted,
+    CancelReason,
+    InvocationBudget,
+    InvocationCancellation,
+    cancellation_outcome,
+)
 from grenslan.service.interaction_policy import Denied, classify, https_origin
 from grenslan.service.logins import Login, LoginRefused, LoginVault
 from grenslan.service.operations import Reach
@@ -159,6 +184,8 @@ __all__ = [
     "ObserveRequest",
     "ObservedContent",
     "PageView",
+    "RenderAnswer",
+    "RenderWants",
     "ScreenshotAnswer",
     "ScreenshotOrder",
     "SessionAnswer",
@@ -218,6 +245,30 @@ _REVOKED = Issue(
     IssueCode.UNAUTHORIZED, "the authenticated context may no longer create browser sessions", retryable=False
 )
 
+CHALLENGE_POLL_SECONDS = 0.5
+"""How often a render waiting for a challenge to clear observes the page again."""
+CHALLENGE_ENCOUNTERED = "challenge_encountered"
+CHALLENGE_CLEARED = "challenge_cleared"
+CHALLENGE_NOT_CLEARED = "challenge_not_cleared"
+REDIRECTED = "redirected"
+_CHALLENGE_REFUSED = Issue(
+    IssueCode.ACCESS_RESTRICTED,
+    "the page presented an access challenge, and this request does not wait for one to clear",
+    retryable=False,
+)
+_CHALLENGE_NOT_CLEARED = Issue(
+    IssueCode.ACCESS_RESTRICTED,
+    "the page presented an access challenge that did not clear within the wait",
+    retryable=False,
+)
+_OVER_ALLOWANCE = Issue(
+    IssueCode.RESOURCE_LIMIT,
+    "the rendered page is larger than the call's remaining download allowance; nothing was published",
+    retryable=False,
+)
+_RENDER_REVOKED = Issue(IssueCode.UNAUTHORIZED, "the authenticated context may no longer render pages", retryable=False)
+_NO_DEFAULT_PROFILE = "the browser provider has no default identity profile"
+
 
 @dataclass(frozen=True, slots=True)
 class BrowserLimits:
@@ -227,23 +278,29 @@ class BrowserLimits:
     session_lifetime_ms: int
     max_downloads_per_action: int = DEFAULT_MAX_DOWNLOADS_PER_ACTION
     """How many files one navigate or action may download and keep."""
+    default_profile: pc.BrowserProfile | None = None
+    """The operator's default identity profile of the provider, which a render's transient session uses."""
 
 
 def browser_limits(config: ProviderConfig) -> dict[str, BrowserLimits]:
     """The session limits of every enabled provider whose settings carry a ``browser`` section."""
     found: dict[str, BrowserLimits] = {}
+    profiles: Mapping[str, Any] = config.data.get("browser_profiles", {})
     for provider_id, settings in config.providers.items():
         browser = settings.get("browser")
         if not settings["enabled"] or browser is None:
             continue
         per_application = browser.get("max_sessions_per_application")
         per_context = browser.get("max_sessions_per_context")
+        default = browser.get("default_profile")
+        default_data = None if default is None else profiles.get(default)
         found[provider_id] = BrowserLimits(
             max_sessions=int(browser["max_sessions"]),
             max_sessions_per_application=None if per_application is None else int(per_application),
             max_sessions_per_context=None if per_context is None else int(per_context),
             session_lifetime_ms=int(browser["session_lifetime_ms"]),
             max_downloads_per_action=int(browser.get("max_downloads_per_action", DEFAULT_MAX_DOWNLOADS_PER_ACTION)),
+            default_profile=None if default_data is None else profile_from_config(default, default_data),
         )
     return found
 
@@ -409,6 +466,43 @@ class ScreenshotAnswer:
     issues: tuple[Issue, ...]
 
 
+@dataclass(frozen=True)
+class RenderWants:
+    """What a render captures besides its rendered DOM's challenge check.
+
+    ``dom`` publishes the rendered DOM; ``text_chars``, when set, returns the page's rendered text cut to that many
+    characters; ``screenshot`` publishes a full-page PNG of the page as part of the same capture.
+    """
+
+    dom: bool = True
+    text_chars: int | None = None
+    screenshot: bool = False
+
+
+@dataclass(frozen=True)
+class RenderAnswer:
+    """A render's outcome, its capture and published artifacts, its text and the capture's conditions.
+
+    ``capture`` is the public ``Capture`` of the rendered page, also when a challenge kept anything from being
+    published; it is None when no page was reached. ``artifacts`` are public ``Artifact`` objects in output order.
+    """
+
+    outcome: PageOutcome
+    capture: dict[str, Any] | None
+    artifacts: tuple[dict[str, Any], ...]
+    text: str | None
+    issues: tuple[Issue, ...]
+    conditions: tuple[str, ...]
+
+
+def _no_render(issue: Issue, outcome: PageOutcome = "failed") -> RenderAnswer:
+    return RenderAnswer(outcome, None, (), None, (issue,), ())
+
+
+def _redirected(requested_url: str, final_url: str) -> tuple[str, ...]:
+    return (REDIRECTED,) if final_url != requested_url else ()
+
+
 # How each screenshot target is named in its artifact's description.
 _SHOT_WORDS = {"viewport": "viewport", "full_page": "full-page", "region": "region", "element": "element"}
 
@@ -477,6 +571,10 @@ class _Session:
     busy_cancellation: _Cancellation | None = None
     logins: LoginVault = field(default_factory=LoginVault)
     """User logins supplied for this session (TC-059); discarded when it ends or loses its authority."""
+    transient: bool = False
+    """A render's session: never found by a browser tool, and its final state is not kept."""
+    reach_tool: str = SESSION_TOOL
+    """The tool whose reach keeps the session alive across credential replacements."""
 
 
 @dataclass(frozen=True)
@@ -522,6 +620,76 @@ async def _outlast(
             if on_cancel is not None:
                 on_cancel()
     return cancelled
+
+
+class _Held:
+    """The ``ResourceAccess`` of a render's observe: it holds the DOM and screenshot in memory, unpublished.
+
+    Each output is accepted once, under its own media type, only while the outputs held stay within ``allowance``
+    bytes together; a larger one is refused and sets ``over``. The provider's chunks are always closed.
+    """
+
+    def __init__(self, allowance: int) -> None:
+        self._allowance = allowance
+        self._held: dict[str, tuple[str, bytes]] = {}
+        self._seen: set[str] = set()
+        self._size = 0
+        self.over = False
+
+    def read(self, resource: pc.InputResource) -> AsyncIterator[bytes]:
+        raise PermissionError("renders have no input resources")
+
+    async def stage(self, chunks: AsyncIterator[bytes], media_type: str) -> pc.StagedResource:
+        pieces: list[bytes] = []
+        size = self._size
+        try:
+            if media_type not in OUTPUT_MEDIA_TYPES or media_type in self._seen:
+                raise StagingRefused("this output is not accepted for this render")
+            self._seen.add(media_type)
+            async for chunk in chunks:
+                size += len(chunk)
+                if size > self._allowance:
+                    self.over = True
+                    raise StagingRefused("the output is larger than the call's remaining download allowance")
+                pieces.append(chunk)
+        finally:
+            aclose = getattr(chunks, "aclose", None)
+            if aclose is not None:
+                await aclose()
+        data = b"".join(pieces)
+        self._size = size
+        handle = "held_" + secrets.token_hex(8)
+        self._held[handle] = (media_type, data)
+        return pc.StagedResource(handle, media_type, len(data), hashlib.sha256(data).hexdigest())
+
+    def output(self, staged: tuple[pc.BrowserRepresentation, ...], media_type: str) -> bytes | None:
+        """The bytes held for ``media_type`` when the provider listed them in ``staged``; None otherwise."""
+        for item in staged:
+            if isinstance(item, pc.BrowserRepresentation) and isinstance(item.staged, pc.StagedResource):
+                held = self._held.get(item.staged.handle)
+                if held is not None and held[0] == media_type:
+                    return held[1]
+        return None
+
+
+async def _replayed(data: bytes) -> AsyncIterator[bytes]:
+    yield data
+
+
+@dataclass(frozen=True)
+class _Seen:
+    """One observation of a render: the page state recorded for it and what the provider held and reported."""
+
+    view: PageView
+    observed: pc.Observation
+    issues: tuple[Issue, ...]
+    explained: frozenset[str]
+    """The outputs the provider's issues name."""
+    dom_issues: tuple[Issue, ...]
+    """The provider's issues that name the DOM."""
+    held: _Held
+    captured_at: float
+    """Wall-clock seconds when the observation began."""
 
 
 def _no_page(issue: Issue, outcome: PageOutcome = "failed") -> NavigateAnswer:
@@ -718,12 +886,23 @@ class BrowserSessionStore:
         self, invocation: Invocation, provider_id: str, request: pc.BrowserSessionRequest
     ) -> SessionAnswer:
         """Open a provider session for ``invocation``'s context and return its public view."""
+        answer, _ = await self._create(invocation, provider_id, request)
+        return answer
+
+    async def _create(
+        self, invocation: Invocation, provider_id: str, request: pc.BrowserSessionRequest
+    ) -> tuple[SessionAnswer, _Session | None]:
+        """Open a provider session and return its answer and, when it opened, the session itself.
+
+        A ``transient`` request opens a render's session: it holds a slot like any other, but no browser tool finds
+        it, and only ``invocation``'s own tool keeps it alive across credential replacements.
+        """
         self.expire()
         context = invocation.context
         owner = owner_of(context)
         refusal = self._refusal(owner, provider_id)
         if refusal is not None:
-            return _failed(refusal)
+            return _failed(refusal), None
         provider = self._providers.provider(provider_id)
         cap = self._limits[provider_id].session_lifetime_ms
         lifetime_ms = min(request.lifetime_ms, cap)
@@ -737,6 +916,8 @@ class BrowserSessionStore:
             expires_at=now + lifetime_ms / 1000,
             expires_wall=wall + lifetime_ms / 1000,
             keep_seconds=cap / 1000,
+            transient=request.transient,
+            reach_tool=invocation.tool if request.transient else SESSION_TOOL,
         )
         # The slot is reserved here, before the first await.
         self._live[session.session_id] = session
@@ -746,7 +927,7 @@ class BrowserSessionStore:
             seconds = min(seconds, invocation.deadline - time.monotonic())
         if seconds <= 0:
             del self._live[session.session_id]
-            return _stopped(CancelReason.TIMEOUT)
+            return _stopped(CancelReason.TIMEOUT), None
         execution = self._context(invocation.request_id, provider_id, seconds, session.cancellation, _NoResources())
         call = asyncio.ensure_future(
             self._call_create(
@@ -762,12 +943,12 @@ class BrowserSessionStore:
             if outer_cancelled is not None:
                 raise outer_cancelled
             if reason is not None or self._closed or session.discarded:
-                return self._withheld(session, reason)
+                return self._withheld(session, reason), None
             issues = tuple(_public(issue, provider_id) for issue in result.issues)
             if not issues:
                 issues = (Issue(IssueCode.INTERNAL_ERROR, "the provider failed", provider=provider_id),)
             outcome: AnswerOutcome = result.outcome if result.outcome != "partial" else "failed"
-            return SessionAnswer(outcome, None, issues)
+            return SessionAnswer(outcome, None, issues), None
 
         session.handle = result.value.handle
         session.profile_id = result.value.profile_id
@@ -777,11 +958,11 @@ class BrowserSessionStore:
             await self._wait_out(self._end(session, "closed", request_id=invocation.request_id))
             if outer_cancelled is not None:
                 raise outer_cancelled
-            return self._withheld(session, reason)
+            return self._withheld(session, reason), None
 
         session.state = _OPEN
         self._schedule(session)
-        return SessionAnswer("completed", self._view(session), ())
+        return SessionAnswer("completed", self._view(session), ()), session
 
     def _withheld(self, session: _Session, reason: CancelReason | None) -> SessionAnswer:
         """The answer for a create stopped by its caller (``reason``), the service's shutdown or revocation.
@@ -905,9 +1086,15 @@ class BrowserSessionStore:
         session = self._acting_session(invocation, session_id)
         if isinstance(session, Issue):
             return _no_page(session)
+        return await self._navigate(invocation, session, navigation)
+
+    async def _navigate(
+        self, invocation: Invocation, session: _Session, navigation: NavigationRequest
+    ) -> NavigateAnswer:
+        """Navigate ``session``, which is free for an action, as ``navigate`` describes."""
         request = pc.Navigation(session.handle or "", navigation.url, navigation.wait_until, navigation.selector)
         staging = self._download_staging(
-            invocation, session, f"a file downloaded in browser session {session_id} by a navigation"
+            invocation, session, f"a file downloaded in browser session {session.session_id} by a navigation"
         )
         had_page = session.page_state_id is not None
 
@@ -1605,6 +1792,332 @@ class BrowserSessionStore:
         )
         return ScreenshotAnswer("partial" if issues else "completed", view, artifacts[0], issues)
 
+    # Renders
+
+    async def render(
+        self,
+        invocation: Invocation,
+        provider_id: str,
+        url: str,
+        *,
+        wants: RenderWants,
+        challenge_wait_ms: int | None,
+        budget: InvocationBudget,
+        conditions: tuple[str, ...] = (),
+    ) -> RenderAnswer:
+        """Render ``url`` once in a transient session of ``provider_id`` and publish what ``wants`` asks for.
+
+        ``challenge_wait_ms`` is how long a challenge may take to clear itself; None refuses one at once. ``budget``
+        is the call's: its deadline bounds the render together with the invocation's, and the bytes to be published
+        are charged to its download allowance before anything is published. ``conditions`` lead the capture's
+        ``retrieval_conditions``, followed by ``redirected`` and the challenge conditions where they apply.
+
+        The session is closed before this returns or raises. When this task is cancelled while the session closes,
+        the answer is never delivered, so what it published is released.
+        """
+        if not _web_url(url):
+            issue = Issue(IssueCode.INVALID_REQUEST, "only http and https pages can be rendered", retryable=False)
+            return _no_render(issue)
+        if budget.remaining_download < 1:
+            return _no_render(
+                Issue(IssueCode.RESOURCE_LIMIT, "the call's download allowance is exhausted", retryable=False)
+            )
+        limits = self._limits.get(provider_id)
+        if limits is None or limits.default_profile is None:
+            message = "the browser provider is not available" if limits is None else _NO_DEFAULT_PROFILE
+            return _no_render(Issue(IssueCode.PROVIDER_UNAVAILABLE, message, provider=provider_id))
+        deadline = budget.deadline if invocation.deadline is None else min(invocation.deadline, budget.deadline)
+        bounded = replace(invocation, deadline=deadline)
+        request = pc.BrowserSessionRequest(limits.default_profile, limits.session_lifetime_ms, transient=True)
+        created, session = await self._create(bounded, provider_id, request)
+        if session is None:
+            outcome: PageOutcome = "failed" if created.outcome == "completed" else created.outcome
+            return RenderAnswer(outcome, None, (), None, created.issues, ())
+        answer: RenderAnswer | None = None
+        try:
+            answer = await self._render_in(bounded, session, url, wants, challenge_wait_ms, budget, conditions)
+        finally:
+            try:
+                await self._wait_out(self._end(session, "closed", request_id=invocation.request_id))
+            except BaseException:
+                if answer is not None:
+                    self.release_artifacts(invocation, answer.artifacts)
+                raise
+        return answer
+
+    async def _render_in(
+        self,
+        invocation: Invocation,
+        session: _Session,
+        url: str,
+        wants: RenderWants,
+        challenge_wait_ms: int | None,
+        budget: InvocationBudget,
+        conditions: tuple[str, ...],
+    ) -> RenderAnswer:
+        """Navigate the open transient ``session`` to ``url``, wait out or refuse a challenge, and publish."""
+        provider_id = session.provider_id
+        navigated = await self._navigate(invocation, session, NavigationRequest(url, "load", None))
+        # A render keeps no download: what it delivers is the page it captures.
+        self.release_artifacts(invocation, (item["artifact"] for item in navigated.downloads))
+        if session.discarded:
+            return _no_render(_RENDER_REVOKED)
+        if navigated.page is None:
+            if navigated.outcome in ("completed", "partial"):
+                issue = Issue(
+                    IssueCode.RETRIEVAL_FAILED,
+                    "the address served a download, not a page to render",
+                    provider=provider_id,
+                )
+                return _no_render(issue)
+            return RenderAnswer(navigated.outcome, None, (), None, navigated.issues, ())
+
+        include: tuple[Literal["text", "headings", "links", "elements", "dom", "screenshot"], ...] = ("dom",)
+        if wants.text_chars is not None:
+            include += ("text",)
+        if wants.screenshot:
+            include += ("screenshot",)
+        # One character more than the text wanted, so that a longer text is seen to be cut.
+        max_chars = 1 if wants.text_chars is None else wants.text_chars + 1
+        encountered = False
+        wait_ends: float | None = None
+        last: _Seen | None = None
+        while True:
+            if last is not None and invocation.deadline is not None and time.monotonic() >= invocation.deadline:
+                # Only a page found to be a challenge is observed again; the deadline ends its wait.
+                return self._challenged(invocation, session, url, last, conditions, "failed", (_CHALLENGE_NOT_CLEARED,))
+            seen = await self._observe_held(
+                invocation, session, pc.ObservationRequest(session.handle or "", include, max_chars), budget
+            )
+            if not isinstance(seen, _Seen):
+                if encountered and last is not None:
+                    return self._challenged(invocation, session, url, last, conditions, seen[0], seen[1])
+                return RenderAnswer(seen[0], None, (), None, seen[1], ())
+            last = seen
+            if seen.held.over:
+                if encountered:
+                    return self._challenged(invocation, session, url, seen, conditions, "failed", (_OVER_ALLOWANCE,))
+                return _no_render(_OVER_ALLOWANCE)
+            dom = seen.held.output(seen.observed.staged, "text/html")
+            if dom is None:
+                # A page whose DOM could not be checked is never delivered: it might be a challenge.
+                issues = seen.dom_issues
+                if not issues:
+                    issues = (
+                        Issue(
+                            IssueCode.EXTRACTION_FAILED,
+                            "the rendered DOM was not captured, so the page could not be checked",
+                            provider=provider_id,
+                        ),
+                    )
+                if encountered:
+                    return self._challenged(invocation, session, url, seen, conditions, "failed", issues)
+                return RenderAnswer("failed", None, (), None, issues, ())
+            if not detect_challenge({}, dom, limit=len(dom)):
+                break
+            encountered = True
+            if challenge_wait_ms is None:
+                return self._challenged(invocation, session, url, seen, conditions, "failed", (_CHALLENGE_REFUSED,))
+            now = time.monotonic()
+            if wait_ends is None:
+                wait_ends = now + challenge_wait_ms / 1000
+                if invocation.deadline is not None:
+                    wait_ends = min(wait_ends, invocation.deadline)
+            if now >= wait_ends:
+                return self._challenged(invocation, session, url, seen, conditions, "failed", (_CHALLENGE_NOT_CLEARED,))
+            if await self._pause(invocation, min(CHALLENGE_POLL_SECONDS, wait_ends - now)):
+                reason = invocation.cancellation.reason
+                if reason is None:  # _pause answers True only for a stopped invocation
+                    raise ValueError("a pause ended early without a cancellation")
+                status, stopped = cancellation_outcome(reason)
+                return self._challenged(
+                    invocation, session, url, seen, conditions, _STOPPED_OUTCOMES[status], (stopped,)
+                )
+
+        found = (
+            conditions
+            + _redirected(url, last.view.url)
+            + ((CHALLENGE_ENCOUNTERED, CHALLENGE_CLEARED) if encountered else ())
+        )
+        return await self._publish_render(invocation, session, url, wants, budget, last, found, navigated.issues)
+
+    async def _observe_held(
+        self, invocation: Invocation, session: _Session, request: pc.ObservationRequest, budget: InvocationBudget
+    ) -> _Seen | tuple[PageOutcome, tuple[Issue, ...]]:
+        """Observe the render's page with its outputs held, not published; or the outcome and issues of a failure."""
+        if session.discarded:
+            return "failed", (_RENDER_REVOKED,)
+        if session.ending is not None:
+            return "interrupted", (_INTERRUPTED,)
+        held = _Held(budget.remaining_download)
+        captured_at = self._wall()
+        call, outer_cancelled = await self._run_action(
+            invocation,
+            session,
+            lambda context, cancellation, seconds: self._call(
+                "observe",
+                request,
+                context,
+                cancellation,
+                seconds,
+                _valid_observation,
+                outputs=frozenset(request.include),
+            ),
+            held,
+        )
+        if outer_cancelled is not None:
+            raise outer_cancelled
+        if session.discarded:
+            return "failed", (_RENDER_REVOKED,)
+        stopped = self._stopped_answer(session, call, invocation.cancellation.reason)
+        if stopped is not None:
+            return stopped
+        result = call.result()
+        if isinstance(result, _Refused) or result.value is None:  # _stopped_answer answers these
+            raise ValueError("an observe that reached no page has no observation")
+        observed: pc.Observation = result.value
+        view = self._record_page(session, observed.page)
+        return _Seen(
+            view,
+            observed,
+            tuple(_public(issue, session.provider_id) for issue in result.issues),
+            frozenset(output for issue in result.issues for output in issue.outputs),
+            tuple(_public(issue, session.provider_id) for issue in result.issues if "dom" in issue.outputs),
+            held,
+            captured_at,
+        )
+
+    async def _publish_render(
+        self,
+        invocation: Invocation,
+        session: _Session,
+        url: str,
+        wants: RenderWants,
+        budget: InvocationBudget,
+        seen: _Seen,
+        conditions: tuple[str, ...],
+        navigation_issues: tuple[Issue, ...],
+    ) -> RenderAnswer:
+        """Charge and publish the held outputs ``wants`` asks for as one capture, and answer with the page's text."""
+        provider_id = session.provider_id
+        outputs = frozenset(
+            output for output, wanted in (("dom", wants.dom), ("screenshot", wants.screenshot)) if wanted
+        )
+        held = [
+            (output, media_type, data)
+            for media_type, output in OUTPUT_MEDIA_TYPES.items()
+            if output in outputs and (data := seen.held.output(seen.observed.staged, media_type)) is not None
+        ]
+        try:
+            budget.charge_download(sum(len(data) for _, _, data in held))
+        except BudgetExhausted:
+            if CHALLENGE_ENCOUNTERED in conditions:
+                capture = self._bare_capture(invocation, session, url, seen, conditions)
+                return RenderAnswer("failed", capture, (), None, (_OVER_ALLOWANCE,), conditions)
+            return _no_render(_OVER_ALLOWANCE)
+        staging = CaptureStaging(
+            self._artifacts,
+            invocation,
+            requested_url=url,
+            final_url=seen.view.url,
+            browser_session_id=session.session_id,
+            outputs=outputs,
+            wall=self._wall,
+            conditions=conditions,
+            captured_at=seen.captured_at,
+        )
+        settled = False
+        try:
+            staged: list[pc.BrowserRepresentation] = []
+            for output, media_type, data in held:
+                try:
+                    resource = await staging.stage(_replayed(data), media_type)
+                except Exception:  # noqa: BLE001, S112 - the staging records why the output was not kept
+                    continue
+                staged.append(pc.BrowserRepresentation("html" if output == "dom" else "image", resource))
+            artifacts, unkept = staging.reconcile(tuple(staged), provider_id=provider_id, explained=seen.explained)
+            capture = staging.capture_wire(seen.view.page_state_id)
+            settled = True
+        finally:
+            # Whatever stops the publication, this task's own cancellation included, nothing it published is kept.
+            if not settled:
+                staging.release_all()
+        if capture is None:
+            # Nothing was published; the capture still records the observation any text comes from.
+            capture = self._bare_capture(invocation, session, url, seen, conditions)
+        issues = navigation_issues + seen.issues + unkept
+        text: str | None = None
+        if wants.text_chars is not None:
+            cleaned = clean(
+                seen.observed, page_url=seen.view.url, include=frozenset({"text"}), max_chars=wants.text_chars
+            )
+            text = cleaned.text
+            if cleaned.missing:
+                text = None
+                if "text" not in seen.explained:
+                    issues += (
+                        Issue(
+                            IssueCode.EXTRACTION_FAILED,
+                            "the text was requested but the browser did not return it",
+                            provider=provider_id,
+                        ),
+                    )
+            elif cleaned.cut:
+                issues += (
+                    Issue(
+                        IssueCode.RESOURCE_LIMIT,
+                        f"the rendered text was cut at {wants.text_chars} characters",
+                        retryable=False,
+                    ),
+                )
+        wanted = bool(outputs) or wants.text_chars is not None
+        outcome: PageOutcome = "partial" if issues else "completed"
+        if wanted and not artifacts and text is None:
+            outcome = "failed"
+        return RenderAnswer(outcome, capture, artifacts, text, issues, conditions)
+
+    def _challenged(
+        self,
+        invocation: Invocation,
+        session: _Session,
+        url: str,
+        seen: _Seen,
+        conditions: tuple[str, ...],
+        outcome: PageOutcome,
+        issues: tuple[Issue, ...],
+    ) -> RenderAnswer:
+        """The answer for a challenge page that is not delivered: a capture record of it, with nothing published."""
+        found = conditions + _redirected(url, seen.view.url) + (CHALLENGE_ENCOUNTERED, CHALLENGE_NOT_CLEARED)
+        return RenderAnswer(outcome, self._bare_capture(invocation, session, url, seen, found), (), None, issues, found)
+
+    def _bare_capture(
+        self, invocation: Invocation, session: _Session, url: str, seen: _Seen, conditions: tuple[str, ...]
+    ) -> dict[str, Any] | None:
+        """The public ``Capture`` of an observation that published nothing; None without an artifact store.
+
+        Opening it records no artifact, so nothing becomes resolvable through it.
+        """
+        if self._artifacts is None:
+            return None
+        facts = CaptureFacts(
+            "browser",
+            url,
+            seen.view.url,
+            seen.captured_at,
+            retrieval_conditions=conditions,
+            browser_session_id=session.session_id,
+            page_state_id=seen.view.page_state_id,
+        )
+        return self._artifacts.open_capture(invocation.context, facts).to_wire()
+
+    @staticmethod
+    async def _pause(invocation: Invocation, seconds: float) -> bool:
+        """Wait ``seconds`` unless ``invocation`` is stopped first; True when it was stopped."""
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(max(0.0, seconds)):
+                await invocation.cancellation.wait()
+        return invocation.cancellation.reason is not None
+
     def release_artifacts(self, invocation: Invocation, artifacts: Iterable[Mapping[str, Any]]) -> None:
         """Release the artifacts a call answered with that cannot be delivered to ``invocation``'s caller.
 
@@ -1686,7 +2199,13 @@ class BrowserSessionStore:
     def _find(self, session_id: str, owner: Owner) -> _Session | None:
         """The caller's own session, or None for every case that must look the same as an unknown ID."""
         session = self._live.get(session_id) or self._ended.get(session_id)
-        if session is None or session.owner != owner or session.discarded or session.state == _CREATING:
+        if (
+            session is None
+            or session.owner != owner
+            or session.discarded
+            or session.transient
+            or session.state == _CREATING
+        ):
             return None
         return session
 
@@ -1739,7 +2258,7 @@ class BrowserSessionStore:
         finally:
             session.state = final
             self._live.pop(session.session_id, None)
-            if not session.discarded:
+            if not session.discarded and not session.transient:
                 session.forget_at = self._clock() + session.keep_seconds
                 self._ended[session.session_id] = session
                 while len(self._ended) > ENDED_KEPT:
@@ -1802,7 +2321,7 @@ class BrowserSessionStore:
         for session in [*self._live.values(), *self._ended.values()]:
             if not self._reach.still_reaches(session.principal, session.owner, AUTHENTICATE_PERMISSION):
                 session.logins.clear()
-            if session.discarded or self._reach.still_reaches(session.principal, session.owner, SESSION_TOOL):
+            if session.discarded or self._reach.still_reaches(session.principal, session.owner, session.reach_tool):
                 continue
             session.discarded = True
             if session.state == _CREATING:

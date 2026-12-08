@@ -175,6 +175,8 @@ class CaptureStaging:
         outputs: frozenset[str],
         wall: Callable[[], float] = time.time,
         descriptions: Mapping[str, str] | None = None,
+        conditions: tuple[str, ...] = (),
+        captured_at: float | None = None,
     ) -> None:
         """``artifacts`` is None in a deployment that does not publish browser artifacts.
 
@@ -183,7 +185,10 @@ class CaptureStaging:
         is the public ID of the session the capture comes from; ``outputs`` are
         the requested outputs among ``dom`` and ``screenshot``. ``descriptions``
         replaces an output's default description; a screenshot's description
-        also gives its size in pixels, read from the PNG.
+        also gives its size in pixels, read from the PNG. ``conditions`` are the
+        capture's ``retrieval_conditions``. ``captured_at`` is the wall-clock time the
+        bytes were captured when they were held before this staging; by default it
+        is the moment of the first stage.
         """
         self._artifacts = artifacts
         self._invocation = invocation
@@ -193,6 +198,8 @@ class CaptureStaging:
         self._outputs = outputs
         self._wall = wall
         self._descriptions = dict(descriptions or {})
+        self._conditions = conditions
+        self._captured_at = captured_at
         self._capture: CaptureRecord | None = None
         self._attempted: set[str] = set()
         self._published: dict[str, _Kept] = {}
@@ -242,7 +249,8 @@ class CaptureStaging:
                 "browser",
                 self.requested_url,
                 self.final_url,
-                self._wall(),
+                self._wall() if self._captured_at is None else self._captured_at,
+                retrieval_conditions=self._conditions,
                 browser_session_id=self._browser_session_id,
             )
             self._capture = self._artifacts.open_capture(self._invocation.context, facts)

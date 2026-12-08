@@ -774,8 +774,8 @@ def test_browser_limits_reads_each_browser_provider() -> None:
         disabled=("browser_off",),
     )
     assert browser_limits(validated(config, fake)) == {
-        "browser_a": BrowserLimits(6, 4, 2, LIFETIME_MS),
-        "browser_b": BrowserLimits(3, None, None, 60_000),
+        "browser_a": BrowserLimits(6, 4, 2, LIFETIME_MS, default_profile=PROFILE),
+        "browser_b": BrowserLimits(3, None, None, 60_000, default_profile=PROFILE),
     }
 
 
