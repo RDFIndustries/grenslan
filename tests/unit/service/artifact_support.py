@@ -19,6 +19,7 @@ from grenslan.service.artifacts import ARTIFACT_TOOL, URI_PREFIX, ArtifactSettin
 from grenslan.service.budget import ByteBudget
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
+from grenslan.service.operations import Reach
 
 LIFETIME_SECONDS = 600.0
 WALL = 1_800_000_000.0
@@ -86,11 +87,15 @@ def make_harness(
     total_bytes: int = TOTAL_BYTES,
     per_application: int | None = None,
     retain_after_delivery: float | None = None,
+    authority: Reach | None = None,
 ) -> Harness:
+    """A store under ``root``. Its revocation authority is the harness's ``FakeReach`` unless ``authority`` is given."""
     budget = ByteBudget(total_bytes)
     clock, wall, reach = Clock(1000.0), Clock(WALL), FakeReach()
     settings = ArtifactSettings(LIFETIME_SECONDS, retain_after_delivery, total_bytes, per_application)
-    store = ArtifactStore(budget, settings, fetchable=fetchable, root=root, reach=reach, clock=clock, wall=wall)
+    store = ArtifactStore(
+        budget, settings, fetchable=fetchable, root=root, reach=authority or reach, clock=clock, wall=wall
+    )
     return Harness(store, budget, root, clock, wall, reach)
 
 

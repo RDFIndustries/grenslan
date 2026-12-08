@@ -15,7 +15,7 @@ import dataclasses
 import json
 import secrets
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -42,6 +42,7 @@ from grenslan.network.backend import system_resolver
 from grenslan.providers import contract as pc
 from grenslan.providers.registry import Implementation, ImplementationRegistry, InstanceSettings
 from grenslan.providers.runtime import ProviderSet
+from grenslan.search.cursors import Owner
 from grenslan.service import browser_sessions
 from grenslan.service import web_open as web_open_module
 from grenslan.service.admission import Admission
@@ -51,7 +52,7 @@ from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ArgumentLimits, DispatchKind, Invocation, ToolDispatcher, ToolOutcome
 from grenslan.service.execution import LEDGER, BudgetExhausted, CancelReason
 from grenslan.service.operation_tools import OperationCancelHandler, OperationResultsHandler, OperationStatusHandler
-from grenslan.service.operations import OperationStore
+from grenslan.service.operations import OperationStore, Reach
 from grenslan.service.profiles import CHALLENGE_PERMISSION, RENDER_PERMISSION, profile_tools
 from grenslan.service.web_open import WebOpenHandler
 
@@ -272,15 +273,16 @@ async def rig(
     retrieval: Mapping[str, Any] | None = None,
     profile: str = "full",
     with_browser: bool = True,
+    reach: Reach | None = None,
 ) -> AsyncIterator[Rig]:
     browser = PageBrowser()
     site = Site()
     config = provider_config(browser, site, retrieval=retrieval, with_browser=with_browser)
     providers = await ProviderSet.start(config, _registry(browser, site), resolver=system_resolver)
     (tmp_path / "artifacts").mkdir()
-    artifacts = make_harness(tmp_path / "artifacts")
+    artifacts = make_harness(tmp_path / "artifacts", authority=reach)
     limits = {PROVIDER: BrowserLimits(8, None, None, 300_000, default_profile=browser_settings_profile())}
-    sessions = BrowserSessionStore(providers, limits if with_browser else {}, artifacts=artifacts.store)
+    sessions = BrowserSessionStore(providers, limits if with_browser else {}, artifacts=artifacts.store, reach=reach)
     handler = WebOpenHandler(
         providers=providers,
         sessions=sessions,
@@ -947,13 +949,33 @@ OPERATOR = InvocationContext(
 @dataclass
 class Operations:
     dispatcher: ToolDispatcher
+    admission: Admission
 
     async def finished(self, arguments: Mapping[str, Any], context: InvocationContext) -> dict[str, Any]:
         """Start ``arguments`` as an operation, wait for it to end and return its final state, result and issues."""
+        return await self.ended(await self.start(arguments, context), context)
+
+    async def start(self, arguments: Mapping[str, Any], context: InvocationContext) -> str:
+        """Start ``arguments`` as an operation of ``principal-a``; its operation ID."""
         accepted = await self.dispatcher.invoke("web_open", dict(arguments), context, principal="principal-a")
         assert accepted.envelope is not None
         assert accepted.envelope["status"] == "accepted", accepted.envelope
         operation_id = accepted.envelope["operation"]["operation_id"]
+        assert isinstance(operation_id, str)
+        return operation_id
+
+    async def state(self, operation_id: str, context: InvocationContext) -> dict[str, Any]:
+        """The ``operation_status`` envelope for ``operation_id``."""
+        status = await self.dispatcher.invoke("operation_status", {"operation_id": operation_id}, context)
+        assert status.envelope is not None
+        return status.envelope
+
+    async def idle(self) -> None:
+        """Wait until no admitted work is running, including work whose operation was discarded."""
+        await until(lambda: self.admission.running() == 0)
+
+    async def ended(self, operation_id: str, context: InvocationContext) -> dict[str, Any]:
+        """Wait for ``operation_id`` to end and return its final state, result and issues."""
         with anyio.fail_after(10):
             while True:
                 status = await self.dispatcher.invoke("operation_status", {"operation_id": operation_id}, context)
@@ -976,10 +998,12 @@ class Operations:
 
 
 @contextlib.asynccontextmanager
-async def operations(r: Rig) -> AsyncIterator[Operations]:
+async def operations(r: Rig, *, reach: Reach | None = None) -> AsyncIterator[Operations]:
     settings = ExecutionSettings(**EXECUTION)
     admission = Admission(max_concurrent=4, max_per_application=4, max_waiting=8)
-    store = OperationStore(settings, admission, policy=_Granted(), work_timeout_seconds=10, max_output_bytes=1_048_576)
+    store = OperationStore(
+        settings, admission, policy=_Granted(), work_timeout_seconds=10, max_output_bytes=1_048_576, reach=reach
+    )
     dispatcher = ToolDispatcher(
         REGISTRY,
         handlers={
@@ -999,7 +1023,7 @@ async def operations(r: Rig) -> AsyncIterator[Operations]:
     )
     async with anyio.create_task_group() as group:
         await group.start(store.run)
-        yield Operations(dispatcher)
+        yield Operations(dispatcher, admission)
         group.cancel_scope.cancel()
 
 
@@ -1011,3 +1035,86 @@ async def test_async_open_publishes_an_artifact_its_caller_can_read(tmp_path: Pa
         (artifact,) = item["retrieval"]["artifacts"]
         async with r.artifacts.store.deliver(OPERATOR, artifact["artifact_id"]) as delivery:
             assert await delivery.read_all() == STATIC
+
+
+@dataclass
+class Credentials:
+    """The ingress authority: each principal reaches, for any owner, the tools and permissions it holds."""
+
+    held: dict[object, set[str]] = field(
+        default_factory=lambda: {principal: set(OPERATOR.permissions) for principal in ("principal-a", "principal-b")}
+    )
+    callbacks: list[Callable[[], None]] = field(default_factory=list)
+
+    def still_reaches(self, principal: object, owner: Owner, tool: str) -> bool:
+        return tool in self.held.get(principal, set())
+
+    def on_replace(self, callback: Callable[[], None]) -> None:
+        self.callbacks.append(callback)
+
+    def revoke(self, principal: object, *tools: str) -> None:
+        """Withdraw ``tools`` from ``principal``, or its whole credential when none are named, and re-check."""
+        if tools:
+            self.held[principal] -= set(tools)
+        else:
+            del self.held[principal]
+        for callback in list(self.callbacks):
+            callback()
+
+
+@pytest.mark.parametrize("revoked", [(RENDER_PERMISSION,), ()], ids=["browser_render", "credential"])
+async def test_revoking_an_async_open_mid_render_ends_its_transient_session(
+    tmp_path: Path, revoked: tuple[str, ...]
+) -> None:
+    reach = Credentials()
+    async with rig(tmp_path, reach=reach) as r, operations(r, reach=reach) as dispatch:
+        r.browser.navigate_gate = asyncio.Event()
+        arguments = {"url": STATIC_URL, "route": "browser", "execution": {"mode": "async"}}
+        operation_id = await dispatch.start(arguments, OPERATOR)
+        await until(lambda: len(r.browser.navigations) == 1)
+        # Revoking another credential leaves the work of the one that started the operation running.
+        reach.revoke("principal-b")
+        (session,) = r.sessions._live.values()
+        assert not session.discarded
+        reach.revoke("principal-a", *revoked)
+        r.browser.navigate_gate.set()
+        await dispatch.idle()
+        r.nothing_open()
+        assert r.published() == 0
+        if revoked:
+            output = await dispatch.ended(operation_id, OPERATOR)
+            assert output["status"] == "failed"
+            (item,) = output["result"]["items"]
+            assert codes(item) == ["unauthorized"]
+            assert "retrieval" not in item
+        else:
+            # The operation is discarded with the credential, so it reads as unknown.
+            envelope = await dispatch.state(operation_id, OPERATOR)
+            assert envelope["status"] == "failed"
+            assert [issue["code"] for issue in envelope["issues"]] == ["not_found"]
+
+
+@pytest.mark.parametrize("revoked", [(ARTIFACT_TOOL,), ()], ids=["artifact_get", "credential"])
+async def test_revoking_takes_back_what_a_finished_async_open_published(
+    tmp_path: Path, revoked: tuple[str, ...]
+) -> None:
+    reach = Credentials()
+    async with rig(tmp_path, reach=reach) as r, operations(r, reach=reach) as dispatch:
+        # The static page is published over direct HTTP; the script-only page escalates to a render.
+        r.site.pages[SHELL_URL] = Page(SHELL)
+        arguments = {"urls": [STATIC_URL, SHELL_URL], "execution": {"mode": "async"}}
+        output = await dispatch.finished(arguments, OPERATOR)
+        assert output["status"] == "completed", output
+        published = [
+            artifact["artifact_id"] for item in output["result"]["items"] for artifact in item["retrieval"]["artifacts"]
+        ]
+        assert len(published) == 2
+        assert [item["retrieval"]["capture"]["method"] for item in output["result"]["items"]] == ["http", "browser"]
+        r.nothing_open()
+
+        reach.revoke("principal-b")
+        assert r.published() == 2
+        reach.revoke("principal-a", *revoked)
+        assert r.published() == 0
+        for artifact_id in published:
+            assert r.artifacts.store.describe(OPERATOR, artifact_id).artifact is None
