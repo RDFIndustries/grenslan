@@ -1872,7 +1872,9 @@ class BrowserSessionStore:
         ``challenge_wait_ms`` is how long a challenge may take to clear itself; None refuses one at once. ``budget``
         is the call's: its deadline bounds the render together with the invocation's, and both the bytes to be
         published and anything the navigation downloads are charged to its download allowance. ``conditions`` lead
-        the capture's ``retrieval_conditions``, followed by ``redirected`` and the challenge conditions.
+        the capture's ``retrieval_conditions``, followed by ``retried:<n>`` when the page was reloaded, ``redirected``,
+        ``shadow_roots_undetermined`` when the browser could not tell whether the page has closed shadow roots, and
+        the challenge conditions.
 
         The render records every challenge condition itself, so ``conditions`` may hold none. ``challenge_seen`` says
         a challenge was already detected before the render, in the response that led to it: the answer then records
@@ -2002,8 +2004,19 @@ class BrowserSessionStore:
                     issue = _CHALLENGE_WAIT_CUT if wait_cut else _CHALLENGE_NOT_CLEARED
                     return self._challenged(invocation, session, url, last, leading(), "failed", (issue,))
                 request = pc.ObservationRequest(session.handle or "", include, max_chars)
+                # Whether the call's deadline, rather than the provider's own timeout, bounds this observation.
+                deadline_bounds = (
+                    invocation.deadline is not None
+                    and invocation.deadline - time.monotonic() <= self._timeout(provider_id)
+                )
                 seen = await self._observe_held(invocation, session, request, budget, counted)
                 if not isinstance(seen, _Seen):
+                    if wait_cut and last is not None and seen[0] == "timed_out" and deadline_bounds:
+                        # The deadline ended a re-observation during a wait it cut short: that is the deadline
+                        # ending the wait (TC-063), not the provider failing to answer.
+                        return self._challenged(
+                            invocation, session, url, last, leading(), "failed", (_CHALLENGE_WAIT_CUT,)
+                        )
                     if encountered and last is not None:
                         return self._challenged(invocation, session, url, last, leading(), seen[0], seen[1])
                     return unobserved(seen[0], seen[1])
@@ -2058,7 +2071,8 @@ class BrowserSessionStore:
             deadline = invocation.deadline
             remaining = float("inf") if deadline is None else deadline - time.monotonic()
             pause = retry_delay_s(retries, retry_after_ms=navigated.retry_after_ms, remaining_s=remaining)
-            if pause is None:
+            if pause is None or pause >= remaining:
+                # A pause that would reach the deadline leaves no time to reload: the page observed is the answer.
                 break
             if await self._pause(invocation, pause):
                 outcome, issue = stopped(invocation.cancellation.reason)

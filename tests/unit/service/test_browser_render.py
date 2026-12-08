@@ -42,6 +42,7 @@ from grenslan.contracts.envelope import IssueCode
 from grenslan.network.backend import system_resolver
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
+from grenslan.retrieval import status
 from grenslan.search.cursors import Owner
 from grenslan.service import browser_sessions
 from grenslan.service.artifacts import ARTIFACT_TOOL
@@ -1032,3 +1033,92 @@ async def test_cancel_during_reload_backoff_closes_the_session(tmp_path: Path) -
         # The application's one slot is free again.
         r.fake.http_status = 200
         assert (await r.render()).outcome == "completed"
+
+
+async def test_deadline_during_a_slow_reobservation_is_timeout(tmp_path: Path) -> None:
+    """The call's deadline ends the challenge wait while the page is being observed again: the item still answers
+    the deadline's end of the wait, not the provider's lateness (TC-063)."""
+    async with rig(tmp_path) as r:
+        r.fake.pages = [(CHALLENGE, "Checking your browser")]
+        observe = r.fake.observe
+
+        async def slow(
+            request: pc.ObservationRequest, context: pc.ProviderExecutionContext
+        ) -> pc.ProviderResult[pc.Observation]:
+            if r.fake.observations:
+                await asyncio.sleep(1.0)
+            return await observe(request, context)
+
+        r.fake.observe = slow  # type: ignore[method-assign]
+        started = time.monotonic()
+        answer = await r.render(challenge_wait_ms=60_000, budget=allowance(seconds=0.3))
+        assert time.monotonic() - started < 5
+        assert answer.outcome == "failed"
+        assert [(issue.code.value, issue.message, issue.retryable) for issue in answer.issues] == [
+            ("timeout", "the call's deadline ended the wait for the access challenge to clear", True)
+        ]
+        assert answer.conditions == ("challenge_encountered", "challenge_not_cleared")
+        assert answer.capture is not None
+        assert answer.artifacts == ()
+        r.nothing_published()
+        r.nothing_open()
+
+
+async def test_render_reloads_a_429_after_its_retry_after(tmp_path: Path) -> None:
+    """A 429 whose Retry-After fits the deadline is reloaded once the time asked for has passed, never sooner."""
+    async with rig(tmp_path) as r:
+        r.fake.statuses = [429, 200]
+        r.fake.retry_after_ms = 300
+        started = time.monotonic()
+        answer = await r.render()
+        assert time.monotonic() - started >= 0.3
+        assert len(r.fake.navigations) == 2
+        assert answer.outcome == "completed", answer.issues
+        assert answer.conditions == ("retried:1",)
+        assert answer.capture is not None
+        assert answer.capture["retrieval_conditions"] == ["retried:1"]
+        r.nothing_open()
+
+
+async def test_render_answers_at_once_when_the_pause_would_reach_the_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Retry-After that fits the deadline only without its spread gives a pause that ends at the deadline, after
+    which no reload could start: the page already observed is answered at once, with the Retry-After."""
+    delay = status.retry_delay_s
+
+    def widest(attempt: int, *, retry_after_ms: int | None, remaining_s: float) -> float | None:
+        return delay(attempt, retry_after_ms=retry_after_ms, remaining_s=remaining_s, rng=lambda: 1.0)
+
+    monkeypatch.setattr(browser_sessions, "retry_delay_s", widest)
+    async with rig(tmp_path) as r:
+        r.fake.http_status = 503
+        r.fake.retry_after_ms = 1_900
+        started = time.monotonic()
+        answer = await r.render(budget=allowance(seconds=2.0))
+        assert time.monotonic() - started < 1.0
+        assert len(r.fake.navigations) == 1
+        assert answer.outcome == "partial"
+        assert [(issue.code.value, issue.retry_after_ms) for issue in answer.issues] == [("retrieval_failed", 1_900)]
+        assert answer.conditions == ()
+        assert answer.artifacts
+        r.nothing_open()
+
+
+async def test_an_escalated_render_reloads_a_clean_503(tmp_path: Path) -> None:
+    """A challenge seen only in the HTTP response does not stop the browser's clean page from being reloaded for its
+    retried status; only a marker on the rendered page does."""
+    async with rig(tmp_path) as r:
+        r.fake.statuses = [503, 200]
+        answer = await r.render(challenge_seen=True, conditions=("auto_escalated:challenge",))
+        assert len(r.fake.navigations) == 2
+        assert answer.outcome == "completed", answer.issues
+        assert answer.conditions == (
+            "auto_escalated:challenge",
+            "retried:1",
+            "challenge_encountered",
+            "challenge_cleared",
+        )
+        assert answer.capture is not None
+        assert answer.capture["retrieval_conditions"] == list(answer.conditions)
+        r.nothing_open()
