@@ -60,9 +60,9 @@ class HttpItem:
     """One item's HTTP result, with its original still staged and unpublished.
 
     ``disposition`` is ``held`` until the caller keeps the item with
-    ``keep_http`` or releases it with ``discard_http`` or
-    ``challenge_failure_item``; a held original is published by none of the
-    others, and an item is disposed of once.
+    ``keep_http`` (``keeping`` while it publishes) or releases it with
+    ``discard_http`` or ``challenge_failure_item``; a held original is
+    published by none of the others, and an item is disposed of once.
 
     ``status`` is the HTTP status, or None when no response arrived.
     ``issues`` are the item's public issues: the provider's, plus an
@@ -85,7 +85,7 @@ class HttpItem:
     conditions: tuple[str, ...]
     original: pc.StagedResource | None
     staging: RequestStaging = field(repr=False)
-    disposition: Literal["held", "kept", "discarded"] = "held"
+    disposition: Literal["held", "keeping", "kept", "discarded"] = "held"
 
     @property
     def complete(self) -> bool:
@@ -171,14 +171,21 @@ async def open_http(
     if result is None:
         return HttpItem(answer, url, url, None, None, None, (), tuple(issues), now, (), None, staging)
     original = result.original
-    media_type = original.media_type if original is not None else None
-    html = media_type is not None and media_type.split(";", 1)[0].strip().lower() in _HTML_TYPES
-    # A refused status (401, 403, 429) stores no original, so a challenge on one is recognized by the
-    # response headers alone; its body is never read.
-    signals, challenge = await anyio.to_thread.run_sync(
-        _inspect, staging, original, _headers(result), settings.auto_render_inspect_bytes, html
-    )
-    if original is not None and representation not in _SATISFIED_BY_ORIGINAL:
+    try:
+        media_type = original.media_type if original is not None else None
+        html = media_type is not None and media_type.split(";", 1)[0].strip().lower() in _HTML_TYPES
+        # A refused status (401, 403, 429) stores no original, so a challenge on one is recognized by the
+        # response headers alone; its body is never read.
+        signals, challenge = await anyio.to_thread.run_sync(
+            _inspect, staging, original, _headers(result), settings.auto_render_inspect_bytes, html
+        )
+    except BaseException:
+        # Cancelled or failed while inspecting: no caller will hold this item, so its bytes are released here.
+        if original is not None:
+            staging.discard(original)
+        raise
+    complete = answer.outcome == "completed" and result.complete
+    if (original is not None or complete) and representation not in _SATISFIED_BY_ORIGINAL:
         issues.append(_unsupported(f"the {representation} representation is not produced; the original is returned"))
     final_url = result.final_url or url
     conditions = tuple(dict.fromkeys(((REDIRECTED,) if final_url != url else ()) + result.retrieval_conditions))
@@ -200,7 +207,7 @@ async def open_http(
 
 def discard_http(http: HttpItem) -> None:
     """Delete the staged original of an item that is not kept. The bytes stay charged to the call's budget."""
-    if http.disposition == "kept":
+    if http.disposition in ("keeping", "kept"):
         raise ValueError("a kept item cannot be discarded")
     _release(http)
     http.disposition = "discarded"
@@ -261,6 +268,8 @@ async def keep_http(
         raise ValueError("this item was already disposed of")
     if http.challenge:
         raise ValueError("a challenge page is never published")
+    # Claimed before the first await, so a concurrent call on this item is refused.
+    http.disposition = "keeping"
     kept = False
     try:
         if not http.complete:
@@ -309,12 +318,15 @@ def challenge_failure_item(
     (after ``redirected``), no artifacts and no content. ``issue`` is the
     item's issue, for a 2xx, 403 or 503 response an ``access_restricted``
     that says why the challenge was not passed. Without ``issue`` the item
-    keeps the issues of the HTTP result, as a marked 401, 407 or 429 response does.
+    keeps the issues of the HTTP result, as a marked 401, 407 or 429 response does;
+    a ``ValueError`` is raised when there are none, so a failure always has a cause.
     """
     if not http.challenge:
         raise ValueError("no challenge was detected on this item")
     if http.disposition != "held":
         raise ValueError("this item was already disposed of")
+    if issue is None and not http.issues:
+        raise ValueError("a failed item needs an issue")
     discard_http(http)
     conditions = tuple(dict.fromkeys((*http.conditions, CHALLENGE_ENCOUNTERED, CHALLENGE_NOT_CLEARED)))
     capture = artifacts.open_capture(invocation.context, _facts(http, conditions))

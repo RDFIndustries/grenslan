@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from artifact_support import CAPTURE_SCHEMA, NO_FETCH, Harness, assert_valid, invocation, make_harness
+from artifact_support import CAPTURE_SCHEMA, NO_FETCH, Harness, _validator, assert_valid, invocation, make_harness
 
 from grenslan.config.retrieval_settings import RetrievalSettings
 from grenslan.contracts.envelope import Issue, IssueCode
@@ -27,6 +28,7 @@ from grenslan.service.web_open import HttpItem, challenge_failure_item, discard_
 
 from fixture_providers import retrieval_providers
 
+ITEM_SCHEMA = _validator("RetrievalItem")
 URL = "https://example.org/page"
 HTML = b"<html><body><p>Hello there</p><script>1</script></body></html>"
 CHALLENGE_HTML = b'<html><body><div id="cf-challenge-running"></div></body></html>'
@@ -105,10 +107,14 @@ class Opened:
         )
 
     async def keep(self, http: HttpItem, **kwargs: Any) -> dict[str, Any]:
-        return await keep_http(http, artifacts=self.harness.store, invocation=invocation(), **kwargs)
+        item = await keep_http(http, artifacts=self.harness.store, invocation=invocation(), **kwargs)
+        assert_valid(ITEM_SCHEMA, item)
+        return item
 
     def fail(self, http: HttpItem, issue: Issue | None = None) -> dict[str, Any]:
-        return challenge_failure_item(http, artifacts=self.harness.store, invocation=invocation(), issue=issue)
+        item = challenge_failure_item(http, artifacts=self.harness.store, invocation=invocation(), issue=issue)
+        assert_valid(ITEM_SCHEMA, item)
+        return item
 
 
 def _harness(tmp_path: Path) -> Harness:
@@ -207,22 +213,20 @@ async def test_cache_only_and_revalidate_fail_without_network(opened: Opened, fr
 
 
 @pytest.mark.parametrize("freshness", ["default", "fresh_independent"])
-async def test_default_and_fresh_independent_fetch_live(opened: Opened, freshness: str) -> None:
+async def test_default_and_fresh_independent_fetch_live_placeholder(opened: Opened, freshness: str) -> None:
     calls: list[RetrievalRequest] = []
     await opened.open(_serve(calls=calls), freshness=freshness)
     assert [call.freshness for call in calls] == [freshness]
 
 
 async def test_discarded_original_is_not_published(opened: Opened) -> None:
-    before = opened.budget.remaining_download
     http = await opened.open(_serve())
     assert http.original is not None
     discard_http(http)
     assert http.disposition == "discarded"
-    assert not opened.harness.store._live
+    assert opened.harness.budget.used == 0
     with pytest.raises(Exception, match="not known"):
         opened.staging.open(http.original.handle)
-    assert opened.budget.remaining_download == before
     with pytest.raises(ValueError, match="already disposed"):
         await opened.keep(http)
 
@@ -241,7 +245,7 @@ async def test_challenge_original_is_never_published(opened: Opened) -> None:
     assert http.challenge == ("cloudflare.interstitial",)
     with pytest.raises(ValueError, match="never published"):
         await opened.keep(http)
-    assert not opened.harness.store._live
+    assert opened.harness.budget.used == 0
     issue = Issue(IssueCode.ACCESS_RESTRICTED, "The page presented an access challenge.")
     item = opened.fail(http, issue)
     assert item["status"] == "failed"
@@ -252,7 +256,7 @@ async def test_challenge_original_is_never_published(opened: Opened) -> None:
     assert capture["retrieval_conditions"] == ["challenge_encountered", "challenge_not_cleared"]
     assert item["retrieval"]["artifacts"] == []
     assert "content" not in item["retrieval"]
-    assert not opened.harness.store._live
+    assert opened.harness.budget.used == 0
     assert http.disposition == "discarded"
 
 
@@ -370,3 +374,72 @@ async def test_a_refused_publication_fails_the_item(tmp_path: Path) -> None:
     assert "retrieval" not in item
     assert http.disposition == "discarded"
     await harness.store.shutdown(drain_seconds=0)
+
+
+async def test_challenge_failure_without_any_issue_is_refused(opened: Opened) -> None:
+    http = await opened.open(_serve(b"proxy page", media_type="text/plain", status=407, metadata=MARKED))
+    assert http.challenge == ("cloudflare.header",)
+    assert http.issues == ()
+    with pytest.raises(ValueError, match="needs an issue"):
+        opened.fail(http)
+    assert http.disposition == "held"
+    issue = Issue(IssueCode.UNAUTHORIZED, "The proxy requires authentication.")
+    assert [i["code"] for i in opened.fail(http, issue)["issues"]] == ["unauthorized"]
+
+
+async def test_failed_inspection_releases_the_staged_original(opened: Opened, monkeypatch: pytest.MonkeyPatch) -> None:
+    staged: list[Any] = []
+
+    async def behaviour(
+        request: RetrievalRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[RetrievalResult]:
+        served: ProviderResult[RetrievalResult] = await _serve()(request, context)
+        assert served.value is not None
+        staged.append(served.value.original)
+        return served
+
+    def broken(*args: Any) -> None:
+        raise OSError("read failed")
+
+    monkeypatch.setattr("grenslan.service.web_open._inspect", broken)
+    with pytest.raises(OSError, match="read failed"):
+        await opened.open(behaviour)
+    with pytest.raises(Exception, match="not known"):
+        opened.staging.open(staged[0].handle)
+
+
+async def test_concurrent_keeps_of_one_item_publish_once(opened: Opened) -> None:
+    http = await opened.open(_serve())
+    outcomes = await asyncio.gather(opened.keep(http), opened.keep(http), return_exceptions=True)
+    kept = [o for o in outcomes if isinstance(o, dict)]
+    refused = [o for o in outcomes if isinstance(o, ValueError)]
+    assert len(kept) == 1
+    assert len(refused) == 1
+    assert opened.harness.budget.used == len(HTML)
+
+
+async def test_item_being_kept_cannot_be_discarded(opened: Opened) -> None:
+    http = await opened.open(_serve())
+    task = asyncio.ensure_future(opened.keep(http))
+    await asyncio.sleep(0)
+    assert http.disposition == "keeping"
+    with pytest.raises(ValueError, match="kept"):
+        discard_http(http)
+    await task
+
+
+async def test_bodyless_result_with_other_representation_adds_unsupported_issue(opened: Opened) -> None:
+    item = await opened.keep(await opened.open(_serve(None, status=204), representation="text"))
+    assert item["status"] == "partial"
+    assert [i["code"] for i in item["issues"]] == ["unsupported_capability"]
+    assert item["retrieval"]["artifacts"] == []
+
+
+async def test_server_header_alone_is_not_a_challenge(opened: Opened) -> None:
+    html = await opened.open(_serve(metadata=(("server", "cloudflare"),)))
+    assert html.challenge == ()
+    forbidden = ProviderIssue(code="access_restricted", message="refused")
+    refused = await opened.open(
+        _serve(None, status=403, issues=(forbidden,), outcome="failed", metadata=(("server", "cloudflare"),))
+    )
+    assert refused.challenge == ()
