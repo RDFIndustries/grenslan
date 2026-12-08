@@ -17,7 +17,8 @@ import logging
 import os
 import socket
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
@@ -34,6 +35,7 @@ from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import ProviderResult, RetrievalRequest, RetrievalResult
 from grenslan.retrieval.http import DirectHttpProvider, redact_url
 from grenslan.retrieval.staging import RequestStaging
+from grenslan.service.execution import LEDGER, InvocationBudget
 
 from tls_fixtures import TlsMaterial, make_tls_material
 
@@ -239,7 +241,9 @@ async def test_401_403_429_are_failures_without_original(
     assert not result.value.complete
     assert content is None
     assert held == []
+    assert result.value.inspection_prefix is None
     issue = result.issues[0]
+    assert issue.retry_after_ms == result.value.retry_after_ms
     if expected_ms is None:
         assert issue.retry_after_ms is None
     else:
@@ -533,3 +537,262 @@ async def test_a_bodyless_answer_records_no_content_coding(tmp_path: Path) -> No
     names = [name for name, _ in result.value.safe_metadata]
     assert "content_encoding" not in names
     assert result.value.retrieval_conditions == ()
+
+
+Response = tuple[int, list[tuple[str, str]], bytes]
+
+CLOUDFLARE_INTERSTITIAL = (
+    b"<!doctype html><html><head><title>Just a moment...</title></head>"
+    b'<body class="cf-challenge-running"><div id="challenge-form"></div>'
+    b'<script src="/cdn-cgi/challenge-platform/h/b/orchestrate/jsch/v1"></script></body></html>'
+)
+
+
+def _in_turn(origin: Any, path: str, responses: Sequence[Response]) -> None:
+    """Answer ``path`` with each response in turn, repeating the last one once the others are used."""
+    answered: list[str] = []
+
+    def generate(full_path: str) -> Any:
+        status, headers, body = responses[min(len(answered), len(responses) - 1)]
+        answered.append(full_path)
+        return status, headers, len(body), [body]
+
+    origin.routes.generated[path] = generate
+
+
+def _count(origin: Any, path: str) -> int:
+    return sum(1 for seen in origin.routes.seen if seen.path == path)
+
+
+def _retried(result: ProviderResult[RetrievalResult]) -> list[str]:
+    assert result.value is not None
+    return [condition for condition in result.value.retrieval_conditions if condition.startswith("retried:")]
+
+
+async def test_503_then_200_is_retried_and_recorded(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/flaky", [(503, [], b"busy"), (200, [("Content-Type", "text/plain")], b"the page")])
+        result, content, _ = await _retrieve(
+            _plain(origin.port), f"http://origin.test:{origin.port}/flaky", tmp_path, max_retries=2
+        )
+        count = _count(origin, "/flaky")
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert result.value.http_status == 200
+    assert content == b"the page"
+    assert _retried(result) == ["retried:1"]
+    assert count == 2
+
+
+async def test_404_is_not_retried(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/missing", [(404, [], b"not here"), (200, [], b"found")])
+        result, content, _ = await _retrieve(
+            _plain(origin.port), f"http://origin.test:{origin.port}/missing", tmp_path, max_retries=2
+        )
+        count = _count(origin, "/missing")
+    assert result.outcome == "completed"
+    assert content == b"not here"
+    assert _retried(result) == []
+    assert count == 1
+
+
+async def test_challenge_header_503_is_not_retried(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/guarded", [(503, [("cf-mitigated", "challenge")], b"wait"), (200, [], b"open")])
+        result, content, _ = await _retrieve(
+            _plain(origin.port), f"http://origin.test:{origin.port}/guarded", tmp_path, max_retries=2
+        )
+        count = _count(origin, "/guarded")
+    assert count == 1
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert result.value.http_status == 503
+    assert content == b"wait"
+    assert _retried(result) == []
+
+
+async def test_body_marked_503_is_not_retried(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        page = (503, [("Content-Type", "text/html")], CLOUDFLARE_INTERSTITIAL)
+        _in_turn(origin, "/guarded", [page, (200, [], b"open")])
+        result, content, _ = await _retrieve(
+            _plain(origin.port), f"http://origin.test:{origin.port}/guarded", tmp_path, max_retries=2
+        )
+        count = _count(origin, "/guarded")
+    assert count == 1
+    assert result.outcome == "completed"
+    assert content == CLOUDFLARE_INTERSTITIAL
+    assert _retried(result) == []
+
+
+async def test_retry_after_beyond_deadline_is_not_retried(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/limited", [(429, [("Retry-After", "3600")], b"slow down"), (200, [], b"open")])
+        result, _, held = await _retrieve(
+            _plain(origin.port), f"http://origin.test:{origin.port}/limited", tmp_path, max_retries=2
+        )
+        count = _count(origin, "/limited")
+    assert count == 1
+    assert result.outcome == "failed"
+    assert _codes(result) == ["rate_limited"]
+    assert result.issues[0].retry_after_ms == 3_600_000
+    assert result.issues[0].retryable
+    assert result.value is not None
+    assert result.value.retry_after_ms == 3_600_000
+    assert held == []
+
+
+async def test_max_retries_zero_means_one_attempt(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/flaky", [(503, [], b"busy"), (200, [], b"the page")])
+        result, content, _ = await _retrieve(
+            _plain(origin.port), f"http://origin.test:{origin.port}/flaky", tmp_path, max_retries=0
+        )
+        count = _count(origin, "/flaky")
+    assert count == 1
+    assert result.outcome == "completed"
+    assert content == b"busy"
+    assert _retried(result) == []
+
+
+async def test_always_502_exhausts_retries(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/down", [(502, [("Content-Type", "text/html")], b"<p>bad gateway</p>")])
+        result, content, _ = await _retrieve(
+            _plain(origin.port), f"http://origin.test:{origin.port}/down", tmp_path, max_retries=2
+        )
+        count = _count(origin, "/down")
+    assert count == 3
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert result.value.http_status == 502
+    assert result.value.original is not None
+    assert content == b"<p>bad gateway</p>"
+    assert result.issues == ()
+    assert _retried(result) == ["retried:2"]
+
+
+async def test_redirect_into_503_retries_from_the_requested_url(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        add_redirect(origin.routes, "/start", "/flaky")
+        _in_turn(origin, "/flaky", [(503, [], b"busy"), (200, [], b"the page")])
+        start = f"http://origin.test:{origin.port}/start"
+        result, content, _ = await _retrieve(_plain(origin.port), start, tmp_path, max_retries=1)
+        paths = [seen.path for seen in origin.routes.seen]
+    assert paths == ["/start", "/flaky", "/start", "/flaky"]
+    assert result.outcome == "completed"
+    assert content == b"the page"
+    assert result.value is not None
+    assert result.value.redirects == (start,)
+    assert _retried(result) == ["retried:1"]
+
+
+async def test_refused_body_prefix_is_kept_in_memory_only(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    body = b"<p>PR3F1XMARK refused</p>" + bytes(range(256)) * 8
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/door"] = (403, [("Content-Type", "text/html")], body)
+        url = f"http://origin.test:{origin.port}/door"
+        request = RetrievalRequest(url=url, freshness="default", inspect_refused_bytes=100)
+        result, content, held = await _retrieve(_plain(origin.port), url, tmp_path, request=request)
+    assert result.outcome == "failed"
+    assert _codes(result) == ["access_restricted"]
+    assert result.value is not None
+    assert result.value.inspection_prefix == body[:100]
+    assert result.value.original is None
+    assert content is None
+    assert held == []
+    assert "PR3F1XMARK" not in caplog.text
+
+
+async def test_prefix_is_only_for_refused_statuses(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/missing"] = (404, [], b"not here")
+        url = f"http://origin.test:{origin.port}/missing"
+        request = RetrievalRequest(url=url, freshness="default", inspect_refused_bytes=100)
+        result, content, _ = await _retrieve(_plain(origin.port), url, tmp_path, request=request)
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert result.value.inspection_prefix is None
+    assert content == b"not here"
+
+
+async def test_407_is_access_restricted(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/proxy"] = (407, [("Proxy-Authenticate", "Basic")], b"<p>proxy</p>")
+        url = f"http://origin.test:{origin.port}/proxy"
+        request = RetrievalRequest(url=url, freshness="default", inspect_refused_bytes=5)
+        result, content, held = await _retrieve(_plain(origin.port), url, tmp_path, request=request, max_retries=2)
+        count = _count(origin, "/proxy")
+    assert count == 1
+    assert result.outcome == "failed"
+    assert _codes(result) == ["access_restricted"]
+    assert result.issues[0].message == "the source requires proxy authentication"
+    assert not result.issues[0].retryable
+    assert result.value is not None
+    assert result.value.http_status == 407
+    assert result.value.original is None
+    assert result.value.inspection_prefix == b"<p>pr"
+    assert content is None
+    assert held == []
+
+
+async def test_retry_after_is_reported_for_any_status(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/gone"] = (410, [("Retry-After", "120")], b"gone")
+        result, _, _ = await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/gone", tmp_path)
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert result.value.retry_after_ms == 120_000
+    assert result.issues == ()
+
+
+async def test_cancel_during_backoff_leaves_nothing_staged(tmp_path: Path) -> None:
+    cancellation = Cancel()
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/busy", [(503, [("Retry-After", "5")], b"busy" * 1000), (200, [], b"the page")])
+        async with anyio.create_task_group() as group:
+            group.start_soon(_cancel_after, cancellation, 0.5)
+            result, content, held = await _retrieve(
+                _plain(origin.port),
+                f"http://origin.test:{origin.port}/busy",
+                tmp_path,
+                cancellation=cancellation,
+                max_retries=1,
+            )
+        count = _count(origin, "/busy")
+    assert count == 1
+    assert result.outcome == "cancelled"
+    assert _codes(result) == ["cancelled"]
+    assert content is None
+    assert held == []
+
+
+async def test_each_attempt_charges_the_download_allowance(tmp_path: Path) -> None:
+    allowance = InvocationBudget(deadline=time.monotonic() + 600, download_bytes=MIB, output_bytes=1)
+    handle = LEDGER.open(allowance)
+    try:
+        with plain_fixture_server() as origin:
+            _in_turn(origin, "/flaky", [(503, [], bytes(5000)), (200, [], bytes(3000))])
+            url = f"http://origin.test:{origin.port}/flaky"
+            async with RequestStaging(max_temp_bytes=MIB, root=tmp_path) as staging:
+                result = await _plain(origin.port).retrieve(
+                    RetrievalRequest(url=url, freshness="default"), context(staging, handle, max_retries=1)
+                )
+    finally:
+        LEDGER.close(handle)
+    assert result.outcome == "completed"
+    assert _retried(result) == ["retried:1"]
+    assert allowance.download_bytes - allowance.remaining_download == 8000
+
+
+async def test_connection_failures_count_as_retries(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/doc"] = (200, [], b"second time lucky")
+        resolver = SequencedResolver({"origin.test": [["127.0.0.2"], LOOPBACK]})
+        provider = _provider(destination("origin.test", origin.port, "http", private=True), resolver=resolver)
+        result, content, _ = await _retrieve(provider, f"http://origin.test:{origin.port}/doc", tmp_path, max_retries=2)
+    assert result.outcome == "completed"
+    assert content == b"second time lucky"
+    assert _retried(result) == ["retried:1"]

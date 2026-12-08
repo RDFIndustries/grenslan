@@ -13,9 +13,18 @@ A retrieval is ``complete`` only when the body ended cleanly, matched any
 declared ``Content-Length`` and stayed within the download, expansion and
 temporary-storage limits. Anything else is a failed retrieval with no
 original, and the partly staged bytes are deleted. Authentication
-challenges, access refusals and rate limits carry no original either. A
-retry is made only for a connection that failed before any response, and
-only within the deadline and the instance's ``max_retries``.
+challenges, proxy authentication, access refusals and rate limits (401, 403,
+407 and 429) carry no original either; when the request asks for it, a prefix
+of their body is kept in memory for challenge detection only (PC-067).
+
+A connection that failed before any response, and a response with a
+transient status (408, 425, 429, 500, 502, 503 or 504), is retried within
+the deadline and the instance's ``max_retries``, after a jittered backoff or
+the response's Retry-After. Before retrying a response, the provider reads a
+prefix of its body into memory and never retries one whose headers or prefix
+carry a challenge marker. A retried response stages nothing; its bytes are
+still charged to the download allowance. A retry restarts from the requested
+URL, so redirects and the network scope apply again.
 
 The provider sends no credentials. Diagnostics carry the URL with its
 userinfo removed and its query values redacted, and never headers, cookies
@@ -24,11 +33,15 @@ or bodies.
 
 from __future__ import annotations
 
+import dataclasses
 import errno
 import logging
 import re
 import ssl
 import time
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -36,7 +49,6 @@ from urllib.parse import urlsplit
 import anyio
 
 from grenslan import __version__
-from grenslan.discovery.api import Reply, retry_seconds
 from grenslan.network.backend import Resolver
 from grenslan.network.client import OutboundClient, OutboundError, ResponseHead, StreamedResponse
 from grenslan.network.errors import FailureKind
@@ -57,7 +69,17 @@ from grenslan.providers.contract import (
     StagedResource,
 )
 from grenslan.providers.registry import ConfigurationProblem, Implementation, InstanceSettings
+from grenslan.retrieval.challenges import detect_challenge
 from grenslan.retrieval.staging import StagingLimit
+from grenslan.retrieval.status import (
+    DEFAULT_INSPECT_BYTES,
+    REFUSED_BODY_STATUSES,
+    RETRYABLE_STATUSES,
+    http_status_issue,
+    parse_retry_after_ms,
+    retried_condition,
+    retry_delay_s,
+)
 
 __all__ = ["IMPLEMENTATION_ID", "DirectHttpProvider", "create", "implementation", "redact_url"]
 
@@ -82,12 +104,7 @@ SETTINGS_SCHEMA: dict[str, Any] = {
 _logger = logging.getLogger(__name__)
 
 # Statuses whose body is not an original: no content, a confirmation, or a refusal.
-_NO_ORIGINAL = frozenset({204, 304, 401, 403, 429})
-_REFUSALS: dict[int, tuple[IssueCode, str]] = {
-    401: ("unauthorized", "the source requires authentication"),
-    403: ("access_restricted", "the source refused access"),
-    429: ("rate_limited", "the source is limiting the rate of requests"),
-}
+_NO_ORIGINAL = frozenset({204, 304}) | REFUSED_BODY_STATUSES
 _FAILURES: dict[FailureKind, tuple[IssueCode, str]] = {
     "denied": ("invalid_request", "the destination is not permitted by the network scope"),
     "unresolved": ("network_error", "the destination's name could not be resolved"),
@@ -157,9 +174,52 @@ def _media_type(head: ResponseHead) -> str:
     return value if _MEDIA_TYPE.fullmatch(value) else "application/octet-stream"
 
 
+def _header_map(head: ResponseHead) -> dict[str, str]:
+    """The head's headers by lowercase name; a repeated header keeps its first value, as ``header`` does."""
+    headers: dict[str, str] = {}
+    for name, value in head.headers:
+        headers.setdefault(name.lower(), value)
+    return headers
+
+
 def _retry_after_ms(head: ResponseHead) -> int | None:
-    seconds = retry_seconds(Reply(head.status, head.headers, b""))
-    return None if seconds is None else int(seconds * 1000)
+    return parse_retry_after_ms(_header_map(head), now=datetime.now(UTC))
+
+
+@dataclass(frozen=True, slots=True)
+class _Body:
+    """What one response's body became: a staged original, an in-memory prefix, or a pause before a retry."""
+
+    original: StagedResource | None = None
+    prefix: bytes | None = None
+    retry_in_s: float | None = None
+
+
+async def _read_prefix(chunks: AsyncIterator[bytes], size: int, *, tolerant: bool) -> tuple[bytes, bool]:
+    """Read at least ``size`` decoded bytes, or the whole body when it is shorter.
+
+    Returns every byte read, which may run past ``size`` by part of one chunk,
+    and whether the read ended without a transfer error. With ``tolerant``, a
+    transfer error ends the read and keeps what arrived; otherwise it is raised.
+    """
+    read = bytearray()
+    try:
+        async for chunk in chunks:
+            read += chunk
+            if len(read) >= size:
+                break
+    except OutboundError:
+        if not tolerant:
+            raise
+        return bytes(read), False
+    return bytes(read), True
+
+
+async def _replayed(first: bytes, rest: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    if first:
+        yield first
+    async for chunk in rest:
+        yield chunk
 
 
 def _failed(outcome: Outcome, code: IssueCode, message: str, **issue: Any) -> ProviderResult[RetrievalResult]:
@@ -266,22 +326,51 @@ class DirectHttpProvider:
             remaining = context.deadline_monotonic - time.monotonic()
             if remaining <= 0:
                 return _failed("timed_out", "timeout", _FAILURES["timeout"][1], retryable=True)
-            result, retry = await self._once(request, context, remaining)
-            if not (retry and retries < context.limits.max_retries):
-                return result
+            may_retry = retries < context.limits.max_retries
+            answer = await self._once(request, context, remaining, attempt=retries, may_retry=may_retry)
+            if not isinstance(answer, float):
+                return _with_retries(answer, retries)
+            pause = answer
+            _logger.debug("direct retrieval of %s: retry %d in %.3f s", redact_url(request.url), retries + 1, pause)
             retries += 1
+            await anyio.sleep(pause)
 
     async def _once(
-        self, request: RetrievalRequest, context: ProviderExecutionContext, remaining: float
-    ) -> tuple[ProviderResult[RetrievalResult], bool]:
+        self,
+        request: RetrievalRequest,
+        context: ProviderExecutionContext,
+        remaining: float,
+        *,
+        attempt: int,
+        may_retry: bool,
+    ) -> ProviderResult[RetrievalResult] | float:
+        """One attempt: its result, or the pause in seconds before the attempt is retried."""
         heads: list[ResponseHead] = []
 
-        async def stage(head: ResponseHead, chunks: Any) -> StagedResource | None:
+        async def stage(head: ResponseHead, chunks: AsyncIterator[bytes]) -> _Body:
             heads.append(head)
-            if head.status in _NO_ORIGINAL:
-                return None
-            staged: StagedResource = await context.resources.stage(chunks, _media_type(head))
-            return staged
+            status = head.status
+            refused = status in REFUSED_BODY_STATUSES
+            wanted = request.inspect_refused_bytes
+            pause = None
+            if may_retry and status in RETRYABLE_STATUSES:
+                left = context.deadline_monotonic - time.monotonic()
+                pause = retry_delay_s(attempt, retry_after_ms=_retry_after_ms(head), remaining_s=left)
+            if pause is not None:
+                size = wanted if wanted is not None else DEFAULT_INSPECT_BYTES
+                read, clean = await _read_prefix(chunks, size, tolerant=refused)
+                if clean and not detect_challenge(_header_map(head), read, limit=size):
+                    return _Body(retry_in_s=pause)
+                if not refused:
+                    staged = await context.resources.stage(_replayed(read, chunks), _media_type(head))
+                    return _Body(original=staged)
+                return _Body(prefix=None if wanted is None else read[:wanted])
+            if refused and wanted is not None:
+                read, _ = await _read_prefix(chunks, wanted, tolerant=True)
+                return _Body(prefix=read[:wanted])
+            if status in _NO_ORIGINAL:
+                return _Body()
+            return _Body(original=await context.resources.stage(chunks, _media_type(head)))
 
         limits = context.limits
         try:
@@ -306,13 +395,18 @@ class DirectHttpProvider:
                 )
         except OutboundError as error:
             head = error.head or (heads[-1] if heads else None)
-            retry = error.kind in _RETRIED_BEFORE_A_RESPONSE and head is None
-            return self._transfer_failure(request, error.kind, head), retry
+            pause = None
+            if may_retry and error.kind in _RETRIED_BEFORE_A_RESPONSE and head is None:
+                left = context.deadline_monotonic - time.monotonic()
+                pause = retry_delay_s(attempt, retry_after_ms=None, remaining_s=left)
+                if pause is not None:
+                    return pause
+            return self._transfer_failure(request, error.kind, head)
         except StagingLimit:
             _logger.info("direct retrieval of %s failed: temporary storage limit", redact_url(request.url))
             issue = Issue(code="retrieval_failed", message="the body exceeds the temporary storage limit")
             value = self._value(request, heads[-1], complete=False) if heads else None
-            return ProviderResult(outcome="failed", value=value, issues=(issue,)), False
+            return ProviderResult(outcome="failed", value=value, issues=(issue,))
         except OSError as error:
             # Staging could not write the original, as when the temporary file system is full.
             _logger.warning("direct retrieval of %s failed: staging error %s", redact_url(request.url), error.errno)
@@ -320,8 +414,10 @@ class DirectHttpProvider:
             code: IssueCode = "resource_limit" if full else "retrieval_failed"
             message = "temporary storage is full" if full else "the original could not be staged"
             value = self._value(request, heads[-1], complete=False) if heads else None
-            return ProviderResult(outcome="failed", value=value, issues=(Issue(code=code, message=message),)), False
-        return self._answer(request, streamed), False
+            return ProviderResult(outcome="failed", value=value, issues=(Issue(code=code, message=message),))
+        if streamed.value.retry_in_s is not None:
+            return streamed.value.retry_in_s
+        return self._answer(request, streamed)
 
     def _transfer_failure(
         self, request: RetrievalRequest, kind: FailureKind, head: ResponseHead | None
@@ -338,9 +434,7 @@ class DirectHttpProvider:
             outcome=outcome, value=value, issues=(Issue(code=code, message=message, retryable=retryable),)
         )
 
-    def _answer(
-        self, request: RetrievalRequest, streamed: StreamedResponse[StagedResource | None]
-    ) -> ProviderResult[RetrievalResult]:
+    def _answer(self, request: RetrievalRequest, streamed: StreamedResponse[_Body]) -> ProviderResult[RetrievalResult]:
         head = streamed.head
         status = head.status
         conditional = request.conditional_etag is not None or request.conditional_modified_since is not None
@@ -353,13 +447,12 @@ class DirectHttpProvider:
                 code="retrieval_failed", message="the source answered not-modified to an unconditional request"
             )
             return ProviderResult(outcome="failed", value=self._value(request, head, complete=False), issues=(issue,))
-        refusal = _REFUSALS.get(status)
-        if refusal is not None:
-            code, message = refusal
-            retry_after = _retry_after_ms(head) if status == 429 else None
-            issue = Issue(code=code, message=message, retryable=status == 429, retry_after_ms=retry_after)
-            return ProviderResult(outcome="failed", value=self._value(request, head, complete=False), issues=(issue,))
-        value = self._value(request, head, complete=True, original=streamed.value, streamed=streamed)
+        if status in REFUSED_BODY_STATUSES:
+            value = self._value(request, head, complete=False, inspection_prefix=streamed.value.prefix)
+            refusal = http_status_issue(status, retry_after_ms=value.retry_after_ms)
+            assert refusal is not None  # noqa: S101 - a refused status is at least 400
+            return ProviderResult(outcome="failed", value=value, issues=(refusal,))
+        value = self._value(request, head, complete=True, original=streamed.value.original, streamed=streamed)
         return ProviderResult(outcome="completed", value=value)
 
     def _value(
@@ -371,6 +464,7 @@ class DirectHttpProvider:
         original: StagedResource | None = None,
         not_modified: bool = False,
         streamed: StreamedResponse[Any] | None = None,
+        inspection_prefix: bytes | None = None,
     ) -> RetrievalResult:
         metadata: list[tuple[str, Scalar]] = []
         length = _declared_length(head)
@@ -408,7 +502,18 @@ class DirectHttpProvider:
             original=original,
             not_modified=not_modified,
             retrieval_conditions=conditions,
+            inspection_prefix=inspection_prefix,
+            retry_after_ms=_retry_after_ms(head),
         )
+
+
+def _with_retries(result: ProviderResult[RetrievalResult], retries: int) -> ProviderResult[RetrievalResult]:
+    """``result`` with ``retried:<n>`` among its retrieval conditions when it came after retries."""
+    if retries < 1 or result.value is None:
+        return result
+    conditions = (*result.value.retrieval_conditions, retried_condition(retries))
+    value = dataclasses.replace(result.value, retrieval_conditions=conditions)
+    return dataclasses.replace(result, value=value)
 
 
 def create(instance: InstanceSettings) -> DirectHttpProvider:
