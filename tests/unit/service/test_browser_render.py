@@ -1087,8 +1087,10 @@ async def test_render_answers_at_once_when_the_pause_would_reach_the_deadline(
     which no reload could start: the page already observed is answered at once, with the Retry-After."""
     delay = status.retry_delay_s
 
-    def widest(attempt: int, *, retry_after_ms: int | None, remaining_s: float) -> float | None:
-        return delay(attempt, retry_after_ms=retry_after_ms, remaining_s=remaining_s, rng=lambda: 1.0)
+    def widest(attempt: int, *, retry_after_ms: int | None, remaining_s: float, reserve_s: float) -> float | None:
+        return delay(
+            attempt, retry_after_ms=retry_after_ms, remaining_s=remaining_s, reserve_s=reserve_s, rng=lambda: 1.0
+        )
 
     monkeypatch.setattr(browser_sessions, "retry_delay_s", widest)
     async with rig(tmp_path) as r:
@@ -1102,6 +1104,25 @@ async def test_render_answers_at_once_when_the_pause_would_reach_the_deadline(
         assert [(issue.code.value, issue.retry_after_ms) for issue in answer.issues] == [("retrieval_failed", 1_900)]
         assert answer.conditions == ()
         assert answer.artifacts
+        r.nothing_open()
+
+
+async def test_render_reloads_only_with_room_for_a_navigation_as_long_as_the_last(tmp_path: Path) -> None:
+    """Each navigation takes 0.8 s and the call has 2 s, with two reloads allowed. After the first navigation a
+    reload fits; after the second, less than 0.8 s is left, so no reload starts that the deadline would cut: the last
+    page is answered, ``partial`` with its status issue and ``retried:1``, before the deadline."""
+    async with rig(tmp_path) as r:
+        r.fake.http_status = 503
+        r.fake.navigate_seconds = 0.8
+        started = time.monotonic()
+        answer = await r.render(budget=allowance(seconds=2.0))
+        elapsed = time.monotonic() - started
+        assert len(r.fake.navigations) == 2
+        assert answer.outcome == "partial", answer.issues
+        assert codes(answer) == ["retrieval_failed"]
+        assert answer.conditions == ("retried:1",)
+        assert answer.artifacts
+        assert elapsed < 2.0
         r.nothing_open()
 
 

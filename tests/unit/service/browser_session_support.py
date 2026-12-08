@@ -40,7 +40,7 @@ class FakeBrowser:
 
     A navigation answers with the requested URL as a fully rendered page, or an incomplete one with
     ``incomplete_pages``, titled ``page_title`` and reporting ``http_status`` and ``retry_after_ms`` as the facts of
-    its document response; one on a handle in ``lost`` answers ``interrupted``.
+    its document response, after ``navigate_seconds``; one on a handle in ``lost`` answers ``interrupted``.
 
     An observation answers ``observation`` when one is set, with ``observation_issues`` making it partial;
     otherwise it answers ``default_observation`` of the page last navigated to. It is held while ``observe_gate``
@@ -66,6 +66,7 @@ class FakeBrowser:
         self.close_gate: asyncio.Event | None = None
         self.navigations: list[tuple[pc.Navigation, pc.ProviderExecutionContext]] = []
         self.navigate_gate: asyncio.Event | None = None
+        self.navigate_seconds = 0.0
         self.observations: list[tuple[pc.ObservationRequest, pc.ProviderExecutionContext]] = []
         self.observe_gate: asyncio.Event | None = None
         self.observation: pc.Observation | None = None
@@ -154,6 +155,8 @@ class FakeBrowser:
                 await self.navigate_gate.wait()
         if self.honour_cancellation and context.cancellation.requested():
             return pc.ProviderResult("cancelled", None, (pc.Issue("cancelled", "the fake browser was stopped"),))
+        if self.navigate_seconds:
+            await asyncio.sleep(self.navigate_seconds)
         if request.session in self.lost:
             return pc.ProviderResult("interrupted", None, (pc.Issue("interrupted", "the fake browser was lost"),))
         page = pc.BrowserPage(

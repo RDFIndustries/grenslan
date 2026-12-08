@@ -149,6 +149,7 @@ from grenslan.providers.effects import encode_effect_handle
 from grenslan.providers.runtime import ProviderSet
 from grenslan.retrieval.challenges import detect_challenge
 from grenslan.retrieval.status import (
+    MIN_RETRY_RESERVE_S,
     RETRYABLE_STATUSES,
     UNDETERMINED_MESSAGE,
     page_status_issue,
@@ -1937,9 +1938,10 @@ class BrowserSessionStore:
         observation is captured only when it shows none either.
 
         A page without a marker whose navigation answered a retried status (TC-062) is reloaded in the same session
-        after a backoff, within the provider instance's ``max_retries`` and the deadline; the observation held from
-        before the reload is discarded, neither published nor charged. A page with a marker is never reloaded. When
-        no reload is left or fits, the last page is the answer.
+        after a backoff, within the provider instance's ``max_retries`` and the deadline, and only when the time
+        left after the pause is at least the last navigation's duration and ``MIN_RETRY_RESERVE_S``; the
+        observation held from before the reload is discarded, neither published nor charged. A page with a marker
+        is never reloaded. When no reload is left or fits, the last page is the answer.
         """
         provider_id = session.provider_id
         encountered = challenge_seen
@@ -1971,7 +1973,9 @@ class BrowserSessionStore:
         # One character more than the text wanted, so that a longer text is seen to be cut.
         max_chars = 1 if wants.text_chars is None else wants.text_chars + 1
         while True:
+            navigation_started = time.monotonic()
             navigated = await self._navigate(invocation, session, NavigationRequest(url, "load", None), budget)
+            navigation_took = time.monotonic() - navigation_started
             # A render keeps no download: what it delivers is the page it captures.
             self.release_artifacts(invocation, (item["artifact"] for item in navigated.downloads))
             if session.discarded:
@@ -2070,9 +2074,13 @@ class BrowserSessionStore:
                 break
             deadline = invocation.deadline
             remaining = float("inf") if deadline is None else deadline - time.monotonic()
-            pause = retry_delay_s(retries, retry_after_ms=navigated.retry_after_ms, remaining_s=remaining)
-            if pause is None or pause >= remaining:
-                # A pause that would reach the deadline leaves no time to reload: the page observed is the answer.
+            # A reload needs room after its pause for a navigation as long as the last one, and never under the minimum.
+            reserve = max(MIN_RETRY_RESERVE_S, navigation_took)
+            pause = retry_delay_s(
+                retries, retry_after_ms=navigated.retry_after_ms, remaining_s=remaining, reserve_s=reserve
+            )
+            if pause is None or remaining - pause < reserve:
+                # No room to reload before the deadline: the page observed is the answer.
                 break
             if await self._pause(invocation, pause):
                 outcome, issue = stopped(invocation.cancellation.reason)

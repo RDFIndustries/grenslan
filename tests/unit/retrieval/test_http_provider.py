@@ -945,3 +945,52 @@ async def test_a_refusal_prefix_cut_short_is_logged_without_content(
     assert "PR3F1XMARK" not in caplog.text
     assert "T0KENVALUE" not in caplog.text
     assert "PR3F1XMARK" not in repr(result)
+
+
+class _Clock:
+    """A monotonic clock under the test's control."""
+
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_a_retry_keeps_room_for_an_attempt_as_long_as_the_last(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = _Clock(100.0)
+    monkeypatch.setattr(time, "monotonic", clock)
+    monkeypatch.setattr(http, "retry_delay_s", functools.partial(status.retry_delay_s, rng=lambda: 0.999999))
+    # The attempt took 0.4 s and 1 s is left: the pause leaves at least 0.4 s for the next attempt.
+    pause = http._fitting_pause(5, None, deadline=101.0, started=99.6)
+    assert pause is not None
+    assert 1.0 - pause >= 0.4
+    # 0.35 s left is less than the 0.4 s the attempt took: no retry, the response is the answer.
+    assert http._fitting_pause(5, None, deadline=100.35, started=99.6) is None
+    # A fast attempt still reserves the minimum: 0.2 s left gives no retry.
+    assert http._fitting_pause(5, None, deadline=100.2, started=99.99) is None
+    # A Retry-After needs the reserve after it as well.
+    assert http._fitting_pause(0, 1000, deadline=101.2, started=99.99) is None
+    pause = http._fitting_pause(0, 1000, deadline=101.5, started=99.99)
+    assert pause is not None
+    assert 1.0 <= pause <= 1.25
+
+
+async def test_a_source_that_always_fails_is_answered_before_the_deadline_with_its_last_page(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/down", [(502, [("Content-Type", "text/html")], b"<p>bad gateway</p>")])
+        started = time.monotonic()
+        result, content, _ = await _retrieve(
+            _plain(origin.port), f"http://origin.test:{origin.port}/down", tmp_path, seconds=1.5, max_retries=50
+        )
+        elapsed = time.monotonic() - started
+        count = _count(origin, "/down")
+    # The deadline, not max_retries, ends the retries: the last 502 is answered, not cut off as a timeout.
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert result.value.http_status == 502
+    assert content == b"<p>bad gateway</p>"
+    (condition,) = _retried(result)
+    assert int(condition.partition(":")[2]) == count - 1 >= 1
+    assert count < 51
+    assert elapsed < 1.5

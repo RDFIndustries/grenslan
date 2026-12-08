@@ -20,7 +20,9 @@ of their body is kept in memory for challenge detection only (PC-067).
 A connection that failed before any response, and a response with a
 transient status (408, 425, 429, 500, 502, 503 or 504), is retried within
 the deadline and the instance's ``max_retries``, after a jittered backoff or
-the response's Retry-After. Before retrying a response, the provider reads a
+the response's Retry-After. A retry is made only when, after its pause, at
+least as long as the attempt it repeats (and never under 250 ms) is left
+before the deadline; otherwise the response is answered as it stands. Before retrying a response, the provider reads a
 prefix of its body into memory and never retries one whose headers or prefix
 carry a challenge marker. A retried response stages nothing; its bytes are
 still charged to the download allowance. A retry restarts from the requested
@@ -73,6 +75,7 @@ from grenslan.retrieval.challenges import detect_challenge
 from grenslan.retrieval.staging import StagingLimit
 from grenslan.retrieval.status import (
     DEFAULT_INSPECT_BYTES,
+    MIN_RETRY_RESERVE_S,
     REFUSED_BODY_STATUSES,
     RETRYABLE_STATUSES,
     http_status_issue,
@@ -215,15 +218,19 @@ async def _read_prefix(chunks: AsyncIterator[bytes], size: int, *, tolerant: boo
     return bytes(read), True
 
 
-def _fitting_pause(attempt: int, retry_after_ms: int | None, deadline: float) -> float | None:
-    """The pause before retry ``attempt``, or None when no retry can start before ``deadline``.
+def _fitting_pause(attempt: int, retry_after_ms: int | None, deadline: float, started: float) -> float | None:
+    """The pause before retry ``attempt``, or None when no retry fits before ``deadline``.
 
-    A pause that would end at or after the deadline, as a Retry-After clipped
-    to the remaining time does, leaves no time for the attempt, so it is no retry.
+    A retry must leave time for its attempt after the pause: the longer of
+    ``MIN_RETRY_RESERVE_S`` and the time the attempt it repeats has taken
+    since ``started``. Without that room the current response is the answer,
+    rather than an attempt the deadline would cut with nothing to answer.
     """
-    left = deadline - time.monotonic()
-    pause = retry_delay_s(attempt, retry_after_ms=retry_after_ms, remaining_s=left)
-    if pause is None or pause >= left:
+    now = time.monotonic()
+    left = deadline - now
+    reserve = max(MIN_RETRY_RESERVE_S, now - started)
+    pause = retry_delay_s(attempt, retry_after_ms=retry_after_ms, remaining_s=left, reserve_s=reserve)
+    if pause is None or left - pause < reserve:
         return None
     return pause
 
@@ -370,6 +377,7 @@ class DirectHttpProvider:
         may_retry: bool,
     ) -> ProviderResult[RetrievalResult] | float:
         """One attempt: its result, or the pause in seconds before the attempt is retried."""
+        started = time.monotonic()
         heads: list[ResponseHead] = []
 
         async def stage(head: ResponseHead, chunks: AsyncIterator[bytes]) -> _Body:
@@ -382,7 +390,7 @@ class DirectHttpProvider:
             if (
                 may_retry
                 and status in RETRYABLE_STATUSES
-                and _fitting_pause(attempt, retry_after, deadline) is not None
+                and _fitting_pause(attempt, retry_after, deadline, started) is not None
             ):
                 size = wanted if wanted is not None else DEFAULT_INSPECT_BYTES
                 read, clean = await _read_prefix(chunks, size, tolerant=refused)
@@ -390,7 +398,7 @@ class DirectHttpProvider:
                     _cut_short(request)
                 elif not _marked(head, read, size):
                     # The read took time: the pause must still end before the deadline.
-                    pause = _fitting_pause(attempt, retry_after, deadline)
+                    pause = _fitting_pause(attempt, retry_after, deadline, started)
                     if pause is not None:
                         return _Body(retry_in_s=pause)
                 if not refused:
@@ -430,7 +438,7 @@ class DirectHttpProvider:
         except OutboundError as error:
             head = error.head or (heads[-1] if heads else None)
             if may_retry and error.kind in _RETRIED_BEFORE_A_RESPONSE and head is None:
-                pause = _fitting_pause(attempt, None, context.deadline_monotonic)
+                pause = _fitting_pause(attempt, None, context.deadline_monotonic, started)
                 if pause is not None:
                     return pause
             return self._transfer_failure(request, error.kind, head)

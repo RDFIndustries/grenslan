@@ -1365,10 +1365,9 @@ def test_route_browser_with_render_false_is_invalid() -> None:
 @pytest.mark.gate("R-G04")
 def test_a_batch_of_always_failing_items_ends_within_the_deadline() -> None:
     """Three items that always answer 502, retried at once under a retry limit far above what the deadline allows,
-    share one deadline: the batch ends within it and no item retries past it. Each item is answered by how its
-    retries ended: its last 502 page, ``partial`` with a retryable ``retrieval_failed`` issue and ``retried:<n>``,
-    when a pause would have reached the deadline; a retryable ``timeout`` when the deadline cut an attempt that
-    started before it. No item is ``completed`` and none is retried up to the limit."""
+    share one deadline: the batch ends within it and no item retries past it. A retry is made only with room left
+    for its attempt, so each item answers its last 502 page ``partial`` with a retryable ``retrieval_failed`` issue
+    and the retries it made, never a timeout with nothing to show."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         settings = {"batch_concurrency": 3}
@@ -1381,25 +1380,22 @@ def test_a_batch_of_always_failing_items_ends_within_the_deadline() -> None:
 
     result = in_lab(scenario)
     batch = result["batch"]
+    assert batch["status"] == "partial", batch
     items = [item_of(batch, index) for index in range(3)]
+    retries = []
     for item in items:
-        if item["status"] == "partial":
-            assert item["issues"] == [("retrieval_failed", "the page answered HTTP 502")], item
-            assert item["method"] == "http"
-            (condition,) = item["conditions"]
-            assert condition.startswith("retried:"), item
-            assert int(condition.partition(":")[2]) >= 1, item
-            (artifact,) = item["artifacts"]
-            assert artifact["media_type"].split(";")[0] == "text/html"
-        else:
-            assert item["status"] == "timed_out", item
-            assert item["issues"] == [("timeout", "the provider did not answer in time")], item
-            assert not item["retrieval"], item
-    answered = any(item["status"] == "partial" for item in items)
-    assert batch["status"] == ("partial" if answered else "failed"), batch
-    assert batch["issues"], batch
+        assert item["status"] == "partial", item
+        assert item["issues"] == [("retrieval_failed", "the page answered HTTP 502")], item
+        assert item["method"] == "http"
+        (condition,) = item["conditions"]
+        assert condition.startswith("retried:"), item
+        retries.append(int(condition.partition(":")[2]))
+        (artifact,) = item["artifacts"]
+        assert artifact["media_type"].split(";")[0] == "text/html"
+    # Every item retried at least once, and none reached the limit of 50.
+    assert all(1 <= count < 50 for count in retries), retries
     assert all(issue["retryable"] is True for issue in batch["issues"]), batch["issues"]
-    # Each item made one request and at least one retry; the retry limit of 50 was never reached.
-    assert 6 <= result["requests"] < 3 * 51, result["requests"]
+    # Each item's requests are its first attempt and its retries.
+    assert result["requests"] == sum(retries) + 3, (result["requests"], retries)
     # One three-second deadline for the call, with the service's own start and answer around it.
     assert result["seconds"] < 6, result["seconds"]

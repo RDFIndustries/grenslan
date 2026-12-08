@@ -153,3 +153,30 @@ def test_retry_after_date_equal_to_now_is_zero() -> None:
 
 def test_retry_after_out_of_range_date_counts_as_absent() -> None:
     assert status.parse_retry_after_ms({"Retry-After": "Tue, 08 Dec 99999 12:00:00 GMT"}, now=NOW) is None
+
+
+def test_a_reserve_keeps_room_for_the_attempt_after_the_pause() -> None:
+    # Without a Retry-After the draw stays below the room left once the reserve is set aside.
+    for draw in (0.0, 0.5, 0.999999):
+        pause = status.retry_delay_s(5, retry_after_ms=None, remaining_s=1.0, reserve_s=0.25, rng=_fixed(draw))
+        assert pause is not None
+        assert 0.0 <= pause < 0.75
+    assert status.retry_delay_s(5, retry_after_ms=None, remaining_s=0.25, reserve_s=0.25, rng=lambda: 0.0) is None
+    assert status.retry_delay_s(5, retry_after_ms=None, remaining_s=0.2, reserve_s=0.25, rng=lambda: 0.0) is None
+
+
+def test_a_retry_after_needs_the_reserve_after_it() -> None:
+    # One second asked, 1.2 s left: it fits the deadline but leaves no 0.25 s for the attempt, so no retry.
+    assert status.retry_delay_s(0, retry_after_ms=1000, remaining_s=1.2, reserve_s=0.25, rng=lambda: 0.0) is None
+    # 1.5 s left: the pause is the time asked plus its spread, clipped to the room but never below the time asked.
+    assert status.retry_delay_s(0, retry_after_ms=1000, remaining_s=1.5, reserve_s=0.25, rng=lambda: 0.0) == 1.0
+    assert status.retry_delay_s(0, retry_after_ms=1000, remaining_s=1.5, reserve_s=0.25, rng=lambda: 1.0) == (
+        pytest.approx(1.1)
+    )
+    assert status.retry_delay_s(0, retry_after_ms=1000, remaining_s=1.3, reserve_s=0.25, rng=lambda: 1.0) == (
+        pytest.approx(1.05)
+    )
+
+
+def test_a_negative_reserve_counts_as_none() -> None:
+    assert status.retry_delay_s(0, retry_after_ms=None, remaining_s=60, reserve_s=-1.0, rng=lambda: 1.0) == 0.25
