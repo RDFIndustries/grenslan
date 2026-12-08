@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import dataclasses
 import json
 import secrets
 import time
@@ -19,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 from artifact_support import Harness, _validator, assert_valid, make_harness
 from browser_session_support import (
@@ -28,10 +30,12 @@ from browser_session_support import (
     FakeBrowser,
     browser_config,
     browser_settings,
+    default_observation,
 )
 from png_fixtures import png_image
 
 from grenslan.config.provider_config import ProviderConfig, validate_provider_config
+from grenslan.config.service_config import ExecutionSettings
 from grenslan.contracts.envelope import Status
 from grenslan.contracts.registry import ToolRegistry
 from grenslan.network.backend import system_resolver
@@ -39,11 +43,14 @@ from grenslan.providers import contract as pc
 from grenslan.providers.registry import Implementation, ImplementationRegistry, InstanceSettings
 from grenslan.providers.runtime import ProviderSet
 from grenslan.service import browser_sessions
+from grenslan.service.admission import Admission
 from grenslan.service.artifacts import ARTIFACT_TOOL
 from grenslan.service.browser_sessions import BrowserLimits, BrowserSessionStore
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ArgumentLimits, DispatchKind, Invocation, ToolDispatcher, ToolOutcome
 from grenslan.service.execution import LEDGER, BudgetExhausted, CancelReason
+from grenslan.service.operation_tools import OperationCancelHandler, OperationResultsHandler, OperationStatusHandler
+from grenslan.service.operations import OperationStore
 from grenslan.service.profiles import CHALLENGE_PERMISSION, RENDER_PERMISSION, profile_tools
 from grenslan.service.web_open import WebOpenHandler
 
@@ -52,9 +59,11 @@ from fixture_providers import (
     FIXTURE_RETRIEVAL_MANIFEST,
     FixtureRetrievalProvider,
 )
+from service_fixtures import EXECUTION
 
 REGISTRY = ToolRegistry.load()
 OUTPUT_SCHEMA = _validator("web_open_output")
+RESULTS_SCHEMA = _validator("operation_results_output")
 ITEM_SCHEMA = _validator("RetrievalItem")
 DIRECT = "direct"
 STATIC_URL = "https://example.org/static"
@@ -86,12 +95,14 @@ async def _once(data: bytes) -> AsyncIterator[bytes]:
 class PageBrowser(FakeBrowser):
     """A fake browser whose every observation stages ``dom`` and, when asked, a screenshot.
 
-    ``navigate_result``, when set, answers every navigation in place of the rendered page.
+    ``navigate_result``, when set, answers every navigation in place of the rendered page. ``text``, when set,
+    is the rendered text of every observed page.
     """
 
     def __init__(self) -> None:
         super().__init__()
         self.dom = RENDERED
+        self.text: str | None = None
         self.navigate_result: pc.ProviderResult[pc.BrowserPage] | None = None
 
     async def navigate(
@@ -109,12 +120,16 @@ class PageBrowser(FakeBrowser):
         if "screenshot" in request.include:
             outputs.append(("image/png", _once(PNG)))
         self.stage_outputs = outputs
+        if self.text is not None:
+            page = default_observation(self.page_urls.get(request.session, STATIC_URL))
+            self.observation = dataclasses.replace(page, text=self.text)
         return await super().observe(request, context)
 
 
 @dataclass
 class Page:
-    """One URL's direct HTTP answer. ``gate`` holds the answer until it is set."""
+    """One URL's direct HTTP answer. ``gate`` holds the answer until it is set; ``staged_gate`` holds it after its
+    body was staged."""
 
     body: bytes | None = STATIC
     status: int = 200
@@ -123,6 +138,7 @@ class Page:
     issues: tuple[pc.Issue, ...] = ()
     outcome: str = "completed"
     gate: asyncio.Event | None = None
+    staged_gate: asyncio.Event | None = None
     delay: float = 0.0
 
 
@@ -156,6 +172,8 @@ class Site:
                     issue = pc.Issue("resource_limit", "the download allowance is exhausted")
                     return pc.ProviderResult("failed", None, (issue,))
                 original = await context.resources.stage(_once(page.body), page.media_type)
+                if page.staged_gate is not None:
+                    await page.staged_gate.wait()
             value = pc.RetrievalResult(
                 requested_url=request.url,
                 final_url=request.url,
@@ -693,3 +711,206 @@ async def test_output_validates_against_web_open_output(tmp_path: Path) -> None:
 class _Granted:
     def permits(self, context: InvocationContext, tool: str) -> bool:
         return tool in context.permissions
+
+
+# Freshness, cancellation over HTTP, output bounds and asynchronous calls
+
+
+@pytest.mark.parametrize("freshness", ["cache_only", "revalidate"])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"route": "browser"},
+        {"render": True},
+        {"representation": "image"},
+        {"route": "http"},
+        {},
+    ],
+)
+async def test_unavailable_freshness_fails_every_route_without_activity(
+    tmp_path: Path, freshness: str, arguments: dict[str, Any]
+) -> None:
+    async with rig(tmp_path) as r:
+        outcome = await r.open(url=STATIC_URL, freshness=freshness, **arguments)
+        (item,) = items(outcome)
+        assert item["status"] == "failed"
+        (issue,) = item["issues"]
+        assert issue["code"] == "unsupported_capability"
+        assert freshness in issue["message"]
+        assert r.site.requested == []
+        assert r.browser.created == []
+        assert outcome.status is Status.FAILED
+
+
+async def test_cancel_mid_fetch_and_mid_escalation_leaves_nothing_behind(tmp_path: Path) -> None:
+    async with rig(tmp_path, retrieval={"batch_concurrency": 2}) as r:
+        held = "https://example.org/held"
+        r.site.pages[held] = Page(staged_gate=asyncio.Event())
+        r.site.pages[SHELL_URL] = Page(SHELL)
+        r.browser.navigate_gate = asyncio.Event()
+        r.browser.honour_cancellation = True
+        call = Invocation(
+            request_id="req_cancel_http",
+            tool="web_open",
+            arguments={"urls": [held, SHELL_URL, STATIC_URL]},
+            context=RENDERER,
+            principal="principal-a",
+        )
+        task = asyncio.ensure_future(r.open(invocation=call))
+        await until(lambda: len(r.browser.navigations) == 1 and len(list(tmp_path.glob("grenslan-staging-*/*"))) == 1)
+        call.cancellation.cancel(CancelReason.CANCELLED)
+        outcome = await task
+        assert outcome.status is Status.CANCELLED
+        assert [item["status"] for item in items(outcome)] == ["cancelled"] * 3
+        assert list(tmp_path.glob("grenslan-staging-*")) == []
+        assert r.published() == 0
+        r.nothing_open()
+
+
+MULTIBYTE = "Grüße, 漢字 und Ölgemälde. " * 300
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_text_batch_is_trimmed_to_the_output_limit(tmp_path: Path, mode: str) -> None:
+    limit = 40_000
+    async with rig(tmp_path) as r:
+        r.browser.text = MULTIBYTE
+        arguments: dict[str, Any] = {
+            "urls": [STATIC_URL] * 10,
+            "route": "browser",
+            "representation": "text",
+            "execution": {"max_output_bytes": limit},
+        }
+        if mode == "sync":
+            outcome = await r.open(**arguments)
+            assert outcome.status is Status.PARTIAL
+            result: dict[str, Any] = dict(outcome.result or {})
+            issues = [issue.to_wire() for issue in outcome.issues]
+        else:
+            arguments["execution"] = {**arguments["execution"], "mode": "async"}
+            async with operations(r) as dispatch:
+                output = await dispatch.finished(arguments, OPERATOR)
+            assert output["status"] == "partial"
+            result, issues = output["result"], output["issues"]
+        assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) <= limit
+        listed = result["items"]
+        assert len(listed) == 10
+        for item in listed:
+            assert item["retrieval"]["capture"]["method"] == "browser"
+            assert len(item["retrieval"]["artifacts"]) == 1
+        texts = [item["retrieval"].get("content", [{}])[0].get("text") for item in listed]
+        assert texts[0] == MULTIBYTE
+        assert texts[-1] is None
+        trimmed = sorted(issue["item_index"] for issue in issues if issue["code"] == "resource_limit")
+        assert trimmed
+        assert trimmed[-1] == 9
+        assert all(text is None or (text and MULTIBYTE.startswith(text)) for text in texts)
+
+
+async def test_unexplained_failures_and_partials_carry_an_issue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with rig(tmp_path) as r:
+        # The provider contract refuses a failed result without an issue; the core answers it as internal_error.
+        silent = "https://example.org/silent"
+        r.site.pages[silent] = Page(None, outcome="failed")
+        failed = await r.open(url=silent)
+        (item,) = items(failed)
+        assert item["status"] == "failed"
+        assert codes(item) == ["internal_error"]
+        assert [issue.item_index for issue in failed.issues] == [0]
+
+        render = r.sessions.render
+
+        async def quiet(*args: Any, **kwargs: Any) -> Any:
+            return dataclasses.replace(await render(*args, **kwargs), outcome="partial", issues=())
+
+        monkeypatch.setattr(r.sessions, "render", quiet)
+        partial = await r.open(url=STATIC_URL, route="browser")
+        (item,) = items(partial)
+        assert item["status"] == "partial"
+        assert codes(item) == ["internal_error"]
+        assert partial.status is Status.PARTIAL
+        assert partial.issues
+
+
+async def test_route_http_challenge_names_the_layer_that_refused_pass(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.site.pages[CHALLENGE_URL] = Page(CHALLENGE)
+        outcome = await r.open(CHALLENGER, url=CHALLENGE_URL, route="http", challenges="pass")
+        (issue,) = items(outcome)[0]["issues"]
+        assert "route: http" in issue["message"]
+        assert "retrieval.challenges" in issue["message"]
+
+
+OPERATION_TOOLS = ("operation_status", "operation_results", "operation_cancel")
+OPERATOR = InvocationContext(
+    "app-a", "user-1", "agent-1", "i-1", permissions=BASE | {RENDER_PERMISSION, *OPERATION_TOOLS}
+)
+
+
+@dataclass
+class Operations:
+    dispatcher: ToolDispatcher
+
+    async def finished(self, arguments: Mapping[str, Any], context: InvocationContext) -> dict[str, Any]:
+        """Start ``arguments`` as an operation, wait for it to end and return its final state, result and issues."""
+        accepted = await self.dispatcher.invoke("web_open", dict(arguments), context, principal="principal-a")
+        assert accepted.envelope is not None
+        assert accepted.envelope["status"] == "accepted", accepted.envelope
+        operation_id = accepted.envelope["operation"]["operation_id"]
+        with anyio.fail_after(10):
+            while True:
+                status = await self.dispatcher.invoke("operation_status", {"operation_id": operation_id}, context)
+                assert status.envelope is not None
+                if status.envelope["result"]["operation"]["state"] not in ("queued", "running"):
+                    break
+                await anyio.sleep(0.01)
+        results = await self.dispatcher.invoke("operation_results", {"operation_id": operation_id}, context)
+        assert results.envelope is not None
+        assert_valid(RESULTS_SCHEMA, results.envelope)
+        found = results.envelope["result"]
+        assert found["output"]["tool_name"] == "web_open"
+        return {
+            "status": found["operation"]["state"],
+            "result": found["output"]["result"],
+            "issues": found["operation_issues"],
+        }
+
+
+@contextlib.asynccontextmanager
+async def operations(r: Rig) -> AsyncIterator[Operations]:
+    settings = ExecutionSettings(**EXECUTION)
+    admission = Admission(max_concurrent=4, max_per_application=4, max_waiting=8)
+    store = OperationStore(settings, admission, policy=_Granted(), work_timeout_seconds=10, max_output_bytes=1_048_576)
+    dispatcher = ToolDispatcher(
+        REGISTRY,
+        handlers={
+            "web_open": r.handler,
+            "operation_status": OperationStatusHandler(store),
+            "operation_results": OperationResultsHandler(store),
+            "operation_cancel": OperationCancelHandler(store),
+        },
+        policy=_Granted(),
+        profile=profile_tools("full"),
+        max_request_bytes=65536,
+        argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=64, max_depth=8),
+        cancel_grace_seconds=0.5,
+        admission=admission,
+        max_wait_seconds=1.0,
+        operations=store,
+    )
+    async with anyio.create_task_group() as group:
+        await group.start(store.run)
+        yield Operations(dispatcher)
+        group.cancel_scope.cancel()
+
+
+async def test_async_open_publishes_an_artifact_its_caller_can_read(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r, operations(r) as dispatch:
+        output = await dispatch.finished({"url": STATIC_URL, "execution": {"mode": "async"}}, OPERATOR)
+        assert output["status"] == "completed", output
+        (item,) = output["result"]["items"]
+        (artifact,) = item["retrieval"]["artifacts"]
+        async with r.artifacts.store.deliver(OPERATOR, artifact["artifact_id"]) as delivery:
+            assert await delivery.read_all() == STATIC

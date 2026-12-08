@@ -33,6 +33,7 @@ a challenge do not escalate, and the item's issue names ``render: false``.
 from __future__ import annotations
 
 import dataclasses
+import json
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -366,6 +367,7 @@ _ANSWERED = frozenset({"completed", "partial"})
 _CHALLENGE_STATUSES = frozenset({403, 503})
 # What a render delivers: the DOM as the original (with its capture's metadata), its text inline and a screenshot.
 _RENDER_PRODUCES = frozenset({"original", "metadata", "text", "image"})
+_INLINE_ELSE = frozenset({"artifact", "inline_base64"})
 _RENDERED_TEXT = {"method": "rendered_text", "kind": "deterministic"}
 _PRESENTED = "The page presented an access challenge."
 _DECLINED = "the request set render: false"
@@ -378,6 +380,7 @@ _SCOPE_DENIED = Issue(
     IssueCode.ACCESS_RESTRICTED, "the destination is not permitted by the browser's network scope", retryable=False
 )
 _NO_CAUSE = Issue(IssueCode.INTERNAL_ERROR, "the item could not be completed")
+_UNEXPLAINED_PARTIAL = Issue(IssueCode.INTERNAL_ERROR, "the item is incomplete for a reason that was not reported")
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,6 +396,7 @@ class _Call:
     freshness: pc.Freshness
     choice: RouteChoice | Issue
     gate: ChallengeGate
+    pass_requested: bool
     may_render: bool
     http_provider: str | None
     browser: str | None
@@ -427,6 +431,70 @@ def _declined(decision: Escalate) -> Stay:
     if decision.clause == "challenge":
         return Stay(_refusal(_DECLINED))
     return Stay(Issue(IssueCode.UNSUPPORTED_CAPABILITY, f"The page appears to need rendering, but {_DECLINED}."))
+
+
+def _explained(item: dict[str, Any]) -> dict[str, Any]:
+    """``item``, with a generic issue when it did not complete but no part of the work said why."""
+    if item["status"] != "completed" and not item["issues"]:
+        issue = _UNEXPLAINED_PARTIAL if item["status"] == "partial" else _NO_CAUSE
+        item["issues"] = _wire_issues((issue,))
+    return item
+
+
+def _size(result: Mapping[str, Any]) -> int:
+    return len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+
+
+def _cut(text: str, drop: int) -> str:
+    """``text`` shortened by at least ``drop`` bytes of UTF-8, never splitting a character."""
+    data = text.encode("utf-8")
+    return data[: max(0, len(data) - drop)].decode("utf-8", errors="ignore")
+
+
+def _bound_output(result: dict[str, Any], limit: int, issues: list[Issue]) -> bool:
+    """Bound the serialized ``result`` by ``limit`` bytes; whether any inline content was trimmed.
+
+    Inline text is shortened first, from the last item backwards; when that is not enough, inline content is
+    dropped, again from the last item backwards. Items, their captures and their artifact references are always
+    kept, so every item stays attributable. Each trimmed item is named by a ``resource_limit`` issue; a result
+    that still exceeds the limit, with nothing left to trim, is returned as it is and says so.
+    """
+    items = result["items"]
+    touched: set[int] = set()
+    for index in reversed(range(len(items))):
+        retrieval = items[index].get("retrieval", {})
+        for entry in retrieval.get("content", ()):
+            while "text" in entry and entry["text"] and (over := _size(result) - limit) > 0:
+                entry["text"] = _cut(entry["text"], over)
+                touched.add(index)
+        if index in touched and "content" in retrieval:
+            # Text cut away entirely leaves no content worth an entry.
+            kept = [entry for entry in retrieval["content"] if entry.get("text") != "" or _INLINE_ELSE & entry.keys()]
+            if kept:
+                retrieval["content"] = kept
+            else:
+                del retrieval["content"]
+    for index in reversed(range(len(items))):
+        retrieval = items[index].get("retrieval", {})
+        if "content" in retrieval and _size(result) > limit:
+            del retrieval["content"]
+            touched.add(index)
+    for index in sorted(touched):
+        issues.append(
+            Issue(
+                IssueCode.RESOURCE_LIMIT,
+                "the item's inline content was trimmed to stay within the output limit; its artifacts are complete",
+                item_index=index,
+            )
+        )
+    if _size(result) > limit:
+        issues.append(
+            Issue(
+                IssueCode.RESOURCE_LIMIT,
+                "the result exceeds the output limit with no inline content left to trim; every item is kept",
+            )
+        )
+    return bool(touched)
 
 
 class WebOpenHandler:
@@ -530,9 +598,11 @@ class WebOpenHandler:
                     group.start_soon(batch)
         finally:
             LEDGER.close(handle)
-        return self._outcome(urls, answers, stop.reason)
+        return self._outcome(urls, answers, stop.reason, budget.output_bytes)
 
-    def _outcome(self, urls: list[str], answers: list[dict[str, Any] | None], reason: Any) -> ToolOutcome:
+    def _outcome(
+        self, urls: list[str], answers: list[dict[str, Any] | None], reason: Any, output_bytes: int
+    ) -> ToolOutcome:
         stopped: Status | None = None
         if any(answer is None for answer in answers):
             if reason is None:
@@ -542,13 +612,14 @@ class WebOpenHandler:
                 answer if answer is not None else _failed(url, stopped.value, issue)
                 for url, answer in zip(urls, answers, strict=True)
             ]
-        items = [answer for answer in answers if answer is not None]
+        items = [_explained(answer) for answer in answers if answer is not None]
         issues = [issue for index, item in enumerate(items) for issue in _numbered(item, index)]
         result = {"items": items}
+        trimmed = _bound_output(result, output_bytes, issues)
         if stopped is not None:
             return ToolOutcome(stopped, result=result, issues=issues)
         statuses = [item["status"] for item in items]
-        if all(status == "completed" for status in statuses):
+        if all(status == "completed" for status in statuses) and not trimmed:
             return ToolOutcome(Status.COMPLETED, result=result, issues=issues)
         if any(status in _ANSWERED for status in statuses):
             return ToolOutcome(Status.PARTIAL, result=result, issues=issues)
@@ -610,6 +681,7 @@ class WebOpenHandler:
             freshness=arguments.get("freshness", "default"),
             choice=choice,
             gate=self._gate(invocation, arguments.get("challenges", "refuse")),
+            pass_requested=arguments.get("challenges") == "pass",
             may_render=may_render,
             http_provider=direct[0] if direct else None,
             browser=browsers[0] if browsers else None,
@@ -624,6 +696,10 @@ class WebOpenHandler:
             return _failed(url, "timed_out", _UNSTARTED)
         if budget.remaining_download < 1:
             return _failed(url, "failed", _NO_ALLOWANCE)
+        if call.freshness in ("cache_only", "revalidate"):
+            # Without a retrieval cache, neither can be met; nothing is fetched or rendered (TC-062 Freshness).
+            message = f"freshness {call.freshness} needs a retrieval cache, which is not available"
+            return _failed(url, "failed", Issue(IssueCode.UNSUPPORTED_CAPABILITY, message))
         choice = call.choice
         if isinstance(choice, Issue):
             return _failed(url, "failed", choice)
@@ -694,7 +770,10 @@ class WebOpenHandler:
         if status is not None and (200 <= status < 300 or status in _CHALLENGE_STATUSES):
             issue = decision.issue
             if call.route == "http":
-                issue = _refusal("a route: http item cannot wait for a check to clear")
+                reasons = ["a route: http item cannot wait for a check to clear"]
+                if call.pass_requested and call.gate.reason is not None:
+                    reasons.append(call.gate.reason)
+                issue = _refusal("; ".join(reasons))
             if issue is None:
                 issue = Issue(IssueCode.ACCESS_RESTRICTED, _PRESENTED)
             return challenge_failure_item(http, artifacts=self._artifacts, invocation=call.invocation, issue=issue)
