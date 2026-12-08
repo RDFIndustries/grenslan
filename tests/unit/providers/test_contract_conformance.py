@@ -156,3 +156,14 @@ def test_inspection_prefix_is_bytes_or_none() -> None:
     assert _result(inspection_prefix=b"x").inspection_prefix == b"x"
     with pytest.raises(ValueError, match="inspection_prefix"):
         _result(inspection_prefix="x")
+
+
+def test_booleans_are_not_accepted_as_integers() -> None:
+    with pytest.raises(ValueError, match="inspect_refused_bytes"):
+        contract.RetrievalRequest("https://e.test/", "default", inspect_refused_bytes=True)
+    with pytest.raises(ValueError, match="http_status"):
+        _page(http_status=True)
+    with pytest.raises(ValueError, match="retry_after_ms"):
+        _page(retry_after_ms=True)
+    with pytest.raises(ValueError, match="retry_after_ms"):
+        _result(retry_after_ms=True)

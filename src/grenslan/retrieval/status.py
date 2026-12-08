@@ -11,7 +11,7 @@ import random
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 
-from grenslan.providers.contract import Issue
+from grenslan.providers.contract import Issue, IssueCode
 
 RETRYABLE_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
 REFUSED_BODY_STATUSES = frozenset({401, 403, 407, 429})
@@ -21,11 +21,12 @@ BACKOFF_BASE_S = 0.25
 BACKOFF_CAP_S = 4.0
 RETRY_AFTER_SPREAD = 0.10
 
-_HTTP_REFUSALS = {
+_HTTP_REFUSALS: dict[int, tuple[IssueCode, str]] = {
     401: ("unauthorized", "the source requires authentication"),
     403: ("access_restricted", "the source refused access"),
     407: ("access_restricted", "the source requires proxy authentication"),
 }
+_MAX_DELTA_DIGITS = 10
 _RATE_LIMITED = "the source is limiting the rate of requests"
 
 
@@ -48,7 +49,7 @@ def _status_issue(status: int, retry_after_ms: int | None, *, browser: bool) -> 
         code, message = _HTTP_REFUSALS[status]
         if browser:
             message = f"the page answered HTTP {status}, which restricts access"
-        return Issue(code, message, retry_after_ms=retry_after_ms)  # type: ignore[arg-type]
+        return Issue(code, message, retry_after_ms=retry_after_ms)
     return Issue(
         "retrieval_failed",
         f"the page answered HTTP {status}",
@@ -68,19 +69,20 @@ def retry_delay_s(
 
     A Retry-After is honoured: the pause is that time plus a random spread of 0 to 10% of it, so it is
     never shorter than the source asked, and it is clipped to the remaining time. When the Retry-After
-    itself exceeds the remaining time there is no retry. Without one, the pause is drawn uniformly from
-    [0, min(4 s, 250 ms * 2^attempt)].
+    is not shorter than the remaining time there is no retry. Without one, the pause is drawn uniformly
+    from [0, min(4 s, 250 ms * 2^attempt, remaining time)). Whether to retry never depends on the random
+    draw: only a Retry-After that does not fit, or no time left, gives None. Callers still re-check the
+    deadline before starting an attempt.
     """
     if remaining_s <= 0:
         return None
     if retry_after_ms is not None and retry_after_ms >= 0:
         asked = retry_after_ms / 1000
-        if asked > remaining_s:
+        if asked >= remaining_s:
             return None
-        return min(asked * (1 + RETRY_AFTER_SPREAD * rng()), remaining_s)
-    ceiling = min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** min(max(attempt, 0), 16))
-    pause = rng() * ceiling
-    return pause if pause <= remaining_s else None
+        return min(max(asked, asked * (1 + RETRY_AFTER_SPREAD * rng())), remaining_s)
+    ceiling = min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** min(max(attempt, 0), 16), remaining_s)
+    return float(rng() * ceiling)
 
 
 def parse_retry_after_ms(headers: Mapping[str, str], *, now: datetime) -> int | None:
@@ -94,14 +96,14 @@ def parse_retry_after_ms(headers: Mapping[str, str], *, now: datetime) -> int | 
         return None
     value = value.strip()
     if value.isascii() and value.isdigit():
-        return int(value) * 1000
+        return int(value) * 1000 if len(value) <= _MAX_DELTA_DIGITS else None
     try:
         moment = email.utils.parsedate_to_datetime(value)
-    except TypeError, ValueError:
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        milliseconds = int((moment - now).total_seconds() * 1000)
+    except TypeError, ValueError, OverflowError:
         return None
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=UTC)
-    milliseconds = int((moment - now).total_seconds() * 1000)
     return milliseconds if milliseconds >= 0 else None
 
 

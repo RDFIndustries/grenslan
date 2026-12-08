@@ -72,9 +72,12 @@ def test_backoff_is_bounded_and_jittered() -> None:
     assert status.retry_delay_s(5, retry_after_ms=None, remaining_s=60, rng=lambda: 0.5) == 2.0
 
 
-def test_backoff_that_overshoots_the_deadline_gives_none() -> None:
-    assert status.retry_delay_s(5, retry_after_ms=None, remaining_s=1.0, rng=lambda: 1.0) is None
-    assert status.retry_delay_s(0, retry_after_ms=None, remaining_s=0.0, rng=lambda: 0.0) is None
+def test_backoff_never_exceeds_the_remaining_time_and_is_never_refused_by_the_draw() -> None:
+    for draw in (0.0, 0.5, 0.999999):
+        pause = status.retry_delay_s(5, retry_after_ms=None, remaining_s=1.0, rng=lambda draw=draw: draw)
+        assert pause is not None
+        assert 0.0 <= pause < 1.0
+    assert status.retry_delay_s(5, retry_after_ms=None, remaining_s=0.0, rng=lambda: 0.0) is None
 
 
 def test_retry_after_adds_a_spread_and_is_never_shorter() -> None:
@@ -83,13 +86,17 @@ def test_retry_after_adds_a_spread_and_is_never_shorter() -> None:
     assert status.retry_delay_s(0, retry_after_ms=10000, remaining_s=60, rng=lambda: 0.5) == pytest.approx(10.5)
 
 
+def test_retry_after_equal_to_remaining_gives_none() -> None:
+    assert status.retry_delay_s(0, retry_after_ms=10000, remaining_s=10.0, rng=lambda: 0.0) is None
+
+
 def test_retry_after_longer_than_remaining_gives_none() -> None:
     assert status.retry_delay_s(0, retry_after_ms=10001, remaining_s=10.0, rng=lambda: 0.0) is None
 
 
 def test_spread_is_clipped_to_the_remaining_time_but_not_below_retry_after() -> None:
     assert status.retry_delay_s(0, retry_after_ms=10000, remaining_s=10.5, rng=lambda: 1.0) == 10.5
-    assert status.retry_delay_s(0, retry_after_ms=10000, remaining_s=10.0, rng=lambda: 1.0) == 10.0
+    assert status.retry_delay_s(0, retry_after_ms=10000, remaining_s=10.001, rng=lambda: 1.0) == 10.001
 
 
 def test_negative_retry_after_counts_as_absent() -> None:
@@ -116,3 +123,24 @@ def test_retry_after_header_absent_or_name_case_differs() -> None:
 
 def test_retried_condition() -> None:
     assert status.retried_condition(2) == "retried:2"
+
+
+@pytest.mark.parametrize("value", ["9" * 5000, "12345678901", "99999999999999999999"])
+def test_retry_after_oversized_digits_count_as_absent(value: str) -> None:
+    assert status.parse_retry_after_ms({"Retry-After": value}, now=NOW) is None
+
+
+def test_retry_after_ten_digits_is_accepted() -> None:
+    assert status.parse_retry_after_ms({"Retry-After": "1234567890"}, now=NOW) == 1234567890000
+
+
+def test_retry_after_date_without_a_zone_is_read_as_utc() -> None:
+    assert status.parse_retry_after_ms({"Retry-After": "08 Dec 2026 12:00:10"}, now=NOW) == 10000
+
+
+def test_retry_after_date_equal_to_now_is_zero() -> None:
+    assert status.parse_retry_after_ms({"Retry-After": "Tue, 08 Dec 2026 12:00:00 GMT"}, now=NOW) == 0
+
+
+def test_retry_after_out_of_range_date_counts_as_absent() -> None:
+    assert status.parse_retry_after_ms({"Retry-After": "Tue, 08 Dec 99999 12:00:00 GMT"}, now=NOW) is None

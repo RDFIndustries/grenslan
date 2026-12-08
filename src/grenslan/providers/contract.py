@@ -426,7 +426,9 @@ class RetrievalRequest:
             raise ValueError("url must be nonempty")
         if self.freshness not in _FRESHNESS:
             raise ValueError("freshness is not in the contract vocabulary")
-        if self.inspect_refused_bytes is not None and self.inspect_refused_bytes < 1:
+        if self.inspect_refused_bytes is not None and (
+            isinstance(self.inspect_refused_bytes, bool) or self.inspect_refused_bytes < 1
+        ):
             raise ValueError("inspect_refused_bytes must be at least 1 when set")
 
 
@@ -449,9 +451,9 @@ class RetrievalResult:
     def __post_init__(self) -> None:
         if not self.observed_at:
             raise ValueError("observed_at must be nonempty")
-        if self.http_status is not None and not 100 <= self.http_status <= 599:
+        if self.http_status is not None and (isinstance(self.http_status, bool) or not 100 <= self.http_status <= 599):
             raise ValueError("http_status must be an HTTP status code")
-        if self.retry_after_ms is not None and self.retry_after_ms < 0:
+        if self.retry_after_ms is not None and (isinstance(self.retry_after_ms, bool) or self.retry_after_ms < 0):
             raise ValueError("retry_after_ms must be nonnegative")
         if self.inspection_prefix is not None and not isinstance(self.inspection_prefix, bytes):
             raise ValueError("inspection_prefix must be bytes")
@@ -545,9 +547,9 @@ class BrowserPage:
     retry_after_ms: int | None = None
 
     def __post_init__(self) -> None:
-        if self.http_status is not None and not 100 <= self.http_status <= 599:
+        if self.http_status is not None and (isinstance(self.http_status, bool) or not 100 <= self.http_status <= 599):
             raise ValueError("http_status must be an HTTP status code")
-        if self.retry_after_ms is not None and self.retry_after_ms < 0:
+        if self.retry_after_ms is not None and (isinstance(self.retry_after_ms, bool) or self.retry_after_ms < 0):
             raise ValueError("retry_after_ms must be nonnegative")
 
 
