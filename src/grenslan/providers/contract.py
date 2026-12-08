@@ -419,12 +419,15 @@ class RetrievalRequest:
     request_profile: Identifier | None = None
     conditional_etag: str | None = None
     conditional_modified_since: str | None = None
+    inspect_refused_bytes: int | None = None
 
     def __post_init__(self) -> None:
         if not self.url:
             raise ValueError("url must be nonempty")
         if self.freshness not in _FRESHNESS:
             raise ValueError("freshness is not in the contract vocabulary")
+        if self.inspect_refused_bytes is not None and self.inspect_refused_bytes < 1:
+            raise ValueError("inspect_refused_bytes must be at least 1 when set")
 
 
 @dataclass(frozen=True, slots=True)
@@ -440,12 +443,18 @@ class RetrievalResult:
     original: StagedResource | None = None
     not_modified: bool = False
     retrieval_conditions: tuple[str, ...] = ()
+    inspection_prefix: bytes | None = None
+    retry_after_ms: int | None = None
 
     def __post_init__(self) -> None:
         if not self.observed_at:
             raise ValueError("observed_at must be nonempty")
         if self.http_status is not None and not 100 <= self.http_status <= 599:
             raise ValueError("http_status must be an HTTP status code")
+        if self.retry_after_ms is not None and self.retry_after_ms < 0:
+            raise ValueError("retry_after_ms must be nonnegative")
+        if self.inspection_prefix is not None and not isinstance(self.inspection_prefix, bytes):
+            raise ValueError("inspection_prefix must be bytes")
         _require_tuple_of(self.redirects, str, "redirects")
         _require_tuple_of(self.retrieval_conditions, str, "retrieval_conditions")
         names = [name for name, _ in self.safe_metadata]
@@ -532,6 +541,14 @@ class BrowserPage:
     complete: bool
     title: str | None = None
     downloads: tuple[BrowserDownload, ...] = ()
+    http_status: int | None = None
+    retry_after_ms: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.http_status is not None and not 100 <= self.http_status <= 599:
+            raise ValueError("http_status must be an HTTP status code")
+        if self.retry_after_ms is not None and self.retry_after_ms < 0:
+            raise ValueError("retry_after_ms must be nonnegative")
 
 
 @dataclass(frozen=True, slots=True)
@@ -606,6 +623,7 @@ class Observation:
     elements: tuple[Element, ...] = ()
     staged: tuple[BrowserRepresentation, ...] = ()
     continuation: Identifier | None = None
+    shadow_roots_undetermined: bool = False
 
 
 @dataclass(frozen=True, slots=True)

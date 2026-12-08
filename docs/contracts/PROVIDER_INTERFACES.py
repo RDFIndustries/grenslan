@@ -435,6 +435,7 @@ class RetrievalRequest:
     request_profile: Identifier | None = None
     conditional_etag: str | None = None
     conditional_modified_since: str | None = None
+    inspect_refused_bytes: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -450,6 +451,8 @@ class RetrievalResult:
     original: StagedResource | None = None
     not_modified: bool = False
     retrieval_conditions: tuple[str, ...] = ()
+    inspection_prefix: bytes | None = None
+    retry_after_ms: int | None = None
 
 
 class RetrievalProvider(Provider, Protocol):
@@ -513,6 +516,8 @@ class BrowserPage:
     complete: bool
     title: str | None = None
     downloads: tuple[BrowserDownload, ...] = ()
+    http_status: int | None = None
+    retry_after_ms: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -587,6 +592,7 @@ class Observation:
     elements: tuple[Element, ...] = ()
     staged: tuple[BrowserRepresentation, ...] = ()
     continuation: Identifier | None = None
+    shadow_roots_undetermined: bool = False
 
 
 @dataclass(frozen=True, slots=True)

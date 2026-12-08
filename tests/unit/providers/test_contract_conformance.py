@@ -98,3 +98,61 @@ def test_type_aliases_match_declaration(spec: ModuleType, name: str) -> None:
 
 def test_contract_version() -> None:
     assert contract.CONTRACT_VERSION == "1.0"
+
+
+NEW_FIELDS = [
+    ("RetrievalRequest", "inspect_refused_bytes"),
+    ("RetrievalResult", "inspection_prefix"),
+    ("RetrievalResult", "retry_after_ms"),
+    ("BrowserPage", "http_status"),
+    ("BrowserPage", "retry_after_ms"),
+    ("Observation", "shadow_roots_undetermined"),
+]
+
+
+@pytest.mark.parametrize(("record", "field"), NEW_FIELDS)
+def test_new_provider_fields_match_the_contract(spec: ModuleType, record: str, field: str) -> None:
+    ours = {f.name: f for f in dataclasses.fields(getattr(contract, record))}
+    theirs = {f.name: f for f in dataclasses.fields(getattr(spec, record))}
+    assert field in ours
+    assert field in theirs
+    assert ours[field].default == theirs[field].default
+    assert ours[field].default is (False if field == "shadow_roots_undetermined" else None)
+    assert str(ours[field].type) == str(theirs[field].type)
+
+
+def _page(**fields: object) -> contract.BrowserPage:
+    return contract.BrowserPage("s", "p", "https://example.test/", "2026-12-08T10:00:00Z", True, **fields)  # type: ignore[arg-type]
+
+
+def _result(**fields: object) -> contract.RetrievalResult:
+    return contract.RetrievalResult("https://e.test/", None, "2026-12-08T10:00:00Z", 200, True, **fields)  # type: ignore[arg-type]
+
+
+def test_inspect_refused_bytes_must_be_positive() -> None:
+    assert contract.RetrievalRequest("https://e.test/", "default", inspect_refused_bytes=1).inspect_refused_bytes == 1
+    for bad in (0, -1):
+        with pytest.raises(ValueError, match="inspect_refused_bytes"):
+            contract.RetrievalRequest("https://e.test/", "default", inspect_refused_bytes=bad)
+
+
+def test_retry_after_ms_must_be_nonnegative() -> None:
+    assert _result(retry_after_ms=0).retry_after_ms == 0
+    assert _page(retry_after_ms=0).retry_after_ms == 0
+    with pytest.raises(ValueError, match="retry_after_ms"):
+        _result(retry_after_ms=-1)
+    with pytest.raises(ValueError, match="retry_after_ms"):
+        _page(retry_after_ms=-1)
+
+
+def test_page_http_status_must_be_a_status_code() -> None:
+    assert _page(http_status=503).http_status == 503
+    for bad in (99, 600, 0):
+        with pytest.raises(ValueError, match="http_status"):
+            _page(http_status=bad)
+
+
+def test_inspection_prefix_is_bytes_or_none() -> None:
+    assert _result(inspection_prefix=b"x").inspection_prefix == b"x"
+    with pytest.raises(ValueError, match="inspection_prefix"):
+        _result(inspection_prefix="x")
