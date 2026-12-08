@@ -11,10 +11,12 @@ from grenslan.config.retrieval_settings import RetrievalSettings
 from grenslan.contracts.envelope import Issue, IssueCode
 from grenslan.retrieval.html_signals import HtmlSignals
 from grenslan.service.web_open_route import (
+    IMAGE_ESCALATION,
+    ChallengeGate,
     Escalate,
+    RouteChoice,
     Stay,
     escalation,
-    image_render_issue,
     initial_route,
 )
 
@@ -24,6 +26,7 @@ CONTENT = HtmlSignals(script_elements=2, visible_text_chars=5000, inspected_byte
 NO_SCRIPT = HtmlSignals(script_elements=0, visible_text_chars=3, inspected_bytes=40, cut=False)
 HTML = "text/html"
 MARKER = ("cf-mitigated",)
+HONORED = ChallengeGate.honored_gate()
 
 
 def decide(**overrides: Any) -> Escalate | Stay:
@@ -33,7 +36,7 @@ def decide(**overrides: Any) -> Escalate | Stay:
         "media_type": HTML,
         "signals": SHELL,
         "challenge": (),
-        "challenge_gate": None,
+        "challenge_gate": HONORED,
         "settings": SETTINGS,
         "may_render": True,
         "browser_available": True,
@@ -66,11 +69,6 @@ def decide(**overrides: Any) -> Escalate | Stay:
         ("auto", True, "original", True, True, False, "browser"),
         ("browser", None, "original", True, True, True, "browser"),
         ("browser", False, "text", True, True, False, "browser"),
-        ("browser", None, "original", False, True, True, IssueCode.UNAUTHORIZED),
-        ("browser", None, "original", False, False, True, IssueCode.UNAUTHORIZED),
-        ("browser", None, "original", True, False, True, IssueCode.PROVIDER_UNAVAILABLE),
-        ("auto", True, "original", False, True, True, IssueCode.UNAUTHORIZED),
-        ("auto", True, "original", True, False, True, IssueCode.PROVIDER_UNAVAILABLE),
     ],
 )
 def test_initial_route(
@@ -80,7 +78,7 @@ def test_initial_route(
     may_render: bool,
     available: bool,
     auto_render: bool,
-    expected: str | IssueCode,
+    expected: str,
 ) -> None:
     result = initial_route(
         route,
@@ -90,11 +88,29 @@ def test_initial_route(
         browser_available=available,
         auto_render=auto_render,
     )
-    if isinstance(expected, IssueCode):
-        assert isinstance(result, Issue)
-        assert result.code is expected
-    else:
-        assert result == expected
+    assert isinstance(result, RouteChoice)
+    assert result.route == expected
+
+
+@pytest.mark.parametrize(
+    ("route", "render", "may_render", "available", "code", "needle"),
+    [
+        ("browser", None, False, True, IssueCode.UNAUTHORIZED, "browser_render"),
+        ("browser", None, False, False, IssueCode.UNAUTHORIZED, "browser_render"),
+        ("auto", True, False, True, IssueCode.UNAUTHORIZED, "browser_render"),
+        ("browser", None, True, False, IssueCode.PROVIDER_UNAVAILABLE, "browser provider"),
+        ("auto", True, True, False, IssueCode.PROVIDER_UNAVAILABLE, "browser provider"),
+    ],
+)
+def test_initial_route_fails_before_fetching(
+    route: str, render: bool | None, may_render: bool, available: bool, code: IssueCode, needle: str
+) -> None:
+    result = initial_route(
+        route, render, "original", may_render=may_render, browser_available=available, auto_render=True
+    )
+    assert isinstance(result, Issue)
+    assert result.code is code
+    assert needle in result.message
 
 
 @pytest.mark.parametrize(
@@ -105,21 +121,28 @@ def test_initial_route(
         ({"browser_available": False}, "browser provider"),
     ],
 )
-def test_image_on_http_names_missing_condition(overrides: dict[str, bool], needle: str) -> None:
+def test_image_on_http_carries_issue_naming_missing_condition(overrides: dict[str, bool], needle: str) -> None:
     flags: dict[str, bool] = {"may_render": True, "browser_available": True, "auto_render": True}
     flags.update(overrides)
-    issue = image_render_issue("auto", None, "image", **flags)
-    assert issue is not None
-    assert issue.code is IssueCode.UNSUPPORTED_CAPABILITY
-    assert needle in issue.message
+    result = initial_route("auto", None, "image", **flags)
+    assert isinstance(result, RouteChoice)
+    assert result.route == "http"
+    assert result.condition is None
+    assert result.issue is not None
+    assert result.issue.code is IssueCode.UNSUPPORTED_CAPABILITY
+    assert needle in result.issue.message
 
 
-def test_image_render_issue_absent_when_not_applicable() -> None:
-    can = {"may_render": True, "browser_available": True, "auto_render": True}
-    cannot = {"may_render": False, "browser_available": False, "auto_render": False}
-    assert image_render_issue("auto", None, "image", **can) is None
-    assert image_render_issue("auto", None, "original", **cannot) is None
-    assert image_render_issue("http", None, "image", **cannot) is None
+def test_image_render_records_the_image_condition() -> None:
+    result = initial_route("auto", None, "image", may_render=True, browser_available=True, auto_render=True)
+    assert result == RouteChoice("browser", condition="auto_escalated:image_representation")
+    assert IMAGE_ESCALATION.condition == "auto_escalated:image_representation"
+
+
+@pytest.mark.parametrize(("route", "representation"), [("auto", "original"), ("http", "image"), ("auto", "text")])
+def test_http_choice_has_no_issue_when_image_clause_does_not_apply(route: str, representation: str) -> None:
+    result = initial_route(route, None, representation, may_render=False, browser_available=False, auto_render=False)
+    assert result == RouteChoice("http")
 
 
 def test_escalates_script_shell_with_permission() -> None:
@@ -214,7 +237,7 @@ def test_plain_403_never_escalates() -> None:
 
 
 @pytest.mark.parametrize("status", [401, 407, 429])
-def test_marked_429_keeps_its_own_issue(status: int) -> None:
+def test_marked_401_407_429_keep_their_own_issue(status: int) -> None:
     issues = (IssueCode.RATE_LIMITED,) if status == 429 else (IssueCode.UNAUTHORIZED,)
     assert decide(status=status, issues=issues, challenge=MARKER) == Stay(None)
 
@@ -229,18 +252,19 @@ def test_marked_429_keeps_its_own_issue(status: int) -> None:
     ],
 )
 def test_refused_challenge_names_missing_layer(gate: str, needle: str) -> None:
-    result = decide(challenge=MARKER, challenge_gate=gate)
+    result = decide(challenge=MARKER, challenge_gate=ChallengeGate.refused(gate))
     assert isinstance(result, Stay)
     assert result.issue is not None
     assert result.issue.code is IssueCode.ACCESS_RESTRICTED
-    assert "access challenge" in result.issue.message
+    assert result.issue.message.startswith("The page presented an access challenge.")
+    assert "not passed" in result.issue.message
     assert needle in result.issue.message
 
 
 def test_refused_marked_403_and_503_fail_access_restricted() -> None:
     gate = "challenges: pass was not requested"
     for status, issues in ((403, (IssueCode.ACCESS_RESTRICTED,)), (503, ())):
-        result = decide(status=status, issues=issues, challenge=MARKER, challenge_gate=gate)
+        result = decide(status=status, issues=issues, challenge=MARKER, challenge_gate=ChallengeGate.refused(gate))
         assert isinstance(result, Stay)
         assert result.issue is not None
         assert result.issue.code is IssueCode.ACCESS_RESTRICTED
@@ -271,7 +295,7 @@ def test_challenge_stays_when_render_gate_missing(overrides: dict[str, Any], nee
         (200, (IssueCode.RESOURCE_LIMIT,)),
     ],
 )
-def test_marked_403_with_extra_issue_does_not_escalate(status: int, issues: tuple[IssueCode, ...]) -> None:
+def test_marked_response_with_extra_issue_is_refused(status: int, issues: tuple[IssueCode, ...]) -> None:
     result = decide(status=status, issues=issues, challenge=MARKER)
     assert isinstance(result, Stay)
     assert result.issue is not None
@@ -282,3 +306,48 @@ def test_marked_403_with_extra_issue_does_not_escalate(status: int, issues: tupl
 @pytest.mark.parametrize("status", [404, 500, 301])
 def test_marked_other_status_keeps_result(status: int) -> None:
     assert decide(status=status, issues=(IssueCode.RETRIEVAL_FAILED,), challenge=MARKER) == Stay(None)
+
+
+def test_refused_gate_never_escalates_a_marked_2xx() -> None:
+    result = decide(challenge=MARKER, challenge_gate=ChallengeGate.refused("challenges: pass was not requested"))
+    assert isinstance(result, Stay)
+    assert result.issue is not None
+    assert result.issue.code is IssueCode.ACCESS_RESTRICTED
+
+
+def test_refused_gate_with_extra_issue_still_names_the_gate() -> None:
+    gate = ChallengeGate.refused("the browser_challenge permission is not held")
+    result = decide(
+        status=403, issues=(IssueCode.ACCESS_RESTRICTED, IssueCode.UNAUTHORIZED), challenge=MARKER, challenge_gate=gate
+    )
+    assert isinstance(result, Stay)
+    assert result.issue is not None
+    assert "browser_challenge" in result.issue.message
+    assert "another issue" in result.issue.message
+
+
+def test_refused_gate_with_missing_render_conditions_names_both() -> None:
+    gate = ChallengeGate.refused("the operator setting retrieval.challenges is refuse")
+    result = decide(challenge=MARKER, challenge_gate=gate, browser_available=False)
+    assert isinstance(result, Stay)
+    assert result.issue is not None
+    assert "retrieval.challenges" in result.issue.message
+    assert "browser provider" in result.issue.message
+
+
+def test_marked_403_without_its_issue_is_refused_accurately() -> None:
+    result = decide(status=403, issues=(), challenge=MARKER)
+    assert isinstance(result, Stay)
+    assert result.issue is not None
+    assert result.issue.code is IssueCode.ACCESS_RESTRICTED
+    assert "another issue" not in result.issue.message
+    assert "access_restricted issue" in result.issue.message
+
+
+def test_text_at_the_threshold_does_not_escalate() -> None:
+    edge = HtmlSignals(
+        script_elements=1, visible_text_chars=SETTINGS.auto_render_max_text_chars, inspected_bytes=500, cut=False
+    )
+    just_under = replace(edge, visible_text_chars=SETTINGS.auto_render_max_text_chars - 1)
+    assert decide(signals=edge) == Stay(None)
+    assert decide(signals=just_under) == Escalate("script_shell")

@@ -35,6 +35,28 @@ class Escalate:
         return f"auto_escalated:{self.clause}"
 
 
+IMAGE_ESCALATION = Escalate("image_representation")
+"""The clause of an ``auto`` image item sent to the browser by ``initial_route``."""
+
+
+@dataclass(frozen=True, slots=True)
+class ChallengeGate:
+    """Whether ``challenges: pass`` is honored. Honoring must be stated explicitly."""
+
+    honored: bool
+    reason: str | None = None
+
+    @classmethod
+    def honored_gate(cls) -> ChallengeGate:
+        return cls(True)
+
+    @classmethod
+    def refused(cls, reason: str) -> ChallengeGate:
+        """``reason`` names the missing layer: the operator setting, ``browser_challenge``,
+        ``browser_render``, or that pass was not requested."""
+        return cls(False, reason)
+
+
 @dataclass(frozen=True, slots=True)
 class Stay:
     """Keep the HTTP result. ``issue`` is the issue to report, or None to keep it as is."""
@@ -53,30 +75,19 @@ def _missing_render_conditions(*, auto_render: bool, may_render: bool, browser_a
     return missing
 
 
-def image_render_issue(
-    route: str,
-    render: bool | None,
-    representation: str,
-    *,
-    may_render: bool,
-    browser_available: bool,
-    auto_render: bool,
-) -> Issue | None:
-    """The issue for an ``auto`` image request that has to stay on direct HTTP.
+@dataclass(frozen=True, slots=True)
+class RouteChoice:
+    """The route an item starts on.
 
-    None when the request is not an ``auto`` image request or can render.
+    ``issue`` is set when an ``auto`` image item stays on HTTP because it
+    cannot render; the original is returned with that issue. ``condition`` is
+    the recorded ``retrieval_conditions`` value when an ``auto`` item was
+    sent to the browser by the image clause.
     """
-    if route != "auto" or render or representation != "image":
-        return None
-    missing = _missing_render_conditions(
-        auto_render=auto_render, may_render=may_render, browser_available=browser_available
-    )
-    if not missing:
-        return None
-    return Issue(
-        IssueCode.UNSUPPORTED_CAPABILITY,
-        "An image needs a rendered page, so the original was returned: " + "; ".join(missing) + ".",
-    )
+
+    route: Literal["http", "browser"]
+    issue: Issue | None = None
+    condition: str | None = None
 
 
 def initial_route(
@@ -87,13 +98,14 @@ def initial_route(
     may_render: bool,
     browser_available: bool,
     auto_render: bool,
-) -> Literal["http", "browser"] | Issue:
+) -> RouteChoice | Issue:
     """Resolve the route before fetching.
 
     An explicit browser route, or ``render: true``, needs ``browser_render``
     and a browser provider and fails otherwise. ``auto`` with
     ``representation: image`` renders when ``auto_render``, the permission and
-    a provider all hold, and otherwise stays on HTTP (see ``image_render_issue``).
+    a provider all hold, and otherwise stays on HTTP with an
+    ``unsupported_capability`` issue naming what is missing.
     ``route: http`` with ``render: true`` is rejected by request validation.
     """
     if route == "browser" or (route == "auto" and render):
@@ -101,10 +113,21 @@ def initial_route(
             return Issue(IssueCode.UNAUTHORIZED, "Rendering in a browser needs the browser_render permission.")
         if not browser_available:
             return Issue(IssueCode.PROVIDER_UNAVAILABLE, "No browser provider is available to render this page.")
-        return "browser"
-    if route == "auto" and representation == "image" and may_render and browser_available and auto_render:
-        return "browser"
-    return "http"
+        return RouteChoice("browser")
+    if route == "auto" and representation == "image":
+        missing = _missing_render_conditions(
+            auto_render=auto_render, may_render=may_render, browser_available=browser_available
+        )
+        if not missing:
+            return RouteChoice("browser", condition=IMAGE_ESCALATION.condition)
+        return RouteChoice(
+            "http",
+            issue=Issue(
+                IssueCode.UNSUPPORTED_CAPABILITY,
+                "An image needs a rendered page, so the original was returned: " + "; ".join(missing) + ".",
+            ),
+        )
+    return RouteChoice("http")
 
 
 def _challenge_refusal(reasons: list[str]) -> Stay:
@@ -120,7 +143,7 @@ def escalation(
     media_type: str | None,
     signals: HtmlSignals | None,
     challenge: tuple[str, ...],
-    challenge_gate: str | None,
+    challenge_gate: ChallengeGate,
     *,
     settings: RetrievalSettings,
     may_render: bool,
@@ -130,9 +153,8 @@ def escalation(
 
     ``status`` is the HTTP status, or None when there was no response.
     ``issues`` holds the HTTP result's issue codes. ``challenge`` holds the
-    detected challenge markers. ``challenge_gate`` is None when
-    ``challenges: pass`` is honored, otherwise the reason it is not (the
-    operator setting, a missing permission, or pass not requested); it is
+    detected challenge markers. ``challenge_gate`` states whether
+    ``challenges: pass`` is honored and, when it is not, why; the reason is
     named in the refusal.
 
     ``Escalate`` carries only the clause; ``Escalate.condition`` gives the
@@ -148,13 +170,19 @@ def escalation(
 
     if challenge:
         if status in _CHALLENGE_STATUSES or 200 <= status < 300:
-            clean = issues == (IssueCode.ACCESS_RESTRICTED,) if status == 403 else not issues
-            if not clean:
-                return _challenge_refusal(["the HTTP result carried another issue"])
-            if challenge_gate is not None:
-                return _challenge_refusal([challenge_gate])
-            if missing:
-                return _challenge_refusal(missing)
+            reasons: list[str] = []
+            if not challenge_gate.honored:
+                reasons.append(challenge_gate.reason or "challenges: pass was not honored")
+            if status == 403 and issues != (IssueCode.ACCESS_RESTRICTED,):
+                if issues:
+                    reasons.append("the HTTP result carried another issue")
+                else:
+                    reasons.append("the 403 response did not carry its access_restricted issue")
+            elif status != 403 and issues:
+                reasons.append("the HTTP result carried another issue")
+            reasons.extend(missing)
+            if reasons:
+                return _challenge_refusal(reasons)
             return Escalate("challenge")
         return Stay()
 
