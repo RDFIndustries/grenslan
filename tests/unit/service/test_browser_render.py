@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import inspect
 import secrets
 import threading
 import time
@@ -1244,6 +1245,8 @@ async def test_render_to_a_held_origin_without_room_is_rate_limited_without_navi
         started = time.monotonic()
         answer = await r.render(budget=allowance(seconds=5.0), origin_gate=holds)
         assert time.monotonic() - started < 2.0
+        # No browser session is started for a render the hold refuses, so it takes no session slot.
+        assert r.fake.created == []
         assert r.fake.navigations == []
         assert answer.outcome == "failed"
         (issue,) = answer.issues
@@ -1258,11 +1261,17 @@ async def test_render_to_a_held_origin_without_room_is_rate_limited_without_navi
 
 
 async def test_render_waits_for_a_hold_and_records_it(tmp_path: Path) -> None:
+    """The render waits before it starts a browser session, so the wait takes no session slot."""
     holds = _holds()
-    holds.hold("https://EXAMPLE.test/elsewhere", 600)
+    holds.hold("https://EXAMPLE.test/elsewhere", 1_000)
     hold_end = time.monotonic() + holds.remaining_s(URL)
     async with rig(tmp_path) as r:
-        answer = await r.render(origin_gate=holds, conditions=("auto_escalated:script_shell",))
+        task = asyncio.ensure_future(r.render(origin_gate=holds, conditions=("auto_escalated:script_shell",)))
+        await asyncio.sleep(0.3)
+        assert r.fake.created == []
+        assert r.sessions._live == {}
+        answer = await asyncio.wait_for(task, 5)
+        assert len(r.fake.created) == 1
         (navigated_at,) = r.fake.navigated_at
         assert navigated_at >= hold_end - 0.05
         assert answer.outcome == "completed", answer.issues
@@ -1379,36 +1388,48 @@ async def test_render_reload_to_an_origin_held_meanwhile_is_rate_limited(tmp_pat
         r.nothing_open()
 
 
-async def test_cancel_during_a_hold_wait_closes_the_session(tmp_path: Path) -> None:
+async def test_cancel_during_a_hold_wait_starts_no_session(tmp_path: Path) -> None:
     holds = _holds()
     holds.hold(URL, 20_000)
     async with rig(tmp_path) as r:
         invocation = call()
         task = asyncio.ensure_future(r.render(invocation=invocation, origin_gate=holds))
-        await until(lambda: len(r.fake.created) == 1)
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.1)
         invocation.cancellation.cancel(CancelReason.CANCELLED)
         answer = await asyncio.wait_for(task, 5)
         assert answer.outcome == "cancelled"
         assert codes(answer) == ["cancelled"]
+        assert answer.capture is None
+        assert r.fake.created == []
         assert r.fake.navigations == []
         r.nothing_published()
         r.nothing_open()
 
-        # The task itself cancelled while it waits: the session is closed as well.
+        # The task itself cancelled while it waits: no session was started either.
         task = asyncio.ensure_future(r.render(origin_gate=holds))
-        await until(lambda: len(r.fake.created) == 2)
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.1)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        assert r.fake.created == []
         assert r.fake.navigations == []
         r.nothing_open()
 
 
-async def test_browser_navigate_neither_creates_nor_obeys_holds(tmp_path: Path) -> None:
-    """The browser session tools are outside origin holds: a held origin is navigated at once, and a 429 with a
-    Retry-After answered to a session holds nothing."""
+async def test_browser_session_tools_take_no_origin_gate(tmp_path: Path) -> None:
+    """The browser session tools are outside origin holds (TC-062). This guards that only a render takes the
+    service's origin gate: no session tool method accepts one, so a session navigates a held origin at once and a
+    429 with a Retry-After answered to it holds nothing."""
+    assert "origin_gate" in inspect.signature(BrowserSessionStore.render).parameters
+    for method in (
+        BrowserSessionStore.create,
+        BrowserSessionStore.navigate,
+        BrowserSessionStore.observe,
+        BrowserSessionStore.interact,
+        BrowserSessionStore.screenshot,
+        BrowserSessionStore.close,
+    ):
+        assert "origin_gate" not in inspect.signature(method).parameters, method.__name__
     holds = _holds()
     holds.hold(URL, 30_000)
     async with rig(tmp_path) as r:
