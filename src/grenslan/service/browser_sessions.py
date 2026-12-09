@@ -148,7 +148,9 @@ from grenslan.providers import contract as pc
 from grenslan.providers.effects import encode_effect_handle
 from grenslan.providers.runtime import ProviderSet
 from grenslan.retrieval.challenges import detect_challenge
+from grenslan.retrieval.holds import ORIGIN_HOLD_MESSAGE, ORIGIN_HOLD_WAITED
 from grenslan.retrieval.status import (
+    HOLD_STATUSES,
     MIN_RETRY_RESERVE_S,
     RETRYABLE_STATUSES,
     UNDETERMINED_MESSAGE,
@@ -1876,6 +1878,7 @@ class BrowserSessionStore:
         budget: InvocationBudget,
         conditions: tuple[str, ...] = (),
         challenge_seen: bool = False,
+        origin_gate: pc.OriginGate | None = None,
     ) -> RenderAnswer:
         """Render ``url`` once in a transient session of ``provider_id`` and publish what ``wants`` asks for.
 
@@ -1885,6 +1888,13 @@ class BrowserSessionStore:
         the capture's ``retrieval_conditions``, followed by ``retried:<n>`` when the page was reloaded, ``redirected``,
         ``shadow_roots_undetermined`` when the browser could not tell whether the page has closed shadow roots, and
         the challenge conditions.
+
+        ``origin_gate`` is the service's origin holds (TC-062), which ``web_open`` gives and the browser session tools
+        never do. With it, the origin of ``url`` is checked before each navigation and reload: a held origin is waited
+        out, recording ``origin_hold_waited`` after ``retried:<n>``, or, when the hold outlasts the deadline less the
+        reserve, the render answers ``rate_limited`` without navigating again or publishing anything. A page that
+        answered 429 or 503 with a Retry-After holds the origin of its URL once an observation shows it is not a
+        challenge.
 
         The render records every challenge condition itself, so ``conditions`` may hold none. ``challenge_seen`` says
         a challenge was already detected before the render, in the response that led to it: the answer then records
@@ -1918,7 +1928,7 @@ class BrowserSessionStore:
         answer: RenderAnswer | None = None
         try:
             answer = await self._render_in(
-                bounded, session, url, wants, challenge_wait_ms, budget, conditions, challenge_seen
+                bounded, session, url, wants, challenge_wait_ms, budget, conditions, challenge_seen, origin_gate
             )
         finally:
             try:
@@ -1939,6 +1949,7 @@ class BrowserSessionStore:
         budget: InvocationBudget,
         conditions: tuple[str, ...],
         challenge_seen: bool,
+        origin_gate: pc.OriginGate | None,
     ) -> RenderAnswer:
         """Navigate the open transient ``session`` to ``url``, wait out or refuse a challenge, and publish.
 
@@ -1957,14 +1968,27 @@ class BrowserSessionStore:
         above runs and clearing is judged on the DOM. When its DOM shows none, the challenge cannot be seen to
         clear, since those headers change only when the page navigates: the render answers at once as a challenge
         that did not clear, refused when ``challenge_wait_ms`` is None, and publishes nothing (TC-063, PC-067).
+
+        With ``origin_gate``, each navigation first passes the origin hold check of TC-062, with the reserve a reload
+        needs (``MIN_RETRY_RESERVE_S`` before the first navigation). After the page is observed and found free of
+        any marker, a 429 or 503 with a Retry-After holds the origin of the page's URL after redirects; the pause
+        before a reload already waits that long, so the hold does not delay the reload further. A challenge page,
+        including one that clears, holds nothing.
         """
         provider_id = session.provider_id
         encountered = challenge_seen
         max_retries = int(self._providers.limits(provider_id)["max_retries"])
         retries = 0
+        hold_waited = False
+        # The time a navigation must have left before the deadline once a hold is waited out.
+        reserve = MIN_RETRY_RESERVE_S
 
         def leading() -> tuple[str, ...]:
-            return conditions + ((retried_condition(retries),) if retries else ())
+            return (
+                conditions
+                + ((retried_condition(retries),) if retries else ())
+                + ((ORIGIN_HOLD_WAITED,) if hold_waited else ())
+            )
 
         def unobserved(outcome: PageOutcome, issues: tuple[Issue, ...]) -> RenderAnswer:
             # No page was observed, so there is no capture; a challenge seen before the render is still recorded.
@@ -1988,6 +2012,21 @@ class BrowserSessionStore:
         # One character more than the text wanted, so that a longer text is seen to be cut.
         max_chars = 1 if wants.text_chars is None else wants.text_chars + 1
         while True:
+            if origin_gate is not None:
+                admission = await self._admit(invocation, origin_gate, url, reserve)
+                if admission is None:
+                    outcome, issue = stopped(invocation.cancellation.reason)
+                    return unobserved(outcome, (issue,))
+                if not admission.admitted:
+                    # No navigation is sent, and a page held from before a reload is not used.
+                    held = Issue(
+                        IssueCode.RATE_LIMITED,
+                        ORIGIN_HOLD_MESSAGE,
+                        retryable=True,
+                        retry_after_ms=admission.retry_after_ms,
+                    )
+                    return unobserved("failed", (held,))
+                hold_waited = hold_waited or admission.waited
             navigation_started = time.monotonic()
             navigated = await self._navigate(invocation, session, NavigationRequest(url, "load", None), budget)
             navigation_took = time.monotonic() - navigation_started
@@ -2095,6 +2134,13 @@ class BrowserSessionStore:
                     outcome, issue = stopped(invocation.cancellation.reason)
                     return self._challenged(invocation, session, url, seen, leading(), outcome, (issue,))
 
+            if (
+                origin_gate is not None
+                and not challenged_here
+                and navigated.http_status in HOLD_STATUSES
+                and navigated.retry_after_ms is not None
+            ):
+                origin_gate.hold(navigated.page.url, navigated.retry_after_ms)
             if challenged_here or navigated.http_status not in RETRYABLE_STATUSES or retries >= max_retries:
                 break
             deadline = invocation.deadline
@@ -2308,6 +2354,26 @@ class BrowserSessionStore:
             page_state_id=seen.view.page_state_id,
         )
         return self._artifacts.open_capture(invocation.context, facts).to_wire()
+
+    @staticmethod
+    async def _admit(
+        invocation: Invocation, gate: pc.OriginGate, url: str, reserve_s: float
+    ) -> pc.HoldAdmission | None:
+        """``gate``'s admission of a navigation to ``url``, or None when ``invocation`` is stopped first."""
+        if invocation.cancellation.requested():
+            return None
+        deadline = float("inf") if invocation.deadline is None else invocation.deadline
+        admission: pc.HoldAdmission | None = None
+        async with anyio.create_task_group() as group:
+
+            async def stop() -> None:
+                await invocation.cancellation.wait()
+                group.cancel_scope.cancel()
+
+            group.start_soon(stop)
+            admission = await gate.admit(url, deadline_monotonic=deadline, reserve_s=reserve_s)
+            group.cancel_scope.cancel()
+        return admission
 
     @staticmethod
     async def _pause(invocation: Invocation, seconds: float) -> bool:

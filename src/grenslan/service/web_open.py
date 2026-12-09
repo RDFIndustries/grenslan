@@ -975,6 +975,7 @@ class WebOpenHandler:
             budget=call.budget[1],
             conditions=conditions,
             challenge_seen=challenge_seen,
+            origin_gate=self._origin_holds,
         )
         return self._render_item(call, url, answer, record)
 

@@ -230,3 +230,11 @@ def test_hold_admission_accepts_only_consistent_values() -> None:
         pc.HoldAdmission(False, retry_after_ms=0)
     with pytest.raises(ValueError, match="refused request carries"):
         pc.HoldAdmission(False, waited=True, retry_after_ms=5)
+
+
+def test_a_held_origin_without_a_deadline_is_waited_out() -> None:
+    time = FakeTime()
+    holds = make(time)
+    holds.hold(URL, 3000)
+    assert admit(holds, time, room_s=float("inf")) == pc.HoldAdmission(True, waited=True)
+    assert time.slept == [3.0]
