@@ -17,17 +17,17 @@ from grenslan.providers import contract
 SPEC_PATH = Path(__file__).resolve().parents[3] / "docs" / "contracts" / "PROVIDER_INTERFACES.py"
 
 RECORDS = [
-    "Issue", "ProviderResult", "CapabilityDeclaration", "ProviderDescription", "Health", "Limits",
-    "InputResource", "StagedResource", "ProviderExecutionContext", "LifecycleContext", "Range", "Region",
-    "Locator", "Heading", "Metadata", "SearchRequest", "ConstraintDisposition", "Discovery", "SearchResult",
-    "RetrievalRequest", "RetrievalResult", "Link", "BrowserProfile", "BrowserSessionRequest", "BrowserSession",
-    "Navigation", "BrowserDownload", "BrowserPage", "ObservationRequest", "Element", "BrowserRepresentation",
-    "Observation", "Scroll", "Click", "Fill", "Select", "Press", "InteractionRequest", "InteractionResult",
-    "ScreenshotRequest", "Screenshot", "EngineLaunch", "EngineHandle",
+    "Issue", "ProviderResult", "CapabilityDeclaration", "ProviderDescription", "Health", "Limits", "InputResource",
+    "StagedResource", "HoldAdmission", "ProviderExecutionContext", "LifecycleContext", "Range", "Region", "Locator",
+    "Heading", "Metadata", "SearchRequest", "ConstraintDisposition", "Discovery", "SearchResult", "RetrievalRequest",
+    "RetrievalResult", "Link", "BrowserProfile", "BrowserSessionRequest", "BrowserSession", "Navigation",
+    "BrowserDownload", "BrowserPage", "ObservationRequest", "Element", "BrowserRepresentation", "Observation", "Scroll",
+    "Click", "Fill", "Select", "Press", "InteractionRequest", "InteractionResult", "ScreenshotRequest", "Screenshot",
+    "EngineLaunch", "EngineHandle",
 ]  # fmt: skip
 PROTOCOLS = [
-    "Cancellation", "ResourceAccess", "Provider", "SearchProvider", "RetrievalProvider", "BrowserProvider",
-    "BrowserEngine", "BrowserController",
+    "Cancellation", "ResourceAccess", "OriginGate", "Provider", "SearchProvider", "RetrievalProvider",
+    "BrowserProvider", "BrowserEngine", "BrowserController",
 ]  # fmt: skip
 ALIASES = [
     "Identifier", "Scalar", "ScalarFields", "Family", "ProviderState", "Outcome", "Format", "Category",

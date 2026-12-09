@@ -24,6 +24,8 @@ class RetrievalSettings:
     auto_render_inspect_bytes: int = 1048576
     challenges: ChallengePolicy = "refuse"
     challenge_wait_ms: int = 10000
+    max_origin_hold_ms: int = 600000
+    max_origin_holds: int = 4096
 
 
 def retrieval_settings(config: ProviderConfig) -> RetrievalSettings:

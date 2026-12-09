@@ -6,7 +6,6 @@ The companion Provider Contract specifies validation, lifetime and enforcement.
 """
 
 from __future__ import annotations
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Generic, Literal, Protocol, TypeAlias, TypeVar, runtime_checkable
 
@@ -537,8 +536,9 @@ class BrowserPage:
     downloads: tuple[BrowserDownload, ...] = ()
     http_status: int | None = None
     retry_after_ms: int | None = None
-    # The document response's values of the headers named by CHALLENGE_SIGNAL_HEADERS, lower-case names.
-    signal_headers: Mapping[str, str] = field(default_factory=dict)
+    # The document response's values of the headers named by CHALLENGE_SIGNAL_HEADERS: (name, value) pairs,
+    # lower-case names, at most one pair per name, sorted by name.
+    signal_headers: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
