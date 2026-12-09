@@ -1412,12 +1412,12 @@ def test_a_second_application_waits_for_an_origin_hold() -> None:
     async def scenario(lab: Lab) -> dict[str, Any]:
         async with deployed(lab) as gate:
             # ``plain`` and ``renderer`` are different applications (app-plain and app-renderer).
-            limited = {"url": f"{ORIGIN}/rate-limited-mid", "route": "http", "execution": {"timeout_ms": 3_000}}
-            first = await gate.open("plain", **limited)
+            limited = f"{ORIGIN}/rate-limited-mid"
+            first = await gate.open("plain", url=limited, route="http", execution={"timeout_ms": 3_000})
             waited = await gate.open(
                 "renderer", url=f"{ORIGIN}/static", route="http", execution={"timeout_ms": 20_000}, via="mcp"
             )
-            second = await gate.open("plain", **limited)
+            second = await gate.open("plain", url=limited, route="http", execution={"timeout_ms": 3_000})
             started = time.monotonic()
             refused = await gate.open("renderer", url=f"{ORIGIN}/cleared", route="http", execution={"timeout_ms": 400})
             return {
