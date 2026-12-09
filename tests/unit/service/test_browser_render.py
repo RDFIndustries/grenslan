@@ -1108,21 +1108,22 @@ async def test_render_answers_at_once_when_the_pause_would_reach_the_deadline(
 
 
 async def test_render_reloads_only_with_room_for_a_navigation_as_long_as_the_last(tmp_path: Path) -> None:
-    """Each navigation takes 0.8 s and the call has 2 s, with two reloads allowed. After the first navigation a
-    reload fits; after the second, less than 0.8 s is left, so no reload starts that the deadline would cut: the last
-    page is answered, ``partial`` with its status issue and ``retried:1``, before the deadline."""
+    """Each navigation takes 1 s and the call has 3 s, with two reloads allowed. After the first navigation about
+    2 s is left, so a reload fits with room for a navigation as long as the last; after the second, at most 1 s is
+    left, which leaves no room after any pause, so no reload starts that the deadline would cut: the last page is
+    answered, ``partial`` with its status issue and ``retried:1``, before the deadline."""
     async with rig(tmp_path) as r:
         r.fake.http_status = 503
-        r.fake.navigate_seconds = 0.8
+        r.fake.navigate_seconds = 1.0
         started = time.monotonic()
-        answer = await r.render(budget=allowance(seconds=2.0))
+        answer = await r.render(budget=allowance(seconds=3.0))
         elapsed = time.monotonic() - started
         assert len(r.fake.navigations) == 2
         assert answer.outcome == "partial", answer.issues
         assert codes(answer) == ["retrieval_failed"]
         assert answer.conditions == ("retried:1",)
         assert answer.artifacts
-        assert elapsed < 2.0
+        assert elapsed < 3.0
         r.nothing_open()
 
 
