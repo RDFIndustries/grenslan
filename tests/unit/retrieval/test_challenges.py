@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from grenslan.retrieval.challenges import CHALLENGE_MARKERS_VERSION, body_may_hold_markers, detect_challenge
+from grenslan.retrieval.challenges import (
+    CHALLENGE_MARKERS_VERSION,
+    CHALLENGE_SIGNAL_HEADERS,
+    body_may_hold_markers,
+    detect_challenge,
+    signal_header_values,
+)
 
 LIMIT = 65536
 
@@ -124,3 +130,24 @@ def test_bogus_charset_and_empty_body() -> None:
 )
 def test_only_a_markup_or_untyped_body_is_read_for_markers(content_type: str | None, markup: bool) -> None:
     assert body_may_hold_markers(content_type) is markup
+
+
+def test_signal_headers_name_every_header_the_detector_reads() -> None:
+    assert {"cf-mitigated"} == CHALLENGE_SIGNAL_HEADERS
+    for name in CHALLENGE_SIGNAL_HEADERS:
+        assert detect_challenge({name: "challenge"}, None, limit=0)
+
+
+def test_signal_header_values_prefers_the_marked_value() -> None:
+    assert signal_header_values([("cf-mitigated", "other"), ("CF-Mitigated", "challenge")]) == (
+        ("cf-mitigated", "challenge"),
+    )
+    assert signal_header_values([("cf-mitigated", "a"), ("cf-mitigated", "b")]) == (("cf-mitigated", "a"),)
+
+
+def test_signal_header_values_drops_unreportable_values_and_other_names() -> None:
+    assert signal_header_values([("cf-mitigated", "x" * 1025)]) == ()
+    assert signal_header_values([("cf-mitigated", "a\tb")]) == ()
+    assert signal_header_values([("cf-mitigated", "x" * 1024)]) == (("cf-mitigated", "x" * 1024),)
+    assert signal_header_values([("server", "cloudflare"), ("content-type", "text/html")]) == ()
+    assert signal_header_values([]) == ()

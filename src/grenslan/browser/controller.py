@@ -155,6 +155,7 @@ from grenslan.providers.contract import (
     StagedResource,
 )
 from grenslan.providers.effects import Allowed, decode_effect_handle
+from grenslan.retrieval.challenges import signal_header_values
 from grenslan.retrieval.status import parse_retry_after_ms
 from grenslan.search.urls import MAX_URL_CHARS
 
@@ -205,6 +206,8 @@ SELECTOR_POLL_MS = 100
 # seconds and at most TITLE_RESERVE_SHARE of the time left.
 TITLE_RESERVE_S = 0.5
 TITLE_RESERVE_SHARE = 0.1
+# The longest wait for a document response's header lines.
+SIGNAL_HEADERS_WAIT_S = 0.5
 # An action's downloads are waited for and read until this much before the call's deadline (at most this many
 # seconds and at most DOWNLOAD_RESERVE_SHARE of the time left), so the action still answers with its page and the
 # downloads it did not keep before the core stops waiting for it.
@@ -794,6 +797,23 @@ def _status_facts(response: Any) -> tuple[int | None, int | None]:
     if not isinstance(headers, dict):
         return status, None
     return status, parse_retry_after_ms(headers, now=datetime.now(UTC))
+
+
+async def _signal_headers(response: Any, wait_s: float) -> tuple[tuple[str, str], ...]:
+    """The challenge signal headers of a navigation's document response, repeated headers included.
+
+    ``headers_array()`` lists every header line, where ``headers`` joins repeated lines into one value, so a marker in
+    any line is seen. It may wait for the raw headers, so the wait is bounded by ``wait_s``. The result is empty when
+    there was no response or the headers cannot be read in time.
+    """
+    if response is None:
+        return ()
+    try:
+        entries = await asyncio.wait_for(response.headers_array(), timeout=max(0.0, wait_s))
+        pairs = [(entry["name"], entry["value"]) for entry in entries]
+        return signal_header_values([pair for pair in pairs if isinstance(pair[0], str) and isinstance(pair[1], str)])
+    except Exception:  # noqa: BLE001 - headers that cannot be read leave the signal headers empty
+        return ()
 
 
 async def _close_quietly(page: Page) -> None:
@@ -1422,6 +1442,7 @@ class PlaywrightController:
         # The document response's status and Retry-After are reported as facts; the core maps them to an issue
         # (PC-067). ``headers`` is read from the response already received, so it costs no further wait.
         http_status, retry_after_ms = _status_facts(response)
+        signal_headers = await _signal_headers(response, min(SIGNAL_HEADERS_WAIT_S, end - time.monotonic()))
         title = await self._title(page, end)
         await self._settle_popups(handle, end)
         popup = handle in self._popups
@@ -1439,6 +1460,7 @@ class PlaywrightController:
             title=title,
             http_status=http_status,
             retry_after_ms=retry_after_ms,
+            signal_headers=signal_headers,
         )
         return ProviderResult("partial" if issues else "completed", state, tuple(issues))
 

@@ -19,6 +19,8 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Generic, Literal, Protocol, TypeAlias, TypeVar, get_args, runtime_checkable
 
+from grenslan.retrieval.challenges import CHALLENGE_SIGNAL_HEADERS, is_signal_header_value
+
 CONTRACT_VERSION = "1.0"
 MAX_ISSUE_MESSAGE_CHARS = 1000
 
@@ -574,6 +576,16 @@ class BrowserPage:
             raise ValueError("http_status must be an HTTP status code")
         if self.retry_after_ms is not None and (isinstance(self.retry_after_ms, bool) or self.retry_after_ms < 0):
             raise ValueError("retry_after_ms must be nonnegative")
+        names = [pair[0] for pair in self.signal_headers if isinstance(pair, tuple) and len(pair) == 2]
+        if len(names) != len(self.signal_headers):
+            raise ValueError("signal_headers must be (name, value) pairs")
+        for name, value in self.signal_headers:
+            if name not in CHALLENGE_SIGNAL_HEADERS:
+                raise ValueError("signal_headers names must be lower-case challenge signal headers")
+            if not is_signal_header_value(value):
+                raise ValueError("signal_headers values must be short strings without control characters")
+        if names != sorted(set(names)):
+            raise ValueError("signal_headers must hold one pair per name, sorted by name")
 
 
 @dataclass(frozen=True, slots=True)

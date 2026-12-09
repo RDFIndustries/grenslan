@@ -106,6 +106,7 @@ NEW_FIELDS = [
     ("RetrievalResult", "retry_after_ms"),
     ("BrowserPage", "http_status"),
     ("BrowserPage", "retry_after_ms"),
+    ("BrowserPage", "signal_headers"),
     ("Observation", "shadow_roots_undetermined"),
 ]
 
@@ -117,7 +118,9 @@ def test_new_provider_fields_match_the_contract(spec: ModuleType, record: str, f
     assert field in ours
     assert field in theirs
     assert ours[field].default == theirs[field].default
-    assert ours[field].default is (False if field == "shadow_roots_undetermined" else None)
+    expected = {"shadow_roots_undetermined": False, "signal_headers": ()}.get(field)
+    assert ours[field].default == expected
+    assert type(ours[field].default) is type(expected)
     assert str(ours[field].type) == str(theirs[field].type)
 
 
@@ -150,6 +153,26 @@ def test_page_http_status_must_be_a_status_code() -> None:
     for bad in (99, 600, 0):
         with pytest.raises(ValueError, match="http_status"):
             _page(http_status=bad)
+
+
+def test_page_signal_headers_are_sorted_lower_case_challenge_headers() -> None:
+    assert _page().signal_headers == ()
+    assert _page(signal_headers=(("cf-mitigated", "challenge"),)).signal_headers == (("cf-mitigated", "challenge"),)
+    assert _page(signal_headers=(("cf-mitigated", "x" * 1024),)).signal_headers[0][1] == "x" * 1024
+    bad_values: list[object] = [
+        (("server", "cloudflare"),),
+        (("Cf-Mitigated", "challenge"),),
+        (("cf-mitigated", 1),),
+        (("cf-mitigated", "x" * 1025),),
+        (("cf-mitigated", "a\tb"),),
+        (("cf-mitigated", "a\x7f"),),
+        (("cf-mitigated", "a"), ("cf-mitigated", "b")),
+        ("cf-mitigated",),
+        (("cf-mitigated",),),
+    ]
+    for bad in bad_values:
+        with pytest.raises(ValueError, match="signal_headers"):
+            _page(signal_headers=bad)
 
 
 def test_inspection_prefix_is_bytes_or_none() -> None:

@@ -21,6 +21,7 @@ from typing import Any, cast
 import pytest
 from download_fakes import FakeDownload, Staging
 
+from grenslan.browser import controller as controller_module
 from grenslan.browser.controller import (
     _CALL_FAILED,
     ADDRESS_TOO_LONG_MESSAGE,
@@ -466,6 +467,13 @@ class FakeResponse:
     def __init__(self, status: int, headers: dict[str, str] | None = None) -> None:
         self.status = status
         self.headers = headers or {}
+        # The header lines in order, repeated headers included; None makes headers_array() fail.
+        self.lines: list[tuple[str, str]] | None = list(self.headers.items())
+
+    async def headers_array(self) -> list[dict[str, str]]:
+        if self.lines is None:
+            raise RuntimeError("headers are unreadable")
+        return [{"name": name, "value": value} for name, value in self.lines]
 
 
 class FakeHandle:
@@ -1328,6 +1336,55 @@ async def test_navigate_reads_retry_after_from_the_document_response(value: str,
         assert result.value.retry_after_ms > 0
     else:
         assert result.value.retry_after_ms == expected
+
+
+async def test_navigate_reports_the_challenge_signal_headers() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = 403
+    page.response_headers = {"cf-mitigated": "challenge", "server": "cloudflare"}
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert result.value.signal_headers == (("cf-mitigated", "challenge"),)
+
+
+async def test_navigate_without_signal_headers_reports_none() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = 200
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert result.value.signal_headers == ()
+
+
+async def test_navigate_without_a_document_response_reports_no_signal_headers() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = None
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert result.value.signal_headers == ()
+
+
+async def test_navigate_with_unreadable_headers_reports_no_signal_headers() -> None:
+    response = FakeResponse(403, {"cf-mitigated": "challenge"})
+    response.lines = None
+    assert await controller_module._signal_headers(response, 0.5) == ()
+
+
+async def test_a_repeated_signal_header_reports_the_marked_value() -> None:
+    response = FakeResponse(403)
+    response.lines = [("cf-mitigated", "other"), ("CF-Mitigated", "challenge")]
+    assert await controller_module._signal_headers(response, 0.5) == (("cf-mitigated", "challenge"),)
+
+
+async def test_a_slow_header_read_reports_no_signal_headers() -> None:
+    class Slow(FakeResponse):
+        async def headers_array(self) -> list[dict[str, str]]:
+            await asyncio.sleep(5)
+            return []
+
+    assert await controller_module._signal_headers(Slow(403), 0.01) == ()
 
 
 async def test_selector_readiness_polls_the_fixed_function_with_the_selector_as_argument() -> None:
