@@ -58,10 +58,11 @@ from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
 from grenslan.retrieval.challenges import body_may_hold_markers, detect_challenge
+from grenslan.retrieval.holds import OriginHolds
 from grenslan.retrieval.html_signals import HtmlSignals, inspect_html
 from grenslan.retrieval.invoke import RetrievalAnswer, retrieve
 from grenslan.retrieval.staging import RequestStaging
-from grenslan.retrieval.status import REFUSED_BODY_STATUSES, http_status_issue
+from grenslan.retrieval.status import HOLD_STATUSES, REFUSED_BODY_STATUSES, http_status_issue
 from grenslan.service.artifacts import ArtifactStore, CaptureFacts
 from grenslan.service.browser_observation import DEFAULT_MAX_CHARS
 from grenslan.service.browser_sessions import (
@@ -198,6 +199,7 @@ async def open_http(
     staging: RequestStaging,
     settings: RetrievalSettings,
     wall: Callable[[], float] = time.time,
+    origin_gate: pc.OriginGate | None = None,
 ) -> HttpItem:
     """Acquire ``url`` over direct HTTP and inspect the staged original without publishing it.
 
@@ -205,6 +207,9 @@ async def open_http(
     touch neither the network nor the provider. A representation other than
     ``original`` or ``metadata`` leaves the original in place and adds an
     ``unsupported_capability`` issue; nothing is decoded or extracted.
+
+    ``origin_gate`` holds the origins this retrieval obeys (TC-062): the provider checks it before each attempt,
+    and a final 429 or 503 with a usable Retry-After and no detected challenge marker holds its final URL's origin.
     """
     if representation not in _REPRESENTATIONS:
         raise ValueError("representation is not in the contract vocabulary")
@@ -221,7 +226,14 @@ async def open_http(
         url=url, freshness=freshness, inspect_refused_bytes=settings.auto_render_inspect_bytes
     )
     answer = await retrieve(
-        providers, provider_id, request, invocation, timeout=seconds, budget=budget, staging=staging
+        providers,
+        provider_id,
+        request,
+        invocation,
+        timeout=seconds,
+        budget=budget,
+        staging=staging,
+        origin_gate=origin_gate,
     )
     result = answer.result
     issues = list(answer.issues)
@@ -255,6 +267,9 @@ async def open_http(
         del refused_prefix
     status_issue: Issue | None = None
     status = result.http_status
+    final_url = result.final_url or url
+    if origin_gate is not None and status in HOLD_STATUSES and result.retry_after_ms is not None and not challenge:
+        origin_gate.hold(final_url, result.retry_after_ms)
     if answer.outcome == "completed" and status is not None:
         found = http_status_issue(status, retry_after_ms=result.retry_after_ms)
         if found is not None:
@@ -275,7 +290,6 @@ async def open_http(
     complete = answer.outcome == "completed" and result.complete
     if (original is not None or complete) and representation not in _SATISFIED_BY_ORIGINAL:
         issues.append(_unsupported(f"the {representation} representation is not produced; the original is returned"))
-    final_url = result.final_url or url
     conditions = tuple(dict.fromkeys(((REDIRECTED,) if final_url != url else ()) + result.retrieval_conditions))
     return HttpItem(
         answer,
@@ -596,9 +610,12 @@ class WebOpenHandler:
         config: ProviderConfig,
         profile: frozenset[str],
         staging_root: Path | None = None,
+        holds: OriginHolds | None = None,
     ) -> None:
         """``profile`` is the exposure profile, which must allow ``browser_render`` and ``browser_challenge`` as
-        well as the caller holding them. ``staging_root`` is where each call's temporary originals are staged."""
+        well as the caller holding them. ``staging_root`` is where each call's temporary originals are staged.
+        ``holds`` are the service's origin holds (TC-062), shared with every other call; without them, no origin
+        is held."""
         self._providers = providers
         self._sessions = sessions
         self._artifacts = artifacts
@@ -607,6 +624,7 @@ class WebOpenHandler:
         self._scopes = BrowserScopes(config)
         self._profile = profile
         self._staging_root = staging_root
+        self._origin_holds = holds
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         issues: list[Issue] = []
@@ -848,6 +866,7 @@ class WebOpenHandler:
             budget=call.budget,
             staging=call.staging,
             settings=self._settings,
+            origin_gate=self._origin_holds,
         )
         if choice.issue is not None and http.complete and not http.challenge:
             http.issues = (*http.issues, choice.issue)

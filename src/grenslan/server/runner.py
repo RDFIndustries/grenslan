@@ -48,6 +48,7 @@ from grenslan.network.resolver_settings import ResolverSettings
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.registry import ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
+from grenslan.retrieval.holds import origin_holds
 from grenslan.search.image_search import ImageSearchHandler
 from grenslan.search.tracker_rules import RuleSet, TrackerCleaner
 from grenslan.search.web_search import WebSearchHandler
@@ -309,6 +310,7 @@ async def run_service(
                     artifacts=artifacts,
                     config=validated.providers,
                     profile=profile,
+                    holds=origin_holds(retrieval_settings(validated.providers)),
                 ),
                 "operation_status": OperationStatusHandler(operations),
                 "operation_results": OperationResultsHandler(operations),

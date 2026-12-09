@@ -3,36 +3,68 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import secrets
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from artifact_support import CAPTURE_SCHEMA, NO_FETCH, Harness, _validator, assert_valid, invocation, make_harness
+from artifact_support import (
+    APP_A,
+    CAPTURE_SCHEMA,
+    NO_FETCH,
+    Harness,
+    _validator,
+    assert_valid,
+    invocation,
+    make_harness,
+)
 from boundary_fixtures import destination
 from outbound_fixtures import StaticResolver, plain_fixture_server
 
+from grenslan.config.provider_config import validate_provider_config
 from grenslan.config.retrieval_settings import RetrievalSettings
 from grenslan.contracts.envelope import Issue, IssueCode
+from grenslan.network.backend import system_resolver
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
-    Issue as ProviderIssue,
-)
-from grenslan.providers.contract import (
+    HoldAdmission,
     ProviderExecutionContext,
     ProviderResult,
     RetrievalRequest,
     RetrievalResult,
 )
+from grenslan.providers.contract import (
+    Issue as ProviderIssue,
+)
+from grenslan.providers.registry import Implementation, ImplementationRegistry, InstanceSettings
+from grenslan.providers.runtime import ProviderSet
+from grenslan.retrieval.holds import OriginHolds
 from grenslan.retrieval.http import DirectHttpProvider
 from grenslan.retrieval.staging import RequestStaging
+from grenslan.service.dispatch import Invocation
 from grenslan.service.execution import LEDGER, InvocationBudget
-from grenslan.service.web_open import HttpItem, challenge_failure_item, discard_http, keep_http, open_http
+from grenslan.service.profiles import profile_tools
+from grenslan.service.web_open import (
+    HttpItem,
+    WebOpenHandler,
+    challenge_failure_item,
+    discard_http,
+    keep_http,
+    open_http,
+)
 
-from fixture_providers import retrieval_providers
+from config_fixtures import connected_config
+from fixture_providers import (
+    FIXTURE_RETRIEVAL_IMPLEMENTATION,
+    FIXTURE_RETRIEVAL_MANIFEST,
+    FixtureRetrievalProvider,
+    retrieval_providers,
+)
 
 ITEM_SCHEMA = _validator("RetrievalItem")
 URL = "https://example.org/page"
@@ -104,6 +136,7 @@ class Opened:
         freshness: Any = "default",
         representation: str = "original",
         settings: RetrievalSettings | None = None,
+        origin_gate: Any = None,
     ) -> HttpItem:
         providers = await retrieval_providers({"direct": behaviour})
         return await open_http(
@@ -116,6 +149,7 @@ class Opened:
             budget=(self.handle, self.budget),
             staging=self.staging,
             settings=settings or RetrievalSettings(),
+            origin_gate=origin_gate,
         )
 
     async def keep(self, http: HttpItem, **kwargs: Any) -> dict[str, Any]:
@@ -552,14 +586,15 @@ async def test_a_refused_status_body_is_never_kept(opened: Opened) -> None:
 # Against a local origin, through the direct HTTP provider
 
 
-def _direct(port: int) -> Any:
+def _direct(port: int, hosts: tuple[str, ...] = ("origin.test",)) -> Any:
     scope = {
-        "destinations": [destination("origin.test", port, "http", private=True)],
+        "destinations": [destination(host, port, "http", private=True) for host in hosts],
         "public_web": False,
         "allow_outbound_http": True,
     }
     provider = DirectHttpProvider(
-        NetworkPolicy.from_scope(scope, retrieval=True), resolver=StaticResolver({"origin.test": ["127.0.0.1"]})
+        NetworkPolicy.from_scope(scope, retrieval=True),
+        resolver=StaticResolver({host: ["127.0.0.1"] for host in hosts}),
     )
 
     async def behaviour(
@@ -706,3 +741,290 @@ async def test_origin_503_with_a_repeated_cf_mitigated_header_is_a_challenge_and
     assert attempts == 1
     assert http.challenge == ("cloudflare.header",)
     discard_http(http)
+
+
+# Origin holds: the core holds the origin of the response an item answers
+
+
+class _Gate:
+    """An ``OriginGate`` that admits everything and records the holds asked for."""
+
+    def __init__(self) -> None:
+        self.held: list[tuple[str, int]] = []
+
+    async def admit(self, url: str, *, deadline_monotonic: float, reserve_s: float) -> HoldAdmission:
+        return HoldAdmission(True)
+
+    def hold(self, url: str, retry_after_ms: int) -> None:
+        self.held.append((url, retry_after_ms))
+
+
+LIMITED = ProviderIssue(code="rate_limited", message="slow down", retryable=True, retry_after_ms=1000)
+FINAL = "https://example.org/final"
+
+
+async def test_the_origin_gate_reaches_the_provider(opened: Opened) -> None:
+    gate = _Gate()
+    seen: list[Any] = []
+
+    async def behaviour(
+        request: RetrievalRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[RetrievalResult]:
+        seen.append(context.origin_gate)
+        served: ProviderResult[RetrievalResult] = await _serve()(request, context)
+        return served
+
+    discard_http(await opened.open(behaviour, origin_gate=gate))
+    discard_http(await opened.open(behaviour))
+    assert seen == [gate, None]
+
+
+async def test_a_final_429_with_retry_after_creates_a_hold_for_the_final_url(opened: Opened) -> None:
+    gate = _Gate()
+    served = _serve(None, status=429, issues=(LIMITED,), outcome="failed", final_url=FINAL, retry_after_ms=1000)
+    http = await opened.open(served, origin_gate=gate)
+    assert gate.held == [(FINAL, 1000)]
+    item = await opened.keep(http)
+    assert [issue["code"] for issue in item["issues"]] == ["rate_limited"]
+
+
+async def test_a_final_503_with_retry_after_creates_a_hold(opened: Opened) -> None:
+    gate = _Gate()
+    served = _serve(b"busy", media_type="text/plain", status=503, final_url=FINAL, retry_after_ms=2500)
+    http = await opened.open(served, origin_gate=gate)
+    assert gate.held == [(FINAL, 2500)]
+    discard_http(http)
+
+
+async def test_a_final_429_without_retry_after_creates_no_hold(opened: Opened) -> None:
+    gate = _Gate()
+    limited = ProviderIssue(code="rate_limited", message="slow down", retryable=True)
+    discard_http(await opened.open(_serve(None, status=429, issues=(limited,), outcome="failed"), origin_gate=gate))
+    assert gate.held == []
+
+
+@pytest.mark.parametrize("status", [200, 404, 502])
+async def test_another_status_with_retry_after_creates_no_hold(opened: Opened, status: int) -> None:
+    gate = _Gate()
+    discard_http(
+        await opened.open(
+            _serve(b"page", media_type="text/plain", status=status, retry_after_ms=1000), origin_gate=gate
+        )
+    )
+    assert gate.held == []
+
+
+async def test_a_header_marked_429_with_retry_after_creates_no_hold(opened: Opened) -> None:
+    gate = _Gate()
+    served = _serve(None, status=429, issues=(LIMITED,), outcome="failed", metadata=MARKED, retry_after_ms=1000)
+    http = await opened.open(served, origin_gate=gate)
+    assert http.challenge
+    assert gate.held == []
+    discard_http(http)
+
+
+async def test_a_body_marked_503_with_retry_after_creates_no_hold(opened: Opened) -> None:
+    gate = _Gate()
+    http = await opened.open(_serve(CHALLENGE_HTML, status=503, retry_after_ms=1000), origin_gate=gate)
+    assert http.challenge
+    assert gate.held == []
+    discard_http(http)
+
+
+async def test_a_prefix_marked_429_with_retry_after_creates_no_hold(opened: Opened) -> None:
+    gate = _Gate()
+    served = _serve(None, status=429, issues=(LIMITED,), outcome="failed", prefix=CHALLENGE_HTML, retry_after_ms=1000)
+    http = await opened.open(served, origin_gate=gate)
+    assert http.challenge
+    assert gate.held == []
+    discard_http(http)
+
+
+# Origin holds across web_open calls and items, against a local origin
+
+
+class _Timed:
+    """Answers a path from ``responses`` in turn, repeating the last, and records when each request arrived.
+
+    The first answer comes ``first_delay`` seconds after its request.
+    """
+
+    def __init__(self, *responses: tuple[int, list[tuple[str, str]], bytes], first_delay: float = 0.0) -> None:
+        self.responses = responses
+        self.first_delay = first_delay
+        self.arrivals: list[float] = []
+
+    def __call__(self, full_path: str) -> Any:
+        self.arrivals.append(time.monotonic())
+        if len(self.arrivals) == 1 and self.first_delay:
+            time.sleep(self.first_delay)
+        status, headers, body = self.responses[min(len(self.arrivals), len(self.responses)) - 1]
+        return status, headers, len(body), [body]
+
+
+@contextlib.asynccontextmanager
+async def _origin_handler(
+    tmp_path: Path,
+    port: int,
+    holds: OriginHolds,
+    *,
+    max_retries: int,
+    retrieval: dict[str, Any] | None = None,
+    hosts: tuple[str, ...] = ("origin.test",),
+) -> AsyncIterator[WebOpenHandler]:
+    behaviour = _direct(port, hosts)
+
+    def create(settings: InstanceSettings) -> FixtureRetrievalProvider:
+        return FixtureRetrievalProvider(settings.provider_id, behaviour)
+
+    registry = ImplementationRegistry(
+        [
+            Implementation(
+                implementation_id=FIXTURE_RETRIEVAL_IMPLEMENTATION,
+                family="retrieval",
+                factory=create,
+                manifest=FIXTURE_RETRIEVAL_MANIFEST,
+            )
+        ]
+    )
+    data = connected_config()
+    data["providers"] = {
+        "direct": {
+            "family": "retrieval",
+            "implementation": FIXTURE_RETRIEVAL_IMPLEMENTATION,
+            "enabled": True,
+            "network_scope": "public_web",
+            "disclosure_scope": "search_queries",
+            "limits": {"timeout_ms": 20_000, "max_retries": max_retries},
+        }
+    }
+    data["routing"] = {family: [] for family in data["routing"]}
+    data["routing"]["retrieval"] = ["direct"]
+    if retrieval is not None:
+        data["retrieval"] = retrieval
+    config = validate_provider_config(data, registry.specs())
+    providers = await ProviderSet.start(config, registry, resolver=system_resolver)
+    harness = _harness(tmp_path)
+    try:
+        yield WebOpenHandler(
+            providers=providers,
+            sessions=None,  # type: ignore[arg-type]
+            artifacts=harness.store,
+            config=config,
+            profile=profile_tools("full"),
+            staging_root=tmp_path,
+            holds=holds,
+        )
+    finally:
+        try:
+            await harness.store.shutdown(drain_seconds=0)
+        finally:
+            await providers.shutdown()
+
+
+async def _call(handler: WebOpenHandler, **arguments: Any) -> list[dict[str, Any]]:
+    outcome = await handler(
+        Invocation(
+            request_id="req_" + secrets.token_hex(8),
+            tool="web_open",
+            arguments={"route": "http", **arguments},
+            context=APP_A,
+            principal="principal-a",
+        )
+    )
+    assert outcome.result is not None
+    found: list[dict[str, Any]] = outcome.result["items"]
+    for item in found:
+        assert_valid(ITEM_SCHEMA, item)
+    return found
+
+
+def _holds() -> OriginHolds:
+    return OriginHolds(max_hold_ms=600_000, max_entries=16)
+
+
+def _item_conditions(item: dict[str, Any]) -> list[str]:
+    return list(_capture(item).get("retrieval_conditions", []))
+
+
+async def test_a_second_call_to_a_held_origin_waits_and_records_it(tmp_path: Path) -> None:
+    holds = _holds()
+    following = _Timed((200, [("Content-Type", "text/plain")], b"the page"))
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/limited"] = (429, [("Retry-After", "1")], b"slow down")
+        origin.routes.generated["/next"] = following
+        base = f"http://origin.test:{origin.port}"
+        async with _origin_handler(tmp_path, origin.port, holds, max_retries=0) as handler:
+            (first,) = await _call(handler, url=f"{base}/limited")
+            remaining = holds.remaining_s(f"{base}/other")
+            hold_end = time.monotonic() + remaining
+            (second,) = await _call(handler, url=f"{base}/next")
+    assert first["status"] == "failed"
+    assert [issue["code"] for issue in first["issues"]] == ["rate_limited"]
+    assert 0.5 < remaining <= 1.0
+    (arrival,) = following.arrivals
+    assert arrival >= hold_end - 0.05
+    assert second["status"] == "completed"
+    assert _item_conditions(second) == ["origin_hold_waited"]
+
+
+async def test_batch_items_share_a_hold(tmp_path: Path) -> None:
+    holds = _holds()
+    limited = _Timed((429, [("Retry-After", "2")], b"slow down"), (200, [("Content-Type", "text/plain")], b"a"))
+    # /b answers late, so its retry starts while the hold /a's Retry-After created is in force.
+    busy = _Timed((503, [], b"busy"), (200, [("Content-Type", "text/plain")], b"b"), first_delay=0.5)
+    with plain_fixture_server() as origin:
+        origin.routes.generated["/a"] = limited
+        origin.routes.generated["/b"] = busy
+        base = f"http://origin.test:{origin.port}"
+        async with _origin_handler(
+            tmp_path, origin.port, holds, max_retries=1, retrieval={"batch_concurrency": 2}
+        ) as handler:
+            first, second = await _call(handler, urls=[f"{base}/a", f"{base}/b"])
+    assert first["status"] == second["status"] == "completed"
+    # /a retried after its own pause, which the hold its response created does not lengthen.
+    assert _item_conditions(first) == ["retried:1"]
+    assert _item_conditions(second) == ["retried:1", "origin_hold_waited"]
+    assert len(limited.arrivals) == len(busy.arrivals) == 2
+    assert busy.arrivals[0] < limited.arrivals[0] + 2.0
+    assert busy.arrivals[1] >= limited.arrivals[0] + 2.0 - 0.05
+
+
+async def test_a_held_origin_with_a_short_deadline_answers_rate_limited_at_once(tmp_path: Path) -> None:
+    holds = _holds()
+    following = _Timed((200, [("Content-Type", "text/plain")], b"the page"))
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/limited"] = (429, [("Retry-After", "30")], b"slow down")
+        origin.routes.generated["/next"] = following
+        base = f"http://origin.test:{origin.port}"
+        async with _origin_handler(tmp_path, origin.port, holds, max_retries=0) as handler:
+            await _call(handler, url=f"{base}/limited")
+            started = time.monotonic()
+            (item,) = await _call(handler, url=f"{base}/next", execution={"timeout_ms": 5000})
+            elapsed = time.monotonic() - started
+    assert elapsed < 2.0
+    assert following.arrivals == []
+    assert item["status"] == "failed"
+    assert "retrieval" not in item
+    (issue,) = item["issues"]
+    assert issue["code"] == "rate_limited"
+    assert issue["message"] == "the origin asked for a pause before further requests"
+    assert issue["retryable"] is True
+    assert 25_000 < issue["retry_after_ms"] <= 30_000
+
+
+async def test_another_origin_is_not_held(tmp_path: Path) -> None:
+    holds = _holds()
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/limited"] = (429, [("Retry-After", "30")], b"slow down")
+        origin.routes.responses["/next"] = (200, [("Content-Type", "text/plain")], b"the page")
+        hosts = ("origin.test", "other.test")
+        async with _origin_handler(tmp_path, origin.port, holds, max_retries=0, hosts=hosts) as handler:
+            await _call(handler, url=f"http://origin.test:{origin.port}/limited")
+            started = time.monotonic()
+            (item,) = await _call(handler, url=f"http://other.test:{origin.port}/next")
+            elapsed = time.monotonic() - started
+    assert holds.remaining_s(f"http://origin.test:{origin.port}/") > 20
+    assert elapsed < 2.0
+    assert item["status"] == "completed"
+    assert "origin_hold_waited" not in _item_conditions(item)
