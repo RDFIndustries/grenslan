@@ -6,7 +6,7 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 2 of 6 |
-| Architecture | v0.1, Revision 21, Documentation Checkpoint 020 |
+| Architecture | v0.1, Revision 22, Documentation Checkpoint 021 |
 | Architecture decisions | AD-365 through AD-436 (72) |
 | Architecture acceptance criteria | T-384 through T-522 (139) |
 | Tool Contract | Revision 12; wire 1.0; TC-001 through TC-063 |
@@ -377,6 +377,8 @@ The maintainer amended the Provider Contract on 2026-12-04 (Revision 19): a prov
 The maintainer adopted AD-436 on 2026-12-07 (Revision 20), the bot-detection challenge policy, with Tool Contract revision 11 (TC-062, `web_open` routing and the `browser_render` permission; TC-063, challenge handling) and Provider Contract revision 10 (PC-021, PC-028). Whether Grenslan proceeds through a bot-detection challenge is now a deployment choice made by three narrowing layers (operator setting, `browser_challenge` permission, per-request opt-in), with `refuse` as the default. This narrows the 2026-11-28 decision on browser identity and access restrictions above for bot-detection challenges only: under `refuse`, or with any layer missing, a challenge is still reported `access_restricted` with no switch of browser, provider or profile; under `allow_passive` a browser render may wait for a check to clear itself. Puzzles are never solved, and logins, paywalls, explicit denials and operator network restrictions are never circumvented. R08 implements it, gate R-G03 measures it, mapped to T-521 and T-522, and the conformance ledger counts 139 criteria.
 
 The maintainer approved Revision 21 on 2026-12-08, with Tool Contract revision 12 (TC-062 and TC-063 amended) and Provider Contract revision 11 (PC-067), and amended AD-436 so that a challenge wait the deadline ends is a `timeout`. `web_open` maps final HTTP statuses to issues with one core mapping that `browser_navigate` shares, keeps and publishes an HTTP error page with a `partial` item, retries transient statuses on both routes within the instance's retry limit and the deadline, refuses `render: false` with `route: browser`, records the undetermined shadow-root limitation as a condition, and inspects the bodies of refused responses for challenge markers without staging them. R08 implements it, gates R-G03 and R-G04 measure it, mapped to T-397, T-521 (its text amended for the timed-out wait) and T-522 (its text amended for `render: false` with `route: browser` and `shadow_roots_undetermined`); no criterion is added and the conformance ledger still counts 139 criteria.
+
+The maintainer approved Revision 22 on 2026-12-08, with Tool Contract revision 13 and Provider Contract revision 12 (TC-062 and PC-067 amended). A retry on the HTTP route, and a reload on the browser route, is made only when the time left after its pause holds a reserve for the attempt it starts, the longer of 250 ms and the duration of the attempt or navigation it repeats; the backoff is drawn below the room that reserve leaves, and a Retry-After is honoured only when it is shorter than that room. When the retries end, the last attempt's result is answered, so a reload whose navigation fails answers that failure. Gate R-G04 measures it, mapped to T-397; no criterion is added and the conformance ledger still counts 139 criteria.
 
 The text below is the proposal as reviewed.
 
