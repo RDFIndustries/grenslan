@@ -576,9 +576,11 @@ class BrowserPage:
             raise ValueError("http_status must be an HTTP status code")
         if self.retry_after_ms is not None and (isinstance(self.retry_after_ms, bool) or self.retry_after_ms < 0):
             raise ValueError("retry_after_ms must be nonnegative")
-        names = [pair[0] for pair in self.signal_headers if isinstance(pair, tuple) and len(pair) == 2]
-        if len(names) != len(self.signal_headers):
+        if not all(
+            isinstance(pair, tuple) and len(pair) == 2 and isinstance(pair[0], str) for pair in self.signal_headers
+        ):
             raise ValueError("signal_headers must be (name, value) pairs")
+        names = [name for name, _ in self.signal_headers]
         for name, value in self.signal_headers:
             if name not in CHALLENGE_SIGNAL_HEADERS:
                 raise ValueError("signal_headers names must be lower-case challenge signal headers")

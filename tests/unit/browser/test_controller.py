@@ -467,10 +467,13 @@ class FakeResponse:
     def __init__(self, status: int, headers: dict[str, str] | None = None) -> None:
         self.status = status
         self.headers = headers or {}
+        # Seconds headers_array() takes to answer.
+        self.delay = 0.0
         # The header lines in order, repeated headers included; None makes headers_array() fail.
         self.lines: list[tuple[str, str]] | None = list(self.headers.items())
 
     async def headers_array(self) -> list[dict[str, str]]:
+        await asyncio.sleep(self.delay)
         if self.lines is None:
             raise RuntimeError("headers are unreadable")
         return [{"name": name, "value": value} for name, value in self.lines]
@@ -563,6 +566,7 @@ class FakeCdp:
         if method == "Runtime.callFunctionOn":
             declaration = params["functionDeclaration"]
             if declaration == TITLE_SCRIPT:
+                await asyncio.sleep(page.title_delay)
                 # The fixed function cuts document.title to the code points its argument names; a Python string
                 # counts code points, a lone surrogate as one.
                 if page.title_reply_raw is not None:
@@ -642,6 +646,9 @@ class ScriptedPage:
         self.status: int | None = 200
         # The lower-cased headers of the response the next navigation commits with.
         self.response_headers: dict[str, str] = {}
+        # Seconds the response's headers_array() takes, and, when set, the header lines it lists.
+        self.response_delay = 0.0
+        self.response_lines: list[tuple[str, str]] | None = None
         self.failure: Exception | None = None
         self.title_text = "page"
         # What the title read answers instead of the cut title, as a misbehaving browser might.
@@ -650,6 +657,9 @@ class ScriptedPage:
         self.title_reply_raw: dict[str, Any] | None = None
         self.selector_valid: object = True
         self.readiness_failure: Exception | None = None
+        # Seconds the readiness wait takes before it fails, and the title read takes before it replies.
+        self.readiness_delay = 0.0
+        self.title_delay = 0.0
         self.gotos: list[tuple[str, dict[str, Any]]] = []
         self.waits: list[tuple[str, dict[str, Any]]] = []
         self.evaluated: list[tuple[str, object]] = []
@@ -731,7 +741,13 @@ class ScriptedPage:
                 asyncio.get_running_loop().call_later(self.error_page_after, self.commit_error_page)
             raise self.failure
         self.url = self.final or url
-        return None if self.status is None else FakeResponse(self.status, self.response_headers)
+        if self.status is None:
+            return None
+        response = FakeResponse(self.status, self.response_headers)
+        response.delay = self.response_delay
+        if self.response_lines is not None:
+            response.lines = self.response_lines
+        return response
 
     def commit_error_page(self) -> None:
         self.url = self.main_frame.url = "chrome-error://chromewebdata/"
@@ -740,6 +756,7 @@ class ScriptedPage:
 
     async def wait_for_load_state(self, state: str, **options: Any) -> None:
         self.waits.append((state, options))
+        await asyncio.sleep(self.readiness_delay)
         if self.readiness_failure is not None:
             raise self.readiness_failure
 
@@ -749,6 +766,7 @@ class ScriptedPage:
 
     async def wait_for_function(self, script: str, **options: Any) -> FakeHandle:
         self.waits.append((script, options))
+        await asyncio.sleep(self.readiness_delay)
         if self.readiness_failure is not None:
             raise self.readiness_failure
         handle = FakeHandle()
@@ -1343,6 +1361,35 @@ async def test_navigate_reports_the_challenge_signal_headers() -> None:
     page = await first_page(controller, browser)
     page.status = 403
     page.response_headers = {"cf-mitigated": "challenge", "server": "cloudflare"}
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert result.value.signal_headers == (("cf-mitigated", "challenge"),)
+
+
+async def test_signal_headers_are_read_after_a_readiness_timeout_alongside_the_title() -> None:
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = 403
+    page.response_headers = {"cf-mitigated": "challenge"}
+    page.response_delay = 0.07
+    page.title_delay = 0.07
+    page.title_text = "Just a moment"
+    page.readiness_failure = PlaywrightTimeoutError("Timeout exceeded.")
+    page.readiness_delay = 0.9
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "selector", "#never"), execution(1.0))
+    assert (result.outcome, codes(result)) == ("partial", ["timeout"])
+    assert result.value is not None
+    assert result.value.signal_headers == (("cf-mitigated", "challenge"),)
+    assert result.value.title == "Just a moment"
+
+
+async def test_navigate_reports_the_marked_value_of_a_repeated_header() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = 403
+    page.response_lines = [("cf-mitigated", "other"), ("cf-mitigated", "challenge")]
     result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
     assert result.value is not None
     assert result.value.signal_headers == (("cf-mitigated", "challenge"),)

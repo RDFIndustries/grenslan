@@ -169,6 +169,8 @@ def test_page_signal_headers_are_sorted_lower_case_challenge_headers() -> None:
         (("cf-mitigated", "a"), ("cf-mitigated", "b")),
         ("cf-mitigated",),
         (("cf-mitigated",),),
+        ((["cf-mitigated"], "challenge"),),
+        ((1, "challenge"),),
     ]
     for bad in bad_values:
         with pytest.raises(ValueError, match="signal_headers"):

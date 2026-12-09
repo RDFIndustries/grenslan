@@ -1440,10 +1440,14 @@ class PlaywrightController:
         elif readiness == "failed":
             issues.append(Issue("extraction_failed", "the page's readiness could not be checked"))
         # The document response's status and Retry-After are reported as facts; the core maps them to an issue
-        # (PC-067). ``headers`` is read from the response already received, so it costs no further wait.
+        # (PC-067). ``headers`` is read from the response already received. The header lines are read while the title
+        # is, both within the reserve kept back from the readiness wait, so a page that never became ready still
+        # reports its signal headers and the two reads together take no longer than the longer one.
         http_status, retry_after_ms = _status_facts(response)
-        signal_headers = await _signal_headers(response, min(SIGNAL_HEADERS_WAIT_S, end - time.monotonic()))
-        title = await self._title(page, end)
+        title, signal_headers = await asyncio.gather(
+            self._title(page, end),
+            _signal_headers(response, min(SIGNAL_HEADERS_WAIT_S, end - time.monotonic())),
+        )
         await self._settle_popups(handle, end)
         popup = handle in self._popups
         if popup:
