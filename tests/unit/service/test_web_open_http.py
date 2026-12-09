@@ -623,3 +623,43 @@ async def test_origin_503_on_every_attempt_is_published_partial_with_retried(ope
     assert issue["retryable"] is True
     assert _capture(item)["retrieval_conditions"] == ["retried:2"]
     assert len(item["retrieval"]["artifacts"]) == 1
+
+
+async def _open_origin(opened: Opened, port: int, path: str) -> HttpItem:
+    providers = await retrieval_providers({"direct": _direct(port)})
+    return await open_http(
+        invocation(),
+        providers,
+        "direct",
+        f"http://origin.test:{port}{path}",
+        freshness="default",
+        representation="original",
+        budget=(opened.handle, opened.budget),
+        staging=opened.staging,
+        settings=RetrievalSettings(),
+    )
+
+
+async def test_origin_non_html_503_marked_in_its_body_is_a_challenge_and_not_retried(opened: Opened) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/held"] = (503, [("Content-Type", "text/plain")], b'<div class="px-captcha"></div>')
+        http = await _open_origin(opened, origin.port, "/held")
+        attempts = sum(1 for seen in origin.routes.seen if seen.path == "/held")
+    assert attempts == 1
+    assert http.status == 503
+    assert http.signals is None
+    assert http.challenge == ("perimeterx.captcha",)
+    discard_http(http)
+
+
+async def test_origin_503_with_a_repeated_cf_mitigated_header_is_a_challenge_and_not_retried(
+    opened: Opened,
+) -> None:
+    with plain_fixture_server() as origin:
+        headers = [("Content-Type", "text/plain"), ("cf-mitigated", "other"), ("cf-mitigated", "challenge")]
+        origin.routes.responses["/held"] = (503, headers, b"held")
+        http = await _open_origin(opened, origin.port, "/held")
+        attempts = sum(1 for seen in origin.routes.seen if seen.path == "/held")
+    assert attempts == 1
+    assert http.challenge == ("cloudflare.header",)
+    discard_http(http)

@@ -167,17 +167,19 @@ def _inspect(
 ) -> tuple[HtmlSignals | None, tuple[str, ...]]:
     """Signals and challenge markers over at most ``limit`` bytes of the staged original (blocking).
 
-    A refused response has no original; its markers are looked for in the headers and ``refused_prefix``, the
-    in-memory prefix of its body, and it has no signals.
+    Challenge markers are looked for in the headers and in the original's prefix whatever its media type, as the
+    provider does before a retry (TC-063); signals are read only from an HTML original. A refused response has no
+    original; its markers are looked for in the headers and ``refused_prefix``, the in-memory prefix of its body,
+    and it has no signals.
     """
     if refused_prefix is not None:
         return None, detect_challenge(headers, refused_prefix, limit=limit)
     body: bytes | None = None
-    if html and original is not None:
+    if original is not None:
         with staging.open(original.handle) as stream:
             # One byte more than the window tells the parsers whether the document was cut.
             body = stream.read(limit + 1)
-    signals = inspect_html(body, limit=limit) if body is not None else None
+    signals = inspect_html(body, limit=limit) if html and body is not None else None
     return signals, detect_challenge(headers, body, limit=limit)
 
 

@@ -235,6 +235,18 @@ def _fitting_pause(attempt: int, retry_after_ms: int | None, deadline: float, st
     return pause
 
 
+def _signal_header(head: ResponseHead, name: str) -> str | None:
+    """The value of header ``name`` that the provider reports to the core.
+
+    Of a repeated header, that is the first value that carries a challenge
+    marker, else the first value, so the core sees a marker that any value
+    carries, as ``_marked`` does.
+    """
+    values = [value for key, value in head.headers if key.lower() == name]
+    marked = (value for value in values if detect_challenge({name: value}, None, limit=0))
+    return next(marked, values[0] if values else None)
+
+
 def _marked(head: ResponseHead, prefix: bytes, size: int) -> bool:
     """Whether any header line, every value of a repeated header included, or the prefix carries a challenge marker."""
     if any(detect_challenge({name: value}, None, limit=0) for name, value in head.headers):
@@ -527,7 +539,7 @@ class DirectHttpProvider:
             if text is not None:
                 metadata.append((name, text))
         for name, header in (("cf_mitigated", "cf-mitigated"), ("server", "server")):
-            text = _text(head.header(header))
+            text = _text(_signal_header(head, header))
             if text is not None and len(text) <= _SIGNAL_HEADER_LIMIT:
                 metadata.append((name, text))
         metadata.append(("route", "http"))
