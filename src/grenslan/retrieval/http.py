@@ -251,11 +251,12 @@ def _signal_header(head: ResponseHead, name: str) -> str | None:
 def _marked(head: ResponseHead, prefix: bytes, size: int) -> bool:
     """Whether any header line, every value of a repeated header included, or the prefix carries a challenge marker.
 
-    The prefix is read only when the body may hold markers (``body_may_hold_markers``), as the core does.
+    The prefix is read only when the body may hold markers (``body_may_hold_markers``), judged on the
+    Content-Type as it is reported (``_text``), so the core, which sees only the reported value, decides alike.
     """
     if any(detect_challenge({name: value}, None, limit=0) for name, value in head.headers):
         return True
-    if not body_may_hold_markers(head.header("content-type")):
+    if not body_may_hold_markers(_text(head.header("content-type"))):
         return False
     return bool(detect_challenge({}, prefix, limit=size))
 

@@ -671,7 +671,17 @@ async def test_origin_text_503_quoting_challenge_markup_is_retried_and_not_a_cha
     assert _capture(item)["retrieval_conditions"] == ["retried:2"]
 
 
-@pytest.mark.parametrize("headers", [[("Content-Type", "text/html")], [("Content-Type", "application/xhtml+xml")], []])
+@pytest.mark.parametrize(
+    "headers",
+    [
+        [("Content-Type", "text/html")],
+        [("Content-Type", "application/xhtml+xml")],
+        [("Content-Type", "application/unknown")],
+        [],
+        # A Content-Type with a control character is not reported, so the body counts as untyped.
+        [("Content-Type", "text/plain;\tcharset=utf-8")],
+    ],
+)
 async def test_origin_503_marked_in_a_markup_or_untyped_body_is_a_challenge_and_not_retried(
     opened: Opened, headers: list[tuple[str, str]]
 ) -> None:

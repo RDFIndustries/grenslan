@@ -114,6 +114,8 @@ def test_bogus_charset_and_empty_body() -> None:
         (None, True),
         ("", True),
         ("not a media type", True),
+        ("unknown/unknown", True),
+        ("Application/Unknown", True),
         ("text/plain", False),
         ("text/markdown; charset=utf-8", False),
         ("application/javascript", False),

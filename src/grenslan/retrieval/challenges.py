@@ -24,7 +24,9 @@ from grenslan.retrieval.html_signals import decode_prefix
 CHALLENGE_MARKERS_VERSION = "1"
 
 _CLOUDFLARE_PLATFORM = "/cdn-cgi/challenge-platform/"
-_MARKUP_TYPES = frozenset({"text/html", "application/xhtml+xml"})
+# The declared types a browser renders as a page. ``unknown/unknown`` and
+# ``application/unknown`` declare nothing, and a browser sniffs them.
+_MARKUP_TYPES = frozenset({"text/html", "application/xhtml+xml", "unknown/unknown", "application/unknown"})
 _MEDIA_TYPE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*")
 
 
