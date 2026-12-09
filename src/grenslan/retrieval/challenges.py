@@ -35,7 +35,8 @@ def body_may_hold_markers(content_type: str | None) -> bool:
 
     Markers are element structure, so only a body a browser would treat as a
     page can carry them: one declared HTML or XHTML, or one with no
-    recognizable type, which a browser sniffs. In any other body, such as
+    recognizable type or a declared unknown type (``unknown/unknown``,
+    ``application/unknown``), which a browser sniffs. In any other body, such as
     plain text, Markdown or a script, markup is quoted text, and reading it
     would take a page that discusses a challenge for a challenge. Headers are
     checked whatever the type.
