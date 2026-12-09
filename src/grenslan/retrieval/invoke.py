@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 
 import anyio
 
@@ -27,6 +27,7 @@ from grenslan.contracts.envelope import Issue, IssueCode
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
 from grenslan.retrieval.staging import RequestStaging, StagingIntegrityError
+from grenslan.retrieval.status import REFUSED_BODY_STATUSES
 from grenslan.service.dispatch import Invocation
 from grenslan.service.execution import InvocationBudget
 
@@ -156,8 +157,22 @@ def _accept(provider_id: str, request: pc.RetrievalRequest, result: object, stag
             _LOGGER.warning("provider %s: the staged original does not match what was reported", provider_id)
             staging.discard(value.original)
             return _refused(provider_id, "integrity_error", "the retrieved original failed verification")
+    if value is not None and value.inspection_prefix is not None and not _prefix_allowed(request, value):
+        # A prefix the contract does not allow is ignored rather than trusted (PC-067): it would otherwise stand in for
+        # the inspection of the original and hold bytes the request did not bound.
+        _LOGGER.warning("provider %s: an inspection prefix the request did not allow was ignored", provider_id)
+        value = replace(value, inspection_prefix=None)
     issues = [_public(issue, provider_id) for issue in result.issues]
     return RetrievalAnswer(provider_id, result.outcome, value, issues)
+
+
+def _prefix_allowed(request: pc.RetrievalRequest, value: pc.RetrievalResult) -> bool:
+    """Whether ``value`` may carry its inspection prefix: a refused status, within the size the request asked for."""
+    asked = request.inspect_refused_bytes
+    prefix = value.inspection_prefix
+    return (
+        asked is not None and prefix is not None and value.http_status in REFUSED_BODY_STATUSES and len(prefix) <= asked
+    )
 
 
 def _release(result: object, staging: RequestStaging) -> None:

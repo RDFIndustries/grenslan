@@ -59,7 +59,13 @@ async def _staged(request: RetrievalRequest, context: ProviderExecutionContext) 
 
 
 async def _run(
-    behaviour: Any, tmp_path: Path, *, timeout: float = 5.0, timeout_ms: int = 2000, download_bytes: int = 10_000_000
+    behaviour: Any,
+    tmp_path: Path,
+    *,
+    timeout: float = 5.0,
+    timeout_ms: int = 2000,
+    download_bytes: int = 10_000_000,
+    request: RetrievalRequest | None = None,
 ) -> tuple[RetrievalAnswer, InvocationBudget]:
     providers = await retrieval_providers({"direct": behaviour}, timeout_ms=timeout_ms)
     budget = InvocationBudget(deadline=time.monotonic() + 60, download_bytes=download_bytes, output_bytes=1000)
@@ -70,7 +76,7 @@ async def _run(
             answer = await retrieve(
                 providers,
                 "direct",
-                RetrievalRequest(url=URL, freshness="default"),
+                request or RetrievalRequest(url=URL, freshness="default"),
                 invocation,
                 timeout=timeout,
                 budget=(handle, budget),
@@ -303,3 +309,31 @@ async def test_a_refused_answer_releases_what_it_staged(tmp_path: Path) -> None:
                 assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
     finally:
         LEDGER.close(handle)
+
+
+@pytest.mark.parametrize(
+    ("status", "asked", "prefix", "kept"),
+    [
+        (403, 8, b"abcd", True),
+        (429, 4, b"abcd", True),
+        (200, 8, b"abcd", False),
+        (503, 8, b"abcd", False),
+        (403, 2, b"abcd", False),
+        (403, None, b"ab", False),
+    ],
+)
+async def test_an_inspection_prefix_outside_the_contract_is_dropped(
+    tmp_path: Path, status: int, asked: int | None, prefix: bytes, kept: bool
+) -> None:
+    async def refused(request: RetrievalRequest, context: ProviderExecutionContext) -> ProviderResult[RetrievalResult]:
+        value = _result(request, http_status=status, complete=False, inspection_prefix=prefix)
+        issue = Issue(code="access_restricted", message="the source refused access")
+        return ProviderResult(outcome="failed", value=value, issues=(issue,))
+
+    request = RetrievalRequest(url=URL, freshness="default", inspect_refused_bytes=asked)
+    answer, _ = await _run(refused, tmp_path, request=request)
+    assert answer.outcome == "failed"
+    assert _codes(answer) == ["access_restricted"]
+    assert answer.result is not None
+    assert answer.result.http_status == status
+    assert answer.result.inspection_prefix == (prefix if kept else None)
