@@ -22,7 +22,7 @@ CHALLENGE_STATUS_ISSUES: dict[int, IssueCode] = {
     403: IssueCode.ACCESS_RESTRICTED,
     503: IssueCode.RETRIEVAL_FAILED,
 }
-_INVALID_RENDER = "render: false contradicts route: browser"
+INVALID_RENDER = "render: false contradicts route: browser"
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,7 +116,7 @@ def initial_route(
     answered here as ``invalid_request`` before any permission is considered.
     """
     if route == "browser" and render is False:
-        return Issue(IssueCode.INVALID_REQUEST, _INVALID_RENDER)
+        return Issue(IssueCode.INVALID_REQUEST, INVALID_RENDER)
     if route == "browser" or (route == "auto" and render):
         if not may_render:
             return Issue(IssueCode.UNAUTHORIZED, "Rendering in a browser needs the browser_render permission.")

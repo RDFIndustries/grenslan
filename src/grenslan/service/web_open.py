@@ -78,6 +78,7 @@ from grenslan.service.execution import LEDGER, InvocationBudget, cancellation_ou
 from grenslan.service.profiles import CHALLENGE_PERMISSION, RENDER_PERMISSION
 from grenslan.service.web_open_route import (
     CHALLENGE_STATUS_ISSUES,
+    INVALID_RENDER,
     ChallengeGate,
     Escalate,
     RouteChoice,
@@ -604,7 +605,7 @@ class WebOpenHandler:
         if route == "http" and arguments.get("render") is True:
             issues.append(Issue(IssueCode.INVALID_REQUEST, "/render: render: true cannot be used with route: http"))
         if route == "browser" and arguments.get("render") is False:
-            issues.append(Issue(IssueCode.INVALID_REQUEST, "/render: render: false contradicts route: browser"))
+            issues.append(Issue(IssueCode.INVALID_REQUEST, f"/render: {INVALID_RENDER}"))
         limit = self._settings.max_batch_urls
         if len(arguments.get("urls", ())) > limit:
             issues.append(
