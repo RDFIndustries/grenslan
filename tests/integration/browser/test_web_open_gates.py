@@ -1402,20 +1402,22 @@ def test_a_rate_limited_render_keeps_the_page_and_its_retry_after() -> None:
 
 @pytest.mark.gate("R-G04")
 def test_a_second_application_waits_for_an_origin_hold() -> None:
-    """A final 429 with ``Retry-After: 1`` answered to one application holds its origin for every application of the
-    service. A second application opening another page of that origin at once, with a deadline longer than the hold,
-    waits for it: its request reaches the source only after the hold has ended and its capture records
-    ``origin_hold_waited``. With a deadline shorter than the hold, it is answered at once with a retryable
-    ``rate_limited`` issue carrying the hold's remaining time, and no request of it reaches the source."""
+    """A final 429 with ``Retry-After: 4`` answered to one application, whose three-second deadline leaves no room
+    for a retry, holds its origin for every application of the service. A second application opening another page of
+    that origin at once, with a deadline longer than the hold, waits for it: its request reaches the source only after
+    the hold has ended and its capture records ``origin_hold_waited``. With a deadline shorter than the hold, it is
+    answered at once with a retryable ``rate_limited`` issue carrying the hold's remaining time, and no request of it
+    reaches the source. The four-second hold leaves each later call seconds to reach its hold check."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         async with deployed(lab) as gate:
             # ``plain`` and ``renderer`` are different applications (app-plain and app-renderer).
-            first = await gate.open("plain", url=f"{ORIGIN}/rate-limited-short", route="http")
+            limited = {"url": f"{ORIGIN}/rate-limited-mid", "route": "http", "execution": {"timeout_ms": 3_000}}
+            first = await gate.open("plain", **limited)
             waited = await gate.open(
                 "renderer", url=f"{ORIGIN}/static", route="http", execution={"timeout_ms": 20_000}, via="mcp"
             )
-            second = await gate.open("plain", url=f"{ORIGIN}/rate-limited-short", route="http")
+            second = await gate.open("plain", **limited)
             started = time.monotonic()
             refused = await gate.open("renderer", url=f"{ORIGIN}/cleared", route="http", execution={"timeout_ms": 400})
             return {
@@ -1424,7 +1426,7 @@ def test_a_second_application_waits_for_an_origin_hold() -> None:
                 "second": second,
                 "refused": refused,
                 "refused_seconds": time.monotonic() - started,
-                "held": gate.arrivals("/rate-limited-short"),
+                "held": gate.arrivals("/rate-limited-mid"),
                 "static": gate.arrivals("/static"),
                 "cleared": gate.count("/cleared"),
             }
@@ -1433,10 +1435,10 @@ def test_a_second_application_waits_for_an_origin_hold() -> None:
     for name in ("first", "second"):
         item = item_of(result[name])
         assert item["issues"] == [("rate_limited", "the source is limiting the rate of requests")], (name, item)
-        assert item["retry_after_ms"] == [1000], (name, item)
-    # Each application-A item is its first request and two retries.
+        assert item["retry_after_ms"] == [4000], (name, item)
+    # No retry fits either application-A item's deadline, so each is one request.
     held = result["held"]
-    assert len(held) == 6, held
+    assert len(held) == 2, held
 
     waited = item_of(result["waited"])
     assert result["waited"]["status"] == "completed", result["waited"]
@@ -1446,10 +1448,10 @@ def test_a_second_application_waits_for_an_origin_hold() -> None:
     assert waited["conditions"] == ["origin_hold_waited"]
     (artifact,) = waited["artifacts"]
     assert artifact["sha256"] == sha256(STATIC)
-    # The hold starts once the third 429 has been read, after the source saw its request, and lasts one second.
+    # The hold starts once the 429 has been read, after the source saw its request, and lasts four seconds.
     (static,) = result["static"]
-    assert held[2] + 1.0 <= static < held[2] + 6.0, (held, static)
-    assert static < held[3], (held, static)
+    assert held[0] + 4.0 <= static < held[0] + 10.0, (held, static)
+    assert static < held[1], (held, static)
 
     refused = item_of(result["refused"])
     assert result["refused"]["status"] == "failed", result["refused"]
@@ -1457,7 +1459,7 @@ def test_a_second_application_waits_for_an_origin_hold() -> None:
     assert refused["issues"] == [("rate_limited", "the origin asked for a pause before further requests")]
     assert [issue["retryable"] for issue in result["refused"]["result"]["items"][0]["issues"]] == [True]
     (remaining,) = refused["retry_after_ms"]
-    assert 1 <= remaining <= 1000, remaining
+    assert 1 <= remaining <= 4000, remaining
     assert refused["artifacts"] == []
     assert result["cleared"] == 0
     assert result["refused_seconds"] < 5, result["refused_seconds"]

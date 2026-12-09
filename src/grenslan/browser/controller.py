@@ -80,6 +80,7 @@ import itertools
 import logging
 import re
 import time
+from collections import deque
 from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -118,7 +119,7 @@ from grenslan.browser.observation import (
 )
 from grenslan.browser.profiles import ObservedIdentity
 from grenslan.browser.write_guard import Refusal, WriteGuard, origin_of, summary
-from grenslan.network.policy import NetworkPolicy
+from grenslan.network.policy import NetworkPolicy, parse_origin
 from grenslan.providers.contract import (
     MAX_ISSUE_MESSAGE_CHARS,
     BrowserDownload,
@@ -167,6 +168,7 @@ if TYPE_CHECKING:
         Frame,
         Page,
         Request,
+        Response,
         Route,
         WebSocketRoute,
     )
@@ -549,13 +551,18 @@ async def _release_group(cdp: CDPSession, group: str) -> None:
         logger.info("browser observation: could not release an object group (%s)", type(error).__name__)
 
 
+DOCUMENT_RESPONSES_KEPT = 16
+"""How many of a navigation's latest main-frame document responses are kept to choose the page's own from."""
+
+
 @dataclass
 class _Hops:
-    """The main-frame request URLs of one navigation, and whether one of them was longer than ``MAX_URL_CHARS``,
-    in which case it is not kept."""
+    """The main-frame request URLs of one navigation, whether one of them was longer than ``MAX_URL_CHARS``, in
+    which case it is not kept, and the latest main-frame document responses received while it loaded."""
 
     urls: list[str] = field(default_factory=list)
     over_bound: bool = False
+    documents: deque[Any] = field(default_factory=lambda: deque(maxlen=DOCUMENT_RESPONSES_KEPT))
 
 
 class _ExtractionFailed(Exception):
@@ -777,6 +784,46 @@ def _milliseconds(seconds: float) -> float:
 
 def _now_utc() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _without_fragment(url: str) -> str:
+    return url.split("#", 1)[0]
+
+
+def _same_origin(first: str, second: str) -> bool:
+    try:
+        return parse_origin(first) == parse_origin(second)
+    except Exception:  # noqa: BLE001 - an address that is not an absolute http(s) URL has no origin to share
+        return False
+
+
+def _page_document(responses: Sequence[Any], page_url: str) -> Any:
+    """The document response the page shows at ``page_url``, or None when none can be told.
+
+    ``responses`` are the navigation's main-frame document responses in the order received. A script on the page
+    can navigate again before the page is read, so the response ``goto`` answered with need not be the page's own.
+    The page's own is the latest response for its URL; when none matches it, for instance after the page changed
+    its address with the history API, the latest response from the page's origin stands in for it. A response
+    from another origin is never the page's, so a page cannot pass one origin's status or headers off as
+    another's.
+    """
+
+    def same_address(url: str) -> bool:
+        return _without_fragment(url) == _without_fragment(page_url)
+
+    def same_origin(url: str) -> bool:
+        return _same_origin(url, page_url)
+
+    wanted: Callable[[str], bool]
+    for wanted in (same_address, same_origin):
+        for response in reversed(responses):
+            try:
+                url = response.url
+            except Exception:  # noqa: BLE001, S112 - a response whose address cannot be read is no candidate
+                continue
+            if isinstance(url, str) and wanted(url):
+                return response
+    return None
 
 
 def _status_facts(response: Any) -> tuple[int | None, int | None]:
@@ -1319,7 +1366,15 @@ class PlaywrightController:
             except Exception:  # noqa: BLE001, S110 - a frame that cannot be read is no error page
                 pass
 
+        def responded(received: Response) -> None:
+            try:
+                if received.frame == page.main_frame and received.request.is_navigation_request():
+                    hops.documents.append(received)
+            except Exception:  # noqa: BLE001, S110 - a response without a frame is no document of the page
+                pass
+
         page.on("request", record)
+        page.on("response", responded)
         page.on("framenavigated", committed)
         try:
             return await self._with_downloads(
@@ -1327,6 +1382,7 @@ class PlaywrightController:
             )
         finally:
             page.remove_listener("request", record)
+            page.remove_listener("response", responded)
             page.remove_listener("framenavigated", committed)
 
     async def _page(self, handle: str, created: BrowserContext) -> Page:
@@ -1439,14 +1495,16 @@ class PlaywrightController:
             issues.append(Issue("timeout", "the page did not become ready before the deadline"))
         elif readiness == "failed":
             issues.append(Issue("extraction_failed", "the page's readiness could not be checked"))
-        # The document response's status and Retry-After are reported as facts; the core maps them to an issue
-        # (PC-067). ``headers`` is read from the response already received. The header lines are read while the title
-        # is, both within the reserve kept back from the readiness wait, so a page that never became ready still
-        # reports its signal headers and the two reads together take no longer than the longer one.
-        http_status, retry_after_ms = _status_facts(response)
+        # The status, Retry-After and signal headers of the page's own document response are reported as facts; the
+        # core maps them to an issue (PC-067). ``headers`` is read from the response already received. The header
+        # lines are read while the title is, both within the reserve kept back from the readiness wait, so a page
+        # that never became ready still reports its signal headers and the two reads together take no longer than
+        # the longer one.
+        document = _page_document([response, *hops.documents], url)
+        http_status, retry_after_ms = _status_facts(document)
         title, signal_headers = await asyncio.gather(
             self._title(page, end),
-            _signal_headers(response, min(SIGNAL_HEADERS_WAIT_S, end - time.monotonic())),
+            _signal_headers(document, min(SIGNAL_HEADERS_WAIT_S, end - time.monotonic())),
         )
         await self._settle_popups(handle, end)
         popup = handle in self._popups

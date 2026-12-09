@@ -77,7 +77,9 @@ class OriginHolds(pc.OriginGate):
         if current is None and len(self._ends) >= self._max_entries:
             del self._ends[min(self._ends, key=self._ends.__getitem__)]
         self._ends[key] = end
-        _logger.info("origin hold on %s://%s:%d for %d ms", *key, round((end - now) * 1000))
+        scheme, host, port = key
+        shown = f"[{host}]" if ":" in host else host
+        _logger.info("origin hold on %s://%s:%d for %d ms", scheme, shown, port, round((end - now) * 1000))
 
     def remaining_s(self, url: str) -> float:
         key = self._key(url)

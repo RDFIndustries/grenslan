@@ -410,7 +410,7 @@ class NavigateAnswer:
     """The issue the core built from the page's final HTTP status, when it has one; this object is also in
     ``issues``, so it can be told apart from a provider issue with the same words."""
     http_status: int | None = None
-    """The final HTTP status of the document response that loaded the page, when the provider reported one."""
+    """The final HTTP status of the page's own document response, when the provider reported one."""
     retry_after_ms: int | None = None
     """That response's Retry-After in milliseconds, when the provider reported one."""
     signal_headers: tuple[tuple[str, str], ...] = ()
@@ -1898,7 +1898,7 @@ class BrowserSessionStore:
         never do. With it, the origin of ``url`` is checked before the session starts and before each reload: a held
         origin is waited out, recording ``origin_hold_waited`` after ``retried:<n>``, or, when the hold outlasts the
         deadline less the reserve, the render answers ``rate_limited`` without navigating again or publishing
-        anything; a render refused before its session starts starts none. A page that
+        anything; a render refused before its session starts starts none. A page whose own document response
         answered 429 or 503 with a Retry-After holds the origin of its URL once an observation shows it is not a
         challenge.
 
@@ -1993,7 +1993,7 @@ class BrowserSessionStore:
         observation held from before the reload is discarded, neither published nor charged. A page with a marker
         is never reloaded. When no reload is left or fits, the last page is the answer.
 
-        A marker in the challenge signal headers of the response that loaded the page makes the page a challenge
+        A marker in the challenge signal headers of the page's own document response makes the page a challenge
         from its first observation, so it is never reloaded either. While its DOM also shows a marker, the wait
         above runs and clearing is judged on the DOM. When its DOM shows none, the challenge cannot be seen to
         clear, since those headers change only when the page navigates: the render answers at once as a challenge

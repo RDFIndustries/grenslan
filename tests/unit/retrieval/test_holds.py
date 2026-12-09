@@ -238,3 +238,10 @@ def test_a_held_origin_without_a_deadline_is_waited_out() -> None:
     holds.hold(URL, 3000)
     assert admit(holds, time, room_s=float("inf")) == pc.HoldAdmission(True, waited=True)
     assert time.slept == [3.0]
+
+
+def test_a_hold_on_an_ipv6_origin_is_logged_with_brackets(caplog: pytest.LogCaptureFixture) -> None:
+    holds = make(FakeTime())
+    with caplog.at_level("INFO", logger="grenslan.retrieval.holds"):
+        holds.hold("https://[2001:db8::1]:8443/a", 2000)
+    assert "origin hold on https://[2001:db8::1]:8443 for 2000 ms" in caplog.text

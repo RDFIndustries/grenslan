@@ -28,9 +28,10 @@ without reproducing a real interstitial.
   sees the marker only in the refused body's inspection prefix.
 - ``/plain-403``, ``/plain-503``, ``/unauthorized`` (401), ``/rate-limited``
   (429 with ``Retry-After: 7``): refusals and outages with no challenge marker.
-- ``/rate-limited-short`` and ``/rate-limited-long``: a 429 with
-  ``Retry-After: 1``, which fits a call's deadline, and with
-  ``Retry-After: 3600``, which does not.
+- ``/rate-limited-short``, ``/rate-limited-mid`` and ``/rate-limited-long``:
+  a 429 with ``Retry-After: 1``, which fits a call's deadline, with
+  ``Retry-After: 4``, which fits a long one, and with ``Retry-After: 3600``,
+  which does not.
 - ``/flaky-503``: a 503 the first time each full path, query included, is
   requested, and the static article after that, so a URL with its own query
   starts flaky in any test.
@@ -131,6 +132,7 @@ PAGES: dict[str, tuple[int, list[tuple[str, str]], bytes]] = {
     "/unauthorized": (401, [*HTML, ("WWW-Authenticate", 'Basic realm="fixture"')], PLAIN_REFUSAL),
     "/rate-limited": (429, [*HTML, ("Retry-After", "7")], PLAIN_REFUSAL),
     "/rate-limited-short": (429, [*HTML, ("Retry-After", "1")], PLAIN_REFUSAL),
+    "/rate-limited-mid": (429, [*HTML, ("Retry-After", "4")], PLAIN_REFUSAL),
     "/rate-limited-long": (429, [*HTML, ("Retry-After", "3600")], PLAIN_REFUSAL),
     "/body-challenge-403": (403, HTML, BODY_MARKED),
     "/challenge-header-plain": (503, MARKED, HEADER_ONLY),
