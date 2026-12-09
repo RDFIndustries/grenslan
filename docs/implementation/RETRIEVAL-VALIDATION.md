@@ -2627,13 +2627,15 @@ Requirements implemented: TC-062 Origin holds and the `origin_hold_waited` condi
 
 ### 25.3 Commands and results
 
-2026-12-09 (UTC), host WSL2 (Linux 6.18.58.1, Python 3.15.2). Product code at `977c5fb`; gate tests at `ba1d977`.
+2026-12-09 (UTC), host WSL2 (Linux 6.18.58.1, Python 3.15.2). The final runs are on `36f4df4`, after the page's own document response replaced the response `goto` answered with; the first two rows below are that final run, and the three after them the superseded run on `977c5fb` and `ba1d977`.
 
 | Command | Result |
 |---|---|
+| `scripts/check.sh --run-slow -q` on `6ad725b` (product and tests identical to `36f4df4`, which adds only §25.4 text), tree clean | Exit 0. ruff: all checks passed, 336 files already formatted; mypy: no issues in 326 source files; pytest: 4 267 passed, 243 skipped (browser tests, which run in the image), 866.63 s |
+| `scripts/browser-gates.sh` on `36f4df4`, tree clean | Exit 0. Container (`grenslan:browser-test`, `sha256:471599a6a64b792cc093e8df73ca879e856cccb5094b1183e50c0cf9b9b3c182`): 536 passed, 1 skipped, 3 482 deselected, 1 110.04 s; no-browser-sandbox run: 1 passed, 1.21 s. Gate report [`RETRIEVAL-GATES-2026-12-09-partial-5.md`](evidence/RETRIEVAL-GATES-2026-12-09-partial-5.md), `git_commit` `36f4df4`: **R-G03 PASS (15 / 0 / 0)**, **R-G04 PASS (16 / 0 / 0)**, R-G08 PASS (238 / 0 / 0), R-G09 PASS (55 / 0 / 0), R-G10 PASS (40 / 0 / 0), R-G14 PASS (76 / 0 / 0), R-G15 PASS (78 / 0 / 0), R-G25 PASS (23 / 0 / 0) |
 | `scripts/check.sh --run-slow -q` on `977c5fb` with the gate tests of `ba1d977` (uncommitted, identical to that commit) | Exit 0. ruff: all checks passed, 336 files already formatted; mypy: no issues in 326 source files; pytest: 4 261 passed, 243 skipped (browser tests, which run in the image), 904.03 s |
 | `scripts/browser-gates.sh` on `ba1d977`, tree clean | Exit 0. Container (`grenslan:browser-test`, `sha256:1bbe3be980f390481f33c6ad77bf22e262838b8414310cd0f02552bd6cc6b1c0`): 536 passed, 1 skipped (the fail-closed test the second run executes), 3 476 deselected, 1 169.84 s; no-browser-sandbox run: 1 passed, 1.14 s. The script then ran `scripts/gate-evidence.sh --milestone retrieval --gate R-G03 --gate R-G04 --gate R-G08 --gate R-G09 --gate R-G10 --gate R-G14 --gate R-G15 --gate R-G25 --require-demonstrated` with both runs' results and environment records imported |
-| Gate report | [`RETRIEVAL-GATES-2026-12-09-partial-4.md`](evidence/RETRIEVAL-GATES-2026-12-09-partial-4.md), `git_commit` `ba1d977`, tree clean: **R-G03 PASS (15 / 0 / 0)**, **R-G04 PASS (16 / 0 / 0)**, R-G08 PASS (238 / 0 / 0), R-G09 PASS (55 / 0 / 0), R-G10 PASS (40 / 0 / 0), R-G14 PASS (76 / 0 / 0), R-G15 PASS (78 / 0 / 0), R-G25 PASS (23 / 0 / 0) |
+| Gate report (superseded) | [`RETRIEVAL-GATES-2026-12-09-partial-4.md`](evidence/RETRIEVAL-GATES-2026-12-09-partial-4.md), `git_commit` `ba1d977`, tree clean: **R-G03 PASS (15 / 0 / 0)**, **R-G04 PASS (16 / 0 / 0)**, R-G08 PASS (238 / 0 / 0), R-G09 PASS (55 / 0 / 0), R-G10 PASS (40 / 0 / 0), R-G14 PASS (76 / 0 / 0), R-G15 PASS (78 / 0 / 0), R-G25 PASS (23 / 0 / 0) |
 
 ### 25.4 Limitations
 
