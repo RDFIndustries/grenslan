@@ -15,6 +15,7 @@ marker is added, removed or altered.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from html.parser import HTMLParser
 
@@ -23,6 +24,24 @@ from grenslan.retrieval.html_signals import decode_prefix
 CHALLENGE_MARKERS_VERSION = "1"
 
 _CLOUDFLARE_PLATFORM = "/cdn-cgi/challenge-platform/"
+_MARKUP_TYPES = frozenset({"text/html", "application/xhtml+xml"})
+_MEDIA_TYPE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*")
+
+
+def body_may_hold_markers(content_type: str | None) -> bool:
+    """Whether a body served with ``content_type`` is read for challenge markers.
+
+    Markers are element structure, so only a body a browser would treat as a
+    page can carry them: one declared HTML or XHTML, or one with no
+    recognizable type, which a browser sniffs. In any other body, such as
+    plain text, Markdown or a script, markup is quoted text, and reading it
+    would take a page that discusses a challenge for a challenge. Headers are
+    checked whatever the type.
+    """
+    if content_type is None:
+        return True
+    essence = content_type.split(";", 1)[0].strip().lower()
+    return essence in _MARKUP_TYPES or not _MEDIA_TYPE.fullmatch(essence)
 
 
 class _Structure(HTMLParser):

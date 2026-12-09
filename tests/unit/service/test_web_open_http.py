@@ -640,14 +640,47 @@ async def _open_origin(opened: Opened, port: int, path: str) -> HttpItem:
     )
 
 
-async def test_origin_non_html_503_marked_in_its_body_is_a_challenge_and_not_retried(opened: Opened) -> None:
+QUOTED_MARKUP = b'To test it, serve:\n\n```html\n<div id="px-captcha"></div>\n```\n'
+
+
+@pytest.mark.parametrize("media_type", ["text/markdown", "text/plain; charset=utf-8"])
+async def test_origin_text_page_quoting_challenge_markup_is_published_without_a_challenge(
+    opened: Opened, media_type: str
+) -> None:
     with plain_fixture_server() as origin:
-        origin.routes.responses["/held"] = (503, [("Content-Type", "text/plain")], b'<div class="px-captcha"></div>')
+        origin.routes.responses["/notes"] = (200, [("Content-Type", media_type)], QUOTED_MARKUP)
+        http = await _open_origin(opened, origin.port, "/notes")
+    assert http.challenge == ()
+    item = await opened.keep(http)
+    assert item["status"] == "completed"
+    assert item["issues"] == []
+    assert len(item["retrieval"]["artifacts"]) == 1
+    conditions = _capture(item).get("retrieval_conditions", [])
+    assert not any(condition.startswith("challenge_") for condition in conditions)
+
+
+async def test_origin_text_503_quoting_challenge_markup_is_retried_and_not_a_challenge(opened: Opened) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/busy"] = (503, [("Content-Type", "text/plain")], QUOTED_MARKUP)
+        http = await _open_origin(opened, origin.port, "/busy")
+        attempts = sum(1 for seen in origin.routes.seen if seen.path == "/busy")
+    assert attempts == 3
+    assert http.challenge == ()
+    item = await opened.keep(http)
+    assert item["status"] == "partial"
+    assert _capture(item)["retrieval_conditions"] == ["retried:2"]
+
+
+@pytest.mark.parametrize("headers", [[("Content-Type", "text/html")], [("Content-Type", "application/xhtml+xml")], []])
+async def test_origin_503_marked_in_a_markup_or_untyped_body_is_a_challenge_and_not_retried(
+    opened: Opened, headers: list[tuple[str, str]]
+) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/held"] = (503, headers, b'<html><body><div id="px-captcha"></div></body></html>')
         http = await _open_origin(opened, origin.port, "/held")
         attempts = sum(1 for seen in origin.routes.seen if seen.path == "/held")
     assert attempts == 1
     assert http.status == 503
-    assert http.signals is None
     assert http.challenge == ("perimeterx.captcha",)
     discard_http(http)
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from grenslan.retrieval.challenges import CHALLENGE_MARKERS_VERSION, detect_challenge
+import pytest
+
+from grenslan.retrieval.challenges import CHALLENGE_MARKERS_VERSION, body_may_hold_markers, detect_challenge
 
 LIMIT = 65536
 
@@ -101,3 +103,22 @@ def test_invalid_utf8_and_cut_mid_tag_do_not_raise() -> None:
 def test_bogus_charset_and_empty_body() -> None:
     assert _detect('<meta charset="nope"><div id="px-captcha"></div>') == ("perimeterx.captcha",)
     assert detect_challenge({}, b"", limit=10) == ()
+
+
+@pytest.mark.parametrize(
+    ("content_type", "markup"),
+    [
+        ("text/html", True),
+        ("Text/HTML; charset=utf-8", True),
+        ("application/xhtml+xml", True),
+        (None, True),
+        ("", True),
+        ("not a media type", True),
+        ("text/plain", False),
+        ("text/markdown; charset=utf-8", False),
+        ("application/javascript", False),
+        ("application/json", False),
+    ],
+)
+def test_only_a_markup_or_untyped_body_is_read_for_markers(content_type: str | None, markup: bool) -> None:
+    assert body_may_hold_markers(content_type) is markup

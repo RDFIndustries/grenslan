@@ -57,7 +57,7 @@ from grenslan.config.retrieval_settings import RetrievalSettings, retrieval_sett
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
-from grenslan.retrieval.challenges import detect_challenge
+from grenslan.retrieval.challenges import body_may_hold_markers, detect_challenge
 from grenslan.retrieval.html_signals import HtmlSignals, inspect_html
 from grenslan.retrieval.invoke import RetrievalAnswer, retrieve
 from grenslan.retrieval.staging import RequestStaging
@@ -165,23 +165,25 @@ def _inspect(
     limit: int,
     html: bool,
     refused_prefix: bytes | None = None,
+    content_type: str | None = None,
 ) -> tuple[HtmlSignals | None, tuple[str, ...]]:
     """Signals and challenge markers over at most ``limit`` bytes of the staged original (blocking).
 
-    Challenge markers are looked for in the headers and in the original's prefix whatever its media type, as the
-    provider does before a retry (TC-063); signals are read only from an HTML original. A refused response has no
-    original; its markers are looked for in the headers and ``refused_prefix``, the in-memory prefix of its body,
-    and it has no signals.
+    Challenge markers are looked for in the headers whatever the media type, and in the body only when its
+    reported ``content_type`` may hold them (``body_may_hold_markers``), as the provider does before a retry
+    (TC-063); signals are read only from an HTML original. A refused response has no original; its body markers
+    are looked for in ``refused_prefix``, the in-memory prefix of its body, and it has no signals.
     """
+    markup = body_may_hold_markers(content_type)
     if refused_prefix is not None:
-        return None, detect_challenge(headers, refused_prefix, limit=limit)
+        return None, detect_challenge(headers, refused_prefix if markup else None, limit=limit)
     body: bytes | None = None
-    if original is not None:
+    if original is not None and (html or markup):
         with staging.open(original.handle) as stream:
             # One byte more than the window tells the parsers whether the document was cut.
             body = stream.read(limit + 1)
     signals = inspect_html(body, limit=limit) if html and body is not None else None
-    return signals, detect_challenge(headers, body, limit=limit)
+    return signals, detect_challenge(headers, body if markup else None, limit=limit)
 
 
 async def open_http(
@@ -235,7 +237,14 @@ async def open_http(
         media_type = original.media_type if original is not None else None
         html = media_type is not None and media_type.split(";", 1)[0].strip().lower() in _HTML_TYPES
         signals, challenge = await anyio.to_thread.run_sync(
-            _inspect, staging, original, _headers(result), settings.auto_render_inspect_bytes, html, refused_prefix
+            _inspect,
+            staging,
+            original,
+            _headers(result),
+            settings.auto_render_inspect_bytes,
+            html,
+            refused_prefix,
+            result.reported_media_type,
         )
     except BaseException:
         # Cancelled or failed while inspecting: no caller will hold this item, so its bytes are released here.
