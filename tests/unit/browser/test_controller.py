@@ -1373,12 +1373,12 @@ async def test_signal_headers_are_read_after_a_readiness_timeout_alongside_the_t
     page = await first_page(controller, browser)
     page.status = 403
     page.response_headers = {"cf-mitigated": "challenge"}
-    page.response_delay = 0.07
-    page.title_delay = 0.07
+    page.response_delay = 0.12
+    page.title_delay = 0.12
     page.title_text = "Just a moment"
     page.readiness_failure = PlaywrightTimeoutError("Timeout exceeded.")
-    page.readiness_delay = 0.9
-    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "selector", "#never"), execution(1.0))
+    page.readiness_delay = 1.8
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "selector", "#never"), execution(2.0))
     assert (result.outcome, codes(result)) == ("partial", ["timeout"])
     assert result.value is not None
     assert result.value.signal_headers == (("cf-mitigated", "challenge"),)
