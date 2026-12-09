@@ -32,6 +32,7 @@ a page without frames or open shadow roots and with no other omission is
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import dataclasses
 import hashlib
@@ -46,7 +47,7 @@ from typing import Any
 import pytest
 from deployment_fixtures import Deployment
 from test_browser_provider import FORBIDDEN, ORIGIN, PORT, Lab, browser_settings, in_lab, lab_secrets
-from web_open_fixtures import LARGE_BYTES, NOT_FOUND, SCRIPTED, STATIC, install
+from web_open_fixtures import HEADER_ONLY, LARGE_BYTES, NOT_FOUND, SCRIPTED, STATIC, install
 
 from grenslan.browser import provider as browser_provider
 from grenslan.browser.provider import BrowserProvider
@@ -79,6 +80,8 @@ CALLERS = {
 }
 RETRIEVAL_CAPABILITIES = ("browser.render", "browser.challenge", "web_open.auto_render")
 CHALLENGE_RECORD = ["challenge_encountered", "challenge_not_cleared"]
+# Longer than the one-second origin hold of ``/rate-limited-short``, so a later item starts with its origin free.
+HOLD_PASSED_S = 1.5
 
 
 def token(caller: str) -> str:
@@ -238,6 +241,10 @@ class Gate:
 
     def count(self, path: str) -> int:
         return self.lab.count(path)
+
+    def arrivals(self, path: str) -> list[float]:
+        """The ``time.monotonic()`` at which the fixture read each request for ``path``, in order."""
+        return [request.received for request in self.lab.server.routes.seen if request.path == path]
 
 
 @asynccontextmanager
@@ -931,6 +938,56 @@ def test_a_challenge_wait_the_deadline_ends_is_a_timeout() -> None:
     assert result["seconds"] < 6 + 6, result["seconds"]
 
 
+@pytest.mark.gate("R-G03")
+def test_a_render_whose_document_carries_a_challenge_header_is_not_reloaded_or_published() -> None:
+    """A 503 marked only by its ``cf-mitigated: challenge`` header, whose page has no structural marker, rendered on
+    ``route: browser`` under ``allow_passive`` for a caller holding ``browser_challenge`` who asks for ``pass``: the
+    challenge cannot be seen to clear, so the item fails ``access_restricted`` at once as a challenge that did not
+    clear, with the challenge record and no artifact. The 503 is not reloaded, whatever the retry limit, and the page
+    is never published, even with every layer allowing the challenge to be passed."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        settings = {"challenges": "allow_passive", "challenge_wait_ms": 30_000}
+        async with deployed(lab, retrieval=settings) as gate:
+            capabilities = await gate.capabilities("challenger")
+            published = gate.published()
+            before = gate.sessions()
+            started = time.monotonic()
+            rendered = await gate.open(
+                "challenger", url=f"{ORIGIN}/challenge-header-plain", route="browser", challenges="pass", via="mcp"
+            )
+            return {
+                "capabilities": capabilities,
+                "rendered": rendered,
+                "seconds": time.monotonic() - started,
+                "sessions": gate.sessions() - before,
+                "published": gate.published() - published,
+                "requests": gate.count("/challenge-header-plain"),
+            }
+
+    result = in_lab(scenario)
+    # The page itself carries nothing detection reads: the challenge is in the response header only.
+    assert detect_challenge({}, HEADER_ONLY, limit=len(HEADER_ONLY)) == ()
+    assert result["capabilities"]["browser.challenge"] == "enabled"
+    envelope = result["rendered"]
+    assert envelope["status"] == "failed", envelope
+    item = item_of(envelope)
+    assert item["status"] == "failed"
+    assert item["issues"] == [
+        ("access_restricted", "the page presented an access challenge that did not clear within the wait")
+    ]
+    assert item["method"] == "browser"
+    assert item["capture"]["browser"]["browser_session_id"].startswith("bs_")
+    assert item["conditions"] == CHALLENGE_RECORD
+    assert item["artifacts"] == []
+    assert item["content"] == []
+    assert result["published"] == 0
+    assert result["sessions"] == 1
+    # One document request: the challenge page is neither reloaded for its 503 nor waited on.
+    assert result["requests"] == 1
+    assert result["seconds"] < 15, result["seconds"]
+
+
 # R-G04: batches, partial failures and the shared budget
 
 
@@ -1270,16 +1327,19 @@ def test_a_long_retry_after_is_returned_not_waited() -> None:
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         async with deployed(lab) as gate:
-            started = time.monotonic()
-            long = await gate.open("plain", url=f"{ORIGIN}/rate-limited-long", route="http")
-            long_seconds = time.monotonic() - started
+            # Each final 429 holds the origin for its Retry-After (TC-062), so the one-hour answer comes last and the
+            # one-hour item starts only once the one-second hold has ended.
             started = time.monotonic()
             short = await gate.open("plain", url=f"{ORIGIN}/rate-limited-short", route="http", via="mcp")
+            short_seconds = time.monotonic() - started
+            await asyncio.sleep(HOLD_PASSED_S)
+            started = time.monotonic()
+            long = await gate.open("plain", url=f"{ORIGIN}/rate-limited-long", route="http")
             return {
                 "long": long,
                 "short": short,
-                "long_seconds": long_seconds,
-                "short_seconds": time.monotonic() - started,
+                "long_seconds": time.monotonic() - started,
+                "short_seconds": short_seconds,
                 "requests": {path: gate.count(path) for path in ("/rate-limited-long", "/rate-limited-short")},
             }
 
@@ -1312,14 +1372,15 @@ def test_a_rate_limited_render_keeps_the_page_and_its_retry_after() -> None:
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         async with deployed(lab) as gate:
+            # As over HTTP, the one-hour answer would hold the origin, so it comes last, after the one-second hold.
+            short = await gate.open("renderer", url=f"{ORIGIN}/rate-limited-short", route="browser", via="mcp")
+            await asyncio.sleep(HOLD_PASSED_S)
             started = time.monotonic()
             long = await gate.open("renderer", url=f"{ORIGIN}/rate-limited-long", route="browser")
-            long_seconds = time.monotonic() - started
-            short = await gate.open("renderer", url=f"{ORIGIN}/rate-limited-short", route="browser", via="mcp")
             return {
                 "long": long,
                 "short": short,
-                "long_seconds": long_seconds,
+                "long_seconds": time.monotonic() - started,
                 "requests": {path: gate.count(path) for path in ("/rate-limited-long", "/rate-limited-short")},
             }
 
@@ -1337,6 +1398,71 @@ def test_a_rate_limited_render_keeps_the_page_and_its_retry_after() -> None:
         assert [artifact["media_type"] for artifact in item["artifacts"]] == ["text/html"]
     assert result["long_seconds"] < 20, result["long_seconds"]
     assert result["requests"] == {"/rate-limited-long": 1, "/rate-limited-short": 3}
+
+
+@pytest.mark.gate("R-G04")
+def test_a_second_application_waits_for_an_origin_hold() -> None:
+    """A final 429 with ``Retry-After: 4`` answered to one application, whose three-second deadline leaves no room
+    for a retry, holds its origin for every application of the service. A second application opening another page of
+    that origin at once, with a deadline longer than the hold, waits for it: its request reaches the source only after
+    the hold has ended and its capture records ``origin_hold_waited``. With a deadline shorter than the hold, it is
+    answered at once with a retryable ``rate_limited`` issue carrying the hold's remaining time, and no request of it
+    reaches the source. The four-second hold leaves each later call seconds to reach its hold check."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with deployed(lab) as gate:
+            # ``plain`` and ``renderer`` are different applications (app-plain and app-renderer).
+            limited = f"{ORIGIN}/rate-limited-mid"
+            first = await gate.open("plain", url=limited, route="http", execution={"timeout_ms": 3_000})
+            waited = await gate.open(
+                "renderer", url=f"{ORIGIN}/static", route="http", execution={"timeout_ms": 20_000}, via="mcp"
+            )
+            second = await gate.open("plain", url=limited, route="http", execution={"timeout_ms": 3_000})
+            started = time.monotonic()
+            refused = await gate.open("renderer", url=f"{ORIGIN}/cleared", route="http", execution={"timeout_ms": 400})
+            return {
+                "first": first,
+                "waited": waited,
+                "second": second,
+                "refused": refused,
+                "refused_seconds": time.monotonic() - started,
+                "held": gate.arrivals("/rate-limited-mid"),
+                "static": gate.arrivals("/static"),
+                "cleared": gate.count("/cleared"),
+            }
+
+    result = in_lab(scenario)
+    for name in ("first", "second"):
+        item = item_of(result[name])
+        assert item["issues"] == [("rate_limited", "the source is limiting the rate of requests")], (name, item)
+        assert item["retry_after_ms"] == [4000], (name, item)
+    # No retry fits either application-A item's deadline, so each is one request.
+    held = result["held"]
+    assert len(held) == 2, held
+
+    waited = item_of(result["waited"])
+    assert result["waited"]["status"] == "completed", result["waited"]
+    assert waited["status"] == "completed"
+    assert waited["issues"] == []
+    assert waited["method"] == "http"
+    assert waited["conditions"] == ["origin_hold_waited"]
+    (artifact,) = waited["artifacts"]
+    assert artifact["sha256"] == sha256(STATIC)
+    # The hold starts once the 429 has been read, after the source saw its request, and lasts four seconds.
+    (static,) = result["static"]
+    assert held[0] + 4.0 <= static < held[0] + 10.0, (held, static)
+    assert static < held[1], (held, static)
+
+    refused = item_of(result["refused"])
+    assert result["refused"]["status"] == "failed", result["refused"]
+    assert refused["status"] == "failed"
+    assert refused["issues"] == [("rate_limited", "the origin asked for a pause before further requests")]
+    assert [issue["retryable"] for issue in result["refused"]["result"]["items"][0]["issues"]] == [True]
+    (remaining,) = refused["retry_after_ms"]
+    assert 1 <= remaining <= 4000, remaining
+    assert refused["artifacts"] == []
+    assert result["cleared"] == 0
+    assert result["refused_seconds"] < 5, result["refused_seconds"]
 
 
 @pytest.mark.gate("R-G04")

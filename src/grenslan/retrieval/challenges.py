@@ -16,12 +16,17 @@ marker is added, removed or altered.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from html.parser import HTMLParser
 
 from grenslan.retrieval.html_signals import decode_prefix
 
 CHALLENGE_MARKERS_VERSION = "1"
+
+# Every response header name ``detect_challenge`` reads, lower-case.
+CHALLENGE_SIGNAL_HEADERS = frozenset({"cf-mitigated"})
+# The longest header value reported as a signal header.
+SIGNAL_HEADER_VALUE_LIMIT = 1024
 
 _CLOUDFLARE_PLATFORM = "/cdn-cgi/challenge-platform/"
 # The declared types a browser renders as a page. ``unknown/unknown`` and
@@ -77,6 +82,36 @@ def _structure(body: bytes | None, limit: int) -> _Structure:
     parsed.feed(decode_prefix(window, complete=len(window) == len(body)))
     parsed.close()
     return parsed
+
+
+def is_signal_header_value(value: object) -> bool:
+    """Whether ``value`` is a string short enough, and free of control characters, to report as a signal header."""
+    return (
+        isinstance(value, str)
+        and len(value) <= SIGNAL_HEADER_VALUE_LIMIT
+        and not any(ord(character) < 0x20 or ord(character) == 0x7F for character in value)
+    )
+
+
+def signal_header_values(headers: Sequence[tuple[str, str]]) -> tuple[tuple[str, str], ...]:
+    """The challenge signal headers of a response, as (name, value) pairs sorted by name.
+
+    Names are lower-cased and only those in ``CHALLENGE_SIGNAL_HEADERS`` are kept. Of a repeated header the first
+    value that carries a challenge marker is kept, else the first value, so a marker in any value is seen. A value
+    over ``SIGNAL_HEADER_VALUE_LIMIT`` characters or holding a control character is omitted.
+    """
+    values: dict[str, list[str]] = {}
+    for name, value in headers:
+        lowered = name.lower()
+        if lowered in CHALLENGE_SIGNAL_HEADERS:
+            values.setdefault(lowered, []).append(value)
+    kept: dict[str, str] = {}
+    for name, candidates in values.items():
+        marked = (value for value in candidates if detect_challenge({name: value}, None, limit=0))
+        value = next(marked, candidates[0])
+        if is_signal_header_value(value):
+            kept[name] = value
+    return tuple(sorted(kept.items()))
 
 
 def detect_challenge(headers: Mapping[str, str], body: bytes | None, *, limit: int) -> tuple[str, ...]:

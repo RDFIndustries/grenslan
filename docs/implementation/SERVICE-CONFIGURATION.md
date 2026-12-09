@@ -286,6 +286,8 @@ The optional `retrieval` section of the provider file holds the operator setting
 | `retrieval.auto_render_inspect_bytes` | integer | 1048576 | 1024 | The leading bytes of a direct HTTP original that are inspected for the auto rule and for challenge markers. |
 | `retrieval.challenges` | `refuse`, `allow_passive` or `allow_checkbox` | `refuse` | — | The bot-detection challenge policy (AD-436). `refuse`: a detected challenge ends the item `access_restricted`. `allow_passive`: a browser render may wait for a check to clear itself, for a caller that holds `browser_challenge` and asks for `challenges: pass`. `allow_checkbox`: accepted, and treated as `allow_passive`; nothing is clicked. |
 | `retrieval.challenge_wait_ms` | integer | 10000 | 0 | The longest wait, within the item's deadline, for a challenge to clear itself under `allow_passive`. |
+| `retrieval.max_origin_hold_ms` | integer | 600000 | 0 | The longest time a 429 or 503 response's Retry-After holds its origin for every `web_open` retrieval of the service process, on both routes and for every application (TC-062). A held origin is not requested until the hold ends: an item waits for it when the wait leaves the retry reserve before its deadline, and otherwise fails `rate_limited` with `retry_after_ms` and sends no request. A longer Retry-After still governs the item that received it. One application's request can hold an origin for every other application for up to this long; lower it in deployments whose applications do not trust each other. `0` turns origin holds off. |
+| `retrieval.max_origin_holds` | integer | 4096 | 0 | The most origins held at once, kept in memory only. When the table is full, the hold ending soonest is evicted. `0` turns origin holds off. |
 
 ```yaml
 retrieval:
@@ -296,6 +298,8 @@ retrieval:
   auto_render_inspect_bytes: 1048576
   challenges: refuse
   challenge_wait_ms: 10000
+  max_origin_hold_ms: 600000
+  max_origin_holds: 4096
 ```
 
 **Permissions.** `web_open` uses direct HTTP only, unless the caller also holds `browser_render`: it is needed for `route: browser`, for `render: true` and for the escalation of `route: auto`. Proceeding through a challenge also needs `browser_challenge`. Both are granted in `credentials.*.permissions` (or by an OAuth scope mapping), are implied by no other permission, and are allowed by the `advanced` and `full` profiles and by a custom profile that lists them. A browser render also needs an enabled browser provider (§7c-1). `capabilities_get` reports `browser.render`, `browser.challenge` and `web_open.auto_render` for the calling credential.

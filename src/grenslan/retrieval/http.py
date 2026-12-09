@@ -29,6 +29,14 @@ marker. A retried response stages nothing; its bytes are still charged to
 the download allowance. A retry restarts from the requested URL, so
 redirects and the network scope apply again.
 
+Given the core's origin gate (``context.origin_gate``), the provider asks it
+before every attempt whether the requested URL's origin is held (TC-062,
+PC-067). It waits when the gate waits and records ``origin_hold_waited``;
+when the hold outlasts the deadline less the reserve, it sends nothing and
+answers ``rate_limited`` without a value. For a 429 or 503 with a usable
+Retry-After that it is about to retry, it holds the origin of that response's
+URL after redirects; the hold for the response it answers is the core's.
+
 The provider sends no credentials. Diagnostics carry the URL with its
 userinfo removed and its query values redacted, and never headers, cookies
 or bodies.
@@ -73,9 +81,11 @@ from grenslan.providers.contract import (
 )
 from grenslan.providers.registry import ConfigurationProblem, Implementation, InstanceSettings
 from grenslan.retrieval.challenges import body_may_hold_markers, detect_challenge
+from grenslan.retrieval.holds import ORIGIN_HOLD_MESSAGE, ORIGIN_HOLD_WAITED
 from grenslan.retrieval.staging import StagingLimit
 from grenslan.retrieval.status import (
     DEFAULT_INSPECT_BYTES,
+    HOLD_STATUSES,
     MIN_RETRY_RESERVE_S,
     REFUSED_BODY_STATUSES,
     RETRYABLE_STATUSES,
@@ -371,16 +381,37 @@ class DirectHttpProvider:
     async def _attempts(
         self, request: RetrievalRequest, context: ProviderExecutionContext
     ) -> ProviderResult[RetrievalResult]:
+        gate = context.origin_gate
         retries = 0
+        waited = False
+        reserve = MIN_RETRY_RESERVE_S
         while True:
-            remaining = context.deadline_monotonic - time.monotonic()
+            if context.deadline_monotonic - time.monotonic() <= 0:
+                return _failed("timed_out", "timeout", _FAILURES["timeout"][1], retryable=True)
+            if gate is not None:
+                admission = await gate.admit(
+                    request.url, deadline_monotonic=context.deadline_monotonic, reserve_s=reserve
+                )
+                if not admission.admitted:
+                    _logger.info("direct retrieval of %s: the origin is held", redact_url(request.url))
+                    return _failed(
+                        "failed",
+                        "rate_limited",
+                        ORIGIN_HOLD_MESSAGE,
+                        retryable=True,
+                        retry_after_ms=admission.retry_after_ms,
+                    )
+                waited = waited or admission.waited
+            started = time.monotonic()
+            remaining = context.deadline_monotonic - started
             if remaining <= 0:
                 return _failed("timed_out", "timeout", _FAILURES["timeout"][1], retryable=True)
             may_retry = retries < context.limits.max_retries
             answer = await self._once(request, context, remaining, attempt=retries, may_retry=may_retry)
             if not isinstance(answer, float):
-                return _with_retries(answer, retries)
+                return _with_conditions(answer, retries, waited=waited)
             pause = answer
+            reserve = max(MIN_RETRY_RESERVE_S, time.monotonic() - started)
             _logger.debug("direct retrieval of %s: retry %d in %.3f s", redact_url(request.url), retries + 1, pause)
             retries += 1
             with anyio.move_on_after(context.deadline_monotonic - time.monotonic()):
@@ -419,6 +450,10 @@ class DirectHttpProvider:
                     # The read took time: the pause must still end before the deadline.
                     pause = _fitting_pause(attempt, retry_after, deadline, started)
                     if pause is not None:
+                        gate = context.origin_gate
+                        if gate is not None and retry_after is not None and status in HOLD_STATUSES:
+                            # The pause already waits the time asked for, so this hold does not delay the retry.
+                            gate.hold(head.url, retry_after)
                         return _Body(retry_in_s=pause)
                 if not refused:
                     staged = await context.resources.stage(_replayed(read, chunks), _media_type(head))
@@ -567,12 +602,14 @@ class DirectHttpProvider:
         )
 
 
-def _with_retries(result: ProviderResult[RetrievalResult], retries: int) -> ProviderResult[RetrievalResult]:
-    """``result`` with ``retried:<n>`` among its retrieval conditions when it came after retries."""
-    if retries < 1 or result.value is None:
+def _with_conditions(
+    result: ProviderResult[RetrievalResult], retries: int, *, waited: bool
+) -> ProviderResult[RetrievalResult]:
+    """``result`` with ``retried:<n>`` after retries, then ``origin_hold_waited`` when an attempt waited for a hold."""
+    added = ((retried_condition(retries),) if retries >= 1 else ()) + ((ORIGIN_HOLD_WAITED,) if waited else ())
+    if not added or result.value is None:
         return result
-    conditions = (*result.value.retrieval_conditions, retried_condition(retries))
-    value = dataclasses.replace(result.value, retrieval_conditions=conditions)
+    value = dataclasses.replace(result.value, retrieval_conditions=(*result.value.retrieval_conditions, *added))
     return dataclasses.replace(result, value=value)
 
 

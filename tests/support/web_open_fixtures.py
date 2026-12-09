@@ -19,15 +19,19 @@ without reproducing a real interstitial.
 - ``/marked-403``: a 403 with ``cf-mitigated: challenge`` whose page, after a
   short delay, loads ``/cleared`` (a 200 article), as a challenge service
   does once its check passes; its body carries the element marker too.
+- ``/challenge-header-plain``: a 503 marked only by ``cf-mitigated: challenge``,
+  whose page is plain HTML with no structural marker, so the challenge can be
+  seen only in the document response's headers.
 - ``/body-challenge-403``: a 403 marked only in its body, by a PerimeterX
   element ``px-captcha``, with no challenge header, whose page loads
   ``/cleared`` after a short delay as ``/marked-403`` does; the direct route
   sees the marker only in the refused body's inspection prefix.
 - ``/plain-403``, ``/plain-503``, ``/unauthorized`` (401), ``/rate-limited``
   (429 with ``Retry-After: 7``): refusals and outages with no challenge marker.
-- ``/rate-limited-short`` and ``/rate-limited-long``: a 429 with
-  ``Retry-After: 1``, which fits a call's deadline, and with
-  ``Retry-After: 3600``, which does not.
+- ``/rate-limited-short``, ``/rate-limited-mid`` and ``/rate-limited-long``:
+  a 429 with ``Retry-After: 1``, which fits a call's deadline, with
+  ``Retry-After: 4``, which fits a long one, and with ``Retry-After: 3600``,
+  which does not.
 - ``/flaky-503``: a 503 the first time each full path, query included, is
   requested, and the static article after that, so a URL with its own query
   starts flaky in any test.
@@ -105,6 +109,9 @@ BODY_MARKED = b"""<!doctype html><title>Access check</title><body>
 setTimeout(() => { location.replace('/cleared'); }, 1500);
 </script></body>"""
 
+# A page with no structural marker, served under a challenge header; nothing on it can be seen to clear.
+HEADER_ONLY = b"<!doctype html><title>One moment</title><body><p>Your request is being checked.</p></body>"
+
 PLAIN_REFUSAL = b"<!doctype html><title>Forbidden</title><body><p>Access to this page is not allowed.</p></body>"
 OUTAGE = b"<!doctype html><title>Unavailable</title><body><p>The service is down for maintenance.</p></body>"
 BAD_GATEWAY = b"<!doctype html><title>Bad gateway</title><body><p>The upstream server did not answer.</p></body>"
@@ -125,8 +132,10 @@ PAGES: dict[str, tuple[int, list[tuple[str, str]], bytes]] = {
     "/unauthorized": (401, [*HTML, ("WWW-Authenticate", 'Basic realm="fixture"')], PLAIN_REFUSAL),
     "/rate-limited": (429, [*HTML, ("Retry-After", "7")], PLAIN_REFUSAL),
     "/rate-limited-short": (429, [*HTML, ("Retry-After", "1")], PLAIN_REFUSAL),
+    "/rate-limited-mid": (429, [*HTML, ("Retry-After", "4")], PLAIN_REFUSAL),
     "/rate-limited-long": (429, [*HTML, ("Retry-After", "3600")], PLAIN_REFUSAL),
     "/body-challenge-403": (403, HTML, BODY_MARKED),
+    "/challenge-header-plain": (503, MARKED, HEADER_ONLY),
     "/always-502": (502, HTML, BAD_GATEWAY),
     "/missing": (404, HTML, NOT_FOUND),
     "/empty": (200, [("Content-Type", "text/plain")], b""),

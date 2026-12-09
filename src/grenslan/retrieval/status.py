@@ -16,6 +16,8 @@ from grenslan.providers.contract import Issue, IssueCode
 
 RETRYABLE_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
 REFUSED_BODY_STATUSES = frozenset({401, 403, 407, 429})
+# Statuses whose usable Retry-After holds the response's origin, when no challenge marker was detected (TC-062).
+HOLD_STATUSES = frozenset({429, 503})
 DEFAULT_INSPECT_BYTES = 65536
 
 BACKOFF_BASE_S = 0.25

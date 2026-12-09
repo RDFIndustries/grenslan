@@ -211,6 +211,22 @@ class DownloadAccess(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class HoldAdmission:
+    admitted: bool
+    # True when the origin was held and the gate waited until the hold ended.
+    waited: bool = False
+    # Set only when not admitted: the time until the hold ends, in milliseconds rounded up, at least 1.
+    retry_after_ms: int | None = None
+
+
+class OriginGate(Protocol):
+    """The core's origin holds (TC-062, PC-067), shared by every web_open retrieval of the process."""
+
+    async def admit(self, url: str, *, deadline_monotonic: float, reserve_s: float) -> HoldAdmission: ...
+    def hold(self, url: str, retry_after_ms: int) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
 class ProviderExecutionContext:
     request_id: Identifier
     operation_id: Identifier | None
@@ -225,6 +241,8 @@ class ProviderExecutionContext:
     network_scope_id: Identifier
     disclosure_scope_id: Identifier
     credential_ref: Identifier | None = None
+    # Set by the core for web_open retrievals; None means no origin holds are checked or created.
+    origin_gate: OriginGate | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -518,6 +536,9 @@ class BrowserPage:
     downloads: tuple[BrowserDownload, ...] = ()
     http_status: int | None = None
     retry_after_ms: int | None = None
+    # The document response's values of the headers named by CHALLENGE_SIGNAL_HEADERS: (name, value) pairs,
+    # lower-case names, at most one pair per name, sorted by name.
+    signal_headers: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

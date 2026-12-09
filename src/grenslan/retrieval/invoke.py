@@ -99,8 +99,12 @@ async def retrieve(
     budget: tuple[str, InvocationBudget],
     staging: RequestStaging,
     clock: Callable[[], float] = time.monotonic,
+    origin_gate: pc.OriginGate | None = None,
 ) -> RetrievalAnswer:
-    """Run ``provider_id`` for ``request`` within ``timeout`` seconds and verify its answer."""
+    """Run ``provider_id`` for ``request`` within ``timeout`` seconds and verify its answer.
+
+    ``origin_gate`` is passed to the provider in its context: the origin holds a ``web_open`` retrieval obeys.
+    """
     try:
         provider = providers.provider(provider_id)
     except LookupError:
@@ -121,6 +125,7 @@ async def retrieve(
         cancellation=cancellation,
         network_scope_id=provider_id,
         disclosure_scope_id=provider_id,
+        origin_gate=origin_gate,
     )
     answer: RetrievalAnswer | None = None
     with anyio.move_on_after(seconds):

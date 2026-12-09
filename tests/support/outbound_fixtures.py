@@ -24,10 +24,13 @@ from tls_fixtures import TlsMaterial
 
 @dataclass
 class SeenRequest:
+    """A request the server read; ``received`` is the ``time.monotonic()`` at which it was read."""
+
     method: str
     path: str
     headers: dict[str, str]
     body: bytes
+    received: float = field(default_factory=time.monotonic)
 
 
 Generated = tuple[int, list[tuple[str, str]], int, Iterable[bytes]]

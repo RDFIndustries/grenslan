@@ -42,6 +42,7 @@ from grenslan.network.backend import system_resolver
 from grenslan.providers import contract as pc
 from grenslan.providers.registry import Implementation, ImplementationRegistry, InstanceSettings
 from grenslan.providers.runtime import ProviderSet
+from grenslan.retrieval.holds import ORIGIN_HOLD_MESSAGE, OriginHolds
 from grenslan.search.cursors import Owner
 from grenslan.service import browser_sessions
 from grenslan.service import web_open as web_open_module
@@ -144,6 +145,7 @@ class Page:
     delay: float = 0.0
     prefix: bytes | None = None
     conditions: tuple[str, ...] = ()
+    retry_after_ms: int | None = None
 
 
 @dataclass
@@ -190,6 +192,7 @@ class Site:
                 safe_metadata=page.metadata,
                 retrieval_conditions=page.conditions,
                 inspection_prefix=page.prefix,
+                retry_after_ms=page.retry_after_ms,
             )
             return pc.ProviderResult(page.outcome, value, page.issues)  # type: ignore[arg-type]
         finally:
@@ -280,6 +283,7 @@ async def rig(
     profile: str = "full",
     with_browser: bool = True,
     reach: Reach | None = None,
+    holds: OriginHolds | None = None,
 ) -> AsyncIterator[Rig]:
     browser = PageBrowser()
     site = Site()
@@ -296,6 +300,7 @@ async def rig(
         config=config,
         profile=profile_tools(profile),
         staging_root=tmp_path,
+        holds=holds,
     )
     try:
         yield Rig(browser, site, sessions, artifacts, handler, providers)
@@ -670,6 +675,43 @@ async def test_marked_429_keeps_its_own_issue(tmp_path: Path) -> None:
         (item,) = items(outcome)
         assert codes(item) == ["rate_limited"]
         assert conditions(item) == ["challenge_encountered", "challenge_not_cleared"]
+
+
+async def test_an_escalated_render_obeys_the_hold_an_http_429_created(tmp_path: Path) -> None:
+    """A 429 with a Retry-After answered over HTTP holds its origin; a later ``auto`` item there escalated to a
+    render waits the hold out before navigating, or answers ``rate_limited`` without navigating when the hold
+    outlasts its deadline (TC-062)."""
+    holds = OriginHolds(max_hold_ms=600_000, max_entries=16)
+    limited = "https://example.org/limited"
+    async with rig(tmp_path, holds=holds) as r:
+        r.site.pages[limited] = Page(b"slow down", status=429, media_type="text/plain", retry_after_ms=800)
+        r.site.pages[SHELL_URL] = Page(SHELL)
+        (first,) = items(await r.open(url=limited))
+        assert codes(first) == ["rate_limited"]
+        remaining = holds.remaining_s(SHELL_URL)
+        assert 0.0 < remaining <= 0.8
+        started = time.monotonic()
+        (waited,) = items(await r.open(url=SHELL_URL))
+        assert time.monotonic() - started >= remaining - 0.05
+        assert waited["status"] == "completed", waited
+        assert waited["retrieval"]["capture"]["method"] == "browser"
+        assert conditions(waited) == ["auto_escalated:script_shell", "origin_hold_waited"]
+        assert len(r.browser.navigations) == 1
+
+        r.site.pages[limited] = Page(b"slow down", status=429, media_type="text/plain", retry_after_ms=30_000)
+        await r.open(url=limited)
+        published = r.published()
+        started = time.monotonic()
+        (refused,) = items(await r.open(url=SHELL_URL, execution={"timeout_ms": 5000}))
+        assert time.monotonic() - started < 2.0
+        assert len(r.browser.navigations) == 1
+        assert refused["status"] == "failed"
+        assert "retrieval" not in refused
+        (issue,) = refused["issues"]
+        assert (issue["code"], issue["message"], issue["retryable"]) == ("rate_limited", ORIGIN_HOLD_MESSAGE, True)
+        assert 25_000 < issue["retry_after_ms"] <= 30_000
+        assert r.published() == published
+        r.nothing_open()
 
 
 async def test_404_page_is_published_and_partial(tmp_path: Path) -> None:

@@ -963,6 +963,18 @@
           "minimum": 0,
           "default": 10000,
           "description": "Longest wait, within the item's deadline, for a challenge to clear itself under allow_passive."
+        },
+        "max_origin_hold_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 600000,
+          "description": "Longest time a 429 or 503 Retry-After holds its origin for every web_open retrieval of the process (TC-062). A longer Retry-After still governs the item that received it. 0 turns origin holds off."
+        },
+        "max_origin_holds": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 4096,
+          "description": "Most origins held at once; when the table is full the hold ending soonest is evicted (TC-062). 0 turns origin holds off."
         }
       },
       "additionalProperties": false

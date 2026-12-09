@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import inspect
 import secrets
 import threading
 import time
@@ -43,6 +44,7 @@ from grenslan.network.backend import system_resolver
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
 from grenslan.retrieval import status
+from grenslan.retrieval.holds import ORIGIN_HOLD_MESSAGE, OriginHolds
 from grenslan.search.cursors import Owner
 from grenslan.service import browser_sessions
 from grenslan.service.artifacts import ARTIFACT_TOOL
@@ -81,6 +83,7 @@ class RenderingBrowser(FakeBrowser):
     has no page. ``after_observe`` runs after each observation has staged its outputs. ``navigate_issues`` are
     added to every navigation's answer, which is then partial. ``undetermined`` sets every observation's
     ``shadow_roots_undetermined``. ``statuses``, while it lasts, gives each navigation in turn its ``http_status``.
+    ``navigated_at`` records when each navigation started.
     """
 
     def __init__(self) -> None:
@@ -93,10 +96,12 @@ class RenderingBrowser(FakeBrowser):
         self.navigate_issues: tuple[pc.Issue, ...] = ()
         self.undetermined = False
         self.statuses: list[int | None] = []
+        self.navigated_at: list[float] = []
 
     async def navigate(
         self, request: pc.Navigation, context: pc.ProviderExecutionContext
     ) -> pc.ProviderResult[pc.BrowserPage]:
+        self.navigated_at.append(time.monotonic())
         if self.download is not None:
             self.navigations.append((request, context))
             resources = context.resources
@@ -163,6 +168,7 @@ class Rig:
         url: str = URL,
         conditions: tuple[str, ...] = (),
         challenge_seen: bool = False,
+        origin_gate: pc.OriginGate | None = None,
     ) -> RenderAnswer:
         return await self.sessions.render(
             invocation or call(),
@@ -173,6 +179,7 @@ class Rig:
             budget=budget or allowance(),
             conditions=conditions,
             challenge_seen=challenge_seen,
+            origin_gate=origin_gate,
         )
 
     def nothing_published(self) -> None:
@@ -595,10 +602,13 @@ async def test_render_rechecks_the_full_observation_after_a_challenge_clears(tmp
 async def test_challenge_detection_does_not_block_the_event_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Detection waits, in its own thread, for a task on the event loop; on the loop itself it would never see it."""
+    """DOM detection waits, in its own thread, for a task on the event loop; on the loop itself it would never see
+    it. The document response's few headers are checked without a DOM and need no thread."""
     started, released = threading.Event(), threading.Event()
 
     def detect(headers: object, body: bytes | None, *, limit: int) -> tuple[str, ...]:
+        if body is None:
+            return ()
         started.set()
         return () if released.wait(timeout=2) else ("blocked",)
 
@@ -1144,3 +1154,305 @@ async def test_an_escalated_render_reloads_a_clean_503(tmp_path: Path) -> None:
         assert answer.capture is not None
         assert answer.capture["retrieval_conditions"] == list(answer.conditions)
         r.nothing_open()
+
+
+CHALLENGE_HEADER = (("cf-mitigated", "challenge"),)
+
+
+async def test_render_with_a_challenge_header_and_a_marked_dom_waits_as_a_challenge(tmp_path: Path) -> None:
+    """A page whose document response and DOM both carry a marker waits for the DOM to clear (TC-063)."""
+    async with rig(tmp_path) as r:
+        r.fake.signal_headers = CHALLENGE_HEADER
+        r.fake.pages = [(CHALLENGE, "Checking your browser"), (PAGE, "Made by script")]
+        answer = await r.render(wants=RenderWants(text_chars=100), challenge_wait_ms=5_000)
+        assert answer.outcome == "completed", answer.issues
+        assert answer.conditions == ("challenge_encountered", "challenge_cleared")
+        assert answer.text == "Made by script"
+        (dom,) = answer.artifacts
+        assert dom["sha256"] == hashlib.sha256(PAGE).hexdigest()
+        assert len(r.fake.navigations) == 1
+        r.nothing_open()
+
+
+async def test_render_with_a_challenge_header_only_is_refused_not_cleared(tmp_path: Path) -> None:
+    """A marker only in the document response's headers cannot be seen to clear: the render answers at once as a
+    challenge that did not clear, publishes nothing and does not reload (TC-063, PC-067)."""
+    async with rig(tmp_path) as r:
+        r.fake.http_status = 503
+        r.fake.signal_headers = CHALLENGE_HEADER
+        budget = allowance()
+        answer = await r.render(wants=RenderWants(text_chars=100), challenge_wait_ms=5_000, budget=budget)
+        assert answer.outcome == "failed"
+        assert [(issue.code.value, issue.message, issue.retryable) for issue in answer.issues] == [
+            ("access_restricted", "the page presented an access challenge that did not clear within the wait", False)
+        ]
+        assert answer.conditions == ("challenge_encountered", "challenge_not_cleared")
+        assert answer.capture is not None
+        assert answer.capture["retrieval_conditions"] == ["challenge_encountered", "challenge_not_cleared"]
+        assert answer.artifacts == ()
+        assert answer.text is None
+        assert budget.remaining_download == ALLOWANCE
+        assert len(r.fake.navigations) == 1
+        assert len(r.fake.observations) == 1
+        r.nothing_published()
+        r.nothing_open()
+
+
+async def test_render_with_a_challenge_header_is_never_reloaded(tmp_path: Path) -> None:
+    async with rig(tmp_path, max_retries=2) as r:
+        r.fake.http_status = 429
+        r.fake.retry_after_ms = 0
+        r.fake.signal_headers = CHALLENGE_HEADER
+        answer = await r.render(challenge_wait_ms=5_000)
+        assert len(r.fake.navigations) == 1
+        assert answer.outcome == "failed"
+        assert codes(answer) == ["access_restricted"]
+        assert answer.conditions == ("challenge_encountered", "challenge_not_cleared")
+        r.nothing_published()
+        r.nothing_open()
+
+
+async def test_render_with_a_challenge_header_under_refuse_is_refused(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.fake.signal_headers = CHALLENGE_HEADER
+        answer = await r.render(challenge_wait_ms=None)
+        assert answer.outcome == "failed"
+        assert [(issue.code.value, issue.message) for issue in answer.issues] == [
+            (
+                "access_restricted",
+                "the page presented an access challenge, and this request does not wait for one to clear",
+            )
+        ]
+        assert answer.conditions == ("challenge_encountered", "challenge_not_cleared")
+        assert len(r.fake.navigations) == 1
+        assert len(r.fake.observations) == 1
+        r.nothing_published()
+        r.nothing_open()
+
+
+# Origin holds: a render checks the origin before each navigation and holds it for a clean 429 or 503 with a
+# Retry-After (TC-062, PC-067)
+
+
+def _holds() -> OriginHolds:
+    return OriginHolds(max_hold_ms=600_000, max_entries=16)
+
+
+async def test_render_to_a_held_origin_without_room_is_rate_limited_without_navigating(tmp_path: Path) -> None:
+    holds = _holds()
+    holds.hold(URL, 30_000)
+    async with rig(tmp_path) as r:
+        started = time.monotonic()
+        answer = await r.render(budget=allowance(seconds=5.0), origin_gate=holds)
+        assert time.monotonic() - started < 2.0
+        # No browser session is started for a render the hold refuses, so it takes no session slot.
+        assert r.fake.created == []
+        assert r.fake.navigations == []
+        assert answer.outcome == "failed"
+        (issue,) = answer.issues
+        assert (issue.code.value, issue.message, issue.retryable) == ("rate_limited", ORIGIN_HOLD_MESSAGE, True)
+        assert issue.retry_after_ms is not None
+        assert 25_000 < issue.retry_after_ms <= 30_000
+        assert answer.capture is None
+        assert answer.artifacts == ()
+        assert answer.conditions == ()
+        r.nothing_published()
+        r.nothing_open()
+
+
+async def test_render_waits_for_a_hold_and_records_it(tmp_path: Path) -> None:
+    """The render waits before it starts a browser session, so the wait takes no session slot."""
+    holds = _holds()
+    holds.hold("https://EXAMPLE.test/elsewhere", 1_000)
+    hold_end = time.monotonic() + holds.remaining_s(URL)
+    async with rig(tmp_path) as r:
+        task = asyncio.ensure_future(r.render(origin_gate=holds, conditions=("auto_escalated:script_shell",)))
+        await asyncio.sleep(0.3)
+        assert r.fake.created == []
+        assert r.sessions._live == {}
+        answer = await asyncio.wait_for(task, 5)
+        assert len(r.fake.created) == 1
+        (navigated_at,) = r.fake.navigated_at
+        assert navigated_at >= hold_end - 0.05
+        assert answer.outcome == "completed", answer.issues
+        assert answer.conditions == ("auto_escalated:script_shell", "origin_hold_waited")
+        assert answer.capture is not None
+        assert answer.capture["retrieval_conditions"] == ["auto_escalated:script_shell", "origin_hold_waited"]
+        r.nothing_open()
+
+
+async def test_another_origin_does_not_wait(tmp_path: Path) -> None:
+    holds = _holds()
+    holds.hold("https://example.test:8443/", 30_000)
+    holds.hold("http://example.test/", 30_000)
+    async with rig(tmp_path) as r:
+        started = time.monotonic()
+        answer = await r.render(origin_gate=holds)
+        assert time.monotonic() - started < 2.0
+        assert answer.outcome == "completed", answer.issues
+        assert answer.conditions == ()
+
+
+@pytest.mark.parametrize("status_code", [429, 503])
+async def test_render_429_with_retry_after_creates_a_hold(tmp_path: Path, status_code: int) -> None:
+    """The page's own answer keeps its status issue; the next render to the origin waits for the hold."""
+    holds = _holds()
+    async with rig(tmp_path, max_retries=0) as r:
+        r.fake.http_status = status_code
+        r.fake.retry_after_ms = 800
+        first = await r.render(origin_gate=holds)
+        remaining = holds.remaining_s("https://example.test/other")
+        hold_end = time.monotonic() + remaining
+        assert first.outcome == "partial"
+        assert first.conditions == ()
+        assert 0.0 < remaining <= 0.8
+        r.fake.http_status = 200
+        r.fake.retry_after_ms = None
+        second = await r.render(origin_gate=holds, url="https://example.test/other")
+        assert r.fake.navigated_at[1] >= hold_end - 0.05
+        assert second.outcome == "completed", second.issues
+        assert second.conditions == ("origin_hold_waited",)
+        r.nothing_open()
+
+
+@pytest.mark.parametrize(("status_code", "retry_after_ms"), [(429, None), (429, 0), (404, 30_000), (200, 30_000)])
+async def test_render_without_a_hold_status_and_retry_after_creates_no_hold(
+    tmp_path: Path, status_code: int, retry_after_ms: int | None
+) -> None:
+    holds = _holds()
+    async with rig(tmp_path, max_retries=0) as r:
+        r.fake.http_status = status_code
+        r.fake.retry_after_ms = retry_after_ms
+        await r.render(origin_gate=holds)
+        assert holds.remaining_s(URL) == 0.0
+
+
+async def test_render_challenge_page_creates_no_hold(tmp_path: Path) -> None:
+    """A 503 with a Retry-After whose page is a challenge, in its DOM or its document response's headers, holds
+    nothing, whether the challenge is refused, does not clear, or clears (TC-063)."""
+    holds = _holds()
+    async with rig(tmp_path, max_retries=2) as r:
+        r.fake.http_status = 503
+        r.fake.retry_after_ms = 30_000
+        r.fake.pages = [(CHALLENGE, "Checking your browser")]
+        refused = await r.render(origin_gate=holds)
+        assert codes(refused) == ["access_restricted"]
+        assert holds.remaining_s(URL) == 0.0
+
+        r.fake.pages = [(CHALLENGE, "Checking your browser"), (PAGE, "Made by script")]
+        cleared = await r.render(origin_gate=holds, challenge_wait_ms=5_000)
+        assert cleared.outcome == "completed", cleared.issues
+        assert cleared.conditions == ("challenge_encountered", "challenge_cleared")
+        assert holds.remaining_s(URL) == 0.0
+
+        r.fake.pages = [(PAGE, "Made by script")]
+        r.fake.signal_headers = CHALLENGE_HEADER
+        header_only = await r.render(origin_gate=holds, challenge_wait_ms=5_000)
+        assert header_only.conditions == ("challenge_encountered", "challenge_not_cleared")
+        assert holds.remaining_s(URL) == 0.0
+        assert len(r.fake.navigations) == 3
+        r.nothing_open()
+
+
+async def test_render_reload_after_its_own_retry_after_waits_no_more(tmp_path: Path) -> None:
+    """The pause before a reload already waits the Retry-After, so the hold the page created adds no wait."""
+    holds = _holds()
+    async with rig(tmp_path) as r:
+        r.fake.statuses = [429, 200]
+        r.fake.retry_after_ms = 300
+        answer = await r.render(origin_gate=holds)
+        assert len(r.fake.navigations) == 2
+        assert r.fake.navigated_at[1] - r.fake.navigated_at[0] >= 0.3
+        assert answer.outcome == "completed", answer.issues
+        assert answer.conditions == ("retried:1",)
+        r.nothing_open()
+
+
+async def test_render_reload_to_an_origin_held_meanwhile_is_rate_limited(tmp_path: Path) -> None:
+    """A hold placed while the render waits to reload stops the reload: the page held from before is not used."""
+    holds = _holds()
+    async with rig(tmp_path) as r:
+        r.fake.statuses = [503, 200]
+        r.fake.after_observe = lambda: holds.hold("https://example.test/", 30_000)
+        budget = allowance(seconds=5.0)
+        answer = await r.render(origin_gate=holds, budget=budget)
+        assert len(r.fake.navigations) == 1
+        assert answer.outcome == "failed"
+        assert [(issue.code.value, issue.message, issue.retryable) for issue in answer.issues] == [
+            ("rate_limited", ORIGIN_HOLD_MESSAGE, True)
+        ]
+        assert answer.capture is None
+        assert answer.artifacts == ()
+        assert budget.remaining_download == ALLOWANCE
+        r.nothing_published()
+        r.nothing_open()
+
+
+async def test_cancel_during_a_hold_wait_starts_no_session(tmp_path: Path) -> None:
+    holds = _holds()
+    holds.hold(URL, 20_000)
+    async with rig(tmp_path) as r:
+        invocation = call()
+        task = asyncio.ensure_future(r.render(invocation=invocation, origin_gate=holds))
+        await asyncio.sleep(0.1)
+        invocation.cancellation.cancel(CancelReason.CANCELLED)
+        answer = await asyncio.wait_for(task, 5)
+        assert answer.outcome == "cancelled"
+        assert codes(answer) == ["cancelled"]
+        assert answer.capture is None
+        assert r.fake.created == []
+        assert r.fake.navigations == []
+        r.nothing_published()
+        r.nothing_open()
+
+        # The task itself cancelled while it waits: no session was started either.
+        task = asyncio.ensure_future(r.render(origin_gate=holds))
+        await asyncio.sleep(0.1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert r.fake.created == []
+        assert r.fake.navigations == []
+        r.nothing_open()
+
+
+async def test_browser_session_tools_take_no_origin_gate(tmp_path: Path) -> None:
+    """The browser session tools are outside origin holds (TC-062). This guards that only a render takes the
+    service's origin gate: no session tool method accepts one, so a session navigates a held origin at once and a
+    429 with a Retry-After answered to it holds nothing."""
+    assert "origin_gate" in inspect.signature(BrowserSessionStore.render).parameters
+    for method in (
+        BrowserSessionStore.create,
+        BrowserSessionStore.navigate,
+        BrowserSessionStore.observe,
+        BrowserSessionStore.interact,
+        BrowserSessionStore.screenshot,
+        BrowserSessionStore.close,
+    ):
+        assert "origin_gate" not in inspect.signature(method).parameters, method.__name__
+    holds = _holds()
+    holds.hold(URL, 30_000)
+    async with rig(tmp_path) as r:
+        tool = call(tool="browser_session_create")
+        created = await r.sessions.create(
+            tool, PROVIDER, pc.BrowserSessionRequest(PROFILE, LIFETIME_MS, transient=False)
+        )
+        assert created.session is not None
+        session_id = created.session.session_id
+        started = time.monotonic()
+        held = await r.sessions.navigate(
+            call(tool="browser_navigate"), session_id, NavigationRequest(URL, "load", None)
+        )
+        assert time.monotonic() - started < 2.0
+        assert held.page is not None
+        r.fake.http_status = 429
+        r.fake.retry_after_ms = 30_000
+        other = "https://other.test/page"
+        limited = await r.sessions.navigate(
+            call(tool="browser_navigate"), session_id, NavigationRequest(other, "load", None)
+        )
+        assert limited.page is not None
+        assert [issue.code.value for issue in limited.issues] == ["rate_limited"]
+        assert holds.remaining_s(other) == 0.0
+        assert len(r.fake.navigations) == 2
+        await r.sessions.close(call(tool="browser_session_close"), session_id)

@@ -21,6 +21,7 @@ from typing import Any, cast
 import pytest
 from download_fakes import FakeDownload, Staging
 
+from grenslan.browser import controller as controller_module
 from grenslan.browser.controller import (
     _CALL_FAILED,
     ADDRESS_TOO_LONG_MESSAGE,
@@ -99,9 +100,13 @@ CONTEXT = cast(ProviderExecutionContext, None)
 SCREENSHOT_MAX = (1280, 16384)
 MAX_SCREENSHOT_PIXELS = 10_000_000
 ALLOWED = "https://allowed.test:8443"
+OTHER_ALLOWED = "https://other.test:8443"
 POLICY = NetworkPolicy.from_scope(
     {
-        "destinations": [{"scheme": "https", "host": "allowed.test", "port": 8443}],
+        "destinations": [
+            {"scheme": "https", "host": "allowed.test", "port": 8443},
+            {"scheme": "https", "host": "other.test", "port": 8443},
+        ],
         "public_web": False,
         "allow_outbound_http": False,
     },
@@ -463,9 +468,22 @@ class FakeRequest:
 
 
 class FakeResponse:
-    def __init__(self, status: int, headers: dict[str, str] | None = None) -> None:
+    def __init__(self, status: int, headers: dict[str, str] | None = None, url: str = "", frame: object = None) -> None:
         self.status = status
         self.headers = headers or {}
+        self.url = url
+        self.frame = frame
+        self.request = FakeRequest(url, frame)
+        # Seconds headers_array() takes to answer.
+        self.delay = 0.0
+        # The header lines in order, repeated headers included; None makes headers_array() fail.
+        self.lines: list[tuple[str, str]] | None = list(self.headers.items())
+
+    async def headers_array(self) -> list[dict[str, str]]:
+        await asyncio.sleep(self.delay)
+        if self.lines is None:
+            raise RuntimeError("headers are unreadable")
+        return [{"name": name, "value": value} for name, value in self.lines]
 
 
 class FakeHandle:
@@ -555,6 +573,7 @@ class FakeCdp:
         if method == "Runtime.callFunctionOn":
             declaration = params["functionDeclaration"]
             if declaration == TITLE_SCRIPT:
+                await asyncio.sleep(page.title_delay)
                 # The fixed function cuts document.title to the code points its argument names; a Python string
                 # counts code points, a lone surrogate as one.
                 if page.title_reply_raw is not None:
@@ -634,6 +653,9 @@ class ScriptedPage:
         self.status: int | None = 200
         # The lower-cased headers of the response the next navigation commits with.
         self.response_headers: dict[str, str] = {}
+        # Seconds the response's headers_array() takes, and, when set, the header lines it lists.
+        self.response_delay = 0.0
+        self.response_lines: list[tuple[str, str]] | None = None
         self.failure: Exception | None = None
         self.title_text = "page"
         # What the title read answers instead of the cut title, as a misbehaving browser might.
@@ -642,6 +664,9 @@ class ScriptedPage:
         self.title_reply_raw: dict[str, Any] | None = None
         self.selector_valid: object = True
         self.readiness_failure: Exception | None = None
+        # Seconds the readiness wait takes before it fails, and the title read takes before it replies.
+        self.readiness_delay = 0.0
+        self.title_delay = 0.0
         self.gotos: list[tuple[str, dict[str, Any]]] = []
         self.waits: list[tuple[str, dict[str, Any]]] = []
         self.evaluated: list[tuple[str, object]] = []
@@ -674,6 +699,8 @@ class ScriptedPage:
         self.on_input: Callable[[], None] | None = None
         # What the page does once its navigation's requests were sent, before it commits or fails.
         self.on_goto: Callable[[], None] | None = None
+        # What the page does while the readiness wait runs, as a page's own script might.
+        self.on_ready: Callable[[], None] | None = None
         self.viewport_size: dict[str, int] | None = None
 
     @property
@@ -723,7 +750,25 @@ class ScriptedPage:
                 asyncio.get_running_loop().call_later(self.error_page_after, self.commit_error_page)
             raise self.failure
         self.url = self.final or url
-        return None if self.status is None else FakeResponse(self.status, self.response_headers)
+        if self.status is None:
+            return None
+        response = FakeResponse(self.status, self.response_headers, self.url, self.main_frame)
+        response.delay = self.response_delay
+        if self.response_lines is not None:
+            response.lines = self.response_lines
+        self.emit_response(response)
+        return response
+
+    def emit_response(self, response: FakeResponse) -> None:
+        """Report a received response, as Playwright's ``response`` event does."""
+        for listener in list(self.listeners.get("response", [])):
+            listener(response)
+
+    def navigate_by_script(self, url: str, status: int | None, headers: dict[str, str] | None = None) -> None:
+        """Move the page to ``url`` as its own script would; with a status, the new document's response arrives."""
+        self.url = self.main_frame.url = url
+        if status is not None:
+            self.emit_response(FakeResponse(status, headers, url, self.main_frame))
 
     def commit_error_page(self) -> None:
         self.url = self.main_frame.url = "chrome-error://chromewebdata/"
@@ -732,6 +777,9 @@ class ScriptedPage:
 
     async def wait_for_load_state(self, state: str, **options: Any) -> None:
         self.waits.append((state, options))
+        if self.on_ready is not None:
+            self.on_ready()
+        await asyncio.sleep(self.readiness_delay)
         if self.readiness_failure is not None:
             raise self.readiness_failure
 
@@ -741,6 +789,7 @@ class ScriptedPage:
 
     async def wait_for_function(self, script: str, **options: Any) -> FakeHandle:
         self.waits.append((script, options))
+        await asyncio.sleep(self.readiness_delay)
         if self.readiness_failure is not None:
             raise self.readiness_failure
         handle = FakeHandle()
@@ -1328,6 +1377,155 @@ async def test_navigate_reads_retry_after_from_the_document_response(value: str,
         assert result.value.retry_after_ms > 0
     else:
         assert result.value.retry_after_ms == expected
+
+
+async def test_navigate_reports_the_challenge_signal_headers() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = 403
+    page.response_headers = {"cf-mitigated": "challenge", "server": "cloudflare"}
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert result.value.signal_headers == (("cf-mitigated", "challenge"),)
+
+
+async def test_a_script_navigation_to_another_origin_reports_no_status_of_the_first() -> None:
+    """A page that answers 503 with a long Retry-After and sends the browser elsewhere cannot have its status
+    reported for the other origin's page."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = 503
+    page.response_headers = {"retry-after": "600", "cf-mitigated": "challenge"}
+    page.on_ready = lambda: page.navigate_by_script(f"{OTHER_ALLOWED}/victim", None)
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert result.value.url == f"{OTHER_ALLOWED}/victim"
+    assert (result.value.http_status, result.value.retry_after_ms, result.value.signal_headers) == (None, None, ())
+
+
+async def test_a_script_navigation_reports_the_new_document_response() -> None:
+    """A challenge whose script moves on to the cleared page is reported with the cleared page's response."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = 403
+    page.response_headers = {"cf-mitigated": "challenge"}
+    page.on_ready = lambda: page.navigate_by_script(f"{ALLOWED}/cleared#top", 200, {"content-type": "text/html"})
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert (result.value.http_status, result.value.retry_after_ms, result.value.signal_headers) == (200, None, ())
+
+
+async def test_a_response_for_another_address_of_the_page_origin_stands_in_for_the_page() -> None:
+    """A page that changed its address with the history API is reported with its origin's latest response."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = 429
+    page.response_headers = {"retry-after": "5"}
+    page.on_ready = lambda: page.navigate_by_script(f"{ALLOWED}/elsewhere", None)
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert result.value.http_status == 429
+    assert result.value.retry_after_ms == 5000
+
+
+async def test_a_response_still_arriving_for_another_address_does_not_replace_the_page_own() -> None:
+    """A later navigation's response that has not replaced the page leaves the page's own response reported."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = 200
+
+    def later() -> None:
+        page.emit_response(FakeResponse(503, {"retry-after": "600"}, f"{ALLOWED}/next", page.main_frame))
+
+    page.on_ready = later
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert (result.value.http_status, result.value.retry_after_ms) == (200, None)
+
+
+async def test_a_subframe_or_subresource_response_is_no_document_of_the_page() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = 200
+
+    def others() -> None:
+        page.emit_response(FakeResponse(503, {"retry-after": "600"}, f"{ALLOWED}/a", FakeFrame()))
+        resource = FakeResponse(429, {"retry-after": "600"}, f"{ALLOWED}/a", page.main_frame)
+        resource.request = FakeRequest(f"{ALLOWED}/a", page.main_frame, navigation=False)
+        page.emit_response(resource)
+
+    page.on_ready = others
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert (result.value.http_status, result.value.retry_after_ms) == (200, None)
+
+
+async def test_signal_headers_are_read_after_a_readiness_timeout_alongside_the_title() -> None:
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = 403
+    page.response_headers = {"cf-mitigated": "challenge"}
+    page.response_delay = 0.12
+    page.title_delay = 0.12
+    page.title_text = "Just a moment"
+    page.readiness_failure = PlaywrightTimeoutError("Timeout exceeded.")
+    page.readiness_delay = 1.8
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "selector", "#never"), execution(2.0))
+    assert (result.outcome, codes(result)) == ("partial", ["timeout"])
+    assert result.value is not None
+    assert result.value.signal_headers == (("cf-mitigated", "challenge"),)
+    assert result.value.title == "Just a moment"
+
+
+async def test_navigate_reports_the_marked_value_of_a_repeated_header() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = 403
+    page.response_lines = [("cf-mitigated", "other"), ("cf-mitigated", "challenge")]
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert result.value.signal_headers == (("cf-mitigated", "challenge"),)
+
+
+async def test_navigate_without_signal_headers_reports_none() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = 200
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert result.value.signal_headers == ()
+
+
+async def test_navigate_without_a_document_response_reports_no_signal_headers() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = None
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert result.value.signal_headers == ()
+
+
+async def test_navigate_with_unreadable_headers_reports_no_signal_headers() -> None:
+    response = FakeResponse(403, {"cf-mitigated": "challenge"})
+    response.lines = None
+    assert await controller_module._signal_headers(response, 0.5) == ()
+
+
+async def test_a_repeated_signal_header_reports_the_marked_value() -> None:
+    response = FakeResponse(403)
+    response.lines = [("cf-mitigated", "other"), ("CF-Mitigated", "challenge")]
+    assert await controller_module._signal_headers(response, 0.5) == (("cf-mitigated", "challenge"),)
+
+
+async def test_a_slow_header_read_reports_no_signal_headers() -> None:
+    class Slow(FakeResponse):
+        async def headers_array(self) -> list[dict[str, str]]:
+            await asyncio.sleep(5)
+            return []
+
+    assert await controller_module._signal_headers(Slow(403), 0.01) == ()
 
 
 async def test_selector_readiness_polls_the_fixed_function_with_the_selector_as_argument() -> None:

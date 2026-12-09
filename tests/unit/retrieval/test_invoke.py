@@ -18,6 +18,7 @@ import anyio
 import pytest
 
 from grenslan.providers.contract import (
+    HoldAdmission,
     Issue,
     ProviderExecutionContext,
     ProviderResult,
@@ -66,6 +67,7 @@ async def _run(
     timeout_ms: int = 2000,
     download_bytes: int = 10_000_000,
     request: RetrievalRequest | None = None,
+    **options: Any,
 ) -> tuple[RetrievalAnswer, InvocationBudget]:
     providers = await retrieval_providers({"direct": behaviour}, timeout_ms=timeout_ms)
     budget = InvocationBudget(deadline=time.monotonic() + 60, download_bytes=download_bytes, output_bytes=1000)
@@ -81,6 +83,7 @@ async def _run(
                 timeout=timeout,
                 budget=(handle, budget),
                 staging=staging,
+                **options,
             )
             if answer.result is not None and answer.result.original is not None:
                 staging.verify(answer.result.original)
@@ -337,3 +340,26 @@ async def test_an_inspection_prefix_outside_the_contract_is_dropped(
     assert answer.result is not None
     assert answer.result.http_status == status
     assert answer.result.inspection_prefix == (prefix if kept else None)
+
+
+class _Gate:
+    async def admit(self, url: str, *, deadline_monotonic: float, reserve_s: float) -> HoldAdmission:
+        return HoldAdmission(True)
+
+    def hold(self, url: str, retry_after_ms: int) -> None:
+        pass
+
+
+async def test_the_origin_gate_reaches_the_provider_context(tmp_path: Path) -> None:
+    seen: list[Any] = []
+
+    async def behaviour(
+        request: RetrievalRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[RetrievalResult]:
+        seen.append(context.origin_gate)
+        return await _staged(request, context)
+
+    gate = _Gate()
+    await _run(behaviour, tmp_path, origin_gate=gate)
+    await _run(behaviour, tmp_path)
+    assert seen == [gate, None]

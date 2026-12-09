@@ -33,8 +33,9 @@ from outbound_fixtures import SequencedResolver, StaticResolver, add_redirect, f
 from retrieval_fixtures import MIB, Cancel, budget, context
 
 from grenslan.network.policy import NetworkPolicy
-from grenslan.providers.contract import ProviderResult, RetrievalRequest, RetrievalResult
+from grenslan.providers.contract import HoldAdmission, ProviderResult, RetrievalRequest, RetrievalResult
 from grenslan.retrieval import http, status
+from grenslan.retrieval.holds import OriginHolds
 from grenslan.retrieval.http import DirectHttpProvider, redact_url
 from grenslan.retrieval.staging import RequestStaging
 from grenslan.service.execution import LEDGER, InvocationBudget
@@ -994,3 +995,212 @@ async def test_a_source_that_always_fails_is_answered_before_the_deadline_with_i
     assert int(condition.partition(":")[2]) == count - 1 >= 1
     assert count < 51
     assert elapsed < 1.5
+
+
+# Origin holds
+
+
+class _Gate:
+    """An ``OriginGate`` that records its calls and answers each ``admit`` from ``answers`` in turn."""
+
+    def __init__(self, *answers: HoldAdmission) -> None:
+        self.answers = list(answers)
+        self.admitted: list[tuple[str, float, float]] = []
+        self.held: list[tuple[str, int]] = []
+
+    async def admit(self, url: str, *, deadline_monotonic: float, reserve_s: float) -> HoldAdmission:
+        self.admitted.append((url, deadline_monotonic, reserve_s))
+        return self.answers.pop(0) if self.answers else HoldAdmission(True)
+
+    def hold(self, url: str, retry_after_ms: int) -> None:
+        self.held.append((url, retry_after_ms))
+
+
+async def test_a_held_origin_without_room_is_answered_rate_limited_without_a_request(tmp_path: Path) -> None:
+    gate = _Gate(HoldAdmission(False, retry_after_ms=4321))
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/page"] = (200, [], b"the page")
+        url = f"http://origin.test:{origin.port}/page"
+        result, content, held = await _retrieve(_plain(origin.port), url, tmp_path, origin_gate=gate, max_retries=2)
+        count = len(origin.routes.seen)
+    assert count == 0
+    assert result.outcome == "failed"
+    assert result.value is None
+    (issue,) = result.issues
+    assert issue.code == "rate_limited"
+    assert issue.message == "the origin asked for a pause before further requests"
+    assert issue.retryable
+    assert issue.retry_after_ms == 4321
+    assert content is None
+    assert held == []
+    ((admitted_url, _, reserve),) = gate.admitted
+    assert admitted_url == url
+    assert reserve == status.MIN_RETRY_RESERVE_S
+
+
+async def test_a_waited_hold_records_origin_hold_waited(tmp_path: Path) -> None:
+    gate = _Gate(HoldAdmission(True, waited=True))
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/page"] = (200, [("Content-Type", "text/plain")], b"the page")
+        url = f"http://origin.test:{origin.port}/page"
+        result, content, _ = await _retrieve(_plain(origin.port), url, tmp_path, origin_gate=gate)
+    assert result.outcome == "completed"
+    assert content == b"the page"
+    assert result.value is not None
+    assert result.value.retrieval_conditions == ("origin_hold_waited",)
+
+
+async def test_an_unwaited_admission_records_no_condition(tmp_path: Path) -> None:
+    gate = _Gate()
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/page"] = (200, [("Content-Type", "text/plain")], b"the page")
+        url = f"http://origin.test:{origin.port}/page"
+        result, _, _ = await _retrieve(_plain(origin.port), url, tmp_path, origin_gate=gate)
+    assert result.value is not None
+    assert result.value.retrieval_conditions == ()
+    assert len(gate.admitted) == 1
+
+
+async def test_each_retry_is_admitted_with_a_reserve_as_long_as_the_last_attempt(tmp_path: Path) -> None:
+    gate = _Gate()
+    with plain_fixture_server() as origin:
+        answered: list[str] = []
+
+        def slow_then_open(full_path: str) -> Any:
+            answered.append(full_path)
+            if len(answered) == 1:
+                time.sleep(0.4)
+                return 503, [], 4, [b"busy"]
+            return 200, [], 8, [b"the page"]
+
+        origin.routes.generated["/flaky"] = slow_then_open
+        url = f"http://origin.test:{origin.port}/flaky"
+        result, content, _ = await _retrieve(_plain(origin.port), url, tmp_path, origin_gate=gate, max_retries=1)
+    assert content == b"the page"
+    assert _retried(result) == ["retried:1"]
+    assert [admitted[0] for admitted in gate.admitted] == [url, url]
+    assert gate.admitted[0][2] == status.MIN_RETRY_RESERVE_S
+    assert gate.admitted[1][2] >= 0.4
+    assert gate.held == []
+
+
+async def test_a_retry_refused_by_a_hold_does_not_answer_the_earlier_response(tmp_path: Path) -> None:
+    gate = _Gate(HoldAdmission(True), HoldAdmission(False, retry_after_ms=900))
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/flaky", [(503, [("Content-Type", "text/plain")], b"busy"), (200, [], b"the page")])
+        url = f"http://origin.test:{origin.port}/flaky"
+        result, content, held = await _retrieve(_plain(origin.port), url, tmp_path, origin_gate=gate, max_retries=1)
+        count = _count(origin, "/flaky")
+    assert count == 1
+    assert result.outcome == "failed"
+    assert result.value is None
+    assert [(issue.code, issue.retry_after_ms) for issue in result.issues] == [("rate_limited", 900)]
+    assert content is None
+    assert held == []
+
+
+@pytest.mark.parametrize("first", [429, 503])
+async def test_a_retried_response_with_retry_after_creates_a_hold_for_its_final_url(tmp_path: Path, first: int) -> None:
+    gate = _Gate()
+    with plain_fixture_server() as origin:
+        add_redirect(origin.routes, "/a", "/b")
+        _in_turn(origin, "/b", [(first, [("Retry-After", "1")], b"slow down"), (200, [], b"the page")])
+        start = f"http://origin.test:{origin.port}/a"
+        result, content, _ = await _retrieve(_plain(origin.port), start, tmp_path, origin_gate=gate, max_retries=1)
+    assert content == b"the page"
+    assert _retried(result) == ["retried:1"]
+    assert gate.held == [(f"http://origin.test:{origin.port}/b", 1000)]
+    assert [admitted[0] for admitted in gate.admitted] == [start, start]
+
+
+async def test_a_final_429_with_retry_after_is_left_to_the_core_to_hold(tmp_path: Path) -> None:
+    gate = _Gate()
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/limited", [(429, [("Retry-After", "1")], b"slow down")])
+        url = f"http://origin.test:{origin.port}/limited"
+        result, _, _ = await _retrieve(_plain(origin.port), url, tmp_path, origin_gate=gate, max_retries=0)
+    assert _codes(result) == ["rate_limited"]
+    assert result.value is not None
+    assert result.value.retry_after_ms == 1000
+    assert gate.held == []
+
+
+async def test_a_429_without_retry_after_creates_no_hold(tmp_path: Path) -> None:
+    gate = _Gate()
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/limited", [(429, [], b"slow down"), (200, [], b"the page")])
+        url = f"http://origin.test:{origin.port}/limited"
+        result, content, _ = await _retrieve(_plain(origin.port), url, tmp_path, origin_gate=gate, max_retries=1)
+    assert content == b"the page"
+    assert _retried(result) == ["retried:1"]
+    assert gate.held == []
+
+
+async def test_a_retried_response_of_another_status_with_retry_after_creates_no_hold(tmp_path: Path) -> None:
+    gate = _Gate()
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/flaky", [(502, [("Retry-After", "1")], b"bad gateway"), (200, [], b"the page")])
+        url = f"http://origin.test:{origin.port}/flaky"
+        result, content, _ = await _retrieve(_plain(origin.port), url, tmp_path, origin_gate=gate, max_retries=1)
+    assert content == b"the page"
+    assert _retried(result) == ["retried:1"]
+    assert gate.held == []
+
+
+async def test_a_challenge_marked_429_creates_no_hold(tmp_path: Path) -> None:
+    gate = _Gate()
+    headers = [("cf-mitigated", "challenge"), ("Retry-After", "1")]
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/guarded", [(429, headers, b"wait"), (200, [], b"open")])
+        url = f"http://origin.test:{origin.port}/guarded"
+        result, _, _ = await _retrieve(_plain(origin.port), url, tmp_path, origin_gate=gate, max_retries=2)
+        count = _count(origin, "/guarded")
+    assert count == 1
+    assert _codes(result) == ["rate_limited"]
+    assert gate.held == []
+
+
+async def test_no_gate_keeps_the_existing_behaviour(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/limited", [(429, [("Retry-After", "1")], b"slow down"), (200, [], b"the page")])
+        url = f"http://origin.test:{origin.port}/limited"
+        result, content, _ = await _retrieve(_plain(origin.port), url, tmp_path, max_retries=1)
+        count = _count(origin, "/limited")
+    assert count == 2
+    assert content == b"the page"
+    assert result.value is not None
+    assert result.value.retrieval_conditions == ("retried:1",)
+
+
+async def test_a_real_hold_from_a_retry_does_not_delay_that_retry(tmp_path: Path) -> None:
+    gate = OriginHolds(max_hold_ms=600_000, max_entries=16)
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/limited", [(429, [("Retry-After", "1")], b"slow down"), (200, [], b"the page")])
+        url = f"http://origin.test:{origin.port}/limited"
+        result, content, _ = await _retrieve(_plain(origin.port), url, tmp_path, origin_gate=gate, max_retries=1)
+    assert content == b"the page"
+    assert result.value is not None
+    assert result.value.retrieval_conditions == ("retried:1",)
+
+
+async def test_a_call_cancelled_while_waiting_for_a_hold_returns_at_once_without_a_request(tmp_path: Path) -> None:
+    gate = OriginHolds(max_hold_ms=600_000, max_entries=16)
+    cancellation = Cancel()
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/page"] = (200, [], b"the page")
+        url = f"http://origin.test:{origin.port}/page"
+        gate.hold(url, 5000)
+        started = time.monotonic()
+        async with anyio.create_task_group() as group:
+            group.start_soon(_cancel_after, cancellation, 0.2)
+            result, content, held = await _retrieve(
+                _plain(origin.port), url, tmp_path, origin_gate=gate, cancellation=cancellation
+            )
+        elapsed = time.monotonic() - started
+        count = len(origin.routes.seen)
+    assert elapsed < 2.0
+    assert count == 0
+    assert result.outcome == "cancelled"
+    assert _codes(result) == ["cancelled"]
+    assert content is None
+    assert held == []

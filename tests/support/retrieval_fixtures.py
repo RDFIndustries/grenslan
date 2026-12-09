@@ -73,6 +73,7 @@ def context(
     *,
     seconds: float = 10.0,
     cancellation: Any = None,
+    origin_gate: Any = None,
     **limit_overrides: int,
 ) -> ProviderExecutionContext:
     return ProviderExecutionContext(
@@ -87,4 +88,5 @@ def context(
         cancellation=Cancel() if cancellation is None else cancellation,
         network_scope_id="retrieval_sources",
         disclosure_scope_id="retrieval_requests",
+        origin_gate=origin_gate,
     )

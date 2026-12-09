@@ -19,6 +19,8 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Generic, Literal, Protocol, TypeAlias, TypeVar, get_args, runtime_checkable
 
+from grenslan.retrieval.challenges import CHALLENGE_SIGNAL_HEADERS, is_signal_header_value
+
 CONTRACT_VERSION = "1.0"
 MAX_ISSUE_MESSAGE_CHARS = 1000
 
@@ -217,6 +219,29 @@ class DownloadAccess(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class HoldAdmission:
+    admitted: bool
+    # True when the origin was held and the gate waited until the hold ended.
+    waited: bool = False
+    # Set only when not admitted: the time until the hold ends, in milliseconds rounded up, at least 1.
+    retry_after_ms: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.admitted:
+            if self.retry_after_ms is not None:
+                raise ValueError("an admitted request carries no retry_after_ms")
+        elif self.waited or self.retry_after_ms is None or self.retry_after_ms < 1:
+            raise ValueError("a refused request carries retry_after_ms of at least 1 and did not wait")
+
+
+class OriginGate(Protocol):
+    """The core's origin holds (TC-062, PC-067), shared by every web_open retrieval of the process."""
+
+    async def admit(self, url: str, *, deadline_monotonic: float, reserve_s: float) -> HoldAdmission: ...
+    def hold(self, url: str, retry_after_ms: int) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
 class ProviderExecutionContext:
     request_id: Identifier
     operation_id: Identifier | None
@@ -231,6 +256,8 @@ class ProviderExecutionContext:
     network_scope_id: Identifier
     disclosure_scope_id: Identifier
     credential_ref: Identifier | None = None
+    # Set by the core for web_open retrievals; None means no origin holds are checked or created.
+    origin_gate: OriginGate | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -546,6 +573,9 @@ class BrowserPage:
     downloads: tuple[BrowserDownload, ...] = ()
     http_status: int | None = None
     retry_after_ms: int | None = None
+    # The document response's values of the headers named by CHALLENGE_SIGNAL_HEADERS: (name, value) pairs,
+    # lower-case names, at most one pair per name, sorted by name.
+    signal_headers: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         # A bool is refused by the range: True and False are 1 and 0.
@@ -553,6 +583,18 @@ class BrowserPage:
             raise ValueError("http_status must be an HTTP status code")
         if self.retry_after_ms is not None and (isinstance(self.retry_after_ms, bool) or self.retry_after_ms < 0):
             raise ValueError("retry_after_ms must be nonnegative")
+        if not all(
+            isinstance(pair, tuple) and len(pair) == 2 and isinstance(pair[0], str) for pair in self.signal_headers
+        ):
+            raise ValueError("signal_headers must be (name, value) pairs")
+        names = [name for name, _ in self.signal_headers]
+        for name, value in self.signal_headers:
+            if name not in CHALLENGE_SIGNAL_HEADERS:
+                raise ValueError("signal_headers names must be lower-case challenge signal headers")
+            if not is_signal_header_value(value):
+                raise ValueError("signal_headers values must be short strings without control characters")
+        if names != sorted(set(names)):
+            raise ValueError("signal_headers must hold one pair per name, sorted by name")
 
 
 @dataclass(frozen=True, slots=True)
