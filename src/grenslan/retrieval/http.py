@@ -22,11 +22,12 @@ transient status (408, 425, 429, 500, 502, 503 or 504), is retried within
 the deadline and the instance's ``max_retries``, after a jittered backoff or
 the response's Retry-After. A retry is made only when, after its pause, at
 least as long as the attempt it repeats (and never under 250 ms) is left
-before the deadline; otherwise the response is answered as it stands. Before retrying a response, the provider reads a
-prefix of its body into memory and never retries one whose headers or prefix
-carry a challenge marker. A retried response stages nothing; its bytes are
-still charged to the download allowance. A retry restarts from the requested
-URL, so redirects and the network scope apply again.
+before the deadline; otherwise the response is answered as it stands.
+Before retrying a response, the provider reads a prefix of its body into
+memory and never retries one whose headers or prefix carry a challenge
+marker. A retried response stages nothing; its bytes are still charged to
+the download allowance. A retry restarts from the requested URL, so
+redirects and the network scope apply again.
 
 The provider sends no credentials. Diagnostics carry the URL with its
 userinfo removed and its query values redacted, and never headers, cookies
