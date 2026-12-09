@@ -2596,6 +2596,7 @@ Three R-G06 tests fail, on `c013f27` and also on `61befbb` (the branch's base, i
 
 - **The reserve is an estimate.** A retry is skipped when the remaining deadline after its pause is shorter than the longer of 250 ms and the previous attempt's duration; an attempt that takes longer than the one before it can still be cut by the deadline, and its item is then answered `timed_out`.
 - **A failed reload answers its failure** (§24.1; TC-062 Answer, Revision 22): the page observed before the reload, an error page that might have been answered, is not used. Likewise on the HTTP route, a last attempt that failed before any response, or that the deadline cut, answers that failure, not the response of an earlier attempt.
+- **Retry-After is honoured per item and per call.** Batch items and concurrent calls to the same origin wait and retry independently; no shared rate limiter exists for retrieval providers, so one item's or one call's Retry-After does not delay another's requests to that origin (T-398 stays open for retrieval).
 - **Retries of a refused 429 are not visible on the wire.** A 429 answered after retries is a refusal with no capture, so it carries no `retried:<n>`; its retries show only in the source's request count.
 - No 407 response and no deadline-cut reload are exercised end to end; both are covered by unit tests.
 - T-521 and T-522 stay `partial`: no retrieval criterion is marked verified before the whole retrieval milestone run, and the live check of challenge markers is R08.1c.
