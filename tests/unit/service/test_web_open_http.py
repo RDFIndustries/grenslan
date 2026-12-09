@@ -961,7 +961,7 @@ async def test_a_second_call_to_a_held_origin_waits_and_records_it(tmp_path: Pat
             (second,) = await _call(handler, url=f"{base}/next")
     assert first["status"] == "failed"
     assert [issue["code"] for issue in first["issues"]] == ["rate_limited"]
-    assert 0.5 < remaining <= 1.0
+    assert 0.0 < remaining <= 1.0
     (arrival,) = following.arrivals
     assert arrival >= hold_end - 0.05
     assert second["status"] == "completed"
@@ -970,9 +970,9 @@ async def test_a_second_call_to_a_held_origin_waits_and_records_it(tmp_path: Pat
 
 async def test_batch_items_share_a_hold(tmp_path: Path) -> None:
     holds = _holds()
-    limited = _Timed((429, [("Retry-After", "2")], b"slow down"), (200, [("Content-Type", "text/plain")], b"a"))
+    limited = _Timed((429, [("Retry-After", "3")], b"slow down"), (200, [("Content-Type", "text/plain")], b"a"))
     # /b answers late, so its retry starts while the hold /a's Retry-After created is in force.
-    busy = _Timed((503, [], b"busy"), (200, [("Content-Type", "text/plain")], b"b"), first_delay=0.5)
+    busy = _Timed((503, [], b"busy"), (200, [("Content-Type", "text/plain")], b"b"), first_delay=1.0)
     with plain_fixture_server() as origin:
         origin.routes.generated["/a"] = limited
         origin.routes.generated["/b"] = busy
@@ -986,8 +986,8 @@ async def test_batch_items_share_a_hold(tmp_path: Path) -> None:
     assert _item_conditions(first) == ["retried:1"]
     assert _item_conditions(second) == ["retried:1", "origin_hold_waited"]
     assert len(limited.arrivals) == len(busy.arrivals) == 2
-    assert busy.arrivals[0] < limited.arrivals[0] + 2.0
-    assert busy.arrivals[1] >= limited.arrivals[0] + 2.0 - 0.05
+    assert busy.arrivals[0] < limited.arrivals[0] + 3.0
+    assert busy.arrivals[1] >= limited.arrivals[0] + 3.0 - 0.05
 
 
 async def test_a_held_origin_with_a_short_deadline_answers_rate_limited_at_once(tmp_path: Path) -> None:

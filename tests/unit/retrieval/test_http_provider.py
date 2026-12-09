@@ -1181,3 +1181,26 @@ async def test_a_real_hold_from_a_retry_does_not_delay_that_retry(tmp_path: Path
     assert content == b"the page"
     assert result.value is not None
     assert result.value.retrieval_conditions == ("retried:1",)
+
+
+async def test_a_call_cancelled_while_waiting_for_a_hold_returns_at_once_without_a_request(tmp_path: Path) -> None:
+    gate = OriginHolds(max_hold_ms=600_000, max_entries=16)
+    cancellation = Cancel()
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/page"] = (200, [], b"the page")
+        url = f"http://origin.test:{origin.port}/page"
+        gate.hold(url, 5000)
+        started = time.monotonic()
+        async with anyio.create_task_group() as group:
+            group.start_soon(_cancel_after, cancellation, 0.2)
+            result, content, held = await _retrieve(
+                _plain(origin.port), url, tmp_path, origin_gate=gate, cancellation=cancellation
+            )
+        elapsed = time.monotonic() - started
+        count = len(origin.routes.seen)
+    assert elapsed < 2.0
+    assert count == 0
+    assert result.outcome == "cancelled"
+    assert _codes(result) == ["cancelled"]
+    assert content is None
+    assert held == []
