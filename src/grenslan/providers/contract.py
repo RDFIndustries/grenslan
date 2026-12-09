@@ -226,6 +226,13 @@ class HoldAdmission:
     # Set only when not admitted: the time until the hold ends, in milliseconds rounded up, at least 1.
     retry_after_ms: int | None = None
 
+    def __post_init__(self) -> None:
+        if self.admitted:
+            if self.retry_after_ms is not None:
+                raise ValueError("an admitted request carries no retry_after_ms")
+        elif self.waited or self.retry_after_ms is None or self.retry_after_ms < 1:
+            raise ValueError("a refused request carries retry_after_ms of at least 1 and did not wait")
+
 
 class OriginGate(Protocol):
     """The core's origin holds (TC-062, PC-067), shared by every web_open retrieval of the process."""

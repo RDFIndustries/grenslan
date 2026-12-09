@@ -33,6 +33,8 @@ def test_defaults_when_section_absent() -> None:
         auto_render_inspect_bytes=1048576,
         challenges="refuse",
         challenge_wait_ms=10000,
+        max_origin_hold_ms=600000,
+        max_origin_holds=4096,
     )
 
 
@@ -58,6 +60,8 @@ def test_rejects_unknown_challenge_policy() -> None:
         ("auto_render_max_text_chars", -1),
         ("auto_render_inspect_bytes", 1023),
         ("challenge_wait_ms", -1),
+        ("max_origin_hold_ms", -1),
+        ("max_origin_holds", -1),
     ],
 )
 def test_rejects_values_below_the_minimum(key: str, value: int) -> None:
@@ -74,9 +78,13 @@ def test_accepts_the_minimum_values() -> None:
             auto_render_max_text_chars=0,
             auto_render_inspect_bytes=1024,
             challenge_wait_ms=0,
+            max_origin_hold_ms=0,
+            max_origin_holds=0,
         )
     )
     assert settings.auto_render_inspect_bytes == 1024
+    assert settings.max_origin_hold_ms == 0
+    assert settings.max_origin_holds == 0
 
 
 def test_rejects_an_unknown_key() -> None:
