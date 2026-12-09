@@ -595,10 +595,13 @@ async def test_render_rechecks_the_full_observation_after_a_challenge_clears(tmp
 async def test_challenge_detection_does_not_block_the_event_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Detection waits, in its own thread, for a task on the event loop; on the loop itself it would never see it."""
+    """DOM detection waits, in its own thread, for a task on the event loop; on the loop itself it would never see
+    it. The document response's few headers are checked without a DOM and need no thread."""
     started, released = threading.Event(), threading.Event()
 
     def detect(headers: object, body: bytes | None, *, limit: int) -> tuple[str, ...]:
+        if body is None:
+            return ()
         started.set()
         return () if released.wait(timeout=2) else ("blocked",)
 
@@ -1143,4 +1146,78 @@ async def test_an_escalated_render_reloads_a_clean_503(tmp_path: Path) -> None:
         )
         assert answer.capture is not None
         assert answer.capture["retrieval_conditions"] == list(answer.conditions)
+        r.nothing_open()
+
+
+CHALLENGE_HEADER = (("cf-mitigated", "challenge"),)
+
+
+async def test_render_with_a_challenge_header_and_a_marked_dom_waits_as_a_challenge(tmp_path: Path) -> None:
+    """A page whose document response and DOM both carry a marker waits for the DOM to clear (TC-063)."""
+    async with rig(tmp_path) as r:
+        r.fake.signal_headers = CHALLENGE_HEADER
+        r.fake.pages = [(CHALLENGE, "Checking your browser"), (PAGE, "Made by script")]
+        answer = await r.render(wants=RenderWants(text_chars=100), challenge_wait_ms=5_000)
+        assert answer.outcome == "completed", answer.issues
+        assert answer.conditions == ("challenge_encountered", "challenge_cleared")
+        assert answer.text == "Made by script"
+        (dom,) = answer.artifacts
+        assert dom["sha256"] == hashlib.sha256(PAGE).hexdigest()
+        assert len(r.fake.navigations) == 1
+        r.nothing_open()
+
+
+async def test_render_with_a_challenge_header_only_is_refused_not_cleared(tmp_path: Path) -> None:
+    """A marker only in the document response's headers cannot be seen to clear: the render answers at once as a
+    challenge that did not clear, publishes nothing and does not reload (TC-063, PC-067)."""
+    async with rig(tmp_path) as r:
+        r.fake.http_status = 503
+        r.fake.signal_headers = CHALLENGE_HEADER
+        budget = allowance()
+        answer = await r.render(wants=RenderWants(text_chars=100), challenge_wait_ms=5_000, budget=budget)
+        assert answer.outcome == "failed"
+        assert [(issue.code.value, issue.message, issue.retryable) for issue in answer.issues] == [
+            ("access_restricted", "the page presented an access challenge that did not clear within the wait", False)
+        ]
+        assert answer.conditions == ("challenge_encountered", "challenge_not_cleared")
+        assert answer.capture is not None
+        assert answer.capture["retrieval_conditions"] == ["challenge_encountered", "challenge_not_cleared"]
+        assert answer.artifacts == ()
+        assert answer.text is None
+        assert budget.remaining_download == ALLOWANCE
+        assert len(r.fake.navigations) == 1
+        assert len(r.fake.observations) == 1
+        r.nothing_published()
+        r.nothing_open()
+
+
+async def test_render_with_a_challenge_header_is_never_reloaded(tmp_path: Path) -> None:
+    async with rig(tmp_path, max_retries=2) as r:
+        r.fake.http_status = 429
+        r.fake.retry_after_ms = 0
+        r.fake.signal_headers = CHALLENGE_HEADER
+        answer = await r.render(challenge_wait_ms=5_000)
+        assert len(r.fake.navigations) == 1
+        assert answer.outcome == "failed"
+        assert codes(answer) == ["access_restricted"]
+        assert answer.conditions == ("challenge_encountered", "challenge_not_cleared")
+        r.nothing_published()
+        r.nothing_open()
+
+
+async def test_render_with_a_challenge_header_under_refuse_is_refused(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.fake.signal_headers = CHALLENGE_HEADER
+        answer = await r.render(challenge_wait_ms=None)
+        assert answer.outcome == "failed"
+        assert [(issue.code.value, issue.message) for issue in answer.issues] == [
+            (
+                "access_restricted",
+                "the page presented an access challenge, and this request does not wait for one to clear",
+            )
+        ]
+        assert answer.conditions == ("challenge_encountered", "challenge_not_cleared")
+        assert len(r.fake.navigations) == 1
+        assert len(r.fake.observations) == 1
+        r.nothing_published()
         r.nothing_open()

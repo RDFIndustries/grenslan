@@ -885,6 +885,15 @@ async def test_navigate_429_is_rate_limited_with_retry_after(providers_and_fake:
     ]
 
 
+async def test_navigate_answer_carries_the_page_s_signal_headers(providers_and_fake: Any) -> None:
+    h = build(providers_and_fake)
+    session_id = await h.open()
+    assert (await h.navigate(session_id)).signal_headers == ()
+    h.fake.signal_headers = (("cf-mitigated", "challenge"),)
+    answer = await h.navigate(session_id)
+    assert answer.signal_headers == (("cf-mitigated", "challenge"),)
+
+
 @pytest.mark.parametrize("status", [200, 204, 304, None])
 async def test_navigate_with_a_status_below_400_has_no_status_issue(
     providers_and_fake: Any, status: int | None

@@ -39,8 +39,9 @@ class FakeBrowser:
     """A browser provider that records its calls and can be held, failed, made to report a lost browser or not ready.
 
     A navigation answers with the requested URL as a fully rendered page, or an incomplete one with
-    ``incomplete_pages``, titled ``page_title`` and reporting ``http_status`` and ``retry_after_ms`` as the facts of
-    its document response, after ``navigate_seconds``; one on a handle in ``lost`` answers ``interrupted``.
+    ``incomplete_pages``, titled ``page_title`` and reporting ``http_status``, ``retry_after_ms`` and
+    ``signal_headers`` as the facts of its document response, after ``navigate_seconds``; one on a handle in
+    ``lost`` answers ``interrupted``.
 
     An observation answers ``observation`` when one is set, with ``observation_issues`` making it partial;
     otherwise it answers ``default_observation`` of the page last navigated to. It is held while ``observe_gate``
@@ -80,6 +81,7 @@ class FakeBrowser:
         self.incomplete_pages = False
         self.http_status: int | None = None
         self.retry_after_ms: int | None = None
+        self.signal_headers: tuple[tuple[str, str], ...] = ()
         self.page_title: str | None = "Fixture page"
         self.fail_create = False
         self.fail_close = False
@@ -168,6 +170,7 @@ class FakeBrowser:
             self.page_title,
             http_status=self.http_status,
             retry_after_ms=self.retry_after_ms,
+            signal_headers=self.signal_headers,
         )
         self.page_urls[request.session] = request.url
         return pc.ProviderResult("completed", page)

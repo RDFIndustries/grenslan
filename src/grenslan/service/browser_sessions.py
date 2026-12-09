@@ -411,6 +411,8 @@ class NavigateAnswer:
     """The final HTTP status of the document response that loaded the page, when the provider reported one."""
     retry_after_ms: int | None = None
     """That response's Retry-After in milliseconds, when the provider reported one."""
+    signal_headers: tuple[tuple[str, str], ...] = ()
+    """That response's challenge signal headers, as sorted lower-case pairs, when the provider reported any."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1349,7 +1351,14 @@ class BrowserSessionStore:
             session.navigated_url = requested_url
         session.typed_logins.clear()
         return NavigateAnswer(
-            outcome, self._record_page(session, page), issues, downloads, status, page.http_status, page.retry_after_ms
+            outcome,
+            self._record_page(session, page),
+            issues,
+            downloads,
+            status,
+            page.http_status,
+            page.retry_after_ms,
+            page.signal_headers,
         )
 
     @staticmethod
@@ -1942,6 +1951,12 @@ class BrowserSessionStore:
         left after the pause is at least the last navigation's duration and ``MIN_RETRY_RESERVE_S``; the
         observation held from before the reload is discarded, neither published nor charged. A page with a marker
         is never reloaded. When no reload is left or fits, the last page is the answer.
+
+        A marker in the challenge signal headers of the response that loaded the page makes the page a challenge
+        from its first observation, so it is never reloaded either. While its DOM also shows a marker, the wait
+        above runs and clearing is judged on the DOM. When its DOM shows none, the challenge cannot be seen to
+        clear, since those headers change only when the page navigates: the render answers at once as a challenge
+        that did not clear, refused when ``challenge_wait_ms`` is None, and publishes nothing (TC-063, PC-067).
         """
         provider_id = session.provider_id
         encountered = challenge_seen
@@ -1990,13 +2005,19 @@ class BrowserSessionStore:
                     return unobserved("failed", (issue,))
                 return unobserved(navigated.outcome, navigated.issues)
 
+            # The document response's headers are those of this navigation; they cannot change while it is observed.
+            header_markers = detect_challenge(dict(navigated.signal_headers), None, limit=0)
             include = full
             wait_ends: float | None = None
             # Whether the call's deadline, not ``challenge_wait_ms``, bounds the wait for a challenge to clear.
             wait_cut = False
             last: _Seen | None = None
-            # Whether the browser itself saw a marker on the page, so that the navigated document served a challenge.
-            challenged_here = False
+            # Whether the browser itself saw a marker on the page or its document response, so that the navigated
+            # document served a challenge.
+            challenged_here = bool(header_markers)
+            encountered = encountered or challenged_here
+            # Whether a DOM of this navigation showed a marker; without one, a header marker cannot be seen to clear.
+            dom_marked = False
             while True:
                 if (
                     encountered
@@ -2047,6 +2068,9 @@ class BrowserSessionStore:
                 # Parsing a large DOM takes long enough to stall every other request, so it runs in a worker thread.
                 markers = await anyio.to_thread.run_sync(functools.partial(detect_challenge, {}, dom, limit=len(dom)))
                 if not markers:
+                    if header_markers and not dom_marked:
+                        issue = _CHALLENGE_REFUSED if challenge_wait_ms is None else _CHALLENGE_NOT_CLEARED
+                        return self._challenged(invocation, session, url, seen, leading(), "failed", (issue,))
                     if include == full:
                         break
                     # The challenge cleared in a DOM-only observation: the page is observed in full and checked again.
@@ -2054,6 +2078,7 @@ class BrowserSessionStore:
                     continue
                 encountered = True
                 challenged_here = True
+                dom_marked = True
                 include = ("dom",)
                 if challenge_wait_ms is None:
                     return self._challenged(invocation, session, url, seen, leading(), "failed", (_CHALLENGE_REFUSED,))
