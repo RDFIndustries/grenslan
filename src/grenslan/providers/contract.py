@@ -451,7 +451,8 @@ class RetrievalResult:
     def __post_init__(self) -> None:
         if not self.observed_at:
             raise ValueError("observed_at must be nonempty")
-        if self.http_status is not None and (isinstance(self.http_status, bool) or not 100 <= self.http_status <= 599):
+        # A bool is refused by the range: True and False are 1 and 0.
+        if self.http_status is not None and not 100 <= self.http_status <= 599:
             raise ValueError("http_status must be an HTTP status code")
         if self.retry_after_ms is not None and (isinstance(self.retry_after_ms, bool) or self.retry_after_ms < 0):
             raise ValueError("retry_after_ms must be nonnegative")
@@ -547,7 +548,8 @@ class BrowserPage:
     retry_after_ms: int | None = None
 
     def __post_init__(self) -> None:
-        if self.http_status is not None and (isinstance(self.http_status, bool) or not 100 <= self.http_status <= 599):
+        # A bool is refused by the range: True and False are 1 and 0.
+        if self.http_status is not None and not 100 <= self.http_status <= 599:
             raise ValueError("http_status must be an HTTP status code")
         if self.retry_after_ms is not None and (isinstance(self.retry_after_ms, bool) or self.retry_after_ms < 0):
             raise ValueError("retry_after_ms must be nonnegative")
