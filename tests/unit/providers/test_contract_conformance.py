@@ -167,3 +167,5 @@ def test_booleans_are_not_accepted_as_integers() -> None:
         _page(retry_after_ms=True)
     with pytest.raises(ValueError, match="retry_after_ms"):
         _result(retry_after_ms=True)
+    with pytest.raises(ValueError, match="http_status"):
+        contract.RetrievalResult("https://e.test/", None, "2026-12-08T10:00:00Z", True, True)
