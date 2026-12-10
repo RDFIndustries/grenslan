@@ -38,7 +38,9 @@ def test_strip_keeps_only_detector_structure() -> None:
 
 
 def test_strip_keeps_ids_and_classes() -> None:
-    assert b'<div id="px-captcha" class="a b">' in strip_page(b'<div id="px-captcha" class="a b" title="t">x</div>')
+    assert b'<div id="px-captcha" class="a b"></div>' in strip_page(
+        b'<div id="px-captcha" class="a b" title="t">x</div>'
+    )
 
 
 def test_strip_drops_src_on_other_tags() -> None:
@@ -95,3 +97,8 @@ def test_sidecar_round_trips(tmp_path: Path) -> None:
     write_fixture(tmp_path, "sample", body, sidecar)
     assert (tmp_path / "sample.html").read_bytes() == body
     assert Sidecar.from_json((tmp_path / "sample.json").read_text()) == sidecar
+
+
+def test_elements_after_a_kept_script_still_count() -> None:
+    raw = b'<script src="/x/captcha.js"></script><style class="s">p{}</style><div id="px-captcha"></div>'
+    assert detect_challenge({}, strip_page(raw), limit=READ_LIMIT) == ("perimeterx.captcha",)

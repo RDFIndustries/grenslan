@@ -2,7 +2,7 @@
 
 ``grenslan.retrieval.challenges`` matches headers, element ids and classes, and
 the sources of scripts and frames, never prose. A fixture keeps exactly those:
-one start tag per element that has an ``id``, a ``class`` or (on ``script`` and
+one empty element per element that has an ``id``, a ``class`` or (on ``script`` and
 ``iframe``) a ``src``, with the query and fragment of every source removed.
 Text, comments, inline scripts and styles, ``meta`` and every other attribute
 are dropped, so a fixture carries no site content, cookies, tokens or client
@@ -64,7 +64,7 @@ class _Kept(HTMLParser):
 
 
 def strip_page(raw: bytes, *, limit: int = READ_LIMIT) -> bytes:
-    """The fixture body of ``raw``: one start tag per element of the first ``limit`` bytes that kept an attribute."""
+    """The fixture body of ``raw``: an empty element per kept element of its first ``limit`` bytes."""
     window = raw[: max(limit, 0)]
     parser = _Kept()
     parser.feed(decode_prefix(window, complete=len(window) == len(raw)))
@@ -72,7 +72,9 @@ def strip_page(raw: bytes, *, limit: int = READ_LIMIT) -> bytes:
     out = [_PREAMBLE]
     for tag, kept in parser.tags:
         attributes = "".join(f' {key}="{html.escape(value, quote=True)}"' for key, value in kept)
-        out.append(f"<{tag}{attributes}>".encode())
+        # Each element is closed at once: an open ``script`` or ``style`` would make the parser read every later
+        # tag as its text.
+        out.append(f"<{tag}{attributes}></{tag}>".encode())
     out.append(_CLOSING)
     return b"".join(out)
 
