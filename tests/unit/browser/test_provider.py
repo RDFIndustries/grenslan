@@ -410,7 +410,8 @@ def test_describe_declares_observation() -> None:
     ]
     assert capabilities["browser.observe"].limitations == browser_provider.OBSERVATION_LIMITATIONS
     limitations = " ".join(capabilities["browser.observe"].limitations)
-    assert "frames or shadow roots" in limitations
+    assert "Open shadow roots are read as part of the page" in limitations
+    assert "Rendered child frames are read" in limitations
     assert "Password fields" in limitations
     assert "isolated JavaScript world" in limitations
 

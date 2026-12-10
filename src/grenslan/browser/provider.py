@@ -108,7 +108,12 @@ NAVIGATION_LIMITATIONS = (
     "Selector readiness looks only in the main frame, never inside frames or shadow roots.",
 )
 OBSERVATION_LIMITATIONS = (
-    "Observation does not enter frames or shadow roots; a page that has them is reported as partially observed.",
+    "Open shadow roots are read as part of the page; closed shadow roots cannot be located, so whether a page has "
+    "content in them is undetermined.",
+    "Rendered child frames are read in isolated worlds of their own, at most 16 to a depth of 3, and returned "
+    "labelled with their URLs; hidden frames are not read, frames whose document did not load are counted, and "
+    "frames that could not be read are named by origin. A frame inside a shadow root cannot be placed and is "
+    "always named.",
     "Password fields are listed without their value and without a fill action.",
     "The extraction runs in an isolated JavaScript world that shares the page's document but not its scripts; "
     "the page still controls its own document.",

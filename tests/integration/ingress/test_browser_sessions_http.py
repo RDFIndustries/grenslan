@@ -415,9 +415,11 @@ async def test_mcp_answers_a_conflict_as_a_tool_result(tmp_path: Path) -> None:
 
 OBSERVATION_NOTE = (
     "Observation returns at most 200 headings, links and elements each and max_chars characters of text "
-    "(default 16000); names and texts are cut to 512 characters and longer URLs are dropped; frames and shadow "
-    "roots are not entered; dom and screenshot are published as artifacts of one browser capture, the screenshot "
-    "full page and clipped to the browser's limits; continuation is not supported."
+    "(default 16000); names and texts are cut to 512 characters and longer URLs are dropped; open shadow roots "
+    "are read as part of the page, and up to 16 rendered child frames are returned in frames, sharing those "
+    "bounds after the page; dom and screenshot are published as artifacts of one browser capture, each frame's "
+    "dom as its own, the screenshot full page and clipped to the browser's limits; continuation is not "
+    "supported."
 )
 
 
