@@ -1204,3 +1204,20 @@ async def test_a_call_cancelled_while_waiting_for_a_hold_returns_at_once_without
     assert _codes(result) == ["cancelled"]
     assert content is None
     assert held == []
+
+
+async def test_the_px_block_header_is_reported(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/held"] = (403, [("Content-Type", "text/html"), ("X-PX-Blocked", "1")], b"<p>no</p>")
+        result, _, _ = await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/held", tmp_path)
+    assert result.value is not None
+    assert dict(result.value.safe_metadata)["x_px_blocked"] == "1"
+
+
+async def test_a_repeated_px_header_reports_the_marked_value(tmp_path: Path) -> None:
+    headers = [("Content-Type", "text/html"), ("x-px-blocked", "0"), ("x-px-blocked", "1")]
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/held"] = (403, headers, b"<p>no</p>")
+        result, _, _ = await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/held", tmp_path)
+    assert result.value is not None
+    assert dict(result.value.safe_metadata)["x_px_blocked"] == "1"
