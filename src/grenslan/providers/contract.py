@@ -576,6 +576,8 @@ class BrowserPage:
     # The document response's values of the headers named by CHALLENGE_SIGNAL_HEADERS: (name, value) pairs,
     # lower-case names, at most one pair per name, sorted by name.
     signal_headers: tuple[tuple[str, str], ...] = ()
+    # How many background writes (TC-059) the write guard refused since the session's previous result.
+    background_writes_refused: int = 0
 
     def __post_init__(self) -> None:
         # A bool is refused by the range: True and False are 1 and 0.
