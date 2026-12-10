@@ -148,6 +148,7 @@ class Lab:
         max_sessions: int = 2,
         policy: NetworkPolicy = POLICY,
         max_screenshot_pixels: int = 10_000_000,
+        background_write_hosts: frozenset[str] = frozenset(),
     ) -> tuple[BrowserProvider, ChromiumEngine, PlaywrightController]:
         """A provider over ``profiles`` whose engine and controller both use ``policy``."""
         engine = self.engine(policy)
@@ -158,6 +159,7 @@ class Lab:
             navigation_timeout_s=worker_settings.navigation_timeout_s,
             screenshot_max=worker_settings.screenshot_max,
             max_screenshot_pixels=max_screenshot_pixels,
+            background_write_hosts=background_write_hosts,
         )
         provider = BrowserProvider(
             settings=browser_settings(

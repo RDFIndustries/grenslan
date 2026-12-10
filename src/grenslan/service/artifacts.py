@@ -286,6 +286,11 @@ class CaptureRecord:
         # The record is frozen so that its owner and IDs cannot be reassigned; its facts are completed here only.
         object.__setattr__(self, "facts", replace(self.facts, page_state_id=page_state_id))
 
+    def record_conditions(self, conditions: tuple[str, ...]) -> None:
+        """Add retrieval conditions known only once the observation was answered, each at most once, in order."""
+        merged = tuple(dict.fromkeys(self.facts.retrieval_conditions + conditions))
+        object.__setattr__(self, "facts", replace(self.facts, retrieval_conditions=merged))
+
     def to_wire(self, *, cache_status: str | None = None, media_type: str | None = None) -> dict[str, Any]:
         """The adopted ``Capture`` object for this observation."""
         wire: dict[str, Any] = {

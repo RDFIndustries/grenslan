@@ -145,7 +145,7 @@ class DownloadingBrowser(FakeBrowser):
         result = await super().interact(request, context)
         if result.value is None:
             return result
-        page = replace(result.value.page, downloads=downloads)
+        page = replace(result.value.page, downloads=downloads, background_writes_refused=self.background_writes)
         return replace(result, value=replace(result.value, page=page))
 
 
@@ -249,6 +249,17 @@ async def test_an_interact_answer_lists_its_downloads(tmp_path: Path) -> None:
         assert session_id in artifact["metadata"]["description"]
         assert (capture["requested_url"], capture["final_url"]) == (file_url(index), file_url(index))
     assert answer.downloads[0]["capture"]["capture_id"] != answer.downloads[1]["capture"]["capture_id"]
+
+
+async def test_an_interact_download_capture_records_background_writes(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id, page_state = await r.opened()
+        r.fake.files = [b"%PDF-file"]
+        r.fake.background_writes = 4
+        answer = await r.act(session_id, page_state)
+    assert answer.outcome == "completed", answer.issues
+    (item,) = answer.downloads
+    assert item["capture"]["retrieval_conditions"] == ["background_writes_refused:4"]
 
 
 async def test_an_interact_answer_with_a_download_not_kept_is_partial(tmp_path: Path) -> None:

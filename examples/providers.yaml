@@ -133,6 +133,11 @@ providers:
   #     profile_selection: default
   #     allowed_profiles: [default, desktop_wide]
   #     default_profile: default
+  #     # Optional: hosts whose refused writes are counted, not reported as
+  #     # issues (analytics a site sends to its own site). Applied at restart;
+  #     # docs/guides/BACKGROUND-WRITE-HOSTS.md says how to choose them.
+  #     background_write_hosts:
+  #       - a1.api.bbc.com   # BBC analytics
   # (and add it to routing.browser)
 routing:
   search: [searxng_bundled, arxiv, crossref, pubmed, openalex, github]

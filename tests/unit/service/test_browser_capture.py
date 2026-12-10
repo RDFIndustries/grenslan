@@ -1029,3 +1029,39 @@ async def test_an_observations_dom_and_screenshot_share_one_capture(tmp_path: Pa
         assert capture is not None
         assert capture["capture_id"] == answer.page.capture["capture_id"]
         assert capture["browser"] == browser
+
+
+async def test_observe_capture_records_background_writes(tmp_path: Path) -> None:
+    """Refused background writes are a condition of the capture the answer publishes, not an issue (TC-059)."""
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.fake.background_writes = 2
+        r.stage(("text/html", stream(DOM)))
+        answer = await r.observe(session_id, ("dom",))
+    assert answer.issues == ()
+    assert answer.page is not None
+    assert answer.page.capture is not None
+    assert answer.page.capture["retrieval_conditions"] == ["background_writes_refused:2"]
+
+
+async def test_an_answer_without_a_capture_drops_the_background_count(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.fake.background_writes = 2
+        answer = await r.observe(session_id, ("text",))
+    assert answer.issues == ()
+    assert answer.page is not None
+    assert answer.page.capture is None
+
+
+async def test_record_conditions_appends_each_condition_once(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.stage(("text/html", stream(DOM)))
+        answer = await r.observe(session_id, ("dom",))
+        assert answer.page is not None
+        assert answer.page.capture is not None
+        record = r.artifacts.store._live[answer.artifacts[0]["artifact_id"]].capture
+        record.record_conditions(("background_writes_refused:1",))
+        record.record_conditions(("background_writes_refused:1", "redirected"))
+        assert record.facts.retrieval_conditions == ("background_writes_refused:1", "redirected")

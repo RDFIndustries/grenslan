@@ -122,3 +122,13 @@ def test_check_config_reports_the_same_problem(tmp_path: Path) -> None:
     err = io.StringIO()
     assert check_config(environ, io.StringIO(), err) == 1
     assert f"{environ['GRENSLAN_PROVIDER_CONFIG']}: {LOCATION}" in err.getvalue()
+
+
+def test_background_write_hosts_default_to_none() -> None:
+    provider = browser_provider.create(instance())
+    assert provider._controller._background_write_hosts == frozenset()
+
+
+def test_background_write_hosts_reach_the_controller() -> None:
+    provider = browser_provider.create(instance(background_write_hosts=["a1.api.bbc.com"]))
+    assert provider._controller._background_write_hosts == frozenset({"a1.api.bbc.com"})

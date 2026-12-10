@@ -567,3 +567,41 @@ def test_zero_per_application_artifact_bytes_is_rejected() -> None:
     config = connected_config()
     config["cache"]["max_artifact_bytes_per_application"] = 0
     assert_problem(config, "/cache/max_artifact_bytes_per_application", "minimum")
+
+
+def test_background_write_hosts_accepts_exact_hosts() -> None:
+    config = connected_config()
+    add_browser(config)
+    config["providers"]["browser_main"]["browser"]["background_write_hosts"] = [
+        "a1.api.bbc.com",
+        "collector.github.com",
+    ]
+    validate_provider_config(config, IMPLEMENTATIONS)
+
+
+@pytest.mark.parametrize(
+    "entry", ["*.bbc.com", "https://a.com", "a.com:443", "a.com/x", "A.com", "localhost", "a.com.", "-a.com"]
+)
+def test_background_write_hosts_refuses_a_malformed_entry(entry: str) -> None:
+    config = connected_config()
+    add_browser(config)
+    config["providers"]["browser_main"]["browser"]["background_write_hosts"] = ["ok.example.com", entry]
+    assert any(p.startswith("/providers/browser_main/browser/background_write_hosts/1") for p in problems(config))
+
+
+@pytest.mark.parametrize("entry", ["1.2.3.4", "10.0.0.255"])
+def test_background_write_hosts_refuses_an_ip_address(entry: str) -> None:
+    config = connected_config()
+    add_browser(config)
+    config["providers"]["browser_main"]["browser"]["background_write_hosts"] = [entry]
+    assert_problem(config, "/providers/browser_main/browser/background_write_hosts/0", "IP address")
+
+
+@pytest.mark.parametrize(
+    "hosts", [["a.example.com", "a.example.com"], [f"h{index}.example.com" for index in range(1001)]]
+)
+def test_background_write_hosts_refuses_duplicates_and_too_many(hosts: list[str]) -> None:
+    config = connected_config()
+    add_browser(config)
+    config["providers"]["browser_main"]["browser"]["background_write_hosts"] = hosts
+    assert any(p.startswith("/providers/browser_main/browser/background_write_hosts") for p in problems(config))

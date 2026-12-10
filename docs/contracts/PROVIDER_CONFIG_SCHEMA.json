@@ -451,6 +451,18 @@
         "max_action_bytes": {
           "type": "integer",
           "minimum": 1
+        },
+        "background_write_hosts": {
+          "type": "array",
+          "maxItems": 1000,
+          "uniqueItems": true,
+          "description": "Hosts whose requests the write guard refuses as background writes (Tool Contract TC-059) in addition to beacons and requests to other sites: refused, recorded as a capture condition, not reported as issues. Exact lower-case DNS host names of at least two labels, with no scheme, port, path or wildcard; an IP address is refused. Applied when the provider starts. docs/guides/BACKGROUND-WRITE-HOSTS.md says how to choose them.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
+          }
         }
       },
       "required": [

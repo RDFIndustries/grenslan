@@ -255,13 +255,14 @@ class DownloadStaging:
         return pc.StagedResource(handle, kind, int(descriptor["size_bytes"]), str(descriptor["sha256"]))
 
     def reconcile(
-        self, downloads: tuple[pc.BrowserDownload, ...], *, provider_id: str
+        self, downloads: tuple[pc.BrowserDownload, ...], *, provider_id: str, conditions: tuple[str, ...] = ()
     ) -> tuple[tuple[dict[str, Any], ...], tuple[Issue, ...]]:
         """The ``{artifact, capture}`` items to answer with, in the provider's order, and the core's issues.
 
         A published download is kept only when the provider listed its handle,
         once; the others are released. ``provider_id`` is the provider whose
-        answer is reconciled.
+        answer is reconciled; ``conditions`` are retrieval conditions known only
+        from that answer, added to each kept download's capture.
         """
         self._settled = True
         items: list[dict[str, Any]] = []
@@ -269,6 +270,8 @@ class DownloadStaging:
             kept = self._published.pop(download.original.handle, None)
             if kept is None:
                 continue
+            if conditions:
+                kept.capture.record_conditions(conditions)
             items.append(
                 {
                     "artifact": kept.descriptor,

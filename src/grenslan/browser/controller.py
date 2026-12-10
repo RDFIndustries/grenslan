@@ -375,7 +375,10 @@ def _guarded_request(guard: WriteGuard) -> Any:
     async def handle(route: Route) -> None:
         request = route.request
         try:
-            allowed = guard.decide(request.method, request.url)
+            resource_type, page_url, navigation = _request_facts(request)
+            allowed = guard.decide(
+                request.method, request.url, resource_type=resource_type, page_url=page_url, navigation=navigation
+            )
         except Exception:  # noqa: BLE001 - a request the guard cannot read is refused
             allowed = False
         try:
@@ -387,6 +390,27 @@ def _guarded_request(guard: WriteGuard) -> Any:
             logger.debug("a guarded request could not be answered (%s)", type(error).__name__)
 
     return handle
+
+
+def _request_facts(request: Any) -> tuple[str | None, str | None, bool]:
+    """A request's resource type, its page's top-level URL and whether it is a navigation, for the write guard.
+
+    A fact that cannot be read is None; a navigation flag that cannot be read counts as a navigation, so the
+    request is never taken for a background write.
+    """
+    try:
+        kind = request.resource_type
+    except Exception:  # noqa: BLE001 - an unreadable type is no type
+        kind = None
+    try:
+        url = request.frame.page.url
+    except Exception:  # noqa: BLE001 - a request without a page (a worker's, or a closed page's) has none
+        url = None
+    try:
+        navigation = request.is_navigation_request() is not False
+    except Exception:  # noqa: BLE001 - unknown is treated as a navigation
+        navigation = True
+    return (kind if isinstance(kind, str) else None), (url if isinstance(url, str) else None), navigation
 
 
 def _refused_socket(guard: WriteGuard) -> Any:
@@ -1138,9 +1162,11 @@ class PlaywrightController:
         max_downloads_per_action: int = DEFAULT_MAX_DOWNLOADS_PER_ACTION,
         max_action_bytes: int = DEFAULT_MAX_ACTION_BYTES,
         close_seconds: float | None = None,
+        background_write_hosts: frozenset[str] = frozenset(),
     ) -> None:
         """``max_action_bytes`` is the page traffic one action may make through the worker's egress proxy; each
-        action's allowance is that plus the call's download limit."""
+        action's allowance is that plus the call's download limit. ``background_write_hosts`` are the hosts the
+        operator listed whose refused requests are background writes (TC-059)."""
         self._engine = engine
         self._policy = policy
         self._navigation_timeout_s = navigation_timeout_s
@@ -1148,6 +1174,7 @@ class PlaywrightController:
         self._max_screenshot_pixels = max_screenshot_pixels
         self._max_downloads_per_action = max_downloads_per_action
         self._max_action_bytes = max_action_bytes
+        self._background_write_hosts = background_write_hosts
         # Per engine handle: the profile's device scale factor, which converts the screenshot limits.
         self._scales: dict[str, float] = {}
         self._close_seconds = close_seconds
@@ -1218,7 +1245,7 @@ class PlaywrightController:
             return _failed("provider_unavailable", lines[0] if lines else type(error).__name__)
         # Intercepting every request also turns off the context's HTTP cache (Chromium serves nothing from it while
         # requests are intercepted), so no session keeps cached responses.
-        guard = WriteGuard()
+        guard = WriteGuard(self._background_write_hosts)
         try:
             await created.route(_EVERY_URL, _guarded_request(guard))
             await created.route_web_socket(_EVERY_URL, _refused_socket(guard))
@@ -1891,6 +1918,7 @@ class PlaywrightController:
             observed_at=_now_utc(),
             complete=not issues,
             title=(parsed.title or None) if parsed is not None else None,
+            background_writes_refused=self._background(self._guards.get(handle)),
         )
         if parsed is None or extracted is None:
             observed = Observation(page=state)
@@ -2208,7 +2236,7 @@ class PlaywrightController:
                     logger.info("a browser action could not reach its page (%s)", type(error).__name__)
                     return _failed("interrupted", "the page could not be reached for the action", "interrupted")
             probe = await self._probe(page, end)
-            refused_before = guard.refused
+            refused_before = guard.foreground_refused
             # fill_login only types; the login form's submission is a separate action with its own allowance.
             window = Allowed("read") if isinstance(action, FillLogin) else allowed
             with guard.allow(window):
@@ -2253,6 +2281,7 @@ class PlaywrightController:
             self._states.pop(handle, None)
             self._typed_logins.discard(handle)
             failure = Issue("network_error", "the page the action led to could not be loaded")
+            self._background(guard)
             return ProviderResult("failed", None, (failure, *self._refusal_issues(guard), *self._late_issues(handle)))
         if watch.committed.is_set() and (_over_bound(url) or not _is_web(url)):
             return self._uncertain(handle, "the page it led to cannot be represented")
@@ -2268,7 +2297,8 @@ class PlaywrightController:
         if isinstance(action, FillLogin) and target is not None and not watch.committed.is_set():
             # Whatever the field now holds, the login's characters were sent to the page.
             self._typed_logins.add(handle)
-        refused = guard.refused - refused_before
+        # Background writes (TC-059) are refused too, but they do not make the action's effect uncertain.
+        refused = guard.foreground_refused - refused_before
         effect: Literal["observed", "uncertain", "none"]
         if refused:
             effect = "uncertain"
@@ -2293,6 +2323,7 @@ class PlaywrightController:
             observed_at=_now_utc(),
             complete=not watch.timed_out,
             title=await self._title(page, end),
+            background_writes_refused=self._background(guard),
         )
         result = InteractionResult(page=current, effect=effect, irreversible=False)
         return ProviderResult("partial" if issues else "completed", result, tuple(issues))
@@ -2305,10 +2336,20 @@ class PlaywrightController:
             return ()
         return (Issue("access_restricted", summary(refusals, dropped)),)
 
+    def _background(self, guard: WriteGuard | None) -> int:
+        """How many background writes (TC-059) the guard refused since the last answer; logged, never an issue."""
+        if guard is None:
+            return 0
+        count, origins = guard.drain_background()
+        if count:
+            logger.info("the browser refused %d background write(s) to %s", count, ", ".join(origins))
+        return count
+
     def _uncertain(self, handle: str, reason: str) -> ProviderResult[InteractionResult]:
         """An ``interrupted`` answer for an action that leaves no page state to report; its effect is uncertain."""
         self._drop_elements(handle)
         self._states.pop(handle, None)
+        self._background(self._guards.get(handle))
         issues = (
             Issue("interrupted", UNCERTAIN_MESSAGE.format(reason=reason)),
             *self._refusal_issues(self._guards.get(handle)),
@@ -2452,6 +2493,7 @@ class PlaywrightController:
             observed_at=_now_utc(),
             complete=visible == rect and not clipped,
             title=await self._title(page, end),
+            background_writes_refused=self._background(self._guards.get(handle)),
         )
         return ProviderResult("partial" if issues else "completed", Screenshot(state, staged), tuple(issues))
 

@@ -117,6 +117,10 @@ INTERACTION_LIMITATIONS = (
     "Every request that would change data on a server is refused outside the allowance of the action running at "
     "that moment; service workers are blocked, WebSockets refused, and the HTTP cache is not used.",
     "A site that changes state through a plain GET request is not stopped by the write guard.",
+    "A refused beacon, or a refused request to another site or to a host the operator listed, is a background "
+    "write: it is counted, not reported as an issue. A request to another site that loads part of the page's "
+    "content is counted the same way, so that content can be missing from an answer that is not partial. "
+    "While an action submits a form or logs in, only a refused beacon is a background write.",
     "Elements inside frames or shadow roots cannot be acted on.",
     "A login is typed only into a form with one password field and a username field; a sign-in button that is "
     "not a submit button, a login without a form, and multi-factor prompts or CAPTCHAs are not supported.",
@@ -581,6 +585,7 @@ def create(instance: InstanceSettings) -> BrowserProvider:
         max_screenshot_pixels=int(settings["max_screenshot_pixels"]),
         max_downloads_per_action=int(settings.get("max_downloads_per_action", DEFAULT_MAX_DOWNLOADS_PER_ACTION)),
         max_action_bytes=worker_settings.max_bytes,
+        background_write_hosts=frozenset(settings.get("background_write_hosts", ())),
     )
     return BrowserProvider(
         settings=settings,

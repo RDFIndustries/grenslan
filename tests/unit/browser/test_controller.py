@@ -7,6 +7,7 @@ that records the options it creates contexts with.
 from __future__ import annotations
 
 import asyncio
+import logging
 import subprocess
 import sys
 import tempfile
@@ -3470,3 +3471,159 @@ async def test_an_unfinished_download_is_answered_before_the_call_deadline() -> 
     assert "timeout" in codes(result)
     assert result.value is not None
     assert answered < context.deadline_monotonic - 0.05
+
+
+# Background writes (TC-059)
+
+
+class ClassifiedRequest(GuardedRequest):
+    def __init__(
+        self,
+        method: str,
+        url: str,
+        resource_type: str,
+        page_url: str | None,
+        navigation: bool = False,
+        frame_url: str | None = None,
+    ):
+        super().__init__(method, url)
+        self.resource_type = resource_type
+        self._page_url = page_url
+        self._navigation = navigation
+        # The URL of the frame that made the request; its top-level page's URL is ``page_url``.
+        self._frame_url = frame_url or page_url
+
+    def is_navigation_request(self) -> bool:
+        return self._navigation
+
+    @property
+    def frame(self) -> Any:
+        if self._page_url is None:
+            raise RuntimeError("the request has no frame")
+        return SimpleNamespace(url=self._frame_url, page=SimpleNamespace(url=self._page_url))
+
+
+def classified(
+    method: str,
+    url: str,
+    resource_type: str,
+    page_url: str | None,
+    navigation: bool = False,
+    frame_url: str | None = None,
+) -> Any:
+    route = GuardedRoute(method, url)
+    route.request = ClassifiedRequest(method, url, resource_type, page_url, navigation, frame_url)
+    return route
+
+
+async def test_a_frame_s_request_is_judged_against_the_top_level_page_not_the_frame() -> None:
+    controller, created = await guarded()
+    (_, handler) = created.routes[0]
+    page, frame = "https://www.example.org/article", "https://widgets.example.net/embed"
+    # From a frame of another site to the top-level page's own site: reported, though cross-site for the frame.
+    home = classified("POST", "https://api.example.org/q", "fetch", page, frame_url=frame)
+    # From that frame to its own site: background, though same-site for the frame.
+    away = classified("POST", "https://widgets.example.net/q", "fetch", page, frame_url=frame)
+    for route in (home, away):
+        await handler(route)
+        assert route.outcome == "abort:blockedbyclient"
+    assert controller.refusals("h1") == ((Refusal("POST", "https://api.example.org"),), 0)
+    assert controller._guards["h1"].drain_background()[0] == 1
+
+
+async def test_a_request_whose_facts_cannot_be_read_is_still_judged_and_never_background() -> None:
+    controller, created = await guarded()
+    (_, handler) = created.routes[0]
+    read, write = GuardedRoute("GET", "https://example.org/a"), GuardedRoute("POST", "https://tracker.example/c")
+    await handler(read)
+    await handler(write)
+    assert (read.outcome, write.outcome) == ("fallback", "abort:blockedbyclient")
+    assert controller.refusals("h1") == ((Refusal("POST", "https://tracker.example"),), 0)
+
+
+async def test_the_guard_reads_the_request_s_type_page_and_navigation() -> None:
+    controller, created = await guarded()
+    (_, handler) = created.routes[0]
+    page = "https://www.example.org/article"
+    beacon = classified("POST", "https://www.example.org/beacon", "ping", page)
+    elsewhere = classified("POST", "https://tracker.example/c", "fetch", page)
+    own = classified("POST", "https://api.example.org/q", "xhr", page)
+    navigation = classified("POST", "https://tracker.example/form", "document", page, navigation=True)
+    no_frame = classified("POST", "https://tracker.example/c", "ping", None)
+    for route in (beacon, elsewhere, own, navigation, no_frame):
+        await handler(route)
+        assert route.outcome == "abort:blockedbyclient"
+    assert controller.refusals("h1") == (
+        (
+            Refusal("POST", "https://api.example.org"),
+            Refusal("POST", "https://tracker.example"),
+            Refusal("POST", "https://tracker.example"),
+        ),
+        0,
+    )
+    assert controller._guards["h1"].drain_background()[0] == 2
+
+
+async def test_observe_reports_background_writes_as_a_count_not_an_issue() -> None:
+    controller, browser = await attached()
+    await first_page(controller, browser)
+    controller._guards["h1"].decide("POST", "https://tracker.example/c", resource_type="fetch", page_url=f"{ALLOWED}/")
+    reported = await controller.observe(observation(), execution())
+    again = await controller.observe(observation(), execution())
+    assert reported.issues == ()
+    assert reported.value is not None
+    assert reported.value.page.background_writes_refused == 1
+    assert again.value is not None
+    assert again.value.page.background_writes_refused == 0
+
+
+async def test_background_origins_are_logged_at_info_without_paths(caplog: pytest.LogCaptureFixture) -> None:
+    controller, browser = await attached()
+    await first_page(controller, browser)
+    guard = controller._guards["h1"]
+    guard.decide("POST", "https://tracker.example/c?id=secret", resource_type="fetch", page_url=f"{ALLOWED}/")
+    guard.decide("POST", "https://consent.example/log", resource_type="fetch", page_url=f"{ALLOWED}/")
+    with caplog.at_level(logging.INFO, logger="grenslan.browser.controller"):
+        await controller.observe(observation(), execution())
+    (record,) = [r for r in caplog.records if "background write" in r.getMessage()]
+    assert record.levelno == logging.INFO
+    assert record.getMessage() == (
+        "the browser refused 2 background write(s) to https://tracker.example, https://consent.example"
+    )
+
+
+@pytest.mark.parametrize(
+    ("url", "effect", "background"),
+    [("https://tracker.example/c", "observed", 1), (f"{ALLOWED}/api", "uncertain", 0)],
+)
+async def test_interact_effect_ignores_background_refusals(
+    monkeypatch: pytest.MonkeyPatch, url: str, effect: str, background: int
+) -> None:
+    controller, browser = await attached()
+    await first_page(controller, browser)
+    guard = controller._guards["h1"]
+    original = FakeCdp.send
+
+    async def send(self: FakeCdp, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if method == "Input.dispatchMouseEvent":
+            guard.decide("POST", url, resource_type="fetch", page_url=f"{ALLOWED}/")
+        return await original(self, method, params)
+
+    async def counted(probe: Any, end: float) -> tuple[int, int]:
+        return (1, 0)
+
+    monkeypatch.setattr(FakeCdp, "send", send)
+    monkeypatch.setattr(controller_module, "_read_probe", counted)
+    result = await controller.interact(scroll(), execution(resources=Staging()))
+    assert result.value is not None
+    assert result.value.effect == effect
+    assert result.value.page.background_writes_refused == background
+    assert (result.issues == ()) is (background == 1)
+
+
+def test_browser_page_rejects_a_negative_or_bool_background_count() -> None:
+    from grenslan.providers.contract import BrowserPage
+
+    for bad in (-1, True):
+        with pytest.raises(ValueError, match="background_writes_refused"):
+            BrowserPage("s", "p", "https://example.org/", "2026-12-10T00:00:00Z", True, background_writes_refused=bad)
