@@ -48,6 +48,8 @@ from grenslan.retrieval.holds import ORIGIN_HOLD_MESSAGE, OriginHolds
 from grenslan.search.cursors import Owner
 from grenslan.service import browser_sessions
 from grenslan.service.artifacts import ARTIFACT_TOOL
+from grenslan.service.browser_capture import DOM_METADATA, FRAME_DOM_METADATA
+from grenslan.service.browser_observation import FrameView
 from grenslan.service.browser_sessions import (
     BrowserLimits,
     BrowserSessionStore,
@@ -99,6 +101,11 @@ class RenderingBrowser(FakeBrowser):
         self.navigated_at: list[float] = []
         # Each observation in turn reports this many refused background writes (TC-059); none once it runs out.
         self.background: list[int] = []
+        # Every observation's content frames, as (URL, inline, DOM, text): each frame's DOM is staged after the
+        # page's own when the DOM is staged.
+        self.frames: list[tuple[str, bool, bytes, str]] = []
+        # Each observation in turn reports this many content frames that did not load; none once it runs out.
+        self.not_loaded: list[int] = []
 
     async def navigate(
         self, request: pc.Navigation, context: pc.ProviderExecutionContext
@@ -135,15 +142,28 @@ class RenderingBrowser(FakeBrowser):
     ) -> pc.ProviderResult[pc.Observation]:
         dom, text = self.pages.pop(0) if len(self.pages) > 1 else self.pages[0]
         outputs: list[tuple[str, AsyncIterator[bytes]]] = []
+        outputs: list[Any] = []
         if "dom" in request.include and self.stage_dom:
             outputs.append(("text/html", _stream(dom)))
+            outputs.extend(
+                ("text/html", _stream(frame_dom), (frame_url, inline))
+                for frame_url, inline, frame_dom, _ in self.frames
+            )
         if "screenshot" in request.include:
             outputs.append(("image/png", _stream(PNG)))
         self.stage_outputs = outputs
         url = self.page_urls.get(request.session, URL)
         base = default_observation(url, self.page_title)
         page = replace(base.page, background_writes_refused=self.background.pop(0) if self.background else 0)
-        self.observation = pc.Observation(page=page, text=text, shadow_roots_undetermined=self.undetermined)
+        self.observation = pc.Observation(
+            page=page,
+            text=text,
+            shadow_roots_undetermined=self.undetermined,
+            frames=tuple(
+                pc.FrameContent(frame_url, inline, frame_text) for frame_url, inline, _, frame_text in self.frames
+            ),
+            frames_not_loaded=self.not_loaded.pop(0) if self.not_loaded else 0,
+        )
         answer = await super().observe(request, context)
         if self.after_observe is not None:
             self.after_observe()
@@ -872,7 +892,7 @@ async def test_a_render_carries_the_status_issue_the_core_builds(
         r.nothing_open()
 
 
-UNOBSERVED = pc.Issue("unsupported_capability", "content in frames or shadow roots was not observed")
+UNREAD_FRAMES = pc.Issue("unsupported_capability", "content in frames was not observed: https://consent.example")
 ERROR_PAGE = b"<!DOCTYPE html><html><head><title>Unavailable</title></head><body><p>Try later</p></body></html>"
 
 
@@ -923,18 +943,87 @@ async def test_render_without_background_writes_records_no_condition(tmp_path: P
         assert answer.conditions == ()
 
 
-async def test_frames_issue_still_makes_render_partial(tmp_path: Path) -> None:
-    """Content in frames or open shadow roots that was not observed stays an issue beside the condition."""
+async def test_a_render_with_unread_frames_is_partial(tmp_path: Path) -> None:
+    """Content frames that could not be read stay an issue beside the conditions."""
     async with rig(tmp_path) as r:
         r.fake.undetermined = True
-        r.fake.observation_issues = (UNOBSERVED,)
+        r.fake.observation_issues = (UNREAD_FRAMES,)
         answer = await r.render()
         assert answer.outcome == "partial"
         assert [(issue.code.value, issue.message) for issue in answer.issues] == [
-            ("unsupported_capability", "content in frames or shadow roots was not observed")
+            ("unsupported_capability", "content in frames was not observed: https://consent.example")
         ]
         assert answer.conditions == ("shadow_roots_undetermined",)
         r.nothing_open()
+
+
+CONSENT = "https://consent.example/c"
+FRAME_DOM = b"<!DOCTYPE html><html><body><p>We use cookies</p></body></html>"
+
+
+async def test_render_publishes_frame_doms_and_frames_text(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.fake.frames = [(CONSENT, False, FRAME_DOM, "We use cookies"), (URL, True, FRAME_DOM, "Inline words")]
+        answer = await r.render(wants=RenderWants(text_chars=1000))
+        assert answer.outcome == "completed", answer.issues
+        page, consent, inline = answer.artifacts
+        assert page["metadata"] == dict(DOM_METADATA)
+        assert consent["metadata"] == {**FRAME_DOM_METADATA, "frame_url": CONSENT, "frame_inline": False}
+        assert inline["metadata"] == {**FRAME_DOM_METADATA, "frame_url": URL, "frame_inline": True}
+        assert answer.text == "Made by script"
+        assert answer.frames == (
+            FrameView(CONSENT, False, "We use cookies", None, None),
+            FrameView(URL, True, "Inline words", None, None),
+        )
+        r.nothing_open()
+
+
+async def test_a_render_without_text_publishes_frame_doms_and_returns_no_frames(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.fake.frames = [(CONSENT, False, FRAME_DOM, "We use cookies")]
+        answer = await r.render()
+        assert answer.outcome == "completed", answer.issues
+        assert len(answer.artifacts) == 2
+        assert answer.frames == ()
+
+
+async def test_render_frame_doms_count_against_the_download_allowance(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.fake.frames = [(CONSENT, False, FRAME_DOM, "We use cookies")]
+        answer = await r.render(budget=allowance(len(PAGE) + len(FRAME_DOM) - 1))
+        assert answer.outcome == "failed"
+        assert codes(answer) == ["resource_limit"]
+        r.nothing_published()
+
+
+async def test_render_frame_text_shares_text_chars(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.fake.frames = [(CONSENT, False, FRAME_DOM, "Consent text here"), (URL, True, FRAME_DOM, "More")]
+        answer = await r.render(wants=RenderWants(text_chars=20))
+        assert answer.text == "Made by script"
+        assert answer.text_cut is False
+        assert [frame.text for frame in answer.frames] == ["Consen", ""]
+        assert answer.outcome == "partial"
+        assert [(issue.code.value, issue.message) for issue in answer.issues] == [
+            ("resource_limit", "the rendered text was cut at 20 characters")
+        ]
+
+
+async def test_render_records_frames_not_loaded_across_reloads(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.fake.statuses = [503, 200]
+        r.fake.pages = [(ERROR_PAGE, "Try later"), (PAGE, "Made by script")]
+        r.fake.background = [1]
+        r.fake.not_loaded = [2, 1]
+        answer = await r.render()
+        assert answer.outcome == "completed", answer.issues
+        assert answer.conditions == ("retried:1", "background_writes_refused:1", "frames_not_loaded:3")
+        assert answer.capture is not None
+        assert answer.capture["retrieval_conditions"] == [
+            "retried:1",
+            "background_writes_refused:1",
+            "frames_not_loaded:3",
+        ]
 
 
 async def test_render_reloads_a_503_and_records_retried(tmp_path: Path) -> None:

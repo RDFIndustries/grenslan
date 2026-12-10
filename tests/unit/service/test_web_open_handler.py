@@ -107,6 +107,8 @@ class PageBrowser(FakeBrowser):
         self.dom = RENDERED
         self.text: str | None = None
         self.navigate_result: pc.ProviderResult[pc.BrowserPage] | None = None
+        # Every observation's content frames, as (URL, DOM, text); each DOM is staged after the page's own.
+        self.frames: list[tuple[str, bytes, str]] = []
 
     async def navigate(
         self, request: pc.Navigation, context: pc.ProviderExecutionContext
@@ -117,15 +119,17 @@ class PageBrowser(FakeBrowser):
     async def observe(
         self, request: pc.ObservationRequest, context: pc.ProviderExecutionContext
     ) -> pc.ProviderResult[pc.Observation]:
-        outputs: list[tuple[str, AsyncIterator[bytes]]] = []
+        outputs: list[Any] = []
         if "dom" in request.include:
             outputs.append(("text/html", _once(self.dom)))
+            outputs.extend(("text/html", _once(dom), (url, False)) for url, dom, _ in self.frames)
         if "screenshot" in request.include:
             outputs.append(("image/png", _once(PNG)))
         self.stage_outputs = outputs
-        if self.text is not None:
+        if self.text is not None or self.frames:
             page = default_observation(self.page_urls.get(request.session, STATIC_URL))
-            self.observation = dataclasses.replace(page, text=self.text)
+            frames = tuple(pc.FrameContent(url, False, text) for url, _, text in self.frames)
+            self.observation = dataclasses.replace(page, text=self.text or page.text, frames=frames)
         return await super().observe(request, context)
 
 
@@ -1382,3 +1386,52 @@ async def test_revoking_takes_back_what_a_finished_async_open_published(
         assert r.published() == 0
         for artifact_id in published:
             assert r.artifacts.store.describe(OPERATOR, artifact_id).artifact is None
+
+
+async def test_a_rendered_item_lists_its_frames_text_and_frame_doms(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.browser.frames = [("https://consent.example/c", b"<p>We use cookies</p>", "We use cookies")]
+        outcome = await r.open(url=STATIC_URL, route="browser", representation="text")
+        (item,) = items(outcome)
+        assert item["status"] == "completed", item.get("issues")
+        retrieval = item["retrieval"]
+        assert retrieval["frames"] == [{"url": "https://consent.example/c", "inline": False, "text": "We use cookies"}]
+        page_dom, frame_dom = retrieval["artifacts"]
+        assert "frame_url" not in page_dom["metadata"]
+        assert (frame_dom["metadata"]["frame_url"], frame_dom["metadata"]["frame_inline"]) == (
+            "https://consent.example/c",
+            False,
+        )
+
+
+async def test_a_rendered_item_without_text_has_no_frames_part(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.browser.frames = [("https://consent.example/c", b"<p>We use cookies</p>", "We use cookies")]
+        outcome = await r.open(url=STATIC_URL, route="browser")
+        (item,) = items(outcome)
+        assert "frames" not in item["retrieval"]
+        assert len(item["retrieval"]["artifacts"]) == 2
+
+
+def test_an_output_over_the_limit_drops_frames_before_shortening_the_page_s_text() -> None:
+    item: dict[str, Any] = {
+        "requested_url": STATIC_URL,
+        "status": "completed",
+        "issues": [],
+        "retrieval": {
+            "capture": {},
+            "artifacts": [],
+            "issues": [],
+            "content": [{"text": "page words", "locator": {"type": "whole"}}],
+            "frames": [
+                {"url": "https://a.example/1", "inline": False, "text": "a" * 400},
+                {"url": "https://b.example/2", "inline": False, "text": "b" * 400},
+            ],
+        },
+    }
+    result = {"items": [item]}
+    limit = len(json.dumps(result, ensure_ascii=False).encode()) - 100
+    assert web_open_module._bound_output(result, limit)
+    assert item["retrieval"]["frames"] == [{"url": "https://a.example/1", "inline": False, "text": "a" * 400}]
+    assert item["retrieval"]["content"][0]["text"] == "page words"
+    assert (item["status"], item["retrieval"]["omitted"]) == ("partial", True)

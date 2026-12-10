@@ -160,7 +160,13 @@ from grenslan.retrieval.status import (
 )
 from grenslan.search.cursors import Owner, owner_of
 from grenslan.service.artifacts import ArtifactStore, CaptureFacts
-from grenslan.service.browser_capture import OUTPUT_MEDIA_TYPES, OUTPUT_ORDER, CaptureStaging, StagingRefused
+from grenslan.service.browser_capture import (
+    MAX_FRAME_DOMS,
+    OUTPUT_MEDIA_TYPES,
+    OUTPUT_ORDER,
+    CaptureStaging,
+    StagingRefused,
+)
 from grenslan.service.browser_downloads import DownloadStaging
 from grenslan.service.browser_observation import (
     Cleaned,
@@ -529,6 +535,8 @@ class RenderAnswer:
     ``capture`` is the public ``Capture`` of the rendered page, also when a challenge kept anything from being
     published; it is None when no page was reached. ``artifacts`` are public ``Artifact`` objects in output order.
     ``text_cut`` is true when ``text`` is only the beginning of the page's text, cut at the requested length.
+    ``frames`` are the page's content frames with their text, sharing the requested length with the page's own
+    text, the page's first; there are none when no text was requested.
     """
 
     outcome: PageOutcome
@@ -538,6 +546,7 @@ class RenderAnswer:
     issues: tuple[Issue, ...]
     conditions: tuple[str, ...]
     text_cut: bool = False
+    frames: tuple[FrameView, ...] = ()
 
 
 def _no_render(issue: Issue, outcome: PageOutcome = "failed") -> RenderAnswer:
@@ -675,9 +684,10 @@ async def _outlast(
 class _Held:
     """The ``ResourceAccess`` of a render's observe: it holds the DOM and screenshot in memory, unpublished.
 
-    Each output is accepted once, under its own media type. The outputs of the ``counted`` media types, the ones the
-    render will publish and charge, are accepted only while they stay within ``allowance`` bytes together; a larger
-    one is refused and sets ``over``. The provider's chunks are always closed.
+    Each output is accepted once, under its own media type, except that each ``text/html`` after the first is the
+    DOM of one of the page's frames, at most ``MAX_FRAME_DOMS`` of them. The outputs of the ``counted`` media types,
+    the ones the render will publish and charge, are accepted only while they stay within ``allowance`` bytes
+    together; a larger one is refused and sets ``over``. The provider's chunks are always closed.
     """
 
     def __init__(self, allowance: int, counted: frozenset[str]) -> None:
@@ -685,6 +695,7 @@ class _Held:
         self._counted = counted
         self._held: dict[str, tuple[str, bytes]] = {}
         self._seen: set[str] = set()
+        self._frames = 0
         self._size = 0
         self.over = False
 
@@ -695,7 +706,10 @@ class _Held:
         pieces: list[bytes] = []
         size = self._size
         try:
-            if media_type not in OUTPUT_MEDIA_TYPES or media_type in self._seen:
+            frame = media_type == "text/html" and media_type in self._seen
+            if frame and self._frames < MAX_FRAME_DOMS:
+                self._frames += 1
+            elif media_type not in OUTPUT_MEDIA_TYPES or media_type in self._seen:
                 raise StagingRefused("this output is not accepted for this render")
             self._seen.add(media_type)
             counted = media_type in self._counted
@@ -717,13 +731,39 @@ class _Held:
         return pc.StagedResource(handle, media_type, len(data), hashlib.sha256(data).hexdigest())
 
     def output(self, staged: tuple[pc.BrowserRepresentation, ...], media_type: str) -> bytes | None:
-        """The bytes held for ``media_type`` when the provider listed them in ``staged``; None otherwise."""
+        """The bytes held for ``media_type`` when the provider listed them in ``staged`` under the page's own
+        representation of it; None otherwise."""
+        wanted = _PAGE_REPRESENTATIONS.get(media_type)
         for item in staged:
-            if isinstance(item, pc.BrowserRepresentation) and isinstance(item.staged, pc.StagedResource):
+            if (
+                isinstance(item, pc.BrowserRepresentation)
+                and isinstance(item.staged, pc.StagedResource)
+                and item.representation == wanted
+            ):
                 held = self._held.get(item.staged.handle)
                 if held is not None and held[0] == media_type:
                     return held[1]
         return None
+
+    def frame_outputs(
+        self, staged: tuple[pc.BrowserRepresentation, ...]
+    ) -> tuple[tuple[pc.BrowserRepresentation, bytes], ...]:
+        """Each frame DOM the provider listed in ``staged`` as ``frame_html``, in order, with its held bytes."""
+        found: list[tuple[pc.BrowserRepresentation, bytes]] = []
+        for item in staged:
+            if (
+                isinstance(item, pc.BrowserRepresentation)
+                and isinstance(item.staged, pc.StagedResource)
+                and item.representation == "frame_html"
+            ):
+                held = self._held.get(item.staged.handle)
+                if held is not None and held[0] == "text/html":
+                    found.append((item, held[1]))
+        return tuple(found)
+
+
+_PAGE_REPRESENTATIONS = {"text/html": "html", "image/png": "image"}
+"""The representation a provider lists the page's own output of each media type under."""
 
 
 async def _replayed(data: bytes) -> AsyncIterator[bytes]:
@@ -2042,6 +2082,8 @@ class BrowserSessionStore:
         retries = 0
         # The background writes (TC-059) the browser refused during the render, over every observation and reload.
         background_writes = 0
+        # The content frames whose document did not load (TC-020), over every observation and reload.
+        frames_not_loaded = 0
         # The time a reload must have left before the deadline once a hold is waited out.
         reserve = MIN_RETRY_RESERVE_S
 
@@ -2051,6 +2093,7 @@ class BrowserSessionStore:
                 + ((retried_condition(retries),) if retries else ())
                 + ((ORIGIN_HOLD_WAITED,) if hold_waited else ())
                 + background_condition(background_writes)
+                + frames_not_loaded_condition(frames_not_loaded)
             )
 
         def unobserved(outcome: PageOutcome, issues: tuple[Issue, ...]) -> RenderAnswer:
@@ -2143,6 +2186,7 @@ class BrowserSessionStore:
                     return unobserved(seen[0], seen[1])
                 last = seen
                 background_writes += seen.observed.page.background_writes_refused
+                frames_not_loaded += seen.observed.frames_not_loaded
                 if seen.held.over:
                     if encountered:
                         return self._challenged(invocation, session, url, seen, leading(), "failed", (_OVER_ALLOWANCE,))
@@ -2309,8 +2353,10 @@ class BrowserSessionStore:
             for media_type, output in OUTPUT_MEDIA_TYPES.items()
             if output in outputs and (data := seen.held.output(seen.observed.staged, media_type)) is not None
         ]
+        # The frames' DOMs are published with the page's, after it, and only with it.
+        frame_doms = seen.held.frame_outputs(seen.observed.staged) if any(item[0] == "dom" for item in held) else ()
         try:
-            budget.charge_download(sum(len(data) for _, _, data in held))
+            budget.charge_download(sum(len(data) for _, _, data in held) + sum(len(data) for _, data in frame_doms))
         except BudgetExhausted:
             if CHALLENGE_ENCOUNTERED in conditions:
                 capture = self._bare_capture(invocation, session, url, seen, conditions)
@@ -2336,6 +2382,14 @@ class BrowserSessionStore:
                 except Exception:  # noqa: BLE001, S112 - the staging records why the output was not kept
                     continue
                 staged.append(pc.BrowserRepresentation("html" if output == "dom" else "image", resource))
+                if output != "dom":
+                    continue
+                for item, frame_data in frame_doms:
+                    try:
+                        resource = await staging.stage(_replayed(frame_data), "text/html")
+                    except Exception:  # noqa: BLE001, S112 - the staging records why the frame's DOM was not kept
+                        continue
+                    staged.append(pc.BrowserRepresentation("frame_html", resource, item.frame_url, item.frame_inline))
             artifacts, unkept = staging.reconcile(tuple(staged), provider_id=provider_id, explained=seen.explained)
             capture = staging.capture_wire(seen.view.page_state_id)
             settled = True
@@ -2349,11 +2403,13 @@ class BrowserSessionStore:
         issues = navigation_issues + seen.issues + unkept
         text: str | None = None
         text_cut = False
+        frames: tuple[FrameView, ...] = ()
         if wants.text_chars is not None:
             cleaned = clean(
                 seen.observed, page_url=seen.view.url, include=frozenset({"text"}), max_chars=wants.text_chars
             )
             text = cleaned.text
+            frames = cleaned.frames or ()
             if cleaned.missing:
                 text = None
                 if "text" not in seen.explained:
@@ -2364,20 +2420,30 @@ class BrowserSessionStore:
                             provider=provider_id,
                         ),
                     )
-            elif cleaned.cut:
-                text_cut = True
-                issues += (
-                    Issue(
-                        IssueCode.RESOURCE_LIMIT,
-                        f"the rendered text was cut at {wants.text_chars} characters",
-                        retryable=False,
-                    ),
-                )
+            else:
+                text_cut = f"text beyond {wants.text_chars} characters" in cleaned.cut
+                if text_cut or f"frame text beyond {wants.text_chars} characters" in cleaned.cut:
+                    issues += (
+                        Issue(
+                            IssueCode.RESOURCE_LIMIT,
+                            f"the rendered text was cut at {wants.text_chars} characters",
+                            retryable=False,
+                        ),
+                    )
+                others = [cut for cut in cleaned.cut if "text beyond" not in cut]
+                if others:
+                    issues += (
+                        Issue(
+                            IssueCode.RESOURCE_LIMIT,
+                            "the rendered frames were cut to stay within their limits: " + "; ".join(others),
+                            retryable=False,
+                        ),
+                    )
         wanted = bool(outputs) or wants.text_chars is not None
         outcome: PageOutcome = "partial" if issues else "completed"
         if wanted and not artifacts and text is None:
             outcome = "failed"
-        return RenderAnswer(outcome, capture, artifacts, text, issues, conditions, text_cut=text_cut)
+        return RenderAnswer(outcome, capture, artifacts, text, issues, conditions, text_cut=text_cut, frames=frames)
 
     def _challenged(
         self,
