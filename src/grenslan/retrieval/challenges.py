@@ -5,7 +5,9 @@ a challenge. Many vendors load scripts on every page of a protected site, and
 reCAPTCHA, hCaptcha and Turnstile widgets sit on ordinary contact and login
 forms, so those scripts and widgets are never markers on their own. A marker
 is a challenge-specific header, element or frame. A widget counts only inside
-one of those interstitials. Matching reads headers, script and frame sources
+one of those interstitials. A vendor's block header is a marker too: PerimeterX
+builds its interstitial with script, so the document it serves carries no
+structural marker, only ``x-px-blocked``. Matching reads headers, script and frame sources
 and element ids and classes, never prose, so a page that discusses a challenge
 service is not taken for a challenge.
 
@@ -21,10 +23,10 @@ from html.parser import HTMLParser
 
 from grenslan.retrieval.html_signals import decode_prefix
 
-CHALLENGE_MARKERS_VERSION = "1"
+CHALLENGE_MARKERS_VERSION = "2"
 
 # Every response header name ``detect_challenge`` reads, lower-case.
-CHALLENGE_SIGNAL_HEADERS = frozenset({"cf-mitigated"})
+CHALLENGE_SIGNAL_HEADERS = frozenset({"cf-mitigated", "x-px-blocked"})
 # The longest header value reported as a signal header.
 SIGNAL_HEADER_VALUE_LIMIT = 1024
 
@@ -124,6 +126,8 @@ def detect_challenge(headers: Mapping[str, str], body: bytes | None, *, limit: i
     lowered = {name.lower(): value for name, value in headers.items()}
     if lowered.get("cf-mitigated", "").strip().lower() == "challenge":
         found.add("cloudflare.header")
+    if lowered.get("x-px-blocked", "").strip() == "1":
+        found.add("perimeterx.header")
     page = _structure(body, limit)
     platform = any(_CLOUDFLARE_PLATFORM in source for source in page.sources)
     if (

@@ -354,6 +354,22 @@ async def test_marked_403_detected_from_headers(opened: Opened) -> None:
     assert http.original is None
 
 
+async def test_px_marked_403_detected_from_headers(opened: Opened) -> None:
+    forbidden = ProviderIssue(code="access_restricted", message="refused")
+    marked = (("x_px_blocked", "1"),)
+    http = await opened.open(_serve(None, status=403, issues=(forbidden,), outcome="failed", metadata=marked))
+    assert http.challenge == ("perimeterx.header",)
+    assert [i.code for i in http.issues] == [IssueCode.ACCESS_RESTRICTED]
+    assert http.original is None
+
+
+async def test_a_px_header_of_zero_is_not_a_challenge(opened: Opened) -> None:
+    forbidden = ProviderIssue(code="access_restricted", message="refused")
+    unmarked = (("x_px_blocked", "0"),)
+    http = await opened.open(_serve(None, status=403, issues=(forbidden,), outcome="failed", metadata=unmarked))
+    assert http.challenge == ()
+
+
 async def test_marked_429_keeps_rate_limited_and_records_challenge(opened: Opened) -> None:
     limited = ProviderIssue(code="rate_limited", message="slow down", retryable=True, retry_after_ms=1500)
     http = await opened.open(_serve(None, status=429, issues=(limited,), outcome="failed", metadata=MARKED))

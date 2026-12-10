@@ -63,6 +63,10 @@ asserts = "a challenge wait the call's deadline ends before retrieval.challenge_
 test = "tests/integration/browser/test_web_open_gates.py::test_cache_only_and_revalidate_fetch_nothing_on_either_route"
 asserts = "cache_only on route: browser and revalidate on route: http fail unsupported_capability with no request to the source and no browser session"
 
+[[R-G03.negative]]
+test = "tests/unit/retrieval/test_challenge_pages.py::test_ordinary_pages_are_never_challenges"
+asserts = "real vendor widget and demo pages (the reCAPTCHA, hCaptcha and Turnstile demos), stripped to their structure, carry no challenge marker; the real DataDome page gives datadome.captcha, and PerimeterX's block page gives perimeterx.header from its document as served and perimeterx.captcha with it once rendered"
+
 [R-G04]
 title = "Single/batch web_open partial item failures (success, timeout, denial, access challenge, provider failure); source snippets not captured evidence; batch cannot multiply download/time budgets"
 t_refs = ["T-386 (portion)", "T-397", "T-411", "T-444", "T-493"]

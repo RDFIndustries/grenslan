@@ -1,0 +1,15 @@
+{
+ "vendor": "cloudflare-turnstile",
+ "site": "demo.turnstile.workers.dev",
+ "path": "/",
+ "route": "http",
+ "captured_on": "2026-12-09",
+ "http_status": 200,
+ "content_type": "text/html",
+ "signal_headers": [],
+ "headers_captured": false,
+ "user_agent": "grenslan",
+ "markers_version_at_capture": "2",
+ "expected_markers": [],
+ "kind": "ordinary"
+}

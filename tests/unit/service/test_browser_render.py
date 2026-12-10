@@ -1174,12 +1174,15 @@ async def test_render_with_a_challenge_header_and_a_marked_dom_waits_as_a_challe
         r.nothing_open()
 
 
-async def test_render_with_a_challenge_header_only_is_refused_not_cleared(tmp_path: Path) -> None:
+@pytest.mark.parametrize("headers", [CHALLENGE_HEADER, (("x-px-blocked", "1"),)], ids=["cloudflare", "perimeterx"])
+async def test_render_with_a_challenge_header_only_is_refused_not_cleared(
+    tmp_path: Path, headers: tuple[tuple[str, str], ...]
+) -> None:
     """A marker only in the document response's headers cannot be seen to clear: the render answers at once as a
     challenge that did not clear, publishes nothing and does not reload (TC-063, PC-067)."""
     async with rig(tmp_path) as r:
         r.fake.http_status = 503
-        r.fake.signal_headers = CHALLENGE_HEADER
+        r.fake.signal_headers = headers
         budget = allowance()
         answer = await r.render(wants=RenderWants(text_chars=100), challenge_wait_ms=5_000, budget=budget)
         assert answer.outcome == "failed"

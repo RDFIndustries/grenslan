@@ -641,10 +641,11 @@ async def test_route_http_challenge_fails_access_restricted(tmp_path: Path) -> N
         assert r.published() == 0
 
 
-async def test_marked_403_escalates_with_pass_honored(tmp_path: Path) -> None:
+@pytest.mark.parametrize("marked", [MARKED, (("x_px_blocked", "1"),)], ids=["cloudflare", "perimeterx"])
+async def test_marked_403_escalates_with_pass_honored(tmp_path: Path, marked: tuple[tuple[str, str], ...]) -> None:
     async with rig(tmp_path, retrieval={"challenges": "allow_passive"}) as r:
         forbidden = pc.Issue("access_restricted", "the server refused the request")
-        r.site.pages[CHALLENGE_URL] = Page(None, status=403, metadata=MARKED, issues=(forbidden,), outcome="failed")
+        r.site.pages[CHALLENGE_URL] = Page(None, status=403, metadata=marked, issues=(forbidden,), outcome="failed")
         outcome = await r.open(CHALLENGER, url=CHALLENGE_URL, challenges="pass")
         (item,) = items(outcome)
         assert item["status"] == "completed", item

@@ -158,6 +158,8 @@ def test_page_http_status_must_be_a_status_code() -> None:
 def test_page_signal_headers_are_sorted_lower_case_challenge_headers() -> None:
     assert _page().signal_headers == ()
     assert _page(signal_headers=(("cf-mitigated", "challenge"),)).signal_headers == (("cf-mitigated", "challenge"),)
+    both = (("cf-mitigated", "challenge"), ("x-px-blocked", "1"))
+    assert _page(signal_headers=both).signal_headers == both
     assert _page(signal_headers=(("cf-mitigated", "x" * 1024),)).signal_headers[0][1] == "x" * 1024
     bad_values: list[object] = [
         (("server", "cloudflare"),),

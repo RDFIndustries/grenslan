@@ -57,7 +57,7 @@ from grenslan.config.retrieval_settings import RetrievalSettings, retrieval_sett
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
-from grenslan.retrieval.challenges import body_may_hold_markers, detect_challenge
+from grenslan.retrieval.challenges import CHALLENGE_SIGNAL_HEADERS, body_may_hold_markers, detect_challenge
 from grenslan.retrieval.holds import OriginHolds
 from grenslan.retrieval.html_signals import HtmlSignals, inspect_html
 from grenslan.retrieval.invoke import RetrievalAnswer, retrieve
@@ -150,12 +150,17 @@ def _epoch(observed_at: str, fallback: float) -> float:
         return fallback
 
 
+# The metadata keys under which the direct provider reports response headers: each challenge signal header and
+# ``server``, with ``-`` written as ``_``.
+_REPORTED_HEADER_KEYS = frozenset(header.replace("-", "_") for header in (*CHALLENGE_SIGNAL_HEADERS, "server"))
+
+
 def _headers(result: pc.RetrievalResult) -> dict[str, str]:
-    """The response headers the provider reports: ``cf-mitigated`` and ``server``, and only those."""
+    """The response headers the provider reports: the challenge signal headers and ``server``, and only those."""
     return {
         name.replace("_", "-"): value
         for name, value in result.safe_metadata
-        if name in ("cf_mitigated", "server") and isinstance(value, str)
+        if name in _REPORTED_HEADER_KEYS and isinstance(value, str)
     }
 
 

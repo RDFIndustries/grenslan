@@ -133,9 +133,10 @@ def test_only_a_markup_or_untyped_body_is_read_for_markers(content_type: str | N
 
 
 def test_signal_headers_name_every_header_the_detector_reads() -> None:
-    assert {"cf-mitigated"} == CHALLENGE_SIGNAL_HEADERS
-    for name in CHALLENGE_SIGNAL_HEADERS:
-        assert detect_challenge({name: "challenge"}, None, limit=0)
+    marking = {"cf-mitigated": "challenge", "x-px-blocked": "1"}
+    assert set(marking) == CHALLENGE_SIGNAL_HEADERS
+    for name, value in marking.items():
+        assert detect_challenge({name: value}, None, limit=0)
 
 
 def test_signal_header_values_prefers_the_marked_value() -> None:
@@ -151,3 +152,19 @@ def test_signal_header_values_drops_unreportable_values_and_other_names() -> Non
     assert signal_header_values([("cf-mitigated", "x" * 1024)]) == (("cf-mitigated", "x" * 1024),)
     assert signal_header_values([("server", "cloudflare"), ("content-type", "text/html")]) == ()
     assert signal_header_values([]) == ()
+
+
+def test_detects_perimeterx_block_header() -> None:
+    assert detect_challenge({"X-PX-Blocked": "1"}, None, limit=LIMIT) == ("perimeterx.header",)
+    assert detect_challenge({"x-px-blocked": " 1 "}, None, limit=LIMIT) == ("perimeterx.header",)
+    for value in ("0", "", "true", "11"):
+        assert detect_challenge({"x-px-blocked": value}, None, limit=LIMIT) == ()
+
+
+def test_perimeterx_header_is_a_signal_header() -> None:
+    assert "x-px-blocked" in CHALLENGE_SIGNAL_HEADERS
+    assert signal_header_values([("X-PX-Blocked", "0"), ("x-px-blocked", "1")]) == (("x-px-blocked", "1"),)
+
+
+def test_markers_version_names_the_perimeterx_header_list() -> None:
+    assert CHALLENGE_MARKERS_VERSION == "2"

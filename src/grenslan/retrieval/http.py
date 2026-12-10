@@ -80,7 +80,7 @@ from grenslan.providers.contract import (
     StagedResource,
 )
 from grenslan.providers.registry import ConfigurationProblem, Implementation, InstanceSettings
-from grenslan.retrieval.challenges import body_may_hold_markers, detect_challenge
+from grenslan.retrieval.challenges import CHALLENGE_SIGNAL_HEADERS, body_may_hold_markers, detect_challenge
 from grenslan.retrieval.holds import ORIGIN_HOLD_MESSAGE, ORIGIN_HOLD_WAITED
 from grenslan.retrieval.staging import StagingLimit
 from grenslan.retrieval.status import (
@@ -580,7 +580,8 @@ class DirectHttpProvider:
             text = _text(head.header(header))
             if text is not None:
                 metadata.append((name, text))
-        for name, header in (("cf_mitigated", "cf-mitigated"), ("server", "server")):
+        for header in (*sorted(CHALLENGE_SIGNAL_HEADERS), "server"):
+            name = header.replace("-", "_")
             text = _text(_signal_header(head, header))
             if text is not None and len(text) <= _SIGNAL_HEADER_LIMIT:
                 metadata.append((name, text))

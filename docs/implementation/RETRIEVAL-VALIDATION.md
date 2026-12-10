@@ -2531,10 +2531,10 @@ Earlier runs on 2026-12-08:
 
 ### 23.4 Known limitations
 
-The questions R08.1 left open in this section were answered by the maintainer on 2026-12-08 and applied by Revision 21 (TC-062, TC-063, PC-067); §24 records that work and its gate runs. The bullets below on HTTP error statuses and retries, refused-body inspection, `render: false`, the wait a deadline ends, undetermined shadow roots and the status of a page after a challenge clears describe the behaviour since then, and those questions are closed. The check of the challenge markers against live vendor pages stays open and is the separate package R08.1c.
+The questions R08.1 left open in this section were answered by the maintainer on 2026-12-08 and applied by Revision 21 (TC-062, TC-063, PC-067); §24 records that work and its gate runs. The bullets below on HTTP error statuses and retries, refused-body inspection, `render: false`, the wait a deadline ends, undetermined shadow roots and the status of a page after a challenge clears describe the behaviour since then, and those questions are closed. The check of the challenge markers against live vendor pages was the separate package R08.1c (§26).
 
 - **Unmetered subresource traffic.** A render charges the call's download allowance for the bytes it captures (DOM and screenshot) only. The page's own subresource traffic inside the browser is not counted against the allowance; it is bounded by the browser worker's egress allowance for the navigation, `browser.max_action_bytes` plus the effective `max_download_bytes`.
-- **Challenge markers can miss.** The marker list recognizes known challenge structures only, so a challenge it does not recognize is a false negative and is handled as an ordinary page. Its accuracy against live vendor pages has not been verified: every fixture is a sanitized page written for these tests, and no live challenge page was used. Real vendor challenge-page fixtures and an on-demand check of the markers against live pages are the separate package R08.1c.
+- **Challenge markers can miss.** The marker list recognizes known challenge structures only, so a challenge it does not recognize is a false negative and is handled as an ordinary page. Its accuracy against live vendor pages was then checked by R08.1c (§26) for DataDome and PerimeterX, which added a PerimeterX header marker; Cloudflare's interstitial, Akamai and Imperva remain unverified against live pages.
 - **Block pages can look like challenges.** A block page that carries a challenge service's headers (for example `cf-mitigated: challenge`) but presents no challenge can be taken for one. Under `refuse` it is still `access_restricted`; under `allow_passive` it may be rendered and waited on, and it still fails `access_restricted` when markers remain. Explicit denials are never circumvented.
 - **`allow_checkbox` does not click.** It is accepted by configuration and behaves as `allow_passive`: nothing on a challenge is clicked.
 - **Refused bodies are inspected by prefix only.** The direct route keeps no body for a 401, 403, 407 or 429 response. `web_open` asks the provider for the first `retrieval.auto_render_inspect_bytes` of it, held in memory, checks that prefix and the headers for challenge markers and then drops it; a marker further into the body is not seen. The prefix is never staged, published, logged or returned (`test_inspection_prefix_never_reaches_an_artifact_or_the_wire`).
@@ -2651,3 +2651,66 @@ Requirements implemented: TC-062 Origin holds and the `origin_hold_waited` condi
 - **A full table forgets holds.** Holds are keyed by scheme, host and port, so one host, or a domain with wildcard DNS, can fill `retrieval.max_origin_holds` and evict the holds of other origins, which are then requested again before their Retry-After ends. The table stays bounded.
 - **An escalated render records only its own wait.** An `auto` item whose HTTP attempt waited for a hold and then escalated to a render records `origin_hold_waited` only when the render waited too, as it records only the render's retries.
 - No 407 response and no deadline-cut reload are exercised end to end (§24.4). T-397, T-398, T-521 and T-522 stay `partial` until the whole retrieval milestone run.
+
+## 26. Real vendor challenge pages and the live marker check (R08.1c)
+
+Requirements exercised: TC-063 Detection (Tool Contract revision 14) and the published marker list it refers to; PC-067 `BrowserPage.signal_headers` (Provider Contract revision 13), whose header names are those of `CHALLENGE_SIGNAL_HEADERS`. Gate R-G03; acceptance criterion T-521. No contract text changed. The route `web_open` names `http` is called the direct HTTP(S) route below: it sends ordinary HTTPS requests without a browser.
+
+### 26.1 Captures
+
+The maintainer approved the target list on 2026-12-09 before any request: www.leboncoin.fr (DataDome), www.zillow.com (PerimeterX), nowsecure.nl (Cloudflare), Google's reCAPTCHA demo, hCaptcha's demo, Cloudflare's Turnstile demo and the Cloudflare blog. All captures were taken from this host's residential address.
+
+- **2026-12-09, direct HTTP(S) route.** One request per target through `DirectHttpProvider` (public-web retrieval scope, `max_retries` 0, refused-body inspection 256 KiB), Grenslan's own user agent. Response headers other than those the provider reports were not kept.
+- **2026-12-09, browser.** www.zillow.com was rendered twice with the pinned headless shell (revision 1255, default profile, user agent `HeadlessChrome/159.0.8154.6`) by a throwaway Playwright script in `grenslan:browser-test`. The first render's output could not be written, so the page was requested a second time. Both ran with `--no-sandbox` in a plain read-only container, not under the confinement this section's script uses.
+- **2026-12-10, the live check (26.3).** One pass of `scripts/challenge_markers_live.py --route both`: one direct request per target and one render of www.zillow.com by Grenslan's confined browser worker with Chromium's sandbox.
+
+| Target | Route | Result | Markers found |
+|---|---|---|---|
+| www.leboncoin.fr | direct | 403, DataDome interstitial | `datadome.captcha` (its `ct.captcha-delivery.com/c.js` script) |
+| www.zillow.com | direct | 200, the ordinary home page (not challenged) | none |
+| www.zillow.com | browser, document as served | 403, PerimeterX block page, `x-px-blocked: 1` | version 1: none; version 2: `perimeterx.header` |
+| www.zillow.com | browser, DOM after scripts | the same page once its script ran | `perimeterx.captcha` (version 2: with `perimeterx.header`) |
+| nowsecure.nl | direct | 200, ordinary page; it no longer serves a challenge | none |
+| reCAPTCHA, hCaptcha and Turnstile demos, Cloudflare blog | direct | 200, pages with vendor widgets and scripts | none |
+
+**The gap.** PerimeterX builds `#px-captcha` with script: the document it serves has no structural marker. Under marker version 1, a PerimeterX block arriving over the direct route, or read from a render's document response, was an unmarked 403 answered `access_restricted` without the challenge record.
+
+### 26.2 Changes
+
+- **Marker version 2** (`grenslan.retrieval.challenges`): `x-px-blocked` with the value `1` (trimmed) is the marker `perimeterx.header`, and `x-px-blocked` joins `CHALLENGE_SIGNAL_HEADERS` beside `cf-mitigated`. The browser route already reports those headers in `BrowserPage.signal_headers`; the direct provider now reports every header in `CHALLENGE_SIGNAL_HEADERS` (with `server`) in its metadata, and `web_open` reads each of them, so a PerimeterX block on either route carries the challenge record. A PerimeterX page is a press-and-hold check, which is never performed: under `allow_passive` a render waits `retrieval.challenge_wait_ms` and answers it as not cleared.
+- **Real-page fixtures** (`tests/unit/retrieval/challenge_pages/`): six captures stripped by `scripts/challenge_fixtures.py` to what the detector reads (element ids and classes, script and frame sources without query or fragment, and the signal headers), each with a sidecar recording the capture and the markers it must give. Stripping keeps only the first 1 MiB (the default `retrieval.auto_render_inspect_bytes`), and a page is refused when its stripped form still looks like it holds an identifier (a long token-like run, a UUID, a word of 12 or more letters and digits that holds a digit, query characters, or `cid`, `cookie`, `hsh`, `_pxuuid`) or gives other markers than the raw page. The Cloudflare blog page, the zillow home page and nowsecure.nl were refused that way, so they are not fixtures. The fixtures: DataDome (direct), PerimeterX as served and as rendered, and the reCAPTCHA, hCaptcha and Turnstile demos as pages that must give no marker. `tests/unit/retrieval/test_challenge_pages.py` checks them; its `test_ordinary_pages_are_never_challenges` is an R-G03 negative assertion.
+- **The live check** (`scripts/challenge_markers_live.py`, targets in `scripts/challenge-targets.toml`). A maintainer tool, not run by CI or `scripts/check.sh`; adding a target needs the maintainer's approval.
+  - Each target is requested at most once per route, without retries. The direct route uses `DirectHttpProvider` in process. Targets marked `browser = true` are rendered by `scripts/challenge_render.py` in `grenslan:browser-test` under the browser gates' confinement (`--read-only`, `--cap-drop ALL`, `no-new-privileges`, user 10001, `docker/seccomp.json`) with the network allowed. The renderer is Grenslan's own `BrowserWorker`: Chromium with its sandbox, which the worker confirms from `/proc` before loading anything, and the worker's egress proxy under a public-web scope, which refuses private, loopback and link-local destinations. If the sandbox cannot be confirmed, no page is loaded and the browser rows are `blocked`.
+  - Rows per target and route (`http`, `browser-document`, `browser-dom`) with a verdict: `match` (every expected marker found; other markers beside them are allowed), `missed` (an expected marker absent from a response that is not a 2xx, or from a 2xx that shows some other marker), `not challenged` (no marker at all on a 2xx), `unexpected` (a marker on an ordinary page), `failed` (the request failed) or `blocked` (the browser route could not run: no Docker or image, the renderer exited with an error, or the sandbox could not be confirmed). Each run renders into a fresh directory, so results from an earlier run are never read as this run's. The exit status is 0 only for `match` and `not challenged`. Page bodies are never printed.
+  - `--user-agent` (browser route only) takes a preset (`engine-default`, `chrome-linux`, `chrome-windows`, `chrome-macos`, `edge-windows`, `firefox-linux`, `firefox-windows`, `safari-macos`) or a literal string. Chrome and Edge presets carry the pinned engine's own version; the Firefox and Safari versions are approximate. A non-Chromium user agent on the Chromium engine is an inconsistency some vendors detect.
+  - `--capture DIR`, refused inside the repository, writes the raw pages and the fixtures `scripts/challenge_fixtures.py` accepts, for review before anything is committed.
+
+  ```
+  uv run python scripts/challenge_markers_live.py [--target NAME ...] [--route http|browser|both] \
+      [--user-agent PRESET|STRING] [--capture DIR]
+  ```
+
+### 26.3 Commands and results
+
+2026-12-09 and 2026-12-10 (UTC), host WSL2 (Linux 6.18.58.1, Python 3.15.2), residential address.
+
+| Command | Result |
+|---|---|
+| `uv run python scripts/challenge_markers_live.py --route both --capture <scratch directory>` on `3f4310a`, 2026-12-10T05:48:35Z, image `sha256:471599a6a64b792cc093e8df73ca879e856cccb5094b1183e50c0cf9b9b3c182` | Exit 0: 8 match, 1 not challenged. www.leboncoin.fr direct 403 `datadome.captcha`; www.zillow.com direct 200 not challenged; www.zillow.com in the confined, sandboxed browser 403 with `perimeterx.header` from the document as served and `perimeterx.captcha` with `perimeterx.header` from the DOM; the five ordinary targets 200 with no marker. The stripped bodies of the six fixtures the run produced were byte-identical to the committed ones (their sidecars differ only in the capture date and `headers_captured`); the zillow direct page, nowsecure.nl and the Cloudflare blog were refused by the leak check |
+| `scripts/browser-gates.sh` on `26a07df`, tree clean | Exit 0. Container (`grenslan:browser-test`, `sha256:159e247ba43f1e8ae1c0fbf082cdf566a411bfd196c30933420075c85ec41846`): 543 passed, 1 skipped, 3 517 deselected, 1 204.04 s; no-browser-sandbox run: 1 passed, 1.60 s. Gate report [`RETRIEVAL-GATES-2026-12-10-partial.md`](evidence/RETRIEVAL-GATES-2026-12-10-partial.md), `git_commit` `26a07df`: **R-G03 PASS (22 / 0 / 0)**, R-G04 PASS (16 / 0 / 0), R-G08 PASS (238 / 0 / 0), R-G09 PASS (55 / 0 / 0), R-G10 PASS (40 / 0 / 0), R-G14 PASS (76 / 0 / 0), R-G15 PASS (78 / 0 / 0), R-G25 PASS (23 / 0 / 0) |
+| `scripts/check.sh --run-slow -q` on `624a8ea`, tree clean (the live check's own fixes and tests over `26a07df`; product code unchanged) | Exit 0. ruff: all checks passed, 342 files already formatted; mypy: no issues in 332 source files; pytest: 4 320 passed, 243 skipped (browser tests, which run in the image), 916.91 s |
+
+Unit tests: `tests/unit/retrieval/test_challenges.py` (the header marker, its value forms, the signal header list, version 2), `tests/unit/retrieval/test_http_provider.py` (the header reported, a repeated header's marked value, a marked 503 not retried and a marked 429 holding nothing, for both signal headers), `tests/unit/service/test_web_open_http.py` (`test_px_marked_403_detected_from_headers`, `test_a_px_header_of_zero_is_not_a_challenge`), `tests/unit/service/test_web_open_handler.py` and `tests/unit/service/test_browser_render.py` (escalation of a header-marked 403 and the header-only render answered at once, for both headers), `tests/unit/test_challenge_fixtures.py`, `tests/unit/test_challenge_markers_live.py` and `tests/unit/retrieval/test_challenge_pages.py`.
+
+### 26.4 Limitations
+
+- **Cloudflare's interstitial, Akamai and Imperva are not checked against live pages.** No approved target served them: nowsecure.nl no longer challenges, and no candidate was known for the other two.
+- **Only a residential address was used.** Datacenter addresses, which some vendors refuse outright (a Cloudflare IP block answers `cf-mitigated: block`, which is not a challenge), were not tried.
+- **The browser half is Grenslan's confined worker, not the whole browser provider.** The renderer drives the worker's browser directly; `BrowserSessionStore`, the controller and their readiness rules are not involved, so the document response and DOM it reports are close to, but not exactly, what a render reports.
+- **The 12-09 PerimeterX fixtures were captured with `--no-sandbox` in a plain container.** The 12-10 run in the sandboxed, confined worker produced identical stripped pages.
+- **Vendor pages change.** A fixture records one day's page; a vendor can change its structure at any time, which only a new live run shows.
+- **`not challenged` can hide a miss.** A challenge served with a 2xx and no recognized marker reads as not challenged.
+- **The direct-route captures of 12-09 kept no response headers.** Their sidecars say so (`headers_captured: false`); a live run with `--capture` records the signal headers.
+- **The Firefox and Safari user agent presets carry approximate versions**, and a non-Chromium user agent on the Chromium engine is an inconsistency some vendors detect.
+- **The live check has no overall time limit**, and its renderer reports a repeated header as one joined value, where Grenslan reads each value; a vendor repeating `x-px-blocked` would show as `missed` there but be found by Grenslan.
+- T-521 stays `partial` until the whole retrieval milestone run.
