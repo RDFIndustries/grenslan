@@ -781,6 +781,7 @@ def registered(
         "browser.navigate",
         "browser.observe",
         "browser.interact",
+        "browser.screenshot",
     ]
     return provider, provider.profile_selection(None)
 
