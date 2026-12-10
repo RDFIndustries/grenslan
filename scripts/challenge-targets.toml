@@ -1,0 +1,64 @@
+# Targets for scripts/challenge_markers_live.py: live pages the challenge markers are checked against.
+#
+# Only targets the maintainer has approved are listed; adding one needs that approval first. Each run
+# sends at most one request per target per route, never retries, and never runs in CI or check.sh.
+#
+# kind = "challenge": the page has served a vendor challenge; `expected` names the markers each route
+# must find (routes: http, browser-document, browser-dom). A challenge target not challenged on a run
+# reports "not challenged", which can hide a miss.
+# kind = "ordinary": a page that must never be taken for a challenge; any marker reports "unexpected".
+# `browser = true` also renders the target in the confined browser.
+#
+# Unverified vendors, with no working target on 2026-12-09:
+#   Cloudflare interstitial (nowsecure.nl no longer challenges), Akamai, Imperva.
+
+[[target]]
+name = "datadome-leboncoin"
+url = "https://www.leboncoin.fr/"
+vendor = "datadome"
+kind = "challenge"
+[target.expected]
+http = ["datadome.captcha"]
+
+[[target]]
+name = "perimeterx-zillow"
+url = "https://www.zillow.com/"
+vendor = "perimeterx"
+kind = "challenge"
+browser = true
+[target.expected]
+http = ["perimeterx.header"]
+browser-document = ["perimeterx.header"]
+browser-dom = ["perimeterx.captcha", "perimeterx.header"]
+
+# Behind Cloudflare; it served a managed challenge for testing and no longer does. A challenge here
+# reports "unexpected" and is worth a look.
+[[target]]
+name = "ordinary-nowsecure"
+url = "https://nowsecure.nl/"
+vendor = "cloudflare"
+kind = "ordinary"
+
+[[target]]
+name = "ordinary-recaptcha-demo"
+url = "https://www.google.com/recaptcha/api2/demo"
+vendor = "google-recaptcha"
+kind = "ordinary"
+
+[[target]]
+name = "ordinary-hcaptcha-demo"
+url = "https://accounts.hcaptcha.com/demo"
+vendor = "hcaptcha"
+kind = "ordinary"
+
+[[target]]
+name = "ordinary-turnstile-demo"
+url = "https://demo.turnstile.workers.dev/"
+vendor = "cloudflare-turnstile"
+kind = "ordinary"
+
+[[target]]
+name = "ordinary-cloudflare-blog"
+url = "https://blog.cloudflare.com/"
+vendor = "cloudflare"
+kind = "ordinary"

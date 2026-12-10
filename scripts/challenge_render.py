@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from grenslan.network.backend import system_resolver
 from grenslan.network.policy import NetworkPolicy
 
 SANDBOX_UNCONFIRMED = 3
+_ENGINE_VERSION = re.compile(r"Chrome/([0-9.]+)")
 NAVIGATION_TIMEOUT_MS = 30000
 
 
@@ -36,10 +38,16 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--settle-ms", type=int, default=8000)
-    parser.add_argument("--user-agent")
+    parser.add_argument("--user-agent", help="a user agent; {chrome_version} becomes the engine's version")
     parser.add_argument("--signal-header", action="append", default=[], dest="signal_headers")
     parser.add_argument("targets", nargs="+", metavar="NAME=URL")
     return parser.parse_args(argv)
+
+
+def fill_user_agent(template: str, engine: str) -> str:
+    """``template`` with ``{chrome_version}`` replaced by the Chrome version named in ``engine``."""
+    match = _ENGINE_VERSION.search(engine)
+    return template.replace("{chrome_version}", match.group(1)) if match else template
 
 
 def _write_json(path: Path, value: object) -> None:
@@ -49,7 +57,8 @@ def _write_json(path: Path, value: object) -> None:
 async def _render(browser: Any, name: str, url: str, options: argparse.Namespace) -> None:
     facts: dict[str, object] = {"url": url, "final_url": None, "status": None, "content_type": None}
     facts.update(signal_headers=[], user_agent=None, error=None)
-    context = await browser.new_context(**({"user_agent": options.user_agent} if options.user_agent else {}))
+    chosen = fill_user_agent(options.user_agent, f"Chrome/{browser.version}") if options.user_agent else None
+    context = await browser.new_context(**({"user_agent": chosen} if chosen else {}))
     try:
         page = await context.new_page()
         facts["user_agent"] = await page.evaluate("navigator.userAgent")
