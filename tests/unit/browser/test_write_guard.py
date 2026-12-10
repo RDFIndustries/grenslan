@@ -4,7 +4,15 @@ from __future__ import annotations
 
 import pytest
 
-from grenslan.browser.write_guard import MAX_REFUSALS, SUMMARY_MAX_CHARS, Refusal, WriteGuard, summary
+from grenslan.browser.write_guard import (
+    MAX_REFUSALS,
+    SUMMARY_MAX_CHARS,
+    Refusal,
+    WriteGuard,
+    normalize_host,
+    same_site,
+    summary,
+)
 from grenslan.providers.effects import Allowed
 
 pytestmark = pytest.mark.gate("R-G08")
@@ -174,3 +182,129 @@ def test_an_allowance_can_end_before_its_action_does() -> None:
     guard.end_allowance()
     with guard.allow(allowed):
         assert guard.decide("POST", "https://example.org/session")
+
+
+# Background writes (TC-059): refused like any other, kept apart from the refusals reported as issues.
+
+
+@pytest.mark.parametrize(
+    ("host", "page_host", "same"),
+    [
+        ("www.bbc.com", "a1.api.bbc.com", True),
+        ("example.com", "example.com", True),
+        ("A.Example.COM.", "example.com", True),
+        # Without a public suffix list two sites under one suffix are taken as one: reported, never hidden.
+        ("a.github.io", "b.github.io", True),
+        ("www.google-analytics.com", "react.dev", False),
+        ("10.0.0.1", "10.0.0.2", False),
+        ("10.0.0.1", "10.0.0.1", True),
+        ("[::1]", "localhost", False),
+        ("localhost", "localhost", True),
+        ("evil.example.com", "example.org", False),
+    ],
+)
+def test_same_site_table(host: str, page_host: str, same: bool) -> None:
+    assert same_site(host, page_host) is same
+    assert same_site(page_host, host) is same
+
+
+def test_normalize_host_lowercases_and_drops_a_trailing_dot() -> None:
+    assert normalize_host("A1.API.BBC.COM.") == "a1.api.bbc.com"
+    assert normalize_host("") is None
+    assert normalize_host(None) is None
+
+
+def test_a_beacon_to_the_same_host_is_background() -> None:
+    guard = WriteGuard()
+    assert not guard.decide(
+        "POST", "https://en.wikipedia.org/beacon/x", resource_type="ping", page_url="https://en.wikipedia.org/wiki/X"
+    )
+    assert guard.drain() == ((), 0)
+    assert guard.drain_background() == (1, ("https://en.wikipedia.org",))
+    assert guard.drain_background() == (0, ())
+
+
+def test_a_cross_site_fetch_is_background() -> None:
+    guard = WriteGuard()
+    assert not guard.decide(
+        "POST", "https://www.google-analytics.com/g/collect", resource_type="fetch", page_url="https://react.dev/"
+    )
+    assert guard.drain() == ((), 0)
+    assert guard.drain_background() == (1, ("https://www.google-analytics.com",))
+
+
+def test_a_same_site_xhr_is_foreground() -> None:
+    guard = WriteGuard()
+    assert not guard.decide(
+        "POST", "https://api.example.com/q", resource_type="xhr", page_url="https://www.example.com/"
+    )
+    assert guard.drain() == ((Refusal("POST", "https://api.example.com"),), 0)
+    assert guard.drain_background() == (0, ())
+
+
+def test_a_listed_host_is_background() -> None:
+    guard = WriteGuard(frozenset({"a1.api.bbc.com"}))
+    assert not guard.decide(
+        "POST", "https://A1.API.BBC.COM./hit", resource_type="xhr", page_url="https://www.bbc.com/news"
+    )
+    assert guard.drain() == ((), 0)
+    assert guard.drain_background()[0] == 1
+
+
+def test_a_navigation_post_is_never_background() -> None:
+    guard = WriteGuard()
+    assert not guard.decide(
+        "POST", "https://elsewhere.example/submit", resource_type="document", page_url=PAGE, navigation=True
+    )
+    assert guard.drain() == ((Refusal("POST", "https://elsewhere.example"),), 0)
+    assert guard.drain_background() == (0, ())
+
+
+@pytest.mark.parametrize("page_url", [None, "not a url", ""])
+def test_an_unreadable_page_url_makes_a_request_foreground(page_url: str | None) -> None:
+    guard = WriteGuard()
+    assert not guard.decide("POST", "https://elsewhere.example/c", resource_type="ping", page_url=page_url)
+    assert guard.drain() == ((Refusal("POST", "https://elsewhere.example"),), 0)
+    assert guard.drain_background() == (0, ())
+
+
+def test_an_unreadable_request_url_is_foreground() -> None:
+    guard = WriteGuard()
+    assert not guard.decide("POST", "http://[bad", resource_type="ping", page_url=PAGE)
+    assert guard.drain() == ((Refusal("POST", "unknown"),), 0)
+
+
+@pytest.mark.parametrize("kind", ["WEBSOCKET", "SHAREDWORKER"])
+def test_websocket_and_sharedworker_refusals_stay_foreground(kind: str) -> None:
+    guard = WriteGuard(frozenset({"elsewhere.example"}))
+    guard.refuse(kind, "wss://elsewhere.example/socket")
+    assert guard.drain() == ((Refusal(kind, "wss://elsewhere.example"),), 0)
+    assert guard.drain_background() == (0, ())
+
+
+def test_background_count_is_exact_past_the_record_cap() -> None:
+    guard = WriteGuard()
+    for index in range(MAX_REFUSALS + 6):
+        guard.decide("POST", f"https://t{index}.tracker.example/c", resource_type="fetch", page_url=PAGE)
+        guard.decide("POST", "https://example.org/api", resource_type="xhr", page_url=PAGE)
+    count, origins = guard.drain_background()
+    assert count == MAX_REFUSALS + 6
+    assert len(origins) == 16
+    refusals, dropped = guard.drain()
+    assert (len(refusals), dropped) == (MAX_REFUSALS, 6)
+
+
+def test_foreground_refused_counts_only_foreground() -> None:
+    guard = WriteGuard()
+    guard.decide("POST", "https://tracker.example/c", resource_type="fetch", page_url=PAGE)
+    guard.decide("POST", "https://example.org/api", resource_type="xhr", page_url=PAGE)
+    assert (guard.refused, guard.foreground_refused) == (2, 1)
+
+
+def test_summary_names_only_foreground_refusals() -> None:
+    guard = WriteGuard()
+    guard.decide("POST", "https://tracker.example/c", resource_type="fetch", page_url=PAGE)
+    guard.decide("POST", "https://example.org/api", resource_type="xhr", page_url=PAGE)
+    message = summary(*guard.drain())
+    assert "tracker.example" not in message
+    assert "POST https://example.org" in message
