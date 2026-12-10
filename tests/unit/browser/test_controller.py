@@ -42,8 +42,9 @@ from grenslan.browser.controller import (
     SUPPORTED_PROFILE_PROPERTIES,
     TITLE_CHARS,
     TITLE_SCRIPT,
-    UNOBSERVED_MESSAGE,
+    UNREAD_FRAMES_MESSAGE,
     PlaywrightController,
+    _plan_frames,
     context_options,
     element_rect,
     utf16_length,
@@ -56,6 +57,8 @@ from grenslan.browser.observation import (
     DOM_SLICE_SCRIPT,
     DOM_SLICE_UNITS,
     EXTRACTION_SCRIPT,
+    FRAME_PLACE_SCRIPT,
+    FramePlace,
     Rect,
 )
 from grenslan.browser.profiles import ObservedIdentity
@@ -556,6 +559,10 @@ class FakeCdp:
         self.detached = False
         # Whether the session was opened by a navigation's title read.
         self.for_title = OPENING_TITLE_SESSION.get()
+        self.listeners: dict[str, list[Any]] = {}
+
+    def on(self, event: str, listener: Any) -> None:
+        self.listeners.setdefault(event, []).append(listener)
 
     async def send(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
@@ -584,6 +591,9 @@ class FakeCdp:
                     return {"result": {"type": "string", "value": page.title_reply}}
                 limit = params["arguments"][0]["value"]
                 return {"result": {"type": "string", "value": page.title_text[:limit]}}
+            if declaration == FRAME_PLACE_SCRIPT:
+                place = {"path": [], "url": page.url, "error": False, "shown": []}
+                return {"result": {"type": "object", "value": place}}
             if declaration == DOM_SERIALIZE_SCRIPT:
                 page.dom_calls.append("serialize")
                 if page.dom_failure == "serialize":
@@ -621,6 +631,14 @@ class FakeCdp:
             ]
             return {"result": [*entries, {"name": "length", "value": {"type": "number", "value": len(entries)}}]}
         if method == "Runtime.releaseObjectGroup":
+            return {}
+        if method == "Runtime.enable":
+            # Chromium reports every execution context of the session's frames before it answers.
+            for described in page.frame_contexts:
+                for listener in self.listeners.get("Runtime.executionContextCreated", []):
+                    listener({"context": described})
+            return {}
+        if method in {"Runtime.disable", "Runtime.discardConsoleEntries"}:
             return {}
         if method.startswith("Input."):
             page.inputs.append((method, params))
@@ -676,6 +694,8 @@ class ScriptedPage:
         self.hold: asyncio.Event | None = None
         self.context: ScriptedContext | None = None
         self.frames: list[FakeFrame] = [self.main_frame]
+        # The execution contexts Runtime.enable reports, as CDP describes them.
+        self.frame_contexts: list[dict[str, Any]] = []
         # What the CDP sessions of this page answer; see FakeCdp.
         self.extraction: dict[str, Any] = extraction()
         # The remote object IDs of the plain objects the extraction wraps each listed element in.
@@ -1961,30 +1981,20 @@ async def test_a_cdp_error_or_malformed_data_is_partial_extraction_failed() -> N
     assert controller._elements.get("h1", {}) == {}
 
 
-async def test_a_page_with_frames_is_reported_partially_observed() -> None:
+async def test_a_frame_the_page_s_session_does_not_account_for_is_named_unread() -> None:
+    """A frame the browser lists but whose document the page's session reports no context for (one in another
+    process, or one between documents) cannot be read; it is named by origin, and the page itself is still read."""
     controller, browser = await attached()
     page = await first_page(controller, browser)
-    page.frames = [page.main_frame, FakeFrame(f"{ALLOWED}/framed")]
+    page.frames = [page.main_frame, FakeFrame("https://frames.test:8443/framed")]
     result = await controller.observe(observation(), execution())
 
     assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability"])
-    assert result.issues[0].message == "content in frames or shadow roots was not observed"
+    assert result.issues[0].message == UNREAD_FRAMES_MESSAGE.format(origins="https://frames.test:8443")
     assert result.value is not None
     assert result.value.page.complete is False
     assert result.value.text == "One\nNext\nGo"
-
-
-@pytest.mark.gate("R-G06")
-async def test_a_page_with_frames_is_never_read_whole() -> None:
-    controller, browser = await attached()
-    page = await first_page(controller, browser)
-    page.frames = [page.main_frame, FakeFrame(f"{ALLOWED}/framed")]
-    result = await controller.observe(observation(), execution())
-
-    assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability"])
-    assert result.issues[0].message == UNOBSERVED_MESSAGE
-    assert result.value is not None
-    assert result.value.shadow_roots_undetermined is False
+    assert result.value.shadow_roots_undetermined is True
     assert_no_document_read(page)
     assert kept_session(controller) is page.cdp_sessions[0]
 
@@ -2029,7 +2039,7 @@ async def test_open_shadow_content_beyond_the_read_limit_is_reported() -> None:
 async def test_closed_shadow_roots_are_undetermined_and_the_document_is_never_read(reported: dict[str, Any]) -> None:
     """No CDP command locates closed shadow roots with replies bounded independently of the page, so the browser
     is never asked for the document's nodes, however small the page reports itself: unless the extraction reports
-    an open shadow root (or the page has frames), whether the page has content in shadow roots is reported
+    content in open shadow roots beyond what it read, whether the page has content in shadow roots is reported
     undetermined. Only ``true`` reports an open root. That is reported as a fact, not as an issue: the core decides
     what it means (PC-067)."""
     controller, browser = await attached()
@@ -3639,3 +3649,42 @@ def test_browser_page_rejects_a_negative_or_bool_background_count() -> None:
     for bad in (-1, True):
         with pytest.raises(ValueError, match="background_writes_refused"):
             BrowserPage("s", "p", "https://example.org/", "2026-12-10T00:00:00Z", True, background_writes_refused=bad)
+
+
+def place(path: tuple[int, ...] | None, url: str, shown: dict[int, str] | None = None, error: bool = False) -> Any:
+    return FramePlace(path, url, error, shown or {})
+
+
+def test_the_frame_plan_takes_frames_in_document_order_each_before_the_frames_inside_it() -> None:
+    top = place((), "https://a.example/", {0: "https://b.example/1", 1: "https://c.example/2"})
+    children = {
+        "B": (place((0,), "https://b.example/1", {0: "https://d.example/3"}), "https://b.example"),
+        "C": (place((1,), "https://c.example/2"), "https://c.example"),
+        "D": (place((0, 0), "about:srcdoc"), "https://b.example"),
+    }
+    plan = _plan_frames("https://a.example/", top, children)
+    assert plan.reads == [
+        ("B", "https://b.example/1", False),
+        ("D", "https://b.example/1", True),
+        ("C", "https://c.example/2", False),
+    ]
+    assert (plan.unread, plan.not_loaded) == ([], [])
+
+
+def test_the_frame_plan_names_what_it_cannot_read_and_counts_what_did_not_load() -> None:
+    top = place((), "https://a.example/", {0: "https://refused.example/x", 1: "https://gone.example/y", 2: ""})
+    children = {
+        "E": (place((0,), "chrome-error://chromewebdata/", error=True), "chrome-error://chromewebdata"),
+        "H": (place((5,), "https://hidden.example/"), "https://hidden.example"),
+        "S": (place(None, "https://shadowed.example/"), "https://shadowed.example"),
+        "F": (None, "https://failed.example"),
+    }
+    plan = _plan_frames("https://a.example/", top, children)
+    assert plan.reads == []
+    assert plan.not_loaded == ["https://refused.example"]
+    assert plan.unread == [
+        "https://shadowed.example",
+        "https://failed.example",
+        "https://gone.example",
+        "https://a.example",
+    ]

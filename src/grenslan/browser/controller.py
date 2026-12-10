@@ -46,10 +46,17 @@ is named by the page target's ID (``Target.getTargetInfo``), whose reply the
 browser bounds, never by the frame tree, which carries every frame's name and
 URL. ``dom`` is serialized in an isolated world as well (``DOM_SERIALIZE_SCRIPT``), held
 there as one string and read out in slices; ``screenshot`` is taken with Playwright's ``screenshot``, which runs no
-page-controlled code. Both are staged through the context's resources. Frames and shadow roots are not entered; a
-page that has frames or an open shadow root is reported partially observed, and every other page partially observed
-with whether it has content in shadow roots undetermined, because closed shadow roots cannot be located with CDP
-replies bounded independently of the page (``observation``), so the document's nodes are never read over CDP.
+page-controlled code. Both are staged through the context's resources. Open shadow roots are read as part of the
+page (``observation``). Whether the page has content in closed shadow roots is always undetermined, because they
+cannot be located with CDP replies bounded independently of the page, so the document's nodes are never read over
+CDP.
+
+The page's content frames, those shown in its document, are read too (``_read_frames``): each in an isolated world
+of its own document, through the page's CDP session, which reports every frame's document with bounded replies
+(``Runtime.enable``) rather than through the frame tree. A frame's text, headings and links are returned labelled
+with its address, never merged into the page's; its elements are never listed; its DOM is staged on its own.
+Content frames past ``MAX_FRAMES`` or ``MAX_FRAME_DEPTH``, and those that could not be read, are named by origin in
+an issue; those whose document did not load are counted and logged.
 A page that has left the web (``about:blank``, a ``blob:`` or an error page, after navigating itself) is not
 observed. Observation has the same deadline and cancellation as navigation.
 
@@ -80,8 +87,8 @@ import itertools
 import logging
 import re
 import time
-from collections import deque
-from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
+from collections import Counter, deque
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -99,11 +106,16 @@ from grenslan.browser.observation import (
     DOM_SLICE_UNITS,
     ELEMENT_SCRIPT,
     EXTRACTION_SCRIPT,
+    FRAME_PLACE_SCRIPT,
+    FRAME_SRC_CHARS,
     GEOMETRY_SCRIPT,
+    MAX_FRAME_DEPTH,
+    MAX_FRAMES,
     PROBE_READ_SCRIPT,
     PROBE_SCRIPT,
     Clip,
     Extraction,
+    FramePlace,
     PageGeometry,
     Rect,
     bounded_clip,
@@ -113,6 +125,7 @@ from grenslan.browser.observation import (
     parse_box,
     parse_extraction,
     parse_facts,
+    parse_frame_place,
     parse_geometry,
     region_rect,
     screenshot_clip,
@@ -135,6 +148,7 @@ from grenslan.providers.contract import (
     EngineHandle,
     Fill,
     FillLogin,
+    FrameContent,
     Heading,
     Identifier,
     InteractionRequest,
@@ -261,7 +275,11 @@ ELEMENT_GROUP = "grenslan-elements"
 # How long each cleanup call of an observation (releasing its objects, detaching its CDP session) may take; the
 # browser drops a detached session's objects anyway.
 CDP_CLEANUP_S = 1.0
-UNOBSERVED_MESSAGE = "content in frames or shadow roots was not observed"
+UNREAD_FRAMES_MESSAGE = "content in frames was not observed: {origins}"
+# An issue or log line names at most this many origins.
+MAX_ORIGINS_NAMED = 16
+# Runtime.enable's context reports are kept for at most this many frames.
+FRAME_DOCUMENTS_MAX = 4096
 SHADOW_UNREAD_MESSAGE = "content in open shadow roots beyond the read limit was not observed"
 # The screenshot is staged in chunks of this many bytes; the DOM goes in slices of DOM_SLICE_UNITS units.
 STAGE_CHUNK_BYTES = 64 * 1024
@@ -607,12 +625,11 @@ class _Extracted:
     session: CDPSession
 
 
-async def _main_world(cdp: CDPSession) -> int:
-    """A new isolated world of the page's main frame: its execution context ID.
+async def _main_frame(cdp: CDPSession) -> str:
+    """The ID of the page's main frame, which is the page target's ID.
 
-    The main frame's ID is the page target's ID. ``Target.getTargetInfo`` names it with the target's type, title
-    and URL, which the browser caps (4 096 title characters; a URL over 2 MiB characters is reported as the
-    document's earlier one), whereas
+    ``Target.getTargetInfo`` names it with the target's type, title and URL, which the browser caps (4 096 title
+    characters; a URL over 2 MiB characters is reported as the document's earlier one), whereas
     ``Page.getFrameTree`` carries the name and URL of every frame of the page, as many and as long as the page
     makes them.
     """
@@ -620,6 +637,12 @@ async def _main_world(cdp: CDPSession) -> int:
     frame = info["targetInfo"]["targetId"]
     if not isinstance(frame, str):
         raise _ExtractionFailed
+    return frame
+
+
+async def _isolated_world(cdp: CDPSession, frame: str) -> int:
+    """A new isolated world of the frame ``frame`` of ``cdp``'s page: its execution context ID. The world belongs
+    to the frame's current document and ends with it."""
     world = await _send(
         cdp, "Page.createIsolatedWorld", {"frameId": frame, "worldName": OBSERVE_WORLD, "grantUniveralAccess": False}
     )
@@ -627,6 +650,179 @@ async def _main_world(cdp: CDPSession) -> int:
     if type(context_id) is not int:
         raise _ExtractionFailed
     return context_id
+
+
+async def _main_world(cdp: CDPSession) -> int:
+    """A new isolated world of the page's main frame: its execution context ID."""
+    return await _isolated_world(cdp, await _main_frame(cdp))
+
+
+async def _frame_documents(cdp: CDPSession) -> dict[str, str]:
+    """The frames of ``cdp``'s page that hold a document, by frame ID, with each document's origin.
+
+    ``Runtime.enable`` reports every existing execution context before it answers, each with its ID, origin,
+    world name and frame ID; an origin is a scheme, host and port, so the reports grow only with the number of
+    contexts, and Chromium creates at most 1 000 frames for a page. ``Page.getFrameTree`` would carry the name and
+    URL of every frame, as long as the page makes them. ``Runtime.enable`` also replays the console messages V8
+    stored, which are discarded first: V8 keeps up to 1 000 of them, whatever the page logged.
+    """
+    found: dict[str, str] = {}
+
+    def created(event: object) -> None:
+        described = event.get("context") if isinstance(event, dict) else None
+        if not isinstance(described, dict) or len(found) >= FRAME_DOCUMENTS_MAX:
+            return
+        details = described.get("auxData")
+        if not isinstance(details, dict) or details.get("isDefault") is not True:
+            return
+        frame, origin = details.get("frameId"), described.get("origin")
+        if isinstance(frame, str) and isinstance(origin, str):
+            found[frame] = origin[:FRAME_SRC_CHARS]
+
+    cdp.on("Runtime.executionContextCreated", created)
+    await _send(cdp, "Runtime.discardConsoleEntries")
+    try:
+        await _send(cdp, "Runtime.enable")
+    finally:
+        await _send(cdp, "Runtime.disable")
+    return found
+
+
+async def _call(cdp: CDPSession, function: str, context_id: int, *arguments: object) -> object:
+    """``function`` called in the execution context ``context_id`` with ``arguments``: its answer by value."""
+    called = await _send(
+        cdp,
+        "Runtime.callFunctionOn",
+        {
+            "functionDeclaration": function,
+            "executionContextId": context_id,
+            "arguments": [{"value": argument} for argument in arguments],
+            "returnByValue": True,
+        },
+    )
+    if "exceptionDetails" in called:
+        raise _ExtractionFailed
+    return called["result"].get("value")
+
+
+async def _frame_data(cdp: CDPSession, context_id: int, request_args: dict[str, int]) -> object:
+    """``EXTRACTION_SCRIPT``'s data for the document of the isolated world ``context_id``; its element list is
+    left in ``OBJECT_GROUP``, unread."""
+    called = await _send(
+        cdp,
+        "Runtime.callFunctionOn",
+        {
+            "functionDeclaration": EXTRACTION_SCRIPT,
+            "executionContextId": context_id,
+            "arguments": [{"value": request_args}],
+            "returnByValue": False,
+            "objectGroup": OBJECT_GROUP,
+        },
+    )
+    if "exceptionDetails" in called or "objectId" not in called.get("result", {}):
+        raise _ExtractionFailed
+    data = await _send(
+        cdp,
+        "Runtime.callFunctionOn",
+        {
+            "functionDeclaration": _DATA,
+            "objectId": called["result"]["objectId"],
+            "returnByValue": True,
+            "objectGroup": OBJECT_GROUP,
+        },
+    )
+    if "exceptionDetails" in data:
+        raise _ExtractionFailed
+    return data["result"].get("value")
+
+
+@dataclass
+class _Frames:
+    """What reading a page's frames produced: each content frame with something to show, the frames' staged DOMs,
+    and the origins of the content frames not read and of those whose document did not load, in document order."""
+
+    contents: list[FrameContent] = field(default_factory=list)
+    staged: list[BrowserRepresentation] = field(default_factory=list)
+    unread: list[str] = field(default_factory=list)
+    not_loaded: list[str] = field(default_factory=list)
+
+
+def _named(origins: Sequence[str]) -> str:
+    """``origins`` without repeats, in order, at most ``MAX_ORIGINS_NAMED`` of them, joined for a message."""
+    return ", ".join(list(dict.fromkeys(origins))[:MAX_ORIGINS_NAMED])
+
+
+def _unaccounted(page: Page, documents: Mapping[str, str]) -> list[str]:
+    """The origins of frames the browser lists for ``page`` beyond those whose document the page's CDP session
+    reported, as one in another process would be: they cannot be read."""
+    listed = Counter(origin_of(frame.url) for frame in page.frames[1:])
+    if sum(listed.values()) <= len(documents):
+        return []
+    missing = listed - Counter(documents.values())
+    return list(missing.elements()) or ["unknown"]
+
+
+def _headings(parsed: Extraction) -> tuple[Heading, ...]:
+    return tuple(Heading(text, Locator(type="element"), level) for level, text in parsed.headings)
+
+
+def _links(parsed: Extraction) -> tuple[Link, ...]:
+    return tuple(Link(href, resolved, "unknown", text) for href, resolved, text in parsed.links)
+
+
+@dataclass
+class _FramePlan:
+    """Which frames of a page an observation reads, by frame ID with the URL and inline flag each is labelled
+    with, in document order; the origins of the content frames it does not read; and those of the content frames
+    whose document did not load."""
+
+    reads: list[tuple[str, str, bool]] = field(default_factory=list)
+    unread: list[str] = field(default_factory=list)
+    not_loaded: list[str] = field(default_factory=list)
+
+
+def _shown(place: FramePlace, path: tuple[int, ...], label: str) -> list[tuple[tuple[int, ...], str, str]]:
+    """The frames ``place``'s document shows, last first: each one's path, frame element address and parent label."""
+    return [((*path, index), place.shown[index], label) for index in sorted(place.shown, reverse=True)]
+
+
+def _plan_frames(page_url: str, top: FramePlace, children: Mapping[str, tuple[FramePlace | None, str]]) -> _FramePlan:
+    """The plan for reading the content frames of a page whose main frame's place is ``top``.
+
+    ``children`` holds every other frame by ID: its place, or None when it could not be read, and its document's
+    origin. A content frame is one its parent's document shows whose parent is the top or a content frame itself.
+    They are taken in document order (each frame before the frames inside it), up to ``MAX_FRAMES`` and no deeper
+    than ``MAX_FRAME_DEPTH``; the rest are named. A frame that cannot be placed, as one inside a shadow tree cannot,
+    is named whether or not it is shown, because whether it is cannot be told.
+    """
+    plan = _FramePlan()
+    by_path: dict[tuple[int, ...], tuple[str, FramePlace]] = {}
+    for frame, (place, origin) in children.items():
+        if place is None or not place.path:
+            plan.unread.append(origin)
+        else:
+            by_path[place.path] = (frame, place)
+    # Each pending entry is a shown frame: its path, its frame element's address, and its parent's label. The
+    # stack is filled in reverse, so frames come out in document order, each before the frames inside it.
+    pending = _shown(top, (), page_url)
+    while pending:
+        path, src, parent_label = pending.pop()
+        named = origin_of(src) if src else origin_of(parent_label)
+        entry = by_path.get(path)
+        if entry is None:
+            plan.unread.append(named)
+            continue
+        frame, place = entry
+        if place.error:
+            plan.not_loaded.append(named)
+            continue
+        own = parent_label if place.inline else place.url
+        if len(path) > MAX_FRAME_DEPTH or len(plan.reads) >= MAX_FRAMES:
+            plan.unread.append(origin_of(own))
+        else:
+            plan.reads.append((frame, own, place.inline))
+        pending.extend(_shown(place, path, own))
+    return plan
 
 
 async def _evaluate(cdp: CDPSession, request_args: dict[str, int]) -> tuple[object, list[str]]:
@@ -700,6 +896,8 @@ class _DomTooLarge(Exception):
 _DOM = ("dom",)
 _SCREENSHOT = ("screenshot",)
 _EXTRACTED_OUTPUTS = ("text", "headings", "links", "elements", "screenshot")
+_FRAME_OUTPUTS = ("text", "headings", "links", "dom")
+"""The requested outputs a page's frames are read for; elements in frames are never listed."""
 """The requested outputs an observation loses when the page cannot be extracted, in vocabulary order (PC-058)."""
 
 
@@ -721,10 +919,9 @@ def _utf8(text: str) -> bytes:
     return _LONE_SURROGATE.sub("\ufffd", text).encode()
 
 
-async def _hold_dom(cdp: CDPSession) -> tuple[str, int, int] | None:
-    """Serialize the DOM in an isolated world and hold it there: its object ID, its length in UTF-16 units and
-    its UTF-8 size in bytes. None when the document has no root element."""
-    context_id = await _main_world(cdp)
+async def _hold_dom(cdp: CDPSession, context_id: int) -> tuple[str, int, int] | None:
+    """Serialize the DOM in the isolated world ``context_id`` and hold it there: its object ID, its length in
+    UTF-16 units and its UTF-8 size in bytes. None when the document has no root element."""
     held = await _send(
         cdp,
         "Runtime.callFunctionOn",
@@ -1866,7 +2063,7 @@ class PlaywrightController:
         # new page state's handles, and released on every other path.
         kept = extracted.session if extracted is not None else None
         try:
-            return await self._answer(handle, page, request, context, end, extracted)
+            return await self._answer(handle, page, request, arguments, context, end, extracted)
         finally:
             if kept is not None and self._element_sessions.get(handle) is not kept:
                 await _cleanup(kept)
@@ -1876,11 +2073,16 @@ class PlaywrightController:
         handle: str,
         page: Page,
         request: ObservationRequest,
+        request_args: dict[str, int],
         context: ProviderExecutionContext,
         end: float,
         extracted: _Extracted | None,
     ) -> ProviderResult[Observation]:
-        """The observation of an extracted page: its outputs staged and its new page state minted."""
+        """The observation of an extracted page: its outputs staged, its content frames read and its new page state
+        minted.
+
+        A content frame that could not be read is named in an issue; one whose document did not load is counted
+        and its origin logged, without an issue (PC-067)."""
         if self._is_lost(handle, page):
             return _lost()
 
@@ -1891,8 +2093,6 @@ class PlaywrightController:
             # The screenshot is sized from the extraction, so it is not taken either; the DOM does not need it.
             unextracted = tuple(part for part in _EXTRACTED_OUTPUTS if part in request.include)
             issues.append(Issue("extraction_failed", "the page's contents could not be extracted", outputs=unextracted))
-        elif len(page.frames) > 1:
-            issues.append(Issue("unsupported_capability", UNOBSERVED_MESSAGE))
         else:
             # Whether closed shadow roots hold content cannot be determined; that is reported only as a fact, which
             # the core turns into an issue or a capture condition (PC-067).
@@ -1900,6 +2100,18 @@ class PlaywrightController:
             if extracted.shadow_unread:
                 issues.append(Issue("unsupported_capability", SHADOW_UNREAD_MESSAGE))
         staged = await self._stage_outputs(handle, page, parsed, request.include, context, end, issues)
+        frames = _Frames()
+        if parsed is not None and len(page.frames) > 1 and any(part in request.include for part in _FRAME_OUTPUTS):
+            frames = await self._read_frames(handle, page, request_args, request.include, context, end)
+            staged = (*staged, *frames.staged)
+            if frames.unread:
+                issues.append(
+                    Issue("unsupported_capability", UNREAD_FRAMES_MESSAGE.format(origins=_named(frames.unread)))
+                )
+            if frames.not_loaded:
+                logger.info(
+                    "the browser did not load %d frame(s) from %s", len(frames.not_loaded), _named(frames.not_loaded)
+                )
         if self._is_lost(handle, page):
             return _lost()
         await self._settle_popups(handle, end)
@@ -1931,7 +2143,13 @@ class PlaywrightController:
             observed = self._observation(handle, state, parsed, extracted.handles, request.include)
             if self._elements.get(handle):
                 self._element_sessions[handle] = extracted.session
-        observed = replace(observed, staged=staged, shadow_roots_undetermined=undetermined)
+        observed = replace(
+            observed,
+            staged=staged,
+            shadow_roots_undetermined=undetermined,
+            frames=tuple(frames.contents),
+            frames_not_loaded=len(frames.not_loaded),
+        )
         # Requests the guard refused since the last answer are reported here, by method and origin only; they say
         # nothing about this observation's completeness.
         issues.extend(self._refusal_issues(self._guards.get(handle)))
@@ -2006,34 +2224,132 @@ class PlaywrightController:
         the staging limit (``limits.max_temp_bytes``) and no page script can change it during the transfer. A DOM
         whose UTF-8 size exceeds the limit is refused before anything is transferred.
         """
-        limit = context.limits.max_temp_bytes
-        transfer = _Transfer()
         cdp: CDPSession | None = None
         try:
             try:
                 async with asyncio.timeout(max(0.0, end - time.monotonic())):
                     cdp = await self._new_cdp_session(page)
-                    held = await _hold_dom(cdp)
+                    context_id = await _main_world(cdp)
             except Exception as error:  # noqa: BLE001 - reported as extraction_failed, without the error's text
                 logger.info("a browser DOM serialization failed (%s)", type(error).__name__)
                 issues.append(Issue("extraction_failed", DOM_FAILED_MESSAGE, outputs=_DOM))
                 return None
-            if held is None:
-                issues.append(Issue("extraction_failed", NO_ROOT_MESSAGE, outputs=_DOM))
-                return None
-            holder, length, size = held
-            if size > limit:
+            return await self._stage_held_dom(cdp, context_id, context, end, issues)
+        finally:
+            if cdp is not None:
+                await _cleanup(cdp)
+
+    async def _stage_held_dom(
+        self, cdp: CDPSession, context_id: int, context: ProviderExecutionContext, end: float, issues: list[Issue]
+    ) -> StagedResource | None:
+        """The DOM of the isolated world ``context_id``'s document, held there and staged slice by slice; None when
+        it was not staged, with the reason added to ``issues`` unless the resources refused it."""
+        limit = context.limits.max_temp_bytes
+        transfer = _Transfer()
+        try:
+            async with asyncio.timeout(max(0.0, end - time.monotonic())):
+                held = await _hold_dom(cdp, context_id)
+        except Exception as error:  # noqa: BLE001 - reported as extraction_failed, without the error's text
+            logger.info("a browser DOM serialization failed (%s)", type(error).__name__)
+            issues.append(Issue("extraction_failed", DOM_FAILED_MESSAGE, outputs=_DOM))
+            return None
+        if held is None:
+            issues.append(Issue("extraction_failed", NO_ROOT_MESSAGE, outputs=_DOM))
+            return None
+        holder, length, size = held
+        if size > limit:
+            issues.append(Issue("resource_limit", DOM_LIMIT_MESSAGE, outputs=_DOM))
+            return None
+        found = await self._stage(
+            context, _dom_chunks(cdp, holder, length, limit, transfer), "text/html", end, transfer
+        )
+        if found is None:
+            if transfer.exceeded:
                 issues.append(Issue("resource_limit", DOM_LIMIT_MESSAGE, outputs=_DOM))
-                return None
-            found = await self._stage(
-                context, _dom_chunks(cdp, holder, length, limit, transfer), "text/html", end, transfer
-            )
-            if found is None:
-                if transfer.exceeded:
-                    issues.append(Issue("resource_limit", DOM_LIMIT_MESSAGE, outputs=_DOM))
-                elif transfer.failed or transfer.timed_out:
-                    issues.append(Issue("extraction_failed", DOM_FAILED_MESSAGE, outputs=_DOM))
-            return found
+            elif transfer.failed or transfer.timed_out:
+                issues.append(Issue("extraction_failed", DOM_FAILED_MESSAGE, outputs=_DOM))
+        return found
+
+    async def _read_frames(
+        self,
+        handle: str,
+        page: Page,
+        request_args: dict[str, int],
+        include: Sequence[str],
+        context: ProviderExecutionContext,
+        end: float,
+    ) -> _Frames:
+        """Read the page's content frames as ``include`` asks, before ``end``, over a CDP session of their own.
+
+        Each frame is placed and read in one isolated world of its document, so its content is always labelled
+        with the address of the document it came from: a frame that replaced its document since it was placed
+        cannot be read, and is named instead. Every frame is read with the page's own extraction arguments; the
+        core bounds the page and its frames together. A frame's DOM is staged when ``dom`` is included and no
+        login was typed into the page.
+        """
+        read = _Frames()
+        cdp: CDPSession | None = None
+        try:
+            try:
+                async with asyncio.timeout(max(0.0, end - time.monotonic())):
+                    cdp = await self._new_cdp_session(page)
+                    main = await _main_frame(cdp)
+                    documents = await _frame_documents(cdp)
+                    documents.pop(main, None)
+                    top_world = await _isolated_world(cdp, main)
+                    top = parse_frame_place(await _call(cdp, FRAME_PLACE_SCRIPT, top_world))
+                    if top is None:
+                        raise _ExtractionFailed
+                    worlds: dict[str, int] = {}
+                    children: dict[str, tuple[FramePlace | None, str]] = {}
+                    for frame, origin in documents.items():
+                        try:
+                            worlds[frame] = await _isolated_world(cdp, frame)
+                            children[frame] = (
+                                parse_frame_place(await _call(cdp, FRAME_PLACE_SCRIPT, worlds[frame])),
+                                origin,
+                            )
+                        except Exception as error:  # noqa: BLE001 - a frame that went away is named, not read
+                            logger.info("a browser frame could not be placed (%s)", type(error).__name__)
+                            children[frame] = (None, origin)
+            except Exception as error:  # noqa: BLE001 - no frame could be read; each is named by its address
+                logger.info("a browser page's frames could not be listed (%s)", type(error).__name__)
+                read.unread.extend(origin_of(frame.url) for frame in page.frames[1:])
+                return read
+            read.unread.extend(_unaccounted(page, documents))
+            plan = _plan_frames(page.url, top, children)
+            read.unread.extend(plan.unread)
+            read.not_loaded.extend(plan.not_loaded)
+            stage_dom = "dom" in include and handle not in self._typed_logins
+            for frame, label, inline in plan.reads:
+                try:
+                    async with asyncio.timeout(max(0.0, end - time.monotonic())):
+                        data = await _frame_data(cdp, worlds[frame], request_args)
+                    parsed = parse_extraction(data)
+                    if parsed is None or has_unread_shadow_content(data):
+                        raise _ExtractionFailed
+                    if not (parsed.text.strip() or parsed.headings or parsed.links):
+                        continue
+                    read.contents.append(
+                        FrameContent(
+                            label,
+                            inline,
+                            text=parsed.text if "text" in include else None,
+                            headings=_headings(parsed) if "headings" in include else (),
+                            links=_links(parsed) if "links" in include else (),
+                        )
+                    )
+                    if stage_dom:
+                        problems: list[Issue] = []
+                        found = await self._stage_held_dom(cdp, worlds[frame], context, end, problems)
+                        if problems:
+                            raise _ExtractionFailed
+                        if found is not None:
+                            read.staged.append(BrowserRepresentation("frame_html", found, label, inline))
+                except Exception as error:  # noqa: BLE001 - a frame that could not be read is named by origin
+                    logger.info("a browser frame could not be read (%s)", type(error).__name__)
+                    read.unread.append(origin_of(label))
+            return read
         finally:
             if cdp is not None:
                 await _cleanup(cdp)
@@ -2085,12 +2401,8 @@ class PlaywrightController:
         return Observation(
             page=state,
             text=parsed.text if "text" in include else None,
-            headings=tuple(Heading(text, Locator(type="element"), level) for level, text in parsed.headings)
-            if "headings" in include
-            else (),
-            links=tuple(Link(href, resolved, "unknown", text) for href, resolved, text in parsed.links)
-            if "links" in include
-            else (),
+            headings=_headings(parsed) if "headings" in include else (),
+            links=_links(parsed) if "links" in include else (),
             elements=tuple(elements),
         )
 

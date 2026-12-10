@@ -15,15 +15,24 @@ password field is a ``type=password`` input, a text-entry input whose
 ``autocomplete`` names ``current-password`` or ``new-password``, or one whose
 computed ``-webkit-text-security`` masks it; its value is never read.
 
-Shadow roots are not entered. The extraction reports whether it found an open
-shadow root (``has_open_shadow_root``); closed shadow roots are invisible to
-every page script, isolated worlds included, and no CDP command locates them
-with replies bounded independently of the page's content (the whole-document
-``DOM.getDocument(pierce=true)`` returns their content in full, the node pushes
-of ``DOM.getSearchResults`` carry the full attributes of every sibling on the
-path, and ``DOM.describeNode`` of a host carries the host's attributes in full).
-So the controller never asks the browser for the document's nodes, and whether
-a page has content in closed shadow roots is always left undetermined.
+Open shadow roots are read as part of the page: text, headings and links in
+them are read in place, in composed order, as people see them, and slotted
+content once; elements in them are not listed. The search for them visits at
+most ``OPEN_SHADOW_SEARCH_MAX_NODES`` nodes, and the extraction reports when
+open shadow content may lie beyond what it read (``has_unread_shadow_content``).
+Closed shadow roots are invisible to every page script, isolated worlds
+included, and no CDP command locates them with replies bounded independently of
+the page's content (the whole-document ``DOM.getDocument(pierce=true)`` returns
+their content in full, the node pushes of ``DOM.getSearchResults`` carry the
+full attributes of every sibling on the path, and ``DOM.describeNode`` of a
+host carries the host's attributes in full). So the controller never asks the
+browser for the document's nodes, and whether a page has content in closed
+shadow roots is always left undetermined.
+
+``FRAME_PLACE_SCRIPT`` runs in an isolated world of each frame and answers
+where the frame sits among its parent's frames and which of its own child
+frames its document shows; the controller reads the frames shown with the
+same extraction, each in an isolated world of its own document.
 
 Each listed element is returned wrapped in a plain object of the isolated
 world, under the non-enumerable property ``ELEMENT_PROPERTY``. The browser
@@ -561,6 +570,127 @@ DOM_SLICE_SCRIPT = """function (start, stop) {
 }"""
 # The rendered DOM is read out of the browser in slices of this many UTF-16 units.
 DOM_SLICE_UNITS = 64 * 1024
+
+# An observation reads at most this many content frames, none nested deeper than MAX_FRAME_DEPTH.
+MAX_FRAMES = 16
+MAX_FRAME_DEPTH = 3
+# A frame's position and the frames its document shows are read among at most this many child frames of a
+# document; Chromium refuses to create more than 1 000 frames for a page.
+FRAME_CHILDREN_MAX = 1024
+# Frame element addresses are cut to this many characters, enough for their origin.
+FRAME_SRC_CHARS = 4096
+
+# Run in an isolated world of one frame (the main frame included), FRAME_PLACE_SCRIPT answers where the frame sits
+# and which of its own child frames its document shows:
+# - path: the frame's index among its parent's child frames, for each frame from the top down (the top's is []);
+#   null when a frame on the way is not indexed by its parent, as a frame inside a shadow tree is not. A parent's
+#   indexed child frames are in the document order of their frame elements, so paths sort in document order.
+# - url: the document's URL, cut to STRING_CHARS; error: whether the document is the browser's own error page.
+# - shown: each child frame whose frame element is rendered (not display: none, not visibility: hidden) and whose
+#   box overlaps the document's scrollable area by at least 2x2 CSS pixels: its index and its element's address.
+#   Only frame elements of the document itself are considered, not those in shadow trees, which are not indexed.
+FRAME_PLACE_SCRIPT = (
+    (
+        """function () {
+  const path = [];
+  let current = window;
+  while (current !== current.parent) {
+    const parent = current.parent;
+    const count = Math.min(parent.length, __CHILDREN__);
+    let found = -1;
+    for (let index = 0; index < count; index++) {
+      if (parent[index] === current) { found = index; break; }
+    }
+    if (found < 0) { path.length = 0; path.push(null); break; }
+    path.unshift(found);
+    current = parent;
+  }
+  const url = String(document.URL);
+  const indices = new Map();
+  const count = Math.min(window.length, __CHILDREN__);
+  for (let index = 0; index < count; index++) indices.set(window[index], index);
+  const shown = [];
+  const scroller = document.scrollingElement || document.documentElement;
+  if (scroller && indices.size > 0) {
+    const width = Math.max(scroller.scrollWidth, scroller.clientWidth);
+    const height = Math.max(scroller.scrollHeight, scroller.clientHeight);
+    for (const element of document.querySelectorAll("iframe, frame")) {
+      const index = indices.get(element.contentWindow);
+      if (index === undefined || !element.checkVisibility({ visibilityProperty: true })) continue;
+      const box = element.getBoundingClientRect();
+      const left = Math.max(box.left + window.scrollX, 0);
+      const top = Math.max(box.top + window.scrollY, 0);
+      const right = Math.min(box.right + window.scrollX, width);
+      const bottom = Math.min(box.bottom + window.scrollY, height);
+      if (right - left >= 2 && bottom - top >= 2) {
+        shown.push({ index, src: String(element.src).slice(0, __SRC__) });
+      }
+    }
+  }
+  return {
+    path: path.length === 1 && path[0] === null ? null : path,
+    url: url.slice(0, __STRING__),
+    error: url.startsWith("chrome-error:"),
+    shown,
+  };
+}"""
+    )
+    .replace("__CHILDREN__", str(FRAME_CHILDREN_MAX))
+    .replace("__SRC__", str(FRAME_SRC_CHARS))
+    .replace("__STRING__", str(STRING_CHARS))
+)
+
+# Frames that load no address of their own: their content comes from the document that holds them.
+_INLINE_SCHEMES = ("about:", "data:", "blob:")
+
+
+@dataclass(frozen=True)
+class FramePlace:
+    """What ``FRAME_PLACE_SCRIPT`` answered for one frame: its path from the top (None when it cannot be placed),
+    its document's URL, whether that is the browser's error page, and the address of each child frame its document
+    shows, by the child's index."""
+
+    path: tuple[int, ...] | None
+    url: str
+    error: bool
+    shown: Mapping[int, str]
+
+    @property
+    def inline(self) -> bool:
+        """Whether the frame's document has no address of its own (``about:srcdoc``, ``about:blank``, ``data:``,
+        ``blob:``)."""
+        return self.url.lower().startswith(_INLINE_SCHEMES)
+
+
+def _index(value: object) -> int | None:
+    return value if type(value) is int and 0 <= value < FRAME_CHILDREN_MAX else None
+
+
+def parse_frame_place(data: object) -> FramePlace | None:
+    """``FRAME_PLACE_SCRIPT``'s answer, or None when any part of it has the wrong shape."""
+    if not isinstance(data, Mapping):
+        return None
+    raw_path, url, error, raw_shown = data.get("path"), data.get("url"), data.get("error"), data.get("shown")
+    if not isinstance(url, str) or not isinstance(error, bool) or not isinstance(raw_shown, list):
+        return None
+    path: tuple[int, ...] | None = None
+    if raw_path is not None:
+        if not isinstance(raw_path, list):
+            return None
+        indices = [_index(step) for step in raw_path]
+        if any(index is None for index in indices):
+            return None
+        path = tuple(cast("list[int]", indices))
+    shown: dict[int, str] = {}
+    for entry in raw_shown:
+        if not isinstance(entry, Mapping):
+            return None
+        index, src = _index(entry.get("index")), entry.get("src")
+        if index is None or not isinstance(src, str):
+            return None
+        shown[index] = src[:FRAME_SRC_CHARS]
+    return FramePlace(path, url[:STRING_CHARS], error, shown)
+
 
 _KEYS = frozenset({"title", "text", "headings", "links", "elements"})
 

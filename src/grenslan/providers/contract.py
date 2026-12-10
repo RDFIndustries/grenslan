@@ -678,6 +678,12 @@ class FrameContent:
     headings: tuple[Heading, ...] = ()
     links: tuple[Link, ...] = ()
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.url, str):
+            raise ValueError("frame url must be a string")
+        if not isinstance(self.inline, bool):
+            raise ValueError("frame inline must be a bool")
+
 
 @dataclass(frozen=True, slots=True)
 class Observation:
@@ -692,6 +698,11 @@ class Observation:
     frames: tuple[FrameContent, ...] = ()
     # Rendered child frames whose document did not load (the browser's own error page): counted, not read.
     frames_not_loaded: int = 0
+
+    def __post_init__(self) -> None:
+        # A bool is refused: True and False are 1 and 0.
+        if isinstance(self.frames_not_loaded, bool) or self.frames_not_loaded < 0:
+            raise ValueError("frames_not_loaded must be a nonnegative count")
 
 
 @dataclass(frozen=True, slots=True)

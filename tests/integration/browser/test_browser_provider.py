@@ -73,6 +73,8 @@ ALLOWED, FORBIDDEN = "9.9.9.10", "10.0.0.5"
 ADDRESSES = [FORBIDDEN, ALLOWED]
 PORT = 8443
 ORIGIN = f"https://allowed.test:{PORT}"
+# A second site the policy allows, served by the same fixture, so a page can hold a cross-site frame.
+FRAMES_ORIGIN = f"https://frames.test:{PORT}"
 HTML = [("Content-Type", "text/html; charset=utf-8")]
 BLANK = b"<!doctype html><title>page</title>"
 LAB_SECONDS = 300.0
@@ -89,7 +91,10 @@ BRAND = re.compile(r'"((?:[^"\\]|\\.)*)";v="([^"]*)"')
 
 POLICY = NetworkPolicy.from_scope(
     {
-        "destinations": [{"scheme": "https", "host": "allowed.test", "port": PORT}],
+        "destinations": [
+            {"scheme": "https", "host": "allowed.test", "port": PORT},
+            {"scheme": "https", "host": "frames.test", "port": PORT},
+        ],
         "public_web": False,
         "allow_outbound_http": False,
     },
@@ -212,9 +217,10 @@ def in_lab[T](scenario: Callable[[Lab], Coroutine[Any, Any, T]], *, seconds: flo
     def body() -> T:
         as_test_user(uid, gid)
         with tempfile.TemporaryDirectory(prefix="grenslan-provider-test-") as work:
-            tls = make_tls_material(Path(work), hostnames=("allowed.test",), ip_addresses=())
+            tls = make_tls_material(Path(work), hostnames=("allowed.test", "frames.test"), ip_addresses=())
+            resolver = StaticResolver({"allowed.test": [ALLOWED], "frames.test": [ALLOWED]})
             with fixture_server(tls, host=ALLOWED, port=PORT) as server, sentinel([FORBIDDEN]) as watch:
-                return run_lab(Lab(tls, server, StaticResolver({"allowed.test": [ALLOWED]}), watch), scenario)
+                return run_lab(Lab(tls, server, resolver, watch), scenario)
 
     return run_in_namespace(ADDRESSES, body, timeout=seconds)
 
