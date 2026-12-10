@@ -880,7 +880,7 @@ A profile that fails is rejected at startup, and the provider reports itself una
 
 - **Trust anchors.** Chromium's built-in public roots apply. Since Revision 16 an operator may approve private CAs for a browser provider through `browser.private_ca_ref` (PC-036, T-514): the provider reads the reference at startup and its workers trust those certificates in addition to the public roots. A reference that cannot be read as CA certificates leaves the provider unavailable, naming `/browser/private_ca_ref` (§13).
 - **Limits.** The instance `max_temp_bytes` becomes the worker's `local_data_bytes`. `max_memory_bytes` is not enforced for browser workers until per-worker memory is built (G13). The worker keeps the approved `RLIMIT_DATA` of 2 GiB per process and the 512 MB JavaScript heap (§7.7).
-- **Registration.** An enabled browser provider needs the `browser` extra and the pinned binary listed in the manifest (PROVIDER-REGISTRATION R1 and R3). Without them startup fails and names what is missing. The only platform is `linux-x86_64`. The browser binary is not distributed with Grenslan (G11); it exists only in `docker/Dockerfile.browser-test`.
+- **Registration.** An enabled browser provider needs the `browser` extra and the pinned binary listed in the manifest (PROVIDER-REGISTRATION R1 and R3). Without them startup fails and names what is missing. The only platform is `linux-x86_64`. The browser binary is not distributed with Grenslan (G11); it exists only in `docker/Dockerfile.browser-test`, whose `local` stage runs the service with the browser on the operator's own machine (docker/README.md, "Local browser image") and whose `test` stage runs the browser gates.
 
 ### 8.5 Measurements
 
