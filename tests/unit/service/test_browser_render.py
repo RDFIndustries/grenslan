@@ -19,7 +19,7 @@ import secrets
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -97,6 +97,8 @@ class RenderingBrowser(FakeBrowser):
         self.undetermined = False
         self.statuses: list[int | None] = []
         self.navigated_at: list[float] = []
+        # Each observation in turn reports this many refused background writes (TC-059); none once it runs out.
+        self.background: list[int] = []
 
     async def navigate(
         self, request: pc.Navigation, context: pc.ProviderExecutionContext
@@ -140,7 +142,8 @@ class RenderingBrowser(FakeBrowser):
         self.stage_outputs = outputs
         url = self.page_urls.get(request.session, URL)
         base = default_observation(url, self.page_title)
-        self.observation = pc.Observation(page=base.page, text=text, shadow_roots_undetermined=self.undetermined)
+        page = replace(base.page, background_writes_refused=self.background.pop(0) if self.background else 0)
+        self.observation = pc.Observation(page=page, text=text, shadow_roots_undetermined=self.undetermined)
         answer = await super().observe(request, context)
         if self.after_observe is not None:
             self.after_observe()
@@ -890,6 +893,34 @@ async def test_clean_render_is_completed_with_shadow_condition(tmp_path: Path) -
         determined = await r.render()
         assert determined.outcome == "completed", determined.issues
         assert determined.conditions == ()
+
+
+async def test_render_with_only_background_writes_is_completed_with_the_condition(tmp_path: Path) -> None:
+    """Refused background writes are a capture condition of a render, not an issue (TC-059, TC-062)."""
+    async with rig(tmp_path) as r:
+        r.fake.background = [3]
+        answer = await r.render()
+        assert answer.outcome == "completed", answer.issues
+        assert answer.issues == ()
+        assert answer.conditions == ("background_writes_refused:3",)
+        assert answer.capture is not None
+        assert answer.capture["retrieval_conditions"] == ["background_writes_refused:3"]
+
+
+async def test_render_counts_background_writes_across_reloads(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.fake.statuses = [503, 200]
+        r.fake.pages = [(ERROR_PAGE, "Try later"), (PAGE, "Made by script")]
+        r.fake.background = [2, 1]
+        answer = await r.render()
+        assert answer.outcome == "completed", answer.issues
+        assert answer.conditions == ("retried:1", "background_writes_refused:3")
+
+
+async def test_render_without_background_writes_records_no_condition(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        answer = await r.render()
+        assert answer.conditions == ()
 
 
 async def test_frames_issue_still_makes_render_partial(tmp_path: Path) -> None:

@@ -71,6 +71,8 @@ class FakeBrowser:
         self.observations: list[tuple[pc.ObservationRequest, pc.ProviderExecutionContext]] = []
         self.observe_gate: asyncio.Event | None = None
         self.observation: pc.Observation | None = None
+        # The refused background writes (TC-059) every observation and screenshot page reports.
+        self.background_writes = 0
         self.observation_issues: tuple[pc.Issue, ...] = ()
         self.page_urls: dict[str, str] = {}
         self.stage_outputs: list[tuple[str, AsyncIterator[bytes]]] = []
@@ -191,6 +193,10 @@ class FakeBrowser:
         if request.session not in self.page_urls:
             return pc.ProviderResult("failed", None, (pc.Issue("invalid_request", "the session has no page"),))
         observation = self.observation or default_observation(self.page_urls[request.session], self.page_title)
+        if self.background_writes:
+            observation = replace(
+                observation, page=replace(observation.page, background_writes_refused=self.background_writes)
+            )
         staged: list[pc.BrowserRepresentation] = []
         for media_type, chunks in self.stage_outputs:
             try:
@@ -264,6 +270,7 @@ class FakeBrowser:
             OBSERVED_AT,
             True,
             self.page_title,
+            background_writes_refused=self.background_writes,
         )
         return pc.ProviderResult("completed", pc.Screenshot(page, resource))
 

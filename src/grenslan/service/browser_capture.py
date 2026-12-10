@@ -387,15 +387,18 @@ class CaptureStaging:
         for output in list(self._published):
             self._release(output)
 
-    def capture_wire(self, page_state_id: str) -> dict[str, Any] | None:
+    def capture_wire(self, page_state_id: str, conditions: tuple[str, ...] = ()) -> dict[str, Any] | None:
         """The public ``Capture`` of this call's kept artifacts, from ``page_state_id``; None when none was kept.
 
         ``page_state_id`` is the page state the answer reports, which is the page the bytes show (TC-061). It is
-        recorded on the capture every kept artifact shares, before the answer discloses any of them.
+        recorded on the capture every kept artifact shares, before the answer discloses any of them, with
+        ``conditions``, the retrieval conditions known only from the answer.
         """
         if self._capture is None or not self._kept:
             return None
         self._capture.record_page_state(page_state_id)
+        if conditions:
+            self._capture.record_conditions(conditions)
         return self._capture.to_wire()
 
     def _settle(self) -> None:

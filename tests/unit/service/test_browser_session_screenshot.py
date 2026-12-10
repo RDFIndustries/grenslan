@@ -282,3 +282,14 @@ async def test_a_changed_page_screenshot_describes_the_page_state_it_was_request
     assert answer.page is not None
     assert answer.page.page_state_id != page_state
     assert f"requested for page state {page_state}," in answer.artifact["metadata"]["description"]
+
+
+async def test_screenshot_capture_records_background_writes(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id, page_state, _ = await observed(r)
+        r.fake.background_writes = 3
+        answer = await shoot(r, session_id, ScreenshotOrder(page_state, "viewport"))
+    assert answer.outcome == "completed", answer.issues
+    assert answer.page is not None
+    assert answer.page.capture is not None
+    assert answer.page.capture["retrieval_conditions"] == ["background_writes_refused:3"]

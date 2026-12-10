@@ -276,6 +276,14 @@ _CHALLENGE_WAIT_CUT = Issue(
     IssueCode.TIMEOUT, "the call's deadline ended the wait for the access challenge to clear", retryable=True
 )
 SHADOW_ROOTS_UNDETERMINED = "shadow_roots_undetermined"
+BACKGROUND_WRITES_REFUSED = "background_writes_refused"
+
+
+def background_condition(count: int) -> tuple[str, ...]:
+    """The capture condition for ``count`` refused background writes (TC-059); none for 0."""
+    return (f"{BACKGROUND_WRITES_REFUSED}:{count}",) if count > 0 else ()
+
+
 _OVER_ALLOWANCE = Issue(
     IssueCode.RESOURCE_LIMIT,
     "the rendered page is larger than the call's remaining download allowance; nothing was published",
@@ -1560,7 +1568,9 @@ class BrowserSessionStore:
                 artifacts, unkept_issues = staging.reconcile(
                     observed.staged, provider_id=provider_id, explained=explained
                 )
-                capture = staging.capture_wire(view.page_state_id)
+                capture = staging.capture_wire(
+                    view.page_state_id, background_condition(observed.page.background_writes_refused)
+                )
             issues += unkept_issues
             unkept = bool(staging.unkept_outputs)
             refused = staging.refused_outputs
@@ -1726,7 +1736,9 @@ class BrowserSessionStore:
         interaction: pc.InteractionResult = result.value
         issues = tuple(_public(issue, provider_id) for issue in result.issues)
         page = interaction.page
-        downloads, unkept = staging.reconcile(page.downloads, provider_id=provider_id)
+        downloads, unkept = staging.reconcile(
+            page.downloads, provider_id=provider_id, conditions=background_condition(page.background_writes_refused)
+        )
         issues += unkept
         if page.page_state == session.provider_page_state and session.page_state_id is not None:
             session.elements, session.element_facts = dict(kept[0]), dict(kept[1])
@@ -1857,7 +1869,12 @@ class BrowserSessionStore:
                 IssueCode.STALE_HANDLE, PAGE_CHANGED_MESSAGE.format(page_state=session.page_state_id), retryable=False
             )
             recorded = self._record_page(session, page)
-            view = replace(recorded, capture=staging.capture_wire(recorded.page_state_id))
+            view = replace(
+                recorded,
+                capture=staging.capture_wire(
+                    recorded.page_state_id, background_condition(page.background_writes_refused)
+                ),
+            )
             return ScreenshotAnswer("partial", view, artifacts[0], (changed, *issues))
         view = PageView(
             session_id=session.session_id,
@@ -1866,7 +1883,7 @@ class BrowserSessionStore:
             title=_page_title(page.title),
             observed_at=observed_at,
             complete=page.complete,
-            capture=staging.capture_wire(session.page_state_id),
+            capture=staging.capture_wire(session.page_state_id, background_condition(page.background_writes_refused)),
         )
         return ScreenshotAnswer("partial" if issues else "completed", view, artifacts[0], issues)
 
@@ -2010,6 +2027,8 @@ class BrowserSessionStore:
         encountered = challenge_seen
         max_retries = int(self._providers.limits(provider_id)["max_retries"])
         retries = 0
+        # The background writes (TC-059) the browser refused during the render, over every observation and reload.
+        background_writes = 0
         # The time a reload must have left before the deadline once a hold is waited out.
         reserve = MIN_RETRY_RESERVE_S
 
@@ -2018,6 +2037,7 @@ class BrowserSessionStore:
                 conditions
                 + ((retried_condition(retries),) if retries else ())
                 + ((ORIGIN_HOLD_WAITED,) if hold_waited else ())
+                + background_condition(background_writes)
             )
 
         def unobserved(outcome: PageOutcome, issues: tuple[Issue, ...]) -> RenderAnswer:
@@ -2109,6 +2129,7 @@ class BrowserSessionStore:
                         return self._challenged(invocation, session, url, last, leading(), seen[0], seen[1])
                     return unobserved(seen[0], seen[1])
                 last = seen
+                background_writes += seen.observed.page.background_writes_refused
                 if seen.held.over:
                     if encountered:
                         return self._challenged(invocation, session, url, seen, leading(), "failed", (_OVER_ALLOWANCE,))
