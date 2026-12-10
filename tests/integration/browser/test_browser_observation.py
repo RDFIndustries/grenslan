@@ -95,8 +95,10 @@ async def observe(
     max_screenshot_pixels: int = 10_000_000,
     profile: BrowserProfile = FIXED,
     resources_for: Callable[[Any], CollectingResources] | None = None,
+    temp_bytes: int | None = None,
 ) -> dict[str, Any]:
-    """Open a session, load ``body`` and observe it, a second time after ``again_after`` seconds if given."""
+    """Open a session, load ``body`` and observe it, a second time after ``again_after`` seconds if given;
+    ``temp_bytes`` is the staging limit when given."""
     provider, _, controller = lab.provider([profile], max_screenshot_pixels=max_screenshot_pixels)
     try:
         started = await provider.initialize(lifecycle())
@@ -108,6 +110,8 @@ async def observe(
         page = controller._pages[session.handle]
         resources = CollectingResources() if resources_for is None else resources_for(page)
         context = dataclasses.replace(execution(), resources=resources)
+        if temp_bytes is not None:
+            context = dataclasses.replace(context, limits=limits(max_temp_bytes=temp_bytes))
         if seconds is not None:
             context = dataclasses.replace(context, deadline_monotonic=time.monotonic() + seconds)
         begun = time.monotonic()
@@ -1227,3 +1231,22 @@ def test_a_frame_inside_a_shadow_root_is_named_because_it_cannot_be_placed() -> 
     result = in_lab(scenario)
     assert (result["outcome"], result["messages"]) == ("partial", [UNREAD_FRAMES_MESSAGE.format(origins=FRAMES_ORIGIN)])
     assert frames_of(result) == ()
+
+
+def test_frame_doms_are_staged_only_after_the_page_s_own() -> None:
+    """A frame's DOM is never staged when the page's own was not, so the core never takes one for the page's."""
+    body = (
+        b"<!doctype html><title>big</title><body><p>"
+        + b"x" * 20_000
+        + f'</p><iframe src="{FRAMES_ORIGIN}/consent"></iframe></body>'.encode()
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe_framed(lab, body, include=("text", "dom"), temp_bytes=10_000)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["messages"]) == ("partial", [DOM_LIMIT_MESSAGE])
+    assert result["staged"] == []
+    (frame,) = frames_of(result)
+    assert frame.text is not None
+    assert "We use cookies" in frame.text

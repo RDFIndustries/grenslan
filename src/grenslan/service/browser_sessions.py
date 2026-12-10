@@ -165,6 +165,7 @@ from grenslan.service.browser_downloads import DownloadStaging
 from grenslan.service.browser_observation import (
     Cleaned,
     ElementView,
+    FrameView,
     HeadingView,
     LinkView,
     clean,
@@ -282,6 +283,14 @@ BACKGROUND_WRITES_REFUSED = "background_writes_refused"
 def background_condition(count: int) -> tuple[str, ...]:
     """The capture condition for ``count`` refused background writes (TC-059); none for 0."""
     return (f"{BACKGROUND_WRITES_REFUSED}:{count}",) if count > 0 else ()
+
+
+FRAMES_NOT_LOADED = "frames_not_loaded"
+
+
+def frames_not_loaded_condition(count: int) -> tuple[str, ...]:
+    """The capture condition for ``count`` content frames whose document did not load (TC-020); none for 0."""
+    return (f"{FRAMES_NOT_LOADED}:{count}",) if count > 0 else ()
 
 
 _OVER_ALLOWANCE = Issue(
@@ -446,6 +455,8 @@ class ObservedContent:
     headings: tuple[HeadingView, ...] | None
     links: tuple[LinkView, ...] | None
     elements: tuple[ElementView, ...] | None
+    frames: tuple[FrameView, ...] | None = None
+    """The page's content frames; None when none of their parts was requested."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1569,7 +1580,9 @@ class BrowserSessionStore:
                     observed.staged, provider_id=provider_id, explained=explained
                 )
                 capture = staging.capture_wire(
-                    view.page_state_id, background_condition(observed.page.background_writes_refused)
+                    view.page_state_id,
+                    background_condition(observed.page.background_writes_refused)
+                    + frames_not_loaded_condition(observed.frames_not_loaded),
                 )
             issues += unkept_issues
             unkept = bool(staging.unkept_outputs)
@@ -1594,7 +1607,7 @@ class BrowserSessionStore:
         if not complete and not issues:
             issues = (Issue(IssueCode.EXTRACTION_FAILED, "the page was not completely observed", provider=provider_id),)
         content = ObservedContent(
-            cleaned.text, cleaned.headings, cleaned.links, None if elements is None else tuple(elements)
+            cleaned.text, cleaned.headings, cleaned.links, None if elements is None else tuple(elements), cleaned.frames
         )
         return ObserveAnswer(
             "partial" if issues else "completed",

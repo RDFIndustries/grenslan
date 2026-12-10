@@ -47,7 +47,8 @@ class FakeBrowser:
     otherwise it answers ``default_observation`` of the page last navigated to. It is held while ``observe_gate``
     is set and not yet released.
 
-    An observation stages each of ``stage_outputs`` (media type and byte stream) through
+    An observation stages each of ``stage_outputs`` (media type and byte stream, and for a frame's DOM the
+    frame's URL and inline flag) through
     ``context.resources`` in order and lists what was staged in its ``staged``, unless ``list_staged`` is
     false. A stage that raises drops that output, as the browser provider's does; ``stage_results`` records
     each stage's resource or exception. With ``stage_gate`` set, every stream is held after its first chunk
@@ -75,7 +76,9 @@ class FakeBrowser:
         self.background_writes = 0
         self.observation_issues: tuple[pc.Issue, ...] = ()
         self.page_urls: dict[str, str] = {}
-        self.stage_outputs: list[tuple[str, AsyncIterator[bytes]]] = []
+        self.stage_outputs: list[
+            tuple[str, AsyncIterator[bytes]] | tuple[str, AsyncIterator[bytes], tuple[str, bool]]
+        ] = []
         self.stage_results: list[pc.StagedResource | Exception] = []
         self.stage_gate: asyncio.Event | None = None
         self.stage_held = asyncio.Event()
@@ -198,14 +201,19 @@ class FakeBrowser:
                 observation, page=replace(observation.page, background_writes_refused=self.background_writes)
             )
         staged: list[pc.BrowserRepresentation] = []
-        for media_type, chunks in self.stage_outputs:
+        for output in self.stage_outputs:
+            media_type, chunks = output[0], output[1]
             try:
                 resource = await context.resources.stage(self._held(chunks), media_type)
             except Exception as error:  # noqa: BLE001 - a failed stage drops the output, as the real provider's does
                 self.stage_results.append(error)
                 continue
             self.stage_results.append(resource)
-            staged.append(pc.BrowserRepresentation("html" if media_type == "text/html" else "image", resource))
+            if len(output) == 3:
+                frame_url, frame_inline = output[2]
+                staged.append(pc.BrowserRepresentation("frame_html", resource, frame_url, frame_inline))
+            else:
+                staged.append(pc.BrowserRepresentation("html" if media_type == "text/html" else "image", resource))
         if request.session in self.lost:
             return pc.ProviderResult("interrupted", None, (pc.Issue("interrupted", "the fake browser was lost"),))
         if self.list_staged:

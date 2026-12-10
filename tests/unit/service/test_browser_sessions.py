@@ -1391,7 +1391,7 @@ async def test_a_provider_frames_issue_sets_omitted_and_incomplete(providers_and
     session_id = await h.open()
     assert_page(await h.navigate(session_id), session_id)
     h.fake.observation = default_observation(PAGE_URL, complete=False)
-    frames = pc.Issue("unsupported_capability", "content in frames or shadow roots was not observed")
+    frames = pc.Issue("unsupported_capability", "content in frames was not observed: https://consent.example")
     h.fake.observation_issues = (frames,)
     answer = await observe(h, session_id)
     assert answer.outcome == "partial"
@@ -1403,7 +1403,7 @@ async def test_a_provider_frames_issue_sets_omitted_and_incomplete(providers_and
     assert [issue.to_wire() for issue in answer.issues] == [
         {
             "code": "unsupported_capability",
-            "message": "content in frames or shadow roots was not observed",
+            "message": "content in frames was not observed: https://consent.example",
             "retryable": False,
             "provider": PROVIDER,
         }

@@ -15,6 +15,9 @@ from grenslan.service.browser_observation import (
     NAME_LIMIT,
     URL_LIMIT,
     ElementView,
+    FrameView,
+    HeadingView,
+    LinkView,
     bound_output,
     clean,
     inert,
@@ -304,3 +307,125 @@ def test_lone_surrogates_become_replacement_characters() -> None:
         "elements": [element.name, element.text],
     }
     assert output_size(parts) > 0
+
+
+def frame(url: str, text: str | None = None, **parts: Any) -> pc.FrameContent:
+    return pc.FrameContent(url, False, text, **parts)
+
+
+def test_frame_text_shares_max_chars_page_first() -> None:
+    cleaned = clean(
+        observed(text="p" * 90, frames=(frame("https://a.test/1", "a" * 30), frame("https://b.test/2", "b" * 30))),
+        page_url=PAGE_URL,
+        include=EVERYTHING,
+        max_chars=100,
+    )
+    assert cleaned.text == "p" * 90
+    assert [view.text for view in got(cleaned.frames)] == ["a" * 10, ""]
+    assert cleaned.cut == ("frame text beyond 100 characters",)
+
+
+def test_frame_headings_and_links_share_the_item_cap() -> None:
+    cleaned = clean(
+        observed(
+            headings=tuple(heading(f"h{index}") for index in range(150)),
+            links=tuple(link(f"/{index}", None) for index in range(199)),
+            frames=(
+                frame(
+                    "https://a.test/1",
+                    headings=tuple(heading(f"f{index}") for index in range(60)),
+                    links=(link("/x", None), link("/y", None)),
+                ),
+                frame("https://b.test/2", headings=(heading("late"),), links=(link("/z", None),)),
+            ),
+        ),
+        page_url=PAGE_URL,
+        include=EVERYTHING,
+        max_chars=100,
+    )
+    first, second = got(cleaned.frames)
+    assert [view.text for view in got(first.headings)] == [f"f{index}" for index in range(50)]
+    assert [view.original_url for view in got(first.links)] == ["/x"]
+    assert (got(second.headings), got(second.links)) == ((), ())
+    assert cleaned.cut == (f"headings beyond {MAX_ITEMS}", f"links beyond {MAX_ITEMS}")
+
+
+def test_frame_link_relation_is_judged_against_the_top_page() -> None:
+    consent = "https://cdn.privacy-mgmt.com/index.html"
+    cleaned = clean(
+        pc.Observation(
+            page=page("https://www.bbc.com/news"),
+            frames=(
+                frame(
+                    consent,
+                    "Accept",
+                    links=(
+                        link("/privacy", "https://cdn.privacy-mgmt.com/privacy"),
+                        link("https://www.bbc.com/usingthebbc", "https://www.bbc.com/usingthebbc"),
+                    ),
+                ),
+            ),
+        ),
+        page_url="https://www.bbc.com/news",
+        include=EVERYTHING,
+        max_chars=100,
+    )
+    (view,) = got(cleaned.frames)
+    assert [item.relation for item in got(view.links)] == ["external", "internal"]
+
+
+@pytest.mark.parametrize(
+    "url", ["javascript:alert(1)", "about:srcdoc", "https://a.test/" + "x" * URL_LIMIT, "https://a.test/\x00x"]
+)
+def test_frame_urls_are_bounded_and_inert(url: str) -> None:
+    cleaned = clean(
+        observed(text="page", frames=(frame(url, "hidden"), frame("https://ok.test/f", "shown"))),
+        page_url=PAGE_URL,
+        include=EVERYTHING,
+        max_chars=100,
+    )
+    assert [(view.url, view.text) for view in got(cleaned.frames)] == [("https://ok.test/f", "shown")]
+    assert cleaned.cut == ("frames whose address is not a web address of at most 2048 characters",)
+
+
+def test_frames_carry_only_the_requested_parts() -> None:
+    cleaned = clean(
+        observed(
+            text="page",
+            frames=(pc.FrameContent("https://a.test/1", True, "words", (heading("H"),), (link("/x", None),)),),
+        ),
+        page_url=PAGE_URL,
+        include=frozenset({"headings"}),
+        max_chars=100,
+    )
+    assert cleaned.frames == (FrameView("https://a.test/1", True, None, (HeadingView("H", 1),), None),)
+    nothing = clean(
+        observed(frames=(frame("https://a.test/1", "w"),)),
+        page_url=PAGE_URL,
+        include=frozenset({"elements"}),
+        max_chars=100,
+    )
+    assert nothing.frames is None
+
+
+def test_frame_links_are_cleaned_like_page_links() -> None:
+    cleaned = clean(
+        observed(frames=(frame("https://a.test/1", links=(link("/a\x00", "https://a.test/a", "an\x85chor"),)),)),
+        page_url=PAGE_URL,
+        include=EVERYTHING,
+        max_chars=100,
+    )
+    (view,) = got(cleaned.frames)
+    assert got(view.links) == (LinkView("/a", "https://a.test/a", "anchor", "external"),)
+
+
+def test_bound_output_cuts_frames_before_elements() -> None:
+    result: dict[str, Any] = {
+        "text": "t",
+        "elements": [{"element_id": "el", "role": "button"}],
+        "frames": [{"url": "https://a.test/1", "inline": False, "text": "x" * 500}],
+    }
+    cut = bound_output(result, output_size(result) - 10)
+    assert cut == ("frames",)
+    assert result["frames"] == []
+    assert result["elements"] == [{"element_id": "el", "role": "button"}]

@@ -720,6 +720,21 @@ class ArtifactStore:
             return None
         return record
 
+    def record_metadata(
+        self, context: InvocationContext, artifact_id: str, metadata: Mapping[str, Any]
+    ) -> dict[str, Any] | None:
+        """Replace the metadata of ``context``'s own live artifact with a read-only copy of ``metadata``: its new
+        descriptor, or None when the artifact is not ``context``'s or is no longer live.
+
+        It is for metadata known only once the call that published the artifact was answered, such as the frame a
+        DOM came from; the caller records it before any answer discloses the artifact.
+        """
+        record = self._owned(context, artifact_id)
+        if record is None or self._live.get(artifact_id) is not record or record.availability != "available":
+            return None
+        record.metadata = _frozen(metadata)
+        return record.descriptor()
+
     # Release
 
     def release(self, context: InvocationContext, artifact_id: str) -> Published:

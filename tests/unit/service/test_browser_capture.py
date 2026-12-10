@@ -46,6 +46,8 @@ from grenslan.providers.runtime import ProviderSet
 from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactRefused
 from grenslan.service.browser_capture import (
     DOM_METADATA,
+    FRAME_DOM_METADATA,
+    MAX_FRAME_DOMS,
     OUTPUT_MEDIA_TYPES,
     SCREENSHOT_METADATA,
     CaptureStaging,
@@ -705,12 +707,13 @@ async def test_a_staged_resource_reports_the_published_size_and_digest(tmp_path:
     assert d.staging.capture_wire("ps_direct") is not None
 
 
-async def test_a_second_stage_of_one_output_is_refused_unread(tmp_path: Path) -> None:
+async def test_a_second_screenshot_is_refused_unread(tmp_path: Path) -> None:
+    """A second ``text/html`` is a frame's DOM; a second screenshot is never accepted."""
     d = direct(tmp_path)
-    await d.staging.stage(stream(DOM), "text/html")
+    await d.staging.stage(stream(PNG), "image/png")
     read: list[bytes] = []
     with pytest.raises(StagingRefused):
-        await d.staging.stage(stream(DOM, read=read), "text/html")
+        await d.staging.stage(stream(PNG, read=read), "image/png")
     assert read == []
     assert len(d.artifacts.store._live) == 1
 
@@ -1065,3 +1068,102 @@ async def test_record_conditions_appends_each_condition_once(tmp_path: Path) -> 
         record.record_conditions(("background_writes_refused:1",))
         record.record_conditions(("background_writes_refused:1", "redirected"))
         assert record.facts.retrieval_conditions == ("background_writes_refused:1", "redirected")
+
+
+FRAME_DOM = b"<!DOCTYPE html><html><body><p>We use cookies</p></body></html>"
+CONSENT = "https://consent.test/c"
+
+
+async def test_observe_publishes_frame_dom_with_frame_url_metadata(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.stage(
+            ("text/html", stream(DOM)),
+            ("text/html", stream(FRAME_DOM), (CONSENT, False)),
+            ("text/html", stream(FRAME_DOM), (NAVIGATED, True)),
+            ("image/png", stream(PNG)),
+        )
+        answer = await r.observe(session_id)
+        files = len(r.files())
+    assert answer.outcome == "completed", answer.issues
+    assert answer.page is not None
+    assert answer.page.capture is not None
+    dom, consent, inline, screenshot = answer.artifacts
+    for artifact in answer.artifacts:
+        assert_valid(ARTIFACT_SCHEMA, artifact)
+        assert artifact["capture_id"] == answer.page.capture["capture_id"]
+    assert dom["metadata"] == dict(DOM_METADATA)
+    assert consent["metadata"] == {**FRAME_DOM_METADATA, "frame_url": CONSENT, "frame_inline": False}
+    assert inline["metadata"] == {**FRAME_DOM_METADATA, "frame_url": NAVIGATED, "frame_inline": True}
+    assert consent["sha256"] == hashlib.sha256(FRAME_DOM).hexdigest()
+    assert screenshot["media_type"] == "image/png"
+    assert files == 4
+
+
+def test_the_frame_dom_description_is_pinned() -> None:
+    assert FRAME_DOM_METADATA == {
+        "description": "the browser's serialization of a frame's rendered DOM, not the server's response body"
+    }
+    assert MAX_FRAME_DOMS == 16
+
+
+@pytest.mark.parametrize("frame_url", ["javascript:alert(1)", "https://consent.test/" + "x" * 2048, ""])
+async def test_a_frame_dom_without_a_usable_address_is_not_kept(tmp_path: Path, frame_url: str) -> None:
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.stage(("text/html", stream(DOM)), ("text/html", stream(FRAME_DOM), (frame_url, False)))
+        answer = await r.observe(session_id, ("text", "dom"))
+        files = len(r.files())
+    assert [artifact["metadata"] for artifact in answer.artifacts] == [dict(DOM_METADATA)]
+    assert files == 1
+
+
+async def test_a_frame_dom_the_provider_does_not_list_as_a_frame_is_not_kept(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.fake.list_staged = False
+        r.stage(("text/html", stream(DOM)), ("text/html", stream(FRAME_DOM), (CONSENT, False)))
+        answer = await r.observe(session_id, ("text", "dom"))
+        files = len(r.files())
+    assert answer.artifacts == ()
+    assert files == 0
+
+
+async def test_frame_doms_beyond_the_limit_are_refused_unread(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        read: list[bytes] = []
+        r.stage(
+            ("text/html", stream(DOM)),
+            *[("text/html", stream(FRAME_DOM), (f"{CONSENT}{index}", False)) for index in range(MAX_FRAME_DOMS)],
+            ("text/html", stream(b"<p>one too many</p>", read=read), (CONSENT, False)),
+        )
+        answer = await r.observe(session_id, ("text", "dom"))
+    assert len(answer.artifacts) == 1 + MAX_FRAME_DOMS
+    assert isinstance(r.fake.stage_results[-1], StagingRefused)
+    assert read == []
+
+
+async def test_a_frame_dom_without_the_page_s_dom_is_not_taken_for_it(tmp_path: Path) -> None:
+    """A frame's DOM is only ever staged after the page's own; one staged alone is listed as a frame, so the
+    page's DOM is reported missing and the frame's is not kept as the page's."""
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.stage(("text/html", stream(FRAME_DOM), (CONSENT, False)))
+        answer = await r.observe(session_id, ("text", "dom"))
+        files = len(r.files())
+    assert answer.artifacts == ()
+    assert files == 0
+    assert codes(answer) == ["extraction_failed"]
+
+
+async def test_observe_capture_records_frames_not_loaded(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        session_id = await r.open()
+        r.fake.observation = replace(default_observation(NAVIGATED), frames_not_loaded=2)
+        r.stage(("text/html", stream(DOM)))
+        answer = await r.observe(session_id, ("text", "dom"))
+    assert answer.outcome == "completed", answer.issues
+    assert answer.page is not None
+    assert answer.page.capture is not None
+    assert answer.page.capture["retrieval_conditions"] == ["frames_not_loaded:2"]

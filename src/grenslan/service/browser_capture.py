@@ -15,8 +15,16 @@ or record limit) or a failure of the provider's chunks is recorded for the
 output, so a requested output that is not kept is always reported, even by a
 provider that adds no issue of its own.
 
+Once the page's own DOM is published, each later ``text/html`` stage is the
+DOM of one of the page's frames, at most ``MAX_FRAME_DOMS`` of them, published
+as an original of the same capture. Which frame it came from is known only
+from the provider's answer: ``reconcile`` keeps a frame's DOM only when the
+provider listed it as ``frame_html`` with a usable frame address, and records
+that address on the artifact before any answer discloses it.
+
 After the provider answers, ``reconcile`` keeps the published outputs whose
-handles the provider listed and releases the rest. ``moved`` releases what was
+handles the provider listed, each under its own representation, and releases
+the rest. ``moved`` releases what was
 published for a page found at another address than the capture's, and
 ``release_all`` everything the call published, for a call that did not
 complete or whose answer could not be delivered. Published artifacts outlive
@@ -36,10 +44,13 @@ from typing import Any
 from grenslan.contracts.envelope import Issue, IssueCode
 from grenslan.providers import contract as pc
 from grenslan.service.artifacts import ArtifactStore, CaptureFacts, CaptureRecord
+from grenslan.service.browser_observation import frame_address
 from grenslan.service.dispatch import Invocation
 
 __all__ = [
     "DOM_METADATA",
+    "FRAME_DOM_METADATA",
+    "MAX_FRAME_DOMS",
     "OUTPUT_MEDIA_TYPES",
     "OUTPUT_ORDER",
     "SCREENSHOT_METADATA",
@@ -61,6 +72,13 @@ DOM_METADATA: Mapping[str, str] = {
 }
 SCREENSHOT_METADATA: Mapping[str, str] = {"description": "a full-page screenshot of the rendered page"}
 _METADATA: Mapping[str, Mapping[str, str]] = {"dom": DOM_METADATA, "screenshot": SCREENSHOT_METADATA}
+FRAME_DOM_METADATA: Mapping[str, str] = {
+    "description": "the browser's serialization of a frame's rendered DOM, not the server's response body"
+}
+MAX_FRAME_DOMS = 16
+"""The most frame DOMs one observation publishes, one for each frame a browser observation reads."""
+_REPRESENTATIONS: Mapping[str, str] = {"dom": "html", "screenshot": "image"}
+"""The representation a provider lists each output's staged handle under."""
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _PNG_HEAD = 24
@@ -210,6 +228,9 @@ class CaptureStaging:
         self._refusals: list[Issue] = []
         self._refused: set[str] = set()
         self._unkept_outputs: set[str] = set()
+        self._frames: list[_Kept] = []
+        self._frame_attempts = 0
+        self._frame_issues: list[Issue] = []
 
     @property
     def refusals(self) -> tuple[Issue, ...]:
@@ -235,6 +256,8 @@ class CaptureStaging:
     async def stage(self, chunks: AsyncIterator[bytes], media_type: str) -> pc.StagedResource:
         """Publish ``chunks`` as the output ``media_type`` stands for; ``StagingRefused`` when it is not kept."""
         output = OUTPUT_MEDIA_TYPES.get(media_type)
+        if output == "dom" and output in self._attempted:
+            return await self._stage_frame(chunks, media_type)
         if self._settled or output is None or output not in self._outputs or output in self._attempted:
             await _close(chunks)
             raise StagingRefused("this output is not accepted for this observation")
@@ -311,6 +334,47 @@ class CaptureStaging:
         self._published[output] = _Kept(handle, str(descriptor["artifact_id"]), descriptor)
         return pc.StagedResource(handle, media_type, int(descriptor["size_bytes"]), str(descriptor["sha256"]))
 
+    async def _stage_frame(self, chunks: AsyncIterator[bytes], media_type: str) -> pc.StagedResource:
+        """Publish one frame's DOM, staged after the page's own; ``StagingRefused`` when it is not kept."""
+        if (
+            self._settled
+            or self._artifacts is None
+            or self._capture is None
+            or "dom" not in self._published
+            or self._frame_attempts >= MAX_FRAME_DOMS
+        ):
+            await _close(chunks)
+            raise StagingRefused("this frame's dom is not accepted for this observation")
+        self._frame_attempts += 1
+        producer = _Producer(chunks)
+        try:
+            published = await self._artifacts.publish(
+                self._invocation, self._capture, producer, media_type=media_type, metadata=FRAME_DOM_METADATA
+            )
+        except Exception as error:
+            # A transfer the provider stopped is the provider's to report, as the frame it could not read.
+            if not producer.failed:
+                _LOGGER.warning("a browser frame dom could not be published (%s)", type(error).__name__)
+                self._frame_issues.append(
+                    Issue(IssueCode.EXTRACTION_FAILED, "a frame's dom could not be published", retryable=False)
+                )
+            raise
+        if published.artifact is None:
+            refusal = published.issue
+            if refusal is None:  # a Published carries exactly one of the two
+                raise ValueError("a refused publish carries an issue")
+            self._frame_issues.append(
+                Issue(refusal.code, f"a frame's dom was not published: {refusal.message}", retryable=refusal.retryable)
+            )
+            raise StagingRefused("the frame's dom was not published")
+        descriptor = published.artifact
+        if self._settled:
+            self._artifacts.release(self._invocation.context, str(descriptor["artifact_id"]))
+            raise StagingRefused("the observation was settled while this frame's dom was published")
+        handle = "stg_" + secrets.token_hex(8)
+        self._frames.append(_Kept(handle, str(descriptor["artifact_id"]), descriptor))
+        return pc.StagedResource(handle, media_type, int(descriptor["size_bytes"]), str(descriptor["sha256"]))
+
     def reconcile(
         self,
         staged: tuple[pc.BrowserRepresentation, ...],
@@ -327,8 +391,8 @@ class CaptureStaging:
         issue attributed to ``provider_id`` saying the browser did not produce it.
         """
         self._settle()
-        listed = {
-            item.staged.handle
+        listed: dict[str, pc.BrowserRepresentation] = {
+            item.staged.handle: item
             for item in staged
             if isinstance(item, pc.BrowserRepresentation) and isinstance(item.staged, pc.StagedResource)
         }
@@ -338,16 +402,48 @@ class CaptureStaging:
             if output not in self._outputs:
                 continue
             kept = self._published.get(output)
-            if kept is not None and kept.handle in listed:
+            item = listed.get(kept.handle) if kept is not None else None
+            if kept is not None and item is not None and item.representation == _REPRESENTATIONS[output]:
                 self._kept.add(output)
                 artifacts.append(kept.descriptor)
-                continue
-            if kept is not None:
-                self._release(output)
-            issue = self._unkept(output, provider_id, explained)
-            if issue is not None:
-                issues.append(issue)
+            else:
+                if kept is not None:
+                    self._release(output)
+                issue = self._unkept(output, provider_id, explained)
+                if issue is not None:
+                    issues.append(issue)
+            if output == "dom":
+                artifacts.extend(self._kept_frames(listed))
+                issues.extend(self._frame_issues)
+                self._refusals.extend(self._frame_issues)
         return tuple(artifacts), tuple(issues)
+
+    def _kept_frames(self, listed: Mapping[str, pc.BrowserRepresentation]) -> list[dict[str, Any]]:
+        """The descriptors of the frame DOMs the provider listed as ``frame_html`` with a usable address, in
+        staging order, each recording the frame's address; the others are released. None is kept without the
+        page's own DOM."""
+        descriptors: list[dict[str, Any]] = []
+        for kept in self._frames:
+            item = listed.get(kept.handle)
+            url = frame_address(item.frame_url) if item is not None else None
+            recorded = None
+            if (
+                item is not None
+                and item.representation == "frame_html"
+                and url is not None
+                and isinstance(item.frame_inline, bool)
+                and "dom" in self._kept
+                and self._artifacts is not None
+            ):
+                metadata = {**FRAME_DOM_METADATA, "frame_url": url, "frame_inline": item.frame_inline}
+                recorded = self._artifacts.record_metadata(self._invocation.context, kept.artifact_id, metadata)
+            if recorded is None:
+                if self._artifacts is not None:
+                    self._artifacts.release(self._invocation.context, kept.artifact_id)
+                continue
+            descriptors.append(recorded)
+        self._frames = []
+        return descriptors
 
     def moved(self, *, provider_id: str | None = None, explained: frozenset[str] = frozenset()) -> tuple[Issue, ...]:
         """Release everything published for a page found at another address, and say what was not kept.
@@ -386,6 +482,10 @@ class CaptureStaging:
         self._settled = True
         for output in list(self._published):
             self._release(output)
+        for kept in self._frames:
+            if self._artifacts is not None:
+                self._artifacts.release(self._invocation.context, kept.artifact_id)
+        self._frames = []
 
     def capture_wire(self, page_state_id: str, conditions: tuple[str, ...] = ()) -> dict[str, Any] | None:
         """The public ``Capture`` of this call's kept artifacts, from ``page_state_id``; None when none was kept.

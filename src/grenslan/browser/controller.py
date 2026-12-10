@@ -2102,7 +2102,8 @@ class PlaywrightController:
         staged = await self._stage_outputs(handle, page, parsed, request.include, context, end, issues)
         frames = _Frames()
         if parsed is not None and len(page.frames) > 1 and any(part in request.include for part in _FRAME_OUTPUTS):
-            frames = await self._read_frames(handle, page, request_args, request.include, context, end)
+            page_dom = any(item.representation == "html" for item in staged)
+            frames = await self._read_frames(handle, page, request_args, request.include, page_dom, context, end)
             staged = (*staged, *frames.staged)
             if frames.unread:
                 issues.append(
@@ -2276,6 +2277,7 @@ class PlaywrightController:
         page: Page,
         request_args: dict[str, int],
         include: Sequence[str],
+        page_dom: bool,
         context: ProviderExecutionContext,
         end: float,
     ) -> _Frames:
@@ -2284,8 +2286,9 @@ class PlaywrightController:
         Each frame is placed and read in one isolated world of its document, so its content is always labelled
         with the address of the document it came from: a frame that replaced its document since it was placed
         cannot be read, and is named instead. Every frame is read with the page's own extraction arguments; the
-        core bounds the page and its frames together. A frame's DOM is staged when ``dom`` is included and no
-        login was typed into the page.
+        core bounds the page and its frames together. A frame's DOM is staged when ``dom`` is included, the page's
+        own DOM was staged (``page_dom``), which the core takes as the first DOM, and no login was typed into the
+        page.
         """
         read = _Frames()
         cdp: CDPSession | None = None
@@ -2320,7 +2323,7 @@ class PlaywrightController:
             plan = _plan_frames(page.url, top, children)
             read.unread.extend(plan.unread)
             read.not_loaded.extend(plan.not_loaded)
-            stage_dom = "dom" in include and handle not in self._typed_logins
+            stage_dom = page_dom and "dom" in include and handle not in self._typed_logins
             for frame, label, inline in plan.reads:
                 try:
                     async with asyncio.timeout(max(0.0, end - time.monotonic())):

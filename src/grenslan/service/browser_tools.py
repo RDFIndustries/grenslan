@@ -45,7 +45,14 @@ from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
 from grenslan.service.artifact_tools import InlineBase64, inline_payload, may_fit_inline
 from grenslan.service.artifacts import ArtifactRefused, ArtifactStore
-from grenslan.service.browser_observation import DEFAULT_INCLUDE, DEFAULT_MAX_CHARS, bound_output, output_size
+from grenslan.service.browser_observation import (
+    DEFAULT_INCLUDE,
+    DEFAULT_MAX_CHARS,
+    FrameView,
+    LinkView,
+    bound_output,
+    output_size,
+)
 from grenslan.service.browser_sessions import (
     BrowserSessionStore,
     InteractAnswer,
@@ -147,6 +154,32 @@ def page_result(view: PageView) -> dict[str, Any]:
     return page
 
 
+def _links_result(links: Sequence[LinkView]) -> list[dict[str, Any]]:
+    """Public ``Link`` items, leaving out an empty anchor text and a missing resolved URL."""
+    items: list[dict[str, Any]] = []
+    for link in links:
+        item: dict[str, Any] = {"original_url": link.original_url}
+        if link.resolved_url:
+            item["resolved_url"] = link.resolved_url
+        if link.anchor_text:
+            item["anchor_text"] = link.anchor_text
+        item["relation"] = link.relation
+        items.append(item)
+    return items
+
+
+def _frame_result(frame: FrameView) -> dict[str, Any]:
+    """A public ``FrameContent``: its address and the parts that were requested."""
+    entry: dict[str, Any] = {"url": frame.url, "inline": frame.inline}
+    if frame.text is not None:
+        entry["text"] = frame.text
+    if frame.headings is not None:
+        entry["headings"] = [{"text": heading.text, "level": heading.level} for heading in frame.headings]
+    if frame.links is not None:
+        entry["links"] = _links_result(frame.links)
+    return entry
+
+
 def observation_result(answer: ObserveAnswer) -> dict[str, Any]:
     """The public ``browser_observe_result`` shape of an answer that carries a page.
 
@@ -164,16 +197,7 @@ def observation_result(answer: ObserveAnswer) -> dict[str, Any]:
         if content.headings is not None:
             result["headings"] = [{"text": heading.text, "level": heading.level} for heading in content.headings]
         if content.links is not None:
-            links: list[dict[str, Any]] = []
-            for link in content.links:
-                item: dict[str, Any] = {"original_url": link.original_url}
-                if link.resolved_url:
-                    item["resolved_url"] = link.resolved_url
-                if link.anchor_text:
-                    item["anchor_text"] = link.anchor_text
-                item["relation"] = link.relation
-                links.append(item)
-            result["links"] = links
+            result["links"] = _links_result(content.links)
         if content.elements is not None:
             elements: list[dict[str, Any]] = []
             for element in content.elements:
@@ -185,6 +209,8 @@ def observation_result(answer: ObserveAnswer) -> dict[str, Any]:
                 entry["actions"] = list(element.actions)
                 elements.append(entry)
             result["elements"] = elements
+        if content.frames:
+            result["frames"] = [_frame_result(frame) for frame in content.frames]
     if answer.artifacts:
         result["artifacts"] = [dict(artifact) for artifact in answer.artifacts]
     if answer.omitted:
