@@ -53,6 +53,8 @@ curl --cacert ca.pem https://grenslan.example:8443/api/v1/tools/web_search \
 
 MCP clients connect to `https://grenslan.example:8443/mcp` with the same bearer token.
 
+`grenslan:dev` has no browser. To render pages and use the browser tools on your own machine, build the local browser image that [`docker/README.md`](docker/README.md#local-browser-image) describes; it must not be published.
+
 ### Client requirements
 
 Clients need **Python 3.15 and/or OpenSSL 3.5**. Grenslan accepts only TLS 1.3 with a hybrid post-quantum key exchange (X25519MLKEM768 preferred), on every network including localhost, and older TLS stacks cannot complete the handshake. A client that acts for several users or agents sends their identity in the `Grenslan-User-Id`, `Grenslan-Agent-Id` and `Grenslan-Instance-Id` headers on every call. A single-agent client sends constant values. See the [client integration guide](docs/guides/CLIENT-INTEGRATION.md) and the [example clients](examples/clients/).

@@ -11,7 +11,7 @@ The development and reference image runs Grenslan's service with bundled SearXNG
 | `grenslan.apparmor` | Grenslan's AppArmor profile, for hosts that enforce AppArmor. Shipped and **unverified** (below). |
 | `apparmor-template.go` | Docker's default AppArmor template (moby/profiles `apparmor/v0.2.2`, Apache-2.0), vendored unchanged; `grenslan.apparmor` is derived from it. |
 | `apparmor.py` | Regenerates `grenslan.apparmor`, refusing a template whose SHA-256 has changed. Run with `--check` to verify it is current (`scripts/check.sh` does). |
-| `Dockerfile.browser-test` | Test-only image with Playwright and the headless browser, used by `scripts/browser-gates.sh`. It must not be published (gap G11 in `docs/implementation/RETRIEVAL-VALIDATION.md`). |
+| `Dockerfile.browser-test` | The browser images, for local use only: the `local` stage runs the service with Playwright and the headless browser (below, "Local browser image"); the default `test` stage adds the test packages for `scripts/browser-gates.sh`. Neither may be published (gap G11 in `docs/implementation/RETRIEVAL-VALIDATION.md`). |
 | `NOTICE.md` | Installed as `/usr/share/doc/grenslan/NOTICE.md`, with all third-party notices. |
 | `smoke-test.sh` | Isolation smoke test for a built image. |
 | `certificate-restart-test.sh` | Replaces the mounted certificate and restarts the container, without rebuilding the image. |
@@ -87,6 +87,39 @@ Until it is verified, these options remain on such hosts:
 - a host where the restriction is off. Turning it off host-wide is not recommended.
 
 Hosts with `user.max_user_namespaces=0` fail closed the same way.
+
+## Local browser image
+
+`grenslan:dev` has no browser, so `web_open` renders, `route: auto` escalations and the browser session tools are unavailable in it. To use them on your own machine, build the `local` stage of `Dockerfile.browser-test` on top of it:
+
+```sh
+docker build -f docker/Dockerfile -t grenslan:dev .
+docker build -f docker/Dockerfile.browser-test --target local \
+  --build-arg BASE_IMAGE=grenslan:dev -t grenslan:local-browser .
+```
+
+It adds the `browser` extra (Playwright for Python) from the hash-verified lock and Playwright's pinned Chrome Headless Shell, whose SHA-256 the build checks, with Chromium's Debian runtime libraries. It runs `grenslan serve` like `grenslan:dev`.
+
+**Never publish or distribute this image** (push it to a registry, export it for others, or base a distributed image on it). The browser binary and its Debian packages are not cleared for redistribution until the review in gap G11 (`docs/implementation/RETRIEVAL-VALIDATION.md` §5) is resolved, and the image's notices do not cover them.
+
+Run it as above, with a larger `/tmp` and shared memory for the browser:
+
+```sh
+docker run -d --name grenslan \
+  --read-only --tmpfs /tmp:rw,nosuid,nodev,size=1g --shm-size=256m \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --security-opt seccomp=docker/seccomp.json \
+  -v /path/to/config:/etc/grenslan:ro \
+  -v /path/to/tls:/run/secrets:ro \
+  -p 127.0.0.1:8443:8443 \
+  grenslan:local-browser
+```
+
+- **Seccomp profile:** required. Without it Chromium's sandbox cannot be built and the browser provider is unavailable; it never runs unsandboxed. The AppArmor caveats above apply to browser workers too.
+- **Provider configuration:** enable a `browser` provider and add it to `routing.browser`; for direct `web_open` add a `direct-http` retrieval provider to `routing.retrieval`. `examples/providers.yaml` shows the browser provider, its network and disclosure scopes and its profiles (leave `user_agent` unset).
+- **Permissions:** a credential needs `web_open`, and `browser_render` for renders (SERVICE-CONFIGURATION.md §7c-2), plus `artifact_get` to read what was captured. The browser session tools need their own permissions.
+- **Startup:** the log line `provider browser: initializing -> ready` means the startup probe launched sandboxed Chromium and accepted the profiles. `unavailable` names the reason.
+- **Temporary space:** size `/tmp` for the artifact store and every session's downloads (§7c-1 of SERVICE-CONFIGURATION.md).
 
 ## Keeping tracker rules current
 

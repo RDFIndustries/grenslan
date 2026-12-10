@@ -93,7 +93,7 @@ No LGPL or GPL code is compiled into Grenslan's environment.
 
 ## Optional extra: browser (Playwright)
 
-Playwright is an optional extra until the redistribution review (G11) is resolved, then a base dependency with the browser stage in the release image. Until then `pip install grenslan[browser]` and `uv sync --extra browser` install it, `uv export --no-dev` without the extra does not, and the release image contains neither Playwright nor a browser. The browser binary and its Debian packages exist only in `docker/Dockerfile.browser-test`, a test image that must not be published.
+Playwright is an optional extra until the redistribution review (G11) is resolved, then a base dependency with the browser stage in the release image. Until then `pip install grenslan[browser]` and `uv sync --extra browser` install it, `uv export --no-dev` without the extra does not, and the release image contains neither Playwright nor a browser. The browser binary and its Debian packages exist only in `docker/Dockerfile.browser-test`, whose images (`local`, for running the service on the operator's own machine, and `test`, for the browser gates) must not be published.
 
 | Package | Version | Declared licence | Role |
 |---|---|---|---|
