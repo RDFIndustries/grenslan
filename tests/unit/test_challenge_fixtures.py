@@ -1,0 +1,97 @@
+"""Stripping captured challenge pages into fixtures (``scripts/challenge_fixtures.py``)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import challenge_fixtures
+import pytest
+from challenge_fixtures import READ_LIMIT, FixtureRefused, Sidecar, leaks, make_fixture, strip_page, write_fixture
+
+from grenslan.retrieval.challenges import detect_challenge
+
+FIELDS: dict[str, object] = {
+    "vendor": "datadome",
+    "site": "shop.example",
+    "path": "/",
+    "route": "http",
+    "captured_on": "2026-12-09",
+    "http_status": 403,
+    "content_type": "text/html",
+    "signal_headers": (),
+    "headers_captured": False,
+    "user_agent": "grenslan",
+    "kind": "challenge",
+}
+
+
+def test_strip_keeps_only_detector_structure() -> None:
+    raw = (
+        b'<html><head><meta name="description" content="secret words"><style>.a{}</style></head>'
+        b'<body data-session="s3cr3t"><p>Visible prose</p><script>var dd={"cid":"abc"}</script>'
+        b'<script src="https://ct.captcha-delivery.com/c.js?x=1#f"></script></body></html>'
+    )
+    stripped = strip_page(raw)
+    assert b'src="https://ct.captcha-delivery.com/c.js"' in stripped
+    for gone in (b"Visible", b"var dd", b"meta", b"data-", b"?", b"secret", b"style"):
+        assert gone not in stripped
+
+
+def test_strip_keeps_ids_and_classes() -> None:
+    assert b'<div id="px-captcha" class="a b">' in strip_page(b'<div id="px-captcha" class="a b" title="t">x</div>')
+
+
+def test_strip_drops_src_on_other_tags() -> None:
+    assert b"src" not in strip_page(b'<img src="https://tracker.example/p.gif?u=1">')
+
+
+def test_a_marker_past_the_read_limit_stays_out() -> None:
+    raw = b"<p>" + b"x" * 2000 + b'<div id="px-captcha"></div>'
+    assert detect_challenge({}, strip_page(raw, limit=1000), limit=READ_LIMIT) == ()
+
+
+def test_leak_check_rejects_a_token_in_a_kept_class() -> None:
+    raw = b'<div class="cf-chl-' + b"0123456789abcdef" * 2 + b'"></div>'
+    assert leaks(strip_page(raw))
+    with pytest.raises(FixtureRefused):
+        make_fixture(raw, FIELDS, headers={})
+
+
+def test_leak_check_rejects_a_long_path_segment() -> None:
+    assert leaks(b'<script src="https://cdn.example/' + b"A" * 30 + b'/c.js"></script>')
+
+
+def test_leak_check_rejects_denylisted_names() -> None:
+    for word in (b"cid", b"Cookie", b"hsh", b"_pxUuid"):
+        assert leaks(b'<div id="x-' + word + b'"></div>')
+
+
+def test_leak_check_allows_short_vendor_paths() -> None:
+    assert leaks(strip_page(b'<script src="/HYx10rg3/captcha/captcha.js?a=c&u=1"></script>')) == []
+
+
+def test_make_fixture_records_markers_and_version() -> None:
+    raw = b'<html><body><p>Blocked</p><script src="https://ct.captcha-delivery.com/c.js"></script></body></html>'
+    body, sidecar = make_fixture(raw, FIELDS, headers={})
+    assert sidecar.expected_markers == ("datadome.captcha",)
+    assert sidecar.markers_version_at_capture == "2"
+    assert detect_challenge({}, body, limit=READ_LIMIT) == ("datadome.captcha",)
+
+
+def test_make_fixture_reads_headers_whatever_the_body() -> None:
+    fields = {**FIELDS, "signal_headers": (("x-px-blocked", "1"),), "headers_captured": True}
+    _, sidecar = make_fixture(b"<p>held</p>", fields, headers={"x-px-blocked": "1"})
+    assert sidecar.expected_markers == ("perimeterx.header",)
+
+
+def test_make_fixture_refuses_when_stripping_changes_markers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(challenge_fixtures, "strip_page", lambda raw, limit=READ_LIMIT: b"<html></html>")
+    with pytest.raises(FixtureRefused, match="markers"):
+        make_fixture(b'<div id="px-captcha"></div>', FIELDS, headers={})
+
+
+def test_sidecar_round_trips(tmp_path: Path) -> None:
+    body, sidecar = make_fixture(b'<div id="px-captcha"></div>', FIELDS, headers={})
+    write_fixture(tmp_path, "sample", body, sidecar)
+    assert (tmp_path / "sample.html").read_bytes() == body
+    assert Sidecar.from_json((tmp_path / "sample.json").read_text()) == sidecar
