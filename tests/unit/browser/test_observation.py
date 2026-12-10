@@ -13,6 +13,7 @@ import pytest
 
 from grenslan.browser.observation import (
     COLLECT_LIMIT,
+    DOM_SERIALIZE_SCRIPT,
     ELEMENT_PROPERTY,
     EXTRACTION_SCRIPT,
     FACT_NAME_CHARS,
@@ -209,6 +210,8 @@ def test_the_open_shadow_root_search_is_bounded_and_pinned() -> None:
     assert OPEN_SHADOW_SEARCH_MAX_NODES == 50_000
     assert f"const OPEN_SHADOW_MAX_NODES = {OPEN_SHADOW_SEARCH_MAX_NODES};" in EXTRACTION_SCRIPT
     assert "__OPEN_SHADOW" not in EXTRACTION_SCRIPT
+    assert f"visited > {OPEN_SHADOW_SEARCH_MAX_NODES}" in DOM_SERIALIZE_SCRIPT
+    assert "__OPEN_SHADOW" not in DOM_SERIALIZE_SCRIPT
 
 
 def test_only_a_reported_true_is_an_open_shadow_root() -> None:

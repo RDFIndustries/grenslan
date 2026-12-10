@@ -515,12 +515,37 @@ PROBE_READ_SCRIPT = "function () { return this.read(); }"
 # string's length in UTF-16 units and its UTF-8 length in bytes (a lone surrogate encodes as U+FFFD, three bytes),
 # or null when the document has no root element. The slice script reads at most ``stop - start`` units from
 # ``start``, one fewer when the slice would end inside a surrogate pair, and says where the next slice starts.
-DOM_SERIALIZE_SCRIPT = """function () {
+# The DOM is serialized with the open shadow roots a bounded search finds (the extraction's search: child nodes of
+# every kind, into open shadow roots, at most OPEN_SHADOW_SEARCH_MAX_NODES nodes) as declarative shadow DOM; a
+# document without any is serialized as its outerHTML, exactly as before.
+DOM_SERIALIZE_SCRIPT = (
+    """function () {
   const root = document.documentElement;
   if (!root) return { html: null };
   const doctype = document.doctype ? new XMLSerializer().serializeToString(document.doctype) : "";
-  return { html: doctype + root.outerHTML };
+  const roots = [];
+  let visited = 0;
+  const pending = [document];
+  search: while (pending.length > 0) {
+    const parent = pending.pop();
+    for (let child = parent.firstChild; child !== null; child = child.nextSibling) {
+      visited += 1;
+      if (visited > __OPEN_SHADOW_MAX_NODES__) break search;
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      if (child.shadowRoot) {
+        roots.push(child.shadowRoot);
+        pending.push(child.shadowRoot);
+      }
+      pending.push(child);
+    }
+  }
+  if (roots.length === 0) return { html: doctype + root.outerHTML };
+  // getHTML serializes the element's contents; the element's own tags come from a shallow copy of it.
+  const outer = root.cloneNode(false).outerHTML;
+  const close = outer.lastIndexOf("</");
+  return { html: doctype + outer.slice(0, close) + root.getHTML({ shadowRoots: roots }) + outer.slice(close) };
 }"""
+).replace("__OPEN_SHADOW_MAX_NODES__", str(OPEN_SHADOW_SEARCH_MAX_NODES))
 DOM_SIZE_SCRIPT = """function () {
   if (typeof this.html !== "string") return null;
   return { length: this.html.length, bytes: new TextEncoder().encode(this.html).length };

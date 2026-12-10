@@ -337,7 +337,7 @@ def test_text_without_shadow_roots_is_the_page_s_inner_text() -> None:
     assert observed["observation"].text == inner
 
 
-SHADOW_PAGE = b"""<!doctype html><title>shadow</title><body>
+SHADOW_PAGE = b"""<!doctype html><html lang="en"><title>shadow</title><body>
 <p>Updated <x-time id="time"></x-time> by Ann</p>
 <x-card id="card"><span>Slotted</span></x-card>
 <x-style id="style"></x-style>
@@ -736,6 +736,39 @@ def test_the_dom_is_the_rendered_dom() -> None:
     assert observation.staged[0].staged.media_type == "text/html"
     assert b'<p id="late">Inserted</p>' in data
     assert b"Served" in data
+
+
+def test_the_dom_includes_open_shadow_roots_as_declarative_templates() -> None:
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, SHADOW_PAGE, include=("dom",))
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["messages"]) == ("completed", [])
+    ((_, data),) = result["staged"]
+    assert data.count(b'<template shadowrootmode="open">') == 4
+    assert b"7 minutes ago" in data
+    assert b"<h2>Shadow heading</h2>" in data
+    assert data.startswith(b'<!DOCTYPE html><html lang="en"><head>')
+    assert data.endswith(b"</html>")
+
+
+def test_open_shadow_roots_beyond_the_search_bound_leave_the_dom_partial() -> None:
+    body = (
+        "<!doctype html><title>open</title><body><script>"
+        'const host = document.createElement("div"); document.body.appendChild(host);'
+        'host.attachShadow({mode: "open"}).innerHTML = "<p>Found " + "first</p>";'
+        f"for (let i = 0; i < {OPEN_SHADOW_SEARCH_MAX_NODES + 10}; i++)"
+        ' document.body.appendChild(document.createComment(""));'
+        "</script></body>"
+    ).encode()
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body, include=("dom",))
+
+    result = in_lab(scenario)
+    assert result["messages"].count(SHADOW_UNREAD_MESSAGE) == 1
+    ((_, data),) = result["staged"]
+    assert b"Found first" in data
 
 
 @pytest.mark.gate("R-G06")
