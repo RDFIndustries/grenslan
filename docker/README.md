@@ -120,6 +120,7 @@ docker run -d --name grenslan \
 - **Permissions:** a credential needs `web_open`, and `browser_render` for renders (SERVICE-CONFIGURATION.md §7c-2), plus `artifact_get` to read what was captured. The browser session tools need their own permissions.
 - **Startup:** the log line `provider browser: initializing -> ready` means the startup probe launched sandboxed Chromium and accepted the profiles. `unavailable` names the reason.
 - **Temporary space:** size `/tmp` for the artifact store and every session's downloads (§7c-1 of SERVICE-CONFIGURATION.md).
+- **Analytics on a site's own host:** a page stays `partial` while the browser refuses a request to its own site, even when that request is analytics. [`docs/guides/BACKGROUND-WRITE-HOSTS.md`](../docs/guides/BACKGROUND-WRITE-HOSTS.md) tells an agent maintaining the deployment how to judge such a host and add it to `browser.background_write_hosts`.
 
 ## Keeping tracker rules current
 
