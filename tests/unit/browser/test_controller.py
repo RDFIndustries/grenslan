@@ -7,6 +7,7 @@ that records the options it creates contexts with.
 from __future__ import annotations
 
 import asyncio
+import logging
 import subprocess
 import sys
 import tempfile
@@ -3574,6 +3575,21 @@ async def test_observe_reports_background_writes_as_a_count_not_an_issue() -> No
     assert reported.value.page.background_writes_refused == 1
     assert again.value is not None
     assert again.value.page.background_writes_refused == 0
+
+
+async def test_background_origins_are_logged_at_info_without_paths(caplog: pytest.LogCaptureFixture) -> None:
+    controller, browser = await attached()
+    await first_page(controller, browser)
+    guard = controller._guards["h1"]
+    guard.decide("POST", "https://tracker.example/c?id=secret", resource_type="fetch", page_url=f"{ALLOWED}/")
+    guard.decide("POST", "https://consent.example/log", resource_type="fetch", page_url=f"{ALLOWED}/")
+    with caplog.at_level(logging.INFO, logger="grenslan.browser.controller"):
+        await controller.observe(observation(), execution())
+    (record,) = [r for r in caplog.records if "background write" in r.getMessage()]
+    assert record.levelno == logging.INFO
+    assert record.getMessage() == (
+        "the browser refused 2 background write(s) to https://tracker.example, https://consent.example"
+    )
 
 
 @pytest.mark.parametrize(

@@ -2342,7 +2342,7 @@ class PlaywrightController:
             return 0
         count, origins = guard.drain_background()
         if count:
-            logger.debug("the browser refused %d background write(s) to %s", count, ", ".join(origins))
+            logger.info("the browser refused %d background write(s) to %s", count, ", ".join(origins))
         return count
 
     def _uncertain(self, handle: str, reason: str) -> ProviderResult[InteractionResult]:

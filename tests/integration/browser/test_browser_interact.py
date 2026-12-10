@@ -281,6 +281,43 @@ def test_a_script_driven_buy_button_is_refused_and_the_purchase_sentinel_is_unch
     assert seen == []
 
 
+def test_a_form_whose_script_posts_to_another_site_is_uncertain_not_quietly_done() -> None:
+    # The refused cross-site POST may be the subscription itself, so it is reported although the page says thanks.
+    body = page(
+        '<form id="signup" action="/subscribe" method="get"><input name="email" aria-label="Email">'
+        '<button type="submit">Subscribe</button></form><p id="said"></p>'
+        "<script>signup.addEventListener('submit', (event) => { event.preventDefault();"
+        " fetch('https://mailer.elsewhere.test/subscribe', {method: 'POST', body: 'x'}).catch(() => {});"
+        " said.textContent = 'Thanks!'; });</script>"
+    )
+
+    async def scenario(b: Browsing) -> Any:
+        await b.act(Fill(b.element("Email").handle, "someone@example.org"))
+        result = await b.act(Click(b.element("Subscribe").handle))
+        return result, await b.evaluate("said.textContent")
+
+    result, said = browse("/signup", body, scenario)
+    assert said == "Thanks!"
+    assert outcome(result) == ("partial", "uncertain", ["access_restricted"])
+    assert "POST https://mailer.elsewhere.test" in result.issues[0].message
+    assert result.value.page.background_writes_refused == 0
+
+
+def test_analytics_sent_by_a_plain_button_stays_a_background_write() -> None:
+    body = page(
+        '<div id="banner">We use cookies <button onclick="banner.remove();'
+        " fetch('https://consent.elsewhere.test/log', {method: 'POST', body: 'x'}).catch(() => {})\">"
+        "Accept all</button></div>"
+    )
+
+    async def scenario(b: Browsing) -> Any:
+        return await b.act(Click(b.element("Accept all").handle))
+
+    result = browse("/consent", body, scenario)
+    assert outcome(result) == ("completed", "observed", [])
+    assert result.value.page.background_writes_refused == 1
+
+
 def test_a_comment_form_cannot_be_filled_or_submitted() -> None:
     body = page(
         '<form action="/comment" method="post"><textarea name="comment" aria-label="Comment"></textarea>'

@@ -201,6 +201,11 @@ def test_an_allowance_can_end_before_its_action_does() -> None:
         ("[::1]", "localhost", False),
         ("localhost", "localhost", True),
         ("evil.example.com", "example.org", False),
+        # A single-label host and the names under it are one site, so a write between them is reported.
+        ("api.intranet", "intranet", True),
+        ("a.b.localhost", "localhost", True),
+        ("intranet", "other", False),
+        ("apiintranet", "intranet", False),
     ],
 )
 def test_same_site_table(host: str, page_host: str, same: bool) -> None:
@@ -308,3 +313,42 @@ def test_summary_names_only_foreground_refusals() -> None:
     message = summary(*guard.drain())
     assert "tracker.example" not in message
     assert "POST https://example.org" in message
+
+
+SUBMIT = Allowed("submit", method="POST", action_url="https://example.org/subscribe")
+LOGIN = Allowed(
+    "authenticate", method="POST", action_url="https://example.org/login", login_origin="https://example.org"
+)
+
+
+@pytest.mark.parametrize("allowed", [SUBMIT, LOGIN], ids=["submit", "authenticate"])
+def test_a_cross_site_write_during_a_submit_or_login_is_reported(allowed: Allowed) -> None:
+    # The write may be the action's own effect (a form whose script posts to another site), so it is never quieted.
+    guard = WriteGuard(frozenset({"listed.example.org"}))
+    with guard.allow(allowed):
+        assert not guard.decide("POST", "https://api.mailer.example/subscribe", resource_type="fetch", page_url=PAGE)
+        assert not guard.decide("POST", "https://listed.example.org/c", resource_type="xhr", page_url=PAGE)
+        assert not guard.decide("POST", "https://tracker.example/b", resource_type="ping", page_url=PAGE)
+    refusals, _ = guard.drain()
+    assert refusals == (
+        Refusal("POST", "https://api.mailer.example"),
+        Refusal("POST", "https://listed.example.org"),
+    )
+    assert guard.drain_background()[0] == 1
+
+
+def test_a_cross_site_write_during_a_read_action_stays_background() -> None:
+    guard = WriteGuard()
+    with guard.allow(Allowed("read")):
+        assert not guard.decide("POST", "https://tracker.example/c", resource_type="fetch", page_url=PAGE)
+    assert guard.drain() == ((), 0)
+    assert guard.drain_background()[0] == 1
+
+
+def test_a_cross_site_write_after_a_submit_s_page_moved_on_stays_background() -> None:
+    guard = WriteGuard()
+    with guard.allow(SUBMIT):
+        guard.end_allowance()
+        assert not guard.decide("POST", "https://tracker.example/c", resource_type="fetch", page_url=PAGE)
+    assert guard.drain() == ((), 0)
+    assert guard.drain_background()[0] == 1

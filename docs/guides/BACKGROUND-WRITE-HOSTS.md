@@ -19,8 +19,13 @@ it is not a navigation, a WebSocket or a shared worker, and one of these holds:
 - it is a beacon (`navigator.sendBeacon` or a hyperlink `ping`);
 - its host is not the same site as the page's host (two hosts are the same site
   when they share their last two labels, so `www.bbc.com` and `a1.api.bbc.com`
-  are one site);
+  are one site, or when one is a single-label name such as `intranet` and the
+  other is a name under it, such as `api.intranet`);
 - its host is listed in `background_write_hosts`.
+
+While a `browser_interact` action submits a form or logs in, only a beacon is
+a background write: any other refused write might be the submission itself, so
+it is reported and the action's effect is `uncertain`, even for a listed host.
 
 Every other refused request is reported as an `access_restricted` issue and
 makes the answer `partial`. That is how a page's own content request, such as a
@@ -123,9 +128,18 @@ are reported as issues again.
 A request to another site that loads part of a page's content, such as an
 Algolia search endpoint (`*-dsn.algolia.net`) or a headless CMS, is a background
 write too. That content can be missing from an answer that is not `partial`.
-If a rendered page looks incomplete although it is `completed`, compare its DOM
-artifact with the page as step 2.3 describes, and look at the page's network
-requests in an ordinary browser's developer tools for POST requests to other
-sites. Grenslan names background origins only in a debug-level log line
-(`the browser refused <n> background write(s) to ...`), which the service's log,
-written at INFO level, does not show.
+If a rendered page looks incomplete although it is `completed`, find the
+origins the browser quietly refused in the service's log, one line per answer:
+
+```sh
+docker logs grenslan 2>&1 | grep "background write"
+```
+
+```
+... INFO grenslan.browser.controller the browser refused 2 background write(s) to https://abc-dsn.algolia.net, https://www.google-analytics.com
+```
+
+The line names at most 16 origins and never a path. Compare the page's DOM
+artifact with the page as step 2.3 describes to tell which of them loaded
+content. Nothing can be done in Grenslan to let such a request through; record
+the page as incomplete.

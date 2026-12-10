@@ -75,7 +75,8 @@ def _is_ip(host: str) -> bool:
 
 
 def same_site(host: str, page_host: str) -> bool:
-    """Whether two hosts are the same site: equal, or DNS names sharing their last two labels."""
+    """Whether two hosts are the same site: equal, DNS names sharing their last two labels, or a single-label
+    host and a name under it (``intranet`` and ``api.intranet``), so that a write between them is reported."""
     first, second = normalize_host(host), normalize_host(page_host)
     if first is None or second is None:
         return False
@@ -83,7 +84,9 @@ def same_site(host: str, page_host: str) -> bool:
         return True
     if _is_ip(first) or _is_ip(second):
         return False
-    return first.split(".")[-2:] == second.split(".")[-2:] and first.count(".") >= 1 and second.count(".") >= 1
+    if "." not in first or "." not in second:
+        return first.endswith("." + second) or second.endswith("." + first)
+    return first.split(".")[-2:] == second.split(".")[-2:]
 
 
 def _host_of(url: str | None) -> str | None:
@@ -176,7 +179,13 @@ class WriteGuard:
         host, page_host = _host_of(url), _host_of(page_url)
         if host is None or page_host is None:
             return False
-        return resource_type == "ping" or not same_site(host, page_host) or host in self._background_hosts
+        if resource_type == "ping":
+            return True
+        allowed = self._allowed
+        if allowed is not None and allowed.effect_class in ("submit", "authenticate"):
+            # During a submit or login, a write to any host may be the action's own effect: it is reported.
+            return False
+        return not same_site(host, page_host) or host in self._background_hosts
 
     def refuse(self, kind: str, url: str) -> None:
         """Record a refused request or connection (``kind`` is its method, or ``WEBSOCKET``); never background."""
