@@ -40,7 +40,8 @@ access_restricted: the browser refused N request(s) that would change data on a 
 ```
 
 The origins named there are the candidates. Beacons and requests to other sites
-are never named there; they are already background writes.
+are not named there, except a form submitted to another site, which is a
+navigation; adding its host changes nothing.
 
 ## 2. Judge each candidate host
 

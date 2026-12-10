@@ -3476,11 +3476,21 @@ async def test_an_unfinished_download_is_answered_before_the_call_deadline() -> 
 
 
 class ClassifiedRequest(GuardedRequest):
-    def __init__(self, method: str, url: str, resource_type: str, page_url: str | None, navigation: bool = False):
+    def __init__(
+        self,
+        method: str,
+        url: str,
+        resource_type: str,
+        page_url: str | None,
+        navigation: bool = False,
+        frame_url: str | None = None,
+    ):
         super().__init__(method, url)
         self.resource_type = resource_type
         self._page_url = page_url
         self._navigation = navigation
+        # The URL of the frame that made the request; its top-level page's URL is ``page_url``.
+        self._frame_url = frame_url or page_url
 
     def is_navigation_request(self) -> bool:
         return self._navigation
@@ -3489,13 +3499,35 @@ class ClassifiedRequest(GuardedRequest):
     def frame(self) -> Any:
         if self._page_url is None:
             raise RuntimeError("the request has no frame")
-        return SimpleNamespace(page=SimpleNamespace(url=self._page_url))
+        return SimpleNamespace(url=self._frame_url, page=SimpleNamespace(url=self._page_url))
 
 
-def classified(method: str, url: str, resource_type: str, page_url: str | None, navigation: bool = False) -> Any:
+def classified(
+    method: str,
+    url: str,
+    resource_type: str,
+    page_url: str | None,
+    navigation: bool = False,
+    frame_url: str | None = None,
+) -> Any:
     route = GuardedRoute(method, url)
-    route.request = ClassifiedRequest(method, url, resource_type, page_url, navigation)
+    route.request = ClassifiedRequest(method, url, resource_type, page_url, navigation, frame_url)
     return route
+
+
+async def test_a_frame_s_request_is_judged_against_the_top_level_page_not_the_frame() -> None:
+    controller, created = await guarded()
+    (_, handler) = created.routes[0]
+    page, frame = "https://www.example.org/article", "https://widgets.example.net/embed"
+    # From a frame of another site to the top-level page's own site: reported, though cross-site for the frame.
+    home = classified("POST", "https://api.example.org/q", "fetch", page, frame_url=frame)
+    # From that frame to its own site: background, though same-site for the frame.
+    away = classified("POST", "https://widgets.example.net/q", "fetch", page, frame_url=frame)
+    for route in (home, away):
+        await handler(route)
+        assert route.outcome == "abort:blockedbyclient"
+    assert controller.refusals("h1") == ((Refusal("POST", "https://api.example.org"),), 0)
+    assert controller._guards["h1"].drain_background()[0] == 1
 
 
 async def test_a_request_whose_facts_cannot_be_read_is_still_judged_and_never_background() -> None:
