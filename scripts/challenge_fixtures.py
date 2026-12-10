@@ -12,7 +12,7 @@ reads them, so a marker beyond that window cannot enter a fixture.
 A fixture is refused (``FixtureRefused``) when its stripped body still looks
 like it holds a token or identifier (``leaks``: a long token-like run, a UUID,
 a word of 12 or more letters and digits that holds a digit, query characters,
-or a denylisted name), or when it does not give the
+or a denylisted name, in a tag name or a kept value), or when it does not give the
 same markers as the raw page did.
 """
 
@@ -28,11 +28,12 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+from grenslan.config.retrieval_settings import RetrievalSettings
 from grenslan.retrieval.challenges import CHALLENGE_MARKERS_VERSION, body_may_hold_markers, detect_challenge
 from grenslan.retrieval.html_signals import decode_prefix
 
-# The default ``retrieval.auto_render_inspect_bytes``: how much of a body the service reads for markers.
-READ_LIMIT = 1048576
+# How much of a body the service reads for markers, by default.
+READ_LIMIT = RetrievalSettings().auto_render_inspect_bytes
 
 _PREAMBLE = b"<!doctype html><html><body>"
 _CLOSING = b"</body></html>"
@@ -91,6 +92,8 @@ class _Attributes(HTMLParser):
         self.values: list[tuple[str, str]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # A tag name is copied from the page as it is, so a custom element's name is checked like a value.
+        self.values.append(("tag", tag))
         self.values.extend((key, value) for key, value in attrs if value)
 
 

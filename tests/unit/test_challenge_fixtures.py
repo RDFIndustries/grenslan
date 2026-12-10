@@ -125,3 +125,21 @@ def test_leak_check_allows_vendor_words_and_short_ids() -> None:
         b'<script src="https://client.px-cloud.net/PXHYx10rg3/main.min.js"></script>'
     )
     assert leaks(page) == []
+
+
+@pytest.mark.parametrize(
+    "stripped",
+    [
+        b'<x-a8f9e2b7c1d34f id="ok"></x-a8f9e2b7c1d34f>',
+        b'<tok-AbCdEfGhIjKlMnOpQrStUvWxYz class="a"></tok-AbCdEfGhIjKlMnOpQrStUvWxYz>',
+    ],
+    ids=["identifier-tag", "token-tag"],
+)
+def test_leak_check_reads_tag_names(stripped: bytes) -> None:
+    assert leaks(stripped)
+
+
+def test_the_read_limit_is_the_service_default() -> None:
+    from grenslan.config.retrieval_settings import RetrievalSettings
+
+    assert RetrievalSettings().auto_render_inspect_bytes == READ_LIMIT

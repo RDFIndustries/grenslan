@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import argparse
+import asyncio
 import json
+import os
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import challenge_markers_live as live
+import challenge_render
 import pytest
 from challenge_markers_live import Observation, Target, exit_code, load_targets, resolve_user_agent, verdict
 from challenge_render import fill_user_agent
@@ -159,3 +164,166 @@ def test_a_reused_capture_directory_never_replays_an_earlier_render(
         assert verdict(target, row) == "blocked"
         assert row.blocked is not None
         assert "error response from daemon" in row.blocked
+
+
+def _write_targets(path: Path, body: str) -> Path:
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+_HEAD = '[[target]]\nname = "a"\nurl = "https://a.example/"\nvendor = "v"\n'
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _HEAD + 'kind = "challenge"\n',
+        _HEAD + 'kind = "challenge"\nbrowser = true\n[target.expected]\nhttp = ["x.y"]\nbrowser-document = ["x.y"]\n',
+        _HEAD + 'kind = "challenge"\n[target.expected]\nhttp = ["x.y"]\nbrowser-dom = ["x.y"]\n',
+        _HEAD + 'kind = "ordinary"\n[target.expected]\nhttp = ["x.y"]\n',
+    ],
+    ids=["challenge-without-expected", "browser-route-missing", "browser-route-not-run", "ordinary-with-expected"],
+)
+def test_expected_markers_must_match_the_routes_run(tmp_path: Path, body: str) -> None:
+    with pytest.raises(SystemExit):
+        load_targets(_write_targets(tmp_path / "targets.toml", body))
+
+
+def _docker(
+    responses: dict[str, subprocess.CompletedProcess[bytes] | Exception], calls: list[list[str]]
+) -> Callable[..., subprocess.CompletedProcess[bytes]]:
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(command)
+        reply = responses.get(command[1], subprocess.CompletedProcess(command, 0, b"", b""))
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    return run
+
+
+_BROWSER_TARGET = Target("t", "https://t.example/", "perimeterx", "challenge", {}, None, True)
+
+
+def test_a_hung_renderer_is_stopped_and_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+    hung = subprocess.TimeoutExpired(["docker", "run"], 1)
+    monkeypatch.setattr("challenge_markers_live.shutil.which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr("challenge_markers_live.subprocess.run", _docker({"run": hung}, calls))
+    rows = live.render_browser([_BROWSER_TARGET], user_agent=None, label="engine-default", settle_ms=10, out=None)
+    assert all(row.blocked is not None and "timed out" in row.blocked for row in rows)
+    run = next(command for command in calls if command[1] == "run")
+    name = run[run.index("--name") + 1]
+    assert ["/usr/bin/docker", "kill", name] in [command[:3] for command in calls]
+
+
+def test_the_renderer_time_limit_grows_with_the_targets() -> None:
+    one = live.render_seconds(1, settle_ms=8000)
+    assert one > live.NAVIGATION_SECONDS + 8
+    assert live.render_seconds(3, settle_ms=8000) > 2 * one - live.STARTUP_SECONDS
+
+
+def test_an_unreachable_docker_daemon_is_not_reported_as_a_missing_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+    down = subprocess.CompletedProcess(
+        ["docker"], 1, b"", b"Cannot connect to the Docker daemon at unix:///var/run/docker.sock.\n"
+    )
+    monkeypatch.setattr("challenge_markers_live.shutil.which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr("challenge_markers_live.subprocess.run", _docker({"image": down}, calls))
+    rows = live.render_browser([_BROWSER_TARGET], user_agent=None, label="engine-default", settle_ms=10, out=None)
+    for row in rows:
+        assert row.blocked is not None
+        assert "Cannot connect to the Docker daemon" in row.blocked
+        assert "not found" not in row.blocked
+
+
+def test_the_render_directory_is_not_world_writable(monkeypatch: pytest.MonkeyPatch) -> None:
+    modes: list[int] = []
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if command[1] == "run":
+            mount = next(part for part in command if part.endswith(":/out"))
+            modes.append(Path(mount.removesuffix(":/out")).stat().st_mode)
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    monkeypatch.setattr("challenge_markers_live.shutil.which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr("challenge_markers_live.subprocess.run", run)
+    live.render_browser([_BROWSER_TARGET], user_agent=None, label="engine-default", settle_ms=10, out=None)
+    assert modes
+    assert modes[0] & 0o007 == 0
+
+
+def test_the_container_writes_through_the_callers_group(tmp_path: Path) -> None:
+    command = live.docker_command(tmp_path, ["a=https://a.example/"], user_agent=None, settle_ms=10)
+    assert command[command.index("--group-add") + 1] == str(os.getgid())
+
+
+class _Response:
+    status = 403
+
+    async def headers_array(self) -> list[dict[str, str]]:
+        return [
+            {"name": "content-type", "value": "text/html"},
+            {"name": "x-px-blocked", "value": "0"},
+            {"name": "X-PX-Blocked", "value": "1"},
+            {"name": "set-cookie", "value": "secret=1"},
+        ]
+
+    async def all_headers(self) -> dict[str, str]:
+        return {"content-type": "text/html", "x-px-blocked": "0, 1", "set-cookie": "secret=1"}
+
+    async def body(self) -> bytes:
+        return b"<p></p>"
+
+
+class _Page:
+    url = "https://t.example/"
+
+    async def evaluate(self, script: str) -> str:
+        return "ua"
+
+    async def goto(self, url: str, **kwargs: object) -> _Response:
+        return _Response()
+
+    async def wait_for_timeout(self, ms: int) -> None:
+        return None
+
+    async def content(self) -> str:
+        return "<p></p>"
+
+
+class _Context:
+    async def new_page(self) -> _Page:
+        return _Page()
+
+    async def close(self) -> None:
+        return None
+
+
+class _Browser:
+    version = "159.0.0.0"
+
+    async def new_context(self, **kwargs: object) -> _Context:
+        return _Context()
+
+
+def test_repeated_signal_headers_are_each_kept(tmp_path: Path) -> None:
+    options = argparse.Namespace(out=tmp_path, settle_ms=0, user_agent=None, signal_headers=["x-px-blocked"])
+    asyncio.run(challenge_render._render(_Browser(), "t", "https://t.example/", options))
+    facts = json.loads((tmp_path / "t.json").read_text())
+    assert facts["signal_headers"] == [["x-px-blocked", "0"], ["x-px-blocked", "1"]]
+    assert facts["content_type"] == "text/html"
+    target = Target(
+        "t", "https://t.example/", "perimeterx", "challenge", {"browser-document": ("perimeterx.header",)}, None, True
+    )
+    rows = live._read_render(tmp_path, target, "engine-default")
+    assert rows[0].found == ("perimeterx.header",)
+    assert rows[0].signal_headers == (("x-px-blocked", "1"),)
+
+
+def test_help_warns_about_non_chromium_presets(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        live.main(["--help"])
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Chromium" in out
+    assert "approximate" in out
