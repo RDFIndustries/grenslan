@@ -585,6 +585,8 @@ class BrowserPage:
             raise ValueError("http_status must be an HTTP status code")
         if self.retry_after_ms is not None and (isinstance(self.retry_after_ms, bool) or self.retry_after_ms < 0):
             raise ValueError("retry_after_ms must be nonnegative")
+        if isinstance(self.background_writes_refused, bool) or self.background_writes_refused < 0:
+            raise ValueError("background_writes_refused must be a nonnegative count")
         if not all(
             isinstance(pair, tuple) and len(pair) == 2 and isinstance(pair[0], str) for pair in self.signal_headers
         ):

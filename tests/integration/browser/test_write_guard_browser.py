@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from test_browser_provider import FIXED, LIFETIME_MS, ORIGIN, Lab, execution, in_lab, lifecycle, open_session
 
-from grenslan.providers.contract import BrowserSessionRequest, Navigation
+from grenslan.providers.contract import BrowserSessionRequest, Navigation, ObservationRequest
 
 pytestmark = [pytest.mark.browser, pytest.mark.gate("R-G08")]
 
@@ -34,10 +34,18 @@ def page_with(script: str) -> bytes:
     return f"<!doctype html><title>waiting</title><body><script>{DONE}{script}</script></body>".encode()
 
 
-async def visit(lab: Lab, path: str, script: str, *, linger: float = 0.0, transient: bool = False) -> dict[str, Any]:
+async def visit(
+    lab: Lab,
+    path: str,
+    script: str,
+    *,
+    linger: float = 0.0,
+    transient: bool = False,
+    background_write_hosts: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
     """Load ``script`` at ``path``, wait for ``#done`` and ``linger`` seconds more, and report what happened."""
     url = lab.page(path, page_with(script))
-    provider, _, controller = lab.provider([FIXED])
+    provider, _, controller = lab.provider([FIXED], background_write_hosts=background_write_hosts)
     try:
         started = await provider.initialize(lifecycle())
         assert started.outcome == "completed", started.issues
@@ -52,7 +60,9 @@ async def visit(lab: Lab, path: str, script: str, *, linger: float = 0.0, transi
         if linger:
             await asyncio.sleep(linger)
         refusals, dropped = controller.refusals(session.handle)
+        background, _ = controller._guards[session.handle].drain_background()
         return {
+            "background": background,
             "outcome": result.outcome,
             "title": None if result.value is None else result.value.title,
             "refusals": [(refusal.method, refusal.origin) for refusal in refusals],
@@ -126,7 +136,9 @@ def test_send_beacon_is_refused() -> None:
         return await visit(lab, "/beacon-page", script, linger=1.0)
 
     result = in_lab(scenario)
-    assert ("POST", ORIGIN) in result["refusals"]
+    # A beacon is a background write (TC-059): refused, and counted rather than reported.
+    assert ("POST", ORIGIN) not in result["refusals"]
+    assert result["background"] == 1
     assert writes(result["seen"]) == []
 
 
@@ -248,3 +260,92 @@ setTimeout(() => done('timeout:' + events.join(',')), 5000);
     assert "close" in result["title"]
     assert ("WEBSOCKET", "wss://allowed.test:8443") in result["refusals"]
     assert not [path for _, path in result["seen"] if path.startswith("/ws")]
+
+
+# Background writes (TC-059)
+
+CROSS_SITE_POST = (
+    "fetch('https://elsewhere.test/collect', {method: 'POST', body: 'x'})"
+    ".then(() => done('sent'), () => done('refused'));"
+)
+
+
+def test_a_cross_site_post_is_a_background_write() -> None:
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await visit(lab, "/cross-site", CROSS_SITE_POST)
+
+    result = in_lab(scenario)
+    assert result["title"] == "refused"
+    assert (result["refusals"], result["background"]) == ([], 1)
+
+
+def test_a_post_to_the_page_s_own_site_stays_a_reported_refusal() -> None:
+    script = "fetch('/api', {method: 'POST', body: 'x'}).then(() => done('sent'), () => done('refused'));"
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await visit(lab, "/own-site", script)
+
+    result = in_lab(scenario)
+    assert (result["refusals"], result["background"]) == ([("POST", ORIGIN)], 0)
+    assert writes(result["seen"]) == []
+
+
+def test_a_listed_host_makes_a_post_to_the_page_s_own_site_a_background_write() -> None:
+    script = "fetch('/api', {method: 'POST', body: 'x'}).then(() => done('sent'), () => done('refused'));"
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await visit(lab, "/listed", script, background_write_hosts=frozenset({"allowed.test"}))
+
+    result = in_lab(scenario)
+    assert (result["refusals"], result["background"]) == ([], 1)
+    assert writes(result["seen"]) == []
+
+
+def test_a_frame_s_post_is_judged_against_the_top_level_page() -> None:
+    # The frame's own URL is about:srcdoc, which has no host; the top-level page's host decides.
+    frame = (
+        "fetch('https://elsewhere.test/collect', {method: 'POST', body: 'x'})"
+        ".then(() => parent.postMessage('sent', '*'), () => parent.postMessage('refused', '*'));"
+    )
+    script = (
+        "addEventListener('message', (event) => done(event.data));"
+        "const frame = document.createElement('iframe');"
+        f"frame.srcdoc = `<script>{frame}<\\/script>`;"
+        "document.body.appendChild(frame);"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await visit(lab, "/framed", script)
+
+    result = in_lab(scenario)
+    assert result["title"] == "refused"
+    assert (result["refusals"], result["background"]) == ([], 1)
+
+
+def test_background_writes_are_counted_once_across_answers() -> None:
+    script = (
+        "navigator.sendBeacon('/beacon', 'x'); done('loaded');"
+        "setTimeout(() => navigator.sendBeacon('/beacon', 'y'), 1000);"
+    )
+
+    async def scenario(lab: Lab) -> list[int]:
+        url = lab.page("/twice", page_with(script))
+        provider, _, controller = lab.provider([FIXED])
+        try:
+            started = await provider.initialize(lifecycle())
+            assert started.outcome == "completed", started.issues
+            session = await open_session(provider, FIXED)
+            navigated = await controller.navigate(Navigation(session.handle, url, "selector", "#done"), execution())
+            assert navigated.outcome == "completed", navigated.issues
+            await asyncio.sleep(1.5)
+            counts = []
+            for _ in range(2):
+                observed = await controller.observe(ObservationRequest(session.handle, ("text",), 1000), execution())
+                assert observed.value is not None
+                assert observed.issues == ()
+                counts.append(observed.value.page.background_writes_refused)
+            return counts
+        finally:
+            await provider.shutdown(lifecycle())
+
+    assert in_lab(scenario) == [2, 0]
