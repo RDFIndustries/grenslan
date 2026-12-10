@@ -13,6 +13,7 @@ value, because a misplaced secret must not reach logs or error output.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -325,6 +326,9 @@ class _Checker:
                     f"{base}/max_sessions_per_context",
                     "the per-context limit must not exceed max_sessions_per_application",
                 )
+        for index, host in enumerate(settings.get("background_write_hosts", ())):
+            if _is_ip_address(host):
+                self.problem(f"{base}/background_write_hosts/{index}", "an IP address is not accepted; name a DNS host")
 
     def browser_profile(self, base: str, profile: Mapping[str, Any]) -> None:
         screen = profile.get("screen")
@@ -353,3 +357,11 @@ def validate_provider_config(
     if problems:
         raise ConfigValidationError(problems)
     return ProviderConfig(freeze_config(dict(data)))
+
+
+def _is_ip_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True

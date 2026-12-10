@@ -581,6 +581,7 @@ def create(instance: InstanceSettings) -> BrowserProvider:
         max_screenshot_pixels=int(settings["max_screenshot_pixels"]),
         max_downloads_per_action=int(settings.get("max_downloads_per_action", DEFAULT_MAX_DOWNLOADS_PER_ACTION)),
         max_action_bytes=worker_settings.max_bytes,
+        background_write_hosts=frozenset(settings.get("background_write_hosts", ())),
     )
     return BrowserProvider(
         settings=settings,

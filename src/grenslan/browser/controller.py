@@ -1138,9 +1138,11 @@ class PlaywrightController:
         max_downloads_per_action: int = DEFAULT_MAX_DOWNLOADS_PER_ACTION,
         max_action_bytes: int = DEFAULT_MAX_ACTION_BYTES,
         close_seconds: float | None = None,
+        background_write_hosts: frozenset[str] = frozenset(),
     ) -> None:
         """``max_action_bytes`` is the page traffic one action may make through the worker's egress proxy; each
-        action's allowance is that plus the call's download limit."""
+        action's allowance is that plus the call's download limit. ``background_write_hosts`` are the hosts the
+        operator listed whose refused requests are background writes (TC-059)."""
         self._engine = engine
         self._policy = policy
         self._navigation_timeout_s = navigation_timeout_s
@@ -1148,6 +1150,7 @@ class PlaywrightController:
         self._max_screenshot_pixels = max_screenshot_pixels
         self._max_downloads_per_action = max_downloads_per_action
         self._max_action_bytes = max_action_bytes
+        self._background_write_hosts = background_write_hosts
         # Per engine handle: the profile's device scale factor, which converts the screenshot limits.
         self._scales: dict[str, float] = {}
         self._close_seconds = close_seconds
@@ -1218,7 +1221,7 @@ class PlaywrightController:
             return _failed("provider_unavailable", lines[0] if lines else type(error).__name__)
         # Intercepting every request also turns off the context's HTTP cache (Chromium serves nothing from it while
         # requests are intercepted), so no session keeps cached responses.
-        guard = WriteGuard()
+        guard = WriteGuard(self._background_write_hosts)
         try:
             await created.route(_EVERY_URL, _guarded_request(guard))
             await created.route_web_socket(_EVERY_URL, _refused_socket(guard))
