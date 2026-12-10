@@ -2690,3 +2690,27 @@ The maintainer approved the target list on 2026-12-09 before any request: www.le
       [--user-agent PRESET|STRING] [--capture DIR]
   ```
 
+### 26.3 Commands and results
+
+2026-12-09 and 2026-12-10 (UTC), host WSL2 (Linux 6.18.58.1, Python 3.15.2), residential address.
+
+| Command | Result |
+|---|---|
+| `uv run python scripts/challenge_markers_live.py --route both --capture <scratch directory>` on `3f4310a`, 2026-12-10T05:48:35Z, image `sha256:471599a6a64b792cc093e8df73ca879e856cccb5094b1183e50c0cf9b9b3c182` | Exit 0: 8 match, 1 not challenged. www.leboncoin.fr direct 403 `datadome.captcha`; www.zillow.com direct 200 not challenged; www.zillow.com in the confined, sandboxed browser 403 with `perimeterx.header` from the document as served and `perimeterx.captcha` with `perimeterx.header` from the DOM; the five ordinary targets 200 with no marker. The stripped bodies of the six fixtures the run produced were byte-identical to the committed ones (their sidecars differ only in the capture date and `headers_captured`); the zillow direct page, nowsecure.nl and the Cloudflare blog were refused by the leak check |
+| `scripts/browser-gates.sh` on `26a07df`, tree clean | Exit 0. Container (`grenslan:browser-test`, `sha256:159e247ba43f1e8ae1c0fbf082cdf566a411bfd196c30933420075c85ec41846`): 543 passed, 1 skipped, 3 517 deselected, 1 204.04 s; no-browser-sandbox run: 1 passed, 1.60 s. Gate report [`RETRIEVAL-GATES-2026-12-10-partial.md`](evidence/RETRIEVAL-GATES-2026-12-10-partial.md), `git_commit` `26a07df`: **R-G03 PASS (22 / 0 / 0)**, R-G04 PASS (16 / 0 / 0), R-G08 PASS (238 / 0 / 0), R-G09 PASS (55 / 0 / 0), R-G10 PASS (40 / 0 / 0), R-G14 PASS (76 / 0 / 0), R-G15 PASS (78 / 0 / 0), R-G25 PASS (23 / 0 / 0) |
+| `scripts/check.sh --run-slow -q` on `624a8ea`, tree clean (the live check's own fixes and tests over `26a07df`; product code unchanged) | Exit 0. ruff: all checks passed, 342 files already formatted; mypy: no issues in 332 source files; pytest: 4 320 passed, 243 skipped (browser tests, which run in the image), 916.91 s |
+
+Unit tests: `tests/unit/retrieval/test_challenges.py` (the header marker, its value forms, the signal header list, version 2), `tests/unit/retrieval/test_http_provider.py` (the header reported, a repeated header's marked value, a marked 503 not retried and a marked 429 holding nothing, for both signal headers), `tests/unit/service/test_web_open_http.py` (`test_px_marked_403_detected_from_headers`, `test_a_px_header_of_zero_is_not_a_challenge`), `tests/unit/service/test_web_open_handler.py` and `tests/unit/service/test_browser_render.py` (escalation of a header-marked 403 and the header-only render answered at once, for both headers), `tests/unit/test_challenge_fixtures.py`, `tests/unit/test_challenge_markers_live.py` and `tests/unit/retrieval/test_challenge_pages.py`.
+
+### 26.4 Limitations
+
+- **Cloudflare's interstitial, Akamai and Imperva are not checked against live pages.** No approved target served them: nowsecure.nl no longer challenges, and no candidate was known for the other two.
+- **Only a residential address was used.** Datacenter addresses, which some vendors refuse outright (a Cloudflare IP block answers `cf-mitigated: block`, which is not a challenge), were not tried.
+- **The browser half is Grenslan's confined worker, not the whole browser provider.** The renderer drives the worker's browser directly; `BrowserSessionStore`, the controller and their readiness rules are not involved, so the document response and DOM it reports are close to, but not exactly, what a render reports.
+- **The 12-09 PerimeterX fixtures were captured with `--no-sandbox` in a plain container.** The 12-10 run in the sandboxed, confined worker produced identical stripped pages.
+- **Vendor pages change.** A fixture records one day's page; a vendor can change its structure at any time, which only a new live run shows.
+- **`not challenged` can hide a miss.** A challenge served with a 2xx and no recognized marker reads as not challenged.
+- **The direct-route captures of 12-09 kept no response headers.** Their sidecars say so (`headers_captured: false`); a live run with `--capture` records the signal headers.
+- **The Firefox and Safari user agent presets carry approximate versions**, and a non-Chromium user agent on the Chromium engine is an inconsistency some vendors detect.
+- **The live check has no overall time limit**, and its renderer reports a repeated header as one joined value, where Grenslan reads each value; a vendor repeating `x-px-blocked` would show as `missed` there but be found by Grenslan.
+- T-521 stays `partial` until the whole retrieval milestone run.
