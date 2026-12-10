@@ -35,6 +35,11 @@ SCREENSHOT_PNG = png_image(3, 2)
 WALL = 1_800_000_000.0
 
 
+StagedOutput = tuple[str, AsyncIterator[bytes]] | tuple[str, AsyncIterator[bytes], tuple[str, bool]]
+"""An output a fake observation stages: its media type and byte stream, and for a frame's DOM the frame's URL and
+whether the frame is inline."""
+
+
 class FakeBrowser:
     """A browser provider that records its calls and can be held, failed, made to report a lost browser or not ready.
 
@@ -76,9 +81,7 @@ class FakeBrowser:
         self.background_writes = 0
         self.observation_issues: tuple[pc.Issue, ...] = ()
         self.page_urls: dict[str, str] = {}
-        self.stage_outputs: list[
-            tuple[str, AsyncIterator[bytes]] | tuple[str, AsyncIterator[bytes], tuple[str, bool]]
-        ] = []
+        self.stage_outputs: list[StagedOutput] = []
         self.stage_results: list[pc.StagedResource | Exception] = []
         self.stage_gate: asyncio.Event | None = None
         self.stage_held = asyncio.Event()

@@ -31,6 +31,7 @@ from browser_session_support import (
     PROVIDER,
     WALL,
     FakeBrowser,
+    StagedOutput,
     browser_config,
     browser_settings,
     default_observation,
@@ -141,8 +142,7 @@ class RenderingBrowser(FakeBrowser):
         self, request: pc.ObservationRequest, context: pc.ProviderExecutionContext
     ) -> pc.ProviderResult[pc.Observation]:
         dom, text = self.pages.pop(0) if len(self.pages) > 1 else self.pages[0]
-        outputs: list[tuple[str, AsyncIterator[bytes]]] = []
-        outputs: list[Any] = []
+        outputs: list[StagedOutput] = []
         if "dom" in request.include and self.stage_dom:
             outputs.append(("text/html", _stream(dom)))
             outputs.extend(

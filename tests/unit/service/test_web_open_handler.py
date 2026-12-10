@@ -28,6 +28,7 @@ from browser_session_support import (
     FIXTURE_BROWSER_MANIFEST,
     PROVIDER,
     FakeBrowser,
+    StagedOutput,
     browser_config,
     browser_settings,
     default_observation,
@@ -119,7 +120,7 @@ class PageBrowser(FakeBrowser):
     async def observe(
         self, request: pc.ObservationRequest, context: pc.ProviderExecutionContext
     ) -> pc.ProviderResult[pc.Observation]:
-        outputs: list[Any] = []
+        outputs: list[StagedOutput] = []
         if "dom" in request.include:
             outputs.append(("text/html", _once(self.dom)))
             outputs.extend(("text/html", _once(dom), (url, False)) for url, dom, _ in self.frames)

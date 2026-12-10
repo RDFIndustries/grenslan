@@ -31,6 +31,7 @@ from browser_session_support import (
     PROVIDER,
     WALL,
     FakeBrowser,
+    StagedOutput,
     browser_config,
     browser_settings,
     default_observation,
@@ -118,7 +119,7 @@ class Rig:
     ) -> ObserveAnswer:
         return await self.sessions.observe(call(context), session_id, ObserveRequest(include, 16_000))
 
-    def stage(self, *outputs: tuple[str, AsyncIterator[bytes]]) -> None:
+    def stage(self, *outputs: StagedOutput) -> None:
         self.fake.stage_outputs = list(outputs)
         self.fake.stage_results = []
 
