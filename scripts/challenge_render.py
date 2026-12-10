@@ -10,8 +10,8 @@ destinations are refused. There is no unsandboxed fallback.
 target is loaded and the exit status is 3. For each ``NAME=URL`` target the
 page is loaded once (``domcontentloaded``); ``NAME.doc.html`` is the document
 response body, ``NAME.dom.html`` the DOM after the settle time, and ``NAME.json``
-the status, final URL, content type, the response headers named with
-``--signal-header`` (nothing else, so no cookie is written) and any error. Page
+the status, final URL, content type, each line of the response headers named
+with ``--signal-header`` (nothing else, so no cookie is written) and any error. Page
 bodies are written to files only, never printed.
 """
 
@@ -64,11 +64,12 @@ async def _render(browser: Any, name: str, url: str, options: argparse.Namespace
         facts["user_agent"] = await page.evaluate("navigator.userAgent")
         response = await page.goto(url, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT_MS)
         if response is not None:
-            headers = await response.all_headers()
+            # ``headers_array`` keeps each line of a repeated header, as Grenslan's browser route reads them.
+            lines = [(entry["name"].lower(), entry["value"]) for entry in await response.headers_array()]
             wanted = {header.lower() for header in options.signal_headers}
             facts["status"] = response.status
-            facts["content_type"] = headers.get("content-type")
-            facts["signal_headers"] = sorted([key, value] for key, value in headers.items() if key in wanted)
+            facts["content_type"] = next((value for key, value in lines if key == "content-type"), None)
+            facts["signal_headers"] = [[key, value] for key, value in lines if key in wanted]
             (options.out / f"{name}.doc.html").write_bytes(await response.body())
         await page.wait_for_timeout(options.settle_ms)
         facts["final_url"] = page.url

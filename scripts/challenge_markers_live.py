@@ -39,6 +39,7 @@ import sys
 import tempfile
 import time
 import tomllib
+import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -51,7 +52,12 @@ from challenge_fixtures import READ_LIMIT, FixtureRefused, make_fixture, write_f
 from grenslan.network.backend import system_resolver
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import Limits, ProviderExecutionContext, RetrievalRequest
-from grenslan.retrieval.challenges import CHALLENGE_SIGNAL_HEADERS, body_may_hold_markers, detect_challenge
+from grenslan.retrieval.challenges import (
+    CHALLENGE_SIGNAL_HEADERS,
+    body_may_hold_markers,
+    detect_challenge,
+    signal_header_values,
+)
 from grenslan.retrieval.http import DirectHttpProvider
 from grenslan.retrieval.staging import RequestStaging
 from grenslan.service.execution import LEDGER, InvocationBudget
@@ -62,8 +68,12 @@ IMAGE = "grenslan:browser-test"
 ROUTES = ("http", "browser-document", "browser-dom")
 BROWSER_ROUTES = ("browser-document", "browser-dom")
 VERDICTS_PASSING = frozenset({"match", "not challenged"})
-REFUSED_STATUSES = frozenset({401, 403, 429, 503})
 DIRECT_SECONDS = 30.0
+# The renderer's time limit: the container's start and the browser's launch, then for each target its navigation
+# (``challenge_render.NAVIGATION_TIMEOUT_MS``), its settle time and a margin for writing the results.
+STARTUP_SECONDS = 60.0
+NAVIGATION_SECONDS = 30.0
+TARGET_MARGIN_SECONDS = 15.0
 # The renderer's exit status when the browser sandbox could not be confirmed (``challenge_render.py``).
 SANDBOX_UNCONFIRMED = 3
 MIB = 1024 * 1024
@@ -130,6 +140,14 @@ def load_targets(path: Path) -> list[Target]:
         unknown = set(expected) - set(ROUTES)
         if unknown or entry["kind"] not in ("challenge", "ordinary"):
             raise SystemExit(f"{path}: target {entry['name']!r} has an unknown route or kind")
+        # A challenge target names the markers of every route it runs, and of no other; an ordinary one names none.
+        browser = bool(entry.get("browser", False))
+        runs = {"http", *BROWSER_ROUTES} if browser else {"http"}
+        wanted = runs if entry["kind"] == "challenge" else set()
+        if set(expected) != wanted or not all(expected.values()):
+            raise SystemExit(
+                f"{path}: target {entry['name']!r} must name expected markers for exactly {sorted(wanted)}"
+            )
         targets.append(
             Target(
                 entry["name"],
@@ -138,7 +156,7 @@ def load_targets(path: Path) -> list[Target]:
                 entry["kind"],
                 expected,
                 entry.get("user_agent"),
-                bool(entry.get("browser", False)),
+                browser,
             )
         )
     return targets
@@ -268,16 +286,31 @@ def fetch_direct(targets: list[Target]) -> list[Observation]:
     return anyio.run(run)
 
 
+def render_seconds(count: int, *, settle_ms: int) -> float:
+    """How long the renderer may take for ``count`` targets before it is stopped."""
+    return STARTUP_SECONDS + count * (NAVIGATION_SECONDS + settle_ms / 1000 + TARGET_MARGIN_SECONDS)
+
+
 def docker_command(
-    out: Path, targets: Sequence[str], *, user_agent: str | None, settle_ms: int, docker: str = "docker"
+    out: Path,
+    targets: Sequence[str],
+    *,
+    user_agent: str | None,
+    settle_ms: int,
+    docker: str = "docker",
+    name: str | None = None,
 ) -> list[str]:
-    """The confined renderer's ``docker run``: the browser gates' lockdown, with the network allowed."""
+    """The confined renderer's ``docker run``: the browser gates' lockdown, with the network allowed.
+
+    The container user also joins the caller's group, so ``out`` needs no write access for anyone else.
+    """
     command = [
-        docker, "run", "--rm", "--network", "bridge", "--read-only",
+        docker, "run", "--rm", *(["--name", name] if name else []), "--network", "bridge", "--read-only",
         "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g", "--shm-size=256m",  # noqa: S108 - a tmpfs inside the container
         "--tmpfs", "/run:rw,nosuid,nodev,size=16m,mode=1777", "-e", "HOME=/run",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-        "--user", "10001:10001", "--security-opt", f"seccomp={REPO / 'docker' / 'seccomp.json'}",
+        "--user", "10001:10001", "--group-add", str(os.getgid()),
+        "--security-opt", f"seccomp={REPO / 'docker' / 'seccomp.json'}",
         "-v", f"{REPO / 'scripts'}:/s:ro", "-v", f"{out}:/out",
         IMAGE, "/opt/grenslan/venv/bin/python", "-I", "/s/challenge_render.py",
         "--out", "/out", "--settle-ms", str(settle_ms),
@@ -304,20 +337,32 @@ def render_browser(
         return _blocked(targets, "docker is not installed")
     inspected = subprocess.run([docker, "image", "inspect", IMAGE], capture_output=True, check=False)  # noqa: S603
     if inspected.returncode != 0:
-        return _blocked(targets, f"image {IMAGE} not found; build it with scripts/browser-gates.sh")
+        message = _last_line(inspected.stderr)
+        if "no such image" in message.lower():
+            return _blocked(targets, f"image {IMAGE} not found; build it with scripts/browser-gates.sh")
+        return _blocked(targets, f"docker could not inspect {IMAGE}: {message}")
     # Every run renders into a directory of its own, so files from an earlier run can never be read as this one's.
+    # The container writes as uid 10001 through the caller's group (``docker_command``).
     directory = Path(tempfile.mkdtemp(prefix="grenslan-challenge-render-"))
-    os.chmod(directory, 0o777)  # noqa: S103 - the container writes as uid 10001; the directory holds only this run
+    os.chmod(directory, 0o770)  # noqa: S103 - owner and group only; the container joins the group
+    container = f"grenslan-challenge-{uuid.uuid4().hex[:12]}"
+    limit = render_seconds(len(targets), settle_ms=settle_ms)
     try:
         names = [f"{target.name}={target.url}" for target in targets]
-        finished = subprocess.run(  # noqa: S603 - a fixed command; targets come from the committed target list
-            docker_command(directory, names, user_agent=user_agent, settle_ms=settle_ms, docker=docker),
-            capture_output=True,
-            check=False,
+        command = docker_command(
+            directory, names, user_agent=user_agent, settle_ms=settle_ms, docker=docker, name=container
         )
+        try:
+            finished = subprocess.run(  # noqa: S603 - a fixed command; targets come from the committed target list
+                command, capture_output=True, check=False, timeout=limit
+            )
+        except subprocess.TimeoutExpired:
+            # Stopping the client leaves the container running, so it is killed by name.
+            subprocess.run([docker, "kill", container], capture_output=True, check=False)  # noqa: S603
+            return _blocked(targets, f"the renderer timed out after {limit:.0f} s and was stopped")
         if finished.returncode not in (0, SANDBOX_UNCONFIRMED):
-            tail = finished.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or ["no message"]
-            return _blocked(targets, f"the renderer exited with status {finished.returncode}: {tail[0]}")
+            message = _last_line(finished.stderr)
+            return _blocked(targets, f"the renderer exited with status {finished.returncode}: {message}")
         sandbox_file = directory / "sandbox.json"
         if not sandbox_file.exists():
             return _blocked(targets, "the renderer did not start")
@@ -331,12 +376,18 @@ def render_browser(
         shutil.rmtree(directory, ignore_errors=True)
 
 
+def _last_line(stderr: bytes) -> str:
+    lines = stderr.decode("utf-8", "replace").strip().splitlines()
+    return lines[-1] if lines else "no message"
+
+
 def _read_render(directory: Path, target: Target, label: str) -> list[Observation]:
     facts_file = directory / f"{target.name}.json"
     if not facts_file.exists():
         return [Observation(target.name, route, None, (), "no result", None) for route in BROWSER_ROUTES]
     facts = json.loads(facts_file.read_text(encoding="utf-8"))
-    signal = tuple((str(name), str(value)) for name, value in facts["signal_headers"])
+    # Of a repeated header, the value Grenslan's own browser route would read.
+    signal = signal_header_values([(str(name), str(value)) for name, value in facts["signal_headers"]])
     content_type = facts["content_type"]
     observations = []
     for route, suffix in zip(BROWSER_ROUTES, ("doc", "dom"), strict=True):
@@ -403,7 +454,11 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--user-agent",
         default=ENGINE_DEFAULT,
-        help=f"browser route only: a preset ({', '.join([ENGINE_DEFAULT, *PRESETS])}) or a literal user agent",
+        help=(
+            f"browser route only: a preset ({', '.join([ENGINE_DEFAULT, *PRESETS])}) or a literal user agent. "
+            "The engine is always Chromium, so a Firefox or Safari user agent is an inconsistency some vendors "
+            "detect; their preset versions are approximate."
+        ),
     )
     parser.add_argument("--settle-ms", type=int, default=8000)
     parser.add_argument("--capture", type=Path, help="a directory outside the repository for raw pages and fixtures")
