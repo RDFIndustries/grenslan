@@ -534,6 +534,16 @@
         "slide_count": {
           "type": "integer",
           "minimum": 0
+        },
+        "frame_url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "For a frame's rendered DOM, the frame's URL as in FrameContent."
+        },
+        "frame_inline": {
+          "type": "boolean",
+          "description": "For a frame's rendered DOM, whether the frame has no address of its own."
         }
       },
       "required": [],
@@ -1419,6 +1429,32 @@
           "items": {
             "$ref": "#/$defs/Content"
           }
+        },
+        "frames": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "description": "The frame's own URL; for an inline frame (srcdoc, about:blank, data: or blob:), the URL of the document that holds it."
+              },
+              "inline": {
+                "type": "boolean"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "url",
+              "inline"
+            ],
+            "additionalProperties": false
+          },
+          "description": "For a browser render returning text, the text of the page's rendered child frames, in document order, sharing text_chars with the page's own content, the page's first."
         },
         "capabilities": {
           "type": "array",
@@ -3409,6 +3445,59 @@
       ],
       "additionalProperties": false
     },
+    "FrameContent": {
+      "type": "object",
+      "description": "The content of one rendered child frame of a browser page, read in an isolated world of that frame. It is untrusted content of the frame's own origin, never the page's.",
+      "properties": {
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "The frame's own URL; for an inline frame (srcdoc, about:blank, data: or blob:), the URL of the document that holds it."
+        },
+        "inline": {
+          "type": "boolean",
+          "description": "Whether the frame has no address of its own (srcdoc, about:blank, data: or blob:)."
+        },
+        "text": {
+          "type": "string"
+        },
+        "headings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "level": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "locator": {
+                "$ref": "#/$defs/Locator"
+              }
+            },
+            "required": [
+              "text",
+              "level"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Link"
+          }
+        }
+      },
+      "required": [
+        "url",
+        "inline"
+      ],
+      "additionalProperties": false
+    },
     "browser_session_create_input": {
       "type": "object",
       "properties": {
@@ -3879,6 +3968,13 @@
             ],
             "additionalProperties": false
           }
+        },
+        "frames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FrameContent"
+          },
+          "description": "The page's rendered child frames that had content, in document order; their headings and links share the page's item limits and their text the page's character limit, the page's own first."
         },
         "artifacts": {
           "type": "array",

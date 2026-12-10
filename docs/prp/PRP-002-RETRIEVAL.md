@@ -6,7 +6,7 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 2 of 6 |
-| Architecture | v0.1, Revision 24, Documentation Checkpoint 023 |
+| Architecture | v0.1, Revision 25, Documentation Checkpoint 024 |
 | Architecture decisions | AD-365 through AD-436 (72) |
 | Architecture acceptance criteria | T-384 through T-522 (139) |
 | Tool Contract | Revision 12; wire 1.0; TC-001 through TC-063 |
@@ -383,6 +383,8 @@ The maintainer approved Revision 22 on 2026-12-08, with Tool Contract revision 1
 The maintainer approved Revision 23 on 2026-12-09, with Tool Contract revision 14 and Provider Contract revision 13 (TC-062, TC-063 and PC-067 amended). A 429 or 503 response's Retry-After holds its origin for every `web_open` retrieval of the service process, on both routes and across items, calls and applications: a later attempt to that origin waits for the hold when the wait leaves the retry reserve, and otherwise answers `rate_limited` without sending a request. Holds are kept in memory only, bounded by the new settings `retrieval.max_origin_hold_ms` and `retrieval.max_origin_holds`, and neither created nor obeyed by the browser session tools. Challenge detection reads the body prefix only of a body a browser renders as a page; a browser render is also checked against the challenge headers of the response that loaded it, reported in `BrowserPage.signal_headers`, and a challenge found only there is answered at once as one that did not clear, without a reload. Gates R-G03 and R-G04 measure it, mapped to T-398 and T-521; no criterion is added and the conformance ledger still counts 139 criteria.
 
 The maintainer approved Revision 24 on 2026-12-10, with Tool Contract revision 15 and Provider Contract revision 14 (TC-059, TC-062 and PC-034 amended). A request the browser's write guard refuses that is a beacon, goes to another site than the top-level page's, or goes to a host listed in the browser setting `background_write_hosts` is recorded as the capture condition `background_writes_refused:<n>`, not as an issue, and does not make an action's effect uncertain. docs/guides/BACKGROUND-WRITE-HOSTS.md tells an operator's agent how to maintain the list.
+
+The maintainer approved Revision 25 on 2026-12-10, with Tool Contract revision 16 and Provider Contract revision 15 (TC-020, TC-062 and PC-067 amended). Browser observations and renders read open shadow roots as the page's content and rendered child frames into a `frames` list labelled with each frame's URL; frames whose document did not load are recorded as `frames_not_loaded:<n>`, and only what could not be read is reported as an issue. T-394 and T-522 are extended.
 
 The text below is the proposal as reviewed.
 

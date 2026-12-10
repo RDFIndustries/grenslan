@@ -660,8 +660,23 @@ class Element:
 
 @dataclass(frozen=True, slots=True)
 class BrowserRepresentation:
-    representation: Literal["html", "text", "image"]
+    representation: Literal["html", "text", "image", "frame_html"]
     staged: StagedResource
+    # Set only for a frame's rendered DOM ("frame_html"): the frame's URL as in FrameContent, and whether the
+    # frame has no address of its own.
+    frame_url: str | None = None
+    frame_inline: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class FrameContent:
+    # One rendered child frame of the page that had content, read in an isolated world of that frame. url is the
+    # frame's own URL, or for an inline frame (srcdoc, about:blank, data: or blob:) that of the document holding it.
+    url: str
+    inline: bool
+    text: str | None = None
+    headings: tuple[Heading, ...] = ()
+    links: tuple[Link, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -674,6 +689,9 @@ class Observation:
     staged: tuple[BrowserRepresentation, ...] = ()
     continuation: Identifier | None = None
     shadow_roots_undetermined: bool = False
+    frames: tuple[FrameContent, ...] = ()
+    # Rendered child frames whose document did not load (the browser's own error page): counted, not read.
+    frames_not_loaded: int = 0
 
 
 @dataclass(frozen=True, slots=True)
