@@ -109,6 +109,7 @@ from grenslan.browser.observation import (
     bounded_clip,
     capture_clip,
     has_open_shadow_root,
+    has_unread_shadow_content,
     parse_box,
     parse_extraction,
     parse_facts,
@@ -261,6 +262,7 @@ ELEMENT_GROUP = "grenslan-elements"
 # browser drops a detached session's objects anyway.
 CDP_CLEANUP_S = 1.0
 UNOBSERVED_MESSAGE = "content in frames or shadow roots was not observed"
+SHADOW_UNREAD_MESSAGE = "content in open shadow roots beyond the read limit was not observed"
 # The screenshot is staged in chunks of this many bytes; the DOM goes in slices of DOM_SLICE_UNITS units.
 STAGE_CHUNK_BYTES = 64 * 1024
 DOM_FAILED_MESSAGE = "the dom could not be serialized"
@@ -601,6 +603,7 @@ class _Extracted:
     data: object
     handles: list[str]
     open_shadow: bool
+    shadow_unread: bool
     session: CDPSession
 
 
@@ -1888,12 +1891,14 @@ class PlaywrightController:
             # The screenshot is sized from the extraction, so it is not taken either; the DOM does not need it.
             unextracted = tuple(part for part in _EXTRACTED_OUTPUTS if part in request.include)
             issues.append(Issue("extraction_failed", "the page's contents could not be extracted", outputs=unextracted))
-        elif len(page.frames) > 1 or extracted.open_shadow:
+        elif len(page.frames) > 1:
             issues.append(Issue("unsupported_capability", UNOBSERVED_MESSAGE))
         else:
             # Whether closed shadow roots hold content cannot be determined; that is reported only as a fact, which
             # the core turns into an issue or a capture condition (PC-067).
             undetermined = True
+            if extracted.shadow_unread:
+                issues.append(Issue("unsupported_capability", SHADOW_UNREAD_MESSAGE))
         staged = await self._stage_outputs(handle, page, parsed, request.include, context, end, issues)
         if self._is_lost(handle, page):
             return _lost()
@@ -2111,7 +2116,7 @@ class PlaywrightController:
                 logger.info("a browser observation failed (%s)", type(error).__name__)
                 return None
             handed = True
-            return _Extracted(data, handles, has_open_shadow_root(data), cdp)
+            return _Extracted(data, handles, has_open_shadow_root(data), has_unread_shadow_content(data), cdp)
         finally:
             if cdp is not None and not handed:
                 await _cleanup(cdp)

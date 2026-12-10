@@ -31,6 +31,7 @@ from test_browser_provider import FIXED, Lab, execution, in_lab, lifecycle, open
 from grenslan.browser.controller import (
     ADDRESS_TOO_LONG_MESSAGE,
     DOM_LIMIT_MESSAGE,
+    SHADOW_UNREAD_MESSAGE,
     UNOBSERVED_MESSAGE,
 )
 from grenslan.browser.observation import ELEMENT_PROPERTY, OPEN_SHADOW_SEARCH_MAX_NODES, ROLE_ACTIONS
@@ -260,34 +261,117 @@ NODES_BEFORE_THE_HOST = 5
 
 @pytest.mark.gate("R-G06")
 @pytest.mark.parametrize(
-    ("comments", "unobserved"),
+    ("comments", "read", "unread"),
     [
-        (0, True),
-        (OPEN_SHADOW_SEARCH_MAX_NODES - NODES_BEFORE_THE_HOST - 1, True),
-        (OPEN_SHADOW_SEARCH_MAX_NODES - NODES_BEFORE_THE_HOST, False),
-        (1_000_000, False),
+        (0, True, False),
+        (OPEN_SHADOW_SEARCH_MAX_NODES - NODES_BEFORE_THE_HOST - 1, True, True),
+        (OPEN_SHADOW_SEARCH_MAX_NODES - NODES_BEFORE_THE_HOST, False, False),
+        (1_000_000, False, False),
     ],
     ids=["first", "at_the_search_bound", "one_node_past_the_bound", "a_million_nodes_past"],
 )
-def test_an_open_shadow_root_is_reported_unobserved_within_the_search_bound(comments: int, unobserved: bool) -> None:
-    """An open shadow root found within ``OPEN_SHADOW_SEARCH_MAX_NODES`` nodes is reported unobserved, an issue that
-    makes the observation partial and incomplete; one whose host is the next node past the bound, or far past it, is
-    not found, and the page is reported undetermined, as a fact rather than an issue. Either way the shadow root's
-    content never appears."""
+def test_an_open_shadow_root_within_the_search_bound_is_read(comments: int, read: bool, unread: bool) -> None:
+    """An open shadow root found within ``OPEN_SHADOW_SEARCH_MAX_NODES`` nodes is read as part of the page, and its
+    elements are not listed; when the page has more nodes than the search visited, more open shadow content may lie
+    beyond it, which is an issue. A host that is the next node past the bound, or far past it, is not found, and the
+    page is reported undetermined, as a fact rather than an issue."""
     body = OPEN_ROOT_PAGE.format(comments=comments).encode()
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         return await observe(lab, body, include=("text", "elements"))
 
     result = in_lab(scenario)
-    if unobserved:
-        assert (result["outcome"], result["codes"]) == ("partial", ["unsupported_capability"])
-        assert result["messages"] == [UNOBSERVED_MESSAGE]
+    if unread:
+        assert (result["outcome"], result["messages"]) == ("partial", [SHADOW_UNREAD_MESSAGE])
     else:
-        assert (result["outcome"], result["codes"]) == ("completed", [])
-    assert result["undetermined"] is not unobserved
-    assert result["observation"].page.complete is not unobserved
-    assert "Hidden away" not in repr(result["observation"])
+        assert (result["outcome"], result["codes"], result["undetermined"]) == UNDETERMINED
+    assert ("Hidden away" in result["observation"].text) is read
+    assert elements_of(result["observation"]) == []
+
+
+def test_open_shadow_content_beyond_the_search_bound_is_reported_unread() -> None:
+    """A page that has an open shadow root and more nodes than the search reads may hold more open shadow content
+    the observation did not read; that is an issue, and the content that was found is still read."""
+    body = (
+        "<!doctype html><title>open</title><body><script>"
+        'const host = document.createElement("div"); document.body.appendChild(host);'
+        'host.attachShadow({mode: "open"}).innerHTML = "<p>Found first</p>";'
+        f"for (let i = 0; i < {OPEN_SHADOW_SEARCH_MAX_NODES + 10}; i++)"
+        ' document.body.appendChild(document.createComment(""));'
+        "</script></body>"
+    ).encode()
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body, include=("text",))
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["messages"]) == ("partial", [SHADOW_UNREAD_MESSAGE])
+    assert "Found first" in result["observation"].text
+
+
+async def page_inner_text(lab: Lab, body: bytes) -> tuple[dict[str, Any], str]:
+    """``body`` observed, and the page's own ``document.body.innerText`` read from a second load of it."""
+    observed = await observe(lab, body)
+    provider, _, controller = lab.provider([FIXED])
+    try:
+        await provider.initialize(lifecycle())
+        session = await open_session(provider, FIXED)
+        await controller.navigate(Navigation(session.handle, lab.page("/again", body), "load"), execution())
+        inner = await controller._pages[session.handle].evaluate("document.body.innerText")
+    finally:
+        await provider.shutdown(lifecycle())
+    return observed, inner
+
+
+def test_text_without_shadow_roots_is_the_page_s_inner_text() -> None:
+    body = (
+        b"<!doctype html><title>plain</title><body><h1>Title</h1><p>One <b>bold</b> line</p>"
+        b"<ul><li>a</li><li>b</li></ul><table><tr><td>x</td><td>y</td></tr></table>"
+        b'<a href="/next">Next</a><div style="display:none">gone</div></body>'
+    )
+
+    async def scenario(lab: Lab) -> tuple[dict[str, Any], str]:
+        return await page_inner_text(lab, body)
+
+    observed, inner = in_lab(scenario)
+    assert observed["observation"].text == inner
+
+
+SHADOW_PAGE = b"""<!doctype html><title>shadow</title><body>
+<p>Updated <x-time id="time"></x-time> by Ann</p>
+<x-card id="card"><span>Slotted</span></x-card>
+<x-style id="style"></x-style>
+<x-nav id="nav"></x-nav>
+<script>
+time.attachShadow({mode: "open"}).innerHTML = "7 minutes ago";
+card.attachShadow({mode: "open"}).innerHTML = "<div>Card: <slot></slot> end</div>";
+style.attachShadow({mode: "open"}).innerHTML = "<style>:host { color: red }</style>";
+nav.attachShadow({mode: "open"}).innerHTML =
+  '<h2>Shadow heading</h2><a href="/shadow-link">Shadow link</a><button>Shadow button</button>';
+</script></body>"""
+
+
+def test_open_shadow_text_is_read_in_place_and_slotted_text_once() -> None:
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, SHADOW_PAGE)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("completed", [])
+    text = result["observation"].text
+    assert "Updated 7 minutes ago by Ann" in text
+    assert "Card: Slotted end" in text
+    assert text.count("Slotted") == 1
+    assert "color" not in text
+
+
+def test_headings_and_links_in_open_shadow_roots_are_read_and_elements_are_not() -> None:
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, SHADOW_PAGE)
+
+    observation = in_lab(scenario)["observation"]
+    assert [heading.title for heading in observation.headings] == ["Shadow heading"]
+    assert [link.original_url for link in observation.links] == ["/shadow-link"]
+    assert "Shadow button" not in [element.name for element in observation.elements]
 
 
 # 200 links, each with an id, a class list and a data attribute of 1 Mi characters. The browser keeps one copy of

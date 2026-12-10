@@ -263,14 +263,114 @@ __FACT_HELPERS__  const INPUT_ROLES = {
     return text === "" ? null : text;
   };
 
+  // The open shadow roots of the document: a walk over child nodes of every kind, from the document down and into
+  // the open shadow roots it meets, that stops after OPEN_SHADOW_MAX_NODES nodes. Closed shadow roots are
+  // invisible here (child.shadowRoot is null for them in every world). "exceeded" says the walk stopped early, so
+  // open shadow roots beyond it were not found.
+  const findHosts = () => {
+    let visited = 0;
+    const hosts = [];
+    const pending = [document];
+    while (pending.length > 0) {
+      const parent = pending.pop();
+      for (let child = parent.firstChild; child !== null; child = child.nextSibling) {
+        visited += 1;
+        if (visited > OPEN_SHADOW_MAX_NODES) return { hosts, exceeded: true };
+        if (child.nodeType !== Node.ELEMENT_NODE) continue;
+        if (child.shadowRoot) {
+          hosts.push(child);
+          pending.push(child.shadowRoot);
+        }
+        pending.push(child);
+      }
+    }
+    return { hosts, exceeded: false };
+  };
+  const found = findHosts();
+  // Every node on the composed path from an open shadow host up to the document: their content is read by walking
+  // the composed tree. Elsewhere in the light tree the browser's own innerText is used, so a page without open
+  // shadow roots reads exactly as before.
+  const onPath = new Set();
+  for (const host of found.hosts) {
+    for (let node = host; node !== null && !onPath.has(node); node = node.parentNode || node.host || null) {
+      onPath.add(node);
+    }
+  }
+  const inShadow = (node) => node.getRootNode() instanceof ShadowRoot;
+  // The children of a node in the composed tree: a host's shadow root's, a slot's assigned nodes (or its own
+  // children when nothing is assigned), and otherwise its own.
+  const composedChildren = (node) => {
+    if (node.nodeType === Node.ELEMENT_NODE && node.shadowRoot) return Array.from(node.shadowRoot.childNodes);
+    if (node instanceof HTMLSlotElement) {
+      const assigned = node.assignedNodes({ flatten: true });
+      return assigned.length > 0 ? assigned : Array.from(node.childNodes);
+    }
+    return Array.from(node.childNodes);
+  };
+  // Each pass over the composed tree (headings, links, text) visits at most twice the nodes the search for open
+  // shadow roots may visit, since it revisits them and adds their shadow content; walkCut records that a pass
+  // stopped early.
+  let walked = 0;
+  let walkCut = false;
+  const step = () => {
+    walked += 1;
+    if (walked <= 2 * OPEN_SHADOW_MAX_NODES) return true;
+    walkCut = true;
+    return false;
+  };
+  const shown = (el) => el.checkVisibility({ visibilityProperty: true });
+  const composedText = (node) => {
+    if (!step()) return "";
+    if (node.nodeType === Node.TEXT_NODE) {
+      const parent = node.parentElement;
+      if (parent !== null && !shown(parent)) return "";
+      return node.data.replace(/\\s+/g, " ");
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      return node instanceof ShadowRoot || node instanceof Document
+        ? composedChildren(node).map(composedText).join("")
+        : "";
+    }
+    if (node.localName === "br") return "\\n";
+    if (!(node instanceof HTMLSlotElement) && !shown(node)) return "";
+    const display = getComputedStyle(node).display;
+    const block = !display.startsWith("inline") && display !== "contents";
+    let inner;
+    if (!onPath.has(node) && !inShadow(node) && !(node instanceof HTMLSlotElement)) {
+      inner = typeof node.innerText === "string" ? node.innerText : "";
+    } else {
+      inner = composedChildren(node).map(composedText).join("");
+    }
+    return block ? "\\n" + inner + "\\n" : inner;
+  };
+  const tidy = (text) =>
+    text.split("\\n").map((line) => line.replace(/ {2,}/g, " ").trim()).join("\\n")
+      .replace(/\\n{3,}/g, "\\n\\n").trim();
+  // The elements of the document matching selector, in composed order when the page has open shadow roots.
+  const matching = (selector) => {
+    if (found.hosts.length === 0) return Array.from(document.querySelectorAll(selector));
+    const out = [];
+    const visit = (node) => {
+      for (const child of composedChildren(node)) {
+        if (!step()) return;
+        if (child.nodeType !== Node.ELEMENT_NODE) continue;
+        if (child.matches(selector)) out.push(child);
+        visit(child);
+      }
+    };
+    walked = 0;
+    visit(document);
+    return out;
+  };
+
   const headings = [];
-  for (const heading of document.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
+  for (const heading of matching("h1, h2, h3, h4, h5, h6")) {
     if (headings.length >= limit) break;
     if (hidden(heading)) continue;
     headings.push({ level: Number(heading.localName.slice(1)), text: cut(textOf(heading)) });
   }
   const links = [];
-  for (const link of document.querySelectorAll("a[href]")) {
+  for (const link of matching("a[href]")) {
     if (links.length >= limit) break;
     if (!(link instanceof HTMLAnchorElement) || hidden(link)) continue;
     links.push({ href: cut(link.getAttribute("href")), resolved: cut(link.href), text: cut(textOf(link)) });
@@ -293,25 +393,13 @@ __FACT_HELPERS__  const INPUT_ROLES = {
     });
     nodes.push(wrap(el));
   }
-  // Whether the document has an open shadow root: a walk over child nodes of every kind, from the document down
-  // and into the open shadow roots it meets, that stops at the first open root or after OPEN_SHADOW_MAX_NODES
-  // nodes. Closed shadow roots are invisible here (child.shadowRoot is null for them in every world).
-  const openShadowRoot = () => {
-    let visited = 0;
-    const pending = [document];
-    while (pending.length > 0) {
-      const parent = pending.pop();
-      for (let child = parent.firstChild; child !== null; child = child.nextSibling) {
-        visited += 1;
-        if (visited > OPEN_SHADOW_MAX_NODES) return false;
-        if (child.nodeType !== Node.ELEMENT_NODE) continue;
-        if (child.shadowRoot) return true;
-        pending.push(child);
-      }
-    }
-    return false;
-  };
-  const body = document.body ? document.body.innerText : "";
+  let body;
+  if (found.hosts.length === 0) {
+    body = document.body ? document.body.innerText : "";
+  } else {
+    walked = 0;
+    body = document.body ? tidy(composedText(document.body)) : "";
+  }
   const root = document.documentElement;
   return {
     data: {
@@ -321,7 +409,8 @@ __FACT_HELPERS__  const INPUT_ROLES = {
       links,
       elements,
       size: root ? [root.scrollWidth, root.scrollHeight] : null,
-      open_shadow_root: openShadowRoot(),
+      open_shadow_root: found.hosts.length > 0,
+      shadow_unread: found.hosts.length > 0 && (found.exceeded || walkCut),
     },
     nodes,
   };
@@ -829,3 +918,8 @@ def parse_extraction(data: object) -> Extraction | None:
 def has_open_shadow_root(data: object) -> bool:
     """Whether the extraction's ``data`` reports an open shadow root; anything but ``true`` does not."""
     return isinstance(data, Mapping) and data.get("open_shadow_root") is True
+
+
+def has_unread_shadow_content(data: object) -> bool:
+    """Whether the extraction's ``data`` says open shadow content may lie beyond what it read; only ``true`` does."""
+    return isinstance(data, Mapping) and data.get("shadow_unread") is True

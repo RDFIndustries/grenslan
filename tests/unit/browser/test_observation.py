@@ -28,6 +28,7 @@ from grenslan.browser.observation import (
     bounded_clip,
     capture_clip,
     has_open_shadow_root,
+    has_unread_shadow_content,
     parse_box,
     parse_extraction,
     parse_geometry,
@@ -217,6 +218,14 @@ def test_only_a_reported_true_is_an_open_shadow_root() -> None:
     assert has_open_shadow_root(payload()) is False
     assert has_open_shadow_root(None) is False
     assert has_open_shadow_root([True]) is False
+
+
+def test_only_a_reported_true_is_unread_shadow_content() -> None:
+    assert has_unread_shadow_content(payload(shadow_unread=True)) is True
+    for reported in (False, None, 1, "true", [True]):
+        assert has_unread_shadow_content(payload(shadow_unread=reported)) is False, reported
+    assert has_unread_shadow_content(payload()) is False
+    assert has_unread_shadow_content(None) is False
 
 
 def test_the_extraction_searches_child_nodes_and_open_shadow_roots_only() -> None:

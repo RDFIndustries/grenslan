@@ -36,6 +36,7 @@ from grenslan.browser.controller import (
     LOGIN_SCREENSHOT_MESSAGE,
     NO_BOX_MESSAGE,
     POPUP_MESSAGE,
+    SHADOW_UNREAD_MESSAGE,
     STALE_ELEMENT_MESSAGE,
     SUPPORTED_ENGINES,
     SUPPORTED_PROFILE_PROPERTIES,
@@ -1988,18 +1989,29 @@ async def test_a_page_with_frames_is_never_read_whole() -> None:
     assert kept_session(controller) is page.cdp_sessions[0]
 
 
-async def test_a_page_with_an_open_shadow_root_is_reported_partially_observed() -> None:
+async def test_a_page_with_an_open_shadow_root_is_read_and_complete() -> None:
     controller, browser = await attached()
     page = await first_page(controller, browser)
     page.extraction = {**extraction(), "open_shadow_root": True}
     result = await controller.observe(observation(), execution())
 
+    assert (result.outcome, codes(result)) == ("completed", [])
+    assert result.value is not None
+    assert result.value.page.complete is True
+    assert result.value.shadow_roots_undetermined is True
+    assert_no_document_read(page)
+
+
+async def test_open_shadow_content_beyond_the_read_limit_is_reported() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.extraction = {**extraction(), "open_shadow_root": True, "shadow_unread": True}
+    result = await controller.observe(observation(), execution())
+
     assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability"])
-    assert result.issues[0].message == UNOBSERVED_MESSAGE
+    assert result.issues[0].message == SHADOW_UNREAD_MESSAGE
     assert result.value is not None
     assert result.value.page.complete is False
-    assert result.value.shadow_roots_undetermined is False
-    assert_no_document_read(page)
 
 
 @pytest.mark.gate("R-G06")
