@@ -601,9 +601,12 @@ async def test_404_is_not_retried(tmp_path: Path) -> None:
     assert count == 1
 
 
-async def test_challenge_header_503_is_not_retried(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "marker", [("cf-mitigated", "challenge"), ("x-px-blocked", "1")], ids=["cloudflare", "perimeterx"]
+)
+async def test_challenge_header_503_is_not_retried(tmp_path: Path, marker: tuple[str, str]) -> None:
     with plain_fixture_server() as origin:
-        _in_turn(origin, "/guarded", [(503, [("cf-mitigated", "challenge")], b"wait"), (200, [], b"open")])
+        _in_turn(origin, "/guarded", [(503, [marker], b"wait"), (200, [], b"open")])
         result, content, _ = await _retrieve(
             _plain(origin.port), f"http://origin.test:{origin.port}/guarded", tmp_path, max_retries=2
         )
@@ -1147,9 +1150,12 @@ async def test_a_retried_response_of_another_status_with_retry_after_creates_no_
     assert gate.held == []
 
 
-async def test_a_challenge_marked_429_creates_no_hold(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "marker", [("cf-mitigated", "challenge"), ("x-px-blocked", "1")], ids=["cloudflare", "perimeterx"]
+)
+async def test_a_challenge_marked_429_creates_no_hold(tmp_path: Path, marker: tuple[str, str]) -> None:
     gate = _Gate()
-    headers = [("cf-mitigated", "challenge"), ("Retry-After", "1")]
+    headers = [marker, ("Retry-After", "1")]
     with plain_fixture_server() as origin:
         _in_turn(origin, "/guarded", [(429, headers, b"wait"), (200, [], b"open")])
         url = f"http://origin.test:{origin.port}/guarded"

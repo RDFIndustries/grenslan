@@ -10,7 +10,9 @@ identifiers. Only the first ``READ_LIMIT`` bytes are read, as the detector
 reads them, so a marker beyond that window cannot enter a fixture.
 
 A fixture is refused (``FixtureRefused``) when its stripped body still looks
-like it holds a token or identifier (``leaks``), or when it does not give the
+like it holds a token or identifier (``leaks``: a long token-like run, a UUID,
+a word of 12 or more letters and digits that holds a digit, query characters,
+or a denylisted name), or when it does not give the
 same markers as the raw page did.
 """
 
@@ -37,6 +39,10 @@ _CLOSING = b"</body></html>"
 _SOURCE_TAGS = ("script", "iframe")
 # A run this long of token characters inside one class name, id or source segment looks like an identifier.
 _TOKEN_RUN = re.compile(r"[A-Za-z0-9+_]{24,}")
+# A word of 12 or more letters and digits that holds a digit looks like a generated identifier (a hex request ID, a
+# number, a token segment); vendor words such as ``px-captcha-error-message`` hold no digit.
+_IDENTIFIER = re.compile(r"[A-Za-z0-9]{12,}")
+_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _DENYLIST = ("cid", "cookie", "hsh", "_pxuuid")
 
 
@@ -102,6 +108,10 @@ def leaks(stripped: bytes) -> list[str]:
             problems.append(f"{key} value carries query characters")
         pieces = value.split("/") if key == "src" else value.split()
         problems.extend(f"{key} value holds a token-like run" for piece in pieces if _TOKEN_RUN.search(piece))
+        if _UUID.search(value) or any(
+            any(character.isdigit() for character in word) for word in _IDENTIFIER.findall(value)
+        ):
+            problems.append(f"{key} value holds an identifier-like word")
     return problems
 
 

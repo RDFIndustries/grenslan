@@ -64,6 +64,8 @@ BROWSER_ROUTES = ("browser-document", "browser-dom")
 VERDICTS_PASSING = frozenset({"match", "not challenged"})
 REFUSED_STATUSES = frozenset({401, 403, 429, 503})
 DIRECT_SECONDS = 30.0
+# The renderer's exit status when the browser sandbox could not be confirmed (``challenge_render.py``).
+SANDBOX_UNCONFIRMED = 3
 MIB = 1024 * 1024
 
 # ``{chrome_version}`` is replaced inside the container by the pinned engine's version. Taken 2026-12-09; the
@@ -294,7 +296,7 @@ def _blocked(targets: list[Target], reason: str) -> list[Observation]:
 def render_browser(
     targets: list[Target], *, user_agent: str | None, label: str, settle_ms: int, out: Path | None
 ) -> list[Observation]:
-    """One render per target in the confined browser; ``out`` keeps the raw files, else a temporary directory."""
+    """One render per target in the confined browser; ``out``, when given, receives a copy of this run's files."""
     if not targets:
         return []
     docker = shutil.which("docker")
@@ -303,16 +305,19 @@ def render_browser(
     inspected = subprocess.run([docker, "image", "inspect", IMAGE], capture_output=True, check=False)  # noqa: S603
     if inspected.returncode != 0:
         return _blocked(targets, f"image {IMAGE} not found; build it with scripts/browser-gates.sh")
-    directory = out if out is not None else Path(tempfile.mkdtemp(prefix="grenslan-challenge-render-"))
-    directory.mkdir(parents=True, exist_ok=True)
+    # Every run renders into a directory of its own, so files from an earlier run can never be read as this one's.
+    directory = Path(tempfile.mkdtemp(prefix="grenslan-challenge-render-"))
     os.chmod(directory, 0o777)  # noqa: S103 - the container writes as uid 10001; the directory holds only this run
     try:
         names = [f"{target.name}={target.url}" for target in targets]
-        subprocess.run(  # noqa: S603 - a fixed command; targets come from the committed target list
+        finished = subprocess.run(  # noqa: S603 - a fixed command; targets come from the committed target list
             docker_command(directory, names, user_agent=user_agent, settle_ms=settle_ms, docker=docker),
             capture_output=True,
             check=False,
         )
+        if finished.returncode not in (0, SANDBOX_UNCONFIRMED):
+            tail = finished.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or ["no message"]
+            return _blocked(targets, f"the renderer exited with status {finished.returncode}: {tail[0]}")
         sandbox_file = directory / "sandbox.json"
         if not sandbox_file.exists():
             return _blocked(targets, "the renderer did not start")
@@ -321,8 +326,9 @@ def render_browser(
             return _blocked(targets, "the browser sandbox could not be confirmed: " + "; ".join(sandbox["problems"]))
         return [seen for target in targets for seen in _read_render(directory, target, label)]
     finally:
-        if out is None:
-            shutil.rmtree(directory, ignore_errors=True)
+        if out is not None:
+            shutil.copytree(directory, out, dirs_exist_ok=True)
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def _read_render(directory: Path, target: Target, label: str) -> list[Observation]:

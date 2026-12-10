@@ -102,3 +102,26 @@ def test_sidecar_round_trips(tmp_path: Path) -> None:
 def test_elements_after_a_kept_script_still_count() -> None:
     raw = b'<script src="/x/captcha.js"></script><style class="s">p{}</style><div id="px-captcha"></div>'
     assert detect_challenge({}, strip_page(raw), limit=READ_LIMIT) == ("perimeterx.captcha",)
+
+
+@pytest.mark.parametrize(
+    "stripped",
+    [
+        b'<div class="cf-chl-8f1a2b3c4d5e6f70"></div>',
+        b'<div id="550e8400-e29b-41d4-a716-446655440000"></div>',
+        b'<script src="https://site.example/cdn-cgi/challenge-platform/jsd/8f1a2b3c4d5e6f70-LHR/main.js"></script>',
+        b'<div id="tok-AbCdEfGhIjKlMnOp-QrStUvWxYz012345"></div>',
+        b'<div id="session-123456789012"></div>',
+    ],
+    ids=["ray-id-class", "uuid-id", "ray-id-path", "hyphenated-token", "long-number"],
+)
+def test_leak_check_rejects_short_and_hyphenated_identifiers(stripped: bytes) -> None:
+    assert leaks(stripped)
+
+
+def test_leak_check_allows_vendor_words_and_short_ids() -> None:
+    page = (
+        b'<div class="px-captcha-error-message"></div><input id="input-1"></input>'
+        b'<script src="https://client.px-cloud.net/PXHYx10rg3/main.min.js"></script>'
+    )
+    assert leaks(page) == []

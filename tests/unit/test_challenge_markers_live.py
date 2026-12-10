@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 from pathlib import Path
 
 import challenge_markers_live as live
@@ -127,3 +129,33 @@ def test_the_browser_runs_under_the_gate_lockdown(tmp_path: Path) -> None:
     assert "--no-sandbox" not in joined
     assert "--signal-header x-px-blocked" in joined
     assert "--signal-header cf-mitigated" in joined
+
+
+def test_a_reused_capture_directory_never_replays_an_earlier_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    earlier = tmp_path / "browser"
+    earlier.mkdir()
+    (earlier / "sandbox.json").write_text('{"confirmed": true, "problems": []}')
+    facts = {"url": "u", "final_url": "u", "status": 403, "content_type": "text/html", "error": None}
+    facts.update(signal_headers=[["x-px-blocked", "1"]], user_agent="ua")
+    (earlier / "t.json").write_text(json.dumps(facts))
+    (earlier / "t.doc.html").write_text("<p></p>")
+    (earlier / "t.dom.html").write_text('<div id="px-captcha"></div>')
+
+    def docker_fails(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if "inspect" in command:
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+        return subprocess.CompletedProcess(command, 125, b"", b"docker: error response from daemon\n")
+
+    monkeypatch.setattr("challenge_markers_live.shutil.which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr("challenge_markers_live.subprocess.run", docker_fails)
+    target = Target(
+        "t", "https://t.example/", "perimeterx", "challenge", {"browser-dom": ("perimeterx.captcha",)}, None, True
+    )
+    rows = live.render_browser([target], user_agent=None, label="engine-default", settle_ms=10, out=earlier)
+    assert [row.route for row in rows] == list(live.BROWSER_ROUTES)
+    for row in rows:
+        assert verdict(target, row) == "blocked"
+        assert row.blocked is not None
+        assert "error response from daemon" in row.blocked
