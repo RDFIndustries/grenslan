@@ -1380,3 +1380,27 @@ def test_a_captures_owner_and_ids_cannot_be_reassigned(field: str, value: Any) -
         setattr(record, field, value)
     record.record_page_state("ps_1")
     assert record.facts.page_state_id == "ps_1"
+
+
+async def test_record_metadata_replaces_the_owner_s_live_artifact_s_metadata(harness: Harness) -> None:
+    artifact = artifact_of(await publish(harness, b"<p>frame</p>", media_type="text/html"))
+    artifact_id = str(artifact["artifact_id"])
+    given = {"description": "a frame", "frame_url": "https://a.test/f", "frame_inline": False}
+    recorded = harness.store.record_metadata(APP_A, artifact_id, given)
+    assert recorded is not None
+    assert recorded["metadata"] == given
+    given["frame_url"] = "https://changed.test/"
+    assert artifact_of(harness.store.describe(APP_A, artifact_id))["metadata"] == {
+        "description": "a frame",
+        "frame_url": "https://a.test/f",
+        "frame_inline": False,
+    }
+
+
+async def test_record_metadata_refuses_another_owner_s_and_a_released_artifact(harness: Harness) -> None:
+    artifact_id = str(artifact_of(await publish(harness, b"<p>frame</p>", media_type="text/html"))["artifact_id"])
+    assert harness.store.record_metadata(APP_B, artifact_id, {"description": "x"}) is None
+    assert harness.store.record_metadata(OTHER_USER, artifact_id, {"description": "x"}) is None
+    harness.store.release(APP_A, artifact_id)
+    assert harness.store.record_metadata(APP_A, artifact_id, {"description": "x"}) is None
+    assert harness.store.record_metadata(APP_A, "art_unknown", {"description": "x"}) is None

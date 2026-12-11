@@ -667,3 +667,49 @@ async def test_the_provider_is_asked_for_no_more_text_than_the_output_limit_can_
         OBSERVE, {"browser_session_id": session_id, "max_chars": 100, "execution": {"max_output_bytes": 4096}}
     )
     assert [request.max_chars for request, _ in tools.fake.observations] == [limit, 4096, 100]
+
+
+@pytest.mark.gate("R-G06")
+async def test_observe_lists_frames_with_the_requested_parts_after_the_page(tools: Setup) -> None:
+    registry = ToolRegistry.load()
+    session_id = await navigated_session(tools)
+    tools.fake.observation = replace(
+        default_observation("https://example.test/a"),
+        frames=(
+            pc.FrameContent(
+                "https://consent.test/c",
+                False,
+                "We use cookies",
+                (pc.Heading("Consent", pc.Locator(type="element"), 2),),
+                (pc.Link("/p", "https://consent.test/p", "unknown", "Policy"),),
+            ),
+            pc.FrameContent("https://example.test/a", True, "Inline words"),
+        ),
+    )
+    dispatched = await tools.dispatcher.invoke(
+        OBSERVE, {"browser_session_id": session_id, "include": ["text", "links"]}, CONTEXT
+    )
+    assert dispatched.envelope is not None
+    assert registry.output_errors(OBSERVE, dispatched.envelope) == []
+    assert dispatched.envelope["result"]["frames"] == [
+        {
+            "url": "https://consent.test/c",
+            "inline": False,
+            "text": "We use cookies",
+            "links": [
+                {
+                    "original_url": "/p",
+                    "resolved_url": "https://consent.test/p",
+                    "anchor_text": "Policy",
+                    "relation": "external",
+                }
+            ],
+        },
+        {"url": "https://example.test/a", "inline": True, "text": "Inline words", "links": []},
+    ]
+
+
+async def test_an_observation_without_frames_has_no_frames_part(tools: Setup) -> None:
+    session_id = await navigated_session(tools)
+    envelope = await tools.call(OBSERVE, {"browser_session_id": session_id})
+    assert "frames" not in envelope["result"]

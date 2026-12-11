@@ -115,8 +115,10 @@ The log must show `provider browser: initializing -> ready`.
 
 Repeat the render that was `partial`. It should now be `completed`, unless
 another issue remains, and its capture should record
-`background_writes_refused:<n>`. If the answer is still `partial` with the same
-host named, check the spelling of the entry.
+`background_writes_refused:<n>`. Other conditions, such as
+`frames_not_loaded:<n>` for frames whose document did not load, may appear
+beside it and are unrelated to the list. If the answer is still `partial` with
+the same host named, check the spelling of the entry.
 
 ## 8. Undo it
 

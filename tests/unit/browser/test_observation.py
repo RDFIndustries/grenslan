@@ -13,23 +13,28 @@ import pytest
 
 from grenslan.browser.observation import (
     COLLECT_LIMIT,
+    DOM_SERIALIZE_SCRIPT,
     ELEMENT_PROPERTY,
     EXTRACTION_SCRIPT,
     FACT_NAME_CHARS,
     FACT_OPTIONS,
     FACT_STRING_CHARS,
+    FRAME_PLACE_SCRIPT,
     MAX_ITEMS,
     OPEN_SHADOW_SEARCH_MAX_NODES,
     ROLE_ACTIONS,
     Clip,
     Extraction,
+    FramePlace,
     PageGeometry,
     Rect,
     bounded_clip,
     capture_clip,
     has_open_shadow_root,
+    has_unread_shadow_content,
     parse_box,
     parse_extraction,
+    parse_frame_place,
     parse_geometry,
     rect_of,
     region_rect,
@@ -208,6 +213,8 @@ def test_the_open_shadow_root_search_is_bounded_and_pinned() -> None:
     assert OPEN_SHADOW_SEARCH_MAX_NODES == 50_000
     assert f"const OPEN_SHADOW_MAX_NODES = {OPEN_SHADOW_SEARCH_MAX_NODES};" in EXTRACTION_SCRIPT
     assert "__OPEN_SHADOW" not in EXTRACTION_SCRIPT
+    assert f"visited > {OPEN_SHADOW_SEARCH_MAX_NODES}" in DOM_SERIALIZE_SCRIPT
+    assert "__OPEN_SHADOW" not in DOM_SERIALIZE_SCRIPT
 
 
 def test_only_a_reported_true_is_an_open_shadow_root() -> None:
@@ -217,6 +224,14 @@ def test_only_a_reported_true_is_an_open_shadow_root() -> None:
     assert has_open_shadow_root(payload()) is False
     assert has_open_shadow_root(None) is False
     assert has_open_shadow_root([True]) is False
+
+
+def test_only_a_reported_true_is_unread_shadow_content() -> None:
+    assert has_unread_shadow_content(payload(shadow_unread=True)) is True
+    for reported in (False, None, 1, "true", [True]):
+        assert has_unread_shadow_content(payload(shadow_unread=reported)) is False, reported
+    assert has_unread_shadow_content(payload()) is False
+    assert has_unread_shadow_content(None) is False
 
 
 def test_the_extraction_searches_child_nodes_and_open_shadow_roots_only() -> None:
@@ -543,3 +558,52 @@ def test_a_box_needs_four_finite_numbers_and_an_area() -> None:
     assert parse_box([0, 0, 0, 4]) is None
     assert parse_box([0, 0, float("inf"), 4]) is None
     assert parse_box("x") is None
+
+
+def test_a_frame_place_is_parsed() -> None:
+    place = parse_frame_place(
+        {"path": [0, 2], "url": "about:srcdoc", "error": False, "shown": [{"index": 1, "src": "https://a.example/x"}]}
+    )
+    assert place == FramePlace((0, 2), "about:srcdoc", False, {1: "https://a.example/x"})
+    assert place.inline is True
+    assert parse_frame_place({"path": None, "url": "https://a.example/", "error": True, "shown": []}) == FramePlace(
+        None, "https://a.example/", True, {}
+    )
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        None,
+        [],
+        {"path": [0], "url": 1, "error": False, "shown": []},
+        {"path": [0], "url": "x", "error": "no", "shown": []},
+        {"path": [True], "url": "x", "error": False, "shown": []},
+        {"path": [-1], "url": "x", "error": False, "shown": []},
+        {"path": "0", "url": "x", "error": False, "shown": []},
+        {"path": [0], "url": "x", "error": False, "shown": [{"index": "1", "src": ""}]},
+        {"path": [0], "url": "x", "error": False, "shown": [{"index": 1, "src": 2}]},
+        {"path": [0], "url": "x", "error": False, "shown": {}},
+    ],
+)
+def test_a_malformed_frame_place_is_none(data: object) -> None:
+    assert parse_frame_place(data) is None
+
+
+@pytest.mark.parametrize(
+    ("url", "inline"),
+    [
+        ("about:srcdoc", True),
+        ("about:blank", True),
+        ("data:text/html,x", True),
+        ("blob:https://a.example/1", True),
+        ("https://a.example/", False),
+        ("chrome-error://chromewebdata/", False),
+    ],
+)
+def test_inline_frames_are_those_without_an_address_of_their_own(url: str, inline: bool) -> None:
+    assert FramePlace((), url, False, {}).inline is inline
+
+
+def test_the_frame_place_script_is_bounded_by_the_frame_limits() -> None:
+    assert "__" not in FRAME_PLACE_SCRIPT

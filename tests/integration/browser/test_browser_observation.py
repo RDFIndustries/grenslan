@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
 import resource
 import tempfile
 import time
@@ -26,16 +27,21 @@ from typing import Any
 
 import pytest
 from retrieval_fixtures import limits
-from test_browser_provider import FIXED, Lab, execution, in_lab, lifecycle, open_session
+from test_browser_provider import FIXED, FRAMES_ORIGIN, ORIGIN, Lab, execution, in_lab, lifecycle, open_session
 
 from grenslan.browser.controller import (
     ADDRESS_TOO_LONG_MESSAGE,
     DOM_LIMIT_MESSAGE,
-    UNOBSERVED_MESSAGE,
+    SHADOW_UNREAD_MESSAGE,
+    UNREAD_FRAMES_MESSAGE,
 )
 from grenslan.browser.observation import ELEMENT_PROPERTY, OPEN_SHADOW_SEARCH_MAX_NODES, ROLE_ACTIONS
 from grenslan.providers.contract import (
     BrowserProfile,
+    FrameContent,
+    Heading,
+    Link,
+    Locator,
     Navigation,
     Observation,
     ObservationRequest,
@@ -89,8 +95,10 @@ async def observe(
     max_screenshot_pixels: int = 10_000_000,
     profile: BrowserProfile = FIXED,
     resources_for: Callable[[Any], CollectingResources] | None = None,
+    temp_bytes: int | None = None,
 ) -> dict[str, Any]:
-    """Open a session, load ``body`` and observe it, a second time after ``again_after`` seconds if given."""
+    """Open a session, load ``body`` and observe it, a second time after ``again_after`` seconds if given;
+    ``temp_bytes`` is the staging limit when given."""
     provider, _, controller = lab.provider([profile], max_screenshot_pixels=max_screenshot_pixels)
     try:
         started = await provider.initialize(lifecycle())
@@ -102,6 +110,8 @@ async def observe(
         page = controller._pages[session.handle]
         resources = CollectingResources() if resources_for is None else resources_for(page)
         context = dataclasses.replace(execution(), resources=resources)
+        if temp_bytes is not None:
+            context = dataclasses.replace(context, limits=limits(max_temp_bytes=temp_bytes))
         if seconds is not None:
             context = dataclasses.replace(context, deadline_monotonic=time.monotonic() + seconds)
         begun = time.monotonic()
@@ -209,7 +219,7 @@ def test_password_fields_never_show_a_value() -> None:
 
 
 @pytest.mark.gate("R-G06")
-def test_a_page_with_an_iframe_is_partially_observed() -> None:
+def test_an_iframe_s_text_is_read_but_none_of_its_elements_are_listed() -> None:
     async def scenario(lab: Lab) -> dict[str, Any]:
         lab.page("/inner", b"<!doctype html><title>inner</title><body><button>Inside</button></body>")
         return await observe(
@@ -217,12 +227,12 @@ def test_a_page_with_an_iframe_is_partially_observed() -> None:
         )
 
     result = in_lab(scenario)
-    assert (result["outcome"], result["codes"]) == ("partial", ["unsupported_capability"])
-    assert result["messages"] == [UNOBSERVED_MESSAGE]
+    assert (result["outcome"], result["messages"], result["undetermined"]) == UNDETERMINED
     observation = result["observation"]
-    assert observation.page.complete is False
     assert "Outer" in observation.text
-    assert "Inside" not in repr(observation)
+    assert "Inside" not in observation.text
+    assert [frame.text for frame in observation.frames] == ["Inside"]
+    assert elements_of(observation) == []
 
 
 @pytest.mark.gate("R-G06")
@@ -260,34 +270,146 @@ NODES_BEFORE_THE_HOST = 5
 
 @pytest.mark.gate("R-G06")
 @pytest.mark.parametrize(
-    ("comments", "unobserved"),
+    ("comments", "read", "unread"),
     [
-        (0, True),
-        (OPEN_SHADOW_SEARCH_MAX_NODES - NODES_BEFORE_THE_HOST - 1, True),
-        (OPEN_SHADOW_SEARCH_MAX_NODES - NODES_BEFORE_THE_HOST, False),
-        (1_000_000, False),
+        (0, True, False),
+        (OPEN_SHADOW_SEARCH_MAX_NODES - NODES_BEFORE_THE_HOST - 1, True, True),
+        (OPEN_SHADOW_SEARCH_MAX_NODES - NODES_BEFORE_THE_HOST, False, False),
+        (1_000_000, False, False),
     ],
     ids=["first", "at_the_search_bound", "one_node_past_the_bound", "a_million_nodes_past"],
 )
-def test_an_open_shadow_root_is_reported_unobserved_within_the_search_bound(comments: int, unobserved: bool) -> None:
-    """An open shadow root found within ``OPEN_SHADOW_SEARCH_MAX_NODES`` nodes is reported unobserved, an issue that
-    makes the observation partial and incomplete; one whose host is the next node past the bound, or far past it, is
-    not found, and the page is reported undetermined, as a fact rather than an issue. Either way the shadow root's
-    content never appears."""
+def test_an_open_shadow_root_within_the_search_bound_is_read(comments: int, read: bool, unread: bool) -> None:
+    """An open shadow root found within ``OPEN_SHADOW_SEARCH_MAX_NODES`` nodes is read as part of the page, and its
+    elements are not listed; when the page has more nodes than the search visited, more open shadow content may lie
+    beyond it, which is an issue. A host that is the next node past the bound, or far past it, is not found, and the
+    page is reported undetermined, as a fact rather than an issue."""
     body = OPEN_ROOT_PAGE.format(comments=comments).encode()
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         return await observe(lab, body, include=("text", "elements"))
 
     result = in_lab(scenario)
-    if unobserved:
-        assert (result["outcome"], result["codes"]) == ("partial", ["unsupported_capability"])
-        assert result["messages"] == [UNOBSERVED_MESSAGE]
+    if unread:
+        assert (result["outcome"], result["messages"]) == ("partial", [SHADOW_UNREAD_MESSAGE])
     else:
-        assert (result["outcome"], result["codes"]) == ("completed", [])
-    assert result["undetermined"] is not unobserved
-    assert result["observation"].page.complete is not unobserved
-    assert "Hidden away" not in repr(result["observation"])
+        assert (result["outcome"], result["codes"], result["undetermined"]) == UNDETERMINED
+    assert ("Hidden away" in result["observation"].text) is read
+    assert elements_of(result["observation"]) == []
+
+
+def test_open_shadow_content_beyond_the_search_bound_is_reported_unread() -> None:
+    """A page that has an open shadow root and more nodes than the search reads may hold more open shadow content
+    the observation did not read; that is an issue, and the content that was found is still read."""
+    body = (
+        "<!doctype html><title>open</title><body><script>"
+        'const host = document.createElement("div"); document.body.appendChild(host);'
+        'host.attachShadow({mode: "open"}).innerHTML = "<p>Found first</p>";'
+        f"for (let i = 0; i < {OPEN_SHADOW_SEARCH_MAX_NODES + 10}; i++)"
+        ' document.body.appendChild(document.createComment(""));'
+        "</script></body>"
+    ).encode()
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body, include=("text",))
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["messages"]) == ("partial", [SHADOW_UNREAD_MESSAGE])
+    assert "Found first" in result["observation"].text
+
+
+async def page_inner_text(lab: Lab, body: bytes) -> tuple[dict[str, Any], str]:
+    """``body`` observed, and the page's own ``document.body.innerText`` read from a second load of it."""
+    observed = await observe(lab, body)
+    provider, _, controller = lab.provider([FIXED])
+    try:
+        await provider.initialize(lifecycle())
+        session = await open_session(provider, FIXED)
+        await controller.navigate(Navigation(session.handle, lab.page("/again", body), "load"), execution())
+        inner = await controller._pages[session.handle].evaluate("document.body.innerText")
+    finally:
+        await provider.shutdown(lifecycle())
+    return observed, inner
+
+
+def test_text_without_shadow_roots_is_the_page_s_inner_text() -> None:
+    body = (
+        b"<!doctype html><title>plain</title><body><h1>Title</h1><p>One <b>bold</b> line</p>"
+        b"<ul><li>a</li><li>b</li></ul><table><tr><td>x</td><td>y</td></tr></table>"
+        b'<a href="/next">Next</a><div style="display:none">gone</div></body>'
+    )
+
+    async def scenario(lab: Lab) -> tuple[dict[str, Any], str]:
+        return await page_inner_text(lab, body)
+
+    observed, inner = in_lab(scenario)
+    assert observed["observation"].text == inner
+
+
+SHADOW_PAGE = b"""<!doctype html><html lang="en"><title>shadow</title><body>
+<p>Updated <x-time id="time"></x-time> by Ann</p>
+<x-card id="card"><span>Slotted</span></x-card>
+<x-style id="style"></x-style>
+<x-nav id="nav"></x-nav>
+<script>
+time.attachShadow({mode: "open"}).innerHTML = "7 minutes ago";
+card.attachShadow({mode: "open"}).innerHTML = "<div>Card: <slot></slot> end</div>";
+style.attachShadow({mode: "open"}).innerHTML = "<style>:host { color: red }</style>";
+nav.attachShadow({mode: "open"}).innerHTML =
+  '<h2>Shadow heading</h2><a href="/shadow-link">Shadow link</a><button>Shadow button</button>';
+</script></body>"""
+
+
+def test_open_shadow_text_is_read_in_place_and_slotted_text_once() -> None:
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, SHADOW_PAGE)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("completed", [])
+    text = result["observation"].text
+    assert "Updated 7 minutes ago by Ann" in text
+    assert "Card: Slotted end" in text
+    assert text.count("Slotted") == 1
+    assert "color" not in text
+
+
+CONTENTS_PAGE = b"""<!doctype html><html lang="en"><title>contents</title><body>
+<div style="display: contents"><p>Wrapper text</p><x-time id="time"></x-time></div>
+<section style="display: contents"><p>Apart text</p></section>
+<x-lit id="lit"><span>Lit slotted</span></x-lit>
+<x-empty id="empty"></x-empty>
+<div style="display: contents; visibility: hidden"><p>Invisible text</p></div>
+<script>
+time.attachShadow({mode: "open"}).innerHTML = "Shadow time";
+lit.attachShadow({mode: "open"}).innerHTML =
+  "<style>:host { display: contents }</style><div>Lit shadow <slot></slot></div>";
+empty.attachShadow({mode: "open"}).innerHTML = "<div>Before <slot>fallback words</slot> after</div>";
+</script></body>"""
+
+
+def test_display_contents_and_slot_fallback_text_are_read_beside_open_shadow_roots() -> None:
+    """Elements with ``display: contents`` have no box of their own but show their content, and a slot with nothing
+    assigned shows its fallback content, so their text is read on a page with open shadow roots."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, CONTENTS_PAGE)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("completed", [])
+    text = result["observation"].text
+    for words in ("Wrapper text", "Shadow time", "Apart text", "Lit shadow Lit slotted", "Before fallback words after"):
+        assert words in text, (words, text)
+    assert "Invisible text" not in text
+
+
+def test_headings_and_links_in_open_shadow_roots_are_read_and_elements_are_not() -> None:
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, SHADOW_PAGE)
+
+    observation = in_lab(scenario)["observation"]
+    assert [heading.title for heading in observation.headings] == ["Shadow heading"]
+    assert [link.original_url for link in observation.links] == ["/shadow-link"]
+    assert "Shadow button" not in [element.name for element in observation.elements]
 
 
 # 200 links, each with an id, a class list and a data attribute of 1 Mi characters. The browser keeps one copy of
@@ -654,6 +776,39 @@ def test_the_dom_is_the_rendered_dom() -> None:
     assert b"Served" in data
 
 
+def test_the_dom_includes_open_shadow_roots_as_declarative_templates() -> None:
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, SHADOW_PAGE, include=("dom",))
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["messages"]) == ("completed", [])
+    ((_, data),) = result["staged"]
+    assert data.count(b'<template shadowrootmode="open">') == 4
+    assert b"7 minutes ago" in data
+    assert b"<h2>Shadow heading</h2>" in data
+    assert data.startswith(b'<!DOCTYPE html><html lang="en"><head>')
+    assert data.endswith(b"</html>")
+
+
+def test_open_shadow_roots_beyond_the_search_bound_leave_the_dom_partial() -> None:
+    body = (
+        "<!doctype html><title>open</title><body><script>"
+        'const host = document.createElement("div"); document.body.appendChild(host);'
+        'host.attachShadow({mode: "open"}).innerHTML = "<p>Found " + "first</p>";'
+        f"for (let i = 0; i < {OPEN_SHADOW_SEARCH_MAX_NODES + 10}; i++)"
+        ' document.body.appendChild(document.createComment(""));'
+        "</script></body>"
+    ).encode()
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body, include=("dom",))
+
+    result = in_lab(scenario)
+    assert result["messages"].count(SHADOW_UNREAD_MESSAGE) == 1
+    ((_, data),) = result["staged"]
+    assert b"Found first" in data
+
+
 @pytest.mark.gate("R-G06")
 def test_the_screenshot_is_a_png_clipped_to_the_limits() -> None:
     body = b"<!doctype html><title>tall</title><body style='margin:0'><div style='height:30000px'>Tall</div></body>"
@@ -874,3 +1029,253 @@ def test_a_dom_refused_for_its_size_is_reported_by_whichever_limit_refused_it() 
     assert controller["core"] == []
     for run in (core, controller):
         assert (run["artifacts"], run["live"], run["used"], run["files"]) == (0, 0, 0, [])
+
+
+FRAME_PAGES: dict[str, bytes] = {
+    "/consent": b'<!doctype html><title>c</title><h2>Consent</h2><p>We use cookies</p><a href="/policy">Policy</a>',
+    "/hidden": b"<!doctype html><title>h</title><p>Hidden frame text</p>",
+}
+
+
+class _Collected(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.INFO)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(record.getMessage())
+
+
+async def observe_framed(
+    lab: Lab, body: bytes, pages: dict[str, bytes] | None = None, **options: Any
+) -> dict[str, Any]:
+    """``observe`` with ``pages`` (and ``FRAME_PAGES``) served on every host of the lab; the controller's INFO log
+    lines are returned under ``log``."""
+    for path, page_body in {**FRAME_PAGES, **(pages or {})}.items():
+        lab.page(path, page_body)
+    collected = _Collected()
+    logger = logging.getLogger("grenslan.browser.controller")
+    logger.addHandler(collected)
+    level = logger.level
+    logger.setLevel(logging.INFO)
+    try:
+        result = await observe(lab, body, **options)
+    finally:
+        logger.removeHandler(collected)
+        logger.setLevel(level)
+    result["log"] = collected.lines
+    return result
+
+
+def frames_of(result: dict[str, Any]) -> tuple[FrameContent, ...]:
+    observation: Observation = result["observation"]
+    return observation.frames
+
+
+def test_a_page_with_only_hidden_frames_is_complete() -> None:
+    """Frames that are not rendered, smaller than 2x2 pixels or placed outside the document show nothing; they are
+    neither read nor reported."""
+    body = (
+        b"<!doctype html><title>hidden</title><body><p>Top</p>"
+        b'<iframe src="/hidden" style="display:none"></iframe>'
+        b'<iframe src="/hidden" style="width:0;height:0;border:0"></iframe>'
+        b'<iframe src="/hidden" style="width:1px;height:1px;border:0"></iframe>'
+        b'<iframe src="/hidden" style="position:absolute;left:-9999px;top:0"></iframe>'
+        b'<iframe src="/hidden" style="visibility:hidden"></iframe>'
+        b'<div style="display:none"><iframe src="/hidden"></iframe></div>'
+        b"</body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe_framed(lab, body)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["messages"], result["undetermined"]) == UNDETERMINED
+    assert frames_of(result) == ()
+    assert result["observation"].frames_not_loaded == 0
+    assert "Hidden frame text" not in (result["observation"].text or "")
+
+
+def test_a_cross_site_frame_is_read_and_labelled() -> None:
+    body = (
+        b"<!doctype html><title>top</title><body><h1>Top</h1><p>Top text</p>"
+        + f'<iframe src="{FRAMES_ORIGIN}/consent" style="width:400px;height:200px"></iframe>'.encode()
+        + b"</body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe_framed(lab, body)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["messages"], result["undetermined"]) == UNDETERMINED
+    (frame,) = frames_of(result)
+    assert (frame.url, frame.inline) == (f"{FRAMES_ORIGIN}/consent", False)
+    assert frame.text is not None
+    assert "We use cookies" in frame.text
+    assert frame.headings == (Heading("Consent", Locator(type="element"), 2),)
+    assert frame.links == (Link("/policy", f"{FRAMES_ORIGIN}/policy", "unknown", "Policy"),)
+    assert "We use cookies" not in (result["observation"].text or "")
+    assert "Top text" in (result["observation"].text or "")
+
+
+def test_a_srcdoc_frame_is_labelled_with_the_parent_url_and_inline() -> None:
+    body = b'<!doctype html><title>top</title><body><p>Top</p><iframe srcdoc="<p>Inline words</p>"></iframe></body>'
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe_framed(lab, body)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["messages"]) == ("completed", [])
+    (frame,) = frames_of(result)
+    assert (frame.url, frame.inline) == (f"{ORIGIN}/observed", True)
+    assert frame.text == "Inline words"
+
+
+def test_a_refused_frame_is_counted_not_reported() -> None:
+    """A rendered frame whose document the policy refused shows the browser's own error page: it is counted and its
+    origin logged, without an issue."""
+    body = (
+        b'<!doctype html><title>top</title><body><p>Top</p><iframe src="https://refused.test:8443/x"></iframe></body>'
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe_framed(lab, body)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["messages"], result["undetermined"]) == UNDETERMINED
+    assert frames_of(result) == ()
+    assert result["observation"].frames_not_loaded == 1
+    assert "the browser did not load 1 frame(s) from https://refused.test:8443" in result["log"]
+
+
+def test_frames_beyond_sixteen_are_named() -> None:
+    frames = "".join(
+        f'<iframe src="{FRAMES_ORIGIN if index > 16 else ORIGIN}/f{index}" style="width:40px;height:40px"></iframe>'
+        for index in range(1, 21)
+    )
+    body = f"<!doctype html><title>many</title><body><p>Top</p>{frames}</body>".encode()
+    pages = {f"/f{index}": f"<!doctype html><p>Frame {index}</p>".encode() for index in range(1, 21)}
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe_framed(lab, body, pages)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["messages"]) == ("partial", [UNREAD_FRAMES_MESSAGE.format(origins=FRAMES_ORIGIN)])
+    assert [frame.text for frame in frames_of(result)] == [f"Frame {index}" for index in range(1, 17)]
+    assert result["observation"].page.complete is False
+
+
+def test_frames_deeper_than_three_are_named() -> None:
+    pages = {
+        "/d1": b'<!doctype html><p>Depth 1</p><iframe src="/d2"></iframe>',
+        "/d2": b'<!doctype html><p>Depth 2</p><iframe src="/d3"></iframe>',
+        "/d3": f'<!doctype html><p>Depth 3</p><iframe src="{FRAMES_ORIGIN}/d4"></iframe>'.encode(),
+        "/d4": b"<!doctype html><p>Depth 4</p>",
+    }
+    body = b'<!doctype html><title>deep</title><body><p>Top</p><iframe src="/d1"></iframe></body>'
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe_framed(lab, body, pages)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["messages"]) == ("partial", [UNREAD_FRAMES_MESSAGE.format(origins=FRAMES_ORIGIN)])
+    assert [frame.text for frame in frames_of(result)] == ["Depth 1", "Depth 2", "Depth 3"]
+
+
+def test_a_frame_that_navigates_while_read_is_reported_unread_or_read_under_its_own_url() -> None:
+    """The frame keeps replacing its own document. Whatever the race, a frame's content is never labelled with an
+    address other than the one of the document it was read from."""
+    pages = {
+        "/nav1": b"<!doctype html><p>First document</p><script>setTimeout(() => location.replace('/nav2'), 5)</script>",
+        "/nav2": b"<!doctype html><p>Second document</p>"
+        b"<script>setTimeout(() => location.replace('/nav1'), 5)</script>",
+    }
+    body = b'<!doctype html><title>nav</title><body><p>Top</p><iframe src="/nav1"></iframe></body>'
+
+    async def scenario(lab: Lab) -> list[dict[str, Any]]:
+        return [await observe_framed(lab, body, pages) for _ in range(3)]
+
+    for result in in_lab(scenario):
+        for frame in frames_of(result):
+            expected = "First document" if frame.url == f"{ORIGIN}/nav1" else "Second document"
+            assert frame.url in {f"{ORIGIN}/nav1", f"{ORIGIN}/nav2"}
+            assert frame.text == expected
+        if not frames_of(result):
+            assert result["messages"] == [UNREAD_FRAMES_MESSAGE.format(origins=ORIGIN)]
+
+
+def test_frames_follow_include() -> None:
+    body = (
+        b"<!doctype html><title>top</title><body><p>Top</p>"
+        + f'<iframe src="{FRAMES_ORIGIN}/consent"></iframe>'.encode()
+        + b'<iframe src="https://refused.test:8443/x"></iframe></body>'
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe_framed(lab, body, include=("elements",))
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["messages"], result["undetermined"]) == UNDETERMINED
+    assert frames_of(result) == ()
+    assert result["observation"].frames_not_loaded == 0
+
+
+def test_frame_dom_is_staged_as_frame_html() -> None:
+    body = (
+        b"<!doctype html><title>top</title><body><p>Top</p>"
+        + f'<iframe src="{FRAMES_ORIGIN}/consent"></iframe>'.encode()
+        + b"</body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe_framed(lab, body, include=("dom",))
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["messages"]) == ("completed", [])
+    observation: Observation = result["observation"]
+    assert [(item.representation, item.frame_url, item.frame_inline) for item in observation.staged] == [
+        ("html", None, False),
+        ("frame_html", f"{FRAMES_ORIGIN}/consent", False),
+    ]
+    (_, page_html), (media_type, frame_html) = result["staged"]
+    assert media_type == "text/html"
+    assert b"We use cookies" in frame_html
+    assert b"We use cookies" not in page_html
+    assert frames_of(result) == (FrameContent(f"{FRAMES_ORIGIN}/consent", False),)
+
+
+def test_a_frame_inside_a_shadow_root_is_named_because_it_cannot_be_placed() -> None:
+    """A frame inside a shadow tree is not indexed among its document's frames, so whether it is shown cannot be
+    told: it is named rather than read or silently left out."""
+    body = (
+        b"<!doctype html><title>shadowed</title><body><p>Top</p><div id=host></div><script>"
+        + f'document.getElementById("host").attachShadow({{mode: "open"}}).innerHTML = '
+        f"'<iframe src=\"{FRAMES_ORIGIN}/consent\"></iframe>';".encode()
+        + b"</script></body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe_framed(lab, body)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["messages"]) == ("partial", [UNREAD_FRAMES_MESSAGE.format(origins=FRAMES_ORIGIN)])
+    assert frames_of(result) == ()
+
+
+def test_frame_doms_are_staged_only_after_the_page_s_own() -> None:
+    """A frame's DOM is never staged when the page's own was not, so the core never takes one for the page's."""
+    body = (
+        b"<!doctype html><title>big</title><body><p>"
+        + b"x" * 20_000
+        + f'</p><iframe src="{FRAMES_ORIGIN}/consent"></iframe></body>'.encode()
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe_framed(lab, body, include=("text", "dom"), temp_bytes=10_000)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["messages"]) == ("partial", [DOM_LIMIT_MESSAGE])
+    assert result["staged"] == []
+    (frame,) = frames_of(result)
+    assert frame.text is not None
+    assert "We use cookies" in frame.text

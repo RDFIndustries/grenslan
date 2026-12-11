@@ -15,15 +15,24 @@ password field is a ``type=password`` input, a text-entry input whose
 ``autocomplete`` names ``current-password`` or ``new-password``, or one whose
 computed ``-webkit-text-security`` masks it; its value is never read.
 
-Shadow roots are not entered. The extraction reports whether it found an open
-shadow root (``has_open_shadow_root``); closed shadow roots are invisible to
-every page script, isolated worlds included, and no CDP command locates them
-with replies bounded independently of the page's content (the whole-document
-``DOM.getDocument(pierce=true)`` returns their content in full, the node pushes
-of ``DOM.getSearchResults`` carry the full attributes of every sibling on the
-path, and ``DOM.describeNode`` of a host carries the host's attributes in full).
-So the controller never asks the browser for the document's nodes, and whether
-a page has content in closed shadow roots is always left undetermined.
+Open shadow roots are read as part of the page: text, headings and links in
+them are read in place, in composed order, as people see them, and slotted
+content once; elements in them are not listed. The search for them visits at
+most ``OPEN_SHADOW_SEARCH_MAX_NODES`` nodes, and the extraction reports when
+open shadow content may lie beyond what it read (``has_unread_shadow_content``).
+Closed shadow roots are invisible to every page script, isolated worlds
+included, and no CDP command locates them with replies bounded independently of
+the page's content (the whole-document ``DOM.getDocument(pierce=true)`` returns
+their content in full, the node pushes of ``DOM.getSearchResults`` carry the
+full attributes of every sibling on the path, and ``DOM.describeNode`` of a
+host carries the host's attributes in full). So the controller never asks the
+browser for the document's nodes, and whether a page has content in closed
+shadow roots is always left undetermined.
+
+``FRAME_PLACE_SCRIPT`` runs in an isolated world of each frame and answers
+where the frame sits among its parent's frames and which of its own child
+frames its document shows; the controller reads the frames shown with the
+same extraction, each in an isolated world of its own document.
 
 Each listed element is returned wrapped in a plain object of the isolated
 world, under the non-enumerable property ``ELEMENT_PROPERTY``. The browser
@@ -263,14 +272,120 @@ __FACT_HELPERS__  const INPUT_ROLES = {
     return text === "" ? null : text;
   };
 
+  // The open shadow roots of the document: a walk over child nodes of every kind, from the document down and into
+  // the open shadow roots it meets, that stops after OPEN_SHADOW_MAX_NODES nodes. Closed shadow roots are
+  // invisible here (child.shadowRoot is null for them in every world). "exceeded" says the walk stopped early, so
+  // open shadow roots beyond it were not found.
+  const findHosts = () => {
+    let visited = 0;
+    const hosts = [];
+    const pending = [document];
+    while (pending.length > 0) {
+      const parent = pending.pop();
+      for (let child = parent.firstChild; child !== null; child = child.nextSibling) {
+        visited += 1;
+        if (visited > OPEN_SHADOW_MAX_NODES) return { hosts, exceeded: true };
+        if (child.nodeType !== Node.ELEMENT_NODE) continue;
+        if (child.shadowRoot) {
+          hosts.push(child);
+          pending.push(child.shadowRoot);
+        }
+        pending.push(child);
+      }
+    }
+    return { hosts, exceeded: false };
+  };
+  const found = findHosts();
+  // Every node on the composed path from an open shadow host up to the document: their content is read by walking
+  // the composed tree. Elsewhere in the light tree the browser's own innerText is used, so a page without open
+  // shadow roots is read entirely through innerText.
+  const onPath = new Set();
+  for (const host of found.hosts) {
+    for (let node = host; node !== null && !onPath.has(node); node = node.parentNode || node.host || null) {
+      onPath.add(node);
+    }
+  }
+  const inShadow = (node) => node.getRootNode() instanceof ShadowRoot;
+  // The children of a node in the composed tree: a host's shadow root's, a slot's assigned nodes (or its own
+  // children when nothing is assigned), and otherwise its own.
+  const composedChildren = (node) => {
+    if (node.nodeType === Node.ELEMENT_NODE && node.shadowRoot) return Array.from(node.shadowRoot.childNodes);
+    if (node instanceof HTMLSlotElement) {
+      const assigned = node.assignedNodes({ flatten: true });
+      return assigned.length > 0 ? assigned : Array.from(node.childNodes);
+    }
+    return Array.from(node.childNodes);
+  };
+  // Each pass over the composed tree (headings, links, text) visits at most twice the nodes the search for open
+  // shadow roots may visit, since it revisits them and adds their shadow content; walkCut records that a pass
+  // stopped early.
+  let walked = 0;
+  let walkCut = false;
+  const step = () => {
+    walked += 1;
+    if (walked <= 2 * OPEN_SHADOW_MAX_NODES) return true;
+    walkCut = true;
+    return false;
+  };
+  const shown = (el) => el.checkVisibility({ visibilityProperty: true });
+  // An element with display: contents (a slot's default) has no box, so checkVisibility is false for it although its
+  // content is shown: it is walked through, its children judged on their own, and text directly in it is shown when
+  // its computed visibility is.
+  const boxless = (el) => getComputedStyle(el).display === "contents";
+  const textShown = (parent) => (boxless(parent) ? getComputedStyle(parent).visibility === "visible" : shown(parent));
+  const composedText = (node) => {
+    if (!step()) return "";
+    if (node.nodeType === Node.TEXT_NODE) {
+      const parent = node.parentElement;
+      if (parent !== null && !textShown(parent)) return "";
+      return node.data.replace(/\\s+/g, " ");
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+      return node instanceof ShadowRoot || node instanceof Document
+        ? composedChildren(node).map(composedText).join("")
+        : "";
+    }
+    if (node.localName === "br") return "\\n";
+    const through = node instanceof HTMLSlotElement || boxless(node);
+    if (!through && !shown(node)) return "";
+    const display = getComputedStyle(node).display;
+    const block = !display.startsWith("inline") && display !== "contents";
+    let inner;
+    if (!onPath.has(node) && !inShadow(node) && !through) {
+      inner = typeof node.innerText === "string" ? node.innerText : "";
+    } else {
+      inner = composedChildren(node).map(composedText).join("");
+    }
+    return block ? "\\n" + inner + "\\n" : inner;
+  };
+  const tidy = (text) =>
+    text.split("\\n").map((line) => line.replace(/ {2,}/g, " ").trim()).join("\\n")
+      .replace(/\\n{3,}/g, "\\n\\n").trim();
+  // The elements of the document matching selector, in composed order when the page has open shadow roots.
+  const matching = (selector) => {
+    if (found.hosts.length === 0) return Array.from(document.querySelectorAll(selector));
+    const out = [];
+    const visit = (node) => {
+      for (const child of composedChildren(node)) {
+        if (!step()) return;
+        if (child.nodeType !== Node.ELEMENT_NODE) continue;
+        if (child.matches(selector)) out.push(child);
+        visit(child);
+      }
+    };
+    walked = 0;
+    visit(document);
+    return out;
+  };
+
   const headings = [];
-  for (const heading of document.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
+  for (const heading of matching("h1, h2, h3, h4, h5, h6")) {
     if (headings.length >= limit) break;
     if (hidden(heading)) continue;
     headings.push({ level: Number(heading.localName.slice(1)), text: cut(textOf(heading)) });
   }
   const links = [];
-  for (const link of document.querySelectorAll("a[href]")) {
+  for (const link of matching("a[href]")) {
     if (links.length >= limit) break;
     if (!(link instanceof HTMLAnchorElement) || hidden(link)) continue;
     links.push({ href: cut(link.getAttribute("href")), resolved: cut(link.href), text: cut(textOf(link)) });
@@ -293,25 +408,13 @@ __FACT_HELPERS__  const INPUT_ROLES = {
     });
     nodes.push(wrap(el));
   }
-  // Whether the document has an open shadow root: a walk over child nodes of every kind, from the document down
-  // and into the open shadow roots it meets, that stops at the first open root or after OPEN_SHADOW_MAX_NODES
-  // nodes. Closed shadow roots are invisible here (child.shadowRoot is null for them in every world).
-  const openShadowRoot = () => {
-    let visited = 0;
-    const pending = [document];
-    while (pending.length > 0) {
-      const parent = pending.pop();
-      for (let child = parent.firstChild; child !== null; child = child.nextSibling) {
-        visited += 1;
-        if (visited > OPEN_SHADOW_MAX_NODES) return false;
-        if (child.nodeType !== Node.ELEMENT_NODE) continue;
-        if (child.shadowRoot) return true;
-        pending.push(child);
-      }
-    }
-    return false;
-  };
-  const body = document.body ? document.body.innerText : "";
+  let body;
+  if (found.hosts.length === 0) {
+    body = document.body ? document.body.innerText : "";
+  } else {
+    walked = 0;
+    body = document.body ? tidy(composedText(document.body)) : "";
+  }
   const root = document.documentElement;
   return {
     data: {
@@ -321,7 +424,8 @@ __FACT_HELPERS__  const INPUT_ROLES = {
       links,
       elements,
       size: root ? [root.scrollWidth, root.scrollHeight] : null,
-      open_shadow_root: openShadowRoot(),
+      open_shadow_root: found.hosts.length > 0,
+      shadow_unread: found.hosts.length > 0 && (found.exceeded || walkCut),
     },
     nodes,
   };
@@ -426,12 +530,37 @@ PROBE_READ_SCRIPT = "function () { return this.read(); }"
 # string's length in UTF-16 units and its UTF-8 length in bytes (a lone surrogate encodes as U+FFFD, three bytes),
 # or null when the document has no root element. The slice script reads at most ``stop - start`` units from
 # ``start``, one fewer when the slice would end inside a surrogate pair, and says where the next slice starts.
-DOM_SERIALIZE_SCRIPT = """function () {
+# The DOM is serialized with the open shadow roots a bounded search finds (the extraction's search: child nodes of
+# every kind, into open shadow roots, at most OPEN_SHADOW_SEARCH_MAX_NODES nodes) as declarative shadow DOM; a
+# document without any is serialized as its outerHTML.
+DOM_SERIALIZE_SCRIPT = (
+    """function () {
   const root = document.documentElement;
   if (!root) return { html: null };
   const doctype = document.doctype ? new XMLSerializer().serializeToString(document.doctype) : "";
-  return { html: doctype + root.outerHTML };
+  const roots = [];
+  let visited = 0;
+  const pending = [document];
+  search: while (pending.length > 0) {
+    const parent = pending.pop();
+    for (let child = parent.firstChild; child !== null; child = child.nextSibling) {
+      visited += 1;
+      if (visited > __OPEN_SHADOW_MAX_NODES__) break search;
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      if (child.shadowRoot) {
+        roots.push(child.shadowRoot);
+        pending.push(child.shadowRoot);
+      }
+      pending.push(child);
+    }
+  }
+  if (roots.length === 0) return { html: doctype + root.outerHTML };
+  // getHTML serializes the element's contents; the element's own tags come from a shallow copy of it.
+  const outer = root.cloneNode(false).outerHTML;
+  const close = outer.lastIndexOf("</");
+  return { html: doctype + outer.slice(0, close) + root.getHTML({ shadowRoots: roots }) + outer.slice(close) };
 }"""
+).replace("__OPEN_SHADOW_MAX_NODES__", str(OPEN_SHADOW_SEARCH_MAX_NODES))
 DOM_SIZE_SCRIPT = """function () {
   if (typeof this.html !== "string") return null;
   return { length: this.html.length, bytes: new TextEncoder().encode(this.html).length };
@@ -447,6 +576,127 @@ DOM_SLICE_SCRIPT = """function (start, stop) {
 }"""
 # The rendered DOM is read out of the browser in slices of this many UTF-16 units.
 DOM_SLICE_UNITS = 64 * 1024
+
+# An observation reads at most this many content frames, none nested deeper than MAX_FRAME_DEPTH.
+MAX_FRAMES = 16
+MAX_FRAME_DEPTH = 3
+# A frame's position and the frames its document shows are read among at most this many child frames of a
+# document; Chromium refuses to create more than 1 000 frames for a page.
+FRAME_CHILDREN_MAX = 1024
+# Frame element addresses are cut to this many characters, enough for their origin.
+FRAME_SRC_CHARS = 4096
+
+# Run in an isolated world of one frame (the main frame included), FRAME_PLACE_SCRIPT answers where the frame sits
+# and which of its own child frames its document shows:
+# - path: the frame's index among its parent's child frames, for each frame from the top down (the top's is []);
+#   null when a frame on the way is not indexed by its parent, as a frame inside a shadow tree is not. A parent's
+#   indexed child frames are in the document order of their frame elements, so paths sort in document order.
+# - url: the document's URL, cut to STRING_CHARS; error: whether the document is the browser's own error page.
+# - shown: each child frame whose frame element is rendered (not display: none, not visibility: hidden) and whose
+#   box overlaps the document's scrollable area by at least 2x2 CSS pixels: its index and its element's address.
+#   Only frame elements of the document itself are considered, not those in shadow trees, which are not indexed.
+FRAME_PLACE_SCRIPT = (
+    (
+        """function () {
+  const path = [];
+  let current = window;
+  while (current !== current.parent) {
+    const parent = current.parent;
+    const count = Math.min(parent.length, __CHILDREN__);
+    let found = -1;
+    for (let index = 0; index < count; index++) {
+      if (parent[index] === current) { found = index; break; }
+    }
+    if (found < 0) { path.length = 0; path.push(null); break; }
+    path.unshift(found);
+    current = parent;
+  }
+  const url = String(document.URL);
+  const indices = new Map();
+  const count = Math.min(window.length, __CHILDREN__);
+  for (let index = 0; index < count; index++) indices.set(window[index], index);
+  const shown = [];
+  const scroller = document.scrollingElement || document.documentElement;
+  if (scroller && indices.size > 0) {
+    const width = Math.max(scroller.scrollWidth, scroller.clientWidth);
+    const height = Math.max(scroller.scrollHeight, scroller.clientHeight);
+    for (const element of document.querySelectorAll("iframe, frame")) {
+      const index = indices.get(element.contentWindow);
+      if (index === undefined || !element.checkVisibility({ visibilityProperty: true })) continue;
+      const box = element.getBoundingClientRect();
+      const left = Math.max(box.left + window.scrollX, 0);
+      const top = Math.max(box.top + window.scrollY, 0);
+      const right = Math.min(box.right + window.scrollX, width);
+      const bottom = Math.min(box.bottom + window.scrollY, height);
+      if (right - left >= 2 && bottom - top >= 2) {
+        shown.push({ index, src: String(element.src).slice(0, __SRC__) });
+      }
+    }
+  }
+  return {
+    path: path.length === 1 && path[0] === null ? null : path,
+    url: url.slice(0, __STRING__),
+    error: url.startsWith("chrome-error:"),
+    shown,
+  };
+}"""
+    )
+    .replace("__CHILDREN__", str(FRAME_CHILDREN_MAX))
+    .replace("__SRC__", str(FRAME_SRC_CHARS))
+    .replace("__STRING__", str(STRING_CHARS))
+)
+
+# Frames that load no address of their own: their content comes from the document that holds them.
+_INLINE_SCHEMES = ("about:", "data:", "blob:")
+
+
+@dataclass(frozen=True)
+class FramePlace:
+    """What ``FRAME_PLACE_SCRIPT`` answered for one frame: its path from the top (None when it cannot be placed),
+    its document's URL, whether that is the browser's error page, and the address of each child frame its document
+    shows, by the child's index."""
+
+    path: tuple[int, ...] | None
+    url: str
+    error: bool
+    shown: Mapping[int, str]
+
+    @property
+    def inline(self) -> bool:
+        """Whether the frame's document has no address of its own (``about:srcdoc``, ``about:blank``, ``data:``,
+        ``blob:``)."""
+        return self.url.lower().startswith(_INLINE_SCHEMES)
+
+
+def _index(value: object) -> int | None:
+    return value if type(value) is int and 0 <= value < FRAME_CHILDREN_MAX else None
+
+
+def parse_frame_place(data: object) -> FramePlace | None:
+    """``FRAME_PLACE_SCRIPT``'s answer, or None when any part of it has the wrong shape."""
+    if not isinstance(data, Mapping):
+        return None
+    raw_path, url, error, raw_shown = data.get("path"), data.get("url"), data.get("error"), data.get("shown")
+    if not isinstance(url, str) or not isinstance(error, bool) or not isinstance(raw_shown, list):
+        return None
+    path: tuple[int, ...] | None = None
+    if raw_path is not None:
+        if not isinstance(raw_path, list):
+            return None
+        indices = [_index(step) for step in raw_path]
+        if any(index is None for index in indices):
+            return None
+        path = tuple(cast("list[int]", indices))
+    shown: dict[int, str] = {}
+    for entry in raw_shown:
+        if not isinstance(entry, Mapping):
+            return None
+        index, src = _index(entry.get("index")), entry.get("src")
+        if index is None or not isinstance(src, str):
+            return None
+        shown[index] = src[:FRAME_SRC_CHARS]
+    return FramePlace(path, url[:STRING_CHARS], error, shown)
+
 
 _KEYS = frozenset({"title", "text", "headings", "links", "elements"})
 
@@ -829,3 +1079,8 @@ def parse_extraction(data: object) -> Extraction | None:
 def has_open_shadow_root(data: object) -> bool:
     """Whether the extraction's ``data`` reports an open shadow root; anything but ``true`` does not."""
     return isinstance(data, Mapping) and data.get("open_shadow_root") is True
+
+
+def has_unread_shadow_content(data: object) -> bool:
+    """Whether the extraction's ``data`` says open shadow content may lie beyond what it read; only ``true`` does."""
+    return isinstance(data, Mapping) and data.get("shadow_unread") is True

@@ -15,7 +15,12 @@ the core re-checks it, whatever the provider already did:
   the link keeps its ``original_url`` with relation ``unknown``;
 - roles and actions are checked against ``ROLE_ACTIONS``. It repeats the
   browser package's table, because the core does not depend on that optional
-  package.
+  package;
+- the page's frames share its bounds: ``max_chars`` covers the page's text and
+  then each frame's in order, and ``MAX_ITEMS`` the page's headings and links
+  and then each frame's. A frame link's relation is judged against the page's
+  URL, not the frame's. A frame whose URL is not an http(s) URL of at most
+  ``URL_LIMIT`` URI characters is dropped.
 
 A part that was not requested is None. A requested part is always present,
 empty when the page had none of it; a requested part the provider did not
@@ -45,6 +50,7 @@ __all__ = [
     "URL_LIMIT",
     "Cleaned",
     "ElementView",
+    "FrameView",
     "HeadingView",
     "LinkView",
     "bound_output",
@@ -84,7 +90,9 @@ _SURROGATE = re.compile(r"[\ud800-\udfff]")
 # resolved URL with any other character did not come from one and is not passed on.
 _URI = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
 # The parts of a result that bound_output cuts, in order: whole trailing items first, the text last.
-_CUT_ORDER = ("elements", "links", "headings")
+_CUT_ORDER = ("frames", "elements", "links", "headings")
+_FRAME_PARTS = frozenset({"text", "headings", "links", "dom"})
+_UNUSABLE_FRAME_URL = f"frames whose address is not a web address of at most {URL_LIMIT} characters"
 
 Relation = Literal["internal", "external", "unknown"]
 
@@ -114,6 +122,17 @@ class ElementView:
 
 
 @dataclass(frozen=True, slots=True)
+class FrameView:
+    """One content frame of the page; a part that was not requested is None."""
+
+    url: str
+    inline: bool
+    text: str | None
+    headings: tuple[HeadingView, ...] | None
+    links: tuple[LinkView, ...] | None
+
+
+@dataclass(frozen=True, slots=True)
 class Cleaned:
     """The parts of an observation; a part that was not requested is None."""
 
@@ -126,6 +145,8 @@ class Cleaned:
     """One entry per bound that cut something, such as ``"links beyond 200"``."""
     missing: tuple[str, ...] = ()
     """The requested parts the provider did not return, such as ``"text"``."""
+    frames: tuple[FrameView, ...] | None = None
+    """The page's content frames, in document order; None when none of their parts was requested."""
 
 
 def without_surrogates(text: str) -> str:
@@ -215,6 +236,30 @@ def _element(element: object) -> tuple[str, ElementView] | None:
     return element.handle, ElementView("", role, name or None, text, actions)
 
 
+def frame_address(url: object) -> str | None:
+    """``url`` when it is an http(s) URL of at most ``URL_LIMIT`` URI characters, the only frame address the core
+    passes on; otherwise None. A URL with any other character is refused, not altered."""
+    return _web_url(url) if isinstance(url, str) else None
+
+
+class _Shared:
+    """What is left of the bounds the page and its frames share, the page's own taken first."""
+
+    def __init__(self, chars: int, cut: list[str]) -> None:
+        self.chars = chars
+        self.items = {"headings": MAX_ITEMS, "links": MAX_ITEMS}
+        self._cut = cut
+
+    def take[T](self, found: list[T], name: str) -> tuple[T, ...]:
+        """As many of ``found`` as the ``name`` items left allow; a cut is reported once per name."""
+        left = self.items[name]
+        if len(found) > left and f"{name} beyond {MAX_ITEMS}" not in self._cut:
+            self._cut.append(f"{name} beyond {MAX_ITEMS}")
+        kept = tuple(found[:left])
+        self.items[name] = left - len(kept)
+        return kept
+
+
 def clean(observation: pc.Observation, *, page_url: str, include: frozenset[str], max_chars: int) -> Cleaned:
     """The included parts of ``observation``, made inert and bounded, with what the bounds cut."""
     cut: list[str] = []
@@ -229,22 +274,63 @@ def clean(observation: pc.Observation, *, page_url: str, include: frozenset[str]
         else:
             missing.append("text")
             text = ""
+    shared = _Shared(max_chars - len(text or ""), cut)
     headings: tuple[HeadingView, ...] | None = None
     if "headings" in include:
         returned_headings = _returned(observation.headings, "headings", missing)
-        found_headings = [view for view in map(_heading, returned_headings) if view is not None]
-        headings = _capped(found_headings, "headings", cut)
+        headings = shared.take([view for view in map(_heading, returned_headings) if view is not None], "headings")
     links: tuple[LinkView, ...] | None = None
     if "links" in include:
         returned_links = _returned(observation.links, "links", missing)
-        found_links = [view for view in (_link(link, page_url) for link in returned_links) if view is not None]
-        links = _capped(found_links, "links", cut)
+        links = shared.take(
+            [view for view in (_link(link, page_url) for link in returned_links) if view is not None], "links"
+        )
     elements: tuple[tuple[str, ElementView], ...] | None = None
     if "elements" in include:
         returned_elements = _returned(observation.elements, "elements", missing)
         found_elements = [pair for pair in map(_element, returned_elements) if pair is not None]
         elements = _capped(found_elements, "elements", cut)
-    return Cleaned(text, headings, links, elements, tuple(cut), tuple(missing))
+    frames: tuple[FrameView, ...] | None = None
+    if include & _FRAME_PARTS:
+        frames = _frames(observation.frames, page_url, include, max_chars, shared, cut)
+    return Cleaned(text, headings, links, elements, tuple(cut), tuple(missing), frames)
+
+
+def _frames(
+    returned: object, page_url: str, include: frozenset[str], max_chars: int, shared: _Shared, cut: list[str]
+) -> tuple[FrameView, ...]:
+    """The provider's frames, in order, cleaned and bounded by what the page left of the shared bounds."""
+    views: list[FrameView] = []
+    dropped = False
+    for frame in returned if isinstance(returned, (tuple, list)) else ():
+        if not isinstance(frame, pc.FrameContent):
+            continue
+        url = frame_address(frame.url)
+        if url is None or not isinstance(frame.inline, bool):
+            dropped = True
+            continue
+        text: str | None = None
+        if "text" in include:
+            text = inert(frame.text) if isinstance(frame.text, str) else ""
+            if len(text) > shared.chars:
+                if f"frame text beyond {max_chars} characters" not in cut:
+                    cut.append(f"frame text beyond {max_chars} characters")
+                text = text[: max(shared.chars, 0)]
+            shared.chars -= len(text)
+        headings: tuple[HeadingView, ...] | None = None
+        if "headings" in include:
+            found = frame.headings if isinstance(frame.headings, tuple) else ()
+            headings = shared.take([view for view in map(_heading, found) if view is not None], "headings")
+        links: tuple[LinkView, ...] | None = None
+        if "links" in include:
+            found_links = frame.links if isinstance(frame.links, tuple) else ()
+            links = shared.take(
+                [view for view in (_link(link, page_url) for link in found_links) if view is not None], "links"
+            )
+        views.append(FrameView(url, frame.inline, text, headings, links))
+    if dropped:
+        cut.append(_UNUSABLE_FRAME_URL)
+    return tuple(views)
 
 
 def _returned(items: object, name: str, missing: list[str]) -> tuple[object, ...]:

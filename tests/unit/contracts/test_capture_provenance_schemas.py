@@ -74,5 +74,5 @@ def test_artifact_get_may_return_the_capture() -> None:
     assert list(validator("artifact_get_result").iter_errors({"capture": capture})) != []
 
 
-def test_the_registry_counts_129_definitions() -> None:
-    assert len(REGISTRY["$defs"]) == 129
+def test_the_registry_counts_130_definitions() -> None:
+    assert len(REGISTRY["$defs"]) == 130

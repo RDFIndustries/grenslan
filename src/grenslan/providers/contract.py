@@ -660,8 +660,29 @@ class Element:
 
 @dataclass(frozen=True, slots=True)
 class BrowserRepresentation:
-    representation: Literal["html", "text", "image"]
+    representation: Literal["html", "text", "image", "frame_html"]
     staged: StagedResource
+    # Set only for a frame's rendered DOM ("frame_html"): the frame's URL as in FrameContent, and whether the
+    # frame has no address of its own.
+    frame_url: str | None = None
+    frame_inline: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class FrameContent:
+    # One rendered child frame of the page that had content, read in an isolated world of that frame. url is the
+    # frame's own URL, or for an inline frame (srcdoc, about:blank, data: or blob:) that of the document holding it.
+    url: str
+    inline: bool
+    text: str | None = None
+    headings: tuple[Heading, ...] = ()
+    links: tuple[Link, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.url, str):
+            raise ValueError("frame url must be a string")
+        if not isinstance(self.inline, bool):
+            raise ValueError("frame inline must be a bool")
 
 
 @dataclass(frozen=True, slots=True)
@@ -674,6 +695,14 @@ class Observation:
     staged: tuple[BrowserRepresentation, ...] = ()
     continuation: Identifier | None = None
     shadow_roots_undetermined: bool = False
+    frames: tuple[FrameContent, ...] = ()
+    # Rendered child frames whose document did not load (the browser's own error page): counted, not read.
+    frames_not_loaded: int = 0
+
+    def __post_init__(self) -> None:
+        # A bool is refused: True and False are 1 and 0.
+        if isinstance(self.frames_not_loaded, bool) or self.frames_not_loaded < 0:
+            raise ValueError("frames_not_loaded must be a nonnegative count")
 
 
 @dataclass(frozen=True, slots=True)

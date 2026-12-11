@@ -556,8 +556,9 @@ def _mark_trimmed(item: dict[str, Any]) -> None:
 def _bound_output(result: dict[str, Any], limit: int) -> bool:
     """Bound the serialized ``result`` by ``limit`` bytes; whether it fits.
 
-    Inline text is shortened first, from the last item backwards; when that is not enough, inline content is
-    dropped, again from the last item backwards. A trimmed item says so: its retrieval is marked ``omitted``, it
+    A rendered item's frames go first, the last frame of the last item first; then inline text is shortened, from
+    the last item backwards; when that is not enough, inline content is dropped, again from the last item
+    backwards. A trimmed item says so: its retrieval is marked ``omitted``, it
     carries a ``resource_limit`` issue and is ``partial``, and a shortened text is located as the offset range it
     still holds. Items, their captures and their artifact references are never removed, so a result that does not
     fit with every inline content gone does not fit at all.
@@ -570,6 +571,14 @@ def _bound_output(result: dict[str, Any], limit: int) -> bool:
             touched.add(index)
             _mark_trimmed(items[index])
 
+    for index in reversed(range(len(items))):
+        retrieval = items[index].get("retrieval", {})
+        frames = retrieval.get("frames")
+        while frames and _size(result) > limit:
+            touch(index)
+            frames.pop()
+        if index in touched and frames == []:
+            del retrieval["frames"]
     for index in reversed(range(len(items))):
         retrieval = items[index].get("retrieval", {})
         for entry in retrieval.get("content", ()):
@@ -1016,6 +1025,11 @@ class WebOpenHandler:
             retrieval["content"] = [{"text": answer.text, "locator": locator, "processing": dict(_RENDERED_TEXT)}]
             if answer.text_cut:
                 retrieval["omitted"] = True
+        if answer.frames:
+            retrieval["frames"] = [
+                {"url": frame.url, "inline": frame.inline, **({"text": frame.text} if frame.text is not None else {})}
+                for frame in answer.frames
+            ]
         if call.representation not in _RENDER_PRODUCES:
             message = f"the {call.representation} representation is not produced; the rendered DOM is returned"
             issues = (*issues, Issue(IssueCode.UNSUPPORTED_CAPABILITY, message))
