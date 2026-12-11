@@ -1,4 +1,7 @@
-"""``web_open`` freshness over the retrieval cache, per owner and shared (TC-062 Freshness, AD-379, AD-408, T-399, T-412, T-437)."""
+"""``web_open`` freshness over the retrieval cache, per owner and shared.
+
+TC-062 Freshness, AD-379, AD-408, T-399, T-412, T-437.
+"""
 
 from __future__ import annotations
 
