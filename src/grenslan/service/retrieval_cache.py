@@ -177,6 +177,8 @@ class RetrievalCache:
         """Count the entry for ``key`` as stored now, after a revalidation found it unchanged."""
         entry = self._entries.get(key)
         if entry is not None:
+            # Counted as kept now, so it is also dropped after the entries kept before it.
+            del self._entries[key]
             self._entries[key] = dataclasses.replace(entry, stored_at=self._clock())
 
     def drop(self, key: CacheKey) -> None:

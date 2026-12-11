@@ -73,7 +73,6 @@ from grenslan.service.browser_sessions import (
     CHALLENGE_ENCOUNTERED,
     CHALLENGE_NOT_CLEARED,
     REDIRECTED,
-    RENDERED_TEXT_CUT,
     BrowserSessionStore,
     RenderAnswer,
     RenderWants,
@@ -536,9 +535,11 @@ class _Live:
     no_store: bool
     etag: str | None = None
     last_modified: str | None = None
+    # Whether the answer's issues include the render's own text cut at the requested length.
+    length_cut: bool = False
 
 
-def _storable(item: Mapping[str, Any]) -> bool:
+def _storable(item: Mapping[str, Any], *, length_cut: bool) -> bool:
     """Whether a final wire item may be kept for reuse (TC-062 Freshness, What is kept).
 
     It answered, references an artifact, is no challenge refusal, and has no retryable issue, no ``timeout`` and no
@@ -550,12 +551,14 @@ def _storable(item: Mapping[str, Any]) -> bool:
         return False
     if CHALLENGE_NOT_CLEARED in retrieval["capture"].get("retrieval_conditions", ()):
         return False
+    limits = 0
     for issue in item["issues"]:
         if issue.get("retryable") or issue["code"] == IssueCode.TIMEOUT.value:
             return False
-        if issue["code"] == IssueCode.RESOURCE_LIMIT.value and not issue["message"].startswith(RENDERED_TEXT_CUT):
-            return False
-    return True
+        if issue["code"] == IssueCode.RESOURCE_LIMIT.value:
+            limits += 1
+    # The one resource_limit allowed is the render's text cut, which the render reports as such.
+    return limits <= (1 if length_cut else 0)
 
 
 def _live_http(http: HttpItem) -> _Live:
@@ -1024,19 +1027,21 @@ class WebOpenHandler:
         """Check a retained direct HTTP answer with one conditional request (TC-062 Freshness, revalidate).
 
         A 304 answers the entry as ``revalidated`` and counts it as kept now; nothing is staged. Any other response
-        is a live acquisition; a 404 or 410 ends the entry and is not kept in its place. None when the page was
-        unchanged but the retained copy can no longer be read: the item is then acquired as any other.
+        is a live acquisition, answered and kept as any other; a 404 or 410 also ends the entry first. None when
+        the page was unchanged but the retained copy can no longer be read: the item is then acquired as any other.
         """
         cache = self._cache
         if cache is None or call.http_provider is None:
             raise ValueError("a revalidation needs the retrieval cache and a direct HTTP provider")
+        own = call.choice if isinstance(call.choice, RouteChoice) and call.choice.route == "http" else None
+        choice = own or RouteChoice("http")
         http = await open_http(
             call.invocation,
             self._providers,
             call.http_provider,
             url,
             freshness="revalidate",
-            representation=call.representation,
+            representation="original" if choice.issue is not None else call.representation,
             budget=call.budget,
             staging=call.staging,
             settings=self._settings,
@@ -1054,10 +1059,10 @@ class WebOpenHandler:
             item["retrieval"]["capture"]["revalidated_at"] = result.observed_at
             return item
         if http.status in _GONE_STATUSES:
+            # The page is gone: the retained answer ends, and the live answer may be kept in its place.
             cache.drop(key)
-        else:
-            call.keys[index] = key
-        return await self._after_http(call, index, url, RouteChoice("http"), http, extra=())
+        call.keys[index] = key
+        return await self._after_http(call, index, url, choice, http, extra=())
 
     # The retrieval cache
 
@@ -1115,7 +1120,7 @@ class WebOpenHandler:
     def _entry(self, call: _Call, index: int, item: Mapping[str, Any] | None) -> CacheEntry | None:
         """The entry a live item makes, when it may be kept (TC-062 Freshness, What is kept)."""
         live = call.live.get(index)
-        if live is None or item is None or not _storable(item):
+        if live is None or item is None or not _storable(item, length_cut=live.length_cut):
             return None
         artifact_ids = frozenset(str(artifact["artifact_id"]) for artifact in item["retrieval"]["artifacts"])
         return CacheEntry(
@@ -1312,7 +1317,7 @@ class WebOpenHandler:
             challenge_seen=challenge_seen,
             origin_gate=self._origin_holds,
         )
-        call.live[index] = _Live("browser", answer.no_store)
+        call.live[index] = _Live("browser", answer.no_store, length_cut=answer.length_cut)
         return self._render_item(call, url, answer, record)
 
     @staticmethod

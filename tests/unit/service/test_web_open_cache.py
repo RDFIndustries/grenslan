@@ -26,6 +26,7 @@ from test_web_open_handler import (
 )
 
 from grenslan.providers import contract as pc
+from grenslan.service.browser_sessions import RENDERED_TEXT_CUT
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
 
@@ -374,15 +375,16 @@ async def test_revalidate_200_replaces_with_live(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("status", [404, 410])
-async def test_revalidate_gone_page_drops_entry(tmp_path: Path, status: int) -> None:
+async def test_revalidate_gone_page_replaces_entry_as_default_would_keep_it(tmp_path: Path, status: int) -> None:
     async with rig(tmp_path, cached=True) as r:
         r.site.pages[STATIC_URL] = Page(metadata=ETAGGED)
-        await r.open(url=STATIC_URL)
+        first = only(await r.open(url=STATIC_URL))
         r.site.pages[STATIC_URL] = Page(metadata=ETAGGED, status=status)
         gone = only(await r.open(url=STATIC_URL, freshness="revalidate"))
         assert gone["status"] == "partial"
         assert capture(gone)["cache_status"] == "live"
-        assert codes(only(await r.open(url=STATIC_URL, freshness="cache_only"))) == ["not_found"]
+        retained = only(await r.open(url=STATIC_URL, freshness="cache_only"))
+        assert capture(retained)["capture_id"] == capture(gone)["capture_id"] != capture(first)["capture_id"]
 
 
 async def test_revalidate_without_validator_is_live_unconditional(tmp_path: Path) -> None:
@@ -461,3 +463,23 @@ async def test_revalidate_without_validator_keeps_its_condition_when_auto_escala
             "auto_escalated:script_shell",
             "revalidation_unconditional",
         ]
+
+
+async def test_revalidate_200_keeps_the_route_choice_issue(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True) as r:
+        r.site.pages[STATIC_URL] = Page(metadata=ETAGGED)
+        first = only(await r.open(url=STATIC_URL, render=False, representation="image"))
+        again = only(await r.open(url=STATIC_URL, render=False, representation="image", freshness="revalidate"))
+        assert capture(again)["cache_status"] == "live"
+        assert again["issues"] == first["issues"]
+        assert codes(again) == ["unsupported_capability"]
+
+
+async def test_a_direct_answer_whose_limit_issue_reads_like_a_text_cut_is_not_kept(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True) as r:
+        cut = pc.Issue("resource_limit", f"{RENDERED_TEXT_CUT} 10 characters")
+        r.site.pages[STATIC_URL] = Page(issues=(cut,))
+        first = only(await r.open(url=STATIC_URL, route="http"))
+        assert codes(first) == ["resource_limit"]
+        again = only(await r.open(url=STATIC_URL, route="http"))
+        assert capture(again)["cache_status"] == "live"

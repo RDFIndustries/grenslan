@@ -542,6 +542,8 @@ class RenderAnswer:
     ``capture`` is the public ``Capture`` of the rendered page, also when a challenge kept anything from being
     published; it is None when no page was reached. ``artifacts`` are public ``Artifact`` objects in output order.
     ``text_cut`` is true when ``text`` is only the beginning of the page's text, cut at the requested length.
+    ``length_cut`` is true when ``issues`` hold the ``resource_limit`` saying that the page's or a frame's text was
+    cut at the requested length.
     ``frames`` are the page's content frames with their text, sharing the requested length with the page's own
     text, the page's first; there are none when no text was requested. ``no_store`` is whether the document
     response of the navigation that loaded the page carried ``no-store`` in its ``Cache-Control``.
@@ -554,6 +556,7 @@ class RenderAnswer:
     issues: tuple[Issue, ...]
     conditions: tuple[str, ...]
     text_cut: bool = False
+    length_cut: bool = False
     frames: tuple[FrameView, ...] = ()
     no_store: bool = False
 
@@ -2430,6 +2433,7 @@ class BrowserSessionStore:
             )
         text: str | None = None
         text_cut = False
+        length_cut = False
         frames: tuple[FrameView, ...] = ()
         if wants.text_chars is not None:
             cleaned = clean(
@@ -2449,7 +2453,8 @@ class BrowserSessionStore:
                     )
             else:
                 text_cut = f"text beyond {wants.text_chars} characters" in cleaned.cut
-                if text_cut or f"frame text beyond {wants.text_chars} characters" in cleaned.cut:
+                length_cut = text_cut or f"frame text beyond {wants.text_chars} characters" in cleaned.cut
+                if length_cut:
                     issues += (
                         Issue(
                             IssueCode.RESOURCE_LIMIT,
@@ -2470,7 +2475,17 @@ class BrowserSessionStore:
         outcome: PageOutcome = "partial" if issues else "completed"
         if wanted and not artifacts and text is None:
             outcome = "failed"
-        return RenderAnswer(outcome, capture, artifacts, text, issues, conditions, text_cut=text_cut, frames=frames)
+        return RenderAnswer(
+            outcome,
+            capture,
+            artifacts,
+            text,
+            issues,
+            conditions,
+            text_cut=text_cut,
+            length_cut=length_cut,
+            frames=frames,
+        )
 
     def _challenged(
         self,

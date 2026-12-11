@@ -117,6 +117,16 @@ def test_oldest_entry_evicted_at_max_entries() -> None:
     assert len(cache) == 2
 
 
+def test_a_touched_entry_is_evicted_after_entries_kept_before_it() -> None:
+    cache = made(Clock(), max_entries=2)
+    cache.store(key("https://example.org/a"), entry("art_a"))
+    cache.store(key("https://example.org/b"), entry("art_b"))
+    cache.touch(key("https://example.org/a"))
+    cache.store(key("https://example.org/c"), entry("art_c"))
+    assert cache.lookup(key("https://example.org/a"), max_age=None, allow_no_store=False, usable=everything)
+    assert cache.lookup(key("https://example.org/b"), max_age=None, allow_no_store=False, usable=everything) is None
+
+
 def test_store_replaces_existing_key_and_its_artifact_index() -> None:
     cache = made(Clock())
     cache.store(key(), entry("art_old"))

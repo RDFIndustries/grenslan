@@ -513,8 +513,9 @@ class ArtifactStore:
         self._expired: OrderedDict[str, _Artifact] = OrderedDict()
         """Records remembered after their bytes were removed: expired, corrupt, unavailable or released."""
         self._retiring: set[_Artifact] = set()
-        self._end_listeners: list[Callable[[str], None]] = []
         """Records out of the live index whose file and bytes wait for their last reader."""
+        self._end_listeners: list[Callable[[str], None]] = []
+        """Called with an artifact's ID when it ends, however it ends."""
         self._sources: OrderedDict[tuple[Owner, str], str] = OrderedDict()
         self._application_bytes: Counter[str] = Counter()
         """Bytes held or being written, per application."""
