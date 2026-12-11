@@ -1084,14 +1084,8 @@ class WebOpenHandler:
         )
 
     def _usable(self, call: _Call) -> Callable[[str], bool]:
-        """Whether the caller can still read an artifact: a kept answer is used only when all of its can be."""
-        context = call.invocation.context
-
-        def usable(artifact_id: str) -> bool:
-            artifact = self._artifacts.describe(context, artifact_id).artifact
-            return artifact is not None and artifact.get("availability") == "available"
-
-        return usable
+        """Whether bytes are still held by a live artifact: a kept answer is used only when all of its are."""
+        return self._artifacts.blob_available
 
     def _hit(
         self, call: _Call, entry: CacheEntry, status: Literal["hit", "revalidated"], *, extra: tuple[str, ...] = ()
@@ -1122,15 +1116,23 @@ class WebOpenHandler:
         live = call.live.get(index)
         if live is None or item is None or not _storable(item, length_cut=live.length_cut):
             return None
-        artifact_ids = frozenset(str(artifact["artifact_id"]) for artifact in item["retrieval"]["artifacts"])
+        context = call.invocation.context
+        blobs = []
+        for artifact in item["retrieval"]["artifacts"]:
+            handle = self._artifacts.blob_of(context, str(artifact["artifact_id"]))
+            if handle is None:
+                return None
+            blobs.append(handle)
         return CacheEntry(
             item=copy.deepcopy(dict(item)),
-            artifact_ids=artifact_ids,
+            blobs=tuple(blobs),
             stored_at=0.0,
             etag=live.etag,
             last_modified=live.last_modified,
             no_store=live.no_store,
             route_used=live.route_used,
+            maker=owner_of(context),
+            shareable=False,
         )
 
     def _share_in_call(self, call: _Call, index: int, item: Mapping[str, Any] | None) -> None:
@@ -1144,7 +1146,7 @@ class WebOpenHandler:
         """The answer of the acquisition ``flight``, or ``_WAIT_ENDED`` when this item's deadline comes first."""
         remaining = call.budget[1].deadline - time.monotonic()
         with anyio.move_on_after(max(0.0, remaining)), self._cache_waiting(call, flight):
-            return await flight.wait(call.invocation.request_id)
+            return await flight.wait(call.invocation.request_id, owner_of(call.invocation.context))
         return _WAIT_ENDED
 
     def _cache_waiting(self, call: _Call, flight: Flight) -> contextlib.AbstractContextManager[None]:
