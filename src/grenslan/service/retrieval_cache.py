@@ -25,14 +25,20 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+from grenslan.config.retrieval_settings import retrieval_settings
+
+if TYPE_CHECKING:
+    from grenslan.config.provider_config import ProviderConfig
+    from grenslan.service.artifacts import ArtifactStore
 
 
 @dataclass(frozen=True, slots=True)
 class CacheKey:
     """Everything about a request and its caller's authorization that can change what is acquired."""
 
-    scope: tuple[str, ...]
+    scope: tuple[str | None, ...]
     url: str
     route: str
     render: bool | None
@@ -143,3 +149,25 @@ class RetrievalCache:
         """Drop every entry that references ``artifact_id``, which has left the artifact store's index."""
         for key in list(self._by_artifact.get(artifact_id, ())):
             self.drop(key)
+
+
+def build_retrieval_cache(
+    config: ProviderConfig, artifacts: ArtifactStore, *, clock: Callable[[], float] = time.monotonic
+) -> RetrievalCache | None:
+    """The service's retrieval cache, told of every artifact that ends; None when ``retrieval.cache_max_entries``
+    is 0.
+
+    ``retrieval.reuse_ms`` bounds reuse by freshness ``default``; an entry never lasts longer than
+    ``cache.artifact_lifetime_ms``, the life of the artifacts it references.
+    """
+    settings = retrieval_settings(config)
+    if settings.cache_max_entries == 0:
+        return None
+    cache = RetrievalCache(
+        max_entries=settings.cache_max_entries,
+        reuse_seconds=settings.reuse_ms / 1000,
+        lifetime_seconds=int(config.data["cache"]["artifact_lifetime_ms"]) / 1000,
+        clock=clock,
+    )
+    artifacts.add_end_listener(cache.artifact_ended)
+    return cache

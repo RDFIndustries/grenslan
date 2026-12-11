@@ -615,29 +615,29 @@ def test_without_a_browser_provider_the_browser_route_is_unavailable_before_any_
     }
 
 
-@pytest.mark.gate("R-G03", "R-G04")
-def test_cache_only_and_revalidate_fetch_nothing_on_either_route() -> None:
-    """Without a retrieval cache, ``cache_only`` on ``route: browser`` and ``revalidate`` on ``route: http`` fail
-    ``unsupported_capability``: no request reaches the source and no browser session is created."""
+@pytest.mark.gate("R-G03", "R-G04", "R-G18")
+def test_cache_only_without_a_retained_copy_fetches_nothing_on_either_route() -> None:
+    """``cache_only`` with nothing retained fails ``not_found`` on both routes: no request reaches the source and
+    no browser session is created."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         async with deployed(lab) as gate:
             before = gate.sessions()
-            cached = await gate.open("renderer", url=f"{ORIGIN}/static", route="browser", freshness="cache_only")
-            revalidated = await gate.open("renderer", url=f"{ORIGIN}/static", route="http", freshness="revalidate")
+            rendered = await gate.open("renderer", url=f"{ORIGIN}/static", route="browser", freshness="cache_only")
+            direct = await gate.open("renderer", url=f"{ORIGIN}/static", route="http", freshness="cache_only")
             return {
-                "cached": cached,
-                "revalidated": revalidated,
+                "rendered": rendered,
+                "direct": direct,
                 "sessions": gate.sessions() - before,
                 "requests": gate.count("/static"),
             }
 
     result = in_lab(scenario)
-    for name in ("cached", "revalidated"):
+    for name in ("rendered", "direct"):
         item = item_of(result[name])
         assert item["status"] == "failed", (name, item)
-        assert item["codes"] == ["unsupported_capability"]
-        assert "retrieval cache" in messages(item)
+        assert item["codes"] == ["not_found"]
+        assert "no retained copy" in messages(item)
     assert result["requests"] == 0
     assert result["sessions"] == 0
 

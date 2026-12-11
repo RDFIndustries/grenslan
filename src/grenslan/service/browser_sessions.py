@@ -421,6 +421,11 @@ class PageView:
     """The public ``Capture`` the page state's artifacts belong to, if any."""
 
 
+# How the issue of a render whose text was cut at the requested length begins; the cut repeats on every render
+# with the same allowance, so such an answer may be reused (TC-062 Freshness).
+RENDERED_TEXT_CUT = "the rendered text was cut at"
+
+
 @dataclass(frozen=True, slots=True)
 class NavigateAnswer:
     outcome: PageOutcome
@@ -2448,7 +2453,7 @@ class BrowserSessionStore:
                     issues += (
                         Issue(
                             IssueCode.RESOURCE_LIMIT,
-                            f"the rendered text was cut at {wants.text_chars} characters",
+                            f"{RENDERED_TEXT_CUT} {wants.text_chars} characters",
                             retryable=False,
                         ),
                     )

@@ -660,3 +660,19 @@ async def test_render_entries_enabled_once_web_open_is_registered() -> None:
     assert handler.advertised("web_open")
     assert entries["web_open"]["status"] == "enabled"
     assert statuses(entries) == dict.fromkeys(RETRIEVAL_ENTRIES, "enabled")
+
+
+async def test_web_open_cache_follows_the_operator_setting() -> None:
+    caller = context(EVERYTHING)
+    assert (await rendering(caller))["web_open.cache"] == {"name": "web_open.cache", "status": "enabled"}
+    off = await rendering(caller, retrieval=retrieval_with(cache_max_entries=0))
+    assert off["web_open.cache"]["status"] == "disabled"
+    unimplemented = await rendering(caller, implemented=SEARCH_TOOLS)
+    assert unimplemented["web_open.cache"]["status"] == "disabled"
+    named = await rendering(caller, arguments={"tools": ["web_open.cache"]})
+    assert named == {"web_open.cache": {"name": "web_open.cache", "status": "enabled"}}
+
+
+async def test_web_open_cache_is_not_listed_without_web_open() -> None:
+    caller = context(frozenset({"capabilities_get", "web_search"}))
+    assert "web_open.cache" not in await rendering(caller)

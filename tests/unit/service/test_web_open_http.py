@@ -248,17 +248,16 @@ async def test_metadata_representation_is_satisfied_by_the_original(opened: Open
     assert item["status"] == "completed"
 
 
-@pytest.mark.parametrize("freshness", ["cache_only", "revalidate"])
-async def test_cache_only_and_revalidate_fail_without_network(opened: Opened, freshness: str) -> None:
+async def test_cache_only_fails_without_network(opened: Opened) -> None:
     calls: list[RetrievalRequest] = []
-    http = await opened.open(_serve(calls=calls), freshness=freshness)
+    http = await opened.open(_serve(calls=calls), freshness="cache_only")
     assert calls == []
     item = await opened.keep(http)
     assert item["status"] == "failed"
     assert [i["code"] for i in item["issues"]] == ["unsupported_capability"]
 
 
-@pytest.mark.parametrize("freshness", ["default", "fresh_independent"])
+@pytest.mark.parametrize("freshness", ["default", "fresh_independent", "revalidate"])
 async def test_default_and_fresh_independent_fetch_live(opened: Opened, freshness: str) -> None:
     calls: list[RetrievalRequest] = []
     await opened.open(_serve(calls=calls), freshness=freshness)
