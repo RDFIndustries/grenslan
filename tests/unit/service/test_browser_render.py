@@ -1586,3 +1586,13 @@ async def test_browser_session_tools_take_no_origin_gate(tmp_path: Path) -> None
         assert holds.remaining_s(other) == 0.0
         assert len(r.fake.navigations) == 2
         await r.sessions.close(call(tool="browser_session_close"), session_id)
+
+
+async def test_a_render_carries_the_page_no_store_directive(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        r.fake.no_store = True
+        answer = await r.render(wants=RenderWants(text_chars=100))
+        assert answer.no_store is True
+        r.fake.no_store = False
+        answer = await r.render(wants=RenderWants(text_chars=100))
+        assert answer.no_store is False

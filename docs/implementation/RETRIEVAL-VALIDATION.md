@@ -2792,3 +2792,57 @@ Unit: `tests/unit/browser/test_controller.py` (frame plan, placement and limits,
 - **A frame DOM over a render's download allowance is not published**; the render reports it with `resource_limit` and keeps the page and the other frames.
 - **Frames are read before a reserve**, the lesser of 1 s and a quarter of the time left; a frame not read by then is named as unread.
 - T-394 and T-522 stay `partial` until the whole retrieval milestone run; R-G06 was not run as a gate here, only its observation suite.
+
+## 29. `web_open`: the retrieval cache and freshness modes (Revision 26)
+
+Requirements exercised: TC-062 Freshness (Tool Contract revision 17), PC-067 caching directives (Provider Contract revision 16), `Capture.revalidated_at` in TOOL_SCHEMAS.json, `RetrievalSettings.reuse_ms` and `cache_max_entries` in PROVIDER_CONFIG_SCHEMA.json, and the `web_open.cache` capability. Gate R-G18; acceptance criteria T-399, T-412, T-437–438 and T-446.
+
+### 29.1 Behaviour
+
+- **Scope.** The cache is an in-memory index over the artifacts an owner already holds. It copies no bytes. An entry is visible only to the exact owner of its artifacts (application, user, agent and instance), and it ends when any of its artifacts is released, expires or is revoked. Its key is the URL with the request's route, render choice, representation, challenge choice, text allowance, render permission, challenge permission and the providers in use. It holds at most `cache_max_entries` entries (default 1000) across all owners; when full it drops the oldest entry of the owner holding the most, so one owner filling the table pushes out its own entries first; `0` turns it off, and `capabilities_get` then lists `web_open.cache` as `disabled`.
+- **What is kept.** An item is kept when it is `completed` or `partial`, references artifacts, records no challenge, and has no retryable or `timeout` issue. A `resource_limit` issue is allowed only for rendered text cut at the requested length. Items trimmed to fit the call's output limit are never kept, and nothing is kept from a call whose result could not be built.
+- **`default`** reuses an entry younger than `reuse_ms` (default 600000, ten minutes) unless its response carried `Cache-Control: no-store`, and answers it with `cache_status: hit`. `max-age` and the other directives are not consulted.
+- **`cache_only`** answers any retained entry, or `not_found` ("no retained copy of this page is available") without any request or render. It is answered before the deadline and allowance checks.
+- **`revalidate`** sends `If-None-Match` and `If-Modified-Since` from the entry's validators. A 304 answers the entry as `revalidated` with the same capture and `revalidated_at` set, and stages nothing. Any other answer is live and replaces the entry, as `default` would keep it; a 404 or 410 ends the entry first. With no validator, or for an entry from a render, the item is acquired live with `revalidation_unconditional`.
+- **`fresh_independent`** never reads an entry, and its answer replaces one.
+- **Shared acquisition.** Identical `default` requests in flight share one acquisition. A request waiting in the same call gets the answer as soon as the leading item answers; one in another call gets it after the leading call has kept it. Each answer records `coalesced`. A waiting request never receives a failure, a `no-store` answer or an answer that was not kept; it acquires on its own. Its own cancellation or deadline ends only its wait.
+
+### 29.2 Tests
+
+Unit tests:
+- `tests/unit/service/test_retrieval_cache.py` covers the index, its limits and the artifact end listener.
+- `tests/unit/service/test_web_open_cache.py` covers the four modes, the key, what is kept, ownership, revalidation, and release and expiry.
+- `tests/unit/service/test_web_open_coalescing.py` covers shared acquisition: within a call and across calls, leader cancellation and failure, follower cancellation and deadline, `no-store`, owner isolation, the unfit call, and `reuse_ms: 0`.
+- `tests/unit/retrieval/test_cache_control.py`, `tests/unit/retrieval/test_http_provider.py` and `tests/unit/browser/test_controller.py` cover the `cache_control` metadata and `BrowserPage.no_store`.
+- `tests/unit/service/test_capabilities.py` covers `web_open.cache`, and `tests/unit/config/test_retrieval_settings.py` covers the settings.
+
+Integration tests: `tests/integration/browser/test_web_open_gates.py::test_cache_only_without_a_retained_copy_fetches_nothing_on_either_route`.
+
+The three cache modules are R-G18 evidence, and `scripts/browser-gates.sh` runs and reports R-G18 with the other browser gates.
+
+### 29.3 Commands and results
+
+2026-12-11 (UTC), host WSL2 (Linux 6.18.58.1, Python 3.15.2), residential address.
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow -q -p no:randomly` on `94721a4`, tree clean | Exit 0. ruff: all checks passed; mypy: no issues in 338 source files; pytest: 4 547 passed, 268 skipped, 926.18 s |
+| `scripts/browser-gates.sh` on `94721a4` | Exit 1: R-G03 and R-G04 failed. Four integration tests repeated a URL in a batch or across calls and expected every item to be live. With the cache on by default, those items were hits or coalesced. The tests whose subject is live acquisition (download allowance, a shared deadline with retries, two captures over REST and MCP) now ask for `fresh_independent`. The unfit batch now expects one request, and the REST and MCP test also checks a third, retained open. R-G18 was missing from the report's gate list, and was added. The report was discarded |
+| `pytest --run-slow -q tests/integration/browser/test_web_open_gates.py` in `grenslan:browser-test` under the browser-gates confinement flags, source of `0b2570c` | 27 passed, 169.86 s |
+| Live `web_open` over REST against the local browser image built from `0b2570c` (`sha256:77150c22e47b005b7f08e728d9d3d26bbb09b56ef5427a4789b7ce783e712dc9`), for https://www.rfc-editor.org/rfc/rfc9111.txt and https://en.wikipedia.org/wiki/HTTP_caching | `capabilities_get` lists `web_open.cache`. For each page: `cache_only` before any open failed `not_found` in 0.01 s. The first `default` open over HTTP was `live` (0.35 s and 0.38 s); the second was `hit` with the same capture ID in 0.01 s, and `cache_only` was the same. `revalidate` answered `revalidated` with the same capture and `revalidated_at` set: both sites answered 304 to the conditional request. `fresh_independent` was `live` with a new capture ID. Over the browser route the first open was `live` (2.06 s and 2.55 s), the second `hit` (0.18 s and 0.01 s), and `revalidate` rendered again `live` with `revalidation_unconditional`. A batch of the same URL twice with `representation: text` made one acquisition: the second item answered `hit` with `coalesced` and the first item's capture ID |
+| Fixes after the final review, each with a test that failed first: two calls whose items wait on each other no longer hold each other to their deadlines; a call that fails releases only what it acquired live, never a retained answer it reused; an answer whose artifact was released while the item waited is acquired again; and `revalidate` follows the route of the retained answer and keeps `revalidation_unconditional` through an escalation. `scripts/check.sh --run-slow -q -p no:randomly` on `c4b1b34`, tree clean | Exit 0. ruff: all checks passed; mypy: no issues in 338 source files; pytest: 4 552 passed, 268 skipped, 900.55 s |
+| `scripts/browser-gates.sh` on `c4b1b34` | Container: 650 passed, 1 skipped. R-G03 FAIL only because its manifest still named the integration test that `test_cache_only_without_a_retained_copy_fetches_nothing_on_either_route` replaced, which therefore did not run. The manifest was corrected and the report discarded |
+| `scripts/browser-gates.sh` on `d45e531`, tree clean | Exit 0. Container: 650 passed, 1 skipped, 3 678 deselected, 1 176.96 s; no-browser-sandbox run: 1 passed, 1.27 s. Gate report [`RETRIEVAL-GATES-2026-12-11-partial-3.md`](evidence/RETRIEVAL-GATES-2026-12-11-partial-3.md), `git_commit` `d45e531`: R-G03 PASS (22 / 0 / 0), R-G04 PASS (16 / 0 / 0), R-G08 PASS (278 / 0 / 0), R-G09 PASS (56 / 0 / 0), R-G10 PASS (41 / 0 / 0), R-G14 PASS (76 / 0 / 0), R-G15 PASS (78 / 0 / 0), R-G18 PASS (67 / 0 / 0), R-G25 PASS (23 / 0 / 0) |
+| The live check repeated on the local browser image built from `d45e531` (`sha256:9ff28e7fdb79416763dc31871c327561ba61d8c92f5eb25dcd6d44cda46d047c`), with two more calls run at the same time: one for RFC 9110 then RFC 9112, the other in the opposite order | Every row was as before, with 304 answers from both sites. The two crossed calls both completed in 0.37 s. One answered its second item `hit` with `coalesced` from the other call's acquisition; the other acquired both of its items itself rather than waiting on a call that was waiting for it |
+| Follow-ups to the review's minor findings, each behaviour change with a test that failed first. A revalidated entry is dropped after the entries kept before it. A gone page's live answer replaces its entry. The 200 answer to a revalidation keeps the route choice's issue. A render's own text cut is told apart from other limits structurally, not by its message. With the maintainer's approval of the TC-062 wording, a full table drops the oldest entry of the context holding the most entries. A revalidation waiting out its origin's hold is now tested. `scripts/check.sh --run-slow -q -p no:randomly` on `70797ab`, tree clean | Exit 0. ruff: all checks passed; mypy: no issues in 338 source files; pytest: 4 558 passed, 268 skipped, 916.53 s |
+| `scripts/browser-gates.sh` on `70797ab`, tree clean | Exit 0. Container: 655 passed, 1 skipped, 3 679 deselected, 1 186.48 s; no-browser-sandbox run: 1 passed, 1.41 s. Gate report [`RETRIEVAL-GATES-2026-12-11-partial-4.md`](evidence/RETRIEVAL-GATES-2026-12-11-partial-4.md), `git_commit` `70797ab`: R-G03 PASS (22 / 0 / 0), R-G04 PASS (16 / 0 / 0), R-G08 PASS (278 / 0 / 0), R-G09 PASS (56 / 0 / 0), R-G10 PASS (41 / 0 / 0), R-G14 PASS (76 / 0 / 0), R-G15 PASS (78 / 0 / 0), R-G18 PASS (72 / 0 / 0), R-G25 PASS (23 / 0 / 0) |
+
+### 29.4 Limitations
+
+- **The cache is per owner.** Identical requests from different users, agents or instances acquire separately; sharing public pages across owners is not implemented.
+- **The cache does not survive a restart**, and an entry ends with its artifacts: at the latest after `cache.artifact_lifetime_ms`, or sooner once delivery shortens their lifetime.
+- **`max-age` is not consulted.** `default` reuses within `reuse_ms` whatever the page says, except `no-store`.
+- **A render cannot be revalidated conditionally.** `revalidate` on an entry from the browser route renders the page again.
+- **A call never waits on a call that waits for it.** When two calls would each wait for the other's acquisition, the later item acquires on its own, so the page may be fetched twice.
+- **Waiting costs time.** A request waiting for an identical acquisition that ends in a failure acquires on its own with only the time left of its deadline, so it may make fewer retries than an independent request.
+- T-399, T-412, T-437–438 and T-446 stay `partial` until the whole retrieval milestone run.

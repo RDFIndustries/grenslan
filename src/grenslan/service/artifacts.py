@@ -514,6 +514,8 @@ class ArtifactStore:
         """Records remembered after their bytes were removed: expired, corrupt, unavailable or released."""
         self._retiring: set[_Artifact] = set()
         """Records out of the live index whose file and bytes wait for their last reader."""
+        self._end_listeners: list[Callable[[str], None]] = []
+        """Called with an artifact's ID when it ends, however it ends."""
         self._sources: OrderedDict[tuple[Owner, str], str] = OrderedDict()
         self._application_bytes: Counter[str] = Counter()
         """Bytes held or being written, per application."""
@@ -860,13 +862,23 @@ class ArtifactStore:
                 del self._expired[artifact_id]
 
     def _discard(self, record: _Artifact) -> None:
-        """Take a live artifact out of the index; its file and bytes go once nobody is reading it."""
+        """Take a live artifact out of the index; its file and bytes go once nobody is reading it.
+
+        Every way a live artifact ends (expiry, release, revocation, a failed delivery check, shutdown) comes
+        through here, so each end listener hears of it once.
+        """
         if record.timer is not None:
             record.timer.cancel()
             record.timer = None
         del self._live[record.artifact_id]
         self._retiring.add(record)
         self._remove_unread(record)
+        for listener in self._end_listeners:
+            listener(record.artifact_id)
+
+    def add_end_listener(self, listener: Callable[[str], None]) -> None:
+        """Call ``listener`` with the ID of each live artifact that leaves the index, for whatever reason."""
+        self._end_listeners.append(listener)
 
     def _remove_unread(self, record: _Artifact) -> None:
         """Delete a retired artifact's file and release its bytes, once, when its last reader has gone."""

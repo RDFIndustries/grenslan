@@ -1,0 +1,279 @@
+"""The retrieval cache of ``web_open``: an index of kept answers (TC-062 Freshness, AD-379, AD-408, AD-409).
+
+An entry records the final wire item a call answered for one request, and
+the artifacts that item references. It holds no copy of their bytes: the
+artifacts stay in the artifact store, under its rules for scope, expiry,
+release and revocation, and an entry ends as soon as any of them does. The
+store reports each artifact that leaves its index to ``artifact_ended``, and
+a lookup also checks, through ``usable``, that every artifact can still be
+read by the caller.
+
+Entries are private to the exact context that made them: the key's
+``scope`` is the owner (application, user, agent and instance). ``scope`` is
+one field so that a wider scope can replace it without reshaping keys.
+
+An entry lasts at most ``lifetime_seconds`` from when it was stored, which
+is never longer than its artifacts live. At most ``max_entries`` are kept;
+storing one more drops the oldest. Everything is held in memory and lost on
+restart.
+
+Shared acquisition. While one request acquires a page live, an identical
+request (the same key) waits for it instead of starting its own: ``follow``
+finds the acquisition in flight, ``lead`` opens one. A waiting request in the
+leader's own call is answered as soon as the leader's item is (``share_in_call``);
+one in another call only once the leader's call has kept the item (``finish``).
+A wait that ends with None means the leader produced nothing shareable, and the
+waiter acquires on its own.
+"""
+
+from __future__ import annotations
+
+import collections
+import contextlib
+import dataclasses
+import time
+from collections import OrderedDict
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal
+
+import anyio
+
+from grenslan.config.retrieval_settings import retrieval_settings
+
+if TYPE_CHECKING:
+    from grenslan.config.provider_config import ProviderConfig
+    from grenslan.service.artifacts import ArtifactStore
+
+
+@dataclass(frozen=True, slots=True)
+class CacheKey:
+    """Everything about a request and its caller's authorization that can change what is acquired."""
+
+    scope: tuple[str | None, ...]
+    url: str
+    route: str
+    render: bool | None
+    representation: str
+    challenges: str
+    text_chars: int
+    may_render: bool
+    challenge_honored: bool
+    http_provider: str | None
+    browser_provider: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class CacheEntry:
+    """A kept answer: the item as answered, the artifacts it references and what revalidation needs.
+
+    ``stored_at`` is the cache clock's time when the entry was stored or last revalidated; ``store`` sets it.
+    ``etag`` and ``last_modified`` are the validators of the direct HTTP response the item was made from.
+    """
+
+    item: Mapping[str, Any]
+    artifact_ids: frozenset[str]
+    stored_at: float
+    etag: str | None
+    last_modified: str | None
+    no_store: bool
+    route_used: Literal["http", "browser"]
+
+
+class Flight:
+    """One live acquisition in flight, which identical requests wait for instead of acquiring again."""
+
+    def __init__(self, call_id: str) -> None:
+        self.call_id = call_id
+        self._in_call = anyio.Event()
+        self._in_call_entry: CacheEntry | None = None
+        self._done = anyio.Event()
+        self._entry: CacheEntry | None = None
+
+    async def wait(self, call_id: str) -> CacheEntry | None:
+        """The leader's answer for a request of call ``call_id``; None when there is nothing to share."""
+        if call_id == self.call_id:
+            await self._in_call.wait()
+            return self._in_call_entry
+        await self._done.wait()
+        return self._entry
+
+    def share_in_call(self, entry: CacheEntry | None) -> None:
+        """Answer the waiting requests of the leader's own call, once."""
+        if not self._in_call.is_set():
+            self._in_call_entry = entry
+            self._in_call.set()
+
+    def _end(self, entry: CacheEntry | None) -> None:
+        self.share_in_call(None)
+        self._entry = entry
+        self._done.set()
+
+
+class RetrievalCache:
+    def __init__(
+        self,
+        *,
+        max_entries: int,
+        reuse_seconds: float,
+        lifetime_seconds: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if max_entries < 1:
+            raise ValueError("max_entries must be at least 1; without a cache, hold none")
+        if reuse_seconds < 0 or lifetime_seconds <= 0:
+            raise ValueError("reuse_seconds must be nonnegative and lifetime_seconds positive")
+        self._max_entries = max_entries
+        self.reuse_seconds = reuse_seconds
+        self._lifetime = lifetime_seconds
+        self._clock = clock
+        self._entries: OrderedDict[CacheKey, CacheEntry] = OrderedDict()
+        self._by_artifact: dict[str, set[CacheKey]] = {}
+        self._flights: dict[CacheKey, Flight] = {}
+        # Per call ID, the leading calls its items wait for, counted.
+        self._waits: dict[str, collections.Counter[str]] = {}
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def lookup(
+        self,
+        key: CacheKey,
+        *,
+        max_age: float | None,
+        allow_no_store: bool,
+        usable: Callable[[str], bool],
+    ) -> CacheEntry | None:
+        """The entry for ``key`` when it is younger than ``max_age`` (any age when None) and every artifact is usable.
+
+        An entry past its lifetime, or with an artifact that is not usable, is dropped. A ``no_store`` entry is
+        answered only with ``allow_no_store``.
+        """
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        age = self._clock() - entry.stored_at
+        if age >= self._lifetime or not all(usable(artifact_id) for artifact_id in entry.artifact_ids):
+            self.drop(key)
+            return None
+        if max_age is not None and age > max_age:
+            return None
+        if entry.no_store and not allow_no_store:
+            return None
+        return entry
+
+    def store(self, key: CacheKey, entry: CacheEntry) -> None:
+        """Keep ``entry`` for ``key``, stamped now, replacing any entry for it.
+
+        When the table is full, the oldest entry of the context holding the most entries is dropped, so one context
+        filling the table pushes out its own entries rather than every other context's.
+        """
+        self.drop(key)
+        while len(self._entries) >= self._max_entries:
+            self.drop(self._evictable())
+        stamped = dataclasses.replace(entry, stored_at=self._clock())
+        self._entries[key] = stamped
+        for artifact_id in stamped.artifact_ids:
+            self._by_artifact.setdefault(artifact_id, set()).add(key)
+
+    def _evictable(self) -> CacheKey:
+        """The oldest entry of the context holding the most entries; between contexts holding as many, the oldest."""
+        held = collections.Counter(entry_key.scope for entry_key in self._entries)
+        most = max(held.values())
+        return next(entry_key for entry_key in self._entries if held[entry_key.scope] == most)
+
+    def touch(self, key: CacheKey) -> None:
+        """Count the entry for ``key`` as stored now, after a revalidation found it unchanged."""
+        entry = self._entries.get(key)
+        if entry is not None:
+            # Counted as kept now, so it is also dropped after the entries kept before it.
+            del self._entries[key]
+            self._entries[key] = dataclasses.replace(entry, stored_at=self._clock())
+
+    def drop(self, key: CacheKey) -> None:
+        entry = self._entries.pop(key, None)
+        if entry is None:
+            return
+        for artifact_id in entry.artifact_ids:
+            keys = self._by_artifact.get(artifact_id)
+            if keys is not None:
+                keys.discard(key)
+                if not keys:
+                    del self._by_artifact[artifact_id]
+
+    def follow(self, key: CacheKey) -> Flight | None:
+        """The acquisition in flight for ``key``, if any."""
+        return self._flights.get(key)
+
+    def lead(self, key: CacheKey, call_id: str) -> Flight | None:
+        """Open the acquisition for ``key`` led by call ``call_id``; None when one is already in flight."""
+        if key in self._flights:
+            return None
+        flight = Flight(call_id)
+        self._flights[key] = flight
+        return flight
+
+    def finish(self, key: CacheKey, flight: Flight, entry: CacheEntry | None) -> None:
+        """End ``flight``: every request still waiting for it gets ``entry``, which None leaves to acquire alone."""
+        if self._flights.get(key) is flight:
+            del self._flights[key]
+        flight._end(entry)
+
+    def closes_cycle(self, waiter: str, leader: str) -> bool:
+        """Whether call ``waiter`` waiting for call ``leader`` would wait for itself, directly or through others."""
+        if waiter == leader:
+            return False
+        seen: set[str] = set()
+        pending = [leader]
+        while pending:
+            current = pending.pop()
+            if current == waiter:
+                return True
+            if current not in seen:
+                seen.add(current)
+                pending.extend(self._waits.get(current, ()))
+        return False
+
+    @contextlib.contextmanager
+    def waiting(self, waiter: str, leader: str) -> Iterator[None]:
+        """Record that call ``waiter`` waits for call ``leader`` while the block runs; a call's own items are not."""
+        if waiter == leader:
+            yield
+            return
+        self._waits.setdefault(waiter, collections.Counter())[leader] += 1
+        try:
+            yield
+        finally:
+            waits = self._waits[waiter]
+            waits[leader] -= 1
+            if waits[leader] <= 0:
+                del waits[leader]
+            if not waits:
+                del self._waits[waiter]
+
+    def artifact_ended(self, artifact_id: str) -> None:
+        """Drop every entry that references ``artifact_id``, which has left the artifact store's index."""
+        for key in list(self._by_artifact.get(artifact_id, ())):
+            self.drop(key)
+
+
+def build_retrieval_cache(
+    config: ProviderConfig, artifacts: ArtifactStore, *, clock: Callable[[], float] = time.monotonic
+) -> RetrievalCache | None:
+    """The service's retrieval cache, told of every artifact that ends; None when ``retrieval.cache_max_entries``
+    is 0.
+
+    ``retrieval.reuse_ms`` bounds reuse by freshness ``default``; an entry never lasts longer than
+    ``cache.artifact_lifetime_ms``, the life of the artifacts it references.
+    """
+    settings = retrieval_settings(config)
+    if settings.cache_max_entries == 0:
+        return None
+    cache = RetrievalCache(
+        max_entries=settings.cache_max_entries,
+        reuse_seconds=settings.reuse_ms / 1000,
+        lifetime_seconds=int(config.data["cache"]["artifact_lifetime_ms"]) / 1000,
+        clock=clock,
+    )
+    artifacts.add_end_listener(cache.artifact_ended)
+    return cache

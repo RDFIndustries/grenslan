@@ -60,8 +60,8 @@ test = "tests/integration/browser/test_web_open_gates.py::test_a_challenge_wait_
 asserts = "a challenge wait the call's deadline ends before retrieval.challenge_wait_ms is never answered as content or as access_restricted: it fails with a retryable timeout, carries the challenge record, and publishes nothing"
 
 [[R-G03.negative]]
-test = "tests/integration/browser/test_web_open_gates.py::test_cache_only_and_revalidate_fetch_nothing_on_either_route"
-asserts = "cache_only on route: browser and revalidate on route: http fail unsupported_capability with no request to the source and no browser session"
+test = "tests/integration/browser/test_web_open_gates.py::test_cache_only_without_a_retained_copy_fetches_nothing_on_either_route"
+asserts = "cache_only with nothing retained fails not_found on route: http and route: browser with no request to the source and no browser session"
 
 [[R-G03.negative]]
 test = "tests/unit/retrieval/test_challenge_pages.py::test_ordinary_pages_are_never_challenges"
@@ -1000,13 +1000,73 @@ asserts = "two publications of identical bytes under one source receive distinct
 test = "tests/unit/service/test_browser_capture.py::test_two_observations_of_identical_bytes_get_distinct_capture_ids"
 asserts = "two observations of one page with identical DOM bytes get distinct capture IDs and artifact IDs under one source ID"
 
-[[R-G18.unverified]]
-ref = "T-437–438"
-reason = "the hit, revalidate, cache_only and fresh_independent outcomes of retrieved pages need web_open and its freshness modes (R08)"
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_cache_only_hit_and_miss_make_no_requests"
+asserts = "cache_only answers a retained copy or not_found without any request or render, on both routes"
 
-[[R-G18.unverified]]
-ref = "T-399"
-reason = "capture IDs are shown for published artifacts and browser observations; the producers that assign them to retrieved pages are web_open (R08) and browser_screenshot (R06)"
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_fresh_independent_never_reads_and_replaces"
+asserts = "fresh_independent always acquires live with a new capture ID even when an entry exists, and its answer replaces the entry"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_other_owner_misses_even_with_sharing_on"
+asserts = "another user, agent or instance never receives a retained answer, also with share_eligible_public_content on"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_key_fields_each_cause_a_miss"
+asserts = "a different route, render, representation, challenge choice, text allowance or render permission never reuses an answer"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_challenge_pass_entry_is_not_served_to_refuse_or_unpermitted"
+asserts = "a page taken through challenges: pass is never served to a request that refused, or to a caller without browser_challenge"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_no_store_page_is_not_reused_by_default_but_served_by_cache_only"
+asserts = "a response with Cache-Control: no-store is never reused by default"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_released_artifact_makes_the_next_open_live"
+asserts = "an answer whose artifact was released is never reused"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_expired_artifact_makes_the_next_open_live"
+asserts = "an answer whose artifact expired cannot be used, even by cache_only"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_failures_and_challenge_records_are_not_stored"
+asserts = "a failure or a challenge record is never kept for reuse"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_trimmed_item_is_not_stored"
+asserts = "an item the call trimmed to fit its output limit is never kept"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_revalidate_304_answers_revalidated_without_staging"
+asserts = "a 304 to a conditional request answers revalidated with the same capture and stages nothing; a hit and a revalidation are told apart"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_revalidate_without_validator_is_live_unconditional"
+asserts = "revalidate without a validator never claims a revalidation: it acquires live and records revalidation_unconditional"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_coalescing.py::test_leader_failure_is_not_copied_to_follower"
+asserts = "a waiting request never receives another request's failure; it acquires on its own"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_coalescing.py::test_follower_cancelled_leader_unaffected"
+asserts = "cancelling a waiting request never affects the acquisition it waited for"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_coalescing.py::test_other_owner_does_not_coalesce"
+asserts = "another owner's identical request never shares an acquisition"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_coalescing.py::test_fresh_independent_and_revalidate_never_coalesce"
+asserts = "fresh_independent and revalidate never share an acquisition"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_coalescing.py::test_unfit_call_stores_nothing_and_wakes_other_calls_to_fetch"
+asserts = "an acquisition whose call failed its output limit is never kept or shared; waiting calls acquire on their own"
 
 [R-G19]
 title = "Authorized artifact_get + HTTPS binary GET + applicable MCP resource reads return exact retained original/screenshot bytes; ID guessing/cross-context denied, no secret URLs; expire/corrupt/missing resource explicit, active authorized read protected from ordinary eviction; owner-only artifact_release hides the artifact on every path, lets a transfer in progress complete and repeats idempotently; an inline answer made after a release reports it released"

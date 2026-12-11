@@ -39,6 +39,8 @@ a challenge do not escalate, and the item's issue names ``render: false``.
 
 from __future__ import annotations
 
+import contextlib
+import copy
 import dataclasses
 import json
 import time
@@ -57,12 +59,14 @@ from grenslan.config.retrieval_settings import RetrievalSettings, retrieval_sett
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
+from grenslan.retrieval.cache_control import is_no_store
 from grenslan.retrieval.challenges import CHALLENGE_SIGNAL_HEADERS, body_may_hold_markers, detect_challenge
 from grenslan.retrieval.holds import OriginHolds
 from grenslan.retrieval.html_signals import HtmlSignals, inspect_html
 from grenslan.retrieval.invoke import RetrievalAnswer, retrieve
 from grenslan.retrieval.staging import RequestStaging
 from grenslan.retrieval.status import HOLD_STATUSES, REFUSED_BODY_STATUSES, http_status_issue
+from grenslan.search.cursors import owner_of
 from grenslan.service.artifacts import ArtifactStore, CaptureFacts
 from grenslan.service.browser_observation import DEFAULT_MAX_CHARS
 from grenslan.service.browser_sessions import (
@@ -77,6 +81,7 @@ from grenslan.service.browser_tools import BrowserScopes
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.execution import LEDGER, InvocationBudget, cancellation_outcome
 from grenslan.service.profiles import CHALLENGE_PERMISSION, RENDER_PERMISSION
+from grenslan.service.retrieval_cache import CacheEntry, CacheKey, Flight, RetrievalCache
 from grenslan.service.web_open_route import (
     CHALLENGE_STATUS_ISSUES,
     INVALID_RENDER,
@@ -137,6 +142,15 @@ class HttpItem:
     def complete(self) -> bool:
         result = self.answer.result
         return self.answer.outcome == "completed" and result is not None and result.complete
+
+    @property
+    def no_store(self) -> bool:
+        """Whether the response's ``Cache-Control`` carried ``no-store`` (TC-062 Freshness)."""
+        result = self.answer.result
+        if result is None:
+            return False
+        value = dict(result.safe_metadata).get("cache_control")
+        return is_no_store(value if isinstance(value, str) else None)
 
 
 def _unsupported(message: str) -> Issue:
@@ -205,30 +219,37 @@ async def open_http(
     settings: RetrievalSettings,
     wall: Callable[[], float] = time.time,
     origin_gate: pc.OriginGate | None = None,
+    conditional: tuple[str | None, str | None] = (None, None),
 ) -> HttpItem:
     """Acquire ``url`` over direct HTTP and inspect the staged original without publishing it.
 
-    ``cache_only`` and ``revalidate`` fail with ``unsupported_capability`` and
-    touch neither the network nor the provider. A representation other than
+    ``cache_only`` fails with ``unsupported_capability`` and touches neither
+    the network nor the provider: a retained copy is the handler's to answer. A representation other than
     ``original`` or ``metadata`` leaves the original in place and adds an
     ``unsupported_capability`` issue; nothing is decoded or extracted.
 
     ``origin_gate`` holds the origins this retrieval obeys (TC-062): the provider checks it before each attempt,
     and a final 429 or 503 with a usable Retry-After and no detected challenge marker holds its final URL's origin.
+    ``conditional`` is the ``ETag`` and ``Last-Modified`` of a retained copy, which the provider sends as
+    ``If-None-Match`` and ``If-Modified-Since``; a 304 answer is complete and has no original (TC-062 Freshness).
     """
     if representation not in _REPRESENTATIONS:
         raise ValueError("representation is not in the contract vocabulary")
     now = wall()
-    if freshness in ("cache_only", "revalidate"):
+    if freshness == "cache_only":
         answer = RetrievalAnswer(
             provider_id,
             "failed",
-            issues=[_unsupported(f"freshness {freshness} needs a retrieval cache, which is not available")],
+            issues=[_unsupported("the direct HTTP route does not serve retained copies")],
         )
         return HttpItem(answer, url, url, None, None, None, (), tuple(answer.issues), now, (), None, staging)
     seconds = max(0.0, budget[1].deadline - time.monotonic())
     request = pc.RetrievalRequest(
-        url=url, freshness=freshness, inspect_refused_bytes=settings.auto_render_inspect_bytes
+        url=url,
+        freshness=freshness,
+        inspect_refused_bytes=settings.auto_render_inspect_bytes,
+        conditional_etag=conditional[0],
+        conditional_modified_since=conditional[1],
     )
     answer = await retrieve(
         providers,
@@ -456,6 +477,15 @@ _RENDERED_TEXT = {"method": "rendered_text", "kind": "deterministic"}
 _PRESENTED = "The page presented an access challenge."
 _DECLINED = "the request set render: false"
 _UNSTARTED = Issue(IssueCode.TIMEOUT, "the item was not started before the call's deadline", retryable=True)
+# A revalidation that finds the page gone ends its retained answer (TC-062 Freshness).
+_GONE_STATUSES = frozenset({404, 410})
+# Recorded when ``revalidate`` could not check a retained answer conditionally and acquired the item live.
+REVALIDATION_UNCONDITIONAL = "revalidation_unconditional"
+# Recorded when an item was answered from an identical request's acquisition instead of its own.
+COALESCED = "coalesced"
+# What waiting for another request's acquisition answers when the item's deadline came first.
+_WAIT_ENDED = object()
+_NO_COPY = Issue(IssueCode.NOT_FOUND, "no retained copy of this page is available")
 _NO_ALLOWANCE = Issue(
     IssueCode.RESOURCE_LIMIT, "the call's download allowance was exhausted before the item started", retryable=False
 )
@@ -490,6 +520,57 @@ class _Call:
     http_provider: str | None
     browser: str | None
     text_chars: int
+    # Per item index: the cache key of an item that may be kept, and what its live acquisition left for the cache.
+    keys: dict[int, CacheKey] = field(default_factory=dict)
+    live: dict[int, _Live] = field(default_factory=dict)
+    # Per item index: the acquisition it leads, which identical requests wait for.
+    flights: dict[int, tuple[CacheKey, Flight]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class _Live:
+    """What one item's live acquisition leaves for the retrieval cache, besides its answer."""
+
+    route_used: Literal["http", "browser"]
+    no_store: bool
+    etag: str | None = None
+    last_modified: str | None = None
+    # Whether the answer's issues include the render's own text cut at the requested length.
+    length_cut: bool = False
+
+
+def _storable(item: Mapping[str, Any], *, length_cut: bool) -> bool:
+    """Whether a final wire item may be kept for reuse (TC-062 Freshness, What is kept).
+
+    It answered, references an artifact, is no challenge refusal, and has no retryable issue, no ``timeout`` and no
+    ``resource_limit`` other than its rendered text cut at the requested length. An item the call trimmed to fit its
+    output limit carries that trim's own ``resource_limit`` issue, so it is never kept.
+    """
+    retrieval = item.get("retrieval")
+    if item["status"] not in _ANSWERED or not retrieval or not retrieval.get("artifacts"):
+        return False
+    if CHALLENGE_NOT_CLEARED in retrieval["capture"].get("retrieval_conditions", ()):
+        return False
+    limits = 0
+    for issue in item["issues"]:
+        if issue.get("retryable") or issue["code"] == IssueCode.TIMEOUT.value:
+            return False
+        if issue["code"] == IssueCode.RESOURCE_LIMIT.value:
+            limits += 1
+    # The one resource_limit allowed is the render's text cut, which the render reports as such.
+    return limits <= (1 if length_cut else 0)
+
+
+def _live_http(http: HttpItem) -> _Live:
+    """What a direct HTTP acquisition leaves for the cache: its ``no-store`` and the validators revalidation uses."""
+    metadata = dict(http.answer.result.safe_metadata) if http.answer.result is not None else {}
+    etag, modified = metadata.get("etag"), metadata.get("last_modified")
+    return _Live(
+        "http",
+        http.no_store,
+        etag=etag if isinstance(etag, str) else None,
+        last_modified=modified if isinstance(modified, str) else None,
+    )
 
 
 def _failed(url: str, status: str, *issues: Issue) -> dict[str, Any]:
@@ -625,11 +706,13 @@ class WebOpenHandler:
         profile: frozenset[str],
         staging_root: Path | None = None,
         holds: OriginHolds | None = None,
+        cache: RetrievalCache | None = None,
     ) -> None:
         """``profile`` is the exposure profile, which must allow ``browser_render`` and ``browser_challenge`` as
         well as the caller holding them. ``staging_root`` is where each call's temporary originals are staged.
         ``holds`` are the service's origin holds (TC-062), shared with every other call; without them, no origin
-        is held."""
+        is held. ``cache`` is the service's retrieval cache (TC-062 Freshness); without it, ``cache_only`` and
+        ``revalidate`` fail ``unsupported_capability`` and nothing is reused."""
         self._providers = providers
         self._sessions = sessions
         self._artifacts = artifacts
@@ -639,6 +722,7 @@ class WebOpenHandler:
         self._profile = profile
         self._staging_root = staging_root
         self._origin_holds = holds
+        self._cache = cache
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         issues: list[Issue] = []
@@ -680,15 +764,18 @@ class WebOpenHandler:
                 report({"unit": "items", "processed": processed, "total": len(urls)})
 
         handle = LEDGER.open(budget)
+        made: list[_Call] = []
         try:
             async with RequestStaging(
                 max_temp_bytes=int(self._limits["max_temp_bytes"]), root=self._staging_root
             ) as staging:
                 call = self._call(invocation, (handle, budget), staging, execution)
+                made.append(call)
 
                 async def one(index: int, url: str) -> None:
                     try:
-                        answers[index] = await self._item(call, url)
+                        answers[index] = await self._item(call, index, url)
+                        self._share_in_call(call, index, answers[index])
                     finally:
                         slots.release()
                     progressed()
@@ -710,15 +797,24 @@ class WebOpenHandler:
 
                     group.start_soon(watch)
                     group.start_soon(batch)
+        except BaseException:
+            # Requests of other calls waiting for this call's acquisitions acquire on their own.
+            for made_call in made:
+                self._settle(made_call, None)
+            raise
         finally:
             LEDGER.close(handle)
+        outcome: ToolOutcome | None = None
         try:
-            return self._outcome(invocation, urls, answers, stop.reason, budget.output_bytes)
+            outcome = self._outcome(invocation, urls, answers, stop.reason, budget.output_bytes)
         except BaseException:
             # A result that cannot be built is never delivered, so the artifacts its items published could never
             # be fetched.
             self._release_all(invocation, [answer for answer in answers if answer is not None])
             raise
+        finally:
+            self._settle(made[0], outcome)
+        return outcome
 
     def _outcome(
         self,
@@ -777,9 +873,16 @@ class WebOpenHandler:
         return ToolOutcome(Status.FAILED, issues=[issue])
 
     def _release_all(self, invocation: Invocation, items: Sequence[Mapping[str, Any]]) -> None:
-        """Release every artifact ``items`` list."""
+        """Release every artifact ``items`` acquired live.
+
+        An item answered from the retrieval cache lists artifacts an earlier acquisition published, which that
+        acquisition's caller may already hold; they are left as they are.
+        """
         for item in items:
-            for artifact in item.get("retrieval", {}).get("artifacts", ()):
+            retrieval = item.get("retrieval", {})
+            if retrieval.get("capture", {}).get("cache_status", "live") != "live":
+                continue
+            for artifact in retrieval.get("artifacts", ()):
                 self._artifacts.release(invocation.context, str(artifact["artifact_id"]))
 
     def _requested(self, name: str, execution: Mapping[str, Any]) -> int:
@@ -847,25 +950,236 @@ class WebOpenHandler:
 
     # One item
 
-    async def _item(self, call: _Call, url: str) -> dict[str, Any]:
+    async def _item(self, call: _Call, index: int, url: str) -> dict[str, Any]:
+        """One item: from the retrieval cache when its freshness allows, otherwise acquired live (TC-062)."""
         budget = call.budget[1]
+        cache = self._cache
+        if cache is None and call.freshness in ("cache_only", "revalidate"):
+            # Without a retrieval cache, neither can be met; nothing is fetched or rendered (TC-062 Freshness).
+            message = f"freshness {call.freshness} needs a retrieval cache, which is not available"
+            return _failed(url, "failed", Issue(IssueCode.UNSUPPORTED_CAPABILITY, message))
+        key = self._key(call, url)
+        if cache is not None and call.freshness == "cache_only":
+            # Answered before the deadline and allowance are checked: it uses neither.
+            entry = cache.lookup(key, max_age=None, allow_no_store=True, usable=self._usable(call))
+            retained = self._hit(call, entry, "hit") if entry is not None else None
+            return retained if retained is not None else _failed(url, "failed", _NO_COPY)
         if time.monotonic() >= budget.deadline:
             return _failed(url, "timed_out", _UNSTARTED)
         if budget.remaining_download < 1:
             return _failed(url, "failed", _NO_ALLOWANCE)
-        if call.freshness in ("cache_only", "revalidate"):
-            # Without a retrieval cache, neither can be met; nothing is fetched or rendered (TC-062 Freshness).
-            message = f"freshness {call.freshness} needs a retrieval cache, which is not available"
-            return _failed(url, "failed", Issue(IssueCode.UNSUPPORTED_CAPABILITY, message))
+        if cache is not None and call.freshness == "default" and cache.reuse_seconds > 0:
+            entry = cache.lookup(key, max_age=cache.reuse_seconds, allow_no_store=False, usable=self._usable(call))
+            retained = self._hit(call, entry, "hit") if entry is not None else None
+            if retained is not None:
+                return retained
+            emptied: Flight | None = None
+            while (flight := cache.lead(key, call.invocation.request_id)) is None:
+                waited = cache.follow(key)
+                if waited is None:
+                    continue
+                if waited is emptied:
+                    # Its leader's call is still running but shared nothing: this item acquires on its own.
+                    break
+                if cache.closes_cycle(call.invocation.request_id, waited.call_id):
+                    # The leading call waits, directly or through others, for this one to end: waiting would hold
+                    # both until their deadlines, so this item acquires on its own.
+                    break
+                shared = await self._wait(call, waited)
+                if shared is _WAIT_ENDED:
+                    return _failed(url, "timed_out", _UNSTARTED)
+                if isinstance(shared, CacheEntry):
+                    answered = self._hit(call, shared, "hit", extra=(COALESCED,))
+                    if answered is not None:
+                        return answered
+                # The acquisition waited for left nothing to share: this item acquires on its own, or follows
+                # another identical request that started first.
+                emptied = waited
+            if flight is not None:
+                call.flights[index] = (key, flight)
+        extra: tuple[str, ...] = ()
+        if cache is not None and call.freshness == "revalidate":
+            entry = cache.lookup(key, max_age=None, allow_no_store=True, usable=self._usable(call))
+            if entry is not None:
+                if entry.route_used == "http" and (entry.etag or entry.last_modified) and call.http_provider:
+                    checked = await self._revalidate(call, index, url, key, entry)
+                    if checked is not None:
+                        return checked
+                elif entry.route_used == "browser" and call.browser is not None:
+                    # A render cannot be checked conditionally: it is rendered again, by the entry's route.
+                    call.keys[index] = key
+                    return await self._render(call, index, url, conditions=(REVALIDATION_UNCONDITIONAL,))
+                else:
+                    # No conditional check is possible: the item is acquired live and says so.
+                    extra = (REVALIDATION_UNCONDITIONAL,)
+        call.keys[index] = key
         choice = call.choice
         if isinstance(choice, Issue):
             return _failed(url, "failed", choice)
         if choice.route == "browser":
             conditions = (choice.condition,) if choice.condition is not None else ()
-            return await self._render(call, url, conditions=conditions)
-        return await self._over_http(call, url, choice)
+            return await self._render(call, index, url, conditions=(*conditions, *extra))
+        return await self._over_http(call, index, url, choice, extra=extra)
 
-    async def _over_http(self, call: _Call, url: str, choice: RouteChoice) -> dict[str, Any]:
+    async def _revalidate(
+        self, call: _Call, index: int, url: str, key: CacheKey, entry: CacheEntry
+    ) -> dict[str, Any] | None:
+        """Check a retained direct HTTP answer with one conditional request (TC-062 Freshness, revalidate).
+
+        A 304 answers the entry as ``revalidated`` and counts it as kept now; nothing is staged. Any other response
+        is a live acquisition, answered and kept as any other; a 404 or 410 also ends the entry first. None when
+        the page was unchanged but the retained copy can no longer be read: the item is then acquired as any other.
+        """
+        cache = self._cache
+        if cache is None or call.http_provider is None:
+            raise ValueError("a revalidation needs the retrieval cache and a direct HTTP provider")
+        own = call.choice if isinstance(call.choice, RouteChoice) and call.choice.route == "http" else None
+        choice = own or RouteChoice("http")
+        http = await open_http(
+            call.invocation,
+            self._providers,
+            call.http_provider,
+            url,
+            freshness="revalidate",
+            representation="original" if choice.issue is not None else call.representation,
+            budget=call.budget,
+            staging=call.staging,
+            settings=self._settings,
+            origin_gate=self._origin_holds,
+            conditional=(entry.etag, entry.last_modified),
+        )
+        result = http.answer.result
+        if http.status == 304 and http.complete and result is not None and not http.challenge:
+            discard_http(http)
+            item = self._hit(call, entry, "revalidated")
+            if item is None:
+                cache.drop(key)
+                return None
+            cache.touch(key)
+            item["retrieval"]["capture"]["revalidated_at"] = result.observed_at
+            return item
+        if http.status in _GONE_STATUSES:
+            # The page is gone: the retained answer ends, and the live answer may be kept in its place.
+            cache.drop(key)
+        call.keys[index] = key
+        return await self._after_http(call, index, url, choice, http, extra=())
+
+    # The retrieval cache
+
+    def _key(self, call: _Call, url: str) -> CacheKey:
+        """Everything about this item's request and its caller's standing that can change what is acquired."""
+        arguments = call.invocation.arguments
+        return CacheKey(
+            scope=owner_of(call.invocation.context),
+            url=url,
+            route=call.route,
+            render=arguments.get("render"),
+            representation=call.representation,
+            challenges=arguments.get("challenges", "refuse"),
+            text_chars=call.text_chars,
+            may_render=call.may_render,
+            challenge_honored=call.gate.honored,
+            http_provider=call.http_provider,
+            browser_provider=call.browser,
+        )
+
+    def _usable(self, call: _Call) -> Callable[[str], bool]:
+        """Whether the caller can still read an artifact: a kept answer is used only when all of its can be."""
+        context = call.invocation.context
+
+        def usable(artifact_id: str) -> bool:
+            artifact = self._artifacts.describe(context, artifact_id).artifact
+            return artifact is not None and artifact.get("availability") == "available"
+
+        return usable
+
+    def _hit(
+        self, call: _Call, entry: CacheEntry, status: Literal["hit", "revalidated"], *, extra: tuple[str, ...] = ()
+    ) -> dict[str, Any] | None:
+        """A kept answer as this item's: the same capture, now ``status``, with its artifacts' current state.
+
+        None when one of its artifacts can no longer be read, as after a release while the item waited: the answer
+        is then acquired live instead.
+        """
+        item = copy.deepcopy(dict(entry.item))
+        retrieval = item["retrieval"]
+        capture = retrieval["capture"]
+        capture["cache_status"] = status
+        if extra:
+            capture["retrieval_conditions"] = [*capture.get("retrieval_conditions", ()), *extra]
+        context = call.invocation.context
+        current = []
+        for artifact in retrieval["artifacts"]:
+            described = self._artifacts.describe(context, str(artifact["artifact_id"])).artifact
+            if described is None or described.get("availability") != "available":
+                return None
+            current.append(described)
+        retrieval["artifacts"] = current
+        return item
+
+    def _entry(self, call: _Call, index: int, item: Mapping[str, Any] | None) -> CacheEntry | None:
+        """The entry a live item makes, when it may be kept (TC-062 Freshness, What is kept)."""
+        live = call.live.get(index)
+        if live is None or item is None or not _storable(item, length_cut=live.length_cut):
+            return None
+        artifact_ids = frozenset(str(artifact["artifact_id"]) for artifact in item["retrieval"]["artifacts"])
+        return CacheEntry(
+            item=copy.deepcopy(dict(item)),
+            artifact_ids=artifact_ids,
+            stored_at=0.0,
+            etag=live.etag,
+            last_modified=live.last_modified,
+            no_store=live.no_store,
+            route_used=live.route_used,
+        )
+
+    def _share_in_call(self, call: _Call, index: int, item: Mapping[str, Any] | None) -> None:
+        """Answer the identical requests of this call that wait for item ``index``, as soon as it has answered."""
+        led = call.flights.get(index)
+        if led is not None:
+            entry = self._entry(call, index, item)
+            led[1].share_in_call(entry if entry is not None and not entry.no_store else None)
+
+    async def _wait(self, call: _Call, flight: Flight) -> CacheEntry | object | None:
+        """The answer of the acquisition ``flight``, or ``_WAIT_ENDED`` when this item's deadline comes first."""
+        remaining = call.budget[1].deadline - time.monotonic()
+        with anyio.move_on_after(max(0.0, remaining)), self._cache_waiting(call, flight):
+            return await flight.wait(call.invocation.request_id)
+        return _WAIT_ENDED
+
+    def _cache_waiting(self, call: _Call, flight: Flight) -> contextlib.AbstractContextManager[None]:
+        cache = self._cache
+        if cache is None:
+            raise ValueError("waiting for an acquisition needs the retrieval cache")
+        return cache.waiting(call.invocation.request_id, flight.call_id)
+
+    def _settle(self, call: _Call, outcome: ToolOutcome | None) -> None:
+        """Keep each live item of a built outcome that may be reused, and end every acquisition this call led.
+
+        An item is kept only from an outcome that was built with a result, after the output limit was applied. A
+        waiting request of another call gets the kept entry, unless its response carried ``no-store``; otherwise
+        it acquires on its own.
+        """
+        cache = self._cache
+        if cache is None:
+            return
+        kept: dict[int, CacheEntry] = {}
+        if outcome is not None and outcome.result is not None:
+            for index, item in enumerate(outcome.result["items"]):
+                key = call.keys.get(index)
+                entry = self._entry(call, index, item)
+                if key is not None and entry is not None:
+                    cache.store(key, entry)
+                    kept[index] = entry
+        for index, (key, flight) in call.flights.items():
+            entry = kept.get(index)
+            cache.finish(key, flight, entry if entry is not None and not entry.no_store else None)
+
+    # Live acquisition
+
+    async def _over_http(
+        self, call: _Call, index: int, url: str, choice: RouteChoice, *, extra: tuple[str, ...] = ()
+    ) -> dict[str, Any]:
         if call.http_provider is None:
             return _failed(url, "failed", _NO_HTTP)
         # An image item left on HTTP reports why it was not rendered, once, in place of the generic issue.
@@ -882,16 +1196,23 @@ class WebOpenHandler:
             settings=self._settings,
             origin_gate=self._origin_holds,
         )
+        return await self._after_http(call, index, url, choice, http, extra=extra)
+
+    async def _after_http(
+        self, call: _Call, index: int, url: str, choice: RouteChoice, http: HttpItem, *, extra: tuple[str, ...]
+    ) -> dict[str, Any]:
+        """Answer a live direct HTTP result: escalate it, refuse its challenge, or keep it with ``extra`` conditions."""
         if choice.issue is not None and http.complete and not http.challenge:
             http.issues = (*http.issues, choice.issue)
         decision = self._decide(call, http) if call.route == "auto" else Stay()
         if isinstance(decision, Escalate):
-            return await self._escalate(call, url, http, decision)
+            return await self._escalate(call, index, url, http, decision, extra=extra)
         if http.challenge:
             return self._challenge_failure(call, http, decision)
         if decision.issue is not None:
             http.issues = (*http.issues, decision.issue)
-        return await keep_http(http, artifacts=self._artifacts, invocation=call.invocation)
+        call.live[index] = _live_http(http)
+        return await keep_http(http, artifacts=self._artifacts, invocation=call.invocation, conditions=extra)
 
     def _decide(self, call: _Call, http: HttpItem) -> Escalate | Stay:
         """The auto rule over the HTTP result.
@@ -946,7 +1267,9 @@ class WebOpenHandler:
         issue = Issue(IssueCode.ACCESS_RESTRICTED, _PRESENTED)
         return challenge_failure_item(http, artifacts=self._artifacts, invocation=call.invocation, issue=issue)
 
-    async def _escalate(self, call: _Call, url: str, http: HttpItem, decision: Escalate) -> dict[str, Any]:
+    async def _escalate(
+        self, call: _Call, index: int, url: str, http: HttpItem, decision: Escalate, *, extra: tuple[str, ...] = ()
+    ) -> dict[str, Any]:
         """Discard the HTTP attempt and render instead; a challenge escalation keeps its HTTP challenge record."""
         challenged = decision.clause == "challenge"
         record: dict[str, Any] | None = None
@@ -959,11 +1282,14 @@ class WebOpenHandler:
             record = failure["retrieval"]
         else:
             discard_http(http)
-        return await self._render(call, url, conditions=(decision.condition,), challenge_seen=challenged, record=record)
+        return await self._render(
+            call, index, url, conditions=(decision.condition, *extra), challenge_seen=challenged, record=record
+        )
 
     async def _render(
         self,
         call: _Call,
+        index: int,
         url: str,
         *,
         conditions: tuple[str, ...],
@@ -991,6 +1317,7 @@ class WebOpenHandler:
             challenge_seen=challenge_seen,
             origin_gate=self._origin_holds,
         )
+        call.live[index] = _Live("browser", answer.no_store, length_cut=answer.length_cut)
         return self._render_item(call, url, answer, record)
 
     @staticmethod

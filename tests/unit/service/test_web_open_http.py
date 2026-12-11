@@ -49,6 +49,7 @@ from grenslan.retrieval.staging import RequestStaging
 from grenslan.service.dispatch import Invocation
 from grenslan.service.execution import LEDGER, InvocationBudget
 from grenslan.service.profiles import profile_tools
+from grenslan.service.retrieval_cache import build_retrieval_cache
 from grenslan.service.web_open import (
     HttpItem,
     WebOpenHandler,
@@ -248,17 +249,16 @@ async def test_metadata_representation_is_satisfied_by_the_original(opened: Open
     assert item["status"] == "completed"
 
 
-@pytest.mark.parametrize("freshness", ["cache_only", "revalidate"])
-async def test_cache_only_and_revalidate_fail_without_network(opened: Opened, freshness: str) -> None:
+async def test_cache_only_fails_without_network(opened: Opened) -> None:
     calls: list[RetrievalRequest] = []
-    http = await opened.open(_serve(calls=calls), freshness=freshness)
+    http = await opened.open(_serve(calls=calls), freshness="cache_only")
     assert calls == []
     item = await opened.keep(http)
     assert item["status"] == "failed"
     assert [i["code"] for i in item["issues"]] == ["unsupported_capability"]
 
 
-@pytest.mark.parametrize("freshness", ["default", "fresh_independent"])
+@pytest.mark.parametrize("freshness", ["default", "fresh_independent", "revalidate"])
 async def test_default_and_fresh_independent_fetch_live(opened: Opened, freshness: str) -> None:
     calls: list[RetrievalRequest] = []
     await opened.open(_serve(calls=calls), freshness=freshness)
@@ -887,6 +887,7 @@ async def _origin_handler(
     max_retries: int,
     retrieval: dict[str, Any] | None = None,
     hosts: tuple[str, ...] = ("origin.test",),
+    cached: bool = False,
 ) -> AsyncIterator[WebOpenHandler]:
     behaviour = _direct(port, hosts)
 
@@ -930,6 +931,7 @@ async def _origin_handler(
             profile=profile_tools("full"),
             staging_root=tmp_path,
             holds=holds,
+            cache=build_retrieval_cache(config, harness.store) if cached else None,
         )
     finally:
         try:
@@ -1044,3 +1046,33 @@ async def test_another_origin_is_not_held(tmp_path: Path) -> None:
     assert elapsed < 2.0
     assert item["status"] == "completed"
     assert "origin_hold_waited" not in _item_conditions(item)
+
+
+@pytest.mark.parametrize(("metadata", "expected"), [((("cache_control", "private, no-store"),), True), ((), False)])
+async def test_an_item_carries_the_response_no_store_directive(
+    opened: Opened, metadata: tuple[tuple[str, Any], ...], expected: bool
+) -> None:
+    http = await opened.open(_serve(metadata=metadata))
+    assert http.no_store is expected
+    await opened.keep(http)
+
+
+async def test_a_revalidation_waits_out_its_origin_s_hold(tmp_path: Path) -> None:
+    holds = _holds()
+    page = _Timed(
+        (200, [("Content-Type", "text/plain"), ("ETag", '"v1"')], b"the page"),
+        (304, [("ETag", '"v1"')], b""),
+    )
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/limited"] = (429, [("Retry-After", "1")], b"slow down")
+        origin.routes.generated["/page"] = page
+        base = f"http://origin.test:{origin.port}"
+        async with _origin_handler(tmp_path, origin.port, holds, max_retries=0, cached=True) as handler:
+            (first,) = await _call(handler, url=f"{base}/page")
+            await _call(handler, url=f"{base}/limited")
+            hold_end = time.monotonic() + holds.remaining_s(f"{base}/page")
+            (checked,) = await _call(handler, url=f"{base}/page", freshness="revalidate")
+    assert _capture(checked)["cache_status"] == "revalidated"
+    assert _capture(checked)["capture_id"] == _capture(first)["capture_id"]
+    assert len(page.arrivals) == 2
+    assert page.arrivals[1] >= hold_end - 0.05

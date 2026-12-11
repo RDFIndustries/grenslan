@@ -88,6 +88,7 @@ from grenslan.service.dispatch import ToolDispatcher, ToolHandler
 from grenslan.service.operation_tools import OperationCancelHandler, OperationResultsHandler, OperationStatusHandler
 from grenslan.service.operations import OperationStore
 from grenslan.service.profiles import AUTHENTICATE_PERMISSION
+from grenslan.service.retrieval_cache import build_retrieval_cache
 from grenslan.service.web_open import WebOpenHandler
 
 DEFAULT_SERVICE_CONFIG = Path("/etc/grenslan/service.yaml")
@@ -311,6 +312,7 @@ async def run_service(
                     config=validated.providers,
                     profile=profile,
                     holds=origin_holds(retrieval_settings(validated.providers)),
+                    cache=build_retrieval_cache(validated.providers, artifacts),
                 ),
                 "operation_status": OperationStatusHandler(operations),
                 "operation_results": OperationResultsHandler(operations),

@@ -755,6 +755,11 @@
             "supplied"
           ]
         },
+        "revalidated_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When a revalidation last found a retained capture unchanged (TC-062 Freshness); present only with cache_status revalidated."
+        },
         "retrieval_conditions": {
           "type": "array",
           "items": {

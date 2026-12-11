@@ -171,6 +171,7 @@ from grenslan.providers.contract import (
     StagedResource,
 )
 from grenslan.providers.effects import Allowed, decode_effect_handle
+from grenslan.retrieval.cache_control import is_no_store
 from grenslan.retrieval.challenges import signal_header_values
 from grenslan.retrieval.status import parse_retry_after_ms
 from grenslan.search.urls import MAX_URL_CHARS
@@ -1088,21 +1089,24 @@ def _status_facts(response: Any) -> tuple[int | None, int | None]:
     return status, parse_retry_after_ms(headers, now=datetime.now(UTC))
 
 
-async def _signal_headers(response: Any, wait_s: float) -> tuple[tuple[str, str], ...]:
-    """The challenge signal headers of a navigation's document response, repeated headers included.
+async def _document_headers(response: Any, wait_s: float) -> tuple[tuple[tuple[str, str], ...], bool]:
+    """The challenge signal headers of a navigation's document response, and whether it carried ``no-store``.
 
     ``headers_array()`` lists every header line, where ``headers`` joins repeated lines into one value, so a marker in
-    any line is seen. It may wait for the raw headers, so the wait is bounded by ``wait_s``. The result is empty when
-    there was no response or the headers cannot be read in time.
+    any line is seen, and every ``Cache-Control`` line is read for ``no-store``. It may wait for the raw headers, so
+    the wait is bounded by ``wait_s``. The result is no headers and no ``no-store`` when there was no response or the
+    headers cannot be read in time.
     """
     if response is None:
-        return ()
+        return (), False
     try:
         entries = await asyncio.wait_for(response.headers_array(), timeout=max(0.0, wait_s))
         pairs = [(entry["name"], entry["value"]) for entry in entries]
-        return signal_header_values([pair for pair in pairs if isinstance(pair[0], str) and isinstance(pair[1], str)])
-    except Exception:  # noqa: BLE001 - headers that cannot be read leave the signal headers empty
-        return ()
+        pairs = [pair for pair in pairs if isinstance(pair[0], str) and isinstance(pair[1], str)]
+    except Exception:  # noqa: BLE001 - headers that cannot be read report neither signal headers nor no-store
+        return (), False
+    no_store = any(name.lower() == "cache-control" and is_no_store(value) for name, value in pairs)
+    return signal_header_values(pairs), no_store
 
 
 async def _close_quietly(page: Page) -> None:
@@ -1747,9 +1751,9 @@ class PlaywrightController:
         # the longer one.
         document = _page_document([response, *hops.documents], url)
         http_status, retry_after_ms = _status_facts(document)
-        title, signal_headers = await asyncio.gather(
+        title, (signal_headers, no_store) = await asyncio.gather(
             self._title(page, end),
-            _signal_headers(document, min(SIGNAL_HEADERS_WAIT_S, end - time.monotonic())),
+            _document_headers(document, min(SIGNAL_HEADERS_WAIT_S, end - time.monotonic())),
         )
         await self._settle_popups(handle, end)
         popup = handle in self._popups
@@ -1768,6 +1772,7 @@ class PlaywrightController:
             http_status=http_status,
             retry_after_ms=retry_after_ms,
             signal_headers=signal_headers,
+            no_store=no_store,
         )
         return ProviderResult("partial" if issues else "completed", state, tuple(issues))
 

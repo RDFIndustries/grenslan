@@ -56,6 +56,7 @@ from grenslan.service.execution import LEDGER, BudgetExhausted, CancelReason
 from grenslan.service.operation_tools import OperationCancelHandler, OperationResultsHandler, OperationStatusHandler
 from grenslan.service.operations import OperationStore, Reach
 from grenslan.service.profiles import CHALLENGE_PERMISSION, RENDER_PERMISSION, profile_tools
+from grenslan.service.retrieval_cache import build_retrieval_cache
 from grenslan.service.web_open import WebOpenHandler
 
 from fixture_providers import (
@@ -151,6 +152,8 @@ class Page:
     prefix: bytes | None = None
     conditions: tuple[str, ...] = ()
     retry_after_ms: int | None = None
+    # Answer a conditional request 304 with no body, as an unchanged page.
+    not_modified: bool = False
 
 
 @dataclass
@@ -159,6 +162,8 @@ class Site:
 
     pages: dict[str, Page] = field(default_factory=dict)
     requested: list[str] = field(default_factory=list)
+    # The (If-None-Match, If-Modified-Since) values of every request, None where absent.
+    conditionals: list[tuple[str | None, str | None]] = field(default_factory=list)
     inspect_bytes: list[int | None] = field(default_factory=list)
     finished: list[str] = field(default_factory=list)
     running: int = 0
@@ -168,6 +173,7 @@ class Site:
         self, request: pc.RetrievalRequest, context: pc.ProviderExecutionContext
     ) -> pc.ProviderResult[pc.RetrievalResult]:
         self.requested.append(request.url)
+        self.conditionals.append((request.conditional_etag, request.conditional_modified_since))
         self.inspect_bytes.append(request.inspect_refused_bytes)
         self.running += 1
         self.most = max(self.most, self.running)
@@ -177,6 +183,18 @@ class Site:
                 await page.gate.wait()
             if page.delay:
                 await asyncio.sleep(page.delay)
+            conditional = request.conditional_etag is not None or request.conditional_modified_since is not None
+            if page.not_modified and conditional:
+                unchanged = pc.RetrievalResult(
+                    requested_url=request.url,
+                    final_url=request.url,
+                    observed_at="2026-12-07T12:30:00.000Z",
+                    http_status=304,
+                    complete=True,
+                    original=None,
+                    safe_metadata=page.metadata,
+                )
+                return pc.ProviderResult("completed", unchanged)
             original = None
             if page.body is not None:
                 try:
@@ -231,9 +249,16 @@ def _registry(browser: FakeBrowser, site: Site) -> ImplementationRegistry:
 
 
 def provider_config(
-    browser: FakeBrowser, site: Site, *, retrieval: Mapping[str, Any] | None = None, with_browser: bool = True
+    browser: FakeBrowser,
+    site: Site,
+    *,
+    retrieval: Mapping[str, Any] | None = None,
+    with_browser: bool = True,
+    cache: Mapping[str, Any] | None = None,
 ) -> ProviderConfig:
     data = copy.deepcopy(browser_config({PROVIDER: browser_settings()} if with_browser else {}))
+    if cache is not None:
+        data["cache"].update(cache)
     data["providers"][DIRECT] = {
         "family": "retrieval",
         "implementation": FIXTURE_RETRIEVAL_IMPLEMENTATION,
@@ -289,10 +314,14 @@ async def rig(
     with_browser: bool = True,
     reach: Reach | None = None,
     holds: OriginHolds | None = None,
+    cached: bool = False,
+    cache_clock: Callable[[], float] = time.monotonic,
+    cache_settings: Mapping[str, Any] | None = None,
 ) -> AsyncIterator[Rig]:
+    """A ``web_open`` handler over fixture providers; with ``cached``, it keeps a retrieval cache on ``cache_clock``."""
     browser = PageBrowser()
     site = Site()
-    config = provider_config(browser, site, retrieval=retrieval, with_browser=with_browser)
+    config = provider_config(browser, site, retrieval=retrieval, with_browser=with_browser, cache=cache_settings)
     providers = await ProviderSet.start(config, _registry(browser, site), resolver=system_resolver)
     (tmp_path / "artifacts").mkdir()
     artifacts = make_harness(tmp_path / "artifacts", authority=reach)
@@ -306,6 +335,7 @@ async def rig(
         profile=profile_tools(profile),
         staging_root=tmp_path,
         holds=holds,
+        cache=build_retrieval_cache(config, artifacts.store, clock=cache_clock) if cached else None,
     )
     try:
         yield Rig(browser, site, sessions, artifacts, handler, providers)

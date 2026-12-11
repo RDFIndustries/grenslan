@@ -1541,13 +1541,13 @@ async def test_navigate_without_a_document_response_reports_no_signal_headers() 
 async def test_navigate_with_unreadable_headers_reports_no_signal_headers() -> None:
     response = FakeResponse(403, {"cf-mitigated": "challenge"})
     response.lines = None
-    assert await controller_module._signal_headers(response, 0.5) == ()
+    assert await controller_module._document_headers(response, 0.5) == ((), False)
 
 
 async def test_a_repeated_signal_header_reports_the_marked_value() -> None:
     response = FakeResponse(403)
     response.lines = [("cf-mitigated", "other"), ("CF-Mitigated", "challenge")]
-    assert await controller_module._signal_headers(response, 0.5) == (("cf-mitigated", "challenge"),)
+    assert await controller_module._document_headers(response, 0.5) == ((("cf-mitigated", "challenge"),), False)
 
 
 async def test_a_slow_header_read_reports_no_signal_headers() -> None:
@@ -1556,7 +1556,7 @@ async def test_a_slow_header_read_reports_no_signal_headers() -> None:
             await asyncio.sleep(5)
             return []
 
-    assert await controller_module._signal_headers(Slow(403), 0.01) == ()
+    assert await controller_module._document_headers(Slow(403), 0.01) == ((), False)
 
 
 async def test_selector_readiness_polls_the_fixed_function_with_the_selector_as_argument() -> None:
@@ -3739,3 +3739,29 @@ async def test_a_frame_whose_extraction_hangs_is_named_and_leaves_the_observatio
     assert result.value is not None
     assert result.value.text == "One\nNext\nGo"
     assert took < 2.8
+
+
+async def test_navigate_reports_a_no_store_document_response() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = 200
+    page.response_lines = [("Cache-Control", "private"), ("cache-control", "No-Store")]
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert result.value.no_store is True
+
+
+async def test_navigate_without_no_store_reports_false() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = 200
+    page.response_headers = {"cache-control": "max-age=60"}
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert result.value.no_store is False
+
+
+async def test_unreadable_headers_report_no_no_store() -> None:
+    response = FakeResponse(200, {"cache-control": "no-store"})
+    response.lines = None
+    assert await controller_module._document_headers(response, 0.5) == ((), False)

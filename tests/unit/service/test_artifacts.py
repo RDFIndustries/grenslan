@@ -1404,3 +1404,36 @@ async def test_record_metadata_refuses_another_owner_s_and_a_released_artifact(h
     harness.store.release(APP_A, artifact_id)
     assert harness.store.record_metadata(APP_A, artifact_id, {"description": "x"}) is None
     assert harness.store.record_metadata(APP_A, "art_unknown", {"description": "x"}) is None
+
+
+async def _listened(harness: Harness) -> tuple[str, list[str]]:
+    ended: list[str] = []
+    harness.store.add_end_listener(ended.append)
+    artifact_id = artifact_of(await publish(harness, b"listened"))["artifact_id"]
+    assert isinstance(artifact_id, str)
+    return artifact_id, ended
+
+
+async def test_released_artifact_notifies_listener(harness: Harness) -> None:
+    artifact_id, ended = await _listened(harness)
+    released(harness.store.release(APP_A, artifact_id))
+    assert ended == [artifact_id]
+    harness.store.release(APP_A, artifact_id)
+    assert ended == [artifact_id]
+
+
+async def test_expired_artifact_notifies_listener(harness: Harness) -> None:
+    artifact_id, ended = await _listened(harness)
+    harness.clock.advance(LIFETIME_SECONDS)
+    harness.store.expire()
+    assert ended == [artifact_id]
+
+
+async def test_recheck_discard_notifies_listener(harness: Harness) -> None:
+    harness.reach.reaching = {("principal-a", owner_of(APP_A))}
+    artifact_id, ended = await _listened(harness)
+    harness.reach.replace()
+    assert ended == []
+    harness.reach.reaching = set()
+    harness.reach.replace()
+    assert ended == [artifact_id]

@@ -578,6 +578,8 @@ class BrowserPage:
     signal_headers: tuple[tuple[str, str], ...] = ()
     # How many background writes (TC-059) the write guard refused since the session's previous result.
     background_writes_refused: int = 0
+    # Whether the Cache-Control of the page's own document response contains the no-store directive.
+    no_store: bool = False
 
     def __post_init__(self) -> None:
         # A bool is refused by the range: True and False are 1 and 0.
@@ -587,6 +589,8 @@ class BrowserPage:
             raise ValueError("retry_after_ms must be nonnegative")
         if isinstance(self.background_writes_refused, bool) or self.background_writes_refused < 0:
             raise ValueError("background_writes_refused must be a nonnegative count")
+        if not isinstance(self.no_store, bool):
+            raise ValueError("no_store must be a bool")
         if not all(
             isinstance(pair, tuple) and len(pair) == 2 and isinstance(pair[0], str) for pair in self.signal_headers
         ):
