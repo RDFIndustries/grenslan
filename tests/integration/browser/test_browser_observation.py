@@ -373,6 +373,35 @@ def test_open_shadow_text_is_read_in_place_and_slotted_text_once() -> None:
     assert "color" not in text
 
 
+CONTENTS_PAGE = b"""<!doctype html><html lang="en"><title>contents</title><body>
+<div style="display: contents"><p>Wrapper text</p><x-time id="time"></x-time></div>
+<section style="display: contents"><p>Apart text</p></section>
+<x-lit id="lit"><span>Lit slotted</span></x-lit>
+<x-empty id="empty"></x-empty>
+<div style="display: contents; visibility: hidden"><p>Invisible text</p></div>
+<script>
+time.attachShadow({mode: "open"}).innerHTML = "Shadow time";
+lit.attachShadow({mode: "open"}).innerHTML =
+  "<style>:host { display: contents }</style><div>Lit shadow <slot></slot></div>";
+empty.attachShadow({mode: "open"}).innerHTML = "<div>Before <slot>fallback words</slot> after</div>";
+</script></body>"""
+
+
+def test_display_contents_and_slot_fallback_text_are_read_beside_open_shadow_roots() -> None:
+    """Elements with ``display: contents`` have no box of their own but show their content, and a slot with nothing
+    assigned shows its fallback content, so their text is read on a page with open shadow roots."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, CONTENTS_PAGE)
+
+    result = in_lab(scenario)
+    assert (result["outcome"], result["codes"]) == ("completed", [])
+    text = result["observation"].text
+    for words in ("Wrapper text", "Shadow time", "Apart text", "Lit shadow Lit slotted", "Before fallback words after"):
+        assert words in text, (words, text)
+    assert "Invisible text" not in text
+
+
 def test_headings_and_links_in_open_shadow_roots_are_read_and_elements_are_not() -> None:
     async def scenario(lab: Lab) -> dict[str, Any]:
         return await observe(lab, SHADOW_PAGE)

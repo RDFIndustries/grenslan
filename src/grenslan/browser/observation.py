@@ -298,7 +298,7 @@ __FACT_HELPERS__  const INPUT_ROLES = {
   const found = findHosts();
   // Every node on the composed path from an open shadow host up to the document: their content is read by walking
   // the composed tree. Elsewhere in the light tree the browser's own innerText is used, so a page without open
-  // shadow roots reads exactly as before.
+  // shadow roots is read entirely through innerText.
   const onPath = new Set();
   for (const host of found.hosts) {
     for (let node = host; node !== null && !onPath.has(node); node = node.parentNode || node.host || null) {
@@ -328,11 +328,16 @@ __FACT_HELPERS__  const INPUT_ROLES = {
     return false;
   };
   const shown = (el) => el.checkVisibility({ visibilityProperty: true });
+  // An element with display: contents (a slot's default) has no box, so checkVisibility is false for it although its
+  // content is shown: it is walked through, its children judged on their own, and text directly in it is shown when
+  // its computed visibility is.
+  const boxless = (el) => getComputedStyle(el).display === "contents";
+  const textShown = (parent) => (boxless(parent) ? getComputedStyle(parent).visibility === "visible" : shown(parent));
   const composedText = (node) => {
     if (!step()) return "";
     if (node.nodeType === Node.TEXT_NODE) {
       const parent = node.parentElement;
-      if (parent !== null && !shown(parent)) return "";
+      if (parent !== null && !textShown(parent)) return "";
       return node.data.replace(/\\s+/g, " ");
     }
     if (node.nodeType !== Node.ELEMENT_NODE) {
@@ -341,11 +346,12 @@ __FACT_HELPERS__  const INPUT_ROLES = {
         : "";
     }
     if (node.localName === "br") return "\\n";
-    if (!(node instanceof HTMLSlotElement) && !shown(node)) return "";
+    const through = node instanceof HTMLSlotElement || boxless(node);
+    if (!through && !shown(node)) return "";
     const display = getComputedStyle(node).display;
     const block = !display.startsWith("inline") && display !== "contents";
     let inner;
-    if (!onPath.has(node) && !inShadow(node) && !(node instanceof HTMLSlotElement)) {
+    if (!onPath.has(node) && !inShadow(node) && !through) {
       inner = typeof node.innerText === "string" ? node.innerText : "";
     } else {
       inner = composedChildren(node).map(composedText).join("");
@@ -526,7 +532,7 @@ PROBE_READ_SCRIPT = "function () { return this.read(); }"
 # ``start``, one fewer when the slice would end inside a surrogate pair, and says where the next slice starts.
 # The DOM is serialized with the open shadow roots a bounded search finds (the extraction's search: child nodes of
 # every kind, into open shadow roots, at most OPEN_SHADOW_SEARCH_MAX_NODES nodes) as declarative shadow DOM; a
-# document without any is serialized as its outerHTML, exactly as before.
+# document without any is serialized as its outerHTML.
 DOM_SERIALIZE_SCRIPT = (
     """function () {
   const root = document.documentElement;

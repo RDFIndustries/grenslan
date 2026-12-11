@@ -687,7 +687,8 @@ class _Held:
     Each output is accepted once, under its own media type, except that each ``text/html`` after the first is the
     DOM of one of the page's frames, at most ``MAX_FRAME_DOMS`` of them. The outputs of the ``counted`` media types,
     the ones the render will publish and charge, are accepted only while they stay within ``allowance`` bytes
-    together; a larger one is refused and sets ``over``. The provider's chunks are always closed.
+    together; a larger one is refused and sets ``over``, except a frame's DOM, which is refused alone and counted in
+    ``frames_over``. The provider's chunks are always closed.
     """
 
     def __init__(self, allowance: int, counted: frozenset[str]) -> None:
@@ -698,6 +699,7 @@ class _Held:
         self._frames = 0
         self._size = 0
         self.over = False
+        self.frames_over = 0
 
     def read(self, resource: pc.InputResource) -> AsyncIterator[bytes]:
         raise PermissionError("renders have no input resources")
@@ -717,7 +719,10 @@ class _Held:
                 if counted:
                     size += len(chunk)
                 if size > self._allowance:
-                    self.over = True
+                    if frame:
+                        self.frames_over += 1
+                    else:
+                        self.over = True
                     raise StagingRefused("the output is larger than the call's remaining download allowance")
                 pieces.append(chunk)
         finally:
@@ -2354,7 +2359,8 @@ class BrowserSessionStore:
             if output in outputs and (data := seen.held.output(seen.observed.staged, media_type)) is not None
         ]
         # The frames' DOMs are published with the page's, after it, and only with it.
-        frame_doms = seen.held.frame_outputs(seen.observed.staged) if any(item[0] == "dom" for item in held) else ()
+        page_dom = any(item[0] == "dom" for item in held)
+        frame_doms = seen.held.frame_outputs(seen.observed.staged) if page_dom else ()
         try:
             budget.charge_download(sum(len(data) for _, _, data in held) + sum(len(data) for _, data in frame_doms))
         except BudgetExhausted:
@@ -2401,6 +2407,16 @@ class BrowserSessionStore:
             # Nothing was published; the capture still records the observation any text comes from.
             capture = self._bare_capture(invocation, session, url, seen, conditions)
         issues = navigation_issues + seen.issues + unkept
+        if page_dom and seen.held.frames_over:
+            over = seen.held.frames_over
+            words = "the DOM of 1 frame was" if over == 1 else f"the DOMs of {over} frames were"
+            issues += (
+                Issue(
+                    IssueCode.RESOURCE_LIMIT,
+                    f"{words} larger than the call's remaining download allowance",
+                    retryable=False,
+                ),
+            )
         text: str | None = None
         text_cut = False
         frames: tuple[FrameView, ...] = ()

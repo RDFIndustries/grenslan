@@ -578,7 +578,7 @@ class FakeCdp:
             info = {"targetId": "MAIN", "type": "page", "title": "", "url": page.url, "attached": True}
             return {"targetInfo": info}
         if method == "Page.createIsolatedWorld":
-            return {"executionContextId": 7}
+            return {"executionContextId": page.frame_worlds.get(params["frameId"], 7)}
         if method == "Runtime.callFunctionOn":
             declaration = params["functionDeclaration"]
             if declaration == TITLE_SCRIPT:
@@ -592,7 +592,9 @@ class FakeCdp:
                 limit = params["arguments"][0]["value"]
                 return {"result": {"type": "string", "value": page.title_text[:limit]}}
             if declaration == FRAME_PLACE_SCRIPT:
-                place = {"path": [], "url": page.url, "error": False, "shown": []}
+                place = page.frame_places.get(
+                    params["executionContextId"], {"path": [], "url": page.url, "error": False, "shown": []}
+                )
                 return {"result": {"type": "object", "value": place}}
             if declaration == DOM_SERIALIZE_SCRIPT:
                 page.dom_calls.append("serialize")
@@ -616,6 +618,8 @@ class FakeCdp:
                 start, stop = (argument["value"] for argument in params["arguments"])
                 return {"result": {"type": "object", "value": slice_of(page.dom_html, start, stop)}}
             if "executionContextId" in params:
+                if params["executionContextId"] in page.hanging_worlds:
+                    await asyncio.Event().wait()
                 if page.script_error:
                     return {"result": {"type": "object"}, "exceptionDetails": {"text": "Uncaught secret page text"}}
                 return {"result": {"type": "object", "objectId": "extracted"}}
@@ -696,6 +700,11 @@ class ScriptedPage:
         self.frames: list[FakeFrame] = [self.main_frame]
         # The execution contexts Runtime.enable reports, as CDP describes them.
         self.frame_contexts: list[dict[str, Any]] = []
+        # The isolated world created for each frame ID, the placement each world reports, and the worlds whose
+        # extraction never answers.
+        self.frame_worlds: dict[str, int] = {}
+        self.frame_places: dict[int, dict[str, Any]] = {}
+        self.hanging_worlds: set[int] = set()
         # What the CDP sessions of this page answer; see FakeCdp.
         self.extraction: dict[str, Any] = extraction()
         # The remote object IDs of the plain objects the extraction wraps each listed element in.
@@ -3688,3 +3697,45 @@ def test_the_frame_plan_names_what_it_cannot_read_and_counts_what_did_not_load()
         "https://gone.example",
         "https://a.example",
     ]
+
+
+def test_two_frames_placed_at_one_path_are_both_named_and_neither_is_read() -> None:
+    """Frames reordered between their placements can claim the same place; which one the page shows there cannot be
+    told, so both are named rather than one being read and the other lost."""
+    top = place((), "https://a.example/", {0: "https://one.example/x"})
+    children = {
+        "A": (place((0,), "https://one.example/x"), "https://one.example"),
+        "B": (place((0,), "https://two.example/y"), "https://two.example"),
+        "C": (place((0, 0), "https://inner.example/z"), "https://inner.example"),
+    }
+    plan = _plan_frames("https://a.example/", top, children)
+    assert plan.reads == []
+    assert set(plan.unread) == {"https://one.example", "https://two.example", "https://inner.example"}
+
+
+async def test_a_frame_whose_extraction_hangs_is_named_and_leaves_the_observation_time_to_answer() -> None:
+    """Frames are read before an earlier deadline of their own, so a frame that never answers is named by origin
+    and the page's own observation still answers, well before the call's deadline."""
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    framed = "https://frames.test:8443/framed"
+    page.frames = [page.main_frame, FakeFrame(framed)]
+    page.frame_contexts = [
+        {"id": 1, "origin": "https://allowed.test", "auxData": {"isDefault": True, "frameId": "MAIN"}},
+        {"id": 2, "origin": "https://frames.test:8443", "auxData": {"isDefault": True, "frameId": "CHILD"}},
+    ]
+    page.frame_worlds = {"MAIN": 7, "CHILD": 8}
+    page.frame_places = {
+        7: {"path": [], "url": page.url, "error": False, "shown": [{"index": 0, "src": framed}]},
+        8: {"path": [0], "url": framed, "error": False, "shown": []},
+    }
+    page.hanging_worlds = {8}
+    started = time.monotonic()
+    result = await controller.observe(observation(), execution(seconds=3))
+    took = time.monotonic() - started
+
+    assert (result.outcome, codes(result)) == ("partial", ["unsupported_capability"])
+    assert result.issues[0].message == UNREAD_FRAMES_MESSAGE.format(origins="https://frames.test:8443")
+    assert result.value is not None
+    assert result.value.text == "One\nNext\nGo"
+    assert took < 2.8

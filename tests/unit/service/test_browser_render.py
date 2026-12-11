@@ -987,13 +987,20 @@ async def test_a_render_without_text_publishes_frame_doms_and_returns_no_frames(
         assert answer.frames == ()
 
 
-async def test_render_frame_doms_count_against_the_download_allowance(tmp_path: Path) -> None:
+async def test_a_frame_dom_over_the_download_allowance_is_left_out_and_reported(tmp_path: Path) -> None:
+    """A frame's DOM counts against the allowance; one that does not fit is not published, and the page still is."""
     async with rig(tmp_path) as r:
-        r.fake.frames = [(CONSENT, False, FRAME_DOM, "We use cookies")]
-        answer = await r.render(budget=allowance(len(PAGE) + len(FRAME_DOM) - 1))
-        assert answer.outcome == "failed"
-        assert codes(answer) == ["resource_limit"]
-        r.nothing_published()
+        r.fake.frames = [(CONSENT, False, FRAME_DOM, "We use cookies"), (URL, True, b"<p>x</p>", "x")]
+        budget = allowance(len(PAGE) + len(FRAME_DOM) - 1)
+        answer = await r.render(budget=budget)
+        assert answer.outcome == "partial"
+        page, inline = answer.artifacts
+        assert "frame_url" not in page["metadata"]
+        assert inline["metadata"]["frame_url"] == URL
+        assert [(issue.code.value, issue.message) for issue in answer.issues] == [
+            ("resource_limit", "the DOM of 1 frame was larger than the call's remaining download allowance")
+        ]
+        assert budget.remaining_download == len(FRAME_DOM) - 1 - len(b"<p>x</p>")
 
 
 async def test_render_frame_text_shares_text_chars(tmp_path: Path) -> None:

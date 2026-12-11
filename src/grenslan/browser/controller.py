@@ -230,6 +230,10 @@ SIGNAL_HEADERS_WAIT_S = 0.5
 # downloads it did not keep before the core stops waiting for it.
 DOWNLOAD_RESERVE_S = 1.0
 DOWNLOAD_RESERVE_SHARE = 0.1
+# The time an observation keeps after reading its frames, so that a frame that is slow to read never makes the
+# page's own answer late: the lesser of FRAME_RESERVE_S and FRAME_RESERVE_SHARE of the time left when frames start.
+FRAME_RESERVE_S = 1.0
+FRAME_RESERVE_SHARE = 0.25
 WEB_SCHEMES = frozenset({"http", "https"})
 # After a failed load Chromium commits its own error page to the main frame, after the navigation has already been
 # reported failed. A navigation started before that commit is interrupted by it, so a failed navigation waits for the
@@ -796,10 +800,18 @@ def _plan_frames(page_url: str, top: FramePlace, children: Mapping[str, tuple[Fr
     is named whether or not it is shown, because whether it is cannot be told.
     """
     plan = _FramePlan()
-    by_path: dict[tuple[int, ...], tuple[str, FramePlace]] = {}
+    by_path: dict[tuple[int, ...], tuple[str, FramePlace] | None] = {}
     for frame, (place, origin) in children.items():
         if place is None or not place.path:
             plan.unread.append(origin)
+        elif place.path in by_path:
+            # Two frames claim one place, as frames reordered between their placements can: which one the page
+            # shows there cannot be told, so every frame claiming it is named and none is read.
+            earlier = by_path[place.path]
+            if earlier is not None:
+                plan.unread.append(children[earlier[0]][1])
+            plan.unread.append(origin)
+            by_path[place.path] = None
         else:
             by_path[place.path] = (frame, place)
     # Each pending entry is a shown frame: its path, its frame element's address, and its parent's label. The
@@ -808,6 +820,12 @@ def _plan_frames(page_url: str, top: FramePlace, children: Mapping[str, tuple[Fr
     while pending:
         path, src, parent_label = pending.pop()
         named = origin_of(src) if src else origin_of(parent_label)
+        if path in by_path and by_path[path] is None:
+            # Its frames are named already; so are the frames inside them, whose parent cannot be told either.
+            for inner, entry in by_path.items():
+                if entry is not None and inner[: len(path)] == path and len(inner) > len(path):
+                    plan.unread.append(children[entry[0]][1])
+            continue
         entry = by_path.get(path)
         if entry is None:
             plan.unread.append(named)
@@ -2281,7 +2299,8 @@ class PlaywrightController:
         context: ProviderExecutionContext,
         end: float,
     ) -> _Frames:
-        """Read the page's content frames as ``include`` asks, before ``end``, over a CDP session of their own.
+        """Read the page's content frames as ``include`` asks, over a CDP session of their own, before ``end``
+        less a reserve for the rest of the observation; a frame not read by then is named.
 
         Each frame is placed and read in one isolated world of its document, so its content is always labelled
         with the address of the document it came from: a frame that replaced its document since it was placed
@@ -2292,6 +2311,7 @@ class PlaywrightController:
         """
         read = _Frames()
         cdp: CDPSession | None = None
+        end -= min(FRAME_RESERVE_S, max(0.0, end - time.monotonic()) * FRAME_RESERVE_SHARE)
         try:
             try:
                 async with asyncio.timeout(max(0.0, end - time.monotonic())):
@@ -2354,8 +2374,9 @@ class PlaywrightController:
                     read.unread.append(origin_of(label))
             return read
         finally:
+            # Released in the background: the release can take two cleanup steps, which the answer does not wait for.
             if cdp is not None:
-                await _cleanup(cdp)
+                self._release_later(cdp)
 
     async def _stage(
         self,
