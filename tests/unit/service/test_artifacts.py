@@ -1456,6 +1456,7 @@ def attach(h: Harness, handle: str, context: InvocationContext, principal: objec
     return artifact_of(published)
 
 
+@pytest.mark.gate("R-G18")
 async def test_attach_creates_an_own_record_of_the_same_observation(harness: Harness) -> None:
     original_id, handle = await published_blob(harness)
     harness.clock.advance(5)
