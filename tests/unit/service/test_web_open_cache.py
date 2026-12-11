@@ -685,3 +685,34 @@ async def test_no_log_line_of_a_shared_hit_names_the_maker(tmp_path: Path, caplo
         assert "maker-user" not in logged
         assert the_artifact(first)["artifact_id"] not in logged
         assert capture(first)["source_id"] not in logged
+
+
+async def test_revalidating_another_contexts_entry_answers_revalidated(tmp_path: Path) -> None:
+    clock = Clock()
+    async with rig(tmp_path, cached=True, cache_clock=clock, retrieval=SHARED) as r:
+        r.site.pages[STATIC_URL] = Page(metadata=ETAGGED)
+        first = only(await r.open(url=STATIC_URL))
+        r.site.pages[STATIC_URL] = Page(metadata=ETAGGED, not_modified=True)
+        clock.now += 500
+        checked = only(await r.open(USER_2, url=STATIC_URL, freshness="revalidate"))
+        assert r.site.conditionals[-1] == ('"v1"', None)
+        assert capture(checked)["cache_status"] == "revalidated"
+        assert capture(checked)["capture_id"] == capture(first)["capture_id"]
+        assert artifact_ids(checked) != artifact_ids(first)
+        clock.now += 500
+        assert capture(only(await r.open(url=STATIC_URL)))["cache_status"] == "hit"
+        assert len(r.site.requested) == 2
+
+
+async def test_a_gone_page_on_revalidation_ends_the_shared_entry_for_everyone(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        r.site.pages[STATIC_URL] = Page(metadata=ETAGGED)
+        first = only(await r.open(url=STATIC_URL))
+        r.site.pages[STATIC_URL] = Page(status=410)
+        gone = only(await r.open(USER_2, url=STATIC_URL, freshness="revalidate"))
+        assert capture(gone)["cache_status"] == "live"
+        maker = only(await r.open(url=STATIC_URL, freshness="cache_only"))
+        assert capture(maker)["capture_id"] == capture(gone)["capture_id"]
+        assert capture(maker)["capture_id"] != capture(first)["capture_id"]
+        assert maker["status"] == "partial"
+        assert len(r.site.requested) == 2
