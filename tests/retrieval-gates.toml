@@ -994,7 +994,7 @@ t_refs = ["T-399", "T-412", "T-437–438", "T-446 (if enabled)"]
 
 [[R-G18.negative]]
 test = "tests/unit/service/test_artifacts.py::test_two_observations_of_identical_bytes_get_distinct_capture_ids_and_one_source_id"
-asserts = "two publications of identical bytes under one source receive distinct capture IDs and the same source ID, and a capture is never shared with another owner"
+asserts = "two publications of identical bytes under one source receive distinct capture IDs and the same source ID, and a capture opened for one owner is never another owner's"
 
 [[R-G18.negative]]
 test = "tests/unit/service/test_browser_capture.py::test_two_observations_of_identical_bytes_get_distinct_capture_ids"
@@ -1067,6 +1067,42 @@ asserts = "fresh_independent and revalidate never share an acquisition"
 [[R-G18.negative]]
 test = "tests/unit/service/test_web_open_coalescing.py::test_unfit_call_stores_nothing_and_wakes_other_calls_to_fetch"
 asserts = "an acquisition whose call failed its output limit is never kept or shared; waiting calls acquire on their own"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_application_scope_never_crosses_applications"
+asserts = "with cache_sharing application, another application never receives a kept answer"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_a_page_private_to_its_visitor_is_not_shared"
+asserts = "an answer whose response was private to its visitor or carried no-store is never shared with another context"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_a_render_private_to_its_visitor_is_not_shared"
+asserts = "a render whose document response was private to its visitor is never shared with another context"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_different_permissions_never_share"
+asserts = "a caller with a different render authorization never receives another context's kept answer"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_owner_mode_keeps_each_context_apart"
+asserts = "with the default cache_sharing owner, another user never receives a kept answer"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_coalescing.py::test_a_private_leader_is_shared_only_with_its_own_owner"
+asserts = "an acquisition in flight whose response was private to its visitor is never shared with another owner"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_coalescing.py::test_application_scope_does_not_coalesce_across_applications"
+asserts = "with cache_sharing application, another application's identical request never shares an acquisition"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_artifacts.py::test_attach_creates_an_own_record_of_the_same_observation"
+asserts = "a context answered from shared bytes gets its own artifact and source ID for the same capture, and neither owner reaches the other's record"
+
+[[R-G18.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_no_log_line_of_a_shared_hit_names_the_maker"
+asserts = "no log line of a shared hit names the context that acquired it or carries its artifact or source ID"
 
 [R-G19]
 title = "Authorized artifact_get + HTTPS binary GET + applicable MCP resource reads return exact retained original/screenshot bytes; ID guessing/cross-context denied, no secret URLs; expire/corrupt/missing resource explicit, active authorized read protected from ordinary eviction; owner-only artifact_release hides the artifact on every path, lets a transfer in progress complete and repeats idempotently; an inline answer made after a release reports it released"
