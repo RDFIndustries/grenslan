@@ -6,7 +6,7 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 2 of 6 |
-| Architecture | v0.1, Revision 26, Documentation Checkpoint 025 |
+| Architecture | v0.1, Revision 27, Documentation Checkpoint 026 |
 | Architecture decisions | AD-365 through AD-436 (72) |
 | Architecture acceptance criteria | T-384 through T-522 (139) |
 | Tool Contract | Revision 12; wire 1.0; TC-001 through TC-063 |
@@ -387,6 +387,8 @@ The maintainer approved Revision 24 on 2026-12-10, with Tool Contract revision 1
 The maintainer approved Revision 25 on 2026-12-10, with Tool Contract revision 16 and Provider Contract revision 15 (TC-020, TC-062 and PC-067 amended). Browser observations and renders read open shadow roots as the page's content and rendered child frames into a `frames` list labelled with each frame's URL; frames whose document did not load are recorded as `frames_not_loaded:<n>`, and only what could not be read is reported as an issue. T-394 and T-522 are extended.
 
 The maintainer approved Revision 26 on 2026-12-11, with Tool Contract revision 17 and Provider Contract revision 16 (TC-062 Freshness and PC-067 amended). `web_open` keeps a bounded retrieval cache private to each context: `default` reuses a kept answer for `retrieval.reuse_ms` (10 minutes by default) unless its response carried `no-store`, `cache_only` answers without any network or browser activity, `revalidate` checks a kept answer with a conditional request, `fresh_independent` never reads it, and identical `default` requests in flight share one acquisition. The cache indexes published captures and artifacts and holds no copy of their bytes. Sharing kept answers across contexts is not part of this revision.
+
+The maintainer approved Revision 27 on 2026-12-11, with Tool Contract revision 18 and Provider Contract revision 17 (TC-062 Freshness, the browser-capture record and PC-067 amended). `web_open` may share a kept answer between contexts when the operator sets `retrieval.cache_sharing` to `application` (within one application) or `all_applications` (across applications, the operator's authorization under AD-408); the default `owner` keeps each entry private to the context that made it. Only an answer whose response carried no `no-store`, `private` or `Set-Cookie` is shared, as providers report it in the new `private_response` fact. A context answered from another's entry receives the same capture, including a render's `browser` block, its own `source_id`, and its own artifacts over bytes kept once, each expiring with the acquisition's artifacts and charged in full to its application's share. R08 implements it; gate R-G18 measures it under T-399, T-437, T-438 and T-446. No decision or acceptance criterion is added or changed.
 
 The text below is the proposal as reviewed.
 

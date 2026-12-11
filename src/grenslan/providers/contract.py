@@ -580,6 +580,9 @@ class BrowserPage:
     background_writes_refused: int = 0
     # Whether the Cache-Control of the page's own document response contains the no-store directive.
     no_store: bool = False
+    # Whether the page's own document response is private to its visitor: Cache-Control private, a Set-Cookie
+    # header, a Cache-Control value over the bound, or no readable document response.
+    private_response: bool = False
 
     def __post_init__(self) -> None:
         # A bool is refused by the range: True and False are 1 and 0.
@@ -591,6 +594,8 @@ class BrowserPage:
             raise ValueError("background_writes_refused must be a nonnegative count")
         if not isinstance(self.no_store, bool):
             raise ValueError("no_store must be a bool")
+        if not isinstance(self.private_response, bool):
+            raise ValueError("private_response must be a bool")
         if not all(
             isinstance(pair, tuple) and len(pair) == 2 and isinstance(pair[0], str) for pair in self.signal_headers
         ):

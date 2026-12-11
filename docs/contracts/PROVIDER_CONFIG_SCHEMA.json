@@ -999,6 +999,12 @@
           "minimum": 0,
           "default": 1000,
           "description": "Most retained web_open answers kept for reuse; when full, the oldest entry of the context holding the most is dropped (TC-062 Freshness). 0 turns the retrieval cache off."
+        },
+        "cache_sharing": {
+          "type": "string",
+          "enum": ["owner", "application", "all_applications"],
+          "default": "owner",
+          "description": "Which contexts a retained web_open answer that may be shared can answer (TC-062 Freshness, Sharing): owner, only the exact context that acquired it; application, every context of its application; all_applications, every context of every application, the operator's authorization to pool across organizations (AD-408)."
         }
       },
       "additionalProperties": false
