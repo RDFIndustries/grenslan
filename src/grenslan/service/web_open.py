@@ -154,10 +154,11 @@ class HttpItem:
 
     @property
     def private_response(self) -> bool:
-        """Whether the response is private to its visitor, as the provider reported it (PC-067); a response with
-        no result counts as private."""
+        """Whether the response is private to its visitor, as the provider reported it (PC-067). Only an explicit
+        ``private_response: false`` counts as not private: a response with no result, or whose provider did not
+        report the fact, is private."""
         result = self.answer.result
-        return result is None or dict(result.safe_metadata).get("private_response") is True
+        return result is None or dict(result.safe_metadata).get("private_response") is not False
 
 
 def _unsupported(message: str) -> Issue:

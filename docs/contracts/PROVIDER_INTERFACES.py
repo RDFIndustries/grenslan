@@ -545,7 +545,7 @@ class BrowserPage:
     no_store: bool = False
     # Whether the page's own document response is private to its visitor: Cache-Control private, a Set-Cookie
     # header without Cache-Control public, a Cache-Control value over the bound, or no readable document response.
-    private_response: bool = False
+    private_response: bool = True
 
 
 @dataclass(frozen=True, slots=True)

@@ -573,6 +573,14 @@ async def test_a_page_private_to_its_visitor_is_not_shared(
         assert (capture(again)["cache_status"] == "hit") is maker_hits
 
 
+async def test_an_answer_whose_provider_reports_no_privacy_fact_is_not_shared(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        r.site.pages[STATIC_URL] = Page(reports_private=False)
+        await r.open(url=STATIC_URL, route="http")
+        assert capture(only(await r.open(USER_2, url=STATIC_URL, route="http")))["cache_status"] == "live"
+        assert capture(only(await r.open(url=STATIC_URL, route="http")))["cache_status"] == "hit"
+
+
 async def test_a_render_private_to_its_visitor_is_not_shared(tmp_path: Path) -> None:
     async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
         r.browser.private_response = True

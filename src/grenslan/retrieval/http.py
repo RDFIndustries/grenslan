@@ -589,8 +589,7 @@ class DirectHttpProvider:
         cache_control = ", ".join(value for key, value in head.headers if key.lower() == "cache-control")
         if cache_control and is_signal_header_value(cache_control):
             metadata.append(("cache_control", cache_control))
-        if is_private_response(head.headers):
-            metadata.append(("private_response", True))
+        metadata.append(("private_response", is_private_response(head.headers)))
         for header in (*sorted(CHALLENGE_SIGNAL_HEADERS), "server"):
             name = header.replace("-", "_")
             text = _text(_signal_header(head, header))

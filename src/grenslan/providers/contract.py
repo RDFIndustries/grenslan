@@ -582,7 +582,7 @@ class BrowserPage:
     no_store: bool = False
     # Whether the page's own document response is private to its visitor: Cache-Control private, a Set-Cookie
     # header, a Cache-Control value over the bound, or no readable document response.
-    private_response: bool = False
+    private_response: bool = True
 
     def __post_init__(self) -> None:
         # A bool is refused by the range: True and False are 1 and 0.

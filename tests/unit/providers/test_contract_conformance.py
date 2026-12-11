@@ -203,3 +203,10 @@ def test_page_no_store_is_a_bool() -> None:
     assert _page(no_store=True).no_store is True
     with pytest.raises(ValueError, match="no_store must be a bool"):
         _page(no_store=1)
+
+
+def test_page_private_response_is_a_bool_and_private_unless_reported_otherwise() -> None:
+    assert _page().private_response is True
+    assert _page(private_response=False).private_response is False
+    with pytest.raises(ValueError, match="private_response must be a bool"):
+        _page(private_response=0)

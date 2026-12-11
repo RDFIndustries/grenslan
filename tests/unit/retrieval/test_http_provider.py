@@ -1275,9 +1275,9 @@ async def test_a_response_private_to_its_visitor_is_reported(tmp_path: Path, hea
         [("Cache-Control", "public, max-age=86400"), ("Set-Cookie", "__cf_bm=secret-value; Path=/")],
     ],
 )
-async def test_a_response_not_private_reports_nothing(tmp_path: Path, headers: list[tuple[str, str]]) -> None:
+async def test_a_response_not_private_reports_so(tmp_path: Path, headers: list[tuple[str, str]]) -> None:
     with plain_fixture_server() as origin:
         origin.routes.responses["/doc"] = (200, [("Content-Type", "text/plain"), *headers], b"text")
         result, _, _ = await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/doc", tmp_path)
     assert result.value is not None
-    assert "private_response" not in dict(result.value.safe_metadata)
+    assert dict(result.value.safe_metadata)["private_response"] is False
