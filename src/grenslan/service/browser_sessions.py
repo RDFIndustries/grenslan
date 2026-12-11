@@ -438,6 +438,8 @@ class NavigateAnswer:
     """That response's Retry-After in milliseconds, when the provider reported one."""
     signal_headers: tuple[tuple[str, str], ...] = ()
     """That response's challenge signal headers, as sorted lower-case pairs, when the provider reported any."""
+    no_store: bool = False
+    """Whether that response's ``Cache-Control`` carried ``no-store``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -536,7 +538,8 @@ class RenderAnswer:
     published; it is None when no page was reached. ``artifacts`` are public ``Artifact`` objects in output order.
     ``text_cut`` is true when ``text`` is only the beginning of the page's text, cut at the requested length.
     ``frames`` are the page's content frames with their text, sharing the requested length with the page's own
-    text, the page's first; there are none when no text was requested.
+    text, the page's first; there are none when no text was requested. ``no_store`` is whether the document
+    response of the navigation that loaded the page carried ``no-store`` in its ``Cache-Control``.
     """
 
     outcome: PageOutcome
@@ -547,6 +550,7 @@ class RenderAnswer:
     conditions: tuple[str, ...]
     text_cut: bool = False
     frames: tuple[FrameView, ...] = ()
+    no_store: bool = False
 
 
 def _no_render(issue: Issue, outcome: PageOutcome = "failed") -> RenderAnswer:
@@ -1430,6 +1434,7 @@ class BrowserSessionStore:
             page.http_status,
             page.retry_after_ms,
             page.signal_headers,
+            page.no_store,
         )
 
     @staticmethod
@@ -2283,7 +2288,8 @@ class BrowserSessionStore:
             # same words is not the status's.
             dropped = navigated.status_issue
             navigation_issues = tuple(issue for issue in navigation_issues if issue is not dropped)
-        return await self._publish_render(invocation, session, url, wants, budget, last, found, navigation_issues)
+        answer = await self._publish_render(invocation, session, url, wants, budget, last, found, navigation_issues)
+        return replace(answer, no_store=navigated.no_store)
 
     async def _observe_held(
         self,

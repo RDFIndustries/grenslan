@@ -90,6 +90,7 @@ class FakeBrowser:
         self.http_status: int | None = None
         self.retry_after_ms: int | None = None
         self.signal_headers: tuple[tuple[str, str], ...] = ()
+        self.no_store = False
         self.page_title: str | None = "Fixture page"
         self.fail_create = False
         self.fail_close = False
@@ -179,6 +180,7 @@ class FakeBrowser:
             http_status=self.http_status,
             retry_after_ms=self.retry_after_ms,
             signal_headers=self.signal_headers,
+            no_store=self.no_store,
         )
         self.page_urls[request.session] = request.url
         return pc.ProviderResult("completed", page)

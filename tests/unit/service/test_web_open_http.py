@@ -1044,3 +1044,12 @@ async def test_another_origin_is_not_held(tmp_path: Path) -> None:
     assert elapsed < 2.0
     assert item["status"] == "completed"
     assert "origin_hold_waited" not in _item_conditions(item)
+
+
+@pytest.mark.parametrize(("metadata", "expected"), [((("cache_control", "private, no-store"),), True), ((), False)])
+async def test_an_item_carries_the_response_no_store_directive(
+    opened: Opened, metadata: tuple[tuple[str, Any], ...], expected: bool
+) -> None:
+    http = await opened.open(_serve(metadata=metadata))
+    assert http.no_store is expected
+    await opened.keep(http)

@@ -1227,3 +1227,21 @@ async def test_a_repeated_px_header_reports_the_marked_value(tmp_path: Path) -> 
         result, _, _ = await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/held", tmp_path)
     assert result.value is not None
     assert dict(result.value.safe_metadata)["x_px_blocked"] == "1"
+
+
+async def test_cache_control_is_reported_in_safe_metadata(tmp_path: Path) -> None:
+    with plain_fixture_server() as origin:
+        headers = [("Content-Type", "text/plain"), ("Cache-Control", "private"), ("Cache-Control", "no-store")]
+        origin.routes.responses["/doc"] = (200, headers, b"text")
+        result, _, _ = await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/doc", tmp_path)
+    assert result.value is not None
+    assert dict(result.value.safe_metadata)["cache_control"] == "private, no-store"
+
+
+@pytest.mark.parametrize("value", ["x" * 1025, "no-store\x01"])
+async def test_an_oversized_or_controlled_cache_control_is_omitted(tmp_path: Path, value: str) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/doc"] = (200, [("Content-Type", "text/plain"), ("Cache-Control", value)], b"text")
+        result, _, _ = await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/doc", tmp_path)
+    assert result.value is not None
+    assert "cache_control" not in dict(result.value.safe_metadata)

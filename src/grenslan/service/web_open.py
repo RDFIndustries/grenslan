@@ -57,6 +57,7 @@ from grenslan.config.retrieval_settings import RetrievalSettings, retrieval_sett
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
+from grenslan.retrieval.cache_control import is_no_store
 from grenslan.retrieval.challenges import CHALLENGE_SIGNAL_HEADERS, body_may_hold_markers, detect_challenge
 from grenslan.retrieval.holds import OriginHolds
 from grenslan.retrieval.html_signals import HtmlSignals, inspect_html
@@ -137,6 +138,15 @@ class HttpItem:
     def complete(self) -> bool:
         result = self.answer.result
         return self.answer.outcome == "completed" and result is not None and result.complete
+
+    @property
+    def no_store(self) -> bool:
+        """Whether the response's ``Cache-Control`` carried ``no-store`` (TC-062 Freshness)."""
+        result = self.answer.result
+        if result is None:
+            return False
+        value = dict(result.safe_metadata).get("cache_control")
+        return is_no_store(value if isinstance(value, str) else None)
 
 
 def _unsupported(message: str) -> Issue:

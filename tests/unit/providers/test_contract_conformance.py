@@ -196,3 +196,10 @@ def test_booleans_are_not_accepted_as_integers() -> None:
         _result(retry_after_ms=True)
     with pytest.raises(ValueError, match="http_status"):
         contract.RetrievalResult("https://e.test/", None, "2026-12-08T10:00:00Z", True, True)
+
+
+def test_page_no_store_is_a_bool() -> None:
+    assert _page().no_store is False
+    assert _page(no_store=True).no_store is True
+    with pytest.raises(ValueError, match="no_store must be a bool"):
+        _page(no_store=1)

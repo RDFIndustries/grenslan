@@ -589,6 +589,8 @@ class BrowserPage:
             raise ValueError("retry_after_ms must be nonnegative")
         if isinstance(self.background_writes_refused, bool) or self.background_writes_refused < 0:
             raise ValueError("background_writes_refused must be a nonnegative count")
+        if not isinstance(self.no_store, bool):
+            raise ValueError("no_store must be a bool")
         if not all(
             isinstance(pair, tuple) and len(pair) == 2 and isinstance(pair[0], str) for pair in self.signal_headers
         ):

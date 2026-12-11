@@ -26,6 +26,8 @@ class RetrievalSettings:
     challenge_wait_ms: int = 10000
     max_origin_hold_ms: int = 600000
     max_origin_holds: int = 4096
+    reuse_ms: int = 600000
+    cache_max_entries: int = 1000
 
 
 def retrieval_settings(config: ProviderConfig) -> RetrievalSettings:

@@ -80,7 +80,12 @@ from grenslan.providers.contract import (
     StagedResource,
 )
 from grenslan.providers.registry import ConfigurationProblem, Implementation, InstanceSettings
-from grenslan.retrieval.challenges import CHALLENGE_SIGNAL_HEADERS, body_may_hold_markers, detect_challenge
+from grenslan.retrieval.challenges import (
+    CHALLENGE_SIGNAL_HEADERS,
+    body_may_hold_markers,
+    detect_challenge,
+    is_signal_header_value,
+)
 from grenslan.retrieval.holds import ORIGIN_HOLD_MESSAGE, ORIGIN_HOLD_WAITED
 from grenslan.retrieval.staging import StagingLimit
 from grenslan.retrieval.status import (
@@ -580,6 +585,9 @@ class DirectHttpProvider:
             text = _text(head.header(header))
             if text is not None:
                 metadata.append((name, text))
+        cache_control = ", ".join(value for key, value in head.headers if key.lower() == "cache-control")
+        if cache_control and is_signal_header_value(cache_control):
+            metadata.append(("cache_control", cache_control))
         for header in (*sorted(CHALLENGE_SIGNAL_HEADERS), "server"):
             name = header.replace("-", "_")
             text = _text(_signal_header(head, header))

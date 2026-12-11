@@ -35,6 +35,8 @@ def test_defaults_when_section_absent() -> None:
         challenge_wait_ms=10000,
         max_origin_hold_ms=600000,
         max_origin_holds=4096,
+        reuse_ms=600000,
+        cache_max_entries=1000,
     )
 
 
@@ -62,6 +64,8 @@ def test_rejects_unknown_challenge_policy() -> None:
         ("challenge_wait_ms", -1),
         ("max_origin_hold_ms", -1),
         ("max_origin_holds", -1),
+        ("reuse_ms", -1),
+        ("cache_max_entries", -1),
     ],
 )
 def test_rejects_values_below_the_minimum(key: str, value: int) -> None:
@@ -90,3 +94,8 @@ def test_accepts_the_minimum_values() -> None:
 def test_rejects_an_unknown_key() -> None:
     with pytest.raises(ConfigValidationError):
         configured(solve_captchas=True)
+
+
+def test_the_retrieval_cache_can_be_turned_off() -> None:
+    settings = retrieval_settings(configured(reuse_ms=0, cache_max_entries=0))
+    assert (settings.reuse_ms, settings.cache_max_entries) == (0, 0)
