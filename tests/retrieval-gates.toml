@@ -60,8 +60,8 @@ test = "tests/integration/browser/test_web_open_gates.py::test_a_challenge_wait_
 asserts = "a challenge wait the call's deadline ends before retrieval.challenge_wait_ms is never answered as content or as access_restricted: it fails with a retryable timeout, carries the challenge record, and publishes nothing"
 
 [[R-G03.negative]]
-test = "tests/integration/browser/test_web_open_gates.py::test_cache_only_and_revalidate_fetch_nothing_on_either_route"
-asserts = "cache_only on route: browser and revalidate on route: http fail unsupported_capability with no request to the source and no browser session"
+test = "tests/integration/browser/test_web_open_gates.py::test_cache_only_without_a_retained_copy_fetches_nothing_on_either_route"
+asserts = "cache_only with nothing retained fails not_found on route: http and route: browser with no request to the source and no browser session"
 
 [[R-G03.negative]]
 test = "tests/unit/retrieval/test_challenge_pages.py::test_ordinary_pages_are_never_challenges"
