@@ -80,6 +80,7 @@ from grenslan.providers.contract import (
     StagedResource,
 )
 from grenslan.providers.registry import ConfigurationProblem, Implementation, InstanceSettings
+from grenslan.retrieval.cache_control import is_private_response
 from grenslan.retrieval.challenges import (
     CHALLENGE_SIGNAL_HEADERS,
     body_may_hold_markers,
@@ -588,6 +589,8 @@ class DirectHttpProvider:
         cache_control = ", ".join(value for key, value in head.headers if key.lower() == "cache-control")
         if cache_control and is_signal_header_value(cache_control):
             metadata.append(("cache_control", cache_control))
+        if is_private_response(head.headers):
+            metadata.append(("private_response", True))
         for header in (*sorted(CHALLENGE_SIGNAL_HEADERS), "server"):
             name = header.replace("-", "_")
             text = _text(_signal_header(head, header))

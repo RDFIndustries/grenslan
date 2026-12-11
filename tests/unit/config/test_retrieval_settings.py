@@ -99,3 +99,18 @@ def test_rejects_an_unknown_key() -> None:
 def test_the_retrieval_cache_can_be_turned_off() -> None:
     settings = retrieval_settings(configured(reuse_ms=0, cache_max_entries=0))
     assert (settings.reuse_ms, settings.cache_max_entries) == (0, 0)
+
+
+def test_cache_sharing_defaults_to_owner() -> None:
+    assert retrieval_settings(configured()).cache_sharing == "owner"
+
+
+@pytest.mark.parametrize("mode", ["owner", "application", "all_applications"])
+def test_cache_sharing_accepts_its_modes(mode: str) -> None:
+    assert retrieval_settings(configured(cache_sharing=mode)).cache_sharing == mode
+
+
+def test_rejects_unknown_cache_sharing() -> None:
+    with pytest.raises(ConfigValidationError) as caught:
+        configured(cache_sharing="everyone")
+    assert any(p.location == "/retrieval/cache_sharing" for p in caught.value.problems)
