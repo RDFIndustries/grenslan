@@ -121,7 +121,7 @@ done
 # the gate evidence report. The exit status is non-zero unless both container
 # runs passed and every gate was demonstrated (a gate left NOT RUN or BLOCKED is not).
 gate_status=0
-scripts/gate-evidence.sh --milestone retrieval --gate R-G03 --gate R-G04 --gate R-G08 --gate R-G09 --gate R-G10 --gate R-G14 --gate R-G15 --gate R-G25 \
+scripts/gate-evidence.sh --milestone retrieval --gate R-G03 --gate R-G04 --gate R-G08 --gate R-G09 --gate R-G10 --gate R-G14 --gate R-G15 --gate R-G18 --gate R-G25 \
     --require-demonstrated \
     --import-results evidence/browser/results.json \
     --import-environment evidence/browser/environment.json \

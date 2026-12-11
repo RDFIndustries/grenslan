@@ -324,20 +324,25 @@ def sha256(data: bytes) -> str:
 # R-G03: direct HTTP, the browser route and the auto rule
 
 
-@pytest.mark.gate("R-G03")
+@pytest.mark.gate("R-G03", "R-G18")
 def test_a_static_page_over_http_is_the_served_bytes_over_rest_and_mcp() -> None:
     """``route: http`` publishes the served bytes as an ``original`` with an ``http`` capture; two live
-    acquisitions, one over REST and one over MCP, are distinct captures of identical bytes, and no browser is used."""
+    acquisitions, one over REST and one over MCP, are distinct captures of identical bytes, and no browser is used.
+    A third open of the page reuses the latest retained answer without a request."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         async with deployed(lab) as gate:
             before = gate.sessions()
             rest = await gate.open("plain", url=f"{ORIGIN}/static", route="http")
-            mcp = await gate.open("plain", url=f"{ORIGIN}/static", route="http", via="mcp")
+            mcp = await gate.open(
+                "plain", url=f"{ORIGIN}/static", route="http", freshness="fresh_independent", via="mcp"
+            )
             fetched = await gate.artifact("plain", item_of(rest)["artifacts"][0]["uri"])
+            again = await gate.open("plain", url=f"{ORIGIN}/static", route="http")
             return {
                 "rest": rest,
                 "mcp": mcp,
+                "again": again,
                 "fetched": fetched,
                 "sessions": gate.sessions() - before,
                 "requests": gate.count("/static"),
@@ -361,6 +366,9 @@ def test_a_static_page_over_http_is_the_served_bytes_over_rest_and_mcp() -> None
         assert artifact["size_bytes"] == len(STATIC)
     assert item_of(rest)["capture"]["capture_id"] != item_of(mcp)["capture"]["capture_id"]
     assert result["fetched"] == STATIC
+    again = item_of(result["again"])
+    assert again["capture"]["cache_status"] == "hit"
+    assert again["capture"]["capture_id"] == item_of(mcp)["capture"]["capture_id"]
     assert result["requests"] == 2
     assert result["sessions"] == 0
 
@@ -1053,14 +1061,16 @@ def test_a_batch_cannot_multiply_the_download_allowance_or_the_deadline() -> Non
         allowance = LARGE_BYTES + LARGE_BYTES // 2
         async with deployed(lab, retrieval={"batch_concurrency": 1}) as gate:
             urls = [f"{ORIGIN}/large-a", f"{ORIGIN}/large-b", f"{ORIGIN}/large-a"]
-            large = await gate.open("renderer", urls=urls, route="http", execution={"max_download_bytes": allowance})
-            spent = await gate.open("renderer", urls=urls, route="http", execution={"max_download_bytes": LARGE_BYTES})
+            # Every item is acquired live, so repeated URLs are downloads, not retained answers.
+            live = {"route": "http", "freshness": "fresh_independent"}
+            large = await gate.open("renderer", urls=urls, execution={"max_download_bytes": allowance}, **live)
+            spent = await gate.open("renderer", urls=urls, execution={"max_download_bytes": LARGE_BYTES}, **live)
             started = time.monotonic()
             slow = await gate.open(
                 "renderer",
                 urls=[f"{ORIGIN}/slow"] * 3,
-                route="http",
                 execution={"timeout_ms": 3000},
+                **live,
             )
             return {
                 "large": large,
@@ -1116,7 +1126,8 @@ def test_a_batch_that_cannot_fit_the_output_limit_fails_and_keeps_nothing() -> N
     assert unfit["status"] == "failed", unfit
     assert [issue["code"] for issue in unfit["issues"]] == ["resource_limit"]
     assert "result" not in unfit
-    assert result["requests"] == 2
+    # The repeated URL shares the first item's acquisition.
+    assert result["requests"] == 1
     assert result["published"] == 0
 
 
@@ -1503,7 +1514,11 @@ def test_a_batch_of_always_failing_items_ends_within_the_deadline() -> None:
         async with deployed(lab, retrieval=settings, limits={"max_retries": 50}) as gate:
             started = time.monotonic()
             batch = await gate.open(
-                "renderer", urls=[f"{ORIGIN}/always-502"] * 3, route="http", execution={"timeout_ms": 3000}
+                "renderer",
+                urls=[f"{ORIGIN}/always-502"] * 3,
+                route="http",
+                freshness="fresh_independent",
+                execution={"timeout_ms": 3000},
             )
             return {"batch": batch, "seconds": time.monotonic() - started, "requests": gate.count("/always-502")}
 
