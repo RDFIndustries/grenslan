@@ -3795,5 +3795,15 @@ async def test_navigate_with_a_public_document_response_reports_not_private() ->
     assert result.value.private_response is False
 
 
+async def test_navigate_with_a_cookie_on_a_public_document_response_reports_not_private() -> None:
+    controller, browser = await attached()
+    page = await first_page(controller, browser)
+    page.status = 200
+    page.response_lines = [("Cache-Control", "public, max-age=86400"), ("Set-Cookie", "__cf_bm=a")]
+    result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "load"), execution())
+    assert result.value is not None
+    assert result.value.private_response is False
+
+
 async def test_no_document_response_reports_private() -> None:
     assert await controller_module._document_headers(None, 0.5) == ((), False, True)

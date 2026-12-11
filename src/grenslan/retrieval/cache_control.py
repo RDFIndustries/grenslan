@@ -43,12 +43,13 @@ def is_private_response(headers: Iterable[tuple[str, str]]) -> bool:
     """Whether a response is private to its visitor, given every header line as (name, value) pairs (PC-067).
 
     It is when its ``Cache-Control`` lines, joined with ", ", hold ``private`` or are too long or unprintable to
-    report, so that what they say cannot be told, or when it carries a ``Set-Cookie`` header.
+    report, so that what they say cannot be told, or when it carries a ``Set-Cookie`` header and its
+    ``Cache-Control`` does not hold ``public``. A site that marks a response ``public`` declares it fit for a shared
+    cache, as a CDN would serve it, even when it also sets a cookie (often one for bot management on every response).
     """
     lines = [(name.lower(), value) for name, value in headers]
-    if any(name == "set-cookie" for name, _ in lines):
-        return True
     cache_control = ", ".join(value for name, value in lines if name == "cache-control")
-    if not cache_control:
-        return False
-    return not is_signal_header_value(cache_control) or is_private(cache_control)
+    if cache_control and (not is_signal_header_value(cache_control) or is_private(cache_control)):
+        return True
+    sets_cookie = any(name == "set-cookie" for name, _ in lines)
+    return sets_cookie and "public" not in _directives(cache_control)

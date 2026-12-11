@@ -1266,7 +1266,15 @@ async def test_a_response_private_to_its_visitor_is_reported(tmp_path: Path, hea
     assert all("secret-value" not in str(value) for value in metadata.values())
 
 
-@pytest.mark.parametrize("headers", [[], [("Cache-Control", "max-age=60, public")], [("Cache-Control", "no-store")]])
+@pytest.mark.parametrize(
+    "headers",
+    [
+        [],
+        [("Cache-Control", "max-age=60, public")],
+        [("Cache-Control", "no-store")],
+        [("Cache-Control", "public, max-age=86400"), ("Set-Cookie", "__cf_bm=secret-value; Path=/")],
+    ],
+)
 async def test_a_response_not_private_reports_nothing(tmp_path: Path, headers: list[tuple[str, str]]) -> None:
     with plain_fixture_server() as origin:
         origin.routes.responses["/doc"] = (200, [("Content-Type", "text/plain"), *headers], b"text")

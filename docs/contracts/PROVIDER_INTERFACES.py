@@ -544,7 +544,7 @@ class BrowserPage:
     # Whether the Cache-Control of the page's own document response contains the no-store directive.
     no_store: bool = False
     # Whether the page's own document response is private to its visitor: Cache-Control private, a Set-Cookie
-    # header, a Cache-Control value over the bound, or no readable document response.
+    # header without Cache-Control public, a Cache-Control value over the bound, or no readable document response.
     private_response: bool = False
 
 
