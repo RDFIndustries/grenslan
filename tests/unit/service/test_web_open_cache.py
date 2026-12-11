@@ -1,8 +1,9 @@
-"""``web_open`` freshness over the per-owner retrieval cache (TC-062 Freshness, AD-379, AD-408, T-399, T-412, T-437)."""
+"""``web_open`` freshness over the retrieval cache, per owner and shared (TC-062 Freshness, AD-379, AD-408, T-399, T-412, T-437)."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from test_web_open_handler import (
     RENDERER,
     SHELL,
     SHELL_URL,
+    STATIC,
     STATIC_URL,
     Page,
     Rig,
@@ -26,6 +28,7 @@ from test_web_open_handler import (
 )
 
 from grenslan.providers import contract as pc
+from grenslan.service.artifacts import ArtifactRefused
 from grenslan.service.browser_sessions import RENDERED_TEXT_CUT
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
@@ -483,3 +486,199 @@ async def test_a_direct_answer_whose_limit_issue_reads_like_a_text_cut_is_not_ke
         assert codes(first) == ["resource_limit"]
         again = only(await r.open(url=STATIC_URL, route="http"))
         assert capture(again)["cache_status"] == "live"
+
+
+# Sharing between contexts (retrieval.cache_sharing)
+
+SHARED = {"cache_sharing": "application"}
+USER_2 = other(RENDERER, user_id="user-2")
+USER_3 = other(RENDERER, user_id="user-3")
+APP_2 = other(RENDERER, application_id="app-b")
+
+
+def the_artifact(item: dict[str, Any]) -> dict[str, Any]:
+    (artifact,) = item["retrieval"]["artifacts"]
+    found: dict[str, Any] = artifact
+    return found
+
+
+async def test_application_scope_shares_between_users(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        first = only(await r.open(url=STATIC_URL))
+        second = only(await r.open(USER_2, url=STATIC_URL))
+        assert len(r.site.requested) == 1
+        assert second["status"] == "completed"
+        assert capture(second)["cache_status"] == "hit"
+        assert capture(second)["capture_id"] == capture(first)["capture_id"]
+        assert capture(second)["captured_at"] == capture(first)["captured_at"]
+        assert capture(second)["source_id"] != capture(first)["source_id"]
+        mine, theirs = the_artifact(second), the_artifact(first)
+        assert mine["artifact_id"] != theirs["artifact_id"]
+        assert (mine["sha256"], mine["size_bytes"]) == (theirs["sha256"], theirs["size_bytes"])
+        assert mine["source_id"] == capture(second)["source_id"]
+        assert r.artifacts.store.describe(USER_2, mine["artifact_id"]).artifact is not None
+        assert r.artifacts.store.describe(USER_2, theirs["artifact_id"]).artifact is None
+        assert second["retrieval"].get("content") == first["retrieval"].get("content")
+
+
+async def test_application_scope_never_crosses_applications(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        await r.open(url=STATIC_URL)
+        assert codes(only(await r.open(APP_2, url=STATIC_URL, freshness="cache_only"))) == ["not_found"]
+        assert capture(only(await r.open(APP_2, url=STATIC_URL)))["cache_status"] == "live"
+        assert len(r.site.requested) == 2
+
+
+async def test_all_applications_shares_across_applications(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval={"cache_sharing": "all_applications"}) as r:
+        first = only(await r.open(url=STATIC_URL))
+        second = only(await r.open(APP_2, url=STATIC_URL))
+        assert len(r.site.requested) == 1
+        assert capture(second)["capture_id"] == capture(first)["capture_id"]
+
+
+async def test_owner_mode_keeps_each_context_apart(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True) as r:
+        await r.open(url=STATIC_URL)
+        assert capture(only(await r.open(USER_2, url=STATIC_URL)))["cache_status"] == "live"
+        assert len(r.site.requested) == 2
+
+
+async def test_a_shared_render_keeps_its_browser_block(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        first = only(await r.open(url=STATIC_URL, route="browser"))
+        second = only(await r.open(USER_2, url=STATIC_URL, route="browser"))
+        assert len(r.browser.navigations) == 1
+        assert capture(second)["browser"] == capture(first)["browser"]
+        assert capture(second)["source_id"] != capture(first)["source_id"]
+
+
+@pytest.mark.parametrize(
+    ("metadata", "maker_hits"),
+    [((("private_response", True),), True), ((("cache_control", "no-store"),), False)],
+    ids=["private", "no-store"],
+)
+async def test_a_page_private_to_its_visitor_is_not_shared(
+    tmp_path: Path, metadata: tuple[tuple[str, Any], ...], maker_hits: bool
+) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        r.site.pages[STATIC_URL] = Page(metadata=metadata)
+        await r.open(url=STATIC_URL, route="http")
+        assert codes(only(await r.open(USER_2, url=STATIC_URL, route="http", freshness="cache_only"))) == ["not_found"]
+        assert capture(only(await r.open(USER_2, url=STATIC_URL, route="http")))["cache_status"] == "live"
+        again = only(await r.open(url=STATIC_URL, route="http"))
+        assert (capture(again)["cache_status"] == "hit") is maker_hits
+
+
+async def test_a_render_private_to_its_visitor_is_not_shared(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        r.browser.private_response = True
+        await r.open(url=STATIC_URL, route="browser")
+        await r.open(USER_2, url=STATIC_URL, route="browser")
+        assert len(r.browser.navigations) == 2
+        assert capture(only(await r.open(url=STATIC_URL, route="browser")))["cache_status"] == "hit"
+
+
+async def test_cache_only_answers_another_contexts_shared_entry(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        first = only(await r.open(url=STATIC_URL))
+        shared = only(await r.open(USER_2, url=STATIC_URL, freshness="cache_only"))
+        assert capture(shared)["capture_id"] == capture(first)["capture_id"]
+        assert len(r.site.requested) == 1
+
+
+async def test_different_permissions_never_share(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        await r.open(url=STATIC_URL)
+        plain = only(await r.open(other(PLAIN, user_id="user-2"), url=STATIC_URL))
+        assert capture(plain)["cache_status"] == "live"
+
+
+async def test_the_maker_releasing_keeps_the_other_copy_and_reattaches(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        first = only(await r.open(url=STATIC_URL))
+        second = only(await r.open(USER_2, url=STATIC_URL))
+        theirs, mine = the_artifact(first)["artifact_id"], the_artifact(second)["artifact_id"]
+        assert r.artifacts.store.release(RENDERER, theirs).artifact is not None
+        async with r.artifacts.store.deliver(USER_2, mine) as delivery:
+            assert await delivery.read_all() == STATIC
+        again = only(await r.open(url=STATIC_URL))
+        assert len(r.site.requested) == 1
+        assert capture(again)["cache_status"] == "hit"
+        assert capture(again)["capture_id"] == capture(first)["capture_id"]
+        assert capture(again)["source_id"] == capture(first)["source_id"]
+        assert the_artifact(again)["artifact_id"] not in (theirs, mine)
+
+
+async def test_the_sole_holder_releasing_makes_the_next_open_live(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        first = only(await r.open(url=STATIC_URL))
+        assert r.artifacts.store.release(RENDERER, the_artifact(first)["artifact_id"]).artifact is not None
+        assert capture(only(await r.open(USER_2, url=STATIC_URL)))["cache_status"] == "live"
+        assert len(r.site.requested) == 2
+
+
+async def test_a_repeated_hit_answers_the_same_record(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        await r.open(url=STATIC_URL)
+        once = the_artifact(only(await r.open(USER_2, url=STATIC_URL)))["artifact_id"]
+        twice = the_artifact(only(await r.open(USER_2, url=STATIC_URL)))["artifact_id"]
+        assert once == twice
+        assert r.published() == 2
+
+
+async def test_a_hit_over_the_application_share_fails_without_traffic(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED, artifact_share=len(STATIC)) as r:
+        first = only(await r.open(url=STATIC_URL))
+        refused = only(await r.open(USER_2, url=STATIC_URL))
+        assert refused["status"] == "failed"
+        assert codes(refused) == ["resource_limit"]
+        assert refused["issues"][0]["retryable"] is True
+        assert refused["issues"][0]["message"] == "the artifact storage limit is reached; retry later"
+        assert len(r.site.requested) == 1
+        assert r.artifacts.store.describe(RENDERER, the_artifact(first)["artifact_id"]).artifact is not None
+
+
+async def test_corrupt_shared_bytes_make_the_next_open_live(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        await r.open(url=STATIC_URL)
+        mine = the_artifact(only(await r.open(USER_2, url=STATIC_URL)))["artifact_id"]
+        (stored,) = r.artifacts.directory.iterdir()
+        stored.chmod(0o600)
+        stored.write_bytes(b"TAMPERED")
+        with pytest.raises(ArtifactRefused):
+            async with r.artifacts.store.deliver(USER_2, mine):
+                pytest.fail("damaged bytes were served")
+        assert capture(only(await r.open(USER_3, url=STATIC_URL)))["cache_status"] == "live"
+        assert len(r.site.requested) == 2
+
+
+async def test_a_call_that_does_not_fit_releases_the_records_it_received(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        first = only(await r.open(url=STATIC_URL))
+        unfit = await r.open(USER_2, urls=[STATIC_URL, STATIC_URL], execution={"max_output_bytes": 200})
+        assert unfit.result is None
+        assert r.published() == 1
+        assert r.artifacts.store.describe(RENDERER, the_artifact(first)["artifact_id"]).artifact is not None
+
+
+async def test_fresh_independent_replaces_the_shared_entry(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        await r.open(url=STATIC_URL)
+        fresh = only(await r.open(USER_2, url=STATIC_URL, freshness="fresh_independent"))
+        assert capture(fresh)["cache_status"] == "live"
+        third = only(await r.open(USER_3, url=STATIC_URL))
+        assert capture(third)["capture_id"] == capture(fresh)["capture_id"]
+        assert len(r.site.requested) == 2
+
+
+async def test_no_log_line_of_a_shared_hit_names_the_maker(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        first = only(await r.open(other(RENDERER, user_id="maker-user"), url=STATIC_URL))
+        caplog.clear()
+        caplog.set_level(logging.DEBUG)
+        await r.open(USER_2, url=STATIC_URL)
+        logged = caplog.text
+        assert "maker-user" not in logged
+        assert the_artifact(first)["artifact_id"] not in logged
+        assert capture(first)["source_id"] not in logged

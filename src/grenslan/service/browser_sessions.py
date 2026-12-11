@@ -445,6 +445,9 @@ class NavigateAnswer:
     """That response's challenge signal headers, as sorted lower-case pairs, when the provider reported any."""
     no_store: bool = False
     """Whether that response's ``Cache-Control`` carried ``no-store``."""
+    private_response: bool = True
+    """Whether that response is private to its visitor, as the provider reported it (PC-067); without a page it
+    cannot be told, so it counts as private."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -546,7 +549,8 @@ class RenderAnswer:
     cut at the requested length.
     ``frames`` are the page's content frames with their text, sharing the requested length with the page's own
     text, the page's first; there are none when no text was requested. ``no_store`` is whether the document
-    response of the navigation that loaded the page carried ``no-store`` in its ``Cache-Control``.
+    response of the navigation that loaded the page carried ``no-store`` in its ``Cache-Control``, and
+    ``private_response`` whether that response is private to its visitor.
     """
 
     outcome: PageOutcome
@@ -559,6 +563,7 @@ class RenderAnswer:
     length_cut: bool = False
     frames: tuple[FrameView, ...] = ()
     no_store: bool = False
+    private_response: bool = True
 
 
 def _no_render(issue: Issue, outcome: PageOutcome = "failed") -> RenderAnswer:
@@ -1443,6 +1448,7 @@ class BrowserSessionStore:
             page.retry_after_ms,
             page.signal_headers,
             page.no_store,
+            page.private_response,
         )
 
     @staticmethod
@@ -2297,7 +2303,7 @@ class BrowserSessionStore:
             dropped = navigated.status_issue
             navigation_issues = tuple(issue for issue in navigation_issues if issue is not dropped)
         answer = await self._publish_render(invocation, session, url, wants, budget, last, found, navigation_issues)
-        return replace(answer, no_store=navigated.no_store)
+        return replace(answer, no_store=navigated.no_store, private_response=navigated.private_response)
 
     async def _observe_held(
         self,

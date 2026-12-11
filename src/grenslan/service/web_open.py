@@ -81,7 +81,7 @@ from grenslan.service.browser_tools import BrowserScopes
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.execution import LEDGER, InvocationBudget, cancellation_outcome
 from grenslan.service.profiles import CHALLENGE_PERMISSION, RENDER_PERMISSION
-from grenslan.service.retrieval_cache import CacheEntry, CacheKey, Flight, RetrievalCache
+from grenslan.service.retrieval_cache import CacheEntry, CacheKey, Flight, RetrievalCache, sharing_scope
 from grenslan.service.web_open_route import (
     CHALLENGE_STATUS_ISSUES,
     INVALID_RENDER,
@@ -151,6 +151,13 @@ class HttpItem:
             return False
         value = dict(result.safe_metadata).get("cache_control")
         return is_no_store(value if isinstance(value, str) else None)
+
+    @property
+    def private_response(self) -> bool:
+        """Whether the response is private to its visitor, as the provider reported it (PC-067); a response with
+        no result counts as private."""
+        result = self.answer.result
+        return result is None or dict(result.safe_metadata).get("private_response") is True
 
 
 def _unsupported(message: str) -> Issue:
@@ -520,11 +527,14 @@ class _Call:
     http_provider: str | None
     browser: str | None
     text_chars: int
-    # Per item index: the cache key of an item that may be kept, and what its live acquisition left for the cache.
-    keys: dict[int, CacheKey] = field(default_factory=dict)
+    # Per item index: the (shared, own) cache keys of an item that may be kept, and what its live acquisition left
+    # for the cache.
+    keys: dict[int, tuple[CacheKey, CacheKey]] = field(default_factory=dict)
     live: dict[int, _Live] = field(default_factory=dict)
     # Per item index: the acquisition it leads, which identical requests wait for.
     flights: dict[int, tuple[CacheKey, Flight]] = field(default_factory=dict)
+    # Artifact records that hits of this call created for its owner from another owner's kept answers.
+    attached: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True, slots=True)
@@ -533,6 +543,7 @@ class _Live:
 
     route_used: Literal["http", "browser"]
     no_store: bool
+    private_response: bool = True
     etag: str | None = None
     last_modified: str | None = None
     # Whether the answer's issues include the render's own text cut at the requested length.
@@ -568,6 +579,7 @@ def _live_http(http: HttpItem) -> _Live:
     return _Live(
         "http",
         http.no_store,
+        private_response=http.private_response,
         etag=etag if isinstance(etag, str) else None,
         last_modified=modified if isinstance(modified, str) else None,
     )
@@ -958,19 +970,20 @@ class WebOpenHandler:
             # Without a retrieval cache, neither can be met; nothing is fetched or rendered (TC-062 Freshness).
             message = f"freshness {call.freshness} needs a retrieval cache, which is not available"
             return _failed(url, "failed", Issue(IssueCode.UNSUPPORTED_CAPABILITY, message))
-        key = self._key(call, url)
+        keys = self._keys(call, url)
+        key = keys[0]
         if cache is not None and call.freshness == "cache_only":
             # Answered before the deadline and allowance are checked: it uses neither.
-            entry = cache.lookup(key, max_age=None, allow_no_store=True, usable=self._usable(call))
-            retained = self._hit(call, entry, "hit") if entry is not None else None
+            found = self._lookup(call, keys, max_age=None, allow_no_store=True)
+            retained = self._hit(call, found[1], "hit") if found is not None else None
             return retained if retained is not None else _failed(url, "failed", _NO_COPY)
         if time.monotonic() >= budget.deadline:
             return _failed(url, "timed_out", _UNSTARTED)
         if budget.remaining_download < 1:
             return _failed(url, "failed", _NO_ALLOWANCE)
         if cache is not None and call.freshness == "default" and cache.reuse_seconds > 0:
-            entry = cache.lookup(key, max_age=cache.reuse_seconds, allow_no_store=False, usable=self._usable(call))
-            retained = self._hit(call, entry, "hit") if entry is not None else None
+            found = self._lookup(call, keys, max_age=cache.reuse_seconds, allow_no_store=False)
+            retained = self._hit(call, found[1], "hit") if found is not None else None
             if retained is not None:
                 return retained
             emptied: Flight | None = None
@@ -999,20 +1012,21 @@ class WebOpenHandler:
                 call.flights[index] = (key, flight)
         extra: tuple[str, ...] = ()
         if cache is not None and call.freshness == "revalidate":
-            entry = cache.lookup(key, max_age=None, allow_no_store=True, usable=self._usable(call))
-            if entry is not None:
+            found = self._lookup(call, keys, max_age=None, allow_no_store=True)
+            if found is not None:
+                entry_key, entry = found
                 if entry.route_used == "http" and (entry.etag or entry.last_modified) and call.http_provider:
-                    checked = await self._revalidate(call, index, url, key, entry)
+                    checked = await self._revalidate(call, index, url, keys, entry_key, entry)
                     if checked is not None:
                         return checked
                 elif entry.route_used == "browser" and call.browser is not None:
                     # A render cannot be checked conditionally: it is rendered again, by the entry's route.
-                    call.keys[index] = key
+                    call.keys[index] = keys
                     return await self._render(call, index, url, conditions=(REVALIDATION_UNCONDITIONAL,))
                 else:
                     # No conditional check is possible: the item is acquired live and says so.
                     extra = (REVALIDATION_UNCONDITIONAL,)
-        call.keys[index] = key
+        call.keys[index] = keys
         choice = call.choice
         if isinstance(choice, Issue):
             return _failed(url, "failed", choice)
@@ -1022,7 +1036,13 @@ class WebOpenHandler:
         return await self._over_http(call, index, url, choice, extra=extra)
 
     async def _revalidate(
-        self, call: _Call, index: int, url: str, key: CacheKey, entry: CacheEntry
+        self,
+        call: _Call,
+        index: int,
+        url: str,
+        keys: tuple[CacheKey, CacheKey],
+        key: CacheKey,
+        entry: CacheEntry,
     ) -> dict[str, Any] | None:
         """Check a retained direct HTTP answer with one conditional request (TC-062 Freshness, revalidate).
 
@@ -1055,13 +1075,16 @@ class WebOpenHandler:
             if item is None:
                 cache.drop(key)
                 return None
+            if item["status"] == "failed":
+                return item
             cache.touch(key)
             item["retrieval"]["capture"]["revalidated_at"] = result.observed_at
             return item
         if http.status in _GONE_STATUSES:
-            # The page is gone: the retained answer ends, and the live answer may be kept in its place.
+            # The page is gone: the retained answer ends, for every context, and the live answer may be kept in
+            # its place.
             cache.drop(key)
-        call.keys[index] = key
+        call.keys[index] = keys
         return await self._after_http(call, index, url, choice, http, extra=())
 
     # The retrieval cache
@@ -1083,17 +1106,51 @@ class WebOpenHandler:
             browser_provider=call.browser,
         )
 
-    def _usable(self, call: _Call) -> Callable[[str], bool]:
-        """Whether bytes are still held by a live artifact: a kept answer is used only when all of its are."""
-        return self._artifacts.blob_available
+    def _keys(self, call: _Call, url: str) -> tuple[CacheKey, CacheKey]:
+        """This item's (shared, own) keys: the request under the operator's sharing scope, and under its owner.
+
+        With ``retrieval.cache_sharing`` at ``owner`` the two are the same. An entry that may be shared is kept
+        under the shared key and one that may not under the own key; identical requests in flight meet on the
+        shared key.
+        """
+        own = self._key(call, url)
+        return dataclasses.replace(own, scope=sharing_scope(self._settings.cache_sharing, own.scope)), own
+
+    def _lookup(
+        self, call: _Call, keys: tuple[CacheKey, CacheKey], *, max_age: float | None, allow_no_store: bool
+    ) -> tuple[CacheKey, CacheEntry] | None:
+        """The entry this item may be answered from, and the key it is kept under: the caller's own entry first.
+
+        An entry is used only while all of its bytes are still held by a live artifact.
+        """
+        cache = self._cache
+        if cache is None:
+            return None
+        owner = owner_of(call.invocation.context)
+        shared, own = keys
+        for key in dict.fromkeys((own, shared)):
+            entry = cache.lookup(
+                key, max_age=max_age, allow_no_store=allow_no_store, usable=self._artifacts.blob_available
+            )
+            if entry is not None and entry.answers(owner):
+                return key, entry
+        return None
 
     def _hit(
         self, call: _Call, entry: CacheEntry, status: Literal["hit", "revalidated"], *, extra: tuple[str, ...] = ()
     ) -> dict[str, Any] | None:
-        """A kept answer as this item's: the same capture, now ``status``, with its artifacts' current state.
+        """A kept answer as this item's, now ``status`` (TC-062 Freshness, Sharing).
 
-        None when one of its artifacts can no longer be read, as after a release while the item waited: the answer
-        is then acquired live instead.
+        The item is the kept one: its status, issues, content and frames, and its capture with the same
+        ``capture_id``, ``captured_at``, URLs, method, conditions and, for a render, ``browser`` block, which
+        belong to the observation, not to whoever made it. Only the artifacts and the capture's ``source_id`` are
+        the caller's own: each artifact is the caller's live record of the same bytes, made now when it holds
+        none, in its current state, and the ``source_id`` is theirs. A kept item carries no other ID of the
+        context that made it.
+
+        None when some bytes are no longer held, as after a release while the item waited: the answer is then
+        acquired live instead. A record the store refuses otherwise, as over the application's share, fails the
+        item with the store's issue, and the records made for it are released.
         """
         item = copy.deepcopy(dict(entry.item))
         retrieval = item["retrieval"]
@@ -1101,14 +1158,23 @@ class WebOpenHandler:
         capture["cache_status"] = status
         if extra:
             capture["retrieval_conditions"] = [*capture.get("retrieval_conditions", ()), *extra]
-        context = call.invocation.context
-        current = []
-        for artifact in retrieval["artifacts"]:
-            described = self._artifacts.describe(context, str(artifact["artifact_id"])).artifact
-            if described is None or described.get("availability") != "available":
-                return None
-            current.append(described)
+        current: list[dict[str, Any]] = []
+        made: list[str] = []
+        for handle in entry.blobs:
+            published, created = self._artifacts.attach(call.invocation, handle)
+            if published.artifact is None:
+                for artifact_id in made:
+                    self._artifacts.release(call.invocation.context, artifact_id)
+                issue = published.issue
+                if issue is None or issue.code is IssueCode.NOT_FOUND:
+                    return None
+                return _failed(str(item["requested_url"]), "failed", issue)
+            if created:
+                made.append(str(published.artifact["artifact_id"]))
+            current.append(published.artifact)
+        call.attached.update(made)
         retrieval["artifacts"] = current
+        capture["source_id"] = current[0]["source_id"]
         return item
 
     def _entry(self, call: _Call, index: int, item: Mapping[str, Any] | None) -> CacheEntry | None:
@@ -1132,7 +1198,7 @@ class WebOpenHandler:
             no_store=live.no_store,
             route_used=live.route_used,
             maker=owner_of(context),
-            shareable=False,
+            shareable=not live.no_store and not live.private_response,
         )
 
     def _share_in_call(self, call: _Call, index: int, item: Mapping[str, Any] | None) -> None:
@@ -1165,13 +1231,27 @@ class WebOpenHandler:
         cache = self._cache
         if cache is None:
             return
+        delivered = {
+            str(artifact["artifact_id"])
+            for item in (outcome.result["items"] if outcome is not None and outcome.result is not None else ())
+            for artifact in item.get("retrieval", {}).get("artifacts", ())
+        }
+        for artifact_id in call.attached - delivered:
+            # Records made from another owner's kept answer that no answer delivered could never be fetched.
+            self._artifacts.release(call.invocation.context, artifact_id)
         kept: dict[int, CacheEntry] = {}
         if outcome is not None and outcome.result is not None:
             for index, item in enumerate(outcome.result["items"]):
-                key = call.keys.get(index)
+                keys = call.keys.get(index)
                 entry = self._entry(call, index, item)
-                if key is not None and entry is not None:
-                    cache.store(key, entry)
+                if keys is not None and entry is not None:
+                    shared, own = keys
+                    target = shared if entry.shareable else own
+                    # The live answer replaces every entry for this request that the caller could be answered from.
+                    for key in dict.fromkeys((own, shared)):
+                        if key != target:
+                            cache.drop(key)
+                    cache.store(target, entry)
                     kept[index] = entry
         for index, (key, flight) in call.flights.items():
             entry = kept.get(index)
@@ -1319,7 +1399,9 @@ class WebOpenHandler:
             challenge_seen=challenge_seen,
             origin_gate=self._origin_holds,
         )
-        call.live[index] = _Live("browser", answer.no_store, length_cut=answer.length_cut)
+        call.live[index] = _Live(
+            "browser", answer.no_store, private_response=answer.private_response, length_cut=answer.length_cut
+        )
         return self._render_item(call, url, answer, record)
 
     @staticmethod

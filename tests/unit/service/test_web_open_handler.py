@@ -317,6 +317,7 @@ async def rig(
     cached: bool = False,
     cache_clock: Callable[[], float] = time.monotonic,
     cache_settings: Mapping[str, Any] | None = None,
+    artifact_share: int | None = None,
 ) -> AsyncIterator[Rig]:
     """A ``web_open`` handler over fixture providers; with ``cached``, it keeps a retrieval cache on ``cache_clock``."""
     browser = PageBrowser()
@@ -324,7 +325,7 @@ async def rig(
     config = provider_config(browser, site, retrieval=retrieval, with_browser=with_browser, cache=cache_settings)
     providers = await ProviderSet.start(config, _registry(browser, site), resolver=system_resolver)
     (tmp_path / "artifacts").mkdir()
-    artifacts = make_harness(tmp_path / "artifacts", authority=reach)
+    artifacts = make_harness(tmp_path / "artifacts", authority=reach, per_application=artifact_share)
     limits = {PROVIDER: BrowserLimits(8, None, None, 300_000, default_profile=browser_settings_profile())}
     sessions = BrowserSessionStore(providers, limits if with_browser else {}, artifacts=artifacts.store, reach=reach)
     handler = WebOpenHandler(
