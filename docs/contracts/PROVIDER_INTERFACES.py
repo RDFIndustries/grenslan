@@ -541,6 +541,8 @@ class BrowserPage:
     signal_headers: tuple[tuple[str, str], ...] = ()
     # How many background writes (TC-059) the write guard refused since the session's previous result; 0 or more.
     background_writes_refused: int = 0
+    # Whether the Cache-Control of the page's own document response contains the no-store directive.
+    no_store: bool = False
 
 
 @dataclass(frozen=True, slots=True)

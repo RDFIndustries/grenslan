@@ -987,6 +987,18 @@
           "minimum": 0,
           "default": 4096,
           "description": "Most origins held at once; when the table is full the hold ending soonest is evicted (TC-062). 0 turns origin holds off."
+        },
+        "reuse_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 600000,
+          "description": "How long a retained web_open answer is reused by freshness default, in milliseconds (TC-062 Freshness). 0 means default never reuses and identical requests in flight are not shared."
+        },
+        "cache_max_entries": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 1000,
+          "description": "Most retained web_open answers kept for reuse; when full, the oldest is dropped (TC-062 Freshness). 0 turns the retrieval cache off."
         }
       },
       "additionalProperties": false

@@ -6,7 +6,7 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 2 of 6 |
-| Architecture | v0.1, Revision 25, Documentation Checkpoint 024 |
+| Architecture | v0.1, Revision 26, Documentation Checkpoint 025 |
 | Architecture decisions | AD-365 through AD-436 (72) |
 | Architecture acceptance criteria | T-384 through T-522 (139) |
 | Tool Contract | Revision 12; wire 1.0; TC-001 through TC-063 |
@@ -385,6 +385,8 @@ The maintainer approved Revision 23 on 2026-12-09, with Tool Contract revision 1
 The maintainer approved Revision 24 on 2026-12-10, with Tool Contract revision 15 and Provider Contract revision 14 (TC-059, TC-062 and PC-034 amended). A request the browser's write guard refuses that is a beacon, goes to another site than the top-level page's, or goes to a host listed in the browser setting `background_write_hosts` is recorded as the capture condition `background_writes_refused:<n>`, not as an issue, and does not make an action's effect uncertain. docs/guides/BACKGROUND-WRITE-HOSTS.md tells an operator's agent how to maintain the list.
 
 The maintainer approved Revision 25 on 2026-12-10, with Tool Contract revision 16 and Provider Contract revision 15 (TC-020, TC-062 and PC-067 amended). Browser observations and renders read open shadow roots as the page's content and rendered child frames into a `frames` list labelled with each frame's URL; frames whose document did not load are recorded as `frames_not_loaded:<n>`, and only what could not be read is reported as an issue. T-394 and T-522 are extended.
+
+The maintainer approved Revision 26 on 2026-12-11, with Tool Contract revision 17 and Provider Contract revision 16 (TC-062 Freshness and PC-067 amended). `web_open` keeps a bounded retrieval cache private to each context: `default` reuses a kept answer for `retrieval.reuse_ms` (10 minutes by default) unless its response carried `no-store`, `cache_only` answers without any network or browser activity, `revalidate` checks a kept answer with a conditional request, `fresh_independent` never reads it, and identical `default` requests in flight share one acquisition. The cache indexes published captures and artifacts and holds no copy of their bytes. Sharing kept answers across contexts is not part of this revision.
 
 The text below is the proposal as reviewed.
 
