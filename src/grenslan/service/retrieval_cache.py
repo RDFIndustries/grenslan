@@ -1,0 +1,145 @@
+"""The retrieval cache of ``web_open``: an index of kept answers (TC-062 Freshness, AD-379, AD-408, AD-409).
+
+An entry records the final wire item a call answered for one request, and
+the artifacts that item references. It holds no copy of their bytes: the
+artifacts stay in the artifact store, under its rules for scope, expiry,
+release and revocation, and an entry ends as soon as any of them does. The
+store reports each artifact that leaves its index to ``artifact_ended``, and
+a lookup also checks, through ``usable``, that every artifact can still be
+read by the caller.
+
+Entries are private to the exact context that made them: the key's
+``scope`` is the owner (application, user, agent and instance). ``scope`` is
+one field so that a wider scope can replace it without reshaping keys.
+
+An entry lasts at most ``lifetime_seconds`` from when it was stored, which
+is never longer than its artifacts live. At most ``max_entries`` are kept;
+storing one more drops the oldest. Everything is held in memory and lost on
+restart.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import time
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any, Literal
+
+
+@dataclass(frozen=True, slots=True)
+class CacheKey:
+    """Everything about a request and its caller's authorization that can change what is acquired."""
+
+    scope: tuple[str, ...]
+    url: str
+    route: str
+    render: bool | None
+    representation: str
+    challenges: str
+    text_chars: int
+    may_render: bool
+    challenge_honored: bool
+    http_provider: str | None
+    browser_provider: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class CacheEntry:
+    """A kept answer: the item as answered, the artifacts it references and what revalidation needs.
+
+    ``stored_at`` is the cache clock's time when the entry was stored or last revalidated; ``store`` sets it.
+    ``etag`` and ``last_modified`` are the validators of the direct HTTP response the item was made from.
+    """
+
+    item: Mapping[str, Any]
+    artifact_ids: frozenset[str]
+    stored_at: float
+    etag: str | None
+    last_modified: str | None
+    no_store: bool
+    route_used: Literal["http", "browser"]
+
+
+class RetrievalCache:
+    def __init__(
+        self,
+        *,
+        max_entries: int,
+        reuse_seconds: float,
+        lifetime_seconds: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if max_entries < 1:
+            raise ValueError("max_entries must be at least 1; without a cache, hold none")
+        if reuse_seconds < 0 or lifetime_seconds <= 0:
+            raise ValueError("reuse_seconds must be nonnegative and lifetime_seconds positive")
+        self._max_entries = max_entries
+        self.reuse_seconds = reuse_seconds
+        self._lifetime = lifetime_seconds
+        self._clock = clock
+        self._entries: OrderedDict[CacheKey, CacheEntry] = OrderedDict()
+        self._by_artifact: dict[str, set[CacheKey]] = {}
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def lookup(
+        self,
+        key: CacheKey,
+        *,
+        max_age: float | None,
+        allow_no_store: bool,
+        usable: Callable[[str], bool],
+    ) -> CacheEntry | None:
+        """The entry for ``key`` when it is younger than ``max_age`` (any age when None) and every artifact is usable.
+
+        An entry past its lifetime, or with an artifact that is not usable, is dropped. A ``no_store`` entry is
+        answered only with ``allow_no_store``.
+        """
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        age = self._clock() - entry.stored_at
+        if age >= self._lifetime or not all(usable(artifact_id) for artifact_id in entry.artifact_ids):
+            self.drop(key)
+            return None
+        if max_age is not None and age > max_age:
+            return None
+        if entry.no_store and not allow_no_store:
+            return None
+        return entry
+
+    def store(self, key: CacheKey, entry: CacheEntry) -> None:
+        """Keep ``entry`` for ``key``, stamped now, replacing any entry for it and dropping the oldest when full."""
+        self.drop(key)
+        while len(self._entries) >= self._max_entries:
+            oldest = next(iter(self._entries))
+            self.drop(oldest)
+        stamped = dataclasses.replace(entry, stored_at=self._clock())
+        self._entries[key] = stamped
+        for artifact_id in stamped.artifact_ids:
+            self._by_artifact.setdefault(artifact_id, set()).add(key)
+
+    def touch(self, key: CacheKey) -> None:
+        """Count the entry for ``key`` as stored now, after a revalidation found it unchanged."""
+        entry = self._entries.get(key)
+        if entry is not None:
+            self._entries[key] = dataclasses.replace(entry, stored_at=self._clock())
+
+    def drop(self, key: CacheKey) -> None:
+        entry = self._entries.pop(key, None)
+        if entry is None:
+            return
+        for artifact_id in entry.artifact_ids:
+            keys = self._by_artifact.get(artifact_id)
+            if keys is not None:
+                keys.discard(key)
+                if not keys:
+                    del self._by_artifact[artifact_id]
+
+    def artifact_ended(self, artifact_id: str) -> None:
+        """Drop every entry that references ``artifact_id``, which has left the artifact store's index."""
+        for key in list(self._by_artifact.get(artifact_id, ())):
+            self.drop(key)
