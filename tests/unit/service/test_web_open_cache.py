@@ -25,6 +25,8 @@ from grenslan.providers import contract as pc
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
 
+pytestmark = pytest.mark.gate("R-G18")
+
 NO_COPY = "no retained copy of this page is available"
 
 

@@ -56,7 +56,7 @@ RUN=(
     -v "$ROOT/evidence/browser:/results"
     -w /src
     grenslan:browser-test
-    pytest -p no:cacheprovider --gate=R-G03 --gate=R-G04 --gate=R-G08 --gate=R-G09 --gate=R-G10 --gate=R-G14 --gate=R-G15 --gate=R-G25 --run-slow -q
+    pytest -p no:cacheprovider --gate=R-G03 --gate=R-G04 --gate=R-G08 --gate=R-G09 --gate=R-G10 --gate=R-G14 --gate=R-G15 --gate=R-G18 --gate=R-G25 --run-slow -q
     --gate-results=/results/results.json "${IGNORED[@]}" "$@"
 )
 

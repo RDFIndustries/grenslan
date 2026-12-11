@@ -8,6 +8,8 @@ import pytest
 
 from grenslan.service.retrieval_cache import CacheEntry, CacheKey, RetrievalCache
 
+pytestmark = pytest.mark.gate("R-G18")
+
 OWNER = ("app", "user", "agent", "instance")
 
 
