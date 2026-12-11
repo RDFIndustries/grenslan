@@ -998,7 +998,7 @@
           "type": "integer",
           "minimum": 0,
           "default": 1000,
-          "description": "Most retained web_open answers kept for reuse; when full, the oldest is dropped (TC-062 Freshness). 0 turns the retrieval cache off."
+          "description": "Most retained web_open answers kept for reuse; when full, the oldest entry of the context holding the most is dropped (TC-062 Freshness). 0 turns the retrieval cache off."
         }
       },
       "additionalProperties": false

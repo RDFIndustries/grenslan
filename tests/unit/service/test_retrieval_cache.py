@@ -171,3 +171,32 @@ def test_keys_differ_by_every_field() -> None:
 def test_a_cache_holds_at_least_one_entry(max_entries: int) -> None:
     with pytest.raises(ValueError, match="max_entries"):
         RetrievalCache(max_entries=max_entries, reuse_seconds=600, lifetime_seconds=3600)
+
+
+def test_a_full_table_drops_the_oldest_entry_of_the_context_holding_the_most() -> None:
+    other = ("app", "user-2", "agent", "instance")
+    cache = made(Clock(), max_entries=3)
+    cache.store(key("https://example.org/mine"), entry("art_mine"))
+    for name in "ab":
+        cache.store(key(f"https://example.org/{name}", scope=other), entry(f"art_{name}"))
+    cache.store(key("https://example.org/c", scope=other), entry("art_c"))
+
+    def kept(url: str, scope: tuple[str | None, ...] = OWNER) -> bool:
+        found = cache.lookup(key(url, scope=scope), max_age=None, allow_no_store=False, usable=everything)
+        return found is not None
+
+    assert kept("https://example.org/mine")
+    assert not kept("https://example.org/a", other)
+    assert kept("https://example.org/b", other)
+    assert kept("https://example.org/c", other)
+    assert len(cache) == 3
+
+
+def test_contexts_holding_as_many_drop_the_oldest_of_their_entries() -> None:
+    other = ("app", "user-2", "agent", "instance")
+    cache = made(Clock(), max_entries=2)
+    cache.store(key("https://example.org/mine"), entry("art_mine"))
+    cache.store(key("https://example.org/theirs", scope=other), entry("art_theirs"))
+    cache.store(key("https://example.org/new", scope=other), entry("art_new"))
+    assert cache.lookup(key("https://example.org/mine"), max_age=None, allow_no_store=False, usable=everything) is None
+    assert len(cache) == 2

@@ -163,15 +163,24 @@ class RetrievalCache:
         return entry
 
     def store(self, key: CacheKey, entry: CacheEntry) -> None:
-        """Keep ``entry`` for ``key``, stamped now, replacing any entry for it and dropping the oldest when full."""
+        """Keep ``entry`` for ``key``, stamped now, replacing any entry for it.
+
+        When the table is full, the oldest entry of the context holding the most entries is dropped, so one context
+        filling the table pushes out its own entries rather than every other context's.
+        """
         self.drop(key)
         while len(self._entries) >= self._max_entries:
-            oldest = next(iter(self._entries))
-            self.drop(oldest)
+            self.drop(self._evictable())
         stamped = dataclasses.replace(entry, stored_at=self._clock())
         self._entries[key] = stamped
         for artifact_id in stamped.artifact_ids:
             self._by_artifact.setdefault(artifact_id, set()).add(key)
+
+    def _evictable(self) -> CacheKey:
+        """The oldest entry of the context holding the most entries; between contexts holding as many, the oldest."""
+        held = collections.Counter(entry_key.scope for entry_key in self._entries)
+        most = max(held.values())
+        return next(entry_key for entry_key in self._entries if held[entry_key.scope] == most)
 
     def touch(self, key: CacheKey) -> None:
         """Count the entry for ``key`` as stored now, after a revalidation found it unchanged."""
