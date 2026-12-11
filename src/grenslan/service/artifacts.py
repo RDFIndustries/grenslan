@@ -24,6 +24,19 @@ publish that fails or is cancelled removes its partial file and releases what
 it reserved. Every publish names the principal that made it, which revocation
 re-checks.
 
+Shared bytes. The bytes a publish writes are kept once, as a blob with an
+internal handle, and every artifact is a record of one blob. ``attach`` gives
+another owner a record of its own of a blob that still has a live record: the
+same observation (``capture_id``, facts and URLs) under that owner's own
+``source_id``, with its own ID and creation time, and the blob's expiry, so a
+record never outlives the publish that wrote the bytes. Each record counts the
+full size against its own application's share; the total budget counts the
+blob once. Every record is released, revoked, expired and delivered on its
+own. A blob's file is deleted and its bytes released from the total budget
+once no record holds it, live or still being read, and the blob end listeners
+hear of a blob as soon as its last live record ends. Bytes a delivery finds
+corrupt or missing end every live record of them.
+
 Scope. An artifact is visible only to its exact owner (application, user,
 agent and instance, as in ``owner_of``), and only while that context may
 fetch artifacts. Every other lookup, like an unknown, malformed, forged or
@@ -40,8 +53,8 @@ the delivery's descriptor then shows the shortened life, still ``available``
 even when the grace is zero.
 
 Active reads. While a delivery is open, expiry, release after delivery and
-revocation take the artifact out of the index but leave its file and its
-bytes accounted until the last reader exits. Shutdown waits for readers only
+revocation take the artifact out of the index but leave its file, its share
+and the blob's bytes accounted until the last reader exits. Shutdown waits for readers only
 up to its drain bound.
 
 Lifetime. An artifact expires ``lifetime_seconds`` after it is published: its
@@ -328,6 +341,25 @@ class Published:
 
 
 @dataclass(eq=False)
+class _Blob:
+    """Published bytes, kept once for every owner that holds a record of them."""
+
+    handle: str
+    path: Path
+    size: int
+    sha256: str
+    expires_at: float
+    expires_wall: float
+    """When the publish that wrote the bytes ends: no record of them lives longer."""
+    origin: _Artifact | None = None
+    """The record the bytes were published as, whose media type, metadata and capture later records copy."""
+    live: set[_Artifact] = field(default_factory=set)
+    """Records of these bytes in the live index."""
+    holders: set[_Artifact] = field(default_factory=set)
+    """Live records, and ended records still read by a delivery: the file stays while there is one."""
+
+
+@dataclass(eq=False)
 class _Artifact:
     artifact_id: str
     owner: Owner
@@ -338,7 +370,7 @@ class _Artifact:
     """A read-only deep copy of the producer's metadata; every descriptor gets its own deep copy."""
     size: int
     sha256: str
-    path: Path
+    blob: _Blob
     created_wall: float
     expires_at: float
     expires_wall: float
@@ -516,6 +548,10 @@ class ArtifactStore:
         """Records out of the live index whose file and bytes wait for their last reader."""
         self._end_listeners: list[Callable[[str], None]] = []
         """Called with an artifact's ID when it ends, however it ends."""
+        self._blobs: dict[str, _Blob] = {}
+        """Bytes on disk, by internal handle, until no record holds them."""
+        self._blob_listeners: list[Callable[[str], None]] = []
+        """Called with a blob's handle when its last live record ends."""
         self._sources: OrderedDict[tuple[Owner, str], str] = OrderedDict()
         self._application_bytes: Counter[str] = Counter()
         """Bytes held or being written, per application."""
@@ -543,7 +579,11 @@ class ArtifactStore:
         ):
             raise ValueError("a web capture has http or https URLs")
         owner = owner_of(context)
-        key = (owner, facts.final_url)
+        return CaptureRecord("cap_" + secrets.token_urlsafe(16), self._source_id(owner, facts.final_url), owner, facts)
+
+    def _source_id(self, owner: Owner, final_url: str) -> str:
+        """The ``source_id`` of ``final_url`` for ``owner``, stable while it is remembered."""
+        key = (owner, final_url)
         source_id = self._sources.get(key)
         if source_id is None:
             source_id = "src_" + secrets.token_urlsafe(16)
@@ -552,7 +592,7 @@ class ArtifactStore:
                 self._sources.popitem(last=False)
         else:
             self._sources.move_to_end(key)
-        return CaptureRecord("cap_" + secrets.token_urlsafe(16), source_id, owner, facts)
+        return source_id
 
     # Publishing
 
@@ -645,6 +685,14 @@ class ArtifactStore:
             if self._closed:
                 return Published(None, _STOPPING)
             now, wall = self._clock(), self._wall()
+            blob = _Blob(
+                handle=secrets.token_hex(16),
+                path=path,
+                size=reserved,
+                sha256=digest.hexdigest(),
+                expires_at=now + self._settings.lifetime_seconds,
+                expires_wall=wall + self._settings.lifetime_seconds,
+            )
             record = _Artifact(
                 artifact_id="art_" + secrets.token_urlsafe(32),
                 owner=owner,
@@ -652,16 +700,17 @@ class ArtifactStore:
                 capture=capture,
                 media_type=media_type,
                 metadata=None if metadata is None else _frozen(metadata),
-                size=reserved,
-                sha256=digest.hexdigest(),
-                path=path,
+                size=blob.size,
+                sha256=blob.sha256,
+                blob=blob,
                 created_wall=wall,
-                expires_at=now + self._settings.lifetime_seconds,
-                expires_wall=wall + self._settings.lifetime_seconds,
+                expires_at=blob.expires_at,
+                expires_wall=blob.expires_wall,
             )
-            self._live[record.artifact_id] = record
+            blob.origin = record
+            self._blobs[blob.handle] = blob
             kept = True
-            self._schedule(record)
+            self._enter(record)
             return Published(record.descriptor(), None)
         finally:
             self._publishing -= 1
@@ -670,21 +719,115 @@ class ArtifactStore:
                 self._release(application, reserved)
 
     def _reserve(self, application: str, size: int) -> bool:
-        share = self._settings.max_bytes_per_application
-        if share is not None and self._application_bytes[application] + size > share:
+        """Reserve ``size`` new bytes: from the application's share and from the total budget."""
+        if not self._fits_share(application, size):
             return False
         if not self._budget.try_reserve(size):
             return False
         self._application_bytes[application] += size
         return True
 
+    def _fits_share(self, application: str, size: int) -> bool:
+        share = self._settings.max_bytes_per_application
+        return share is None or self._application_bytes[application] + size <= share
+
     def _release(self, application: str, size: int) -> None:
+        """Release bytes reserved by ``_reserve``."""
         if size == 0:
             return
         self._budget.release(size)
+        self._release_share(application, size)
+
+    def _release_share(self, application: str, size: int) -> None:
+        if size == 0:
+            return
         self._application_bytes[application] -= size
         if self._application_bytes[application] == 0:
             del self._application_bytes[application]
+
+    def _enter(self, record: _Artifact) -> None:
+        """Put a new record in the live index, as a holder of its bytes, with its expiry timer."""
+        self._live[record.artifact_id] = record
+        record.blob.live.add(record)
+        record.blob.holders.add(record)
+        self._schedule(record)
+
+    # Shared bytes
+
+    def blob_of(self, context: InvocationContext, artifact_id: str) -> str | None:
+        """The internal handle of the bytes of ``context``'s own live artifact; None for anything else."""
+        record = self._owned(context, artifact_id)
+        if record is None or self._live.get(artifact_id) is not record:
+            return None
+        return record.blob.handle
+
+    def blob_available(self, handle: str) -> bool:
+        """Whether the bytes of ``handle`` are still held by a live record, so another owner may attach to them."""
+        self.expire()
+        blob = self._blobs.get(handle)
+        return blob is not None and bool(blob.live)
+
+    def attach(self, invocation: Invocation, handle: str) -> tuple[Published, bool]:
+        """A record of the bytes ``handle`` for ``invocation``'s owner, and whether it was created now.
+
+        The owner's own live record of them is answered as it is. Otherwise a new record is made, of the same
+        observation (its ``capture_id``, facts and URLs) under the owner's own ``source_id``, with its own ID and
+        creation time, and the expiry of the bytes' publish, so attaching never extends how long they are kept.
+        It counts the full size against the owner's application share and nothing against the total budget,
+        which the bytes already count against. It is refused as a publish would be: when the store is stopping,
+        the context may not fetch artifacts, the record bound is reached or the share would be exceeded. Bytes
+        no live record holds, or an unknown handle, are not found.
+        """
+        context = invocation.context
+        owner = owner_of(context)
+        if invocation.principal is None:
+            raise ValueError("an artifact is attached only for an invocation with its principal")
+        if self._closed:
+            return Published(None, _STOPPING), False
+        if not self._fetchable(context):
+            return Published(None, _NOT_FETCHABLE), False
+        self.expire()
+        blob = self._blobs.get(handle)
+        if blob is None or not blob.live or blob.origin is None:
+            return Published(None, _NOT_FOUND), False
+        for held in blob.live:
+            if held.owner == owner:
+                return Published(held.descriptor(), None), False
+        if len(self._live) + self._publishing >= MAX_ARTIFACTS:
+            return Published(None, _FULL), False
+        application = owner[0]
+        if not self._fits_share(application, blob.size):
+            return Published(None, _FULL), False
+        self._application_bytes[application] += blob.size
+        origin = blob.origin
+        # A capture record of the caller's own, of the same observation: its facts are complete once the
+        # observation was answered, so they are shared as they are.
+        capture = CaptureRecord(
+            origin.capture.capture_id,
+            self._source_id(owner, origin.capture.facts.final_url),
+            owner,
+            origin.capture.facts,
+        )
+        record = _Artifact(
+            artifact_id="art_" + secrets.token_urlsafe(32),
+            owner=owner,
+            principal=invocation.principal,
+            capture=capture,
+            media_type=origin.media_type,
+            metadata=origin.metadata,
+            size=blob.size,
+            sha256=blob.sha256,
+            blob=blob,
+            created_wall=self._wall(),
+            expires_at=blob.expires_at,
+            expires_wall=blob.expires_wall,
+        )
+        self._enter(record)
+        return Published(record.descriptor(), None), True
+
+    def add_blob_end_listener(self, listener: Callable[[str], None]) -> None:
+        """Call ``listener`` with the handle of bytes whose last live record ends, however it ends."""
+        self._blob_listeners.append(listener)
 
     # Lookup
 
@@ -779,18 +922,18 @@ class ArtifactStore:
         delivery: Delivery | None = None
         try:
             try:
-                fd = os.open(record.path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+                fd = os.open(record.blob.path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
             except OSError:
-                self._end(record, "unavailable")
+                self._damaged(record.blob, "unavailable")
                 raise ArtifactRefused(_MISSING) from None
             try:
                 size, sha256 = await anyio.to_thread.run_sync(_measure, fd)
             except OSError as error:
                 _LOGGER.warning("an artifact could not be read for verification (%s)", type(error).__name__)
-                self._end(record, "unavailable")
+                self._damaged(record.blob, "unavailable")
                 raise ArtifactRefused(_MISSING) from None
             if (size, sha256) != (record.size, record.sha256):
-                self._end(record, "corrupt")
+                self._damaged(record.blob, "corrupt")
                 raise ArtifactRefused(_CORRUPT)
             delivery = Delivery(record, fd, lambda: self._delivered(record), found)
             yield delivery
@@ -837,6 +980,11 @@ class ArtifactStore:
             record.timer.cancel()
         self._schedule(record)
 
+    def _damaged(self, blob: _Blob, availability: Availability) -> None:
+        """End every live record of bytes found corrupt or unavailable, remembered as ``availability``."""
+        for record in list(blob.live):
+            self._end(record, availability)
+
     def _end(self, record: _Artifact, availability: Availability) -> None:
         """Take a live artifact out of service and remember it as ``availability``."""
         if self._live.get(record.artifact_id) is not record:
@@ -871,22 +1019,33 @@ class ArtifactStore:
             record.timer.cancel()
             record.timer = None
         del self._live[record.artifact_id]
+        blob = record.blob
+        blob.live.discard(record)
         self._retiring.add(record)
         self._remove_unread(record)
         for listener in self._end_listeners:
             listener(record.artifact_id)
+        if not blob.live:
+            for blob_listener in self._blob_listeners:
+                blob_listener(blob.handle)
 
     def add_end_listener(self, listener: Callable[[str], None]) -> None:
         """Call ``listener`` with the ID of each live artifact that leaves the index, for whatever reason."""
         self._end_listeners.append(listener)
 
     def _remove_unread(self, record: _Artifact) -> None:
-        """Delete a retired artifact's file and release its bytes, once, when its last reader has gone."""
+        """Release a retired record's share once its last reader has gone, and with the last holder of its bytes,
+        delete their file and release them from the total budget."""
         if record.readers > 0 or record not in self._retiring:
             return
         self._retiring.discard(record)
-        record.path.unlink(missing_ok=True)
-        self._release(record.owner[0], record.size)
+        self._release_share(record.owner[0], record.size)
+        blob = record.blob
+        blob.holders.discard(record)
+        if not blob.holders and self._blobs.get(blob.handle) is blob:
+            del self._blobs[blob.handle]
+            blob.path.unlink(missing_ok=True)
+            self._budget.release(blob.size)
 
     def _schedule(self, record: _Artifact) -> None:
         delay = max(0.0, record.expires_at - self._clock())
@@ -928,7 +1087,10 @@ class ArtifactStore:
         # Readers still open past the drain bound keep their descriptors, but the bytes are released now.
         for record in list(self._retiring):
             self._retiring.discard(record)
-            self._release(record.owner[0], record.size)
+            self._release_share(record.owner[0], record.size)
+        for blob in self._blobs.values():
+            self._budget.release(blob.size)
+        self._blobs.clear()
         self._expired.clear()
         self._sources.clear()
         shutil.rmtree(self._directory, ignore_errors=True)
