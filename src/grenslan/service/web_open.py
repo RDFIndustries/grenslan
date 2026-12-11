@@ -219,6 +219,7 @@ async def open_http(
     settings: RetrievalSettings,
     wall: Callable[[], float] = time.time,
     origin_gate: pc.OriginGate | None = None,
+    conditional: tuple[str | None, str | None] = (None, None),
 ) -> HttpItem:
     """Acquire ``url`` over direct HTTP and inspect the staged original without publishing it.
 
@@ -229,6 +230,8 @@ async def open_http(
 
     ``origin_gate`` holds the origins this retrieval obeys (TC-062): the provider checks it before each attempt,
     and a final 429 or 503 with a usable Retry-After and no detected challenge marker holds its final URL's origin.
+    ``conditional`` is the ``ETag`` and ``Last-Modified`` of a retained copy, which the provider sends as
+    ``If-None-Match`` and ``If-Modified-Since``; a 304 answer is complete and has no original (TC-062 Freshness).
     """
     if representation not in _REPRESENTATIONS:
         raise ValueError("representation is not in the contract vocabulary")
@@ -242,7 +245,11 @@ async def open_http(
         return HttpItem(answer, url, url, None, None, None, (), tuple(answer.issues), now, (), None, staging)
     seconds = max(0.0, budget[1].deadline - time.monotonic())
     request = pc.RetrievalRequest(
-        url=url, freshness=freshness, inspect_refused_bytes=settings.auto_render_inspect_bytes
+        url=url,
+        freshness=freshness,
+        inspect_refused_bytes=settings.auto_render_inspect_bytes,
+        conditional_etag=conditional[0],
+        conditional_modified_since=conditional[1],
     )
     answer = await retrieve(
         providers,
@@ -470,6 +477,10 @@ _RENDERED_TEXT = {"method": "rendered_text", "kind": "deterministic"}
 _PRESENTED = "The page presented an access challenge."
 _DECLINED = "the request set render: false"
 _UNSTARTED = Issue(IssueCode.TIMEOUT, "the item was not started before the call's deadline", retryable=True)
+# A revalidation that finds the page gone ends its retained answer (TC-062 Freshness).
+_GONE_STATUSES = frozenset({404, 410})
+# Recorded when ``revalidate`` could not check a retained answer conditionally and acquired the item live.
+REVALIDATION_UNCONDITIONAL = "revalidation_unconditional"
 _NO_COPY = Issue(IssueCode.NOT_FOUND, "no retained copy of this page is available")
 _NO_ALLOWANCE = Issue(
     IssueCode.RESOURCE_LIMIT, "the call's download allowance was exhausted before the item started", retryable=False
@@ -933,14 +944,57 @@ class WebOpenHandler:
             entry = cache.lookup(key, max_age=cache.reuse_seconds, allow_no_store=False, usable=self._usable(call))
             if entry is not None:
                 return self._hit(call, entry, "hit")
+        extra: tuple[str, ...] = ()
+        if cache is not None and call.freshness == "revalidate":
+            entry = cache.lookup(key, max_age=None, allow_no_store=True, usable=self._usable(call))
+            if entry is not None:
+                if entry.route_used == "http" and (entry.etag or entry.last_modified) and call.http_provider:
+                    return await self._revalidate(call, index, url, key, entry)
+                # No conditional check is possible: the item is acquired live and says so.
+                extra = (REVALIDATION_UNCONDITIONAL,)
         call.keys[index] = key
         choice = call.choice
         if isinstance(choice, Issue):
             return _failed(url, "failed", choice)
         if choice.route == "browser":
             conditions = (choice.condition,) if choice.condition is not None else ()
-            return await self._render(call, index, url, conditions=conditions)
-        return await self._over_http(call, index, url, choice)
+            return await self._render(call, index, url, conditions=(*conditions, *extra))
+        return await self._over_http(call, index, url, choice, extra=extra)
+
+    async def _revalidate(self, call: _Call, index: int, url: str, key: CacheKey, entry: CacheEntry) -> dict[str, Any]:
+        """Check a retained direct HTTP answer with one conditional request (TC-062 Freshness, revalidate).
+
+        A 304 answers the entry as ``revalidated`` and counts it as kept now; nothing is staged. Any other response
+        is a live acquisition; a 404 or 410 ends the entry and is not kept in its place.
+        """
+        cache = self._cache
+        if cache is None or call.http_provider is None:
+            raise ValueError("a revalidation needs the retrieval cache and a direct HTTP provider")
+        http = await open_http(
+            call.invocation,
+            self._providers,
+            call.http_provider,
+            url,
+            freshness="revalidate",
+            representation=call.representation,
+            budget=call.budget,
+            staging=call.staging,
+            settings=self._settings,
+            origin_gate=self._origin_holds,
+            conditional=(entry.etag, entry.last_modified),
+        )
+        result = http.answer.result
+        if http.status == 304 and http.complete and result is not None and not http.challenge:
+            discard_http(http)
+            cache.touch(key)
+            item = self._hit(call, entry, "revalidated")
+            item["retrieval"]["capture"]["revalidated_at"] = result.observed_at
+            return item
+        if http.status in _GONE_STATUSES:
+            cache.drop(key)
+        else:
+            call.keys[index] = key
+        return await self._after_http(call, index, url, RouteChoice("http"), http, extra=())
 
     # The retrieval cache
 
@@ -1013,7 +1067,9 @@ class WebOpenHandler:
 
     # Live acquisition
 
-    async def _over_http(self, call: _Call, index: int, url: str, choice: RouteChoice) -> dict[str, Any]:
+    async def _over_http(
+        self, call: _Call, index: int, url: str, choice: RouteChoice, *, extra: tuple[str, ...] = ()
+    ) -> dict[str, Any]:
         if call.http_provider is None:
             return _failed(url, "failed", _NO_HTTP)
         # An image item left on HTTP reports why it was not rendered, once, in place of the generic issue.
@@ -1030,6 +1086,12 @@ class WebOpenHandler:
             settings=self._settings,
             origin_gate=self._origin_holds,
         )
+        return await self._after_http(call, index, url, choice, http, extra=extra)
+
+    async def _after_http(
+        self, call: _Call, index: int, url: str, choice: RouteChoice, http: HttpItem, *, extra: tuple[str, ...]
+    ) -> dict[str, Any]:
+        """Answer a live direct HTTP result: escalate it, refuse its challenge, or keep it with ``extra`` conditions."""
         if choice.issue is not None and http.complete and not http.challenge:
             http.issues = (*http.issues, choice.issue)
         decision = self._decide(call, http) if call.route == "auto" else Stay()
@@ -1040,7 +1102,7 @@ class WebOpenHandler:
         if decision.issue is not None:
             http.issues = (*http.issues, decision.issue)
         call.live[index] = _live_http(http)
-        return await keep_http(http, artifacts=self._artifacts, invocation=call.invocation)
+        return await keep_http(http, artifacts=self._artifacts, invocation=call.invocation, conditions=extra)
 
     def _decide(self, call: _Call, http: HttpItem) -> Escalate | Stay:
         """The auto rule over the HTTP result.

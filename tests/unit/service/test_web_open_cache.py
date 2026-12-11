@@ -315,3 +315,92 @@ async def test_cache_max_entries_zero_keeps_unsupported_capability(tmp_path: Pat
         await r.open(url=STATIC_URL)
         await r.open(url=STATIC_URL)
         assert traffic(r) == 2
+
+
+# Revalidation
+
+ETAGGED = (("etag", '"v1"'),)
+
+
+async def test_revalidate_304_answers_revalidated_without_staging(tmp_path: Path) -> None:
+    clock = Clock()
+    async with rig(tmp_path, cached=True, cache_clock=clock) as r:
+        r.site.pages[STATIC_URL] = Page(metadata=ETAGGED)
+        first = only(await r.open(url=STATIC_URL))
+        published = r.published()
+        r.site.pages[STATIC_URL] = Page(metadata=ETAGGED, not_modified=True)
+        clock.now += 500
+        checked = only(await r.open(url=STATIC_URL, freshness="revalidate"))
+        assert r.site.conditionals[-1] == ('"v1"', None)
+        assert capture(checked)["cache_status"] == "revalidated"
+        assert capture(checked)["capture_id"] == capture(first)["capture_id"]
+        assert capture(checked)["captured_at"] == capture(first)["captured_at"]
+        assert capture(checked)["revalidated_at"] == "2026-12-07T12:30:00.000Z"
+        assert artifact_ids(checked) == artifact_ids(first)
+        assert r.published() == published
+        clock.now += 500
+        reused = only(await r.open(url=STATIC_URL))
+        assert capture(reused)["cache_status"] == "hit"
+        assert "revalidated_at" not in capture(reused)
+        assert len(r.site.requested) == 2
+
+
+async def test_revalidate_sends_last_modified_when_there_is_no_etag(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True) as r:
+        modified = (("last_modified", "Mon, 07 Dec 2026 10:00:00 GMT"),)
+        r.site.pages[STATIC_URL] = Page(metadata=modified, not_modified=True)
+        await r.open(url=STATIC_URL)
+        checked = only(await r.open(url=STATIC_URL, freshness="revalidate"))
+        assert r.site.conditionals[-1] == (None, "Mon, 07 Dec 2026 10:00:00 GMT")
+        assert capture(checked)["cache_status"] == "revalidated"
+
+
+async def test_revalidate_200_replaces_with_live(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True) as r:
+        r.site.pages[STATIC_URL] = Page(metadata=ETAGGED)
+        first = only(await r.open(url=STATIC_URL))
+        changed = only(await r.open(url=STATIC_URL, freshness="revalidate"))
+        assert capture(changed)["cache_status"] == "live"
+        assert capture(changed)["capture_id"] != capture(first)["capture_id"]
+        assert "revalidation_unconditional" not in capture(changed).get("retrieval_conditions", [])
+        reused = only(await r.open(url=STATIC_URL))
+        assert capture(reused)["capture_id"] == capture(changed)["capture_id"]
+
+
+@pytest.mark.parametrize("status", [404, 410])
+async def test_revalidate_gone_page_drops_entry(tmp_path: Path, status: int) -> None:
+    async with rig(tmp_path, cached=True) as r:
+        r.site.pages[STATIC_URL] = Page(metadata=ETAGGED)
+        await r.open(url=STATIC_URL)
+        r.site.pages[STATIC_URL] = Page(metadata=ETAGGED, status=status)
+        gone = only(await r.open(url=STATIC_URL, freshness="revalidate"))
+        assert gone["status"] == "partial"
+        assert capture(gone)["cache_status"] == "live"
+        assert codes(only(await r.open(url=STATIC_URL, freshness="cache_only"))) == ["not_found"]
+
+
+async def test_revalidate_without_validator_is_live_unconditional(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True) as r:
+        first = only(await r.open(url=STATIC_URL))
+        again = only(await r.open(url=STATIC_URL, freshness="revalidate"))
+        assert r.site.conditionals[-1] == (None, None)
+        assert capture(again)["cache_status"] == "live"
+        assert capture(again)["capture_id"] != capture(first)["capture_id"]
+        assert "revalidation_unconditional" in capture(again)["retrieval_conditions"]
+
+
+async def test_revalidate_browser_entry_renders_live_unconditional(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True) as r:
+        await r.open(url=STATIC_URL, route="browser")
+        again = only(await r.open(url=STATIC_URL, route="browser", freshness="revalidate"))
+        assert len(r.browser.navigations) == 2
+        assert capture(again)["cache_status"] == "live"
+        assert "revalidation_unconditional" in capture(again)["retrieval_conditions"]
+
+
+async def test_revalidate_without_entry_is_plain_live(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True) as r:
+        fresh = only(await r.open(url=STATIC_URL, freshness="revalidate"))
+        assert capture(fresh)["cache_status"] == "live"
+        assert "revalidation_unconditional" not in capture(fresh).get("retrieval_conditions", [])
+        assert capture(only(await r.open(url=STATIC_URL)))["cache_status"] == "hit"

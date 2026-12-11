@@ -152,6 +152,8 @@ class Page:
     prefix: bytes | None = None
     conditions: tuple[str, ...] = ()
     retry_after_ms: int | None = None
+    # Answer a conditional request 304 with no body, as an unchanged page.
+    not_modified: bool = False
 
 
 @dataclass
@@ -160,6 +162,8 @@ class Site:
 
     pages: dict[str, Page] = field(default_factory=dict)
     requested: list[str] = field(default_factory=list)
+    # The (If-None-Match, If-Modified-Since) values of every request, None where absent.
+    conditionals: list[tuple[str | None, str | None]] = field(default_factory=list)
     inspect_bytes: list[int | None] = field(default_factory=list)
     finished: list[str] = field(default_factory=list)
     running: int = 0
@@ -169,6 +173,7 @@ class Site:
         self, request: pc.RetrievalRequest, context: pc.ProviderExecutionContext
     ) -> pc.ProviderResult[pc.RetrievalResult]:
         self.requested.append(request.url)
+        self.conditionals.append((request.conditional_etag, request.conditional_modified_since))
         self.inspect_bytes.append(request.inspect_refused_bytes)
         self.running += 1
         self.most = max(self.most, self.running)
@@ -178,6 +183,18 @@ class Site:
                 await page.gate.wait()
             if page.delay:
                 await asyncio.sleep(page.delay)
+            conditional = request.conditional_etag is not None or request.conditional_modified_since is not None
+            if page.not_modified and conditional:
+                unchanged = pc.RetrievalResult(
+                    requested_url=request.url,
+                    final_url=request.url,
+                    observed_at="2026-12-07T12:30:00.000Z",
+                    http_status=304,
+                    complete=True,
+                    original=None,
+                    safe_metadata=page.metadata,
+                )
+                return pc.ProviderResult("completed", unchanged)
             original = None
             if page.body is not None:
                 try:
