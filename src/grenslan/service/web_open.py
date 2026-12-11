@@ -81,7 +81,7 @@ from grenslan.service.browser_tools import BrowserScopes
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.execution import LEDGER, InvocationBudget, cancellation_outcome
 from grenslan.service.profiles import CHALLENGE_PERMISSION, RENDER_PERMISSION
-from grenslan.service.retrieval_cache import CacheEntry, CacheKey, RetrievalCache
+from grenslan.service.retrieval_cache import CacheEntry, CacheKey, Flight, RetrievalCache
 from grenslan.service.web_open_route import (
     CHALLENGE_STATUS_ISSUES,
     INVALID_RENDER,
@@ -481,6 +481,10 @@ _UNSTARTED = Issue(IssueCode.TIMEOUT, "the item was not started before the call'
 _GONE_STATUSES = frozenset({404, 410})
 # Recorded when ``revalidate`` could not check a retained answer conditionally and acquired the item live.
 REVALIDATION_UNCONDITIONAL = "revalidation_unconditional"
+# Recorded when an item was answered from an identical request's acquisition instead of its own.
+COALESCED = "coalesced"
+# What waiting for another request's acquisition answers when the item's deadline came first.
+_WAIT_ENDED = object()
 _NO_COPY = Issue(IssueCode.NOT_FOUND, "no retained copy of this page is available")
 _NO_ALLOWANCE = Issue(
     IssueCode.RESOURCE_LIMIT, "the call's download allowance was exhausted before the item started", retryable=False
@@ -519,6 +523,8 @@ class _Call:
     # Per item index: the cache key of an item that may be kept, and what its live acquisition left for the cache.
     keys: dict[int, CacheKey] = field(default_factory=dict)
     live: dict[int, _Live] = field(default_factory=dict)
+    # Per item index: the acquisition it leads, which identical requests wait for.
+    flights: dict[int, tuple[CacheKey, Flight]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -754,15 +760,18 @@ class WebOpenHandler:
                 report({"unit": "items", "processed": processed, "total": len(urls)})
 
         handle = LEDGER.open(budget)
+        made: list[_Call] = []
         try:
             async with RequestStaging(
                 max_temp_bytes=int(self._limits["max_temp_bytes"]), root=self._staging_root
             ) as staging:
                 call = self._call(invocation, (handle, budget), staging, execution)
+                made.append(call)
 
                 async def one(index: int, url: str) -> None:
                     try:
                         answers[index] = await self._item(call, index, url)
+                        self._share_in_call(call, index, answers[index])
                     finally:
                         slots.release()
                     progressed()
@@ -784,8 +793,14 @@ class WebOpenHandler:
 
                     group.start_soon(watch)
                     group.start_soon(batch)
+        except BaseException:
+            # Requests of other calls waiting for this call's acquisitions acquire on their own.
+            for made_call in made:
+                self._settle(made_call, None)
+            raise
         finally:
             LEDGER.close(handle)
+        outcome: ToolOutcome | None = None
         try:
             outcome = self._outcome(invocation, urls, answers, stop.reason, budget.output_bytes)
         except BaseException:
@@ -793,7 +808,8 @@ class WebOpenHandler:
             # be fetched.
             self._release_all(invocation, [answer for answer in answers if answer is not None])
             raise
-        self._keep(call, outcome)
+        finally:
+            self._settle(made[0], outcome)
         return outcome
 
     def _outcome(
@@ -944,6 +960,24 @@ class WebOpenHandler:
             entry = cache.lookup(key, max_age=cache.reuse_seconds, allow_no_store=False, usable=self._usable(call))
             if entry is not None:
                 return self._hit(call, entry, "hit")
+            emptied: Flight | None = None
+            while (flight := cache.lead(key, call.invocation.request_id)) is None:
+                waited = cache.follow(key)
+                if waited is None:
+                    continue
+                if waited is emptied:
+                    # Its leader's call is still running but shared nothing: this item acquires on its own.
+                    break
+                shared = await self._wait(call, waited)
+                if shared is _WAIT_ENDED:
+                    return _failed(url, "timed_out", _UNSTARTED)
+                if isinstance(shared, CacheEntry):
+                    return self._hit(call, shared, "hit", extra=(COALESCED,))
+                # The acquisition waited for left nothing to share: this item acquires on its own, or follows
+                # another identical request that started first.
+                emptied = waited
+            if flight is not None:
+                call.flights[index] = (key, flight)
         extra: tuple[str, ...] = ()
         if cache is not None and call.freshness == "revalidate":
             entry = cache.lookup(key, max_age=None, allow_no_store=True, usable=self._usable(call))
@@ -1043,27 +1077,57 @@ class WebOpenHandler:
         retrieval["artifacts"] = current
         return item
 
-    def _keep(self, call: _Call, outcome: ToolOutcome) -> None:
-        """Keep each live item of a built outcome that may be reused (TC-062 Freshness, What is kept)."""
+    def _entry(self, call: _Call, index: int, item: Mapping[str, Any] | None) -> CacheEntry | None:
+        """The entry a live item makes, when it may be kept (TC-062 Freshness, What is kept)."""
+        live = call.live.get(index)
+        if live is None or item is None or not _storable(item):
+            return None
+        artifact_ids = frozenset(str(artifact["artifact_id"]) for artifact in item["retrieval"]["artifacts"])
+        return CacheEntry(
+            item=copy.deepcopy(dict(item)),
+            artifact_ids=artifact_ids,
+            stored_at=0.0,
+            etag=live.etag,
+            last_modified=live.last_modified,
+            no_store=live.no_store,
+            route_used=live.route_used,
+        )
+
+    def _share_in_call(self, call: _Call, index: int, item: Mapping[str, Any] | None) -> None:
+        """Answer the identical requests of this call that wait for item ``index``, as soon as it has answered."""
+        led = call.flights.get(index)
+        if led is not None:
+            entry = self._entry(call, index, item)
+            led[1].share_in_call(entry if entry is not None and not entry.no_store else None)
+
+    async def _wait(self, call: _Call, flight: Flight) -> CacheEntry | object | None:
+        """The answer of the acquisition ``flight``, or ``_WAIT_ENDED`` when this item's deadline comes first."""
+        remaining = call.budget[1].deadline - time.monotonic()
+        with anyio.move_on_after(max(0.0, remaining)):
+            return await flight.wait(call.invocation.request_id)
+        return _WAIT_ENDED
+
+    def _settle(self, call: _Call, outcome: ToolOutcome | None) -> None:
+        """Keep each live item of a built outcome that may be reused, and end every acquisition this call led.
+
+        An item is kept only from an outcome that was built with a result, after the output limit was applied. A
+        waiting request of another call gets the kept entry, unless its response carried ``no-store``; otherwise
+        it acquires on its own.
+        """
         cache = self._cache
-        if cache is None or outcome.result is None:
+        if cache is None:
             return
-        for index, item in enumerate(outcome.result["items"]):
-            live = call.live.get(index)
-            key = call.keys.get(index)
-            if live is None or key is None or not _storable(item):
-                continue
-            artifact_ids = frozenset(str(artifact["artifact_id"]) for artifact in item["retrieval"]["artifacts"])
-            entry = CacheEntry(
-                item=copy.deepcopy(item),
-                artifact_ids=artifact_ids,
-                stored_at=0.0,
-                etag=live.etag,
-                last_modified=live.last_modified,
-                no_store=live.no_store,
-                route_used=live.route_used,
-            )
-            cache.store(key, entry)
+        kept: dict[int, CacheEntry] = {}
+        if outcome is not None and outcome.result is not None:
+            for index, item in enumerate(outcome.result["items"]):
+                key = call.keys.get(index)
+                entry = self._entry(call, index, item)
+                if key is not None and entry is not None:
+                    cache.store(key, entry)
+                    kept[index] = entry
+        for index, (key, flight) in call.flights.items():
+            entry = kept.get(index)
+            cache.finish(key, flight, entry if entry is not None and not entry.no_store else None)
 
     # Live acquisition
 

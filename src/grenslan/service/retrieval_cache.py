@@ -16,6 +16,14 @@ An entry lasts at most ``lifetime_seconds`` from when it was stored, which
 is never longer than its artifacts live. At most ``max_entries`` are kept;
 storing one more drops the oldest. Everything is held in memory and lost on
 restart.
+
+Shared acquisition. While one request acquires a page live, an identical
+request (the same key) waits for it instead of starting its own: ``follow``
+finds the acquisition in flight, ``lead`` opens one. A waiting request in the
+leader's own call is answered as soon as the leader's item is (``share_in_call``);
+one in another call only once the leader's call has kept the item (``finish``).
+A wait that ends with None means the leader produced nothing shareable, and the
+waiter acquires on its own.
 """
 
 from __future__ import annotations
@@ -26,6 +34,8 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
+
+import anyio
 
 from grenslan.config.retrieval_settings import retrieval_settings
 
@@ -68,6 +78,36 @@ class CacheEntry:
     route_used: Literal["http", "browser"]
 
 
+class Flight:
+    """One live acquisition in flight, which identical requests wait for instead of acquiring again."""
+
+    def __init__(self, call_id: str) -> None:
+        self.call_id = call_id
+        self._in_call = anyio.Event()
+        self._in_call_entry: CacheEntry | None = None
+        self._done = anyio.Event()
+        self._entry: CacheEntry | None = None
+
+    async def wait(self, call_id: str) -> CacheEntry | None:
+        """The leader's answer for a request of call ``call_id``; None when there is nothing to share."""
+        if call_id == self.call_id:
+            await self._in_call.wait()
+            return self._in_call_entry
+        await self._done.wait()
+        return self._entry
+
+    def share_in_call(self, entry: CacheEntry | None) -> None:
+        """Answer the waiting requests of the leader's own call, once."""
+        if not self._in_call.is_set():
+            self._in_call_entry = entry
+            self._in_call.set()
+
+    def _end(self, entry: CacheEntry | None) -> None:
+        self.share_in_call(None)
+        self._entry = entry
+        self._done.set()
+
+
 class RetrievalCache:
     def __init__(
         self,
@@ -87,6 +127,7 @@ class RetrievalCache:
         self._clock = clock
         self._entries: OrderedDict[CacheKey, CacheEntry] = OrderedDict()
         self._by_artifact: dict[str, set[CacheKey]] = {}
+        self._flights: dict[CacheKey, Flight] = {}
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -144,6 +185,24 @@ class RetrievalCache:
                 keys.discard(key)
                 if not keys:
                     del self._by_artifact[artifact_id]
+
+    def follow(self, key: CacheKey) -> Flight | None:
+        """The acquisition in flight for ``key``, if any."""
+        return self._flights.get(key)
+
+    def lead(self, key: CacheKey, call_id: str) -> Flight | None:
+        """Open the acquisition for ``key`` led by call ``call_id``; None when one is already in flight."""
+        if key in self._flights:
+            return None
+        flight = Flight(call_id)
+        self._flights[key] = flight
+        return flight
+
+    def finish(self, key: CacheKey, flight: Flight, entry: CacheEntry | None) -> None:
+        """End ``flight``: every request still waiting for it gets ``entry``, which None leaves to acquire alone."""
+        if self._flights.get(key) is flight:
+            del self._flights[key]
+        flight._end(entry)
 
     def artifact_ended(self, artifact_id: str) -> None:
         """Drop every entry that references ``artifact_id``, which has left the artifact store's index."""
