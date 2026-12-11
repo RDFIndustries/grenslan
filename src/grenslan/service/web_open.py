@@ -39,6 +39,7 @@ a challenge do not escalate, and the item's issue names ``render: false``.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import json
@@ -869,9 +870,16 @@ class WebOpenHandler:
         return ToolOutcome(Status.FAILED, issues=[issue])
 
     def _release_all(self, invocation: Invocation, items: Sequence[Mapping[str, Any]]) -> None:
-        """Release every artifact ``items`` list."""
+        """Release every artifact ``items`` acquired live.
+
+        An item answered from the retrieval cache lists artifacts an earlier acquisition published, which that
+        acquisition's caller may already hold; they are left as they are.
+        """
         for item in items:
-            for artifact in item.get("retrieval", {}).get("artifacts", ()):
+            retrieval = item.get("retrieval", {})
+            if retrieval.get("capture", {}).get("cache_status", "live") != "live":
+                continue
+            for artifact in retrieval.get("artifacts", ()):
                 self._artifacts.release(invocation.context, str(artifact["artifact_id"]))
 
     def _requested(self, name: str, execution: Mapping[str, Any]) -> int:
@@ -951,15 +959,17 @@ class WebOpenHandler:
         if cache is not None and call.freshness == "cache_only":
             # Answered before the deadline and allowance are checked: it uses neither.
             entry = cache.lookup(key, max_age=None, allow_no_store=True, usable=self._usable(call))
-            return self._hit(call, entry, "hit") if entry is not None else _failed(url, "failed", _NO_COPY)
+            retained = self._hit(call, entry, "hit") if entry is not None else None
+            return retained if retained is not None else _failed(url, "failed", _NO_COPY)
         if time.monotonic() >= budget.deadline:
             return _failed(url, "timed_out", _UNSTARTED)
         if budget.remaining_download < 1:
             return _failed(url, "failed", _NO_ALLOWANCE)
         if cache is not None and call.freshness == "default" and cache.reuse_seconds > 0:
             entry = cache.lookup(key, max_age=cache.reuse_seconds, allow_no_store=False, usable=self._usable(call))
-            if entry is not None:
-                return self._hit(call, entry, "hit")
+            retained = self._hit(call, entry, "hit") if entry is not None else None
+            if retained is not None:
+                return retained
             emptied: Flight | None = None
             while (flight := cache.lead(key, call.invocation.request_id)) is None:
                 waited = cache.follow(key)
@@ -968,11 +978,17 @@ class WebOpenHandler:
                 if waited is emptied:
                     # Its leader's call is still running but shared nothing: this item acquires on its own.
                     break
+                if cache.closes_cycle(call.invocation.request_id, waited.call_id):
+                    # The leading call waits, directly or through others, for this one to end: waiting would hold
+                    # both until their deadlines, so this item acquires on its own.
+                    break
                 shared = await self._wait(call, waited)
                 if shared is _WAIT_ENDED:
                     return _failed(url, "timed_out", _UNSTARTED)
                 if isinstance(shared, CacheEntry):
-                    return self._hit(call, shared, "hit", extra=(COALESCED,))
+                    answered = self._hit(call, shared, "hit", extra=(COALESCED,))
+                    if answered is not None:
+                        return answered
                 # The acquisition waited for left nothing to share: this item acquires on its own, or follows
                 # another identical request that started first.
                 emptied = waited
@@ -983,9 +999,16 @@ class WebOpenHandler:
             entry = cache.lookup(key, max_age=None, allow_no_store=True, usable=self._usable(call))
             if entry is not None:
                 if entry.route_used == "http" and (entry.etag or entry.last_modified) and call.http_provider:
-                    return await self._revalidate(call, index, url, key, entry)
-                # No conditional check is possible: the item is acquired live and says so.
-                extra = (REVALIDATION_UNCONDITIONAL,)
+                    checked = await self._revalidate(call, index, url, key, entry)
+                    if checked is not None:
+                        return checked
+                elif entry.route_used == "browser" and call.browser is not None:
+                    # A render cannot be checked conditionally: it is rendered again, by the entry's route.
+                    call.keys[index] = key
+                    return await self._render(call, index, url, conditions=(REVALIDATION_UNCONDITIONAL,))
+                else:
+                    # No conditional check is possible: the item is acquired live and says so.
+                    extra = (REVALIDATION_UNCONDITIONAL,)
         call.keys[index] = key
         choice = call.choice
         if isinstance(choice, Issue):
@@ -995,11 +1018,14 @@ class WebOpenHandler:
             return await self._render(call, index, url, conditions=(*conditions, *extra))
         return await self._over_http(call, index, url, choice, extra=extra)
 
-    async def _revalidate(self, call: _Call, index: int, url: str, key: CacheKey, entry: CacheEntry) -> dict[str, Any]:
+    async def _revalidate(
+        self, call: _Call, index: int, url: str, key: CacheKey, entry: CacheEntry
+    ) -> dict[str, Any] | None:
         """Check a retained direct HTTP answer with one conditional request (TC-062 Freshness, revalidate).
 
         A 304 answers the entry as ``revalidated`` and counts it as kept now; nothing is staged. Any other response
-        is a live acquisition; a 404 or 410 ends the entry and is not kept in its place.
+        is a live acquisition; a 404 or 410 ends the entry and is not kept in its place. None when the page was
+        unchanged but the retained copy can no longer be read: the item is then acquired as any other.
         """
         cache = self._cache
         if cache is None or call.http_provider is None:
@@ -1020,8 +1046,11 @@ class WebOpenHandler:
         result = http.answer.result
         if http.status == 304 and http.complete and result is not None and not http.challenge:
             discard_http(http)
-            cache.touch(key)
             item = self._hit(call, entry, "revalidated")
+            if item is None:
+                cache.drop(key)
+                return None
+            cache.touch(key)
             item["retrieval"]["capture"]["revalidated_at"] = result.observed_at
             return item
         if http.status in _GONE_STATUSES:
@@ -1061,8 +1090,12 @@ class WebOpenHandler:
 
     def _hit(
         self, call: _Call, entry: CacheEntry, status: Literal["hit", "revalidated"], *, extra: tuple[str, ...] = ()
-    ) -> dict[str, Any]:
-        """A kept answer as this item's: the same capture, now ``status``, with its artifacts' current state."""
+    ) -> dict[str, Any] | None:
+        """A kept answer as this item's: the same capture, now ``status``, with its artifacts' current state.
+
+        None when one of its artifacts can no longer be read, as after a release while the item waited: the answer
+        is then acquired live instead.
+        """
         item = copy.deepcopy(dict(entry.item))
         retrieval = item["retrieval"]
         capture = retrieval["capture"]
@@ -1073,7 +1106,9 @@ class WebOpenHandler:
         current = []
         for artifact in retrieval["artifacts"]:
             described = self._artifacts.describe(context, str(artifact["artifact_id"])).artifact
-            current.append(described if described is not None else artifact)
+            if described is None or described.get("availability") != "available":
+                return None
+            current.append(described)
         retrieval["artifacts"] = current
         return item
 
@@ -1103,9 +1138,15 @@ class WebOpenHandler:
     async def _wait(self, call: _Call, flight: Flight) -> CacheEntry | object | None:
         """The answer of the acquisition ``flight``, or ``_WAIT_ENDED`` when this item's deadline comes first."""
         remaining = call.budget[1].deadline - time.monotonic()
-        with anyio.move_on_after(max(0.0, remaining)):
+        with anyio.move_on_after(max(0.0, remaining)), self._cache_waiting(call, flight):
             return await flight.wait(call.invocation.request_id)
         return _WAIT_ENDED
+
+    def _cache_waiting(self, call: _Call, flight: Flight) -> contextlib.AbstractContextManager[None]:
+        cache = self._cache
+        if cache is None:
+            raise ValueError("waiting for an acquisition needs the retrieval cache")
+        return cache.waiting(call.invocation.request_id, flight.call_id)
 
     def _settle(self, call: _Call, outcome: ToolOutcome | None) -> None:
         """Keep each live item of a built outcome that may be reused, and end every acquisition this call led.
@@ -1160,7 +1201,7 @@ class WebOpenHandler:
             http.issues = (*http.issues, choice.issue)
         decision = self._decide(call, http) if call.route == "auto" else Stay()
         if isinstance(decision, Escalate):
-            return await self._escalate(call, index, url, http, decision)
+            return await self._escalate(call, index, url, http, decision, extra=extra)
         if http.challenge:
             return self._challenge_failure(call, http, decision)
         if decision.issue is not None:
@@ -1221,7 +1262,9 @@ class WebOpenHandler:
         issue = Issue(IssueCode.ACCESS_RESTRICTED, _PRESENTED)
         return challenge_failure_item(http, artifacts=self._artifacts, invocation=call.invocation, issue=issue)
 
-    async def _escalate(self, call: _Call, index: int, url: str, http: HttpItem, decision: Escalate) -> dict[str, Any]:
+    async def _escalate(
+        self, call: _Call, index: int, url: str, http: HttpItem, decision: Escalate, *, extra: tuple[str, ...] = ()
+    ) -> dict[str, Any]:
         """Discard the HTTP attempt and render instead; a challenge escalation keeps its HTTP challenge record."""
         challenged = decision.clause == "challenge"
         record: dict[str, Any] | None = None
@@ -1235,7 +1278,7 @@ class WebOpenHandler:
         else:
             discard_http(http)
         return await self._render(
-            call, index, url, conditions=(decision.condition,), challenge_seen=challenged, record=record
+            call, index, url, conditions=(decision.condition, *extra), challenge_seen=challenged, record=record
         )
 
     async def _render(

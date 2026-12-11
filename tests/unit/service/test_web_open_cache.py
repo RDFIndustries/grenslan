@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from pathlib import Path
 from typing import Any
@@ -13,12 +14,15 @@ from test_web_open_handler import (
     CHALLENGER,
     PLAIN,
     RENDERER,
+    SHELL,
+    SHELL_URL,
     STATIC_URL,
     Page,
     Rig,
     codes,
     items,
     rig,
+    until,
 )
 
 from grenslan.providers import contract as pc
@@ -406,3 +410,54 @@ async def test_revalidate_without_entry_is_plain_live(tmp_path: Path) -> None:
         assert capture(fresh)["cache_status"] == "live"
         assert "revalidation_unconditional" not in capture(fresh).get("retrieval_conditions", [])
         assert capture(only(await r.open(url=STATIC_URL)))["cache_status"] == "hit"
+
+
+async def test_a_failed_call_never_releases_a_retained_answer_it_reused(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True) as r:
+        limit = {"max_output_bytes": 1500}
+        first = only(await r.open(url=STATIC_URL, execution=limit))
+        unfit = await r.open(urls=[STATIC_URL, "https://example.org/other"], execution=limit)
+        assert unfit.result is None
+        assert all(r.artifacts.store.describe(RENDERER, i).artifact is not None for i in artifact_ids(first))
+        assert capture(only(await r.open(url=STATIC_URL, execution=limit)))["cache_status"] == "hit"
+
+
+async def test_revalidated_answer_whose_artifact_was_released_meanwhile_is_acquired_live(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True) as r:
+        r.site.pages[STATIC_URL] = Page(metadata=ETAGGED, not_modified=True)
+        first = only(await r.open(url=STATIC_URL))
+        gate = asyncio.Event()
+        r.site.pages[STATIC_URL].gate = gate
+        checking = asyncio.ensure_future(r.open(url=STATIC_URL, freshness="revalidate"))
+        await until(lambda: len(r.site.requested) >= 2)
+        for artifact_id in artifact_ids(first):
+            r.artifacts.store.release(RENDERER, artifact_id)
+        gate.set()
+        checked = only(await checking)
+        assert capture(checked)["cache_status"] == "live"
+        assert capture(checked)["capture_id"] != capture(first)["capture_id"]
+        assert all(a["availability"] == "available" for a in checked["retrieval"]["artifacts"])
+
+
+async def test_revalidate_auto_escalated_entry_renders_live_unconditional(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True) as r:
+        r.site.pages[SHELL_URL] = Page(SHELL)
+        first = only(await r.open(url=SHELL_URL))
+        assert capture(first)["method"] == "browser"
+        again = only(await r.open(url=SHELL_URL, freshness="revalidate"))
+        assert capture(again)["cache_status"] == "live"
+        assert "revalidation_unconditional" in capture(again)["retrieval_conditions"]
+        assert len(r.site.requested) == 1
+        assert len(r.browser.navigations) == 2
+
+
+async def test_revalidate_without_validator_keeps_its_condition_when_auto_escalates(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True) as r:
+        await r.open(url=STATIC_URL)
+        r.site.pages[STATIC_URL] = Page(SHELL)
+        again = only(await r.open(url=STATIC_URL, freshness="revalidate"))
+        assert capture(again)["method"] == "browser"
+        assert capture(again)["retrieval_conditions"][:2] == [
+            "auto_escalated:script_shell",
+            "revalidation_unconditional",
+        ]

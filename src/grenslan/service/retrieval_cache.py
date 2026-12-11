@@ -28,10 +28,12 @@ waiter acquires on its own.
 
 from __future__ import annotations
 
+import collections
+import contextlib
 import dataclasses
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -128,6 +130,8 @@ class RetrievalCache:
         self._entries: OrderedDict[CacheKey, CacheEntry] = OrderedDict()
         self._by_artifact: dict[str, set[CacheKey]] = {}
         self._flights: dict[CacheKey, Flight] = {}
+        # Per call ID, the leading calls its items wait for, counted.
+        self._waits: dict[str, collections.Counter[str]] = {}
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -203,6 +207,38 @@ class RetrievalCache:
         if self._flights.get(key) is flight:
             del self._flights[key]
         flight._end(entry)
+
+    def closes_cycle(self, waiter: str, leader: str) -> bool:
+        """Whether call ``waiter`` waiting for call ``leader`` would wait for itself, directly or through others."""
+        if waiter == leader:
+            return False
+        seen: set[str] = set()
+        pending = [leader]
+        while pending:
+            current = pending.pop()
+            if current == waiter:
+                return True
+            if current not in seen:
+                seen.add(current)
+                pending.extend(self._waits.get(current, ()))
+        return False
+
+    @contextlib.contextmanager
+    def waiting(self, waiter: str, leader: str) -> Iterator[None]:
+        """Record that call ``waiter`` waits for call ``leader`` while the block runs; a call's own items are not."""
+        if waiter == leader:
+            yield
+            return
+        self._waits.setdefault(waiter, collections.Counter())[leader] += 1
+        try:
+            yield
+        finally:
+            waits = self._waits[waiter]
+            waits[leader] -= 1
+            if waits[leader] <= 0:
+                del waits[leader]
+            if not waits:
+                del self._waits[waiter]
 
     def artifact_ended(self, artifact_id: str) -> None:
         """Drop every entry that references ``artifact_id``, which has left the artifact store's index."""

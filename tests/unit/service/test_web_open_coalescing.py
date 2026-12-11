@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from typing import Any
 
@@ -182,3 +183,21 @@ async def test_reuse_ms_zero_disables_coalescing(tmp_path: Path) -> None:
     async with rig(tmp_path, cached=True, retrieval={"reuse_ms": 0}) as r:
         await r.open(urls=[STATIC_URL, STATIC_URL])
         assert len(r.site.requested) == 2
+
+
+async def test_crossed_calls_do_not_wait_on_each_other(tmp_path: Path) -> None:
+    x, y = "https://example.org/x", "https://example.org/y"
+    async with rig(tmp_path, cached=True, retrieval={"batch_concurrency": 1}) as r:
+        x_gate, y_gate = asyncio.Event(), asyncio.Event()
+        r.site.pages[x] = Page(gate=x_gate)
+        r.site.pages[y] = Page(gate=y_gate)
+        started_at = time.monotonic()
+        first = asyncio.ensure_future(r.open(invocation=call("req_a", urls=[x, y], execution={"timeout_ms": 3000})))
+        await started(r)
+        second = asyncio.ensure_future(r.open(invocation=call("req_b", urls=[y, x], execution={"timeout_ms": 3000})))
+        await started(r, 2)
+        x_gate.set()
+        y_gate.set()
+        answers = [*items(await first), *items(await second)]
+        assert [item["status"] for item in answers] == ["completed"] * 4
+        assert time.monotonic() - started_at < 2.0
