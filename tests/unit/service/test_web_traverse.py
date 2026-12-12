@@ -22,6 +22,8 @@ from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.execution import CancelReason
 from grenslan.service.web_traverse import WebTraverseHandler
 
+pytestmark = pytest.mark.gate("R-G16")
+
 RESULT_SCHEMA = _validator("web_traverse_result")
 ORIGIN = "https://cars.example"
 
