@@ -6,7 +6,7 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 2 of 6 |
-| Architecture | v0.1, Revision 29, Documentation Checkpoint 028 |
+| Architecture | v0.1, Revision 30, Documentation Checkpoint 029 |
 | Architecture decisions | AD-365 through AD-436 (72) |
 | Architecture acceptance criteria | T-384 through T-522 (139) |
 | Tool Contract | Revision 12; wire 1.0; TC-001 through TC-063 |
@@ -393,6 +393,8 @@ The maintainer approved Revision 27 on 2026-12-11, with Tool Contract revision 1
 The maintainer approved Revision 28 on 2026-12-11, with Tool Contract revision 19 and Provider Contract revision 18 (TC-018, TC-062 and TC-063 amended). `web_traverse` follows only next-page and content links, never navigation, sponsored links or other clutter; lists the documents its pages link to without fetching them; adopts the challenge handling of `web_open` for each page; returns each page's text from a budget shared evenly among the pages; does not count the caller's own bounds as a shortfall; and applies robots.txt only when the operator sets `retrieval.robots` to `respect`. R08 implements it; gate R-G16 measures it under T-396 and T-444. No decision or acceptance criterion is added or changed.
 
 The maintainer approved Revision 29 on 2026-12-12, with Tool Contract revision 20 (TC-013, TC-062 and TC-063 amended). `web_search` with `retrieve` reads up to `max_sources` pages from its returned results in order, trying the next result when one is not readable, up to twice `max_sources` attempts; each retrieved item names its discovery result; direct pages' text is read without running them, as traversal reads it. R08 implements it; gate R-G17 measures it under T-411, T-463, T-485 and T-486. No decision or acceptance criterion is added or changed.
+
+The maintainer approved Revision 30 on 2026-12-12, with Tool Contract revision 21 (TC-013, TC-018 and TC-062 amended). A caller that cannot fetch artifacts is refused with `access_restricted` before `web_open`, `web_traverse` or `web_search` retrieval acquires any page, and `web_search.retrieve` is `disabled` for it; a search result passed over for too little text says so. Gates R-G04, R-G16 and R-G17 measure it. No decision or acceptance criterion is added or changed.
 
 The text below is the proposal as reviewed.
 
