@@ -2846,3 +2846,45 @@ The three cache modules are R-G18 evidence, and `scripts/browser-gates.sh` runs 
 - **A call never waits on a call that waits for it.** When two calls would each wait for the other's acquisition, the later item acquires on its own, so the page may be fetched twice.
 - **Waiting costs time.** A request waiting for an identical acquisition that ends in a failure acquires on its own with only the time left of its deadline, so it may make fewer retries than an independent request.
 - T-399, T-412, T-437–438 and T-446 stay `partial` until the whole retrieval milestone run.
+
+## 30. `web_open`: sharing the retrieval cache across contexts (Revision 27)
+
+Requirements exercised: TC-062 Freshness, Sharing (Tool Contract revision 18), PC-067 `private_response` (Provider Contract revision 17), `BrowserPage.private_response` in PROVIDER_INTERFACES.py, and `RetrievalSettings.cache_sharing` in PROVIDER_CONFIG_SCHEMA.json. Gate R-G18; acceptance criteria T-399, T-437–438 and T-446.
+
+### 30.1 Behaviour
+
+- **Scope.** `retrieval.cache_sharing` decides which callers a kept answer can answer: `owner` (the default, as in §29), `application` (every caller of the same application) or `all_applications`. The scope is part of the entry's key, so an `application` entry is never found by another application. The rest of the key (route, render choice, representation, challenge choice, text allowance, render and challenge permission, providers) is unchanged, so callers with different authorization never share.
+- **What is shared.** Only an answer whose response carried neither `no-store` nor `private`, whose `Cache-Control` the provider could read, and which carried no `Set-Cookie` unless its `Cache-Control` held `public`. Any other answer is kept for its own caller only. The direct HTTP provider reports `private_response` for every response, and a browser page is private unless the controller read its document response and found it not. The core shares an HTTP answer only on an explicit `private_response: false`, so a provider that does not report the fact never has its answers shared.
+- **An answer from another context's entry** has the same capture (`capture_id`, `captured_at`, a render's `browser` block) and the caller's own `source_id` and artifacts. The bytes are kept once. Each artifact is the caller's own record: only that caller can read or release it, and it counts its full size against its application's `cache.max_artifact_bytes_per_application`. When that share is full, the item fails `resource_limit` and nothing is fetched. A release by one holder leaves the others' records working. The entry ends when the last live record ends, and corrupt bytes end every record.
+- **Shared acquisition and revalidation.** Identical `default` requests in flight from contexts in scope share one acquisition. A waiting request never receives an answer that may not be shared with it. `revalidate` may revalidate another context's entry: a 304 answers `revalidated` with the same capture, and a 404 or 410 ends the entry for every context.
+
+### 30.2 Tests
+
+Unit tests:
+- `tests/unit/retrieval/test_cache_control.py`, `tests/unit/retrieval/test_http_provider.py` and `tests/unit/browser/test_controller.py` cover the private-response fact on both routes.
+- `tests/unit/providers/test_contract_conformance.py` covers the `BrowserPage.private_response` default.
+- `tests/unit/service/test_artifacts.py` covers bytes kept once, `attach`, release, budgets, corruption and revocation.
+- `tests/unit/service/test_retrieval_cache.py` covers sharing scopes and fairness by maker.
+- `tests/unit/service/test_web_open_cache.py` and `test_web_open_coalescing.py` cover sharing across users, applications, permissions and private answers, as well as release, corruption, the share limit, revalidation, coalescing and logs.
+- `tests/unit/config/test_retrieval_settings.py` covers the setting.
+
+### 30.3 Commands and results
+
+2026-12-11 (UTC), host WSL2 (Linux 6.18.58.1, Python 3.15.2), residential address.
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow -q` on `1f55700`, tree clean | Exit 0. pytest: 4 626 passed, 268 skipped, 896.94 s |
+| `scripts/browser-gates.sh` on `1f55700` | Exit 1: R-G18 FAIL only because `test_artifacts.py::test_attach_creates_an_own_record_of_the_same_observation`, listed as a negative assertion, lacked its gate marker and did not run. The marker was added and the report discarded |
+| Live `web_open` over REST against the local browser image built from `a6e4548` (`sha256:66b82bca46e69428749630a9df26f02ba251b7f1b9741f74e6c6a5ab7de85a18`), `cache_sharing: application`, users A and B of one application and C of another | The mechanism matched §30.1 on pages that carry no cookie: https://docs.python.org/3/library/http.html, https://arxiv.org/abs/2401.00001 and https://developer.mozilla.org/en-US/docs/Web/HTTP/Caching. Pages behind Cloudflare, such as https://www.rfc-editor.org/rfc/rfc9111.txt, were never shared: they carry `Cache-Control: public` but also Cloudflare's bot-management cookie on every response. Of ten common sites surveyed, four could be shared. With the maintainer's approval, a response that sets a cookie is now shared when it is marked `public`. A review of the whole branch found nothing critical or important. With the maintainer's approval, the provider-facing `private_response` now fails closed |
+| `scripts/check.sh --run-slow -q` on `97a223a`, tree clean | Exit 0. ruff: all checks passed; mypy: no issues in 338 source files; pytest: 4 640 passed, 268 skipped, 914.73 s |
+| `scripts/browser-gates.sh` on `97a223a`, tree clean | Exit 0. Container: 685 passed, 1 skipped, 3 731 deselected, 1 157.10 s; no-browser-sandbox run: 1 passed, 1.24 s. Gate report [`RETRIEVAL-GATES-2026-12-12-partial.md`](evidence/RETRIEVAL-GATES-2026-12-12-partial.md), `git_commit` `97a223a`: R-G03 PASS (22 / 0 / 0), R-G04 PASS (16 / 0 / 0), R-G08 PASS (278 / 0 / 0), R-G09 PASS (56 / 0 / 0), R-G10 PASS (41 / 0 / 0), R-G14 PASS (76 / 0 / 0), R-G15 PASS (78 / 0 / 0), R-G18 PASS (102 / 0 / 0), R-G25 PASS (23 / 0 / 0) |
+| The live check repeated on the image built from `97a223a` (`sha256:e8adcde8a22dc25e92970bb1499e6b136ff54998e57401c297c4dc92b92690de`) | Over HTTP, for RFC 9111 at rfc-editor.org and the Python documentation page: B's first `default` after A's answered `hit` with A's capture ID and B's own artifact in 0.01 s, and `cache_only` was the same. C, in the other application, acquired `live`. Neither user could read the other's artifact (`not_found`), nor could C. B's `revalidate` answered `revalidated` with the shared capture. After A released its artifact, B's still read; A's next open answered `hit` with a new artifact over the same capture. After B also released its own, B's next open did the same. On arXiv, B's `revalidate` of A's entry answered `revalidated` on the site's 304. On MDN over the browser route, B's render answered `hit` with A's capture; C's rendered `live`. https://en.wikipedia.org/wiki/HTTP_caching (`Cache-Control: private`) and https://www.rfc-editor.org/rfc/rfc9110.html (a cookie and no `Cache-Control`) were never shared, while A's own second open was a `hit`. Two simultaneous `default` opens of one page by A and B made one acquisition: B answered `hit` with `coalesced` and A's capture ID |
+
+### 30.4 Limitations
+
+- **Only pages a site marks as fit for sharing are shared.** Pages marked `private`, and pages that set a cookie without `public`, are acquired separately by each context; many sites send one or the other.
+- **A shared answer discloses that someone in scope opened the same URL with the same request, and when** (its `captured_at`), never who. The operator opts in to this.
+- **`all_applications` pools across organizations**, under the operator's authorization (AD-408).
+- **The headers of a 304 do not change whether an entry is shared.**
+- T-399, T-437–438 and T-446 stay `partial` until the whole retrieval milestone run.
