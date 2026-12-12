@@ -287,7 +287,6 @@ async def run_service(
                 "cleaner": cleaner,
                 "budget": search_budget,
             }
-            web_search = WebSearchHandler(**search_settings)
             image_search = ImageSearchHandler(**search_settings)
             limits = validated.providers.data["limits"]
             admission = Admission(
@@ -312,6 +311,9 @@ async def run_service(
                 holds=origin_holds(retrieval_settings(validated.providers)),
                 cache=build_retrieval_cache(validated.providers, artifacts),
             )
+            # web_search retrieves its results through web_open when the deployment retrieves over HTTP (TC-013).
+            retrieves = bool(providers.eligible("retrieval", "retrieval.http"))
+            web_search = WebSearchHandler(**search_settings, retriever=web_open if retrieves else None)
             handlers: dict[str, ToolHandler] = {
                 "capabilities_get": capabilities,
                 "web_search": web_search,

@@ -28,6 +28,10 @@ operator allows automatic rendering and ``browser.render`` is enabled). Each is
 ``web_open.cache``, ``enabled`` when the operator keeps a retrieval cache
 (``retrieval.cache_max_entries`` above 0) and ``web_open`` is advertised.
 
+When ``web_search`` is visible, the caller also gets ``web_search.retrieve``:
+``enabled`` when it can also use ``web_open``, ``disabled`` when it cannot, and
+``unavailable`` when the deployment does not retrieve over HTTP.
+
 Tools the caller cannot see are omitted. Requested by name, they are reported
 as ``disabled`` with no further detail, so the response reveals no more than
 an invocation would; unknown names are ``unsupported``. Provider instance and
@@ -56,9 +60,11 @@ RENDER_CAPABILITY = "browser.render"
 CHALLENGE_CAPABILITY = "browser.challenge"
 AUTO_RENDER_CAPABILITY = "web_open.auto_render"
 CACHE_CAPABILITY = "web_open.cache"
+RETRIEVE_CAPABILITY = "web_search.retrieve"
 _RETRIEVAL_CAPABILITIES = (RENDER_CAPABILITY, CHALLENGE_CAPABILITY, AUTO_RENDER_CAPABILITY)
 _INTERACT = "browser_interact"
 _WEB_OPEN = "web_open"
+_WEB_SEARCH = "web_search"
 _FORMAT_ORDER = {name: index for index, name in enumerate(get_args(Format))}
 _DEGRADED = "a provider for this function is degraded; results may be incomplete"
 ASYNC_SUPPORTED = (
@@ -131,6 +137,8 @@ class CapabilitiesHandler:
             if _WEB_OPEN in visible:
                 entries += [self._retrieval_entry(name, invocation, visible) for name in _RETRIEVAL_CAPABILITIES]
                 entries.append(self._cache_entry(visible))
+            if _WEB_SEARCH in visible:
+                entries.append(self._retrieve_entry(visible))
         else:
             entries = []
             for name in dict.fromkeys(requested):
@@ -140,6 +148,8 @@ class CapabilitiesHandler:
                     entries.append(self._retrieval_entry(name, invocation, visible))
                 elif name == CACHE_CAPABILITY:
                     entries.append(self._cache_entry(visible))
+                elif name == RETRIEVE_CAPABILITY:
+                    entries.append(self._retrieve_entry(visible))
                 elif name in visible:
                     entries.append(self._entry(name))
                 elif name in self._tools:
@@ -184,6 +194,16 @@ class CapabilitiesHandler:
         """Whether ``web_open`` keeps a retrieval cache this caller's freshness choices can use (TC-062 Freshness)."""
         enabled = _WEB_OPEN in visible and self.advertised(_WEB_OPEN) and self._retrieval.cache_max_entries > 0
         return {"name": CACHE_CAPABILITY, "status": "enabled" if enabled else "disabled"}
+
+    def _retrieve_entry(self, visible: Sequence[str]) -> dict[str, Any]:
+        """Whether ``web_search`` can retrieve its results for this caller (TC-013 Capability)."""
+        if not self.advertised(_WEB_OPEN):
+            status = "unavailable"
+        elif _WEB_SEARCH in visible and _WEB_OPEN in visible:
+            status = "enabled"
+        else:
+            status = "disabled"
+        return {"name": RETRIEVE_CAPABILITY, "status": status}
 
     def _renderable(self, visible: Sequence[str]) -> bool:
         if _WEB_OPEN not in visible or not self.advertised(_WEB_OPEN):

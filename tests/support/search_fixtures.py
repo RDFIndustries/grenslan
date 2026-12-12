@@ -65,10 +65,14 @@ class Search:
         cache: dict[str, Any],
         tool: str = "web_search",
         cleaner: UrlCleaner | None = None,
+        retriever: Any = None,
     ) -> None:
         self.clock = Clock()
         self.tool = tool
-        handler = HANDLERS[tool](providers=providers, limits=limits, cache=cache, clock=self.clock, cleaner=cleaner)
+        extra = {"retriever": retriever} if retriever is not None else {}
+        handler = HANDLERS[tool](
+            providers=providers, limits=limits, cache=cache, clock=self.clock, cleaner=cleaner, **extra
+        )
         self.calls: dict[str, Calls] = fixtures.calls
         self.dispatcher = ToolDispatcher(
             REGISTRY,
@@ -89,7 +93,11 @@ class Search:
         **arguments: Any,
     ) -> dict[str, Any]:
         result = await self.dispatcher.invoke(
-            self.tool, {"query": "fixture query", **arguments}, caller, cancellation=cancellation
+            self.tool,
+            {"query": "fixture query", **arguments},
+            caller,
+            cancellation=cancellation,
+            principal="principal-a",
         )
         assert result.envelope is not None
         if result.kind is DispatchKind.OUTCOME:
@@ -105,6 +113,7 @@ async def searcher(
     cache: dict[str, Any] | None = None,
     tool: str = "web_search",
     cleaner: UrlCleaner | None = None,
+    retriever: Any = None,
     **limits: int,
 ) -> Search:
     fixtures = FixtureSet(behaviours=dict(behaviours))
@@ -114,7 +123,7 @@ async def searcher(
     )
     providers = await ProviderSet.start(config, registry, resolver=system_resolver)
     limits = {**config.data["limits"], **limits}
-    return Search(providers, fixtures, limits, {**config.data["cache"], **(cache or {})}, tool, cleaner)
+    return Search(providers, fixtures, limits, {**config.data["cache"], **(cache or {})}, tool, cleaner, retriever)
 
 
 def urls(envelope: dict[str, Any]) -> list[str]:

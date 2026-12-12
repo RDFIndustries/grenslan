@@ -284,7 +284,7 @@ async def test_unauthorized_tools_are_omitted() -> None:
     providers, config = await providers_for(FixtureSet(), "primary")
     caller = context(frozenset({"capabilities_get", "web_search"}))
     entries = by_name(await capabilities(providers, config, caller=caller))
-    assert set(entries) == {"capabilities_get", "web_search"}
+    assert set(entries) == {"capabilities_get", "web_search", "web_search.retrieve"}
 
 
 async def test_tools_outside_the_profile_are_omitted() -> None:
@@ -293,7 +293,11 @@ async def test_tools_outside_the_profile_are_omitted() -> None:
     assert "document_read" not in entries
     assert "web_search" in entries
     assert {name for name in entries if "." not in name} <= profile_tools("basic")
-    assert {entries[name]["status"] for name in entries if "." in name} <= {"disabled"}
+    assert {entries[name]["status"] for name in entries if "." in name and name != "web_search.retrieve"} <= {
+        "disabled"
+    }
+    # This deployment does not retrieve over HTTP, whatever the caller's profile.
+    assert entries["web_search.retrieve"]["status"] == "unavailable"
 
 
 async def test_requested_tools_are_reported_in_order_without_revealing_authorization() -> None:
@@ -676,3 +680,19 @@ async def test_web_open_cache_follows_the_operator_setting() -> None:
 async def test_web_open_cache_is_not_listed_without_web_open() -> None:
     caller = context(frozenset({"capabilities_get", "web_search"}))
     assert "web_open.cache" not in await rendering(caller)
+
+
+async def test_web_search_retrieve_follows_web_open() -> None:
+    both = context(EVERYTHING)
+    assert (await rendering(both))["web_search.retrieve"] == {"name": "web_search.retrieve", "status": "enabled"}
+    search_only = context(frozenset({"capabilities_get", "web_search"}))
+    assert (await rendering(search_only))["web_search.retrieve"]["status"] == "disabled"
+    unimplemented = await rendering(both, implemented=SEARCH_TOOLS)
+    assert unimplemented["web_search.retrieve"]["status"] == "unavailable"
+    named = await rendering(both, arguments={"tools": ["web_search.retrieve"]})
+    assert named == {"web_search.retrieve": {"name": "web_search.retrieve", "status": "enabled"}}
+
+
+async def test_web_search_retrieve_is_not_listed_without_web_search() -> None:
+    caller = context(frozenset({"capabilities_get", "web_open"}))
+    assert "web_search.retrieve" not in await rendering(caller)

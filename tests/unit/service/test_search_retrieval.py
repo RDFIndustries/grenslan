@@ -3,21 +3,31 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import secrets
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 from outbound_fixtures import StaticResolver
-from test_web_open_handler import CHALLENGE, PLAIN, RENDERER, SHELL, Page, Rig, rig
+from test_web_open_handler import CHALLENGE, OPERATION_TOOLS, PLAIN, RENDERER, SHELL, Page, Rig, rig
 
+from grenslan.config.service_config import ExecutionSettings
 from grenslan.network.policy import NetworkPolicy
 from grenslan.retrieval.http import DirectHttpProvider
 from grenslan.search.retrieval import Retrieval, retrieve_results
-from grenslan.service.dispatch import Invocation, InvocationContext
+from grenslan.service.admission import Admission
+from grenslan.service.dispatch import ArgumentLimits, Invocation, InvocationContext, ToolDispatcher
 from grenslan.service.execution import CancelReason
+from grenslan.service.operation_tools import OperationResultsHandler, OperationStatusHandler
+from grenslan.service.operations import OperationStore
+
+from fixture_providers import FixtureBehaviour
+from search_fixtures import REGISTRY, Granted, d, searcher
+from service_fixtures import EXECUTION
 
 pytestmark = pytest.mark.gate("R-G17")
 
@@ -297,3 +307,198 @@ async def test_same_results_give_identical_items(tmp_path: Path) -> None:
             ]
         )
     assert runs[0] == runs[1]
+
+
+# The web_search composition
+
+
+SEARCHER = InvocationContext(
+    "app-a", "user-1", "agent-1", "i-1", permissions=frozenset({"web_search", "web_open", "artifact_get"})
+)
+SEARCH_ONLY = InvocationContext(
+    "app-a", "user-1", "agent-1", "i-1", permissions=frozenset({"web_search", "artifact_get"})
+)
+
+
+def discovered(*paths: str) -> FixtureBehaviour:
+    return FixtureBehaviour(
+        results=tuple(
+            d(n, f"{ORIGIN}/{path}", title=path, snippet=f"snippet {path}") for n, path in enumerate(paths, 1)
+        )
+    )
+
+
+async def searched(
+    r: Rig, behaviour: FixtureBehaviour, caller: InvocationContext = SEARCHER, **arguments: Any
+) -> dict[str, Any]:
+    search = await searcher({"alpha": behaviour}, retriever=r.handler)
+    return await search(caller, **{"retrieve": {"max_sources": 3}, **arguments})
+
+
+def ids(envelope: Mapping[str, Any]) -> list[str]:
+    return [item["discovery_source_id"] for item in envelope["result"]["retrieved"]]
+
+
+async def test_search_and_retrieve_completes_with_three_pages(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        serve(r, {name: page() for name in ("a", "b", "c", "d")})
+        envelope = await searched(r, discovered("a", "b", "c", "d"))
+    assert envelope["status"] == "completed", envelope["issues"]
+    results = envelope["result"]["results"]
+    assert len(results) == 4
+    assert ids(envelope) == [result["source_id"] for result in results[:3]]
+    for item in envelope["result"]["retrieved"]:
+        assert "snippet" not in json.dumps(item)
+        assert text_of(item)
+
+
+async def test_fewer_readable_pages_is_partial_with_one_reason(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        serve(r, {"a": page(), "b": Page(body=page("Gone."), status=404)})
+        envelope = await searched(r, discovered("a", "b"))
+    assert envelope["status"] == "partial"
+    reasons = [issue for issue in envelope["issues"] if "pages could be read" in issue["message"]]
+    assert len(reasons) == 1
+    assert "results ran out" in reasons[0]["message"]
+    assert [issue["item_index"] for issue in envelope["issues"] if "item_index" in issue] == [1]
+
+
+async def test_caller_without_web_open_gets_results_and_access_restricted(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        serve(r, {"a": page()})
+        envelope = await searched(r, discovered("a"), SEARCH_ONLY)
+    assert envelope["status"] == "partial"
+    assert len(envelope["result"]["results"]) == 1
+    assert "retrieved" not in envelope["result"]
+    assert [issue["code"] for issue in envelope["issues"]] == ["access_restricted"]
+    assert r.site.requested == []
+
+
+async def test_max_sources_above_the_batch_limit_is_reduced(tmp_path: Path) -> None:
+    async with rig(tmp_path, retrieval={"max_batch_urls": 2}) as r:
+        serve(r, {name: page() for name in ("a", "b", "c")})
+        envelope = await searched(r, discovered("a", "b", "c"))
+    assert len(envelope["result"]["retrieved"]) == 2
+    messages = [issue["message"] for issue in envelope["issues"]]
+    assert "max_sources was reduced to the configured maximum of 2 (retrieval.max_batch_urls)" in messages
+
+
+async def test_output_limit_shares_text_before_dropping_results(tmp_path: Path) -> None:
+    long = page("word " * 3000)
+    async with rig(tmp_path) as r:
+        serve(r, {name: long for name in ("a", "b", "c", "d")})
+        envelope = await searched(r, discovered("a", "b", "c", "d"), execution={"max_output_bytes": 20_000})
+    result = envelope["result"]
+    assert len(json.dumps(result).encode()) <= 20_000
+    assert len(result["results"]) == 4
+    assert "omitted" not in result
+    lengths = [len(text_of(item)) for item in result["retrieved"]]
+    assert max(lengths) - min(lengths) <= 1
+    assert all(0 < length < 15_000 for length in lengths)
+    assert all("resource_limit" in codes(item) for item in result["retrieved"])
+
+
+async def test_results_with_retrieved_items_are_never_dropped(tmp_path: Path) -> None:
+    # The page read comes from the last result; the results before it are skipped as forbidden destinations.
+    blocked = tuple(d(n, f"https://10.0.0.{n}/manual", title="x" * 200) for n in range(1, 9))
+    behaviour = FixtureBehaviour(results=(*blocked, d(9, f"{ORIGIN}/a", title="a")))
+    async with rig(tmp_path) as r:
+        serve(r, {"a": page()})
+        envelope = await searched(
+            r, behaviour, max_results=9, execution={"max_output_bytes": 2_500}, retrieve={"max_sources": 1}
+        )
+    result = envelope["result"]
+    kept = {entry["source_id"] for entry in result["results"]}
+    assert {item["discovery_source_id"] for item in result.get("retrieved", ())} <= kept
+    assert result["retrieval_skipped"] == {"network_denied": 8}
+
+
+async def test_unfit_items_drop_failed_attempts_first_and_release_artifacts(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        serve(r, {"a": Page(body=page("Gone."), status=404), "b": page(), "c": page()})
+        full = await searched(r, discovered("a", "b", "c"), retrieve={"max_sources": 2})
+        one_item = json.loads(json.dumps(full["result"]))
+        one_item["retrieved"] = [one_item["retrieved"][1]]
+        for item in one_item["retrieved"]:
+            item["retrieval"].pop("content", None)
+        limit = len(json.dumps(one_item).encode()) + 400
+        before = r.published()
+        envelope = await searched(
+            r, discovered("a", "b", "c"), retrieve={"max_sources": 2}, execution={"max_output_bytes": limit}
+        )
+        kept_artifacts = sum(len(item["retrieval"]["artifacts"]) for item in envelope["result"]["retrieved"])
+        assert r.published() - before == kept_artifacts
+    assert [item["requested_url"] for item in envelope["result"]["retrieved"]] == [f"{ORIGIN}/b"]
+    assert envelope["status"] == "partial"
+    assert any("2 retrieved item(s) were dropped" in issue["message"] for issue in envelope["issues"])
+
+
+async def test_continuation_retrieves_from_its_own_page(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        serve(r, {name: page() for name in ("a", "b", "c", "d")})
+        search = await searcher({"alpha": discovered("a", "b", "c", "d")}, retriever=r.handler)
+        first = await search(SEARCHER, max_results=2, retrieve={"max_sources": 1})
+        cursor = first["result"]["continuation"]
+        second = await search(SEARCHER, max_results=2, cursor=cursor, retrieve={"max_sources": 2})
+    assert [item["requested_url"] for item in first["result"]["retrieved"]] == [f"{ORIGIN}/a"]
+    assert [item["requested_url"] for item in second["result"]["retrieved"]] == [f"{ORIGIN}/c", f"{ORIGIN}/d"]
+
+
+async def test_retrieve_inside_an_async_operation(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        serve(r, {name: page() for name in ("a", "b", "c")})
+        search = await searcher({"alpha": discovered("a", "b", "c")}, retriever=r.handler)
+        handler = search.dispatcher._handlers["web_search"]
+        settings = ExecutionSettings(**EXECUTION)
+        admission = Admission(max_concurrent=4, max_per_application=4, max_waiting=8)
+        store = OperationStore(
+            settings, admission, policy=Granted(), work_timeout_seconds=10, max_output_bytes=1_048_576
+        )
+        caller = InvocationContext(
+            "app-a",
+            "user-1",
+            "agent-1",
+            "i-1",
+            permissions=frozenset({"web_search", "web_open", "artifact_get", *OPERATION_TOOLS}),
+        )
+        dispatcher = ToolDispatcher(
+            REGISTRY,
+            handlers={
+                "web_search": handler,
+                "operation_status": OperationStatusHandler(store),
+                "operation_results": OperationResultsHandler(store),
+            },
+            policy=Granted(),
+            profile=frozenset({"web_search", *OPERATION_TOOLS}),
+            max_request_bytes=65536,
+            argument_limits=ArgumentLimits(max_string_chars=4096, max_array_items=64, max_depth=8),
+            cancel_grace_seconds=0.5,
+            admission=admission,
+            max_wait_seconds=1.0,
+            operations=store,
+        )
+        async with anyio.create_task_group() as group:
+            await group.start(store.run)
+            accepted = await dispatcher.invoke(
+                "web_search",
+                {"query": "944 head bolts", "retrieve": {"max_sources": 3}, "execution": {"mode": "async"}},
+                caller,
+                principal="principal-a",
+            )
+            assert accepted.envelope is not None
+            assert accepted.envelope["status"] == "accepted", accepted.envelope
+            operation_id = accepted.envelope["operation"]["operation_id"]
+            with anyio.fail_after(10):
+                while True:
+                    status = await dispatcher.invoke("operation_status", {"operation_id": operation_id}, caller)
+                    assert status.envelope is not None
+                    if status.envelope["result"]["operation"]["state"] not in ("queued", "running"):
+                        break
+                    await anyio.sleep(0.01)
+            results = await dispatcher.invoke("operation_results", {"operation_id": operation_id}, caller)
+            group.cancel_scope.cancel()
+    assert results.envelope is not None
+    found = results.envelope["result"]
+    assert found["operation"]["state"] == "completed"
+    retrieved = found["output"]["result"]["retrieved"]
+    assert [item["requested_url"] for item in retrieved] == [f"{ORIGIN}/{name}" for name in ("a", "b", "c")]

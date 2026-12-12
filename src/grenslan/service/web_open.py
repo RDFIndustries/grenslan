@@ -760,6 +760,10 @@ class WebOpenHandler:
         """The operator's ``retrieval`` settings."""
         return self._settings
 
+    def permits(self, invocation: Invocation) -> bool:
+        """Whether the caller of ``invocation`` may acquire pages as ``web_open`` does."""
+        return self._holds(invocation, "web_open")
+
     def denies(self, url: str) -> bool:
         """Whether the direct route's network scope refuses ``url`` before any name is resolved.
 

@@ -10,6 +10,7 @@ and the next result is attempted. Attempts are bounded by twice ``max_sources`` 
 from __future__ import annotations
 
 import dataclasses
+import json
 import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -25,7 +26,7 @@ from grenslan.contracts.envelope import Issue, IssueCode
 from grenslan.retrieval.page_reader import PageReading
 from grenslan.service.browser_observation import DEFAULT_MAX_CHARS
 from grenslan.service.dispatch import Invocation
-from grenslan.service.page_text import read_static, static_content
+from grenslan.service.page_text import read_static, shares, static_content
 from grenslan.service.web_open import PageSession
 
 Stop = Literal["results", "ceiling", "deadline", "budget", "cancelled"]
@@ -48,6 +49,8 @@ class PageRetriever(Protocol):
     ) -> AbstractAsyncContextManager[PageSession]: ...
 
     def denies(self, url: str) -> bool: ...
+
+    def permits(self, invocation: Invocation) -> bool: ...
 
 
 @dataclass
@@ -242,3 +245,120 @@ async def _read_text(
                 Issue(IssueCode.RESOURCE_LIMIT, f"the page's text was cut to {text_cap} characters").to_wire()
             )
     return reading
+
+
+_MARGIN = 512
+_WHY: Mapping[Stop, tuple[IssueCode, str]] = {
+    "results": (IssueCode.RETRIEVAL_FAILED, "the results ran out"),
+    "ceiling": (
+        IssueCode.RESOURCE_LIMIT,
+        "the attempts reached twice max_sources, or retrieval.max_batch_urls if lower",
+    ),
+    "deadline": (IssueCode.TIMEOUT, "the deadline came first"),
+    "budget": (IssueCode.RESOURCE_LIMIT, "the download allowance ran out"),
+    "cancelled": (IssueCode.CANCELLED, "the search was stopped"),
+}
+
+
+def _size(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+
+def fit(result: dict[str, Any], run: Retrieval, pages: PageSession, limit: int) -> list[Issue]:
+    """Put ``run``'s items into ``result`` within ``limit`` bytes (TC-013 Budget and output).
+
+    The pages' text is shared evenly first; then trailing discovery results without an item are omitted; then
+    failed attempts, and after them readable ones, are dropped from the end, releasing what they acquired.
+    Whatever still does not fit is left to the search's own bound on its results.
+    """
+    issues: list[Issue] = []
+    result["retrieved"] = run.items
+    if run.skipped:
+        result["retrieval_skipped"] = {reason: count for reason, count in sorted(run.skipped.items()) if count}
+    if _size(result) > limit:
+        _share_text(result, run.items, limit)
+    results = result["results"]
+    taken = {item.get("discovery_source_id") for item in run.items}
+    omitted = 0
+    while _size(result) > limit and results and results[-1]["source_id"] not in taken:
+        results.pop()
+        omitted += 1
+    if omitted:
+        result["omitted"] = True
+        issues.append(
+            Issue(IssueCode.RESOURCE_LIMIT, f"{omitted} result(s) were omitted to stay within the output limit")
+        )
+    dropped: list[dict[str, Any]] = []
+    while _size(result) > limit and run.items:
+        failed = [index for index, flag in enumerate(run.readable_flags) if not flag]
+        index = failed[-1] if failed else len(run.items) - 1
+        dropped.append(run.items.pop(index))
+        run.readable_flags.pop(index)
+    if dropped:
+        pages.release(dropped)
+        issues.append(
+            Issue(
+                IssueCode.RESOURCE_LIMIT,
+                f"{len(dropped)} retrieved item(s) were dropped to stay within the output limit",
+            )
+        )
+    if not run.items:
+        del result["retrieved"]
+    return issues
+
+
+def _share_text(result: dict[str, Any], items: list[dict[str, Any]], limit: int) -> None:
+    """Cut the items' text to even shares of the room the rest of ``result`` leaves."""
+    entries = [
+        (item, entry)
+        for item in items
+        for entry in item.get("retrieval", {}).get("content", ())
+        if isinstance(entry.get("text"), str)
+    ]
+    if not entries:
+        return
+    texts = [entry["text"] for _, entry in entries]
+    issued = [list(item["issues"]) for item in items]
+    budget = limit
+    for _ in range(4):
+        for _, entry in entries:
+            entry["text"] = ""
+            entry.pop("locator", None)
+        for item, before in zip(items, issued, strict=True):
+            item["issues"] = list(before)
+        room = budget - _size(result) - _MARGIN
+        cut: list[int] = []
+        for (item, entry), text, share in zip(entries, texts, shares([len(t) for t in texts], room), strict=True):
+            entry["text"] = text[:share]
+            if share < len(text):
+                entry["locator"] = {"type": "offset", "character_range": {"start": 0, "end": share}}
+                if id(item) not in cut:
+                    cut.append(id(item))
+                    item["issues"].append(
+                        Issue(
+                            IssueCode.RESOURCE_LIMIT, "the page's text was cut to its share of the output limit"
+                        ).to_wire()
+                    )
+            else:
+                entry["locator"] = {"type": "whole"}
+        over = _size(result) - limit
+        if over <= 0:
+            break
+        budget -= over + _MARGIN
+    for item in items:
+        retrieval = item.get("retrieval", {})
+        content = retrieval.get("content")
+        if content is not None:
+            kept = [entry for entry in content if entry.get("text")]
+            if kept:
+                retrieval["content"] = kept
+            else:
+                del retrieval["content"]
+
+
+def shortfall(run: Retrieval) -> Issue | None:
+    """The one issue saying why fewer than ``wanted`` pages were read, or None when enough were."""
+    if run.readable >= run.wanted:
+        return None
+    code, why = _WHY[run.stop or "results"]
+    return Issue(code, f"only {run.readable} of {run.wanted} pages could be read: {why}")
