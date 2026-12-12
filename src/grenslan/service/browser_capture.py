@@ -68,7 +68,8 @@ OUTPUT_ORDER = ("dom", "screenshot")
 """The order a result lists its artifacts in."""
 
 DOM_METADATA: Mapping[str, str] = {
-    "description": "the browser's serialization of the rendered DOM, not the server's response body"
+    "description": "the browser's serialization of the rendered DOM, with the open shadow roots it found as "
+    "declarative shadow DOM, not the server's response body"
 }
 SCREENSHOT_METADATA: Mapping[str, str] = {"description": "a full-page screenshot of the rendered page"}
 _METADATA: Mapping[str, Mapping[str, str]] = {"dom": DOM_METADATA, "screenshot": SCREENSHOT_METADATA}

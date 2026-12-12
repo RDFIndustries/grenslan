@@ -120,6 +120,7 @@ from grenslan.browser.observation import (
     Rect,
     bounded_clip,
     capture_clip,
+    embedded_addresses,
     has_open_shadow_root,
     has_unread_shadow_content,
     parse_box,
@@ -628,6 +629,8 @@ class _Extracted:
     open_shadow: bool
     shadow_unread: bool
     session: CDPSession
+    # Addresses of the shown object and embed elements, whose content is not read.
+    embedded: tuple[str, ...] = ()
 
 
 async def _main_frame(cdp: CDPSession) -> str:
@@ -915,9 +918,9 @@ class _DomTooLarge(Exception):
 _DOM = ("dom",)
 _SCREENSHOT = ("screenshot",)
 _EXTRACTED_OUTPUTS = ("text", "headings", "links", "elements", "screenshot")
+"""The requested outputs an observation loses when the page cannot be extracted, in vocabulary order (PC-058)."""
 _FRAME_OUTPUTS = ("text", "headings", "links", "dom")
 """The requested outputs a page's frames are read for; elements in frames are never listed."""
-"""The requested outputs an observation loses when the page cannot be extracted, in vocabulary order (PC-058)."""
 
 
 @dataclass
@@ -2130,14 +2133,15 @@ class PlaywrightController:
             page_dom = any(item.representation == "html" for item in staged)
             frames = await self._read_frames(handle, page, request_args, request.include, page_dom, context, end)
             staged = (*staged, *frames.staged)
-            if frames.unread:
-                issues.append(
-                    Issue("unsupported_capability", UNREAD_FRAMES_MESSAGE.format(origins=_named(frames.unread)))
-                )
-            if frames.not_loaded:
-                logger.info(
-                    "the browser did not load %d frame(s) from %s", len(frames.not_loaded), _named(frames.not_loaded)
-                )
+        # What object and embed elements show is not read either; they are named with the frames that were not.
+        embedded = extracted.embedded if parsed is not None and extracted is not None else ()
+        unread = [*frames.unread, *(origin_of(address) for address in embedded)]
+        if unread:
+            issues.append(Issue("unsupported_capability", UNREAD_FRAMES_MESSAGE.format(origins=_named(unread))))
+        if frames.not_loaded:
+            logger.info(
+                "the browser did not load %d frame(s) from %s", len(frames.not_loaded), _named(frames.not_loaded)
+            )
         if self._is_lost(handle, page):
             return _lost()
         await self._settle_popups(handle, end)
@@ -2459,7 +2463,14 @@ class PlaywrightController:
                 logger.info("a browser observation failed (%s)", type(error).__name__)
                 return None
             handed = True
-            return _Extracted(data, handles, has_open_shadow_root(data), has_unread_shadow_content(data), cdp)
+            return _Extracted(
+                data,
+                handles,
+                has_open_shadow_root(data),
+                has_unread_shadow_content(data),
+                cdp,
+                embedded_addresses(data),
+            )
         finally:
             if cdp is not None and not handed:
                 await _cleanup(cdp)

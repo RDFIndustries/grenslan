@@ -1279,3 +1279,50 @@ def test_frame_doms_are_staged_only_after_the_page_s_own() -> None:
     (frame,) = frames_of(result)
     assert frame.text is not None
     assert "We use cookies" in frame.text
+
+
+def test_object_and_embed_are_named_as_not_observed() -> None:
+    """Content an ``object`` or ``embed`` element shows is not read; the page names their origins, as it names
+    frames it could not read."""
+    body = (
+        b"<!doctype html><title>embedded</title><body><p>Top</p>"
+        + f'<object data="{FRAMES_ORIGIN}/report.bin" type="application/x-grenslan-test"'.encode()
+        + b' style="display:block;width:300px;height:150px">fallback</object>'
+        + f'<embed src="{ORIGIN}/clip.bin" type="application/x-grenslan-test"'.encode()
+        + b' style="display:block;width:300px;height:150px">'
+        + f'<object data="{FRAMES_ORIGIN}/hidden.bin" style="display:none"></object>'.encode()
+        + b"</body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body)
+
+    result = in_lab(scenario)
+    message = UNREAD_FRAMES_MESSAGE.format(origins=f"{FRAMES_ORIGIN}, {ORIGIN}")
+    assert result["outcome"] == "partial"
+    assert message in result["messages"]
+
+
+def test_a_very_deep_hidden_subtree_beside_an_open_shadow_root_is_read() -> None:
+    """A hidden subtree nested 20 000 levels deep, which the browser never lays out, beside an open shadow root: the
+    walks over the composed tree keep their own stacks, so they read the page where a recursive walk of the same
+    tree exceeds the script's call stack, and the observation answers rather than failing its extraction."""
+    body = (
+        b"<!doctype html><title>deep</title><body><p>Top</p><div style='display:none' id='deep'></div><script>"
+        b'let node = document.getElementById("deep");'
+        b'for (let i = 0; i < 20000; i++) { const div = document.createElement("div"); node.appendChild(div);'
+        b" node = div; }"
+        b'node.innerHTML = "<h2>Hidden heading</h2>";'
+        b'const host = document.createElement("section"); document.body.appendChild(host);'
+        b'host.attachShadow({mode: "open"}).innerHTML = "<h2>Deep heading</h2><p>Deep shadow text</p>";'
+        b"</script></body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body, include=("text", "headings"))
+
+    result = in_lab(scenario)
+    assert result["observation"] is not None, (result["outcome"], result["messages"])
+    assert "extraction_failed" not in result["codes"]
+    assert "Deep shadow text" in result["observation"].text
+    assert [heading.title for heading in result["observation"].headings] == ["Deep heading"]
