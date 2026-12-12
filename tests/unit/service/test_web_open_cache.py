@@ -724,3 +724,50 @@ async def test_a_gone_page_on_revalidation_ends_the_shared_entry_for_everyone(tm
         assert capture(maker)["capture_id"] != capture(first)["capture_id"]
         assert maker["status"] == "partial"
         assert len(r.site.requested) == 2
+
+
+async def test_a_revalidation_never_renews_an_entry_kept_while_it_was_checked(tmp_path: Path) -> None:
+    clock = Clock()
+    async with rig(tmp_path, cached=True, cache_clock=clock, retrieval={"reuse_ms": 600_000}) as r:
+        r.site.pages[STATIC_URL] = Page(metadata=ETAGGED)
+        await r.open(url=STATIC_URL)
+        gate = asyncio.Event()
+        r.site.pages[STATIC_URL] = Page(metadata=ETAGGED, not_modified=True, gate=gate)
+        clock.now += 100
+        checking = asyncio.ensure_future(r.open(url=STATIC_URL, freshness="revalidate"))
+        await until(lambda: len(r.site.requested) >= 2)
+        # A newer answer, with another validator, is kept while the older one is being checked.
+        r.site.pages[STATIC_URL] = Page(metadata=(("etag", '"v2"'),))
+        newer = only(await r.open(url=STATIC_URL, freshness="fresh_independent"))
+        clock.now += 400
+        gate.set()
+        assert capture(only(await checking))["cache_status"] == "revalidated"
+        # The 304 confirmed the older answer, not the newer one: the newer one keeps the time it was kept.
+        clock.now += 201
+        late = only(await r.open(url=STATIC_URL))
+        assert capture(late)["cache_status"] == "live"
+        assert capture(late)["capture_id"] != capture(newer)["capture_id"]
+
+
+@pytest.mark.parametrize(
+    ("metadata", "maker_hits"),
+    [((("private_response", True),), True), ((("cache_control", "no-store"),), False)],
+    ids=["private", "no-store"],
+)
+async def test_a_304_private_to_its_visitor_stops_sharing_the_entry(
+    tmp_path: Path, metadata: tuple[tuple[str, Any], ...], maker_hits: bool
+) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        r.site.pages[STATIC_URL] = Page(metadata=ETAGGED)
+        first = only(await r.open(url=STATIC_URL))
+        r.site.pages[STATIC_URL] = Page(metadata=(*ETAGGED, *metadata), not_modified=True)
+        checked = only(await r.open(USER_2, url=STATIC_URL, freshness="revalidate"))
+        assert capture(checked)["cache_status"] == "revalidated"
+        assert capture(checked)["capture_id"] == capture(first)["capture_id"]
+        # The checked response said the page is private to its visitor: the entry answers its maker only.
+        assert codes(only(await r.open(USER_3, url=STATIC_URL, freshness="cache_only"))) == ["not_found"]
+        kept = only(await r.open(url=STATIC_URL, freshness="cache_only"))
+        assert capture(kept)["capture_id"] == capture(first)["capture_id"]
+        r.site.pages[STATIC_URL] = Page(metadata=ETAGGED)
+        reused = only(await r.open(url=STATIC_URL))
+        assert (capture(reused)["cache_status"] == "hit") is maker_hits

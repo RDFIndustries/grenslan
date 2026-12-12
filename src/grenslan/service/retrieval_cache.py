@@ -44,13 +44,11 @@ from typing import TYPE_CHECKING, Any, Literal
 import anyio
 
 from grenslan.config.retrieval_settings import CacheSharing, retrieval_settings
+from grenslan.search.cursors import Owner
 
 if TYPE_CHECKING:
     from grenslan.config.provider_config import ProviderConfig
     from grenslan.service.artifacts import ArtifactStore
-
-
-Owner = tuple[str | None, ...]
 
 
 def sharing_scope(mode: CacheSharing, owner: Owner) -> tuple[str | None, ...]:
@@ -209,19 +207,32 @@ class RetrievalCache:
         most = max(made.values())
         return next(entry_key for entry_key, entry in self._entries.items() if made[entry.maker] == most)
 
-    def touch(self, key: CacheKey) -> None:
-        """Count the entry for ``key`` as stored now, after a revalidation found it unchanged."""
-        entry = self._entries.get(key)
-        if entry is not None:
-            # Counted as kept now, so it is also dropped after the entries kept before it.
-            del self._entries[key]
-            self._entries[key] = dataclasses.replace(entry, stored_at=self._clock())
+    def revalidated(self, key: CacheKey, entry: CacheEntry, *, no_store: bool, private: bool) -> None:
+        """Count ``entry`` as stored now, after a revalidation found it unchanged, while it is still kept for ``key``.
 
-    def drop(self, key: CacheKey) -> None:
-        entry = self._entries.pop(key, None)
-        if entry is None:
+        The 304 confirms only the entry that was checked: one kept for ``key`` meanwhile keeps its own time. A 304
+        that carried ``no-store``, or was private to its visitor, makes the entry so from now on, as the headers of
+        a 304 update the stored response's (RFC 9111, section 4.3.4); it never makes an entry shareable.
+        """
+        if self._entries.get(key) is not entry:
             return
-        for handle in entry.blobs:
+        # Counted as kept now, so it is also dropped after the entries kept before it.
+        del self._entries[key]
+        self._entries[key] = dataclasses.replace(
+            entry,
+            stored_at=self._clock(),
+            no_store=entry.no_store or no_store,
+            shareable=entry.shareable and not no_store and not private,
+        )
+
+    def drop(self, key: CacheKey, entry: CacheEntry | None = None) -> None:
+        """Drop the entry kept for ``key``; with ``entry``, only while that entry is still the one kept."""
+        if entry is not None and self._entries.get(key) is not entry:
+            return
+        found = self._entries.pop(key, None)
+        if found is None:
+            return
+        for handle in found.blobs:
             keys = self._by_blob.get(handle)
             if keys is not None:
                 keys.discard(key)

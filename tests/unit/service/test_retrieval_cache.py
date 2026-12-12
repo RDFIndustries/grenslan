@@ -7,11 +7,12 @@ from typing import Any
 import anyio
 import pytest
 
+from grenslan.search.cursors import Owner
 from grenslan.service.retrieval_cache import CacheEntry, CacheKey, Flight, RetrievalCache, sharing_scope
 
 pytestmark = pytest.mark.gate("R-G18")
 
-OWNER = ("app", "user", "agent", "instance")
+OWNER: Owner = ("app", "user", "agent", "instance")
 
 
 class Clock:
@@ -44,7 +45,7 @@ def entry(
     *blobs: str,
     stored_at: float = 0.0,
     no_store: bool = False,
-    maker: tuple[str | None, ...] = OWNER,
+    maker: Owner = OWNER,
     shareable: bool = False,
 ) -> CacheEntry:
     return CacheEntry(
@@ -130,7 +131,7 @@ def test_a_touched_entry_is_evicted_after_entries_kept_before_it() -> None:
     cache = made(Clock(), max_entries=2)
     cache.store(key("https://example.org/a"), entry("blob_a"))
     cache.store(key("https://example.org/b"), entry("blob_b"))
-    cache.touch(key("https://example.org/a"))
+    renewed(cache, key("https://example.org/a"))
     cache.store(key("https://example.org/c"), entry("blob_c"))
     assert cache.lookup(key("https://example.org/a"), max_age=None, allow_no_store=False, usable=everything)
     assert cache.lookup(key("https://example.org/b"), max_age=None, allow_no_store=False, usable=everything) is None
@@ -147,15 +148,57 @@ def test_store_replaces_existing_key_and_its_blob_index() -> None:
     assert len(cache) == 0
 
 
-def test_touch_resets_the_reuse_clock_and_drop_removes() -> None:
+def renewed(cache: RetrievalCache, at: CacheKey, *, no_store: bool = False, private: bool = False) -> None:
+    """Count the entry kept for ``at`` as revalidated by a 304 with these facts."""
+    found = cache.lookup(at, max_age=None, allow_no_store=True, usable=everything)
+    assert found is not None
+    cache.revalidated(at, found, no_store=no_store, private=private)
+
+
+def test_revalidated_resets_the_reuse_clock_and_drop_removes() -> None:
     clock = Clock()
     cache = made(clock)
     cache.store(key(), entry())
     clock.now = 700
-    cache.touch(key())
+    renewed(cache, key())
     assert cache.lookup(key(), max_age=600, allow_no_store=False, usable=everything) is not None
     cache.drop(key())
     assert len(cache) == 0
+
+
+def test_revalidated_and_drop_leave_an_entry_kept_after_the_one_checked() -> None:
+    clock = Clock()
+    cache = made(clock)
+    cache.store(key(), entry("blob_old"))
+    checked = cache.lookup(key(), max_age=None, allow_no_store=True, usable=everything)
+    assert checked is not None
+    clock.now = 100
+    cache.store(key(), entry("blob_new"))
+    clock.now = 700
+    cache.revalidated(key(), checked, no_store=True, private=True)
+    cache.drop(key(), checked)
+    newer = cache.lookup(key(), max_age=600, allow_no_store=False, usable=everything)
+    assert newer is not None
+    assert (newer.blobs, newer.stored_at, newer.shareable) == (("blob_new",), 100, False)
+    clock.now = 701
+    assert cache.lookup(key(), max_age=600, allow_no_store=False, usable=everything) is None
+    cache.drop(key(), newer)
+    assert len(cache) == 0
+
+
+@pytest.mark.parametrize(
+    ("no_store", "private", "shareable"),
+    [(False, False, True), (False, True, False), (True, False, False)],
+)
+def test_a_304_never_makes_an_entry_shareable_and_may_stop_it(no_store: bool, private: bool, shareable: bool) -> None:
+    for was in (True, False):
+        cache = made(Clock())
+        cache.store(key(), entry(shareable=was))
+        renewed(cache, key(), no_store=no_store, private=private)
+        found = cache.lookup(key(), max_age=None, allow_no_store=True, usable=everything)
+        assert found is not None
+        assert found.shareable is (was and shareable)
+        assert found.no_store is no_store
 
 
 def test_keys_differ_by_every_field() -> None:
@@ -183,7 +226,7 @@ def test_a_cache_holds_at_least_one_entry(max_entries: int) -> None:
 
 
 def test_a_full_table_drops_the_oldest_entry_of_the_context_holding_the_most() -> None:
-    other = ("app", "user-2", "agent", "instance")
+    other: Owner = ("app", "user-2", "agent", "instance")
     cache = made(Clock(), max_entries=3)
     cache.store(key("https://example.org/mine"), entry("blob_mine"))
     for name in "ab":
@@ -202,7 +245,7 @@ def test_a_full_table_drops_the_oldest_entry_of_the_context_holding_the_most() -
 
 
 def test_contexts_holding_as_many_drop_the_oldest_of_their_entries() -> None:
-    other = ("app", "user-2", "agent", "instance")
+    other: Owner = ("app", "user-2", "agent", "instance")
     cache = made(Clock(), max_entries=2)
     cache.store(key("https://example.org/mine"), entry("blob_mine"))
     cache.store(key("https://example.org/theirs", scope=other), entry("blob_theirs", maker=other))
@@ -223,7 +266,7 @@ def test_sharing_scope_per_mode() -> None:
 
 def test_fairness_counts_entries_by_the_context_that_made_them() -> None:
     shared = ("application", "app")
-    other = ("app", "user-2", "agent", "instance")
+    other: Owner = ("app", "user-2", "agent", "instance")
     cache = made(Clock(), max_entries=3)
     cache.store(key("https://example.org/theirs", scope=shared), entry("blob_t", maker=other))
     for name in "ab":
@@ -241,12 +284,12 @@ def test_fairness_counts_entries_by_the_context_that_made_them() -> None:
 
 
 async def test_a_flight_gives_an_entry_that_may_not_be_shared_only_to_its_maker() -> None:
-    other = ("app", "user-2", "agent", "instance")
+    other: Owner = ("app", "user-2", "agent", "instance")
     flight = Flight("call-1")
     private = entry(maker=OWNER, shareable=False)
     answers: dict[str, CacheEntry | None] = {}
 
-    async def wait(name: str, owner: tuple[str | None, ...]) -> None:
+    async def wait(name: str, owner: Owner) -> None:
         answers[name] = await flight.wait("call-2", owner)
 
     async with anyio.create_task_group() as group:
@@ -258,7 +301,7 @@ async def test_a_flight_gives_an_entry_that_may_not_be_shared_only_to_its_maker(
 
 
 async def test_a_flight_gives_a_shareable_entry_to_every_owner() -> None:
-    other = ("app", "user-2", "agent", "instance")
+    other: Owner = ("app", "user-2", "agent", "instance")
     flight = Flight("call-1")
     shared = entry(maker=OWNER, shareable=True)
     cache = RetrievalCache(max_entries=1, reuse_seconds=1, lifetime_seconds=1)
