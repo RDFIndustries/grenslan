@@ -2940,3 +2940,40 @@ Browser tests, `tests/integration/browser/test_web_traverse_gates.py` (R-G16): a
 - **A challenge that does not clear by itself ends the page.** Under `allow_passive` the browser only waits; a check that wants more, as on pelicanparts.com, leaves the page `access_restricted`. CAPTCHA puzzles are never solved.
 - **Pages are acquired one at a time.** A large traversal is bounded by its deadline; asynchronous traversal is R09.
 - T-396 and T-444 stay `partial` until the whole retrieval milestone run.
+
+## 32. `web_search` with `retrieve`: search, then read the top results (Revision 29)
+
+Requirements exercised: TC-013 (Tool Contract revision 20), with TC-062 and TC-063 as they apply to each page read. Gate R-G17; acceptance criteria T-411, T-463 (the search-and-retrieve portion), T-485 and T-486.
+
+### 32.1 Behaviour
+
+- **Each page read is a `web_open` item.** The results are read through the same page session as `web_traverse` (§31): `web_open`'s route choice, challenge policy, retries, origin holds, retrieval cache and network enforcement, under the search call's one budget. Each item carries `discovery_source_id`, the result it was read from. The search snippet stays on the result and is never page content.
+- **Results are tried in their returned order.** A result with no URL, a scheme other than `http` or `https`, a URL already tried (fragment dropped, scheme and host lower-cased) or a literal address the direct provider's network scope forbids is never requested; it is counted in `retrieval_skipped`. A host name that resolves to a forbidden address is an attempt: the direct provider refuses it before connecting and the item fails.
+- **Readable.** A page counts as read when its item is `completed` or `partial` with no issue other than `resource_limit` or `unsupported_capability`, and either its static text reaches `auto_render_max_text_chars` (or has any text when the page holds no script), or a render produced any text, or a non-HTML original was returned. An unreadable result stays in `retrieved` with its issues and the next result is tried.
+- **Bounds.** At most `min(2 × max_sources, retrieval.max_batch_urls)` attempts; `max_sources` above `max_batch_urls` is reduced with an issue. Each attempt may take the remaining time divided by the pages still needed, so one slow page cannot spend the whole call; a cut attempt is `timed_out`. Downloads count against the call's allowance.
+- **Output.** Pages share the output limit's text evenly. When the result still does not fit, results with no retrieved item are dropped from the end, then failed items, then read ones, releasing what each acquired, before the call's general output bound applies.
+- **Status.** Fewer readable pages than `max_sources` make the call `partial` with one issue saying how many were read and why the walk stopped. A caller without `web_open` gets the discovery results, `partial`, and an `access_restricted` issue. `web_search.retrieve` in `capabilities_get` is `enabled`, `disabled` (the caller lacks `web_open`) or `unavailable` (no direct HTTP retrieval is configured).
+
+### 32.2 Tests
+
+Unit tests, `tests/unit/service/test_search_retrieval.py` (R-G17): order, fall-through, the attempt ceiling, skips and their counts, the duplicate key, a redirect onto an earlier page, a host resolving to a private address, the text threshold with and without scripts, a PDF original, a challenge, `cache_only`, a hung page, the download allowance, cancellation, determinism, and through the dispatcher: status and its one shortfall issue, a caller without `web_open`, `max_sources` reduced, output sharing and dropping order, artifacts released for dropped items, continuation pages, and an asynchronous operation. `tests/unit/service/test_capabilities.py` covers the capability entry.
+
+Browser tests, `tests/integration/browser/test_search_retrieve_gates.py` (R-G17): the same pages read over REST and MCP, a script-built result rendered with `browser_render` and passed over without it, and a refused challenge falling through to the next result.
+
+### 32.3 Commands and results
+
+2026-12-12 (UTC), host WSL2 (Linux 6.18.58.1, Python 3.15.2), residential address.
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow -q` on `087b268`, tree clean | Exit 0. ruff: all checks passed; mypy: no issues in 353 source files; pytest: 4 781 passed, 276 skipped, 930.19 s |
+| `scripts/browser-gates.sh` on `087b268`, tree clean | Exit 0. Container: 763 passed, 1 skipped, 3 802 deselected, 1 224.76 s; no-browser-sandbox run: 1 passed, 1.22 s. Gate report [`RETRIEVAL-GATES-2026-12-12-partial-5.md`](evidence/RETRIEVAL-GATES-2026-12-12-partial-5.md), `git_commit` `087b268`: R-G03 PASS (22 / 0 / 0), R-G04 PASS (16 / 0 / 0), R-G08 PASS (278 / 0 / 0), R-G09 PASS (56 / 0 / 0), R-G10 PASS (41 / 0 / 0), R-G14 PASS (76 / 0 / 0), R-G15 PASS (78 / 0 / 0), R-G16 PASS (41 / 0 / 0), R-G17 PASS (30 / 0 / 0), R-G18 PASS (109 / 0 / 0), R-G25 PASS (23 / 0 / 0) |
+| A build whose readable rule ignored the text threshold, run against the browser tests | `test_script_shell_result_is_rendered_with_browser_render` failed; the other two passed |
+| Live `web_search` over REST against the local browser image built from `e40cbbe` (`sha256:8a1a318726d9228b117f997b03fcab3dc14d57836250758f44d769ca8b93b606`), bundled SearXNG | `capabilities_get` reported `web_search.retrieve` `enabled`. "porsche 944 head bolt torque sequence", `max_sources: 3`, 3.3 s: three pages read over direct HTTP; two challenged forum and Q&A results failed `access_restricted` and the next results were read. "RFC 9309 robots exclusion protocol pdf", `max_sources: 5`, 13.2 s: the RFC's PDF returned as its original with the limitation stated; three long pages cut to an even 16 000-character share with `resource_limit`; one result `timed_out` and one challenged; the walk stopped at five readable pages. Both calls were `partial` only because the Brave engine refused the query for too many requests. No service errors were logged |
+
+### 32.4 Limitations
+
+- **A page that answers with no text and no issue is passed over silently.** Live, a Scribd result was `completed` on direct HTTP with no text and no issue: it was not counted as read and the next result was tried, but its item does not say why. Whether such a page is rendered is `web_open`'s auto-render decision.
+- **Challenges follow the deployment's policy.** Under the default `refuse` a challenged result is an attempt that fails; CAPTCHA puzzles are never solved.
+- **Pages are read one at a time.** A search that needs many attempts is bounded by its deadline.
+- T-411, T-463 and T-485 stay `partial` until the whole retrieval milestone run.
