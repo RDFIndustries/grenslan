@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
@@ -691,6 +691,8 @@ class ScriptedPage:
         # Seconds the readiness wait takes before it fails, and the title read takes before it replies.
         self.readiness_delay = 0.0
         self.title_delay = 0.0
+        # Seconds a navigation takes before it commits.
+        self.goto_delay = 0.0
         self.gotos: list[tuple[str, dict[str, Any]]] = []
         self.waits: list[tuple[str, dict[str, Any]]] = []
         self.evaluated: list[tuple[str, object]] = []
@@ -774,6 +776,7 @@ class ScriptedPage:
             listener(FakeRequest("https://127.0.0.1/pixel.png", self.main_frame, navigation=False))
         if self.hold is not None:
             await self.hold.wait()
+        await asyncio.sleep(self.goto_delay)
         if self.on_goto is not None:
             self.on_goto()
         if self.failure is not None:
@@ -806,13 +809,24 @@ class ScriptedPage:
         for listener in list(self.listeners.get("framenavigated", [])):
             listener(self.main_frame)
 
+    async def _wait_ready(self, options: Mapping[str, Any]) -> None:
+        """Wait ``readiness_delay`` seconds, then fail with ``readiness_failure`` if set; as Playwright's waits
+        do, it gives up at the ``timeout`` it was given (in milliseconds) with a timeout error."""
+        from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+        timeout = options.get("timeout")
+        limit = self.readiness_delay if timeout is None else min(self.readiness_delay, max(0.0, timeout / 1000))
+        await asyncio.sleep(limit)
+        if limit < self.readiness_delay:
+            raise PlaywrightTimeoutError(f"Timeout {timeout}ms exceeded.")
+        if self.readiness_failure is not None:
+            raise self.readiness_failure
+
     async def wait_for_load_state(self, state: str, **options: Any) -> None:
         self.waits.append((state, options))
         if self.on_ready is not None:
             self.on_ready()
-        await asyncio.sleep(self.readiness_delay)
-        if self.readiness_failure is not None:
-            raise self.readiness_failure
+        await self._wait_ready(options)
 
     async def evaluate(self, script: str, arg: object = None) -> object:
         self.evaluated.append((script, arg))
@@ -820,9 +834,7 @@ class ScriptedPage:
 
     async def wait_for_function(self, script: str, **options: Any) -> FakeHandle:
         self.waits.append((script, options))
-        await asyncio.sleep(self.readiness_delay)
-        if self.readiness_failure is not None:
-            raise self.readiness_failure
+        await self._wait_ready(options)
         handle = FakeHandle()
         self.handles.append(handle)
         return handle
@@ -1503,6 +1515,8 @@ async def test_signal_headers_are_read_after_a_readiness_timeout_alongside_the_t
     page.title_text = "Just a moment"
     page.readiness_failure = PlaywrightTimeoutError("Timeout exceeded.")
     page.readiness_delay = 1.8
+    # A navigation slowed by a busy host still leaves the reserve kept back from the readiness wait for the reads.
+    page.goto_delay = 0.15
     result = await controller.navigate(Navigation("h1", f"{ALLOWED}/a", "selector", "#never"), execution(2.0))
     assert (result.outcome, codes(result)) == ("partial", ["timeout"])
     assert result.value is not None

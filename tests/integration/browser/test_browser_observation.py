@@ -540,15 +540,20 @@ def test_a_wrapper_from_a_destroyed_world_reaches_no_element() -> None:
     assert result == {"observed": ("completed", True), "before": ["/gone"], "after": "Error"}
 
 
+# The deadline of the navigation away from a 64 Mi-character address, which may run to it when the renderer hangs.
+AFTER_SECONDS = 5.0
+
+
 @pytest.mark.gate("R-G06")
 def test_a_page_whose_address_grew_to_sixty_four_mebi_characters_is_not_observed() -> None:
     """After a navigation, the page pushes an address of 64 Mi characters. The observation answers a failed
     retrieval within a tenth of the deadline, because the address is longer than ``MAX_URL_CHARS``; the message
-    does not carry it and no element handle is kept. Navigating away from that address crashes the page's renderer:
-    the page reports its ``crash`` event while the browser stays connected, and the session's next navigation
-    answers that the browser was lost rather than waiting for its deadline. The address does reach the service
-    through Playwright's own channel, which is a known limitation. The duration, the crash event and the browser's
-    connection are printed for the record."""
+    does not carry it and no element handle is kept. Navigating away from that address may crash the page's
+    renderer; whether it does is Chromium's behaviour, which has changed between versions. The session's next navigation
+    answers by what happened: when the renderer reported its ``crash`` event, that the browser was lost; when it did
+    not, ``timed_out`` within that navigation's deadline, with the browser still connected. The address does reach
+    the service through Playwright's own channel, which is a known limitation. The duration, the crash event and the
+    browser's connection are printed for the record."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         provider, _, controller = lab.provider([FIXED])
@@ -570,13 +575,19 @@ def test_a_page_whose_address_grew_to_sixty_four_mebi_characters_is_not_observed
             )
             seconds = time.monotonic() - began
             crashed_before = renderer_crashed(controller, session.handle)
-            after = await controller.navigate(Navigation(session.handle, lab.page("/small"), "load"), execution())
+            leaving = time.monotonic()
+            after = await controller.navigate(
+                Navigation(session.handle, lab.page("/small"), "load"),
+                dataclasses.replace(execution(), deadline_monotonic=leaving + AFTER_SECONDS),
+            )
+            after_seconds = time.monotonic() - leaving
             return {
                 "address_chars": address_chars,
                 "outcome": result.outcome,
                 "observation": result.value,
                 "issues": [(issue.code, issue.message) for issue in result.issues],
                 "seconds": seconds,
+                "after_seconds": after_seconds,
                 "deadline": controller._navigation_timeout_s,
                 "elements": session.handle in controller._elements,
                 "after": (after.outcome, [(issue.code, issue.message) for issue in after.issues]),
@@ -599,9 +610,12 @@ def test_a_page_whose_address_grew_to_sixty_four_mebi_characters_is_not_observed
     assert result["issues"] == [("retrieval_failed", ADDRESS_TOO_LONG_MESSAGE)]
     assert result["seconds"] < result["deadline"] / 10, result["seconds"]
     assert result["elements"] is False
-    assert result["after"] == ("interrupted", [("interrupted", "the browser session's browser was lost")])
-    # The loss is the renderer's crash, not a closed page or a disconnected browser.
-    assert (result["crashed_before"], result["crashed_after"], result["connected_after"]) == (False, True, True)
+    assert (result["crashed_before"], result["connected_after"]) == (False, True)
+    if result["crashed_after"]:
+        assert result["after"] == ("interrupted", [("interrupted", "the browser session's browser was lost")])
+    else:
+        assert result["after"][0] == "timed_out", result["after"]
+    assert result["after_seconds"] < AFTER_SECONDS + 5, result["after_seconds"]
 
 
 @pytest.mark.gate("R-G06")
