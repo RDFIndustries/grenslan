@@ -91,6 +91,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import errno
 import hashlib
 import logging
 import os
@@ -184,6 +185,14 @@ _NO_SPACE = Issue(
 _EXPIRED = Issue(IssueCode.ARTIFACT_EXPIRED, "the artifact has expired", retryable=False)
 _CORRUPT = Issue(IssueCode.INTEGRITY_ERROR, "the retained bytes no longer match their recorded digest", retryable=False)
 _MISSING = Issue(IssueCode.ARTIFACT_UNAVAILABLE, "the retained bytes are no longer available", retryable=False)
+_BUSY = Issue(
+    IssueCode.ARTIFACT_UNAVAILABLE,
+    "the artifact cannot be opened now: the service is out of resources; retry later",
+    retryable=True,
+)
+# Errors that opening a file can meet when the process or system is short of descriptors or memory: they say
+# nothing about the bytes, so they refuse only the reader that met them.
+_TRANSIENT_OPEN_ERRORS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM})
 _REFUSALS: dict[Availability, Issue] = {
     "expired": _EXPIRED,
     "corrupt": _CORRUPT,
@@ -907,7 +916,9 @@ class ArtifactStore:
         """``context``'s artifact, verified against its recorded size and digest, for as long as the context is open.
 
         Raises ``ArtifactRefused`` before yielding when the artifact is not found, has expired, or its
-        bytes are corrupt, missing or unreadable; an unreadable artifact is then remembered as unavailable.
+        bytes are corrupt, missing or unreadable; an unreadable artifact is then remembered as unavailable, with
+        every other record of its bytes. A file that cannot be opened only because the service is short of
+        descriptors or memory refuses this reader, retryable, and leaves every record as it was.
         """
         record = self._access(context, artifact_id)
         if record is None:
@@ -923,7 +934,10 @@ class ArtifactStore:
         try:
             try:
                 fd = os.open(record.blob.path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
-            except OSError:
+            except OSError as error:
+                if error.errno in _TRANSIENT_OPEN_ERRORS:
+                    _LOGGER.warning("an artifact could not be opened for delivery (%s)", errno.errorcode[error.errno])
+                    raise ArtifactRefused(_BUSY) from None
                 self._damaged(record.blob, "unavailable")
                 raise ArtifactRefused(_MISSING) from None
             try:

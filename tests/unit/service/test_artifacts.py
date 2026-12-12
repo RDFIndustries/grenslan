@@ -1607,6 +1607,77 @@ async def test_corrupt_bytes_mark_every_record(harness: Harness) -> None:
     assert harness.budget.used == 0
 
 
+@pytest.mark.parametrize("code", [errno.EMFILE, errno.ENFILE, errno.ENOMEM], ids=["EMFILE", "ENFILE", "ENOMEM"])
+async def test_a_transient_open_failure_refuses_the_reader_and_ends_no_record(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    ended: list[str] = []
+    harness.store.add_end_listener(ended.append)
+    original_id, handle = await published_blob(harness)
+    mine = str(attach(harness, handle, OTHER_USER)["artifact_id"])
+    opened = os.open
+
+    def exhausted(*args: Any, **kwargs: Any) -> int:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(os, "open", exhausted)
+    with pytest.raises(ArtifactRefused) as refused:
+        async with harness.store.deliver(OTHER_USER, mine):
+            pytest.fail("bytes were served without being opened")
+    issue = _refusal(refused)
+    assert issue.code is IssueCode.ARTIFACT_UNAVAILABLE
+    assert issue.retryable is True
+    monkeypatch.setattr(os, "open", opened)
+    assert ended == []
+    assert harness.store.blob_available(handle) is True
+    for context, artifact_id in ((APP_A, original_id), (OTHER_USER, mine)):
+        async with harness.store.deliver(context, artifact_id) as delivery:
+            assert await delivery.read_all() == b"shared bytes"
+
+
+async def test_bytes_that_cannot_be_opened_for_good_mark_every_record(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original_id, handle = await published_blob(harness)
+    mine = str(attach(harness, handle, OTHER_USER)["artifact_id"])
+
+    def denied(*args: Any, **kwargs: Any) -> int:
+        raise OSError(errno.EACCES, os.strerror(errno.EACCES))
+
+    monkeypatch.setattr(os, "open", denied)
+    with pytest.raises(ArtifactRefused) as refused:
+        async with harness.store.deliver(OTHER_USER, mine):
+            pytest.fail("bytes were served without being opened")
+    monkeypatch.undo()
+    assert _refusal(refused) == MISSING
+    for context, artifact_id in ((APP_A, original_id), (OTHER_USER, mine)):
+        described = harness.store.describe(context, artifact_id).artifact
+        assert described is not None
+        assert described["availability"] == "unavailable"
+    assert harness.store.blob_available(handle) is False
+
+
+async def test_shutdown_ends_every_record_of_shared_bytes_once(harness: Harness) -> None:
+    record_ended: list[str] = []
+    blob_ended: list[str] = []
+    harness.store.add_end_listener(record_ended.append)
+    harness.store.add_blob_end_listener(blob_ended.append)
+    original_id, handle = await published_blob(harness)
+    users = str(attach(harness, handle, OTHER_USER)["artifact_id"])
+    apps = str(attach(harness, handle, APP_B)["artifact_id"])
+    directory = harness.directory
+
+    await harness.store.shutdown(drain_seconds=0)
+
+    assert sorted(record_ended) == sorted([original_id, users, apps])
+    assert blob_ended == [handle]
+    assert harness.budget.used == 0
+    assert not directory.exists()
+    assert harness.store.blob_available(handle) is False
+    for context, artifact_id in ((APP_A, original_id), (OTHER_USER, users), (APP_B, apps)):
+        assert harness.store.describe(context, artifact_id) == Published(None, NOT_FOUND)
+
+
 async def test_an_attached_record_expires_with_the_original(harness: Harness) -> None:
     original_id, handle = await published_blob(harness)
     harness.clock.advance(LIFETIME_SECONDS - 10)
