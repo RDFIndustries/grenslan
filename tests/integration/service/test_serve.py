@@ -116,9 +116,16 @@ async def test_capabilities_reflect_the_credential_and_configuration(tmp_path: P
         "capabilities_get": "enabled",
         "web_search": "enabled",
         "image_search": "disabled",
+        # This deployment has no direct HTTP retrieval, so search results cannot be read.
+        "web_search.retrieve": "unavailable",
     }
     assert zygos["profile"] == "search_only"
-    assert {entry["name"] for entry in zygos["capabilities"]} == {"capabilities_get", "web_search", "image_search"}
+    assert {entry["name"] for entry in zygos["capabilities"]} == {
+        "capabilities_get",
+        "web_search",
+        "image_search",
+        "web_search.retrieve",
+    }
     assert "primary" not in json.dumps(qor)
 
 
