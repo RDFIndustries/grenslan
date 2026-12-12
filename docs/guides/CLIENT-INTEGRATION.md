@@ -314,7 +314,22 @@ again from one of them, or `web_open` the pages you want; a `page_limit` or
 `depth_limit` reason is your own bound, while `deadline`, `budget` and
 `robots` are shortfalls.
 
-## 12. Later tools
+## 12. Search, then read
+
+`web_search` with `retrieve: {"max_sources": 3}` returns the discovery
+results and, in `retrieved`, the pages it read from them, each a `web_open`
+item whose `discovery_source_id` names the result it came from. Results are
+tried in their returned order; one that cannot be read (an error page, a
+challenge, a script-only page it cannot render) stays in `retrieved` with its
+issues, and the next result is tried, up to twice `max_sources` attempts.
+Results never attempted, such as repeats or forbidden addresses, are counted
+in `retrieval_skipped`. The search snippet stays on the result; a page's text
+is in its item's `content`. The caller needs `web_open` as well as
+`web_search`, and `browser_render` for pages that need a browser. A status of
+`partial` with an issue saying how many pages could be read means fewer than
+`max_sources` were read; open further results with `web_open` if you need them.
+
+## 13. Later tools
 
 Browser observations (`dom`, `screenshot`) and `browser_screenshot` are the
 artifacts available today. Later tools return artifacts the same way, among
