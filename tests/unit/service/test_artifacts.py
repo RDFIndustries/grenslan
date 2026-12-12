@@ -1437,3 +1437,206 @@ async def test_recheck_discard_notifies_listener(harness: Harness) -> None:
     harness.reach.reaching = set()
     harness.reach.replace()
     assert ended == [artifact_id]
+
+
+# Shared blobs: bytes kept once, a record per owner
+
+
+async def published_blob(h: Harness, data: bytes = b"shared bytes") -> tuple[str, str]:
+    """An artifact published by ``APP_A`` and the handle of its bytes."""
+    artifact_id = artifact_of(await publish(h, data))["artifact_id"]
+    assert isinstance(artifact_id, str)
+    handle = h.store.blob_of(APP_A, artifact_id)
+    assert handle is not None
+    return artifact_id, handle
+
+
+def attach(h: Harness, handle: str, context: InvocationContext, principal: object = "principal-b") -> dict[str, Any]:
+    published, _ = h.store.attach(invocation(context, principal), handle)
+    return artifact_of(published)
+
+
+@pytest.mark.gate("R-G18")
+async def test_attach_creates_an_own_record_of_the_same_observation(harness: Harness) -> None:
+    original_id, handle = await published_blob(harness)
+    harness.clock.advance(5)
+    harness.wall.advance(5)
+    published, created = harness.store.attach(invocation(OTHER_USER, "principal-b"), handle)
+    mine = artifact_of(published)
+    theirs = harness.store.describe(APP_A, original_id).artifact
+    assert theirs is not None
+
+    assert created is True
+    assert mine["artifact_id"] != original_id
+    assert mine["uri"] == URI_PREFIX + str(mine["artifact_id"])
+    for same in ("capture_id", "sha256", "size_bytes", "media_type", "expires_at", "availability"):
+        assert mine[same] == theirs[same]
+    assert mine["created_at"] == utc(WALL + 5)
+    assert mine["source_id"] == harness.store.open_capture(OTHER_USER, facts()).source_id
+    assert mine["source_id"] != theirs["source_id"]
+    assert_valid(ARTIFACT_SCHEMA, mine)
+    capture = harness.store.capture_of(OTHER_USER, str(mine["artifact_id"]))
+    assert capture is not None
+    assert capture["capture_id"] == theirs["capture_id"]
+
+    async with harness.store.deliver(OTHER_USER, str(mine["artifact_id"])) as delivery:
+        assert await delivery.read_all() == b"shared bytes"
+    # Neither owner reaches the other's record.
+    assert harness.store.describe(APP_A, str(mine["artifact_id"])) == Published(None, NOT_FOUND)
+    assert harness.store.describe(OTHER_USER, original_id) == Published(None, NOT_FOUND)
+    assert harness.store.blob_of(OTHER_USER, original_id) is None
+
+
+async def test_attach_answers_an_owners_existing_live_record(harness: Harness) -> None:
+    original_id, handle = await published_blob(harness)
+    first = attach(harness, handle, OTHER_USER)
+    again, created = harness.store.attach(invocation(OTHER_USER, "principal-b"), handle)
+    assert created is False
+    assert artifact_of(again)["artifact_id"] == first["artifact_id"]
+    own, created = harness.store.attach(invocation(APP_A), handle)
+    assert created is False
+    assert artifact_of(own)["artifact_id"] == original_id
+
+
+async def test_attach_charges_each_application_its_share_and_the_total_once(tmp_path: Path) -> None:
+    h = make_harness(tmp_path, per_application=30)
+    try:
+        _, handle = await published_blob(h, b"0123456789")
+        attach(h, handle, OTHER_USER)
+        attach(h, handle, APP_B)
+        assert h.budget.used == 10
+        # app-a holds two records of the bytes, so 20 of its 30 are used: another 11 does not fit.
+        assert_resource_limit(await publish(h, b"x" * 11))
+        artifact_of(await publish(h, b"x" * 10))
+        artifact_of(await publish(h, b"y" * 20, APP_B))
+    finally:
+        await h.store.shutdown(drain_seconds=0)
+
+
+async def test_attach_over_the_share_is_refused_and_creates_nothing(tmp_path: Path) -> None:
+    h = make_harness(tmp_path, per_application=15)
+    try:
+        _, handle = await published_blob(h, b"0123456789")
+        published, created = h.store.attach(invocation(OTHER_USER, "principal-b"), handle)
+        assert_resource_limit(published)
+        assert published.issue == Issue(
+            IssueCode.RESOURCE_LIMIT, "the artifact storage limit is reached; retry later", retryable=True
+        )
+        assert created is False
+        attach(h, handle, APP_B)
+    finally:
+        await h.store.shutdown(drain_seconds=0)
+
+
+async def test_attach_is_refused_when_stopping_or_when_the_context_cannot_fetch(tmp_path: Path) -> None:
+    h = make_harness(tmp_path)
+    _, handle = await published_blob(h)
+    refused, created = h.store.attach(invocation(NO_FETCH), handle)
+    assert refused.issue is not None
+    assert refused.issue.code is IssueCode.ARTIFACT_UNAVAILABLE
+    assert created is False
+    await h.store.shutdown(drain_seconds=0)
+    stopping, _ = h.store.attach(invocation(OTHER_USER, "principal-b"), handle)
+    assert stopping.issue is not None
+    assert stopping.issue.code is IssueCode.PROVIDER_UNAVAILABLE
+
+
+async def test_attach_to_unknown_bytes_is_not_found(harness: Harness) -> None:
+    published, created = harness.store.attach(invocation(OTHER_USER, "principal-b"), "no-such-handle")
+    assert (published, created) == (Published(None, NOT_FOUND), False)
+
+
+async def test_release_of_one_record_leaves_the_others(harness: Harness) -> None:
+    original_id, handle = await published_blob(harness)
+    mine = attach(harness, handle, OTHER_USER)
+    harness.store.release(APP_A, original_id)
+    assert harness.store.blob_available(handle) is True
+    async with harness.store.deliver(OTHER_USER, str(mine["artifact_id"])) as delivery:
+        assert await delivery.read_all() == b"shared bytes"
+    assert harness.budget.used == len(b"shared bytes")
+
+
+async def test_the_last_record_ended_frees_the_file_and_the_total(harness: Harness) -> None:
+    ended: list[str] = []
+    harness.store.add_blob_end_listener(ended.append)
+    original_id, handle = await published_blob(harness)
+    mine = attach(harness, handle, OTHER_USER)
+    harness.store.release(APP_A, original_id)
+    assert ended == []
+    harness.store.release(OTHER_USER, str(mine["artifact_id"]))
+    assert ended == [handle]
+    assert harness.store.blob_available(handle) is False
+    assert list(harness.directory.iterdir()) == []
+    assert harness.budget.used == 0
+    refused, _ = harness.store.attach(invocation(OTHER_USER, "principal-b"), handle)
+    assert refused == Published(None, NOT_FOUND)
+
+
+async def test_a_reader_keeps_the_bytes_after_the_last_record_ends(harness: Harness) -> None:
+    original_id, handle = await published_blob(harness)
+    mine = str(attach(harness, handle, OTHER_USER)["artifact_id"])
+    harness.store.release(APP_A, original_id)
+    async with harness.store.deliver(OTHER_USER, mine) as delivery:
+        harness.store.release(OTHER_USER, mine)
+        assert harness.store.blob_available(handle) is False
+        assert harness.budget.used == len(b"shared bytes")
+        assert await delivery.read_all() == b"shared bytes"
+    assert list(harness.directory.iterdir()) == []
+    assert harness.budget.used == 0
+
+
+async def test_corrupt_bytes_mark_every_record(harness: Harness) -> None:
+    blob_ended: list[str] = []
+    record_ended: list[str] = []
+    harness.store.add_blob_end_listener(blob_ended.append)
+    harness.store.add_end_listener(record_ended.append)
+    original_id, handle = await published_blob(harness)
+    mine = str(attach(harness, handle, OTHER_USER)["artifact_id"])
+    (stored,) = harness.directory.iterdir()
+    _tamper(stored)
+    with pytest.raises(ArtifactRefused) as refused:
+        async with harness.store.deliver(OTHER_USER, mine):
+            pytest.fail("damaged bytes were served")
+    assert _refusal(refused).code is IssueCode.INTEGRITY_ERROR
+    theirs = harness.store.describe(APP_A, original_id).artifact
+    assert theirs is not None
+    assert theirs["availability"] == "corrupt"
+    assert blob_ended == [handle]
+    assert sorted(record_ended) == sorted([original_id, mine])
+    assert harness.store.blob_available(handle) is False
+    assert harness.budget.used == 0
+
+
+async def test_an_attached_record_expires_with_the_original(harness: Harness) -> None:
+    original_id, handle = await published_blob(harness)
+    harness.clock.advance(LIFETIME_SECONDS - 10)
+    mine = str(attach(harness, handle, OTHER_USER)["artifact_id"])
+    harness.clock.advance(10)
+    harness.store.expire()
+    for context, artifact_id in ((APP_A, original_id), (OTHER_USER, mine)):
+        described = harness.store.describe(context, artifact_id).artifact
+        assert described is not None
+        assert described["availability"] == "expired"
+    assert harness.store.blob_available(handle) is False
+
+
+async def test_recheck_revokes_only_the_records_whose_principal_lost_access(harness: Harness) -> None:
+    harness.reach.reaching = {("principal-a", owner_of(APP_A)), ("principal-b", owner_of(OTHER_USER))}
+    original_id, handle = await published_blob(harness)
+    mine = str(attach(harness, handle, OTHER_USER)["artifact_id"])
+    harness.reach.reaching = {("principal-b", owner_of(OTHER_USER))}
+    harness.reach.replace()
+    assert harness.store.describe(APP_A, original_id) == Published(None, NOT_FOUND)
+    described = harness.store.describe(OTHER_USER, mine).artifact
+    assert described is not None
+    assert described["availability"] == "available"
+    assert harness.store.blob_available(handle) is True
+
+
+async def test_attach_after_an_owners_record_ended_creates_a_new_one(harness: Harness) -> None:
+    _, handle = await published_blob(harness)
+    first = str(attach(harness, handle, OTHER_USER)["artifact_id"])
+    harness.store.release(OTHER_USER, first)
+    published, created = harness.store.attach(invocation(OTHER_USER, "principal-b"), handle)
+    assert created is True
+    assert artifact_of(published)["artifact_id"] != first

@@ -154,6 +154,15 @@ class Page:
     retry_after_ms: int | None = None
     # Answer a conditional request 304 with no body, as an unchanged page.
     not_modified: bool = False
+    # Report private_response false, as the built-in provider does for a page it may share, unless metadata already
+    # reports it. False reports nothing, as a provider unaware of the fact would.
+    reports_private: bool = True
+
+    @property
+    def safe_metadata(self) -> tuple[tuple[str, Any], ...]:
+        if not self.reports_private or any(name == "private_response" for name, _ in self.metadata):
+            return self.metadata
+        return (*self.metadata, ("private_response", False))
 
 
 @dataclass
@@ -192,7 +201,7 @@ class Site:
                     http_status=304,
                     complete=True,
                     original=None,
-                    safe_metadata=page.metadata,
+                    safe_metadata=page.safe_metadata,
                 )
                 return pc.ProviderResult("completed", unchanged)
             original = None
@@ -212,7 +221,7 @@ class Site:
                 http_status=page.status,
                 complete=page.outcome == "completed",
                 original=original,
-                safe_metadata=page.metadata,
+                safe_metadata=page.safe_metadata,
                 retrieval_conditions=page.conditions,
                 inspection_prefix=page.prefix,
                 retry_after_ms=page.retry_after_ms,
@@ -317,6 +326,7 @@ async def rig(
     cached: bool = False,
     cache_clock: Callable[[], float] = time.monotonic,
     cache_settings: Mapping[str, Any] | None = None,
+    artifact_share: int | None = None,
 ) -> AsyncIterator[Rig]:
     """A ``web_open`` handler over fixture providers; with ``cached``, it keeps a retrieval cache on ``cache_clock``."""
     browser = PageBrowser()
@@ -324,7 +334,7 @@ async def rig(
     config = provider_config(browser, site, retrieval=retrieval, with_browser=with_browser, cache=cache_settings)
     providers = await ProviderSet.start(config, _registry(browser, site), resolver=system_resolver)
     (tmp_path / "artifacts").mkdir()
-    artifacts = make_harness(tmp_path / "artifacts", authority=reach)
+    artifacts = make_harness(tmp_path / "artifacts", authority=reach, per_application=artifact_share)
     limits = {PROVIDER: BrowserLimits(8, None, None, 300_000, default_profile=browser_settings_profile())}
     sessions = BrowserSessionStore(providers, limits if with_browser else {}, artifacts=artifacts.store, reach=reach)
     handler = WebOpenHandler(

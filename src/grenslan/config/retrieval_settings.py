@@ -13,6 +13,7 @@ from typing import Literal
 from grenslan.config.provider_config import ProviderConfig
 
 ChallengePolicy = Literal["refuse", "allow_passive", "allow_checkbox"]
+CacheSharing = Literal["owner", "application", "all_applications"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +29,7 @@ class RetrievalSettings:
     max_origin_holds: int = 4096
     reuse_ms: int = 600000
     cache_max_entries: int = 1000
+    cache_sharing: CacheSharing = "owner"
 
 
 def retrieval_settings(config: ProviderConfig) -> RetrievalSettings:

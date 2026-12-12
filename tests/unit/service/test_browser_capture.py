@@ -326,7 +326,7 @@ async def test_a_dom_over_the_artifact_budget_is_refused_and_the_screenshot_kept
     ]
     assert str(tmp_path) not in answer.issues[0].message
     assert [record.artifact_id for record in live] == [screenshot["artifact_id"]]
-    assert files == [live[0].path]
+    assert files == [live[0].blob.path]
     assert used == len(PNG)
 
 

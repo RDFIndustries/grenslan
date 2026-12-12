@@ -10,7 +10,7 @@ Developed by RDF Industries, Inc., Grenslan takes its name from the Old Norse wo
 
 ## Project status
 
-Grenslan is in development. The foundational v0.1 architecture is adopted as **Revision 26, Documentation Checkpoint 025**. The capabilities described below are the intended v0.1 scope; only those listed in the next paragraph are implemented.
+Grenslan is in development. The foundational v0.1 architecture is adopted as **Revision 27, Documentation Checkpoint 026**. The capabilities described below are the intended v0.1 scope; only those listed in the next paragraph are implemented.
 
 The first milestone (PRP-001, the foundation) is implemented and its 20 gate checks passed on 2026-11-29. It is awaiting maintainer review and is not released. What works today:
 

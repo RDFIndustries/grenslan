@@ -201,3 +201,74 @@ async def test_crossed_calls_do_not_wait_on_each_other(tmp_path: Path) -> None:
         answers = [*items(await first), *items(await second)]
         assert [item["status"] for item in answers] == ["completed"] * 4
         assert time.monotonic() - started_at < 2.0
+
+
+# Across contexts (retrieval.cache_sharing)
+
+SHARED = {"cache_sharing": "application"}
+USER_2 = other(RENDERER, user_id="user-2")
+APP_2 = other(RENDERER, application_id="app-b")
+
+
+async def test_concurrent_calls_of_two_users_share_one_request(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        gate = held(r)
+        leading = asyncio.ensure_future(r.open(invocation=call("req_lead", url=STATIC_URL)))
+        await started(r)
+        following = asyncio.ensure_future(r.open(invocation=call("req_follow", USER_2, url=STATIC_URL)))
+        await asyncio.sleep(0.05)
+        assert not following.done()
+        gate.set()
+        led, followed = only(await leading), only(await following)
+        assert len(r.site.requested) == 1
+        assert capture(followed)["cache_status"] == "hit"
+        assert "coalesced" in conditions_of(followed)
+        assert capture(followed)["capture_id"] == capture(led)["capture_id"]
+        assert artifact_ids(followed) != artifact_ids(led)
+
+
+async def test_application_scope_does_not_coalesce_across_applications(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        gate = held(r)
+        leading = asyncio.ensure_future(r.open(invocation=call("req_lead", url=STATIC_URL)))
+        await started(r)
+        following = asyncio.ensure_future(r.open(invocation=call("req_follow", APP_2, url=STATIC_URL)))
+        await started(r, 2)
+        gate.set()
+        await leading
+        assert capture(only(await following))["cache_status"] == "live"
+
+
+async def test_a_private_leader_is_shared_only_with_its_own_owner(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True, retrieval=SHARED) as r:
+        gate = held(r, Page(metadata=(("private_response", True),)))
+        leading = asyncio.ensure_future(r.open(invocation=call("req_lead", url=STATIC_URL)))
+        await started(r)
+        own = asyncio.ensure_future(r.open(invocation=call("req_own", url=STATIC_URL)))
+        stranger = asyncio.ensure_future(r.open(invocation=call("req_stranger", USER_2, url=STATIC_URL)))
+        await asyncio.sleep(0.05)
+        gate.set()
+        await leading
+        assert capture(only(await own))["cache_status"] == "hit"
+        assert capture(only(await stranger))["cache_status"] == "live"
+        assert len(r.site.requested) == 2
+
+
+async def test_crossed_calls_of_two_users_do_not_wait_on_each_other(tmp_path: Path) -> None:
+    x, y = "https://example.org/x", "https://example.org/y"
+    async with rig(tmp_path, cached=True, retrieval={**SHARED, "batch_concurrency": 1}) as r:
+        x_gate, y_gate = asyncio.Event(), asyncio.Event()
+        r.site.pages[x] = Page(gate=x_gate)
+        r.site.pages[y] = Page(gate=y_gate)
+        started_at = time.monotonic()
+        first = asyncio.ensure_future(r.open(invocation=call("req_a", urls=[x, y], execution={"timeout_ms": 3000})))
+        await started(r)
+        second = asyncio.ensure_future(
+            r.open(invocation=call("req_b", USER_2, urls=[y, x], execution={"timeout_ms": 3000}))
+        )
+        await started(r, 2)
+        x_gate.set()
+        y_gate.set()
+        answers = [*items(await first), *items(await second)]
+        assert [item["status"] for item in answers] == ["completed"] * 4
+        assert time.monotonic() - started_at < 2.0

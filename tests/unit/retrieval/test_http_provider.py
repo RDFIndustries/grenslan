@@ -1245,3 +1245,39 @@ async def test_an_oversized_or_controlled_cache_control_is_omitted(tmp_path: Pat
         result, _, _ = await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/doc", tmp_path)
     assert result.value is not None
     assert "cache_control" not in dict(result.value.safe_metadata)
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        [("Cache-Control", "max-age=60, Private")],
+        [("Set-Cookie", "session=secret-value; Path=/")],
+        [("Cache-Control", "x" * 1025)],
+        [("Cache-Control", "public\x01")],
+    ],
+)
+async def test_a_response_private_to_its_visitor_is_reported(tmp_path: Path, headers: list[tuple[str, str]]) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/doc"] = (200, [("Content-Type", "text/plain"), *headers], b"text")
+        result, _, _ = await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/doc", tmp_path)
+    assert result.value is not None
+    metadata = dict(result.value.safe_metadata)
+    assert metadata["private_response"] is True
+    assert all("secret-value" not in str(value) for value in metadata.values())
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        [],
+        [("Cache-Control", "max-age=60, public")],
+        [("Cache-Control", "no-store")],
+        [("Cache-Control", "public, max-age=86400"), ("Set-Cookie", "__cf_bm=secret-value; Path=/")],
+    ],
+)
+async def test_a_response_not_private_reports_so(tmp_path: Path, headers: list[tuple[str, str]]) -> None:
+    with plain_fixture_server() as origin:
+        origin.routes.responses["/doc"] = (200, [("Content-Type", "text/plain"), *headers], b"text")
+        result, _, _ = await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/doc", tmp_path)
+    assert result.value is not None
+    assert dict(result.value.safe_metadata)["private_response"] is False
