@@ -586,6 +586,7 @@ class WebSearchHandler:
                     issues.extend(numbered_issues(attempt, index))
                 if walked.stop == "cancelled" and stop.reason is not None:
                     status, issue = cancellation_outcome(stop.reason)
+                    self._bound_output(result, execution.get("max_output_bytes"), issues)
                     pages.settle(walked.items)
                     return ToolOutcome(status, result=result, issues=[*issues, issue])
                 if short is not None:

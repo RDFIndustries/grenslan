@@ -33,11 +33,14 @@ class InvocationBudget:
         self.download_bytes = download_bytes
         self.output_bytes = output_bytes
         self._downloaded = 0
+        # Whether a charge was refused: the allowance could not take a download, however much of it is left.
+        self.download_refused = False
         self._lock = threading.Lock()
 
     def charge_download(self, n: int) -> None:
         with self._lock:
             if self._downloaded + n > self.download_bytes:
+                self.download_refused = True
                 raise BudgetExhausted("the invocation's download allowance is exhausted")
             self._downloaded += n
 
