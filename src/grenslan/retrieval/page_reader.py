@@ -25,6 +25,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 from jsonschema import FormatChecker
 
+from grenslan.network.policy import DestinationDenied, normalize_host
 from grenslan.retrieval.html_signals import decode_prefix
 
 LinkLabel = Literal["next", "document", "sponsored", "clutter", "content"]
@@ -254,6 +255,16 @@ def _http_url(raw: str, base: str) -> str | None:
         return None
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return None
+    if not parts.hostname.isascii():
+        # A browser sends a non-ASCII host name in its IDNA form, never percent-encoded.
+        try:
+            host = normalize_host(parts.hostname)
+        except DestinationDenied:
+            return None
+        userinfo = parts.netloc.rpartition("@")[0]
+        port = f":{parts.port}" if parts.port is not None else ""
+        netloc = f"{userinfo}@{host}{port}" if userinfo else f"{host}{port}"
+        url = parts._replace(netloc=netloc).geturl()
     return _as_uri(url)
 
 

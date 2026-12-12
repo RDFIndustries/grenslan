@@ -1612,11 +1612,16 @@ class PageSession:
                 )
                 pieces: list[bytes] = []
                 held = 0
-                async for piece in delivery.chunks():
-                    pieces.append(piece)
-                    held += len(piece)
-                    if held > limit:
-                        break
+                chunks = delivery.chunks()
+                try:
+                    async for piece in chunks:
+                        pieces.append(piece)
+                        held += len(piece)
+                        if held > limit:
+                            break
+                finally:
+                    # Stopping early must still close the artifact's file now, not when the generator is collected.
+                    await chunks.aclose()
                 data = b"".join(pieces)
                 return data[:limit], delivery.media_type, len(data) > limit
         except ArtifactRefused:

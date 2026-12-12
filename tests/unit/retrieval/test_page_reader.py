@@ -266,3 +266,17 @@ def test_script_elements_are_counted() -> None:
         b"<script>a</script><p>x</p><script></script>", page_url="https://cars.example/", cut=False, max_links=10
     )
     assert reading.scripts == 2
+
+
+def test_non_ascii_link_host_is_idna_encoded() -> None:
+    page = '<body><main><a href="https://bücher.example/x y">b</a></main></body>'.encode()
+    reading = read_page(page, page_url="https://site.example/", cut=False, max_links=10)
+    assert [link.url for link in reading.links] == ["https://xn--bcher-kva.example/x%20y"]
+
+
+def test_invalid_idna_link_host_is_counted_unsupported() -> None:
+    long_label = "bü" + "x" * 70
+    page = f'<body><main><a href="https://{long_label}.example/">b</a><a href="/ok">ok</a></main></body>'.encode()
+    reading = read_page(page, page_url="https://site.example/", cut=False, max_links=10)
+    assert [link.url for link in reading.links] == ["https://site.example/ok"]
+    assert reading.unsupported == 1

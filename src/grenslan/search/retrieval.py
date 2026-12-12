@@ -26,7 +26,7 @@ from grenslan.contracts.envelope import Issue, IssueCode
 from grenslan.retrieval.page_reader import PageReading
 from grenslan.service.browser_observation import DEFAULT_MAX_CHARS
 from grenslan.service.dispatch import Invocation
-from grenslan.service.page_text import read_static, shares, static_content
+from grenslan.service.page_text import read_static, share_bytes, static_content
 from grenslan.service.web_open import PageSession
 
 Stop = Literal["results", "ceiling", "deadline", "budget", "cancelled"]
@@ -362,11 +362,11 @@ def _share_text(result: dict[str, Any], items: list[dict[str, Any]], limit: int)
             item["issues"] = list(before)
         room = budget - _size(result) - _MARGIN
         cut: list[int] = []
-        portions = shares([len(t) for t in texts], room)
-        for (item, entry), text, locator, share in zip(entries, texts, locators, portions, strict=True):
-            entry["text"] = text[:share]
-            if share < len(text):
-                entry["locator"] = _prefix(share)
+        portions = share_bytes(texts, room)
+        for (item, entry), text, locator, shown in zip(entries, texts, locators, portions, strict=True):
+            entry["text"] = shown
+            if len(shown) < len(text):
+                entry["locator"] = _prefix(len(shown))
                 item.setdefault("retrieval", {})["omitted"] = True
                 if id(item) not in cut:
                     cut.append(id(item))
