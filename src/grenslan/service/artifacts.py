@@ -771,7 +771,7 @@ class ArtifactStore:
         return record.blob.handle
 
     def fetchable(self, context: InvocationContext) -> bool:
-        """Whether ``context`` may fetch artifacts, and so may be given any: ``artifact_get`` permitted and in its profile."""
+        """Whether ``context`` may be given artifacts: ``artifact_get`` is permitted and in its profile."""
         return self._fetchable(context)
 
     def blob_available(self, handle: str) -> bool:

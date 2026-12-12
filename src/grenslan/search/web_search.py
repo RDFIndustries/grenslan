@@ -558,7 +558,8 @@ class WebSearchHandler:
                 issues.append(
                     Issue(
                         IssueCode.ACCESS_RESTRICTED,
-                        "retrieving the results requires web_open and artifact_get; only discovery results are returned",
+                        "retrieving the results requires web_open and artifact_get; "
+                        "only discovery results are returned",
                     )
                 )
             else:
