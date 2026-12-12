@@ -20,7 +20,8 @@ from grenslan.network.policy import NetworkPolicy
 from grenslan.retrieval.http import DirectHttpProvider
 from grenslan.search.retrieval import Retrieval, retrieve_results
 from grenslan.service.admission import Admission
-from grenslan.service.dispatch import ArgumentLimits, Invocation, InvocationContext, ToolDispatcher
+from grenslan.service.context import InvocationContext
+from grenslan.service.dispatch import ArgumentLimits, Invocation, ToolDispatcher
 from grenslan.service.execution import CancelReason
 from grenslan.service.operation_tools import OperationResultsHandler, OperationStatusHandler
 from grenslan.service.operations import OperationStore
