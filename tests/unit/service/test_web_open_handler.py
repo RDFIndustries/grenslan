@@ -157,6 +157,8 @@ class Page:
     # Report private_response false, as the built-in provider does for a page it may share, unless metadata already
     # reports it. False reports nothing, as a provider unaware of the fact would.
     reports_private: bool = True
+    # The URL the answer came from after redirects; the requested URL when None.
+    final_url: str | None = None
 
     @property
     def safe_metadata(self) -> tuple[tuple[str, Any], ...]:
@@ -177,11 +179,16 @@ class Site:
     finished: list[str] = field(default_factory=list)
     running: int = 0
     most: int = 0
+    # A real retrieval behaviour every request is passed to instead of the fixture pages, when set.
+    behind: Callable[..., Any] | None = None
 
     async def __call__(
         self, request: pc.RetrievalRequest, context: pc.ProviderExecutionContext
     ) -> pc.ProviderResult[pc.RetrievalResult]:
         self.requested.append(request.url)
+        if self.behind is not None:
+            answer: pc.ProviderResult[pc.RetrievalResult] = await self.behind(request, context)
+            return answer
         self.conditionals.append((request.conditional_etag, request.conditional_modified_since))
         self.inspect_bytes.append(request.inspect_refused_bytes)
         self.running += 1
@@ -216,7 +223,7 @@ class Site:
                     await page.staged_gate.wait()
             value = pc.RetrievalResult(
                 requested_url=request.url,
-                final_url=request.url,
+                final_url=page.final_url or request.url,
                 observed_at="2026-12-07T12:00:00.000Z",
                 http_status=page.status,
                 complete=page.outcome == "completed",

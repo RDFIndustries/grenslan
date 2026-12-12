@@ -748,6 +748,11 @@ class WebOpenHandler:
         self._origin_holds = holds
         self._cache = cache
 
+    @property
+    def settings(self) -> RetrievalSettings:
+        """The operator's ``retrieval`` settings."""
+        return self._settings
+
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         issues: list[Issue] = []
         route = arguments.get("route", "auto")
@@ -1591,9 +1596,25 @@ class PageSession:
         finally:
             discard_http(http)
 
+    def unfit(
+        self, result: Mapping[str, Any], limit: int, stopped: Status | None, stop_issue: Issue | None
+    ) -> ToolOutcome:
+        """Fail a call whose items do not fit ``limit`` even without inline content, releasing what it published."""
+        return self._handler._unfit(self._call.invocation, result, limit, stopped, stop_issue)
+
+    def release(self, items: Sequence[Mapping[str, Any]]) -> None:
+        """Release every artifact ``items`` acquired live, for an answer that is never delivered."""
+        self._handler._release_all(self._call.invocation, items)
+
     def settle(self, items: Sequence[Mapping[str, Any]] | None) -> None:
         """Keep the reusable items of the built answer in the retrieval cache, once."""
         if self._settled:
             return
         self._settled = True
         self._handler._settle(self._call, items)
+
+
+# Item shaping shared with traversal.
+bound_output = _bound_output
+numbered_issues = _numbered
+explained = _explained
