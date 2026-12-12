@@ -2,7 +2,7 @@
 
 This file records the status of every active acceptance criterion in `docs/ARCHITECTURE.md` (T-384 to T-522). The criterion text is copied from there unchanged; a test checks that it stays identical. `ARCHITECTURE.md` itself is not edited to record status.
 
-Verified: 16 · Partial: 91 · Unverified: 32 (of 139)
+Verified: 16 · Partial: 92 · Unverified: 31 (of 139)
 
 Statuses:
 
