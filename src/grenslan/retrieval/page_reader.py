@@ -21,7 +21,7 @@ import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Literal
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 from grenslan.retrieval.html_signals import decode_prefix
 
@@ -182,6 +182,11 @@ def _attribute(attrs: list[tuple[str, str | None]], name: str) -> str:
     return ""
 
 
+# Characters kept as they are when a link's URL is percent-encoded: RFC 3986 reserved and unreserved
+# characters, and ``%`` so that existing escapes stay as written.
+_URI_SAFE = ":/?#[]@!$&'()*+,;=-._~%"
+
+
 def _http_url(raw: str, base: str) -> str | None:
     """The absolute ``http``/``https`` URL ``raw`` names against ``base``, or None."""
     cleaned = _URL_TAB_NEWLINE.sub("", raw).strip(
@@ -199,7 +204,9 @@ def _http_url(raw: str, base: str) -> str | None:
         return None
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return None
-    return url
+    # As a browser sends it: characters a URI cannot hold (spaces, non-ASCII, quotes, angle brackets) are
+    # percent-encoded as UTF-8; reserved characters and existing escapes are kept.
+    return quote(url, safe=_URI_SAFE)
 
 
 class _Reader(HTMLParser):

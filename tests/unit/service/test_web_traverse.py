@@ -199,6 +199,15 @@ async def test_next_link_also_linked_as_content_is_followed_as_next(tmp_path: Pa
     assert (items[1]["depth"], items[1]["via"]) == (0, "next")
 
 
+async def test_links_with_spaces_are_reported_as_valid_uris(tmp_path: Path) -> None:
+    pages = {f"{ORIGIN}/index": article("Index.", ("/series 1/", "Series 1"), ("/manual one.pdf", "Manual"))}
+    async with traversal_rig(tmp_path, pages) as (_, handler):
+        outcome = await traverse(handler, url=f"{ORIGIN}/index", max_depth=0)
+    assert outcome.status is Status.COMPLETED
+    assert [entry["url"] for entry in result(outcome)["unvisited"]] == [f"{ORIGIN}/series%201/"]
+    assert [entry["url"] for entry in result(outcome)["documents"]] == [f"{ORIGIN}/manual%20one.pdf"]
+
+
 async def test_page_found_twice_is_visited_once_at_first_discovery(tmp_path: Path) -> None:
     pages = {
         f"{ORIGIN}/start": article("Start.", ("/a", "A"), ("/shared/", "Shared")),

@@ -117,6 +117,20 @@ def test_canonical_is_resolved() -> None:
     assert read("plain_body.html", "https://parts.example/").canonical is None
 
 
+def test_link_urls_are_percent_encoded_as_a_browser_sends_them() -> None:
+    page = (
+        '<body><main><a href="/library-x_series 1/">s</a><a href="/caf\u00e9?q=a b">c</a>'
+        '<a href="/already%20encoded/a%2Fb">e</a><a href="/w?x=&lt;y&gt;#frag ment">w</a></main></body>'
+    ).encode()
+    reading = read_page(page, page_url="https://site.example/", cut=False, max_links=100)
+    assert [link.url for link in reading.links] == [
+        "https://site.example/library-x_series%201/",
+        "https://site.example/caf%C3%A9?q=a%20b",
+        "https://site.example/already%20encoded/a%2Fb",
+        "https://site.example/w?x=%3Cy%3E#frag%20ment",
+    ]
+
+
 def test_links_past_max_links_are_counted_as_omitted() -> None:
     page = b"<body><main>" + b"".join(b'<a href="/p%d">p</a>' % i for i in range(10)) + b"</main></body>"
     reading = read_page(page, page_url="https://site.example/", cut=False, max_links=4)
