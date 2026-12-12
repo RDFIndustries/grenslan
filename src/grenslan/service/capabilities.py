@@ -65,6 +65,7 @@ _RETRIEVAL_CAPABILITIES = (RENDER_CAPABILITY, CHALLENGE_CAPABILITY, AUTO_RENDER_
 _INTERACT = "browser_interact"
 _WEB_OPEN = "web_open"
 _WEB_SEARCH = "web_search"
+_ARTIFACT_GET = "artifact_get"
 _FORMAT_ORDER = {name: index for index, name in enumerate(get_args(Format))}
 _DEGRADED = "a provider for this function is degraded; results may be incomplete"
 ASYNC_SUPPORTED = (
@@ -199,7 +200,7 @@ class CapabilitiesHandler:
         """Whether ``web_search`` can retrieve its results for this caller (TC-013 Capability)."""
         if not self.advertised(_WEB_OPEN):
             status = "unavailable"
-        elif _WEB_SEARCH in visible and _WEB_OPEN in visible:
+        elif _WEB_SEARCH in visible and _WEB_OPEN in visible and _ARTIFACT_GET in visible:
             status = "enabled"
         else:
             status = "disabled"

@@ -98,6 +98,8 @@ class WebTraverseHandler:
         return issues
 
     async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        if not self._web_open.receives(invocation):
+            return ToolOutcome(Status.FAILED, issues=[self._web_open.refusal])
         arguments = dict(invocation.arguments)
         representation = arguments.setdefault("representation", "text")
         reads_text = representation == "text"

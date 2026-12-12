@@ -693,6 +693,11 @@ async def test_web_search_retrieve_follows_web_open() -> None:
     assert named == {"web_search.retrieve": {"name": "web_search.retrieve", "status": "enabled"}}
 
 
+async def test_web_search_retrieve_is_disabled_without_artifact_get() -> None:
+    caller = context(EVERYTHING - {"artifact_get"})
+    assert (await rendering(caller))["web_search.retrieve"]["status"] == "disabled"
+
+
 async def test_web_search_retrieve_is_not_listed_without_web_search() -> None:
     caller = context(frozenset({"capabilities_get", "web_open"}))
     assert "web_search.retrieve" not in await rendering(caller)

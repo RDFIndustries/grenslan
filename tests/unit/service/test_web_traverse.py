@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import secrets
 from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
@@ -19,6 +20,7 @@ from grenslan.contracts.envelope import IssueCode, Status
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers import contract as pc
 from grenslan.retrieval.http import DirectHttpProvider
+from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.execution import CancelReason
 from grenslan.service.web_traverse import WebTraverseHandler
@@ -562,3 +564,16 @@ async def test_links_cut_by_a_read_limit_are_counted(tmp_path: Path, cut: bool) 
     assert any("links" in issue["message"] for issue in item["issues"])
     if not cut:
         assert result(outcome)["skipped"]["links_omitted"] > 0
+
+
+async def test_traversal_refuses_a_caller_that_cannot_fetch_artifacts(tmp_path: Path) -> None:
+    pages = {f"{ORIGIN}/start": thread_page(1, 3, ("/article-a", "A"))}
+    caller = InvocationContext(
+        "app-a", "user-1", "agent-1", "i-1", permissions=frozenset({"web_open", "web_traverse"})
+    )
+    async with traversal_rig(tmp_path, pages) as (r, handler):
+        call = dataclasses.replace(traverse_call(url=f"{ORIGIN}/start"), context=caller)
+        outcome = await handler(call)
+        assert outcome.status is Status.FAILED
+        assert [issue.code.value for issue in outcome.issues] == ["access_restricted"]
+        assert r.site.requested == []

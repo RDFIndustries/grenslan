@@ -555,3 +555,15 @@ async def test_a_render_with_enough_text_is_readable(tmp_path: Path) -> None:
         retrieval = await walk(r, found("a", "b"), max_sources=1)
     assert attempted(retrieval) == [f"{ORIGIN}/a"]
     assert retrieval.readable_flags == [True]
+
+
+async def test_search_without_artifact_access_returns_discovery_only(tmp_path: Path) -> None:
+    caller = InvocationContext("app-a", "user-1", "agent-1", "i-1", permissions=frozenset({"web_search", "web_open"}))
+    async with rig(tmp_path) as r:
+        serve(r, {"a": page(), "b": page()})
+        envelope = await searched(r, discovered("a", "b"), caller)
+        assert envelope["status"] == "partial"
+        assert "retrieved" not in envelope["result"]
+        assert len(envelope["result"]["results"]) == 2
+        assert [issue["code"] for issue in envelope["issues"]] == ["access_restricted"]
+        assert r.site.requested == []

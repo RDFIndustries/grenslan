@@ -327,6 +327,7 @@ async def rig(
     *,
     retrieval: Mapping[str, Any] | None = None,
     profile: str = "full",
+    tools: frozenset[str] | None = None,
     with_browser: bool = True,
     reach: Reach | None = None,
     holds: OriginHolds | None = None,
@@ -355,7 +356,7 @@ async def rig(
         sessions=sessions,
         artifacts=artifacts.store,
         config=config,
-        profile=profile_tools(profile),
+        profile=profile_tools(profile, custom=tools),
         staging_root=tmp_path,
         holds=holds,
         cache=build_retrieval_cache(config, artifacts.store, clock=cache_clock) if cached else None,
@@ -635,6 +636,38 @@ async def test_browser_route_text_returns_rendered_text_inline(tmp_path: Path) -
         (content,) = item["retrieval"]["content"]
         assert content["text"] == "Fixture text"
         assert r.site.requested == []
+
+
+async def test_web_open_refuses_a_caller_that_cannot_fetch_artifacts(tmp_path: Path) -> None:
+    caller = InvocationContext("app-a", "user-1", "agent-1", "i-1", permissions=frozenset({"web_open"}))
+    async with rig(tmp_path) as r:
+        outcome = await r.open(caller, urls=[STATIC_URL, SHELL_URL])
+        assert [codes(item) for item in items(outcome)] == [["access_restricted"], ["access_restricted"]]
+        assert [item["status"] for item in items(outcome)] == ["failed", "failed"]
+        assert outcome.status.value == "failed"
+        assert "artifacts" in items(outcome)[0]["issues"][0]["message"]
+        assert r.site.requested == []
+
+
+async def test_artifact_get_outside_the_profile_is_refused_before_any_fetch(tmp_path: Path) -> None:
+    tools = profile_tools("full") - {ARTIFACT_TOOL}
+    async with rig(tmp_path, profile="custom", tools=tools) as r:
+        outcome = await r.open(url=STATIC_URL)
+        assert [codes(item) for item in items(outcome)] == [["access_restricted"]]
+        assert r.site.requested == []
+
+
+async def test_no_artifact_access_refuses_cache_hits_too(tmp_path: Path) -> None:
+    caller = InvocationContext("app-a", "user-1", "agent-1", "i-1", permissions=frozenset({"web_open"}))
+    async with rig(tmp_path, cached=True) as r:
+        r.site.pages[STATIC_URL] = Page(body=STATIC)
+        first = await r.open(url=STATIC_URL, route="http")
+        assert items(first)[0]["status"] == "completed"
+        outcome = await r.open(caller, url=STATIC_URL, route="http", freshness="cache_only")
+        (item,) = items(outcome)
+        assert codes(item) == ["access_restricted"]
+        assert "retrieval" not in item or not item["retrieval"].get("artifacts")
+        assert r.site.requested == [STATIC_URL]
 
 
 async def test_browser_route_without_permission_fetches_nothing(tmp_path: Path) -> None:

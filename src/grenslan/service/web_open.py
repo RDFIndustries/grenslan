@@ -69,7 +69,7 @@ from grenslan.retrieval.invoke import RetrievalAnswer, retrieve
 from grenslan.retrieval.staging import RequestStaging
 from grenslan.retrieval.status import HOLD_STATUSES, REFUSED_BODY_STATUSES, http_status_issue
 from grenslan.search.cursors import owner_of
-from grenslan.service.artifacts import ArtifactRefused, ArtifactStore, CaptureFacts
+from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactRefused, ArtifactStore, CaptureFacts
 from grenslan.service.browser_observation import DEFAULT_MAX_CHARS
 from grenslan.service.browser_sessions import (
     CHALLENGE_ENCOUNTERED,
@@ -599,6 +599,13 @@ def _http_representation(call: _Call, choice: RouteChoice) -> str:
     return call.representation
 
 
+_NOT_RECEIVED = Issue(
+    IssueCode.ACCESS_RESTRICTED,
+    "results are delivered as artifacts, which this context may not fetch (artifact_get); nothing was acquired",
+    retryable=False,
+)
+
+
 def _failed(url: str, status: str, *issues: Issue) -> dict[str, Any]:
     return {"requested_url": url, "status": status, "issues": _wire_issues(issues or (_NO_CAUSE,))}
 
@@ -761,8 +768,20 @@ class WebOpenHandler:
         return self._settings
 
     def permits(self, invocation: Invocation) -> bool:
-        """Whether the caller of ``invocation`` may acquire pages as ``web_open`` does."""
-        return self._holds(invocation, "web_open")
+        """Whether the caller of ``invocation`` may acquire pages as ``web_open`` does, and be given them."""
+        return self._holds(invocation, "web_open") and self.receives(invocation)
+
+    def receives(self, invocation: Invocation) -> bool:
+        """Whether the caller of ``invocation`` may fetch artifacts, as everything acquired is delivered (TC-062).
+
+        Both the profile this handler serves and the store's own test must allow ``artifact_get``.
+        """
+        return ARTIFACT_TOOL in self._profile and self._artifacts.fetchable(invocation.context)
+
+    @property
+    def refusal(self) -> Issue:
+        """The issue a caller that may not fetch artifacts is refused with, before anything is acquired."""
+        return _NOT_RECEIVED
 
     def denies(self, url: str) -> bool:
         """Whether the direct route's network scope refuses ``url`` before any name is resolved.
@@ -807,6 +826,10 @@ class WebOpenHandler:
     async def __call__(self, invocation: Invocation) -> ToolOutcome:
         arguments = invocation.arguments
         urls: list[str] = [arguments["url"]] if "url" in arguments else list(arguments["urls"])
+        if not self.receives(invocation):
+            refused: list[dict[str, Any] | None] = [_failed(url, "failed", _NOT_RECEIVED) for url in urls]
+            output = self._requested("max_output_bytes", arguments.get("execution", {}))
+            return self._outcome(invocation, urls, refused, None, output)
         answers: list[dict[str, Any] | None] = [None] * len(urls)
         stop = invocation.cancellation
         slots = anyio.Semaphore(self._settings.batch_concurrency)

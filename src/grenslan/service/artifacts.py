@@ -770,6 +770,10 @@ class ArtifactStore:
             return None
         return record.blob.handle
 
+    def fetchable(self, context: InvocationContext) -> bool:
+        """Whether ``context`` may fetch artifacts, and so may be given any: ``artifact_get`` permitted and in its profile."""
+        return self._fetchable(context)
+
     def blob_available(self, handle: str) -> bool:
         """Whether the bytes of ``handle`` are still held by a live record, so another owner may attach to them."""
         self.expire()
