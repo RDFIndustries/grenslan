@@ -1047,7 +1047,9 @@ class WebOpenHandler:
     ) -> dict[str, Any] | None:
         """Check a retained direct HTTP answer with one conditional request (TC-062 Freshness, revalidate).
 
-        A 304 answers the entry as ``revalidated`` and counts it as kept now; nothing is staged. Any other response
+        A 304 answers the entry as ``revalidated`` and counts it as kept now, unless another entry was kept for the
+        request while it was checked; a 304 that carried ``no-store`` or was private to its visitor stops the entry
+        from being reused that way or shared from now on. Nothing is staged. Any other response
         is a live acquisition, answered and kept as any other; a 404 or 410 also ends the entry first. None when
         the page was unchanged but the retained copy can no longer be read: the item is then acquired as any other.
         """
@@ -1074,16 +1076,16 @@ class WebOpenHandler:
             discard_http(http)
             item = self._hit(call, entry, "revalidated")
             if item is None:
-                cache.drop(key)
+                cache.drop(key, entry)
                 return None
             if item["status"] == "failed":
                 return item
-            cache.touch(key)
+            cache.revalidated(key, entry, no_store=http.no_store, private=http.private_response)
             item["retrieval"]["capture"]["revalidated_at"] = result.observed_at
             return item
         if http.status in _GONE_STATUSES:
-            # The page is gone: the retained answer ends, for every context, and the live answer may be kept in
-            # its place.
+            # The page is gone: whatever answer is kept for it ends, for every context, even one kept while this
+            # one was checked, and the live answer may be kept in its place.
             cache.drop(key)
         call.keys[index] = keys
         return await self._after_http(call, index, url, choice, http, extra=())
@@ -1115,7 +1117,8 @@ class WebOpenHandler:
         shared key.
         """
         own = self._key(call, url)
-        return dataclasses.replace(own, scope=sharing_scope(self._settings.cache_sharing, own.scope)), own
+        scope = sharing_scope(self._settings.cache_sharing, owner_of(call.invocation.context))
+        return dataclasses.replace(own, scope=scope), own
 
     def _lookup(
         self, call: _Call, keys: tuple[CacheKey, CacheKey], *, max_age: float | None, allow_no_store: bool
