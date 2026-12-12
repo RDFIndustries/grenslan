@@ -185,6 +185,20 @@ async def test_next_link_back_into_the_chain_is_a_duplicate(tmp_path: Path) -> N
     assert outcome.status is Status.COMPLETED
 
 
+async def test_next_link_also_linked_as_content_is_followed_as_next(tmp_path: Path) -> None:
+    # Documentation pagers often point at a page the body also links to; the page is still the next in the chain.
+    pager = '<nav class="pagination-nav"><a class="pagination-nav__link--next" href="/docs/two">Next Two</a></nav>'
+    pages = {
+        f"{ORIGIN}/docs/one": article("One.", ("/docs/other", "Other"), ("/docs/two", "Two"), extra=pager),
+        f"{ORIGIN}/docs/two": article("Two."),
+    }
+    async with traversal_rig(tmp_path, pages) as (_, handler):
+        outcome = await traverse(handler, url=f"{ORIGIN}/docs/one", max_depth=1, max_pages=2)
+    items = result(outcome)["items"]
+    assert [item["requested_url"] for item in items] == [f"{ORIGIN}/docs/one", f"{ORIGIN}/docs/two"]
+    assert (items[1]["depth"], items[1]["via"]) == (0, "next")
+
+
 async def test_page_found_twice_is_visited_once_at_first_discovery(tmp_path: Path) -> None:
     pages = {
         f"{ORIGIN}/start": article("Start.", ("/a", "A"), ("/shared/", "Shared")),

@@ -343,7 +343,10 @@ class _Traversal:
             self._discover(reading, entry, index, max_documents)
 
     def _discover(self, reading: PageReading, entry: _Entry, index: int, max_documents: int) -> None:
-        for link in reading.links:
+        # The page's next link is taken first: a pager often points at a page the body also links to, and that
+        # page is still the next in the chain, at this page's depth.
+        ordered = sorted(reading.links, key=lambda link: link.label != "next")
+        for link in ordered:
             key = visit_key(link.url)
             if key is None:
                 self.skipped["unsupported_scheme"] += 1
