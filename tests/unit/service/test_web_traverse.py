@@ -322,6 +322,15 @@ async def test_start_page_failure_fails_the_call(tmp_path: Path) -> None:
     assert outcome.issues
 
 
+async def test_unread_start_page_is_not_complete_coverage(tmp_path: Path) -> None:
+    pages: dict[str, bytes | Page] = {f"{ORIGIN}/start": Page(body=None, outcome="failed", issues=())}
+    async with traversal_rig(tmp_path, pages) as (_, handler):
+        outcome = await traverse(handler, url=f"{ORIGIN}/start")
+    coverage = result(outcome)["coverage"]
+    assert coverage["complete"] is False
+    assert "starting page" in coverage["description"]
+
+
 async def test_deadline_mid_traversal_is_partial_with_unvisited_deadline(tmp_path: Path) -> None:
     pages: dict[str, bytes | Page] = {
         f"{ORIGIN}/start": article("Start.", ("/slow", "Slow"), ("/after", "After")),

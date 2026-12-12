@@ -459,11 +459,14 @@ class _Traversal:
         reasons = {reason for reason, count in self.reasons.items() if count}
         if self.skipped.get("unvisited_omitted") or self.skipped.get("links_omitted"):
             reasons.add("omitted")
-        complete = not reasons and not self.start_left_scope
+        start_unread = bool(self.items) and self.items[0]["status"] not in _ANSWERED
+        complete = not reasons and not self.start_left_scope and not start_unread and bool(self.items)
         if self.start_left_scope:
             description = (
                 "The starting page was redirected outside the traversal's hosts, so none of its links were followed."
             )
+        elif start_unread:
+            description = "The starting page could not be acquired, so none of its links were read."
         elif "cancelled" in reasons:
             description = "The traversal was cancelled before it visited every link."
         elif "deadline" in reasons:
