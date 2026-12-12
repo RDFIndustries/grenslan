@@ -276,7 +276,7 @@ These settings are in a browser provider's `browser` block of the provider file,
 
 ## 7c-2. Web acquisition (`retrieval`)
 
-The optional `retrieval` section of the provider file holds the operator settings of `web_open` (Tool Contract TC-062 and TC-063, Provider Contract revision 10). Every key is optional; an absent key, or an absent section, takes its default. No other key is accepted. The defaults and minimums below are those of `RetrievalSettings` in `PROVIDER_CONFIG_SCHEMA.json` in `docs/contracts/` and in the packaged copy in `src/grenslan/config/`.
+The optional `retrieval` section of the provider file holds the operator settings of `web_open` and `web_traverse` (Tool Contract TC-018, TC-062 and TC-063, Provider Contract revisions 10 and 18). Every key is optional; an absent key, or an absent section, takes its default. No other key is accepted. The defaults and minimums below are those of `RetrievalSettings` in `PROVIDER_CONFIG_SCHEMA.json` in `docs/contracts/` and in the packaged copy in `src/grenslan/config/`.
 
 | Key | Type | Default | Minimum | Effect |
 |---|---|---|---|---|
@@ -292,6 +292,13 @@ The optional `retrieval` section of the provider file holds the operator setting
 | `retrieval.reuse_ms` | integer | 600000 | 0 | How long `web_open` with `freshness: default` reuses an answer already acquired for the same caller, or for any caller in scope under `retrieval.cache_sharing`, instead of fetching or rendering the page again (TC-062 Freshness). A response that carried `Cache-Control: no-store` is never reused this way; its other caching directives and `max-age` are not consulted. `0` means `default` always acquires live and identical requests in flight are not shared. |
 | `retrieval.cache_max_entries` | integer | 1000 | 0 | The most answers kept for reuse, in memory only, across all contexts; when full, the oldest entry of the context holding the most is dropped. An entry also ends with the artifacts it references, so it never outlives `cache.artifact_lifetime_ms`, and an artifact the caller downloaded lives only `cache.artifact_retain_after_delivery_ms` after the download. `0` turns the retrieval cache off: `cache_only` and `revalidate` then fail `unsupported_capability`. |
 | `retrieval.cache_sharing` | `owner`, `application` or `all_applications` | `owner` | — | Which callers a kept `web_open` answer can answer (TC-062 Freshness, Sharing). `owner`: only the exact application, user, agent and instance that acquired it. `application`: every caller of the same application. `all_applications`: every caller of every application, which is the operator's authorization to pool across organizations (AD-408). Only an answer whose response carried no `no-store`, no `private`, and no `Set-Cookie` unless the response was marked `public`, is shared; any other stays with the caller that acquired it. A caller answered from another's answer gets the same capture and its own artifacts over bytes kept once; each artifact counts its full size against its application's `cache.max_artifact_bytes_per_application`. A shared answer tells a caller that someone in its scope opened the same URL with the same request recently, and when; never who. Independent of `cache.share_eligible_public_content`, which applies to search. |
+| `retrieval.robots` | `ignore` or `respect` | `ignore` | — | Whether `web_traverse` applies robots.txt (TC-018). `ignore`: robots.txt is never fetched. `respect`: before following a discovered link to an origin, the traversal fetches that origin's `/robots.txt` once per call, under the call's budget and network policy, and applies RFC 9309 for the product token `grenslan`, else `*`. A 4xx answer allows every path; a 5xx answer, or none, disallows the origin for that call. The starting URL is never checked. Disallowed links are reported with the reason `robots`. |
+| `retrieval.max_traverse_pages` | integer | 50 | 1 | The largest `max_pages` one `web_traverse` call may request. A larger value is refused as `invalid_request` naming this setting. |
+| `retrieval.max_traverse_depth` | integer | 5 | 1 | The largest `max_depth` one `web_traverse` call may request. A larger value is refused as `invalid_request` naming this setting. |
+| `retrieval.traverse_read_bytes` | integer | 2097152 | 1 | The most bytes of each page `web_traverse` reads for its text and links. Links beyond are counted as `links_omitted`, and the page carries an issue saying so. |
+| `retrieval.traverse_text_chars` | integer | 100000 | 1 | The text budget of one `web_traverse` call, divided evenly among its pages: a page shorter than its share keeps all its text, and what it leaves goes to the others. Lowered further when the call's output limit allows less. |
+| `retrieval.max_traverse_documents` | integer | 200 | 1 | The most documents one `web_traverse` result lists. Documents are listed, never fetched; the rest are counted as `documents_omitted`. |
+| `retrieval.max_traverse_links_per_page` | integer | 2000 | 1 | The most links `web_traverse` reads from one page. The rest are counted as `links_omitted`. |
 
 ```yaml
 retrieval:
@@ -307,6 +314,13 @@ retrieval:
   reuse_ms: 600000
   cache_max_entries: 1000
   cache_sharing: owner
+  robots: ignore
+  max_traverse_pages: 50
+  max_traverse_depth: 5
+  traverse_read_bytes: 2097152
+  traverse_text_chars: 100000
+  max_traverse_documents: 200
+  max_traverse_links_per_page: 2000
 ```
 
 **Permissions.** `web_open` uses direct HTTP only, unless the caller also holds `browser_render`: it is needed for `route: browser`, for `render: true` and for the escalation of `route: auto`. Proceeding through a challenge also needs `browser_challenge`. Both are granted in `credentials.*.permissions` (or by an OAuth scope mapping), are implied by no other permission, and are allowed by the `advanced` and `full` profiles and by a custom profile that lists them. A browser render also needs an enabled browser provider (§7c-1). `capabilities_get` reports `browser.render`, `browser.challenge` and `web_open.auto_render` for the calling credential.
