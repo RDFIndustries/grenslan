@@ -6,7 +6,7 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 2 of 6 |
-| Architecture | v0.1, Revision 28, Documentation Checkpoint 027 |
+| Architecture | v0.1, Revision 29, Documentation Checkpoint 028 |
 | Architecture decisions | AD-365 through AD-436 (72) |
 | Architecture acceptance criteria | T-384 through T-522 (139) |
 | Tool Contract | Revision 12; wire 1.0; TC-001 through TC-063 |
@@ -391,6 +391,8 @@ The maintainer approved Revision 26 on 2026-12-11, with Tool Contract revision 1
 The maintainer approved Revision 27 on 2026-12-11, with Tool Contract revision 18 and Provider Contract revision 17 (TC-062 Freshness, the browser-capture record and PC-067 amended). `web_open` may share a kept answer between contexts when the operator sets `retrieval.cache_sharing` to `application` (within one application) or `all_applications` (across applications, the operator's authorization under AD-408); the default `owner` keeps each entry private to the context that made it. Only an answer whose response carried no `no-store` or `private`, and no `Set-Cookie` unless it was marked `public`, is shared, as providers report it in the new `private_response` fact. A context answered from another's entry receives the same capture, including a render's `browser` block, its own `source_id`, and its own artifacts over bytes kept once, each expiring with the acquisition's artifacts and charged in full to its application's share. R08 implements it; gate R-G18 measures it under T-399, T-437, T-438 and T-446. No decision or acceptance criterion is added or changed.
 
 The maintainer approved Revision 28 on 2026-12-11, with Tool Contract revision 19 and Provider Contract revision 18 (TC-018, TC-062 and TC-063 amended). `web_traverse` follows only next-page and content links, never navigation, sponsored links or other clutter; lists the documents its pages link to without fetching them; adopts the challenge handling of `web_open` for each page; returns each page's text from a budget shared evenly among the pages; does not count the caller's own bounds as a shortfall; and applies robots.txt only when the operator sets `retrieval.robots` to `respect`. R08 implements it; gate R-G16 measures it under T-396 and T-444. No decision or acceptance criterion is added or changed.
+
+The maintainer approved Revision 29 on 2026-12-12, with Tool Contract revision 20 (TC-013, TC-062 and TC-063 amended). `web_search` with `retrieve` reads up to `max_sources` pages from its returned results in order, trying the next result when one is not readable, up to twice `max_sources` attempts; each retrieved item names its discovery result; direct pages' text is read without running them, as traversal reads it. R08 implements it; gate R-G17 measures it under T-411, T-463, T-485 and T-486. No decision or acceptance criterion is added or changed.
 
 The text below is the proposal as reviewed.
 

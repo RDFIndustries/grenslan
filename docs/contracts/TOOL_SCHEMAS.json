@@ -1516,6 +1516,12 @@
           "items": {
             "$ref": "#/$defs/Issue"
           }
+        },
+        "discovery_source_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "The source_id of the web_search discovery result this item was retrieved from (TC-013). Absent on web_open items."
         }
       },
       "required": [
@@ -1891,7 +1897,16 @@
                 "image",
                 "html",
                 "metadata"
-              ]
+              ],
+              "default": "text"
+            },
+            "challenges": {
+              "enum": [
+                "refuse",
+                "pass"
+              ],
+              "default": "refuse",
+              "description": "Challenge handling for each retrieved page, as for web_open (TC-013, TC-063)."
             }
           },
           "required": [
@@ -1952,6 +1967,29 @@
         },
         "omitted": {
           "type": "boolean"
+        },
+        "retrieval_skipped": {
+          "type": "object",
+          "properties": {
+            "no_url": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "duplicate": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unsupported": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "network_denied": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "description": "Discovery results not attempted, counted by reason (TC-013). Present only when one was skipped."
         }
       },
       "required": [

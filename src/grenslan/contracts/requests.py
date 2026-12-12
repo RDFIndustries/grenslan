@@ -63,7 +63,8 @@ class Execution(RequestRecord):
 @dataclass(frozen=True, slots=True)
 class RetrieveOption(RequestRecord):
     max_sources: int
-    representation: Representation | None = None
+    representation: Representation = "text"
+    challenges: Literal["refuse", "pass"] = "refuse"
 
 
 def _normalized_domain(domain: str) -> str:
