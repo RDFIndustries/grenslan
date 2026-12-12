@@ -1,4 +1,4 @@
-"""Operator settings for web acquisition (TC-062, TC-063).
+"""Operator settings for web acquisition and traversal (TC-018, TC-062, TC-063).
 
 The provider configuration schema validates the ``retrieval`` section: its
 minimums, the closed set of keys and the challenge policy values. An absent
@@ -14,6 +14,7 @@ from grenslan.config.provider_config import ProviderConfig
 
 ChallengePolicy = Literal["refuse", "allow_passive", "allow_checkbox"]
 CacheSharing = Literal["owner", "application", "all_applications"]
+RobotsPolicy = Literal["ignore", "respect"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +31,13 @@ class RetrievalSettings:
     reuse_ms: int = 600000
     cache_max_entries: int = 1000
     cache_sharing: CacheSharing = "owner"
+    robots: RobotsPolicy = "ignore"
+    max_traverse_pages: int = 50
+    max_traverse_depth: int = 5
+    traverse_read_bytes: int = 2097152
+    traverse_text_chars: int = 100000
+    max_traverse_documents: int = 200
+    max_traverse_links_per_page: int = 2000
 
 
 def retrieval_settings(config: ProviderConfig) -> RetrievalSettings:

@@ -114,3 +114,29 @@ def test_rejects_unknown_cache_sharing() -> None:
     with pytest.raises(ConfigValidationError) as caught:
         configured(cache_sharing="everyone")
     assert any(p.location == "/retrieval/cache_sharing" for p in caught.value.problems)
+
+
+def test_traversal_settings_default_when_absent() -> None:
+    settings = retrieval_settings(configured())
+    assert (
+        settings.robots,
+        settings.max_traverse_pages,
+        settings.max_traverse_depth,
+        settings.traverse_read_bytes,
+        settings.traverse_text_chars,
+        settings.max_traverse_documents,
+        settings.max_traverse_links_per_page,
+    ) == ("ignore", 50, 5, 2097152, 100000, 200, 2000)
+
+
+def test_traversal_settings_reject_zero_and_unknown_robots() -> None:
+    with pytest.raises(ConfigValidationError) as caught:
+        configured(max_traverse_pages=0)
+    assert any(p.location == "/retrieval/max_traverse_pages" for p in caught.value.problems)
+    with pytest.raises(ConfigValidationError) as caught:
+        configured(robots="obey")
+    assert any(p.location == "/retrieval/robots" for p in caught.value.problems)
+
+
+def test_robots_respect_is_accepted() -> None:
+    assert retrieval_settings(configured(robots="respect")).robots == "respect"

@@ -75,6 +75,8 @@ class CacheKey:
     challenge_honored: bool
     http_provider: str | None
     browser_provider: str | None
+    # Whether the caller reads a direct page's text itself, so its answers carry no issue for text not produced.
+    text_by_caller: bool = False
 
 
 @dataclass(frozen=True, slots=True)

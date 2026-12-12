@@ -88,12 +88,13 @@ def token(caller: str) -> str:
     return f"web-open-gate-token-{caller}-" + "w" * 32
 
 
-def credentials() -> dict[str, Any]:
+def credentials(tools: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Each caller's grant, with ``tools`` added to every caller's permissions."""
     return {
         caller: {
             "application_id": f"app-{caller}",
             "token_sha256": token_digest(token(caller)).hex(),
-            "permissions": permissions,
+            "permissions": [*permissions, *tools],
             "delegation": False,
             "identity": {"user_id": "user", "agent_id": "agent"},
         }
@@ -255,10 +256,12 @@ async def deployed(
     browser: bool = True,
     search: tuple[Discovery, ...] = (),
     limits: dict[str, Any] | None = None,
+    tools: tuple[str, ...] = (),
 ) -> AsyncIterator[Gate]:
     """The service started from files in the lab, serving until the block ends.
 
     ``limits`` replace the named global limits, which every provider instance without its own value takes.
+    ``tools`` are granted to every caller in addition to its own permissions.
     """
     install(lab.server.routes)
     recorder = Recorder()
@@ -275,7 +278,7 @@ async def deployed(
         deployment.write_providers(provider_config(retrieval=retrieval, browser=browser, limits=limits))
         deployment.write(
             service_data(
-                credentials=credentials(),
+                credentials=credentials(tools),
                 secrets={"directory": str(secrets.directory)},
                 resolver={
                     "timeout_ms": 2000,

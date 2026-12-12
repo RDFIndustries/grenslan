@@ -984,6 +984,62 @@ asserts = "after a start that ended before the namespace and browser group were 
 title = "Cyclic/repeated link fixture, redirects, cross-domain candidates, max_depth=0 and bounded depth/page limits; stable ordering, visited count, partial coverage and per-item failure; discovered link is not authority"
 t_refs = ["T-396", "T-444"]
 
+[[R-G16.negative]]
+test = "tests/unit/service/test_web_traverse.py::test_private_address_link_is_denied_by_network_policy"
+asserts = "a discovered link to a private address inside include_domains is followed only as a web_open item: the direct provider's network scope refuses it before any connection, the item fails and the call is partial"
+
+[[R-G16.negative]]
+test = "tests/unit/service/test_web_traverse.py::test_include_domains_admits_the_docs_host"
+asserts = "a link to a host outside the start host and include_domains is never requested; it is listed unvisited as outside_scope"
+
+[[R-G16.negative]]
+test = "tests/unit/service/test_web_traverse.py::test_redirect_out_of_scope_mid_traversal_is_kept_but_not_followed"
+asserts = "a page redirected outside the traversal's hosts is kept with an issue and its links are never requested"
+
+[[R-G16.negative]]
+test = "tests/unit/service/test_web_traverse.py::test_off_boundary_start_redirect_follows_no_links"
+asserts = "a start page redirected to another site follows none of its links and coverage says why"
+
+[[R-G16.negative]]
+test = "tests/unit/service/test_web_traverse.py::test_clutter_and_sponsored_are_never_fetched_and_are_counted"
+asserts = "navigation, footer and rel=sponsored links are never requested; they are counted in skipped"
+
+[[R-G16.negative]]
+test = "tests/unit/service/test_web_traverse.py::test_documents_are_listed_and_never_requested"
+asserts = "links to documents are listed with their anchor text and source item and never requested"
+
+[[R-G16.negative]]
+test = "tests/unit/service/test_web_traverse.py::test_next_link_back_into_the_chain_is_a_duplicate"
+asserts = "a next link pointing back into its own chain is counted duplicate and requested no second time"
+
+[[R-G16.negative]]
+test = "tests/unit/service/test_web_traverse.py::test_max_pages_never_exceeded_with_redirects_and_duplicates"
+asserts = "redirects onto visited pages and normalized duplicates never let a traversal request more than max_pages pages"
+
+[[R-G16.negative]]
+test = "tests/unit/service/test_web_traverse.py::test_one_budget_covers_every_page"
+asserts = "every page draws on one download allowance; when it runs out the rest are unvisited for budget and the call is partial"
+
+[[R-G16.negative]]
+test = "tests/unit/service/test_web_traverse.py::test_robots_respect_skips_disallowed_discovered_links_not_the_start"
+asserts = "under robots: respect a disallowed discovered link is never requested and is listed with reason robots; robots.txt is read once per origin"
+
+[[R-G16.negative]]
+test = "tests/unit/service/test_web_traverse.py::test_cancel_mid_traversal_reports_cancelled_and_unvisited"
+asserts = "a cancelled traversal returns cancelled with the pages it acquired and lists the rest unvisited as cancelled"
+
+[[R-G16.negative]]
+test = "tests/integration/browser/test_web_traverse_gates.py::test_without_browser_render_script_page_stays_direct_and_says_so"
+asserts = "a caller without browser_render never gets a browser session from a traversal; the script page stays direct with an issue"
+
+[[R-G16.negative]]
+test = "tests/integration/browser/test_web_traverse_gates.py::test_challenge_page_refused_under_refuse_and_rendered_under_pass"
+asserts = "under refuse a challenged start page fails the call access_restricted and none of its links are requested"
+
+[[R-G16.negative]]
+test = "tests/integration/browser/test_web_traverse_gates.py::test_frame_links_are_not_followed"
+asserts = "a link inside a rendered page's frame is never requested"
+
 [R-G17]
 title = "Deterministic bounded web_search.retrieve against ordered fixture results, per-source actual acquisition/attribution separate from snippets; unavailable text/processor explicit, safe original fallback; no hidden AI or broadening selection"
 t_refs = ["T-411", "T-463 (portion)", "T-485–486"]

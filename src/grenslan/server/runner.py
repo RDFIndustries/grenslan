@@ -90,6 +90,7 @@ from grenslan.service.operations import OperationStore
 from grenslan.service.profiles import AUTHENTICATE_PERMISSION
 from grenslan.service.retrieval_cache import build_retrieval_cache
 from grenslan.service.web_open import WebOpenHandler
+from grenslan.service.web_traverse import WebTraverseHandler
 
 DEFAULT_SERVICE_CONFIG = Path("/etc/grenslan/service.yaml")
 DEFAULT_PROVIDER_CONFIG = Path("/etc/grenslan/providers.yaml")
@@ -99,6 +100,7 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "web_search": ("search.query",),
     "image_search": ("search.query#images",),
     "web_open": ("retrieval.http",),
+    "web_traverse": ("retrieval.http",),
     "operation_status": (),
     "operation_results": (),
     "operation_cancel": (),
@@ -115,7 +117,7 @@ ASYNC_TOOLS = frozenset({"web_search", "image_search", "web_open"})
 # Synchronous tools that still take an admission slot, a deadline and drain tracking.
 ADMITTED_SYNC_TOOLS = frozenset({
     "browser_session_create", "browser_session_close", "browser_navigate", "browser_observe", "browser_interact",
-    "browser_screenshot", "artifact_get", "artifact_release",
+    "browser_screenshot", "artifact_get", "artifact_release", "web_traverse",
 })  # fmt: skip
 
 
@@ -301,19 +303,21 @@ async def run_service(
                 max_output_bytes=int(limits["max_output_bytes"]),
                 reach=validated.authenticator,
             )
+            web_open = WebOpenHandler(
+                providers=providers,
+                sessions=sessions,
+                artifacts=artifacts,
+                config=validated.providers,
+                profile=profile,
+                holds=origin_holds(retrieval_settings(validated.providers)),
+                cache=build_retrieval_cache(validated.providers, artifacts),
+            )
             handlers: dict[str, ToolHandler] = {
                 "capabilities_get": capabilities,
                 "web_search": web_search,
                 "image_search": image_search,
-                "web_open": WebOpenHandler(
-                    providers=providers,
-                    sessions=sessions,
-                    artifacts=artifacts,
-                    config=validated.providers,
-                    profile=profile,
-                    holds=origin_holds(retrieval_settings(validated.providers)),
-                    cache=build_retrieval_cache(validated.providers, artifacts),
-                ),
+                "web_open": web_open,
+                "web_traverse": WebTraverseHandler(web_open),
                 "operation_status": OperationStatusHandler(operations),
                 "operation_results": OperationResultsHandler(operations),
                 "operation_cancel": OperationCancelHandler(operations),

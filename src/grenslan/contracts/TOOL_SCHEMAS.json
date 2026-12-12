@@ -1544,6 +1544,100 @@
         }
       ]
     },
+    "TraversalItem": {
+      "type": "object",
+      "description": "One page of a traversal (TC-018): a retrieval item with its depth and the link that led to it.",
+      "properties": {
+        "requested_url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://"
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "partial",
+            "failed",
+            "cancelled",
+            "timed_out",
+            "interrupted"
+          ]
+        },
+        "retrieval": {
+          "$ref": "#/$defs/Retrieval"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Issue"
+          }
+        },
+        "depth": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "via": {
+          "enum": [
+            "start",
+            "next",
+            "content"
+          ]
+        },
+        "from_item": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Index of the item whose link led to this page; absent for the start page."
+        }
+      },
+      "required": [
+        "requested_url",
+        "status",
+        "issues",
+        "depth",
+        "via"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "completed",
+                  "partial"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "retrieval"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "via": {
+                "const": "start"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "from_item"
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "from_item"
+            ]
+          }
+        }
+      ]
+    },
     "Progress": {
       "type": "object",
       "properties": {
@@ -3197,10 +3291,20 @@
             "image",
             "html",
             "metadata"
-          ]
+          ],
+          "default": "text",
+          "description": "What each page returns (TC-018 Text): text, the default, returns each page's bounded text; original returns captures and artifact references only."
         },
         "execution": {
           "$ref": "#/$defs/Execution"
+        },
+        "challenges": {
+          "enum": [
+            "refuse",
+            "pass"
+          ],
+          "default": "refuse",
+          "description": "Challenge handling for each page, as for web_open (TC-063)."
         }
       },
       "required": [
@@ -3216,7 +3320,7 @@
         "items": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/RetrievalItem"
+            "$ref": "#/$defs/TraversalItem"
           }
         },
         "visited_count": {
@@ -3225,6 +3329,131 @@
         },
         "coverage": {
           "$ref": "#/$defs/Coverage"
+        },
+        "documents": {
+          "type": "array",
+          "description": "Documents the pages link to, listed and never fetched (TC-018), at most retrieval.max_traverse_documents.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "pattern": "^https?://"
+              },
+              "anchor_text": {
+                "type": "string"
+              },
+              "from_item": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "url",
+              "from_item"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "unvisited": {
+          "type": "array",
+          "maxItems": 200,
+          "description": "Followable links that were not visited, with the reason (TC-018).",
+          "items": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "pattern": "^https?://"
+              },
+              "depth": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "via": {
+                "enum": [
+                  "next",
+                  "content"
+                ]
+              },
+              "from_item": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "reason": {
+                "enum": [
+                  "page_limit",
+                  "depth_limit",
+                  "outside_scope",
+                  "robots",
+                  "deadline",
+                  "budget",
+                  "cancelled"
+                ]
+              }
+            },
+            "required": [
+              "url",
+              "depth",
+              "via",
+              "from_item",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "skipped": {
+          "type": "object",
+          "description": "Counts, by reason, of links that were not followed (TC-018).",
+          "properties": {
+            "clutter": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "sponsored": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "duplicate": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "outside_scope": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "depth_limit": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "page_limit": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "robots": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unsupported_scheme": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "links_omitted": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "documents_omitted": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unvisited_omitted": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
         }
       },
       "required": [

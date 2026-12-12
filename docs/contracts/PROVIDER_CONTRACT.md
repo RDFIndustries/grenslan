@@ -4,10 +4,10 @@
 |---|---|
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
-| Architecture baseline | v0.1, Revision 27, Checkpoint 026 |
-| Public Tool Contract | Revision 18, TC-001 through TC-063 accepted |
+| Architecture baseline | v0.1, Revision 28, Checkpoint 027 |
+| Public Tool Contract | Revision 19, TC-001 through TC-063 accepted |
 | Public wire contract | 1.0 |
-| Provider Contract revision | 17 |
+| Provider Contract revision | 18 |
 | Review round | PC-5 |
 | Status | Adopted: PC-001 through PC-067 |
 | Date | 2026-12-11 (Pacific) |
@@ -599,3 +599,5 @@ Revision 25 (Checkpoint 024, Provider Contract revision 15), approved by the mai
 Revision 26 (Checkpoint 025, Provider Contract revision 16), approved by the maintainer on 2026-12-11 with Tool Contract revision 17 (TC-062 Freshness amended), amends PC-067 with caching directives: the direct provider's `cache_control` safe metadata, conditional requests and their 304 answer, and `BrowserPage.no_store` in PROVIDER_INTERFACES.py, from which the core decides whether `web_open` reuses an answer. The configuration schema adds `retrieval.reuse_ms` and `retrieval.cache_max_entries`. PC-024 is unchanged; no architecture decision or acceptance criterion is added or changed.
 
 Revision 27 (Checkpoint 026, Provider Contract revision 17), approved by the maintainer on 2026-12-11 with Tool Contract revision 18 (TC-062 Freshness and the browser-capture record amended), amends PC-067's caching directives with whether a response is private to its visitor: the direct provider's `private_response` safe metadata and `BrowserPage.private_response` in PROVIDER_INTERFACES.py, from which the core decides whether `web_open` may share an answer between contexts. The configuration schema adds `retrieval.cache_sharing`. No architecture decision or acceptance criterion is added or changed.
+
+Revision 28 (Checkpoint 027, Provider Contract revision 18), approved by the maintainer on 2026-12-11 with Tool Contract revision 19 (TC-018, TC-062 and TC-063 amended), adds the operator settings of bounded traversal to the configuration schema: `retrieval.robots`, `retrieval.max_traverse_pages`, `retrieval.max_traverse_depth`, `retrieval.traverse_read_bytes`, `retrieval.traverse_text_chars`, `retrieval.max_traverse_documents` and `retrieval.max_traverse_links_per_page`. Traversal reads links in the core from the artifacts providers already publish, so no provider interface changes. No architecture decision or acceptance criterion is added or changed.

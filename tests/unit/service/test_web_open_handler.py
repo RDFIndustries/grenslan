@@ -157,6 +157,8 @@ class Page:
     # Report private_response false, as the built-in provider does for a page it may share, unless metadata already
     # reports it. False reports nothing, as a provider unaware of the fact would.
     reports_private: bool = True
+    # The URL the answer came from after redirects; the requested URL when None.
+    final_url: str | None = None
 
     @property
     def safe_metadata(self) -> tuple[tuple[str, Any], ...]:
@@ -177,11 +179,16 @@ class Site:
     finished: list[str] = field(default_factory=list)
     running: int = 0
     most: int = 0
+    # A real retrieval behaviour every request is passed to instead of the fixture pages, when set.
+    behind: Callable[..., Any] | None = None
 
     async def __call__(
         self, request: pc.RetrievalRequest, context: pc.ProviderExecutionContext
     ) -> pc.ProviderResult[pc.RetrievalResult]:
         self.requested.append(request.url)
+        if self.behind is not None:
+            answer: pc.ProviderResult[pc.RetrievalResult] = await self.behind(request, context)
+            return answer
         self.conditionals.append((request.conditional_etag, request.conditional_modified_since))
         self.inspect_bytes.append(request.inspect_refused_bytes)
         self.running += 1
@@ -216,7 +223,7 @@ class Site:
                     await page.staged_gate.wait()
             value = pc.RetrievalResult(
                 requested_url=request.url,
-                final_url=request.url,
+                final_url=page.final_url or request.url,
                 observed_at="2026-12-07T12:00:00.000Z",
                 http_status=page.status,
                 complete=page.outcome == "completed",
@@ -327,6 +334,7 @@ async def rig(
     cache_clock: Callable[[], float] = time.monotonic,
     cache_settings: Mapping[str, Any] | None = None,
     artifact_share: int | None = None,
+    retain_after_delivery: float | None = None,
 ) -> AsyncIterator[Rig]:
     """A ``web_open`` handler over fixture providers; with ``cached``, it keeps a retrieval cache on ``cache_clock``."""
     browser = PageBrowser()
@@ -334,7 +342,12 @@ async def rig(
     config = provider_config(browser, site, retrieval=retrieval, with_browser=with_browser, cache=cache_settings)
     providers = await ProviderSet.start(config, _registry(browser, site), resolver=system_resolver)
     (tmp_path / "artifacts").mkdir()
-    artifacts = make_harness(tmp_path / "artifacts", authority=reach, per_application=artifact_share)
+    artifacts = make_harness(
+        tmp_path / "artifacts",
+        authority=reach,
+        per_application=artifact_share,
+        retain_after_delivery=retain_after_delivery,
+    )
     limits = {PROVIDER: BrowserLimits(8, None, None, 300_000, default_profile=browser_settings_profile())}
     sessions = BrowserSessionStore(providers, limits if with_browser else {}, artifacts=artifacts.store, reach=reach)
     handler = WebOpenHandler(
