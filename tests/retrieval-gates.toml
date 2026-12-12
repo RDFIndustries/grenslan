@@ -1044,6 +1044,38 @@ asserts = "a link inside a rendered page's frame is never requested"
 title = "Deterministic bounded web_search.retrieve against ordered fixture results, per-source actual acquisition/attribution separate from snippets; unavailable text/processor explicit, safe original fallback; no hidden AI or broadening selection"
 t_refs = ["T-411", "T-463 (portion)", "T-485–486"]
 
+[[R-G17.negative]]
+test = "tests/unit/service/test_search_retrieval.py::test_caller_without_web_open_gets_results_and_access_restricted"
+asserts = "a caller without web_open receives the discovery results and an access_restricted issue, and no page is requested"
+
+[[R-G17.negative]]
+test = "tests/unit/service/test_search_retrieval.py::test_skips_are_counted_not_attempted"
+asserts = "results with no URL, a scheme other than http(s), a repeated URL or a literal address the network scope forbids are counted in retrieval_skipped and never requested"
+
+[[R-G17.negative]]
+test = "tests/unit/service/test_search_retrieval.py::test_hostname_resolving_to_a_private_address_is_an_attempt"
+asserts = "a result whose host resolves to a forbidden address is refused by the direct provider's network scope before any connection and kept as a failed attempt"
+
+[[R-G17.negative]]
+test = "tests/unit/service/test_search_retrieval.py::test_cache_only_never_goes_live_for_pages"
+asserts = "a cache_only search acquires no page live: every attempt fails and nothing is requested"
+
+[[R-G17.negative]]
+test = "tests/unit/service/test_search_retrieval.py::test_attempts_stop_at_twice_max_sources"
+asserts = "when every result is unreadable the attempts stop at twice max_sources and the selection never widens"
+
+[[R-G17.negative]]
+test = "tests/unit/service/test_search_retrieval.py::test_pdf_original_is_readable_without_text"
+asserts = "a document whose text is not produced is returned as its original with the limitation stated and no text"
+
+[[R-G17.negative]]
+test = "tests/integration/browser/test_search_retrieve_gates.py::test_refused_challenge_falls_through_to_the_next_result"
+asserts = "a challenged result under the default refuse fails access_restricted and is never passed; the next result is read"
+
+[[R-G17.negative]]
+test = "tests/integration/browser/test_search_retrieve_gates.py::test_script_shell_result_is_rendered_with_browser_render"
+asserts = "without browser_render a script-built result is not rendered and not counted as read"
+
 [R-G18]
 title = "Two live observations with identical bytes receive distinct capture IDs; hit/revalidate/cache_only/fresh_independent distinguish outcomes, cache-only emits no traffic, no incompatible shared observation; private/credential-specific keys remain isolated"
 t_refs = ["T-399", "T-412", "T-437–438", "T-446 (if enabled)"]

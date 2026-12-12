@@ -72,10 +72,12 @@ from grenslan.search.cache import SearchCache
 from grenslan.search.cursors import MAX_RETURNED, CursorState, CursorStore, Owner, owner_of
 from grenslan.search.normalize import candidate
 from grenslan.search.ranking import Candidate, Ranking, merge, order
+from grenslan.search.retrieval import PageRetriever, Retrieval, fit, retrieve_results, shortfall
 from grenslan.search.urls import NoCleaning, UrlCleaner, host_of, source_id
 from grenslan.service.budget import ByteBudget
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.execution import LEDGER, InvocationBudget, cancellation_outcome
+from grenslan.service.web_open import PageSession, numbered_issues
 
 _LOGGER = logging.getLogger("grenslan.search")
 
@@ -195,8 +197,12 @@ class WebSearchHandler:
         cleaner: UrlCleaner | None = None,
         clock: Callable[[], float] = time.monotonic,
         budget: ByteBudget | None = None,
+        retriever: PageRetriever | None = None,
     ) -> None:
-        """``limits`` are the global provider limits and ``cache`` the provider configuration's cache settings."""
+        """``limits`` are the global provider limits and ``cache`` the provider configuration's cache settings.
+        ``retriever`` acquires the pages of a ``retrieve`` request (TC-013); without it, retrieval is reported as
+        unavailable."""
+        self._retriever = retriever
         self._providers = providers
         self._limits = dict(limits)
         self._cleaner = cleaner if cleaner is not None else NoCleaning()
@@ -536,7 +542,8 @@ class WebSearchHandler:
         if self.reports_ranking:
             result["ranking"] = ranking
         partial = any(answer.outcome != "completed" for answer in fetched)
-        if "retrieve" in arguments:
+        retrieval: tuple[Retrieval, PageSession] | None = None
+        if "retrieve" in arguments and self._retriever is None:
             partial = True
             issues.append(
                 Issue(
@@ -544,6 +551,50 @@ class WebSearchHandler:
                     "retrieval is not available in this deployment; only discovery results are returned",
                 )
             )
+        elif "retrieve" in arguments and results and not stopped:
+            assert self._retriever is not None  # noqa: S101 - checked above
+            if not self._retriever.permits(invocation):
+                partial = True
+                issues.append(
+                    Issue(
+                        IssueCode.ACCESS_RESTRICTED,
+                        "retrieving the results requires web_open; only discovery results are returned",
+                    )
+                )
+            else:
+                retrieval = await retrieve_results(
+                    self._retriever,
+                    invocation,
+                    results,
+                    arguments["retrieve"],
+                    deadline=time.monotonic() + max(0.0, shared.deadline - self._clock()),
+                    download_bytes=shared.remaining_download,
+                    output_bytes=self._output_limit(execution.get("max_output_bytes")),
+                )
+        if retrieval is not None:
+            walked, pages = retrieval
+            try:
+                issues.extend(walked.issues)
+                # The shortfall is the walk's; a page read and then dropped to fit the output says so itself.
+                short = shortfall(walked)
+                read = walked.readable
+                issues.extend(fit(result, walked, pages, self._output_limit(execution.get("max_output_bytes"))))
+                if walked.readable < read:
+                    partial = True
+                for index, attempt in enumerate(walked.items):
+                    issues.extend(numbered_issues(attempt, index))
+                if walked.stop == "cancelled" and stop.reason is not None:
+                    status, issue = cancellation_outcome(stop.reason)
+                    pages.settle(walked.items)
+                    return ToolOutcome(status, result=result, issues=[*issues, issue])
+                if short is not None:
+                    partial = True
+                    issues.append(short)
+            except BaseException:
+                pages.release(walked.items)
+                pages.settle(None)
+                raise
+            pages.settle(walked.items)
         self._bound_output(result, execution.get("max_output_bytes"), issues)
         if result.get("omitted"):
             partial = True
@@ -671,11 +722,13 @@ class WebSearchHandler:
                 local.append({"name": name, "status": "locally_applied", "detail": _LOCAL_SCOPE})
         return filtered, local
 
+    def _output_limit(self, requested: int | None) -> int:
+        limit = int(self._limits["max_output_bytes"])
+        return limit if requested is None else min(limit, int(requested))
+
     def _bound_output(self, result: dict[str, Any], requested: int | None, issues: list[Issue]) -> None:
         """Drop trailing results until the result fits the output limit, marking it ``omitted``."""
-        limit = int(self._limits["max_output_bytes"])
-        if requested is not None:
-            limit = min(limit, int(requested))
+        limit = self._output_limit(requested)
         results = result["results"]
         dropped = 0
         while results and len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > limit:
