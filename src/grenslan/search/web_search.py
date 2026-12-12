@@ -575,14 +575,18 @@ class WebSearchHandler:
             walked, pages = retrieval
             try:
                 issues.extend(walked.issues)
+                # The shortfall is the walk's; a page read and then dropped to fit the output says so itself.
+                short = shortfall(walked)
+                read = walked.readable
                 issues.extend(fit(result, walked, pages, self._output_limit(execution.get("max_output_bytes"))))
+                if walked.readable < read:
+                    partial = True
                 for index, attempt in enumerate(walked.items):
                     issues.extend(numbered_issues(attempt, index))
                 if walked.stop == "cancelled" and stop.reason is not None:
                     status, issue = cancellation_outcome(stop.reason)
                     pages.settle(walked.items)
                     return ToolOutcome(status, result=result, issues=[*issues, issue])
-                short = shortfall(walked)
                 if short is not None:
                     partial = True
                     issues.append(short)

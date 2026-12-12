@@ -151,6 +151,15 @@ class ValidatedConfiguration:
     resolver: ResolverSettings | None
 
 
+def search_retriever(providers: ProviderSet, web_open: WebOpenHandler) -> WebOpenHandler | None:
+    """What ``web_search`` reads its results with: ``web_open`` when direct HTTP retrieval is declared (TC-013).
+
+    A declared provider that is not serving yet answers each page ``provider_unavailable`` until it is, as
+    ``capabilities_get`` reports ``web_search.retrieve`` for any declared provider.
+    """
+    return web_open if providers.declaring("retrieval", "retrieval.http") else None
+
+
 def validate_configuration(
     paths: ConfigPaths, environ: Mapping[str, str], tools: ToolRegistry, implementations: ImplementationRegistry
 ) -> ValidatedConfiguration:
@@ -311,9 +320,7 @@ async def run_service(
                 holds=origin_holds(retrieval_settings(validated.providers)),
                 cache=build_retrieval_cache(validated.providers, artifacts),
             )
-            # web_search retrieves its results through web_open when the deployment retrieves over HTTP (TC-013).
-            retrieves = bool(providers.eligible("retrieval", "retrieval.http"))
-            web_search = WebSearchHandler(**search_settings, retriever=web_open if retrieves else None)
+            web_search = WebSearchHandler(**search_settings, retriever=search_retriever(providers, web_open))
             handlers: dict[str, ToolHandler] = {
                 "capabilities_get": capabilities,
                 "web_search": web_search,

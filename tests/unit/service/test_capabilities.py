@@ -17,7 +17,7 @@ from grenslan.network.backend import system_resolver
 from grenslan.providers.contract import CapabilityDeclaration
 from grenslan.providers.registry import Implementation, ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
-from grenslan.server.runner import TOOL_REQUIREMENTS
+from grenslan.server.runner import TOOL_REQUIREMENTS, search_retriever
 from grenslan.service.browser_sessions import browser_limits, session_limits_note
 from grenslan.service.browser_tools import observation_note
 from grenslan.service.capabilities import ASYNC_SUPPORTED, CapabilitiesHandler, public_limits
@@ -696,3 +696,23 @@ async def test_web_search_retrieve_follows_web_open() -> None:
 async def test_web_search_retrieve_is_not_listed_without_web_search() -> None:
     caller = context(frozenset({"capabilities_get", "web_open"}))
     assert "web_search.retrieve" not in await rendering(caller)
+
+
+class _Retrieving:
+    """A provider set whose direct HTTP provider is declared but not yet serving."""
+
+    def __init__(self, declared: tuple[str, ...]) -> None:
+        self._declared = declared
+
+    def declaring(self, family: str, capability: str) -> tuple[str, ...]:
+        return self._declared if (family, capability) == ("retrieval", "retrieval.http") else ()
+
+    def eligible(self, family: str, capability: str) -> tuple[str, ...]:
+        return ()
+
+
+def test_search_retrieves_whenever_direct_http_is_declared() -> None:
+    # A provider not ready at startup still answers per item later, so capabilities_get and web_search agree.
+    web_open = object()
+    assert search_retriever(_Retrieving(("direct",)), web_open) is web_open  # type: ignore[arg-type]
+    assert search_retriever(_Retrieving(()), web_open) is None  # type: ignore[arg-type]

@@ -101,8 +101,8 @@ def readable(item: Mapping[str, Any], reading: PageReading | None, threshold: in
     if reading is not None:
         return len(reading.text) >= threshold or (reading.scripts == 0 and bool(reading.text))
     if retrieval.get("capture", {}).get("method") == "browser":
-        # A render already ran the page's scripts: whatever text it shows is the page's.
-        return bool(_text(item))
+        # A render ran the page's scripts; a placeholder or a banner it shows is still not the page's text.
+        return len(_text(item)) >= threshold
     # A document other than HTML, answered by its original.
     return bool(retrieval.get("artifacts"))
 
@@ -239,11 +239,16 @@ async def _read_text(
             item["issues"].append(Issue(IssueCode.UNSUPPORTED_CAPABILITY, _NOT_PRODUCED).to_wire())
         return None
     if reading.text:
-        retrieval["content"] = static_content(reading.text[:text_cap])
+        text = reading.text[:text_cap]
+        retrieval["content"] = static_content(text)
         if len(reading.text) > text_cap:
             item["issues"].append(
                 Issue(IssueCode.RESOURCE_LIMIT, f"the page's text was cut to {text_cap} characters").to_wire()
             )
+        if len(reading.text) > text_cap or reading.cut:
+            # Only the beginning of the page is returned: say where it ends, never that it is the whole page.
+            retrieval["content"][0]["locator"] = _prefix(len(text))
+            retrieval["omitted"] = True
     return reading
 
 
@@ -318,6 +323,7 @@ def _share_text(result: dict[str, Any], items: list[dict[str, Any]], limit: int)
     if not entries:
         return
     texts = [entry["text"] for _, entry in entries]
+    locators = [entry.get("locator") for _, entry in entries]
     issued = [list(item["issues"]) for item in items]
     budget = limit
     for _ in range(4):
@@ -328,10 +334,12 @@ def _share_text(result: dict[str, Any], items: list[dict[str, Any]], limit: int)
             item["issues"] = list(before)
         room = budget - _size(result) - _MARGIN
         cut: list[int] = []
-        for (item, entry), text, share in zip(entries, texts, shares([len(t) for t in texts], room), strict=True):
+        portions = shares([len(t) for t in texts], room)
+        for (item, entry), text, locator, share in zip(entries, texts, locators, portions, strict=True):
             entry["text"] = text[:share]
             if share < len(text):
-                entry["locator"] = {"type": "offset", "character_range": {"start": 0, "end": share}}
+                entry["locator"] = _prefix(share)
+                item.setdefault("retrieval", {})["omitted"] = True
                 if id(item) not in cut:
                     cut.append(id(item))
                     item["issues"].append(
@@ -339,8 +347,8 @@ def _share_text(result: dict[str, Any], items: list[dict[str, Any]], limit: int)
                             IssueCode.RESOURCE_LIMIT, "the page's text was cut to its share of the output limit"
                         ).to_wire()
                     )
-            else:
-                entry["locator"] = {"type": "whole"}
+            elif locator is not None:
+                entry["locator"] = locator
         over = _size(result) - limit
         if over <= 0:
             break
@@ -354,6 +362,11 @@ def _share_text(result: dict[str, Any], items: list[dict[str, Any]], limit: int)
                 retrieval["content"] = kept
             else:
                 del retrieval["content"]
+
+
+def _prefix(end: int) -> dict[str, Any]:
+    """The locator of a page's text kept from its start up to ``end``."""
+    return {"type": "offset", "character_range": {"start": 0, "end": end}}
 
 
 def shortfall(run: Retrieval) -> Issue | None:

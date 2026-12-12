@@ -503,3 +503,55 @@ async def test_retrieve_inside_an_async_operation(tmp_path: Path) -> None:
     assert found["operation"]["state"] == "completed"
     retrieved = found["output"]["result"]["retrieved"]
     assert [item["requested_url"] for item in retrieved] == [f"{ORIGIN}/{name}" for name in ("a", "b", "c")]
+
+
+async def test_items_dropped_for_the_output_limit_are_not_a_shortfall(tmp_path: Path) -> None:
+    # Both pages wanted were read; dropping items to fit the output says so itself, not that the results ran out.
+    async with rig(tmp_path) as r:
+        serve(r, {"a": Page(body=page("Gone."), status=404), "b": page(), "c": page()})
+        envelope = await searched(
+            r, discovered("a", "b", "c"), execution={"max_output_bytes": 2_500}, retrieve={"max_sources": 2}
+        )
+    messages = [issue["message"] for issue in envelope["issues"] if "item_index" not in issue]
+    assert any("dropped to stay within the output limit" in message for message in messages), messages
+    assert not any(message.startswith("only ") for message in messages), messages
+    assert not any(issue["code"] == "retrieval_failed" for issue in envelope["issues"])
+
+
+async def test_text_cut_to_the_cap_is_located_by_offset_and_marked_omitted(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        serve(r, {"a": page("x" * 25_000)})
+        retrieval = await walk(r, found("a"), max_sources=1)
+    (item,) = retrieval.items
+    (entry,) = item["retrieval"]["content"]
+    assert len(entry["text"]) == 16_000
+    assert entry["locator"] == {"type": "offset", "character_range": {"start": 0, "end": 16_000}}
+    assert item["retrieval"]["omitted"] is True
+
+
+async def test_a_cut_page_keeps_its_offset_locator_through_the_search(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        serve(r, {"a": page("x" * 25_000)})
+        envelope = await searched(r, discovered("a"), retrieve={"max_sources": 1})
+    (item,) = envelope["result"]["retrieved"]
+    (entry,) = item["retrieval"]["content"]
+    assert entry["locator"]["type"] == "offset"
+    assert item["retrieval"]["omitted"] is True
+
+
+async def test_a_render_showing_only_a_placeholder_is_not_readable(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        serve(r, {"a": SHELL, "b": page()})
+        retrieval = await walk(r, found("a", "b"), max_sources=1)
+    assert attempted(retrieval) == [f"{ORIGIN}/a", f"{ORIGIN}/b"]
+    assert retrieval.items[0]["retrieval"]["capture"]["method"] == "browser"
+    assert retrieval.readable_flags == [False, True]
+
+
+async def test_a_render_with_enough_text_is_readable(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        serve(r, {"a": SHELL, "b": page()})
+        r.browser.text = WORDS
+        retrieval = await walk(r, found("a", "b"), max_sources=1)
+    assert attempted(retrieval) == [f"{ORIGIN}/a"]
+    assert retrieval.readable_flags == [True]
