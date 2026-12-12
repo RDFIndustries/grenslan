@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import copy
 import dataclasses
-import functools
 import heapq
 import json
 import time
@@ -25,10 +24,11 @@ from typing import Any, Literal
 import anyio
 
 from grenslan.contracts.envelope import Issue, IssueCode, Status
-from grenslan.retrieval.page_reader import PageReading, is_readable, read_page
+from grenslan.retrieval.page_reader import PageReading
 from grenslan.retrieval.robots import RobotsRules
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.execution import cancellation_outcome
+from grenslan.service.page_text import read_static, shares, static_content
 from grenslan.service.traversal_scope import TraversalScope, visit_key
 from grenslan.service.web_open import (
     PageSession,
@@ -49,7 +49,6 @@ Reason = Literal["page_limit", "depth_limit", "outside_scope", "robots", "deadli
 # Reasons for unvisited links that are the caller's own bounds, not a shortfall (TC-018 Status).
 _CALLER_BOUNDS: frozenset[str] = frozenset({"page_limit", "depth_limit", "outside_scope"})
 _ANSWERED = frozenset({"completed", "partial"})
-_STATIC_TEXT = {"method": "static_markup_text", "kind": "deterministic"}
 
 
 @dataclass(order=True, slots=True)
@@ -59,26 +58,6 @@ class _Entry:
     url: str = field(compare=False)
     via: Via = field(compare=False)
     from_item: int | None = field(compare=False)
-
-
-def shares(lengths: Sequence[int], budget: int) -> list[int]:
-    """Each length's share of ``budget``, divided evenly: a length below its share keeps all of it, and what it
-    leaves is divided among the longer ones (water-filling)."""
-    out = [0] * len(lengths)
-    remaining = max(0, budget)
-    waiting = sorted(range(len(lengths)), key=lambda index: lengths[index])
-    while waiting:
-        fair = remaining // len(waiting)
-        shortest = waiting[0]
-        if lengths[shortest] <= fair:
-            out[shortest] = lengths[shortest]
-            remaining -= lengths[shortest]
-            waiting.pop(0)
-            continue
-        for index in waiting:
-            out[index] = fair
-        break
-    return out
 
 
 def _size(value: Any) -> int:
@@ -314,23 +293,16 @@ class _Traversal:
                 )
             )
             follow = False
-        read = await pages.page_bytes(item, read_bytes)
-        if read is None or not is_readable(read[1]):
+        reading = await read_static(pages, item, read_bytes=read_bytes, max_links=max_links)
+        if reading is None:
             return
-        data, _, cut = read
-        # Reading a large page takes a while; it runs off the event loop so other calls are not held up.
-        reading = await anyio.to_thread.run_sync(
-            functools.partial(read_page, data, page_url=final_url, cut=cut, max_links=max_links)
-        )
         if reading.canonical is not None and self.scope.contains(reading.canonical):
             canonical = visit_key(reading.canonical)
             if canonical is not None:
                 self.fetched.add(canonical)
                 self.seen.add(canonical)
         if self.text_chars is not None and capture.get("method") == "http" and reading.text:
-            retrieval["content"] = [
-                {"text": reading.text, "locator": {"type": "whole"}, "processing": dict(_STATIC_TEXT)}
-            ]
+            retrieval["content"] = static_content(reading.text)
         self.skipped["unsupported_scheme"] += reading.unsupported
         if reading.links_omitted:
             self.skipped["links_omitted"] += reading.links_omitted

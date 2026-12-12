@@ -154,6 +154,7 @@ class PageReading:
     ``links`` are in document order, at most ``max_links`` of them, with at most one labelled ``next``.
     ``links_omitted`` counts links past ``max_links``; links after a cut read are unknown, which ``cut``
     says. ``unsupported`` counts links whose URL is not an ``http`` or ``https`` URL that can be parsed.
+    ``scripts`` counts the page's ``script`` elements.
     """
 
     text: str
@@ -162,6 +163,7 @@ class PageReading:
     links_omitted: int
     cut: bool
     unsupported: int = 0
+    scripts: int = 0
 
 
 def is_readable(media_type: str | None) -> bool:
@@ -264,6 +266,7 @@ class _Reader(HTMLParser):
         self.page_url = page_url
         self.max_links = max_links
         self.links_omitted = 0
+        self.scripts = 0
         self.hidden_open = 0
         self.article_open = 0
         self.main_open = 0
@@ -334,6 +337,8 @@ class _Reader(HTMLParser):
             self.texts.append(_Text(" ", False, False, False))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "script":
+            self.scripts += 1
         if tag == "head":
             self.in_head = True
         elif tag == "body":
@@ -532,4 +537,5 @@ def read_page(data: bytes, *, page_url: str, cut: bool, max_links: int) -> PageR
         links_omitted=reader.links_omitted + len(found) - len(kept),
         cut=cut,
         unsupported=reader.unsupported,
+        scripts=reader.scripts,
     )

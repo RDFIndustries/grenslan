@@ -259,3 +259,10 @@ def test_non_web_schemes_are_counted_not_reported() -> None:
 )
 def test_is_readable(media_type: str | None, readable: bool) -> None:
     assert is_readable(media_type) is readable
+
+
+def test_script_elements_are_counted() -> None:
+    reading = read_page(
+        b"<script>a</script><p>x</p><script></script>", page_url="https://cars.example/", cut=False, max_links=10
+    )
+    assert reading.scripts == 2
