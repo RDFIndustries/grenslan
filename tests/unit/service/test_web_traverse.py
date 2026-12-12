@@ -568,9 +568,7 @@ async def test_links_cut_by_a_read_limit_are_counted(tmp_path: Path, cut: bool) 
 
 async def test_traversal_refuses_a_caller_that_cannot_fetch_artifacts(tmp_path: Path) -> None:
     pages = {f"{ORIGIN}/start": thread_page(1, 3, ("/article-a", "A"))}
-    caller = InvocationContext(
-        "app-a", "user-1", "agent-1", "i-1", permissions=frozenset({"web_open", "web_traverse"})
-    )
+    caller = InvocationContext("app-a", "user-1", "agent-1", "i-1", permissions=frozenset({"web_open", "web_traverse"}))
     async with traversal_rig(tmp_path, pages) as (r, handler):
         call = dataclasses.replace(traverse_call(url=f"{ORIGIN}/start"), context=caller)
         outcome = await handler(call)
