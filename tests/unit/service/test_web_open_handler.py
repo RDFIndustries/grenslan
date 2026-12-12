@@ -638,6 +638,7 @@ async def test_browser_route_text_returns_rendered_text_inline(tmp_path: Path) -
         assert r.site.requested == []
 
 
+@pytest.mark.gate("R-G04")
 async def test_web_open_refuses_a_caller_that_cannot_fetch_artifacts(tmp_path: Path) -> None:
     caller = InvocationContext("app-a", "user-1", "agent-1", "i-1", permissions=frozenset({"web_open"}))
     async with rig(tmp_path) as r:
@@ -649,6 +650,7 @@ async def test_web_open_refuses_a_caller_that_cannot_fetch_artifacts(tmp_path: P
         assert r.site.requested == []
 
 
+@pytest.mark.gate("R-G04")
 async def test_artifact_get_outside_the_profile_is_refused_before_any_fetch(tmp_path: Path) -> None:
     tools = profile_tools("full") - {ARTIFACT_TOOL}
     async with rig(tmp_path, profile="custom", tools=tools) as r:
@@ -657,6 +659,7 @@ async def test_artifact_get_outside_the_profile_is_refused_before_any_fetch(tmp_
         assert r.site.requested == []
 
 
+@pytest.mark.gate("R-G04")
 async def test_no_artifact_access_refuses_cache_hits_too(tmp_path: Path) -> None:
     caller = InvocationContext("app-a", "user-1", "agent-1", "i-1", permissions=frozenset({"web_open"}))
     async with rig(tmp_path, cached=True) as r:

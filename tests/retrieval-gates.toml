@@ -111,6 +111,18 @@ asserts = "route: browser with render: false is invalid_request over REST and MC
 test = "tests/integration/browser/test_web_open_gates.py::test_a_batch_of_always_failing_items_ends_within_the_deadline"
 asserts = "three always-502 items retried at once under max_retries 50 end within the call's one 3 s deadline: each is answered partial with its last 502 page, a retryable retrieval_failed issue and retried:<n> with n of at least 1, never a timeout, and none retries past the deadline or up to the limit"
 
+[[R-G04.negative]]
+test = "tests/unit/service/test_web_open_handler.py::test_web_open_refuses_a_caller_that_cannot_fetch_artifacts"
+asserts = "a caller that may not use artifact_get has every item failed with access_restricted and the call failed, and no page is requested"
+
+[[R-G04.negative]]
+test = "tests/unit/service/test_web_open_handler.py::test_artifact_get_outside_the_profile_is_refused_before_any_fetch"
+asserts = "a profile without artifact_get refuses web_open before any page is requested"
+
+[[R-G04.negative]]
+test = "tests/unit/service/test_web_open_handler.py::test_no_artifact_access_refuses_cache_hits_too"
+asserts = "a caller without artifact access is refused even for a page the cache holds"
+
 [R-G05]
 title = "Authorized fixed and randomized-approved profiles remain consistent within session lifetime; different independently created sessions maintain isolated identity and state; unsupported options explicit"
 t_refs = ["T-393", "T-424"]
@@ -1040,6 +1052,18 @@ asserts = "under refuse a challenged start page fails the call access_restricted
 test = "tests/integration/browser/test_web_traverse_gates.py::test_frame_links_are_not_followed"
 asserts = "a link inside a rendered page's frame is never requested"
 
+[[R-G16.negative]]
+test = "tests/unit/service/test_web_traverse.py::test_traversal_refuses_a_caller_that_cannot_fetch_artifacts"
+asserts = "a caller that may not use artifact_get has the traversal failed with one access_restricted issue before any page is requested"
+
+[[R-G16.negative]]
+test = "tests/unit/service/test_web_traverse.py::test_invalid_include_domains_entry_is_rejected"
+asserts = "an include_domains entry with a space, wildcard, scheme, path or port is rejected as invalid_request naming its index"
+
+[[R-G16.negative]]
+test = "tests/unit/service/test_web_traverse.py::test_live_artifacts_are_released_when_the_walk_raises"
+asserts = "a traversal that raises releases every artifact it published; none is left live"
+
 [R-G17]
 title = "Deterministic bounded web_search.retrieve against ordered fixture results, per-source actual acquisition/attribution separate from snippets; unavailable text/processor explicit, safe original fallback; no hidden AI or broadening selection"
 t_refs = ["T-411", "T-463 (portion)", "T-485–486"]
@@ -1075,6 +1099,22 @@ asserts = "a challenged result under the default refuse fails access_restricted 
 [[R-G17.negative]]
 test = "tests/integration/browser/test_search_retrieve_gates.py::test_script_shell_result_is_rendered_with_browser_render"
 asserts = "without browser_render a script-built result is not rendered and not counted as read"
+
+[[R-G17.negative]]
+test = "tests/unit/service/test_search_retrieval.py::test_search_without_artifact_access_returns_discovery_only"
+asserts = "a caller without artifact_get receives the discovery results and an access_restricted issue, and no page is requested"
+
+[[R-G17.negative]]
+test = "tests/unit/service/test_search_retrieval.py::test_full_temporary_storage_is_an_ordinary_failed_attempt"
+asserts = "a page refused for full temporary storage is a failed attempt and the walk tries the next result instead of stopping for the budget"
+
+[[R-G17.negative]]
+test = "tests/unit/service/test_search_retrieval.py::test_cache_only_walk_ignores_an_exhausted_allowance"
+asserts = "a cache_only search with no download allowance left still reads its cached pages"
+
+[[R-G17.negative]]
+test = "tests/unit/service/test_search_retrieval.py::test_a_cancelled_search_still_fits_its_output_limit"
+asserts = "a search cancelled during retrieval still answers within max_output_bytes"
 
 [R-G18]
 title = "Two live observations with identical bytes receive distinct capture IDs; hit/revalidate/cache_only/fresh_independent distinguish outcomes, cache-only emits no traffic, no incompatible shared observation; private/credential-specific keys remain isolated"
