@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
+from jsonschema import FormatChecker
 
 from grenslan.retrieval.page_reader import FoundLink, PageReading, is_readable, read_page
 
 PAGES = Path(__file__).parent / "traversal_pages"
+
+
+URI = FormatChecker()
 
 
 def read(name: str, url: str, *, max_links: int = 2000) -> PageReading:
@@ -173,6 +178,49 @@ def test_malformed_markup_and_hrefs_never_raise(page: bytes) -> None:
     for link in reading.links:
         assert isinstance(link, FoundLink)
         assert link.url.startswith(("http://", "https://"))
+        assert URI.conforms(link.url, "uri"), link.url
+
+
+@pytest.mark.parametrize(
+    ("href", "expected"),
+    [
+        ("/list?tags[]=a", "https://site.example/list?tags%5B%5D=a"),
+        ("/items?page[number]=2", "https://site.example/items?page%5Bnumber%5D=2"),
+        ("/100%", "https://site.example/100%25"),
+        ("/a%zz/b%2", "https://site.example/a%25zz/b%252"),
+        ("/doc#sec[2]", "https://site.example/doc#sec%5B2%5D"),
+        ("http://[::1]:8080/x[1]", "http://[::1]:8080/x%5B1%5D"),
+    ],
+)
+def test_every_link_url_is_a_valid_uri(href: str, expected: str) -> None:
+    page = f'<body><main><a href="{href}">x</a></main></body>'.encode()
+    (link,) = read_page(page, page_url="https://site.example/", cut=False, max_links=10).links
+    assert link.url == expected
+    assert URI.conforms(link.url, "uri")
+
+
+def test_unclosed_list_items_and_paragraphs_keep_their_links_as_content() -> None:
+    archive = b"<body><ul>" + b"".join(b"<LI><A HREF=msg%05d.html>Message %d</A>" % (n, n) for n in range(400))
+    reading = read_page(archive + b"</ul></body>", page_url="https://lists.example/", cut=False, max_links=1000)
+    assert len(labelled(reading, "content")) == 400
+    paragraphs = b"<body>" + b"<p>Para " * 300 + b"<a href='/end'>End</a> tail text</body>"
+    reading = read_page(paragraphs, page_url="https://site.example/", cut=False, max_links=10)
+    assert labelled(reading, "content") == ["https://site.example/end"]
+    assert "tail text" in reading.text
+
+
+def test_deeply_nested_page_reads_about_as_fast_as_a_flat_one() -> None:
+    unit = b"<b>x</b><a href='/a'>l</a> "
+    count = 60_000
+    flat = b"<body>" + unit * count + b"</body>"
+    nested = b"<body>" + b"<div>" * 250 + unit * count + b"</body>"
+
+    def timed(page: bytes) -> float:
+        start = time.perf_counter()
+        read_page(page, page_url="https://site.example/", cut=False, max_links=2000)
+        return time.perf_counter() - start
+
+    assert timed(nested) < 2 * timed(flat) + 0.5
 
 
 def test_deep_nesting_treats_links_as_clutter() -> None:

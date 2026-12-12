@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import functools
 import heapq
 import json
 import time
@@ -163,6 +164,8 @@ class _Traversal:
         self.unvisited: list[dict[str, Any]] = []
         self.skipped: Counter[str] = Counter()
         self.stopped_for: Reason | None = None
+        # Every unvisited link by reason, listed or not: status, issues and coverage are decided from these.
+        self.reasons: Counter[str] = Counter()
         self.start_left_scope = False
         self.current: _Entry | None = None
 
@@ -180,6 +183,7 @@ class _Traversal:
         if via == "start":
             # A start page that was never answered has no item; the call's status and issues say why.
             return
+        self.reasons[reason] += 1
         if reason in ("page_limit", "depth_limit", "outside_scope", "robots"):
             self.skipped[reason] += 1
         if len(self.unvisited) >= UNVISITED_BOUND:
@@ -269,8 +273,11 @@ class _Traversal:
             self.items.append(item)
             await self._read(pages, entry, index, item, read_bytes, max_links, max_documents)
             if item["status"] not in _ANSWERED and any(
-                issue["code"] == IssueCode.RESOURCE_LIMIT.value for issue in item["issues"]
+                issue["code"] == IssueCode.RESOURCE_LIMIT.value and not issue.get("retryable")
+                for issue in item["issues"]
             ):
+                # The call's allowance or storage is spent, so later pages would fail the same way. A transient
+                # limit, such as every browser session being in use, is retryable and ends nothing.
                 self.stopped_for = "budget"
                 self._drain("budget")
                 return
@@ -311,7 +318,10 @@ class _Traversal:
         if read is None or not is_readable(read[1]):
             return
         data, _, cut = read
-        reading = read_page(data, page_url=final_url, cut=cut, max_links=max_links)
+        # Reading a large page takes a while; it runs off the event loop so other calls are not held up.
+        reading = await anyio.to_thread.run_sync(
+            functools.partial(read_page, data, page_url=final_url, cut=cut, max_links=max_links)
+        )
         if reading.canonical is not None and self.scope.contains(reading.canonical):
             canonical = visit_key(reading.canonical)
             if canonical is not None:
@@ -393,6 +403,7 @@ class _Traversal:
         texts = [entry["text"] for entry in entries]
         for entry in entries:
             entry["text"] = ""
+        self._trim_lists(output_bytes - _OUTPUT_MARGIN)
         room = output_bytes - _size(self._result()) - _OUTPUT_MARGIN
         budget = max(0, min(self.text_chars, room))
         for entry, text, share in zip(entries, texts, shares([len(text) for text in texts], budget), strict=True):
@@ -419,6 +430,21 @@ class _Traversal:
             else:
                 del retrieval["content"]
 
+    def _trim_lists(self, limit: int) -> None:
+        """Drop listed links from the end, unvisited first and then documents, until the result without its
+        text fits ``limit`` bytes; each dropped entry is counted as omitted."""
+        over = _size(self._result()) - limit
+        while over > 0 and (self.unvisited or self.documents):
+            if self.unvisited:
+                over -= _size(self.unvisited.pop()) + 1
+                self.skipped["unvisited_omitted"] += 1
+            else:
+                over -= _size(self.documents.pop()) + 1
+                self.skipped["documents_omitted"] += 1
+            if over <= 0:
+                # The omitted counts add a few bytes of their own.
+                over = _size(self._result()) - limit
+
     def _result(self) -> dict[str, Any]:
         return {
             "items": self.items,
@@ -430,7 +456,7 @@ class _Traversal:
         }
 
     def _coverage(self) -> dict[str, Any]:
-        reasons = {entry["reason"] for entry in self.unvisited}
+        reasons = {reason for reason, count in self.reasons.items() if count}
         if self.skipped.get("unvisited_omitted") or self.skipped.get("links_omitted"):
             reasons.add("omitted")
         complete = not reasons and not self.start_left_scope
@@ -443,7 +469,9 @@ class _Traversal:
         elif "deadline" in reasons:
             description = "The traversal reached its deadline before it visited every link."
         elif "budget" in reasons:
-            description = "The traversal's download allowance ran out before it visited every link."
+            description = (
+                "The traversal's download allowance or another resource limit ran out before it visited every link."
+            )
         elif "robots" in reasons:
             description = "Some links were not visited because robots.txt disallows them."
         elif "page_limit" in reasons:
@@ -459,7 +487,7 @@ class _Traversal:
         return {"complete": complete, "description": description}
 
     def _shortfall_issues(self) -> list[Issue]:
-        counts = Counter(entry["reason"] for entry in self.unvisited)
+        counts = self.reasons
         issues: list[Issue] = []
         if counts["deadline"]:
             issues.append(
@@ -473,7 +501,8 @@ class _Traversal:
             issues.append(
                 Issue(
                     IssueCode.RESOURCE_LIMIT,
-                    f"the download allowance ran out before {counts['budget']} links were visited",
+                    f"the download allowance or another resource limit ran out before {counts['budget']} links were "
+                    "visited",
                     retryable=False,
                 )
             )
@@ -509,7 +538,7 @@ class _Traversal:
             if not issues:
                 issues.append(Issue(IssueCode.RETRIEVAL_FAILED, "the starting page could not be acquired"))
             return ToolOutcome(Status.FAILED, result=result, issues=issues)
-        shortfall = any(entry["reason"] not in _CALLER_BOUNDS for entry in self.unvisited)
+        shortfall = any(count and reason not in _CALLER_BOUNDS for reason, count in self.reasons.items())
         if shortfall or any(item["status"] != "completed" for item in self.items):
             return ToolOutcome(Status.PARTIAL, result=result, issues=issues)
         return ToolOutcome(Status.COMPLETED, result=result, issues=issues)

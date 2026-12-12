@@ -17,6 +17,7 @@ from test_web_open_handler import RENDERER, Page, Rig, rig
 
 from grenslan.contracts.envelope import IssueCode, Status
 from grenslan.network.policy import NetworkPolicy
+from grenslan.providers import contract as pc
 from grenslan.retrieval.http import DirectHttpProvider
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.execution import CancelReason
@@ -381,6 +382,37 @@ async def test_robots_respect_skips_disallowed_discovered_links_not_the_start(tm
     assert result(outcome)["skipped"]["robots"] == 1
 
 
+async def test_shortfalls_are_reported_when_unvisited_is_full(tmp_path: Path) -> None:
+    away = [(f"https://other{n}.example/x", f"Away {n}") for n in range(210)]
+    pages: dict[str, bytes | Page] = {
+        f"{ORIGIN}/start": article("Start.", *away, ("/private/a", "A")),
+        f"{ORIGIN}/robots.txt": Page(body=b"User-agent: *\nDisallow: /private/\n", media_type="text/plain"),
+    }
+    async with traversal_rig(tmp_path, pages, retrieval={"robots": "respect"}) as (_, handler):
+        outcome = await traverse(handler, url=f"{ORIGIN}/start")
+    assert len(result(outcome)["unvisited"]) == 200
+    assert result(outcome)["skipped"]["robots"] == 1
+    assert result(outcome)["skipped"]["unvisited_omitted"] == 11
+    assert outcome.status is Status.PARTIAL
+    assert any(issue.code is IssueCode.ACCESS_RESTRICTED for issue in outcome.issues)
+    assert "robots.txt" in result(outcome)["coverage"]["description"]
+
+
+async def test_a_page_failing_for_a_busy_browser_pool_does_not_end_the_traversal(tmp_path: Path) -> None:
+    busy = pc.Issue("resource_limit", "every browser session slot is in use", retryable=True)
+    pages: dict[str, bytes | Page] = {
+        f"{ORIGIN}/start": article("Start.", ("/busy", "Busy"), ("/after", "After")),
+        f"{ORIGIN}/busy": Page(body=None, outcome="failed", issues=(busy,)),
+        f"{ORIGIN}/after": article("After."),
+    }
+    async with traversal_rig(tmp_path, pages) as (_, handler):
+        outcome = await traverse(handler, url=f"{ORIGIN}/start")
+    assert urls(outcome) == [f"{ORIGIN}/start", f"{ORIGIN}/busy", f"{ORIGIN}/after"]
+    assert outcome.status is Status.PARTIAL
+    assert result(outcome)["unvisited"] == []
+    assert "allowance" not in result(outcome)["coverage"]["description"]
+
+
 async def test_robots_ignore_never_fetches_robots_txt(tmp_path: Path) -> None:
     pages = {f"{ORIGIN}/start": article("Start.", ("/private/a", "A"))}
     async with traversal_rig(tmp_path, pages) as (r, handler):
@@ -472,9 +504,24 @@ async def test_small_output_limit_shrinks_text_not_the_call(tmp_path: Path) -> N
     }
     async with traversal_rig(tmp_path, pages) as (_, handler):
         outcome = await traverse(handler, url=f"{ORIGIN}/start", execution={"max_output_bytes": 12000})
-    assert outcome.status in (Status.COMPLETED, Status.PARTIAL)
+    assert outcome.status is Status.COMPLETED
     assert len(urls(outcome)) == 2
     assert all(text_of(item) for item in result(outcome)["items"])
+
+
+async def test_listed_links_are_trimmed_to_fit_a_small_output_limit(tmp_path: Path) -> None:
+    links = [(f"/section/{n}/" + "p" * 200, f"Section {n}") for n in range(150)]
+    documents = [(f"/files/{n}.pdf", "Manual " + "m" * 300) for n in range(50)]
+    pages = {f"{ORIGIN}/start": article("Start text.", *links, *documents)}
+    async with traversal_rig(tmp_path, pages) as (_, handler):
+        outcome = await traverse(handler, url=f"{ORIGIN}/start", max_depth=0, execution={"max_output_bytes": 12_000})
+    assert outcome.status is Status.COMPLETED
+    assert urls(outcome) == [f"{ORIGIN}/start"]
+    skipped = result(outcome)["skipped"]
+    assert len(result(outcome)["unvisited"]) + skipped["unvisited_omitted"] == 150
+    assert len(result(outcome)["documents"]) + skipped.get("documents_omitted", 0) == 50
+    assert skipped["unvisited_omitted"] > 0
+    assert result(outcome)["coverage"]["complete"] is False
 
 
 async def test_representation_original_returns_no_text(tmp_path: Path) -> None:

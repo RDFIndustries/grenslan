@@ -3,12 +3,12 @@
 Each origin's ``/robots.txt`` is fetched at most once per call. A 4xx answer allows every path; a 5xx answer,
 or none, disallows the origin. The group naming the product token ``grenslan`` applies, else the group ``*``;
 within it the longest matching rule decides, and ``allow`` wins a tie. ``*`` matches any run of characters and a
-trailing ``$`` anchors the end of the path.
+trailing ``$`` anchors the end of the path. Patterns are matched segment by segment with plain string search, in
+time linear in the path, so no rule a site writes can make matching slow.
 """
 
 from __future__ import annotations
 
-import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -24,7 +24,30 @@ Fetch = Callable[[str], Awaitable[tuple[int, bytes] | None]]
 class _Rule:
     allow: bool
     pattern: str
-    regex: re.Pattern[str]
+    # The literal runs between ``*`` wildcards, and whether the pattern ends with ``$``.
+    segments: tuple[str, ...]
+    anchored: bool
+
+    def matches(self, path: str) -> bool:
+        """Whether the path starts with the pattern (ends with it, when anchored), ``*`` matching any run.
+
+        Leftmost matching of each literal run is exact for patterns whose only wildcard is ``*``.
+        """
+        first, *rest = self.segments
+        if not path.startswith(first):
+            return False
+        if not rest:
+            return not self.anchored or path == first
+        position = len(first)
+        middle, last = rest[:-1], rest[-1]
+        for segment in middle:
+            found = path.find(segment, position)
+            if found < 0:
+                return False
+            position = found + len(segment)
+        if self.anchored:
+            return path.endswith(last) and len(path) - len(last) >= position
+        return path.find(last, position) >= 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +60,7 @@ class _Rules:
             return self.everything
         best: _Rule | None = None
         for rule in self.rules:
-            if rule.regex.match(path) and (
+            if rule.matches(path) and (
                 best is None
                 or len(rule.pattern) > len(best.pattern)
                 or (len(rule.pattern) == len(best.pattern) and rule.allow)
@@ -46,10 +69,10 @@ class _Rules:
         return best is None or best.allow
 
 
-def _compile(pattern: str) -> re.Pattern[str]:
+def _rule(allow: bool, pattern: str) -> _Rule:
     anchored = pattern.endswith("$")
     body = pattern[:-1] if anchored else pattern
-    return re.compile("".join(".*" if char == "*" else re.escape(char) for char in body) + ("$" if anchored else ""))
+    return _Rule(allow, pattern, tuple(body.split("*")), anchored)
 
 
 def _parse(text: str) -> _Rules:
@@ -73,7 +96,7 @@ def _parse(text: str) -> _Rules:
             in_rules = True
             if not value:
                 continue
-            rule = _Rule(key == "allow", value, _compile(value))
+            rule = _rule(key == "allow", value)
             for agent in agents:
                 groups[agent].append(rule)
     chosen = groups.get(ROBOTS_AGENT, groups.get("*"))

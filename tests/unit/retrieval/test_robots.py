@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from grenslan.retrieval.robots import RobotsRules
 
 ROBOTS = b"""User-agent: grenslan
@@ -65,3 +67,14 @@ async def test_longest_match_wins_and_allow_wins_a_tie() -> None:
     assert not await rules.allows("https://a.example/docs/other")
     assert not await rules.allows("https://a.example/run.cgi")
     assert await rules.allows("https://a.example/run.cgi?x=1")
+
+
+async def test_a_pathological_wildcard_rule_is_matched_in_linear_time() -> None:
+    body = b"User-agent: *\nDisallow: /" + b"*a" * 12 + b"*b\nDisallow: /x*y*z$\n"
+    rules = RobotsRules(fetcher({"https://site.example/robots.txt": (200, body)}, []))
+    start = time.perf_counter()
+    assert await rules.allows("https://site.example/" + "a" * 2000)
+    assert not await rules.allows("https://site.example/" + "a" * 500 + "b")
+    assert not await rules.allows("https://site.example/x" + "a" * 500 + "y" + "a" * 500 + "z")
+    assert await rules.allows("https://site.example/x" + "a" * 500 + "y" + "a" * 500 + "za")
+    assert time.perf_counter() - start < 0.5
