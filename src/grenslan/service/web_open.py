@@ -42,6 +42,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import dataclasses
+import ipaddress
 import json
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -57,6 +58,7 @@ from grenslan.browser.navigation import refused
 from grenslan.config.provider_config import ProviderConfig
 from grenslan.config.retrieval_settings import RetrievalSettings, retrieval_settings
 from grenslan.contracts.envelope import Issue, IssueCode, Status
+from grenslan.network.policy import DestinationDenied, NetworkPolicy, parse_origin
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
 from grenslan.retrieval.cache_control import is_no_store
@@ -747,11 +749,39 @@ class WebOpenHandler:
         self._staging_root = staging_root
         self._origin_holds = holds
         self._cache = cache
+        self._network_scopes = {
+            provider_id: config.data["network_scopes"][provider["network_scope"]]
+            for provider_id, provider in config.data["providers"].items()
+            if provider.get("network_scope") in config.data["network_scopes"]
+        }
 
     @property
     def settings(self) -> RetrievalSettings:
         """The operator's ``retrieval`` settings."""
         return self._settings
+
+    def denies(self, url: str) -> bool:
+        """Whether the direct route's network scope refuses ``url`` before any name is resolved.
+
+        A URL the scope does not admit, or one whose host is a literal address the scope forbids, is refused. A
+        host name is not resolved here: one that resolves only to a forbidden address is refused when it is
+        connected to, as every retrieval is.
+        """
+        direct = self._providers.eligible("retrieval", "retrieval.http")
+        scope = self._network_scopes.get(direct[0]) if direct else None
+        if scope is None:
+            return False
+        policy = NetworkPolicy.from_scope(scope, retrieval=True)
+        try:
+            _, host, port = parse_origin(url)
+            policy.check_url(url)
+            try:
+                address = ipaddress.ip_address(host.strip("[]"))
+            except ValueError:
+                return False
+            return not policy.address_allowed(address, policy.connection_rule(host, port))
+        except DestinationDenied:
+            return True
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         issues: list[Issue] = []

@@ -1,0 +1,244 @@
+"""Retrieval of ranked ``web_search`` results (TC-013).
+
+The discovery results a call returns are attempted one at a time, in their returned order, each acquired as a
+``web_open`` item would be, until ``max_sources`` of them are readable. A result that cannot be fetched at all is
+skipped without counting as an attempt; an attempt that is not readable is kept, with its own status and issues,
+and the next result is attempted. Attempts are bounded by twice ``max_sources`` and by
+``retrieval.max_batch_urls``, and each may use only its share of the time that remains.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import time
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass, field
+from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit, urlunsplit
+
+import anyio
+
+from grenslan.config.retrieval_settings import RetrievalSettings
+from grenslan.contracts.envelope import Issue, IssueCode
+from grenslan.retrieval.page_reader import PageReading
+from grenslan.service.browser_observation import DEFAULT_MAX_CHARS
+from grenslan.service.dispatch import Invocation
+from grenslan.service.page_text import read_static, static_content
+from grenslan.service.web_open import PageSession
+
+Stop = Literal["results", "ceiling", "deadline", "budget", "cancelled"]
+SkipReason = Literal["no_url", "duplicate", "unsupported", "network_denied"]
+
+_ANSWERED = frozenset({"completed", "partial"})
+# Issues that leave a page readable: a cut text, or a representation that was not produced.
+_HARMLESS = frozenset({IssueCode.RESOURCE_LIMIT.value, IssueCode.UNSUPPORTED_CAPABILITY.value})
+_NOT_PRODUCED = "the text representation is not produced; the original is returned"
+
+
+class PageRetriever(Protocol):
+    """What search retrieval needs of ``web_open``: its settings, a page session and its network scope."""
+
+    @property
+    def settings(self) -> RetrievalSettings: ...
+
+    def open_pages(
+        self, invocation: Invocation, *, text_chars: int | None = None, text_by_caller: bool = False
+    ) -> AbstractAsyncContextManager[PageSession]: ...
+
+    def denies(self, url: str) -> bool: ...
+
+
+@dataclass
+class Retrieval:
+    """The attempts of one call, in order, and why the walk ended short of ``wanted`` readable pages."""
+
+    wanted: int
+    items: list[dict[str, Any]] = field(default_factory=list)
+    readable_flags: list[bool] = field(default_factory=list)
+    skipped: Counter[str] = field(default_factory=Counter)
+    issues: list[Issue] = field(default_factory=list)
+    stop: Stop | None = None
+
+    @property
+    def readable(self) -> int:
+        return sum(self.readable_flags)
+
+
+def _key(url: str) -> str | None:
+    """``url`` without its fragment, with its scheme and host lower-cased; None unless it is http(s)."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or not parts.netloc:
+        return None
+    return urlunsplit((scheme, parts.netloc.lower(), parts.path, parts.query, ""))
+
+
+def _text(item: Mapping[str, Any]) -> str:
+    return "".join(entry.get("text", "") for entry in item.get("retrieval", {}).get("content", ()))
+
+
+def readable(item: Mapping[str, Any], reading: PageReading | None, threshold: int, *, text: bool) -> bool:
+    """Whether the attempt ``item`` is a page read (TC-013 Readable).
+
+    ``reading`` is what its HTML showed when it was read from its original; ``text`` says whether text was asked
+    for. An error page, a challenge and a failure carry an issue other than a cut or an unproduced representation.
+    """
+    retrieval = item.get("retrieval")
+    if item["status"] not in _ANSWERED or retrieval is None:
+        return False
+    if any(issue["code"] not in _HARMLESS for issue in item["issues"]):
+        return False
+    if not text:
+        return True
+    if reading is not None:
+        return len(reading.text) >= threshold or (reading.scripts == 0 and bool(reading.text))
+    if retrieval.get("capture", {}).get("method") == "browser":
+        # A render already ran the page's scripts: whatever text it shows is the page's.
+        return bool(_text(item))
+    # A document other than HTML, answered by its original.
+    return bool(retrieval.get("artifacts"))
+
+
+async def retrieve_results(
+    retriever: PageRetriever,
+    invocation: Invocation,
+    results: Sequence[Mapping[str, Any]],
+    options: Mapping[str, Any],
+    *,
+    deadline: float,
+    download_bytes: int,
+    output_bytes: int,
+) -> tuple[Retrieval, PageSession]:
+    """Attempt ``results`` in order under what remains of the search call's budget.
+
+    ``options`` is the request's ``retrieve`` object. The page session is returned ended but not settled: the
+    caller settles it with the items it keeps once its output is fitted.
+    """
+    settings = retriever.settings
+    requested = int(options["max_sources"])
+    wanted = min(requested, settings.max_batch_urls)
+    run = Retrieval(wanted=wanted)
+    if requested > wanted:
+        run.issues.append(
+            Issue(
+                IssueCode.RESOURCE_LIMIT,
+                f"max_sources was reduced to the configured maximum of {wanted} (retrieval.max_batch_urls)",
+            )
+        )
+    representation = options.get("representation", "text")
+    reads_text = representation == "text"
+    arguments = {
+        "representation": representation,
+        "freshness": invocation.arguments.get("freshness", "default"),
+        "challenges": options.get("challenges", "refuse"),
+        "execution": {"max_download_bytes": max(0, download_bytes), "max_output_bytes": output_bytes},
+    }
+    call = dataclasses.replace(invocation, arguments=arguments, deadline=deadline)
+    async with retriever.open_pages(call, text_by_caller=reads_text) as pages:
+        stop = invocation.cancellation
+        async with anyio.create_task_group() as group:
+
+            async def watch() -> None:
+                await stop.wait()
+                group.cancel_scope.cancel()
+
+            async def run_walk() -> None:
+                try:
+                    await _walk(retriever, pages, run, results, settings, reads_text=reads_text)
+                finally:
+                    group.cancel_scope.cancel()
+
+            group.start_soon(watch)
+            group.start_soon(run_walk)
+        if stop.requested():
+            run.stop = "cancelled"
+    return run, pages
+
+
+async def _walk(
+    retriever: PageRetriever,
+    pages: PageSession,
+    run: Retrieval,
+    results: Sequence[Mapping[str, Any]],
+    settings: RetrievalSettings,
+    *,
+    reads_text: bool,
+) -> None:
+    budget = pages.budget
+    end = budget.deadline
+    ceiling = min(run.wanted * 2, settings.max_batch_urls)
+    text_cap = min(DEFAULT_MAX_CHARS, budget.output_bytes)
+    attempted: set[str] = set()
+    for result in results:
+        if run.readable >= run.wanted:
+            return
+        if len(run.items) >= ceiling:
+            run.stop = "ceiling"
+            return
+        url = result.get("url")
+        if not url:
+            run.skipped["no_url"] += 1
+            continue
+        key = _key(str(url))
+        if key is None:
+            run.skipped["unsupported"] += 1
+            continue
+        if key in attempted:
+            run.skipped["duplicate"] += 1
+            continue
+        if retriever.denies(str(url)):
+            run.skipped["network_denied"] += 1
+            continue
+        now = time.monotonic()
+        if now >= end:
+            run.stop = "deadline"
+            return
+        if budget.remaining_download < 1:
+            run.stop = "budget"
+            return
+        attempted.add(key)
+        # One attempt may use only its share of the time left, so a page that hangs leaves time for the rest.
+        budget.deadline = min(end, now + (end - now) / (run.wanted - run.readable))
+        try:
+            item = await pages.open(len(run.items), str(url))
+        finally:
+            budget.deadline = end
+        item["discovery_source_id"] = result["source_id"]
+        reading = await _read_text(pages, item, settings, text_cap) if reads_text else None
+        run.items.append(item)
+        run.readable_flags.append(readable(item, reading, settings.auto_render_max_text_chars, text=reads_text))
+        if item["status"] == "failed" and any(
+            issue["code"] == IssueCode.RESOURCE_LIMIT.value and not issue.get("retryable") for issue in item["issues"]
+        ):
+            run.stop = "budget"
+            return
+    if run.readable < run.wanted:
+        run.stop = "results"
+
+
+async def _read_text(
+    pages: PageSession, item: dict[str, Any], settings: RetrievalSettings, text_cap: int
+) -> PageReading | None:
+    """Read a direct page's text from its original into ``content``; what its HTML showed, or None."""
+    retrieval = item.get("retrieval")
+    if item["status"] not in _ANSWERED or retrieval is None:
+        return None
+    if retrieval.get("capture", {}).get("method") != "http":
+        return None
+    reading = await read_static(pages, item, read_bytes=settings.traverse_read_bytes, max_links=0)
+    if reading is None:
+        if retrieval.get("artifacts"):
+            item["issues"].append(Issue(IssueCode.UNSUPPORTED_CAPABILITY, _NOT_PRODUCED).to_wire())
+        return None
+    if reading.text:
+        retrieval["content"] = static_content(reading.text[:text_cap])
+        if len(reading.text) > text_cap:
+            item["issues"].append(
+                Issue(IssueCode.RESOURCE_LIMIT, f"the page's text was cut to {text_cap} characters").to_wire()
+            )
+    return reading
