@@ -1005,6 +1005,48 @@
           "enum": ["owner", "application", "all_applications"],
           "default": "owner",
           "description": "Which contexts a retained web_open answer that may be shared can answer (TC-062 Freshness, Sharing): owner, only the exact context that acquired it; application, every context of its application; all_applications, every context of every application, the operator's authorization to pool across organizations (AD-408)."
+        },
+        "robots": {
+          "type": "string",
+          "enum": ["ignore", "respect"],
+          "default": "ignore",
+          "description": "Whether web_traverse applies robots.txt (Tool Contract TC-018): ignore never fetches it; respect fetches each origin's robots.txt once per call and applies RFC 9309 to the links a traversal discovers, never to its starting URL."
+        },
+        "max_traverse_pages": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 50,
+          "description": "Most pages one web_traverse call may request with max_pages; a larger value is rejected as invalid_request."
+        },
+        "max_traverse_depth": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 5,
+          "description": "Greatest max_depth one web_traverse call may request; a larger value is rejected as invalid_request."
+        },
+        "traverse_read_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2097152,
+          "description": "Most bytes of each page web_traverse reads for its text and links; links beyond are counted as links_omitted."
+        },
+        "traverse_text_chars": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 100000,
+          "description": "Text budget of one web_traverse call, shared evenly among its pages and lowered as far as the output limit requires."
+        },
+        "max_traverse_documents": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 200,
+          "description": "Most documents one web_traverse result lists; the rest are counted as documents_omitted."
+        },
+        "max_traverse_links_per_page": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2000,
+          "description": "Most links web_traverse reads from one page; the rest are counted as links_omitted."
         }
       },
       "additionalProperties": false
