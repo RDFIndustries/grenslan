@@ -67,7 +67,7 @@ from grenslan.retrieval.invoke import RetrievalAnswer, retrieve
 from grenslan.retrieval.staging import RequestStaging
 from grenslan.retrieval.status import HOLD_STATUSES, REFUSED_BODY_STATUSES, http_status_issue
 from grenslan.search.cursors import owner_of
-from grenslan.service.artifacts import ArtifactStore, CaptureFacts
+from grenslan.service.artifacts import ArtifactRefused, ArtifactStore, CaptureFacts
 from grenslan.service.browser_observation import DEFAULT_MAX_CHARS
 from grenslan.service.browser_sessions import (
     CHALLENGE_ENCOUNTERED,
@@ -528,6 +528,9 @@ class _Call:
     http_provider: str | None
     browser: str | None
     text_chars: int
+    # Whether the caller reads a direct page's text itself (TC-018 Text): a direct page is then acquired as its
+    # original, with no issue for text the HTTP route does not produce.
+    text_by_caller: bool = False
     # Per item index: the (shared, own) cache keys of an item that may be kept, and what its live acquisition left
     # for the cache.
     keys: dict[int, tuple[CacheKey, CacheKey]] = field(default_factory=dict)
@@ -584,6 +587,14 @@ def _live_http(http: HttpItem) -> _Live:
         etag=etag if isinstance(etag, str) else None,
         last_modified=modified if isinstance(modified, str) else None,
     )
+
+
+def _http_representation(call: _Call, choice: RouteChoice) -> str:
+    """The representation a direct retrieval is asked for: the original when the route choice explains why it was
+    not rendered, or when the caller reads the text itself; otherwise the call's."""
+    if choice.issue is not None or (call.text_by_caller and call.representation == "text"):
+        return "original"
+    return call.representation
 
 
 def _failed(url: str, status: str, *issues: Issue) -> dict[str, Any]:
@@ -757,15 +768,6 @@ class WebOpenHandler:
     async def __call__(self, invocation: Invocation) -> ToolOutcome:
         arguments = invocation.arguments
         urls: list[str] = [arguments["url"]] if "url" in arguments else list(arguments["urls"])
-        execution = arguments.get("execution", {})
-        timeout = self._requested("timeout_ms", execution) / 1000
-        if invocation.deadline is not None:
-            timeout = min(timeout, max(0.0, invocation.deadline - time.monotonic()))
-        budget = InvocationBudget(
-            deadline=time.monotonic() + timeout,
-            download_bytes=self._requested("max_download_bytes", execution),
-            output_bytes=self._requested("max_output_bytes", execution),
-        )
         answers: list[dict[str, Any] | None] = [None] * len(urls)
         stop = invocation.cancellation
         slots = anyio.Semaphore(self._settings.batch_concurrency)
@@ -776,58 +778,89 @@ class WebOpenHandler:
                 processed = sum(1 for answer in answers if answer is not None)
                 report({"unit": "items", "processed": processed, "total": len(urls)})
 
-        handle = LEDGER.open(budget)
-        made: list[_Call] = []
-        try:
-            async with RequestStaging(
-                max_temp_bytes=int(self._limits["max_temp_bytes"]), root=self._staging_root
-            ) as staging:
-                call = self._call(invocation, (handle, budget), staging, execution)
-                made.append(call)
+        async with self.open_pages(invocation) as pages:
 
-                async def one(index: int, url: str) -> None:
-                    try:
-                        answers[index] = await self._item(call, index, url)
-                        self._share_in_call(call, index, answers[index])
-                    finally:
-                        slots.release()
-                    progressed()
-
+            async def one(index: int, url: str) -> None:
+                try:
+                    answers[index] = await pages.open(index, url)
+                finally:
+                    slots.release()
                 progressed()
-                async with anyio.create_task_group() as group:
 
-                    async def watch() -> None:
-                        await stop.wait()
-                        group.cancel_scope.cancel()
+            progressed()
+            async with anyio.create_task_group() as group:
 
-                    async def batch() -> None:
-                        async with anyio.create_task_group() as running:
-                            # Items start in request order, each once a slot is free.
-                            for index, url in enumerate(urls):
-                                await slots.acquire()
-                                running.start_soon(one, index, url)
-                        group.cancel_scope.cancel()
+                async def watch() -> None:
+                    await stop.wait()
+                    group.cancel_scope.cancel()
 
-                    group.start_soon(watch)
-                    group.start_soon(batch)
-        except BaseException:
-            # Requests of other calls waiting for this call's acquisitions acquire on their own.
-            for made_call in made:
-                self._settle(made_call, None)
-            raise
-        finally:
-            LEDGER.close(handle)
+                async def batch() -> None:
+                    async with anyio.create_task_group() as running:
+                        # Items start in request order, each once a slot is free.
+                        for index, url in enumerate(urls):
+                            await slots.acquire()
+                            running.start_soon(one, index, url)
+                    group.cancel_scope.cancel()
+
+                group.start_soon(watch)
+                group.start_soon(batch)
         outcome: ToolOutcome | None = None
         try:
-            outcome = self._outcome(invocation, urls, answers, stop.reason, budget.output_bytes)
+            outcome = self._outcome(invocation, urls, answers, stop.reason, pages.budget.output_bytes)
         except BaseException:
             # A result that cannot be built is never delivered, so the artifacts its items published could never
             # be fetched.
             self._release_all(invocation, [answer for answer in answers if answer is not None])
             raise
         finally:
-            self._settle(made[0], outcome)
+            pages.settle(outcome.result["items"] if outcome is not None and outcome.result is not None else None)
         return outcome
+
+    @contextlib.asynccontextmanager
+    async def open_pages(
+        self, invocation: Invocation, *, text_chars: int | None = None, text_by_caller: bool = False
+    ) -> AsyncIterator[PageSession]:
+        """One call's page session: its budget, staging and route choices, from ``invocation``'s arguments.
+
+        Pages are acquired with ``route`` and ``freshness`` as the arguments give them, by default ``auto`` and
+        ``default``. ``text_chars``, when given, is the rendered text each page may return; otherwise it is
+        ``web_open``'s own allowance. With ``text_by_caller``, the caller reads a direct page's text itself: a
+        ``text`` page on the direct route is acquired as its original, with no issue for the text the route does not
+        produce, and kept in the cache apart from ``web_open``'s own answers. The caller settles the session once its
+        answer is built; when the session ends with an exception, it is settled with nothing kept.
+        """
+        execution = invocation.arguments.get("execution", {})
+        timeout = self._requested("timeout_ms", execution) / 1000
+        if invocation.deadline is not None:
+            timeout = min(timeout, max(0.0, invocation.deadline - time.monotonic()))
+        budget = InvocationBudget(
+            deadline=time.monotonic() + timeout,
+            download_bytes=self._requested("max_download_bytes", execution),
+            output_bytes=self._requested("max_output_bytes", execution),
+        )
+        handle = LEDGER.open(budget)
+        session: PageSession | None = None
+        try:
+            async with RequestStaging(
+                max_temp_bytes=int(self._limits["max_temp_bytes"]), root=self._staging_root
+            ) as staging:
+                call = self._call(
+                    invocation,
+                    (handle, budget),
+                    staging,
+                    execution,
+                    text_chars=text_chars,
+                    text_by_caller=text_by_caller,
+                )
+                session = PageSession(self, call)
+                yield session
+        except BaseException:
+            # Requests of other calls waiting for this call's acquisitions acquire on their own.
+            if session is not None:
+                session.settle(None)
+            raise
+        finally:
+            LEDGER.close(handle)
 
     def _outcome(
         self,
@@ -922,6 +955,9 @@ class WebOpenHandler:
         budget: tuple[str, InvocationBudget],
         staging: RequestStaging,
         execution: Mapping[str, Any],
+        *,
+        text_chars: int | None = None,
+        text_by_caller: bool = False,
     ) -> _Call:
         arguments = invocation.arguments
         route = arguments.get("route", "auto")
@@ -958,7 +994,12 @@ class WebOpenHandler:
             may_render=may_render,
             http_provider=direct[0] if direct else None,
             browser=browsers[0] if browsers else None,
-            text_chars=min(DEFAULT_MAX_CHARS, self._requested("max_output_bytes", execution)),
+            text_chars=(
+                text_chars
+                if text_chars is not None
+                else min(DEFAULT_MAX_CHARS, self._requested("max_output_bytes", execution))
+            ),
+            text_by_caller=text_by_caller,
         )
 
     # One item
@@ -1064,7 +1105,7 @@ class WebOpenHandler:
             call.http_provider,
             url,
             freshness="revalidate",
-            representation="original" if choice.issue is not None else call.representation,
+            representation=_http_representation(call, choice),
             budget=call.budget,
             staging=call.staging,
             settings=self._settings,
@@ -1107,6 +1148,7 @@ class WebOpenHandler:
             challenge_honored=call.gate.honored,
             http_provider=call.http_provider,
             browser_provider=call.browser,
+            text_by_caller=call.text_by_caller,
         )
 
     def _keys(self, call: _Call, url: str) -> tuple[CacheKey, CacheKey]:
@@ -1225,10 +1267,11 @@ class WebOpenHandler:
             raise ValueError("waiting for an acquisition needs the retrieval cache")
         return cache.waiting(call.invocation.request_id, flight.call_id)
 
-    def _settle(self, call: _Call, outcome: ToolOutcome | None) -> None:
-        """Keep each live item of a built outcome that may be reused, and end every acquisition this call led.
+    def _settle(self, call: _Call, answered: Sequence[Mapping[str, Any]] | None) -> None:
+        """Keep each live item of a built answer that may be reused, and end every acquisition this call led.
 
-        An item is kept only from an outcome that was built with a result, after the output limit was applied. A
+        ``answered`` are the items of an answer built with a result, after the output limit was applied, indexed as
+        the call acquired them; None when no such answer was built. An item is kept only from such an answer. A
         waiting request of another call gets the kept entry, unless its response carried ``no-store``; otherwise
         it acquires on its own.
         """
@@ -1237,15 +1280,15 @@ class WebOpenHandler:
             return
         delivered = {
             str(artifact["artifact_id"])
-            for item in (outcome.result["items"] if outcome is not None and outcome.result is not None else ())
+            for item in answered or ()
             for artifact in item.get("retrieval", {}).get("artifacts", ())
         }
         for artifact_id in call.attached - delivered:
             # Records made from another owner's kept answer that no answer delivered could never be fetched.
             self._artifacts.release(call.invocation.context, artifact_id)
         kept: dict[int, CacheEntry] = {}
-        if outcome is not None and outcome.result is not None:
-            for index, item in enumerate(outcome.result["items"]):
+        if answered is not None:
+            for index, item in enumerate(answered):
                 keys = call.keys.get(index)
                 entry = self._entry(call, index, item)
                 if keys is not None and entry is not None:
@@ -1269,7 +1312,7 @@ class WebOpenHandler:
         if call.http_provider is None:
             return _failed(url, "failed", _NO_HTTP)
         # An image item left on HTTP reports why it was not rendered, once, in place of the generic issue.
-        representation = "original" if choice.issue is not None else call.representation
+        representation = _http_representation(call, choice)
         http = await open_http(
             call.invocation,
             self._providers,
@@ -1450,3 +1493,107 @@ class WebOpenHandler:
             issues = (*issues, Issue(IssueCode.UNSUPPORTED_CAPABILITY, message))
         status = "partial" if issues else answer.outcome
         return {"requested_url": url, "status": status, "retrieval": retrieval, "issues": _wire_issues(issues)}
+
+
+_PAGE_REPRESENTATIONS = ("original", "html")
+# robots.txt is read up to this many bytes (RFC 9309 asks for at least 500 KiB).
+PLAIN_FETCH_BYTES = 512 * 1024
+
+
+class PageSession:
+    """One call's acquisition of pages, each answered exactly as a ``web_open`` item (TC-018 Pages).
+
+    Pages share the call's budget, staging, route choices and retrieval cache. ``settle`` is called once, with
+    the items of the built answer in the order they were opened, or None when no answer was built.
+    """
+
+    def __init__(self, handler: WebOpenHandler, call: _Call) -> None:
+        self._handler = handler
+        self._call = call
+        self._settled = False
+
+    @property
+    def budget(self) -> InvocationBudget:
+        return self._call.budget[1]
+
+    async def open(self, index: int, url: str) -> dict[str, Any]:
+        """The wire item for ``url``, acquired or answered from the cache, as item ``index`` of the call."""
+        answer = await self._handler._item(self._call, index, url)
+        self._handler._share_in_call(self._call, index, answer)
+        return answer
+
+    async def page_bytes(self, item: Mapping[str, Any], limit: int) -> tuple[bytes, str | None, bool] | None:
+        """At most ``limit`` bytes of the page ``item`` answered, with its media type and whether it was cut.
+
+        The page is the item's ``original`` artifact, else its ``html`` artifact that is not a frame's. None when
+        the item has neither or it cannot be read. Reading is not a delivery: the artifact's life is unchanged.
+        """
+        artifacts = item.get("retrieval", {}).get("artifacts", ())
+        chosen = next(
+            (
+                artifact
+                for representation in _PAGE_REPRESENTATIONS
+                for artifact in artifacts
+                if artifact.get("representation") == representation
+                and "frame_url" not in artifact.get("metadata", {})
+                and artifact.get("availability") == "available"
+            ),
+            None,
+        )
+        if chosen is None:
+            return None
+        context = self._call.invocation.context
+        try:
+            async with contextlib.AsyncExitStack() as stack:
+                delivery = await stack.enter_async_context(
+                    self._handler._artifacts.deliver(context, str(chosen["artifact_id"]))
+                )
+                pieces: list[bytes] = []
+                held = 0
+                async for piece in delivery.chunks():
+                    pieces.append(piece)
+                    held += len(piece)
+                    if held > limit:
+                        break
+                data = b"".join(pieces)
+                return data[:limit], delivery.media_type, len(data) > limit
+        except ArtifactRefused:
+            return None
+
+    async def fetch_plain(self, url: str) -> tuple[int, bytes] | None:
+        """The status and at most ``PLAIN_FETCH_BYTES`` of the body of ``url`` over direct HTTP, published nowhere.
+
+        The fetch obeys the call's budget, network policy and origin holds. None when no response arrived.
+        """
+        call = self._call
+        if call.http_provider is None:
+            return None
+        http = await open_http(
+            call.invocation,
+            self._handler._providers,
+            call.http_provider,
+            url,
+            freshness="default",
+            representation="original",
+            budget=call.budget,
+            staging=call.staging,
+            settings=self._handler._settings,
+            origin_gate=self._handler._origin_holds,
+        )
+        try:
+            if http.status is None:
+                return None
+            body = b""
+            if http.original is not None:
+                with call.staging.open(http.original.handle) as stream:
+                    body = await anyio.to_thread.run_sync(stream.read, PLAIN_FETCH_BYTES)
+            return http.status, body
+        finally:
+            discard_http(http)
+
+    def settle(self, items: Sequence[Mapping[str, Any]] | None) -> None:
+        """Keep the reusable items of the built answer in the retrieval cache, once."""
+        if self._settled:
+            return
+        self._settled = True
+        self._handler._settle(self._call, items)
