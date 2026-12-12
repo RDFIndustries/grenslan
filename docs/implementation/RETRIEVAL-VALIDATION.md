@@ -2889,3 +2889,45 @@ Unit tests:
 - **A shared answer discloses that someone in scope opened the same URL with the same request, and when** (its `captured_at`), never who. The operator opts in to this.
 - **`all_applications` pools across organizations**, under the operator's authorization (AD-408).
 - T-399, T-437–438 and T-446 stay `partial` until the whole retrieval milestone run.
+
+## 31. `web_traverse`: bounded traversal of next-page and content links (Revision 28)
+
+Requirements exercised: TC-018 (Tool Contract revision 19), TC-062 and TC-063 as they apply to each page, and `RetrievalSettings` `robots`, `max_traverse_pages`, `max_traverse_depth`, `traverse_read_bytes`, `traverse_text_chars`, `max_traverse_documents` and `max_traverse_links_per_page` in PROVIDER_CONFIG_SCHEMA.json. Gate R-G16; acceptance criteria T-396 and T-444.
+
+### 31.1 Behaviour
+
+- **Each page is a `web_open` item.** Pages are acquired one at a time through a page session that shares `web_open`'s route choice, challenge policy (`challenges`, as TC-063), retries, origin holds, retrieval cache, network enforcement and one call budget (deadline, download allowance, output limit). A traversal never acquires a page `web_open` would refuse.
+- **Links come from markup, never from running it.** The page's own document is read with a static HTML parser: the `original` of a direct page, or the rendered DOM a render published, never a frame's DOM. A cache hit is read the same way from the artifacts it kept. Reading is not a delivery; the artifact's life is unchanged.
+- **What is followed.** Links are labelled `next` (`rel=next`, a pagination control, a next-page text), `document` (a file extension such as `.pdf`), `sponsored` (`rel` holding `sponsored`), `clutter` (navigation, header, footer, aside, menus, share and login links, outside the content region) and `content`. Only `next` and `content` links within the start host, a `www.` start redirect and `include_domains` (with their subdomains) are followed. Documents are listed, never requested. Sponsored and clutter links are counted.
+- **Order and depth.** Pages are visited by depth, then by discovery. A `next` link keeps its page's depth, so a paginated chain is one level; `max_depth: 0` visits only the start page. Each URL is visited once, under a normalized key: lower-case scheme and host, no default port, no fragment and no trailing slash; the query is kept. A page's own `next` link is taken before its other links, so a pager whose target the body also links to still continues the chain. Link URLs are percent-encoded as a browser sends them (spaces, non-ASCII), keeping reserved characters and existing escapes.
+- **Text.** With `representation: text` (the default), the pages share `retrieval.traverse_text_chars`, divided evenly: a short page keeps all of its text and the rest goes to the longer ones. A direct page's text is its content region (`static_markup_text`); a rendered page's is the renderer's. A cut page keeps its beginning, an `offset` locator and a `resource_limit` issue. The output limit shrinks text before it fails a call.
+- **robots.txt.** Under the operator setting `robots: respect`, each discovered link is checked against its origin's robots.txt (RFC 9309, user agent `grenslan`), fetched once per origin through the same session; the start page is the caller's own choice and is not checked. The default is `ignore`.
+- **Status.** The caller's own bounds (`max_pages`, `max_depth`, hosts outside scope) leave the call `completed` with `coverage.complete: false` and the links listed in `unvisited` (at most 200, the rest counted). A failed page, a deadline, an exhausted allowance or robots.txt make it `partial`; a start page that cannot be acquired makes it `failed`; cancellation returns `cancelled` with what was acquired.
+
+### 31.2 Tests
+
+Unit tests:
+- `tests/unit/retrieval/test_page_reader.py` covers labels, content regions, `base`, canonical, malformed and deeply nested markup, link bounds and the fixture pages in `traversal_pages/`.
+- `tests/unit/service/test_traversal_scope.py` and `tests/unit/retrieval/test_robots.py` cover normalization, the host boundary and RFC 9309 matching.
+- `tests/unit/service/test_web_open_pages.py` covers page sessions: identity with a `web_open` item, page bytes without shortening an artifact's life, frames, plain fetches and the cache separation of traversal text pages.
+- `tests/unit/service/test_web_traverse.py` (R-G16) covers order, depth, labels, documents, duplicates, redirects, scope, limits, status, deadline, cancellation, robots, the shared budget, the private-address denial through the real direct provider, and the text budget.
+
+Browser tests, `tests/integration/browser/test_web_traverse_gates.py` (R-G16): a script-built page rendered and its links followed, the same page staying direct without `browser_render`, a second traversal answered from the cache with the same pages and order, a challenge refused under `refuse` and passed under `allow_passive`, and frame links never followed.
+
+### 31.3 Commands and results
+
+2026-12-12 (UTC), host WSL2 (Linux 6.18.58.1, Python 3.15.2), residential address.
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow -q` on `1e40a1f`, tree clean | Exit 0. ruff: all checks passed; mypy: no issues in 348 source files; pytest: 4 732 passed, 273 skipped, 910.32 s |
+| `scripts/browser-gates.sh` on `1e40a1f` (two documentation files changed, not mounted) | Exit 0. Container: 727 passed, 1 skipped, 3 786 deselected, 1 181.00 s; no-browser-sandbox run: 1 passed, 1.29 s. The report step's gate list lacked R-G16 although the container run selected it; it was added and the report was rebuilt from the same run's container results. Gate report [`RETRIEVAL-GATES-2026-12-12-partial-3.md`](evidence/RETRIEVAL-GATES-2026-12-12-partial-3.md), `git_commit` `1e40a1f`: R-G03 PASS (22 / 0 / 0), R-G04 PASS (16 / 0 / 0), R-G08 PASS (278 / 0 / 0), R-G09 PASS (56 / 0 / 0), R-G10 PASS (41 / 0 / 0), R-G14 PASS (76 / 0 / 0), R-G15 PASS (78 / 0 / 0), R-G16 PASS (35 / 0 / 0), R-G18 PASS (109 / 0 / 0), R-G25 PASS (23 / 0 / 0) |
+| Live `web_traverse` over REST against the local browser image built from `1e40a1f` | Two defects found. On https://vllm-sr.ai/docs/installation/ the Docusaurus pager's target is also linked in the body, so it was queued as a content link and the next chain was never followed. On https://www.survivorlibrary.com/index.php/main-category-index/ two links carry spaces in their `href`, so the result failed its output schema and the call answered `internal_error`. Both were fixed test-first (`5b49497`, `5b1a408`) |
+| The live check repeated on the image built from `5b1a408` (`sha256:21010b400bed6ebf8c9867321f464b23b146a1f5a2b974668504342c778ff6d8`) | vllm-sr.ai installation page, `max_depth: 1`, `max_pages: 5`: `completed`; the next page (`agent-harness`) visited at depth 0 via `next`, then three content pages; the 100 000-character text budget shared evenly (the four shorter pages whole, the longest cut with `resource_limit`); 761 clutter links counted, none fetched. Survivor Library main category index, `max_depth: 1`, `max_pages: 5`: `completed`; 200 PDFs and archives listed with 57 more counted, none requested. The semantic-router GitHub repository with `include_domains: ["vllm-sr.ai"]`: `completed`; https://vllm-sr.ai and its blog visited from the README, links to other hosts listed `outside_scope`. No service errors were logged |
+
+### 31.4 Limitations
+
+- **Labels are heuristics.** A site that marks pagination or navigation in an unusual way can have a next link read as content, or a content link read as clutter. Clutter is never followed, so a misread costs coverage, never a fetch the caller did not want.
+- **Links built only by script need `browser_render`.** Without it such a page stays on direct HTTP with an issue, and its links are not found.
+- **Pages are acquired one at a time.** A large traversal is bounded by its deadline; asynchronous traversal is R09.
+- T-396 and T-444 stay `partial` until the whole retrieval milestone run.

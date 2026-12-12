@@ -302,7 +302,19 @@ artifact's `capture_id` match, and its description names the target, session,
 page state and pixel size. While a typed login is on the page no screenshot is
 taken (`unsupported_capability`).
 
-## 11. Later tools
+## 11. Traversing a site
+
+`web_traverse` follows a site's next-page and content links from one start
+page, within `max_depth` and `max_pages`, and returns each page as a
+`web_open` item with its `depth`, `via` and `from_item`. Documents it finds
+(PDFs and other files) are listed in `documents`, not fetched: open the ones
+you need with `web_open`. When `coverage.complete` is false, `unvisited`
+lists the links it did not visit and why. To continue, call `web_traverse`
+again from one of them, or `web_open` the pages you want; a `page_limit` or
+`depth_limit` reason is your own bound, while `deadline`, `budget` and
+`robots` are shortfalls.
+
+## 12. Later tools
 
 Browser observations (`dom`, `screenshot`) and `browser_screenshot` are the
 artifacts available today. Later tools return artifacts the same way, among
