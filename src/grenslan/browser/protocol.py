@@ -34,8 +34,9 @@ from grenslan.search.urls import MAX_URL_CHARS
 
 PROTOCOL_VERSION = 1
 MAX_FRAME_BYTES = 1024 * 1024
-# Raw bytes of staged output per chunk frame; base64 makes them at most 1 MiB with the frame's other fields.
-CHUNK_BYTES = 768 * 1024
+# Raw bytes of staged output per chunk frame: base64 makes them 4/3 as long, leaving 4 KiB of the frame for its
+# other fields.
+CHUNK_BYTES = 765 * 1024
 # Frames a worker may send during one call, other than chunks of staged output, before it counts as a flood.
 MAX_FRAMES_PER_CALL = 4096
 # The most a reply spanning several frames may hold in total.

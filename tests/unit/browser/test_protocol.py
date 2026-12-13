@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from grenslan.browser.protocol import (
+    CHUNK_BYTES,
     MAX_FRAME_BYTES,
     MAX_REPLY_BYTES,
     ProtocolViolation,
@@ -232,3 +233,10 @@ def test_a_reply_past_its_total_cap_is_oversized() -> None:
     with pytest.raises(ProtocolViolation) as raised:
         assembler.add({"kind": "reply", "id": 1, "part": part, "more": True})
     assert raised.value.kind == "oversized"
+
+
+def test_a_full_chunk_frame_fits_in_a_frame() -> None:
+    import base64
+
+    frame = {"kind": "chunk", "stage": 2**31, "data": base64.b64encode(b"x" * CHUNK_BYTES).decode("ascii")}
+    assert len(json.dumps(frame).encode()) <= MAX_FRAME_BYTES

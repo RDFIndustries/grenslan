@@ -245,10 +245,10 @@ class FakeEngine:
             raise KeyError(handle)
         return self.directory
 
-    def renew_egress(self, handle: str, allowance: int) -> None:
+    async def renew_egress(self, handle: str, allowance: int) -> None:
         self.allowances.append((handle, allowance))
 
-    def egress_remaining(self, handle: str) -> int:
+    async def egress_remaining(self, handle: str) -> int:
         return self.remaining
 
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -29,8 +29,15 @@ from grenslan.providers.contract import Issue, StagedResource
 PAGE = "https://allowed.test/report"
 
 
+def _answer(spent: bool) -> Callable[[], Awaitable[bool]]:
+    async def answer() -> bool:
+        return spent
+
+    return answer
+
+
 def collector(tmp_path: Path, *, max_files: int = 8, spent: bool = False) -> ActionDownloads:
-    return ActionDownloads(max_files=max_files, watch_directory=tmp_path, egress_spent=lambda: spent)
+    return ActionDownloads(max_files=max_files, watch_directory=tmp_path, egress_spent=_answer(spent))
 
 
 def own(subject: ActionDownloads, download: FakeDownload, **facts: Any) -> None:

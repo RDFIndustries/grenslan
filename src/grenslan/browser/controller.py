@@ -1,10 +1,11 @@
 """The Playwright controller: one browser context per engine handle, built from the session's profile.
 
-The controller drives browsers that ``ChromiumEngine`` launched; it asks the
-engine for the connected browser of a handle and creates exactly one context
-on it. Client hints, platform and brands are never rewritten: the context
-options carry only the profile properties Playwright applies natively, and
-``identity`` reports what a real page observes so callers can check it.
+The controller runs inside a browser worker, in its controller host
+(``grenslan.browser.host``, AD-437); it asks its engine for the connected
+browser of a handle and creates exactly one context on it. Client hints,
+platform and brands are never rewritten: the context options carry only the
+profile properties Playwright applies natively, and ``identity`` reports what
+a real page observes so callers can check it.
 
 ``navigate`` drives the one page a handle has, created on its first
 navigation; popups and new windows are closed as they open and reported on
@@ -91,7 +92,7 @@ from collections import Counter, deque
 from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 from urllib.parse import urlsplit
 
 import anyio
@@ -178,7 +179,10 @@ from grenslan.retrieval.status import parse_retry_after_ms
 from grenslan.search.urls import MAX_URL_CHARS
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from playwright.async_api import (
+        Browser,
         BrowserContext,
         CDPSession,
         Download,
@@ -190,7 +194,16 @@ if TYPE_CHECKING:
         WebSocketRoute,
     )
 
-    from grenslan.browser.engine import ChromiumEngine
+
+class ControllerEngine(Protocol):
+    """What the controller needs of its engine: a handle's browser and downloads directory, and its worker's egress
+    allowance, which the service's egress proxy keeps."""
+
+    def browser(self, handle: str) -> Browser: ...
+    def downloads_directory(self, handle: str) -> Path: ...
+    async def renew_egress(self, handle: str, allowance: int) -> None: ...
+    async def egress_remaining(self, handle: str) -> int: ...
+
 
 CONTROLLER_ID = "playwright"
 # The operator's per-action download count, and the page traffic one action may make through the worker's egress
@@ -1379,7 +1392,7 @@ class PlaywrightController:
 
     def __init__(
         self,
-        engine: ChromiumEngine,
+        engine: ControllerEngine,
         *,
         policy: NetworkPolicy,
         navigation_timeout_s: float,
@@ -1824,7 +1837,7 @@ class PlaywrightController:
         try:
             if downloads is None:
                 raise KeyError(handle)
-            self._engine.renew_egress(handle, self._max_action_bytes + context.limits.max_download_bytes)
+            await self._engine.renew_egress(handle, self._max_action_bytes + context.limits.max_download_bytes)
         except KeyError:
             work.close()
             return _lost()
@@ -1922,10 +1935,10 @@ class PlaywrightController:
             requested, content_type = None, None
         downloads.on_download(download, page_url=page_url, requested_url=requested, content_type=content_type)
 
-    def _egress_spent(self, handle: str) -> bool:
+    async def _egress_spent(self, handle: str) -> bool:
         """True when the handle's worker has spent its egress allowance, so its proxy refuses for budget."""
         try:
-            return self._engine.egress_remaining(handle) <= 0
+            return await self._engine.egress_remaining(handle) <= 0
         except KeyError:
             return False
 
