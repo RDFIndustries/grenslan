@@ -451,12 +451,16 @@ async def _run_host(options: Mapping[str, Any]) -> int:
             asyncio.get_running_loop().create_task(self_test.close())
 
         host = ControllerHost(browser, downloads, browser.version, on_configured=close_self_test)
+        # A browser that disconnects ends the host, so the service sees its connection end and loses the worker.
+        browser.on("disconnected", lambda _browser: done.set())
+        connections: list[asyncio.StreamWriter] = []
 
         async def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
             if served.is_set():
                 writer.close()  # the worker serves exactly one connection
                 return
             served.set()
+            connections.append(writer)
             try:
                 await host.serve(reader, writer)
             finally:
@@ -467,6 +471,8 @@ async def _run_host(options: Mapping[str, Any]) -> int:
         sys.stdout.flush()
         async with listener:
             await done.wait()
+            for writer in connections:
+                writer.close()
         with contextlib.suppress(Exception):
             await browser.close()
     server.terminate()

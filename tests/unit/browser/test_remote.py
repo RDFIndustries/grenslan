@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from grenslan.browser import remote as remote_module
 from grenslan.browser.host import ControllerHost, HostEngine
 from grenslan.browser.protocol import (
     MAX_FRAME_BYTES,
@@ -141,6 +142,7 @@ class Engine:
         self._connection = connection
         self.lost: list[tuple[str, str]] = []
         self.allowance = 0
+        self.downloads = Path("/nonexistent")
 
     def connection(self, handle: str) -> WorkerConnection:
         return self._connection
@@ -153,6 +155,9 @@ class Engine:
 
     def egress_remaining(self, handle: str) -> int:
         return self.allowance
+
+    def downloads_directory(self, handle: str) -> Path:
+        return self.downloads
 
 
 Peer = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Coroutine[Any, Any, None]]
@@ -360,3 +365,34 @@ async def test_cancel_mid_stage_leaves_no_staged_resource(tmp_path: Path) -> Non
         call.cancellation.event.set()  # type: ignore[attr-defined]
         assert await asyncio.wait_for(task, 5) == LOST
     assert resources.finished == 0
+
+
+class DownloadResources(Resources):
+    async def stage_download(
+        self,
+        chunks: AsyncIterator[bytes],
+        *,
+        media_type: str,
+        requested_url: str,
+        final_url: str,
+        generated_by_page: bool,
+        filename: str | None,
+    ) -> StagedResource:
+        return await self.stage(chunks, media_type)
+
+
+async def test_the_downloads_backstop_stops_a_worker_over_its_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(remote_module, "BACKSTOP_MARGIN_BYTES", 1024)
+    monkeypatch.setattr(remote_module, "BACKSTOP_INTERVAL_S", 0.01)
+    call = context(DownloadResources())
+    async with remote(tmp_path) as (controller, engine):
+        engine.downloads = tmp_path
+        task = asyncio.create_task(controller.navigate(navigation("/wait"), call))
+        await asyncio.sleep(0.1)
+        assert engine.lost == []
+        # One download per action of at most LIMITS.max_download_bytes, plus the margin, is the bound.
+        (tmp_path / "a").write_bytes(b"x" * (LIMITS.max_download_bytes + 1025))
+        assert await asyncio.wait_for(task, 5) == LOST
+    assert engine.lost == [("h1", "bound")]

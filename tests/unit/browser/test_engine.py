@@ -1,7 +1,8 @@
 """The Chromium engine runs one confined browser worker per engine handle.
 
-These tests need no browser: a stand-in worker returns a stand-in browser
-that records its ``disconnected`` listeners and can fire them.
+These tests need no browser: a stand-in worker returns a stand-in connection
+to its controller host, and a loss is reported as the service's side of that
+connection reports it, through ``ChromiumEngine.lose``.
 """
 
 from __future__ import annotations
@@ -37,23 +38,11 @@ SETTINGS = WorkerSettings(trust_anchors=(), startup_timeout_s=30)
 PROFILE = BrowserProfile("desktop", ENGINE_ID, (1280, 800))
 
 
-class FakeBrowser:
+class FakeConnection:
+    """What the engine keeps of a worker's connection: only its browser version is read."""
+
     def __init__(self, version: str = "141.0.7390.37") -> None:
-        self.version = version
-        self.connected = True
-        self._listeners: list[Callable[[Any], None]] = []
-
-    def on(self, event: str, callback: Callable[[Any], None]) -> None:
-        assert event == "disconnected"
-        self._listeners.append(callback)
-
-    def is_connected(self) -> bool:
-        return self.connected
-
-    def emit_disconnect(self) -> None:
-        self.connected = False
-        for callback in list(self._listeners):
-            callback(self)
+        self.browser_version = version
 
 
 class FakeWorker:
@@ -66,15 +55,13 @@ class FakeWorker:
         error: BaseException | None = None,
         hang: bool = False,
         block_s: float = 0,
-        disconnected: bool = False,
         release: asyncio.Event | None = None,
     ) -> None:
         self.settings = settings
-        self.browser = FakeBrowser()
+        self.connection = FakeConnection()
         self.error = error
         self.hang = hang
         self.block_s = block_s
-        self.browser.connected = not disconnected
         self.release = release
         self.started = asyncio.Event()
         self.stops = 0
@@ -93,7 +80,7 @@ class FakeWorker:
                 await self.release.wait()
         if self.error is not None:
             raise self.error
-        return self.browser
+        return self.connection
 
     async def stop(self) -> None:
         self.stops += 1
@@ -133,20 +120,20 @@ def launch(handle: str = "h1") -> EngineLaunch:
     return EngineLaunch(ENGINE_ID, handle, PROFILE)
 
 
-async def test_launch_returns_the_requested_handle_and_exposes_its_browser() -> None:
+async def test_launch_returns_the_requested_handle_and_exposes_its_connection() -> None:
     factory = Factory()
     chromium = engine(factory)
     result = await chromium.launch_within(launch("h1"), time.monotonic() + 10, Cancel())
     assert result.outcome == "completed"
     assert result.value == EngineHandle("h1")
     worker = factory.workers[0]
-    assert cast(object, chromium.browser("h1")) is worker.browser
+    assert cast(object, chromium.connection("h1")) is worker.connection
     assert chromium.version("h1") == "141.0.7390.37"
     assert worker.stops == 0
     # The worker's own startup timeout is cut to what is left of the deadline.
     assert 0 < worker.settings.startup_timeout_s <= 10
     with pytest.raises(KeyError):
-        chromium.browser("unknown")
+        chromium.connection("unknown")
     with pytest.raises(KeyError):
         chromium.version("unknown")
 
@@ -180,7 +167,7 @@ async def test_start_failure_is_provider_unavailable_and_stops_the_worker() -> N
     assert len(issue.message) == MAX_ISSUE_MESSAGE_CHARS
     assert factory.workers[0].stops >= 1
     with pytest.raises(KeyError):
-        chromium.browser("h1")
+        chromium.connection("h1")
 
 
 async def test_cancel_during_start_stops_the_worker_and_reports_canceled() -> None:
@@ -196,7 +183,7 @@ async def test_cancel_during_start_stops_the_worker_and_reports_canceled() -> No
     assert result.issues[0].code == "cancelled"
     assert factory.workers[0].stops >= 1
     with pytest.raises(KeyError):
-        chromium.browser("h1")
+        chromium.connection("h1")
 
 
 async def test_a_cancellation_requested_before_launch_starts_nothing() -> None:
@@ -219,7 +206,7 @@ async def test_canceling_the_launching_task_stops_the_worker_and_propagates() ->
         await launching
     assert factory.workers[0].stops >= 1
     with pytest.raises(KeyError):
-        chromium.browser("h1")
+        chromium.connection("h1")
 
 
 async def test_a_launch_past_its_deadline_starts_nothing() -> None:
@@ -240,7 +227,7 @@ async def test_a_start_that_overruns_the_deadline_times_out_and_stops_the_worker
     assert time.monotonic() - started < 2
     assert factory.workers[0].stops >= 1
     with pytest.raises(KeyError):
-        chromium.browser("h1")
+        chromium.connection("h1")
 
 
 async def test_a_worker_failure_after_the_deadline_is_reported_as_a_timeout() -> None:
@@ -252,19 +239,29 @@ async def test_a_worker_failure_after_the_deadline_is_reported_as_a_timeout() ->
     assert factory.workers[0].stops >= 1
 
 
-async def test_unexpected_disconnect_reports_the_handle_lost_once() -> None:
+async def test_engine_lose_stops_the_worker_and_calls_on_lost_once() -> None:
     factory = Factory()
     lost: list[str] = []
     chromium = engine(factory, lost)
     await chromium.launch_within(launch("h1"), time.monotonic() + 10, Cancel())
     await chromium.launch_within(launch("h2"), time.monotonic() + 10, Cancel())
-    factory.workers[0].browser.emit_disconnect()
-    factory.workers[0].browser.emit_disconnect()
+    chromium.lose("h1", "oversized")
+    chromium.lose("h1", "truncated")
     assert lost == ["h1"]
-    # The lost worker is still the engine's to stop.
     await chromium.terminate(EngineHandle("h1"), None)
     assert factory.workers[0].stops == 1
     assert factory.workers[1].stops == 0
+    with pytest.raises(KeyError):
+        chromium.connection("h1")
+
+
+async def test_a_lost_handle_stays_registered_until_terminated() -> None:
+    factory = Factory()
+    chromium = engine(factory, [])
+    await chromium.launch_within(launch("h1"), time.monotonic() + 10, Cancel())
+    chromium.lose("h1", "oversized")
+    assert cast(object, chromium.connection("h1")) is factory.workers[0].connection
+    await chromium.terminate(EngineHandle("h1"), None)
 
 
 async def test_on_lost_can_be_assigned_after_construction() -> None:
@@ -273,43 +270,40 @@ async def test_on_lost_can_be_assigned_after_construction() -> None:
     lost: list[str] = []
     chromium.on_lost = lost.append
     await chromium.launch_within(launch("h1"), time.monotonic() + 10, Cancel())
-    factory.workers[0].browser.emit_disconnect()
+    chromium.lose("h1", "truncated")
     assert lost == ["h1"]
 
 
-async def test_a_disconnect_without_a_listener_is_ignored() -> None:
+async def test_a_loss_without_a_listener_still_stops_the_worker() -> None:
     factory = Factory()
     chromium = engine(factory)
     await chromium.launch_within(launch("h1"), time.monotonic() + 10, Cancel())
-    factory.workers[0].browser.emit_disconnect()
+    chromium.lose("h1", "truncated")
     await chromium.terminate(EngineHandle("h1"), None)
-    assert factory.workers[0].stops == 1
+    assert factory.workers[0].stops >= 1
 
 
-async def test_disconnect_during_terminate_is_not_reported_lost() -> None:
+async def test_a_loss_during_terminate_or_of_an_unknown_handle_is_not_reported() -> None:
     factory = Factory()
     lost: list[str] = []
     chromium = engine(factory, lost)
     await chromium.launch_within(launch("h1"), time.monotonic() + 10, Cancel())
     worker = factory.workers[0]
-    worker.on_stop = worker.browser.emit_disconnect
+    worker.on_stop = lambda: chromium.lose("h1", "truncated")
     result = await chromium.terminate(EngineHandle("h1"), None)
+    chromium.lose("never-launched", "truncated")
     assert result.outcome == "completed"
     assert worker.stops == 1
     assert lost == []
 
 
-async def test_a_browser_disconnected_before_registration_fails_the_launch() -> None:
-    factory = Factory(disconnected=True)
-    lost: list[str] = []
-    chromium = engine(factory, lost)
-    result = await chromium.launch_within(launch("h1"), time.monotonic() + 10, Cancel())
-    assert result.outcome == "failed"
-    assert result.issues[0].code == "provider_unavailable"
-    assert factory.workers[0].stops >= 1
-    assert lost == []
-    with pytest.raises(KeyError):
-        chromium.browser("h1")
+async def test_terminate_all_waits_for_the_stop_of_a_lost_worker() -> None:
+    factory = Factory()
+    chromium = engine(factory, [])
+    await chromium.launch_within(launch("h1"), time.monotonic() + 10, Cancel())
+    chromium.lose("h1", "timeout")
+    await chromium.terminate_all()
+    assert factory.workers[0].stops == 1
 
 
 async def test_terminate_is_idempotent_and_unknown_handles_complete() -> None:
@@ -322,7 +316,7 @@ async def test_terminate_is_idempotent_and_unknown_handles_complete() -> None:
     assert [first.outcome, second.outcome, unknown.outcome] == ["completed"] * 3
     assert factory.workers[0].stops == 1
     with pytest.raises(KeyError):
-        chromium.browser("h1")
+        chromium.connection("h1")
     with pytest.raises(KeyError):
         chromium.version("h1")
 
@@ -333,13 +327,13 @@ async def test_terminate_all_stops_every_worker() -> None:
     chromium = engine(factory, lost)
     for handle in ("h1", "h2", "h3"):
         await chromium.launch_within(launch(handle), time.monotonic() + 10, Cancel())
-    for worker in factory.workers:
-        worker.on_stop = worker.browser.emit_disconnect
+    for worker, handle in zip(factory.workers, ("h1", "h2", "h3"), strict=True):
+        worker.on_stop = lambda handle=handle: chromium.lose(handle, "truncated")
     await chromium.terminate_all()
     assert [worker.stops for worker in factory.workers] == [1, 1, 1]
     assert lost == []
     with pytest.raises(KeyError):
-        chromium.browser("h2")
+        chromium.connection("h2")
 
 
 async def started_launch(chromium: ChromiumEngine, factory: Factory, handle: str) -> asyncio.Task[Any]:
@@ -367,7 +361,7 @@ async def test_terminate_during_an_uninterruptible_start_stops_the_worker_once_i
     assert result.issues[0].code == "cancelled"
     assert factory.workers[0].stops >= 1
     with pytest.raises(KeyError):
-        chromium.browser("h1")
+        chromium.connection("h1")
 
 
 async def test_terminate_interrupts_a_start_in_progress() -> None:
@@ -385,7 +379,7 @@ async def test_terminate_interrupts_a_start_in_progress() -> None:
     assert result.outcome == "cancelled"
     assert factory.workers[0].stops >= 1
     with pytest.raises(KeyError):
-        chromium.browser("h1")
+        chromium.connection("h1")
 
 
 async def test_terminate_all_stops_launches_in_progress_and_refuses_new_ones() -> None:
@@ -406,7 +400,7 @@ async def test_terminate_all_stops_launches_in_progress_and_refuses_new_ones() -
     assert [worker.stops >= 1 for worker in factory.workers] == [True, True]
     for handle in ("running", "starting"):
         with pytest.raises(KeyError):
-            chromium.browser(handle)
+            chromium.connection(handle)
 
     refused = await chromium.launch_within(launch("late"), time.monotonic() + 10, Cancel())
     assert refused.outcome == "failed"
@@ -435,7 +429,7 @@ async def test_a_canceled_terminate_all_still_stops_running_sessions() -> None:
     assert factory.workers[1].stops >= 1
     for handle in ("running", "starting"):
         with pytest.raises(KeyError):
-            chromium.browser(handle)
+            chromium.connection(handle)
 
 
 def test_importing_the_engine_needs_no_playwright() -> None:

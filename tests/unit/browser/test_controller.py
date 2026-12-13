@@ -43,13 +43,13 @@ from grenslan.browser.controller import (
     TITLE_CHARS,
     TITLE_SCRIPT,
     UNREAD_FRAMES_MESSAGE,
+    ControllerEngine,
     PlaywrightController,
     _plan_frames,
     context_options,
     element_rect,
     utf16_length,
 )
-from grenslan.browser.engine import ChromiumEngine
 from grenslan.browser.observation import (
     COLLECT_LIMIT,
     DOM_SERIALIZE_SCRIPT,
@@ -275,7 +275,7 @@ def marking_title_sessions(controller: PlaywrightController) -> PlaywrightContro
 def controller_for(**browsers: Any) -> PlaywrightController:
     return marking_title_sessions(
         PlaywrightController(
-            cast(ChromiumEngine, FakeEngine(**browsers)),
+            cast(ControllerEngine, FakeEngine(**browsers)),
             policy=POLICY,
             navigation_timeout_s=30,
             screenshot_max=SCREENSHOT_MAX,
@@ -950,7 +950,7 @@ async def attached(timeout_s: float = 30) -> tuple[PlaywrightController, Scripte
     browser = ScriptedBrowser()
     controller = marking_title_sessions(
         PlaywrightController(
-            cast(ChromiumEngine, FakeEngine(h1=browser)),
+            cast(ControllerEngine, FakeEngine(h1=browser)),
             policy=POLICY,
             navigation_timeout_s=timeout_s,
             screenshot_max=SCREENSHOT_MAX,

@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from grenslan.browser import provider as browser_provider
+from grenslan.browser.remote import RemoteController
 from grenslan.cli import check_config
 from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import ConfigValidationError, validate_provider_config
@@ -89,18 +90,25 @@ def instance(**browser: Any) -> InstanceSettings:
     )
 
 
+def settings(provider: browser_provider.BrowserProvider) -> dict[str, Any]:
+    """The settings the provider sends each worker's controller host to build its controller from."""
+    controller = provider._controller
+    assert isinstance(controller, RemoteController)
+    return controller._settings
+
+
 def test_defaults_apply_when_download_limits_are_absent() -> None:
     provider = browser_provider.create(instance())
-    assert provider._controller._max_downloads_per_action == 8
+    assert settings(provider)["max_downloads_per_action"] == 8
     assert provider._engine._settings.max_bytes == 268_435_456
-    assert provider._controller._max_action_bytes == 268_435_456
+    assert settings(provider)["max_action_bytes"] == 268_435_456
 
 
 def test_download_limits_are_taken_from_the_settings() -> None:
     provider = browser_provider.create(instance(max_downloads_per_action=3, max_action_bytes=1_048_576))
-    assert provider._controller._max_downloads_per_action == 3
+    assert settings(provider)["max_downloads_per_action"] == 3
     assert provider._engine._settings.max_bytes == 1_048_576
-    assert provider._controller._max_action_bytes == 1_048_576
+    assert settings(provider)["max_action_bytes"] == 1_048_576
 
 
 def test_artifact_store_smaller_than_a_download_is_refused() -> None:
@@ -126,9 +134,9 @@ def test_check_config_reports_the_same_problem(tmp_path: Path) -> None:
 
 def test_background_write_hosts_default_to_none() -> None:
     provider = browser_provider.create(instance())
-    assert provider._controller._background_write_hosts == frozenset()
+    assert settings(provider)["background_write_hosts"] == []
 
 
 def test_background_write_hosts_reach_the_controller() -> None:
     provider = browser_provider.create(instance(background_write_hosts=["a1.api.bbc.com"]))
-    assert provider._controller._background_write_hosts == frozenset({"a1.api.bbc.com"})
+    assert settings(provider)["background_write_hosts"] == ["a1.api.bbc.com"]

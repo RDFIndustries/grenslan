@@ -19,7 +19,7 @@ import pytest
 from retrieval_fixtures import Cancel, limits
 
 from grenslan.browser import provider as browser_provider
-from grenslan.browser.controller import SUPPORTED_PROFILE_PROPERTIES, PlaywrightController
+from grenslan.browser.controller import SUPPORTED_PROFILE_PROPERTIES, ControllerEngine, PlaywrightController
 from grenslan.browser.engine import ChromiumEngine
 from grenslan.browser.profiles import ObservedIdentity, ProfileNotAllowed
 from grenslan.browser.provider import BrowserProvider
@@ -820,7 +820,7 @@ class BrowsingEngine(FakeEngine):
 async def test_a_close_whose_context_close_hangs_ends_within_the_bound_and_terminates_the_worker() -> None:
     engine = BrowsingEngine()
     controller = PlaywrightController(
-        cast(ChromiumEngine, engine),
+        cast(ControllerEngine, engine),
         policy=POLICY,
         navigation_timeout_s=30,
         screenshot_max=(1280, 16384),

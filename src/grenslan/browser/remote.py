@@ -32,9 +32,12 @@ import binascii
 import contextlib
 import json
 import logging
+import os
 import time
-from collections.abc import AsyncIterator, Mapping
+import weakref
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 
 from grenslan.browser.host import METHODS, RAISED
@@ -80,6 +83,11 @@ DEFAULT_CLOSE_SECONDS = 5.0
 LOST_MESSAGE = "the browser session's browser was lost"
 # Staged chunks queued between the connection's reader and a stage before the reader waits.
 STAGE_QUEUE = 4
+# How often the service measures a worker's downloads directory while a call may download.
+BACKSTOP_INTERVAL_S = 0.25
+# What the directory may hold past the action's limits before the worker is lost: the host's own watch polls,
+# and a fast writer can pass a limit by what it writes between two of its polls.
+BACKSTOP_MARGIN_BYTES = 64 * 1024 * 1024
 
 RESULTS: dict[str, Any] = {
     "attach": ProviderResult[BrowserSession],
@@ -107,6 +115,7 @@ class RemoteEngine(Protocol):
 
     def connection(self, handle: str) -> WorkerConnection: ...
     def lose(self, handle: str, kind: str) -> None: ...
+    def downloads_directory(self, handle: str) -> Path: ...
     def renew_egress(self, handle: str, allowance: int) -> None: ...
     def egress_remaining(self, handle: str) -> int: ...
 
@@ -132,8 +141,18 @@ class _Stage:
 class _Connection:
     """One worker's connection: its writer, the calls in flight, and the task that reads every frame."""
 
-    def __init__(self, handle: str, connection: WorkerConnection, engine: RemoteEngine) -> None:
+    def __init__(
+        self,
+        handle: str,
+        connection: WorkerConnection,
+        engine: RemoteEngine,
+        downloads_per_action: int,
+        on_end: Callable[[_Connection], None],
+    ) -> None:
         self.handle = handle
+        self._on_end = on_end
+        self.source = connection
+        self._downloads_per_action = downloads_per_action
         self._reader = connection.reader
         self._writer = connection.writer
         self._engine = engine
@@ -169,7 +188,7 @@ class _Connection:
                 {"kind": "request", "id": request_id, "method": method, "args": args, "context": _context(context)}
             )
             if context is not None:
-                watcher = asyncio.create_task(self._forward_cancel(request_id, context))
+                watcher = asyncio.create_task(self._watch(request_id, context))
             remaining = bound - time.monotonic()
             try:
                 return await asyncio.wait_for(asyncio.shield(call.reply), max(remaining, 0.0))
@@ -181,10 +200,27 @@ class _Connection:
             if watcher is not None:
                 watcher.cancel()
 
+    async def _watch(self, request_id: int, context: ProviderExecutionContext) -> None:
+        """Forward the call's cancellation, and while it may download, keep the downloads backstop."""
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(self._forward_cancel(request_id, context))
+            if isinstance(context.resources, DownloadAccess):
+                tasks.create_task(self._backstop(context.limits.max_download_bytes))
+
     async def _forward_cancel(self, request_id: int, context: ProviderExecutionContext) -> None:
         await context.cancellation.wait()
         with contextlib.suppress(WorkerLost):
             await self.send({"kind": "cancel", "id": request_id})
+
+    async def _backstop(self, max_download_bytes: int) -> None:
+        """Lose the worker if its downloads directory outgrows what its host's own watch lets an action keep."""
+        bound = self._downloads_per_action * max_download_bytes + BACKSTOP_MARGIN_BYTES
+        directory = self._engine.downloads_directory(self.handle)
+        while self.lost is None:
+            if await asyncio.to_thread(_directory_bytes, directory) > bound:
+                self._lose("bound")
+                return
+            await asyncio.sleep(BACKSTOP_INTERVAL_S)
 
     async def _read(self) -> None:
         try:
@@ -353,14 +389,34 @@ class _Connection:
         if asyncio.current_task() is not self._read_task:
             self._read_task.cancel()
         self._writer.close()
+        self._on_end(self)
         self._engine.lose(self.handle, kind)
 
     def close(self) -> None:
+        """End the connection without reporting a loss: its worker has been or is being terminated."""
         self.lost = self.lost or "closed"
+        for call in self._calls.values():
+            if not call.reply.done():
+                call.reply.set_exception(WorkerLost(self.lost))
         self._read_task.cancel()
         for task in list(self._tasks):
             task.cancel()
         self._writer.close()
+        self._on_end(self)
+
+
+def _directory_bytes(directory: Path) -> int:
+    """The bytes of the regular files directly in ``directory``, where the browser writes downloads."""
+    total = 0
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                with contextlib.suppress(OSError):
+                    if entry.is_file(follow_symlinks=False):
+                        total += entry.stat(follow_symlinks=False).st_size
+    except OSError:
+        return 0
+    return total
 
 
 def _context(context: ProviderExecutionContext | None) -> dict[str, Any] | None:
@@ -388,6 +444,8 @@ class RemoteController:
         self._settings = dict(settings)
         self._close_seconds = close_seconds
         self._connections: dict[str, _Connection] = {}
+        # The connections that have ended: a handle whose worker is lost but not yet terminated still has one.
+        self._ended: weakref.WeakSet[WorkerConnection] = weakref.WeakSet()
 
     @property
     def close_seconds(self) -> float:
@@ -398,16 +456,25 @@ class RemoteController:
         self._close_seconds = seconds
 
     async def _connection(self, handle: str) -> _Connection:
+        source = self._engine.connection(handle)
+        if source in self._ended:
+            raise WorkerLost("ended")
         existing = self._connections.get(handle)
-        if existing is not None and existing.lost is None:
+        if existing is not None and existing.source is source:
             return existing
         if existing is not None:
-            raise WorkerLost(existing.lost or "closed")
-        connection = _Connection(handle, self._engine.connection(handle), self._engine)
+            existing.close()  # the handle's worker was terminated and the handle launched again
+        downloads = int(self._settings.get("max_downloads_per_action", 1))
+        connection = _Connection(handle, source, self._engine, downloads, self._ended_connection)
         self._connections[handle] = connection
         settings = {**self._settings, "close_seconds": self._close_seconds}
         await connection.send({"kind": "configure", "settings": settings})
         return connection
+
+    def _ended_connection(self, connection: _Connection) -> None:
+        self._ended.add(connection.source)
+        if self._connections.get(connection.handle) is connection:
+            del self._connections[connection.handle]
 
     def forget(self, handle: str) -> None:
         """Close and drop the handle's connection, once its worker is terminated."""
@@ -489,7 +556,6 @@ class RemoteController:
 
     async def settle(self) -> None:
         """Let every connected worker's controller finish its background releases, each within its close bound."""
-        for handle, connection in list(self._connections.items()):
-            if connection.lost is None:
-                with contextlib.suppress(WorkerLost, KeyError, RuntimeError):
-                    await self._call(handle, "settle", [], None)
+        for handle in list(self._connections):
+            with contextlib.suppress(WorkerLost, KeyError, RuntimeError):
+                await self._call(handle, "settle", [], None)
