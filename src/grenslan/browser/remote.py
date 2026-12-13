@@ -88,6 +88,8 @@ BACKSTOP_INTERVAL_S = 0.25
 # What the directory may hold past the action's limits before the worker is lost: the host's own watch polls,
 # and a fast writer can pass a limit by what it writes between two of its polls.
 BACKSTOP_MARGIN_BYTES = 64 * 1024 * 1024
+# How long the service waits to write a cancel or a query's reply; a host that stops reading is lost.
+SEND_BOUND_S = 5.0
 
 RESULTS: dict[str, Any] = {
     "attach": ProviderResult[BrowserSession],
@@ -129,10 +131,12 @@ class _Call:
     context: ProviderExecutionContext | None
     reply: asyncio.Future[Any]
     assembler: ReplyAssembler = field(default_factory=ReplyAssembler)
+    renewed: bool = False
 
 
 @dataclass
 class _Stage:
+    call: int
     queue: asyncio.Queue[bytes | None]
     task: asyncio.Task[None] | None = None
     open: bool = True
@@ -147,12 +151,14 @@ class _Connection:
         connection: WorkerConnection,
         engine: RemoteEngine,
         downloads_per_action: int,
+        action_bytes: int,
         on_end: Callable[[_Connection], None],
     ) -> None:
         self.handle = handle
         self._on_end = on_end
         self.source = connection
         self._downloads_per_action = downloads_per_action
+        self._action_bytes = action_bytes
         self._reader = connection.reader
         self._writer = connection.writer
         self._engine = engine
@@ -165,15 +171,23 @@ class _Connection:
         self.lost: str | None = None
         self._read_task = asyncio.create_task(self._read())
 
-    async def send(self, message: Mapping[str, Any]) -> None:
+    async def send(self, message: Mapping[str, Any], bound: float) -> None:
+        """Write ``message`` by ``bound`` (a monotonic time); a host that has not read it by then is lost."""
         if self.lost is not None:
             raise WorkerLost(self.lost)
-        async with self._write_lock:
-            try:
+
+        async def write() -> None:
+            async with self._write_lock:
                 await write_frame(self._writer, message)
-            except ConnectionError, OSError:
-                self._lose("truncated")
-                raise WorkerLost("truncated") from None
+
+        try:
+            await asyncio.wait_for(write(), max(bound - time.monotonic(), 0.0))
+        except TimeoutError:
+            self._lose("timeout")
+            raise WorkerLost("timeout") from None
+        except ConnectionError, OSError:
+            self._lose("truncated")
+            raise WorkerLost(self.lost or "truncated") from None
 
     async def call(self, method: str, args: list[Any], context: ProviderExecutionContext | None, bound: float) -> Any:
         """Send a request and wait for its decoded reply payload until ``bound`` (a monotonic time)."""
@@ -185,7 +199,8 @@ class _Connection:
         watcher: asyncio.Task[None] | None = None
         try:
             await self.send(
-                {"kind": "request", "id": request_id, "method": method, "args": args, "context": _context(context)}
+                {"kind": "request", "id": request_id, "method": method, "args": args, "context": _context(context)},
+                bound,
             )
             if context is not None:
                 watcher = asyncio.create_task(self._watch(request_id, context))
@@ -199,6 +214,12 @@ class _Connection:
             self._calls.pop(request_id, None)
             if watcher is not None:
                 watcher.cancel()
+            # The call's stages end with it: a chunk or end the host sends for one later breaks the protocol.
+            for stage_id, stage in list(self._stages.items()):
+                if stage.call == request_id:
+                    if stage.task is not None:
+                        stage.task.cancel()
+                    del self._stages[stage_id]
 
     async def _watch(self, request_id: int, context: ProviderExecutionContext) -> None:
         """Forward the call's cancellation, and while it may download, keep the downloads backstop."""
@@ -210,7 +231,7 @@ class _Connection:
     async def _forward_cancel(self, request_id: int, context: ProviderExecutionContext) -> None:
         await context.cancellation.wait()
         with contextlib.suppress(WorkerLost):
-            await self.send({"kind": "cancel", "id": request_id})
+            await self.send({"kind": "cancel", "id": request_id}, time.monotonic() + SEND_BOUND_S)
 
     async def _backstop(self, max_download_bytes: int) -> None:
         """Lose the worker if its downloads directory outgrows what its host's own watch lets an action keep."""
@@ -234,6 +255,9 @@ class _Connection:
             self._lose("truncated")
         except asyncio.CancelledError:
             raise
+        except Exception as error:  # noqa: BLE001 - whatever a frame does to the reader, its worker is lost
+            logger.warning("a browser worker's frame could not be read (%s)", type(error).__name__)
+            self._lose("malformed")
 
     async def _receive(self, frame: Mapping[str, Any]) -> None:
         kind = frame.get("kind")
@@ -244,16 +268,19 @@ class _Connection:
         if self._frames > MAX_FRAMES_PER_CALL:
             raise ProtocolViolation("oversized", "too many frames during one call")
         if kind == "reply":
-            call = self._calls.get(frame.get("id"))  # type: ignore[arg-type]
+            request_id = frame.get("id")
+            call = self._calls.get(request_id) if isinstance(request_id, int) else None
             if call is None or call.reply.done():
                 raise ProtocolViolation("unexpected", "a reply to no call in flight")
+            if any(stage.call == request_id and stage.open for stage in self._stages.values()):
+                raise ProtocolViolation("unexpected", "a reply before the end of its call's stage")
             payload = call.assembler.add(frame)
             if payload is not None:
                 call.reply.set_result(payload)
         elif kind == "query":
             self._query(frame)
         elif kind == "end":
-            stage = self._stages.get(frame.get("stage"))  # type: ignore[arg-type]
+            stage = self._stage_of(frame)
             if stage is None or not stage.open:
                 raise ProtocolViolation("unexpected", "the end of no stage")
             stage.open = False
@@ -265,7 +292,7 @@ class _Connection:
             raise ProtocolViolation("unexpected", "a frame the host may not send")
 
     async def _chunk(self, frame: Mapping[str, Any]) -> None:
-        stage = self._stages.get(frame.get("stage"))  # type: ignore[arg-type]
+        stage = self._stage_of(frame)
         data = frame.get("data")
         if stage is None or not stage.open or not isinstance(data, str):
             raise ProtocolViolation("unexpected", "a chunk of no stage")
@@ -274,24 +301,49 @@ class _Connection:
         except binascii.Error:
             raise ProtocolViolation("malformed", "a chunk that is not base64") from None
         if stage.task is not None and stage.task.done():
-            return  # the stage has ended, refused or failed; the rest of its bytes are dropped
+            # The stage has refused or failed; the rest of its bytes are dropped, and counted like other frames.
+            self._frames += 1
+            if self._frames > MAX_FRAMES_PER_CALL:
+                raise ProtocolViolation("oversized", "too many frames during one call")
+            return
         await stage.queue.put(chunk)
+
+    def _stage_of(self, frame: Mapping[str, Any]) -> _Stage | None:
+        stage_id = frame.get("stage")
+        return self._stages.get(stage_id) if isinstance(stage_id, int) else None
 
     def _query(self, frame: Mapping[str, Any]) -> None:
         query_id, method, args = frame.get("id"), frame.get("method"), frame.get("args")
         if not isinstance(query_id, int) or query_id in self._stages or not isinstance(args, dict):
             raise ProtocolViolation("malformed", "a query without its id or arguments")
         if method in ("stage", "stage_download"):
-            call = self._calls.get(frame.get("call"))  # type: ignore[arg-type]
-            if call is None or call.context is None:
+            call_id = frame.get("call")
+            call = self._calls.get(call_id) if isinstance(call_id, int) else None
+            if call is None or call.context is None or call.reply.done():
                 raise ProtocolViolation("unexpected", "a stage for no call in flight")
-            stage = _Stage(asyncio.Queue(STAGE_QUEUE))
+            stage = _Stage(call_id, asyncio.Queue(STAGE_QUEUE))  # type: ignore[arg-type]
             self._stages[query_id] = stage
             stage.task = self._spawn(self._stage(query_id, method, args, call.context, stage))
         elif method == "renew_egress":
             allowance = args.get("allowance")
             if isinstance(allowance, bool) or not isinstance(allowance, int) or allowance < 0:
                 raise ProtocolViolation("malformed", "an egress allowance that is not a count")
+            # The egress allowance is the service's to set (AD-400): once per action, to the action's page bytes
+            # plus its call's download limit, during a call in flight.
+            call = next(
+                (
+                    candidate
+                    for candidate in self._calls.values()
+                    if candidate.context is not None
+                    and not candidate.renewed
+                    and not candidate.reply.done()
+                    and allowance == self._action_bytes + candidate.context.limits.max_download_bytes
+                ),
+                None,
+            )
+            if call is None:
+                raise ProtocolViolation("bound", "an egress renewal that no call in flight allows")
+            call.renewed = True
             self._spawn(self._answer(query_id, lambda: self._engine.renew_egress(self.handle, allowance)))
         elif method == "egress_remaining":
             self._spawn(self._answer(query_id, lambda: self._engine.egress_remaining(self.handle)))
@@ -323,8 +375,9 @@ class _Connection:
             payload: dict[str, Any] = {"ok": encode(staged)}
         except PermissionError:
             payload = {"raise": "PermissionError"}
-        except ProtocolViolation:
-            raise
+        except ProtocolViolation as violation:
+            self._lose(violation.kind)
+            return
         except Exception as error:  # noqa: BLE001 - the host learns only that staging failed
             logger.info("a worker's output could not be staged (%s)", type(error).__name__)
             payload = {"raise": "RuntimeError"}
@@ -372,7 +425,9 @@ class _Connection:
     async def _reply(self, query_id: int, payload: Mapping[str, Any]) -> None:
         text = json.dumps(payload, separators=(",", ":"))
         with contextlib.suppress(WorkerLost):
-            await self.send({"kind": "reply", "id": query_id, "part": text, "more": False})
+            await self.send(
+                {"kind": "reply", "id": query_id, "part": text, "more": False}, time.monotonic() + SEND_BOUND_S
+            )
 
     def _lose(self, kind: str) -> None:
         if self.lost is not None:
@@ -388,7 +443,7 @@ class _Connection:
             task.cancel()
         if asyncio.current_task() is not self._read_task:
             self._read_task.cancel()
-        self._writer.close()
+        self._writer.transport.abort()  # a close would wait to flush what the host never reads
         self._on_end(self)
         self._engine.lose(self.handle, kind)
 
@@ -401,7 +456,7 @@ class _Connection:
         self._read_task.cancel()
         for task in list(self._tasks):
             task.cancel()
-        self._writer.close()
+        self._writer.transport.abort()  # a close would wait to flush what the host never reads
         self._on_end(self)
 
 
@@ -427,6 +482,13 @@ def _context(context: ProviderExecutionContext | None) -> dict[str, Any] | None:
         "limits": encode(context.limits),
         "download_access": isinstance(context.resources, DownloadAccess),
     }
+
+
+def _text_chars(args: list[Any]) -> int | None:
+    """The ``max_chars`` of an encoded observation request."""
+    request = args[0] if args else None
+    chars = request.get("max_chars") if isinstance(request, dict) else None
+    return chars if isinstance(chars, int) and not isinstance(chars, bool) else None
 
 
 def _lost() -> ProviderResult[Any]:
@@ -465,10 +527,11 @@ class RemoteController:
         if existing is not None:
             existing.close()  # the handle's worker was terminated and the handle launched again
         downloads = int(self._settings.get("max_downloads_per_action", 1))
-        connection = _Connection(handle, source, self._engine, downloads, self._ended_connection)
+        action_bytes = int(self._settings.get("max_action_bytes", 0))
+        connection = _Connection(handle, source, self._engine, downloads, action_bytes, self._ended_connection)
         self._connections[handle] = connection
         settings = {**self._settings, "close_seconds": self._close_seconds}
-        await connection.send({"kind": "configure", "settings": settings})
+        await connection.send({"kind": "configure", "settings": settings}, time.monotonic() + SEND_BOUND_S)
         return connection
 
     def _ended_connection(self, connection: _Connection) -> None:
@@ -487,19 +550,24 @@ class RemoteController:
         if context is not None:
             bound = context.deadline_monotonic + REPLY_RESERVE_S
         else:
-            bound = time.monotonic() + self.close_seconds + REPLY_RESERVE_S
+            # A detach may close its pages, its context and its downloads, each within the close bound.
+            bound = time.monotonic() + 3 * self.close_seconds + REPLY_RESERVE_S
         payload = await connection.call(method, args, context, bound)
         if not isinstance(payload, dict) or len(payload) != 1:
             connection._lose("malformed")
             raise WorkerLost("malformed")
         if "raise" in payload:
-            raise _EXCEPTIONS.get(payload["raise"], RuntimeError)("the browser worker's controller failed")
+            name = payload["raise"]
+            if not isinstance(name, str) or name not in _EXCEPTIONS:
+                connection._lose("malformed")
+                raise WorkerLost("malformed")
+            raise _EXCEPTIONS[name]("the browser worker's controller failed")
         if "ok" not in payload:
             connection._lose("malformed")
             raise WorkerLost("malformed")
         try:
             result = decode(RESULTS[method], payload["ok"]) if RESULTS[method] is not None else None
-            check_bounds(result)
+            check_bounds(result, text_chars=_text_chars(args) if method == "observe" else None)
         except ProtocolViolation as violation:
             connection._lose(violation.kind)
             raise WorkerLost(violation.kind) from None

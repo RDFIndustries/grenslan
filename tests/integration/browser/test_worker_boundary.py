@@ -67,8 +67,8 @@ async def counting_frames(work: Callable[[], Awaitable[dict[str, Any]]]) -> dict
 def test_a_page_pushing_huge_values_does_not_grow_the_service() -> None:
     """A page with a 32 Mi-character title, frame name and 100,000 console lines is navigated and observed, and
     another moves to a 64 Mi-character address. Only bounded frames reach the service, its peak RSS grows by less
-    than ``NAVIGATED_PEAK_RSS_KIB``, the title arrives cut to ``TITLE_CHARS``, and the address is a failed retrieval
-    as it was before the controller moved into the worker."""
+    than ``NAVIGATED_PEAK_RSS_KIB``, the title arrives cut to ``TITLE_CHARS``, and the address is a failed
+    retrieval."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         provider, engine, controller = lab.provider([FIXED])

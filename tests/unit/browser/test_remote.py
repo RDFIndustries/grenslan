@@ -19,7 +19,9 @@ from grenslan.browser.host import ControllerHost, HostEngine
 from grenslan.browser.protocol import (
     MAX_FRAME_BYTES,
     MAX_FRAMES_PER_CALL,
+    ProtocolViolation,
     WorkerConnection,
+    check_bounds,
     encode,
     read_frame,
     reply_frames,
@@ -33,7 +35,9 @@ from grenslan.providers.contract import (
     EngineHandle,
     Issue,
     Limits,
+    Link,
     Navigation,
+    Observation,
     ProviderExecutionContext,
     ProviderResult,
     StagedResource,
@@ -132,8 +136,10 @@ class Controller:
             await context.cancellation.wait()
             return ProviderResult("cancelled", None, (Issue("cancelled", "canceled"),))
         if request.url.endswith("/egress"):
-            await self.engine.renew_egress(request.session, 1234)
-            assert await self.engine.egress_remaining(request.session) == 1234
+            # The page allowance (none, in these tests) plus the call's download limit.
+            allowance = context.limits.max_download_bytes
+            await self.engine.renew_egress(request.session, allowance)
+            assert await self.engine.egress_remaining(request.session) == allowance
         return ProviderResult("completed", PAGE)
 
 
@@ -164,9 +170,15 @@ Peer = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Coroutine[Any, Any
 
 
 @contextlib.asynccontextmanager
-async def remote(tmp_path: Path, peer: Peer | None = None) -> AsyncIterator[tuple[RemoteController, Engine]]:
+async def remote(
+    tmp_path: Path, peer: Peer | None = None, *, buffer_bytes: int | None = None
+) -> AsyncIterator[tuple[RemoteController, Engine]]:
     """A RemoteController connected to a real ControllerHost, or to ``peer`` standing in for a hostile one."""
     host_socket, service_socket = socket.socketpair()
+    if buffer_bytes is not None:
+        for side in (host_socket, service_socket):
+            side.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, buffer_bytes)
+            side.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, buffer_bytes)
     host_reader, host_writer = await asyncio.open_connection(sock=host_socket)
     reader, writer = await asyncio.open_connection(sock=service_socket)
     if peer is None:
@@ -219,7 +231,7 @@ async def test_a_stage_over_budget_is_refused_as_the_controller_expects(tmp_path
 async def test_egress_queries_reach_the_engine(tmp_path: Path) -> None:
     async with remote(tmp_path) as (controller, engine):
         assert (await controller.navigate(navigation("/egress"), context())).outcome == "completed"
-    assert engine.allowance == 1234
+    assert engine.allowance == LIMITS.max_download_bytes
 
 
 async def test_cancellation_is_forwarded(tmp_path: Path) -> None:
@@ -256,6 +268,14 @@ def hostile(answer: Callable[[dict[str, Any]], list[Any]]) -> Peer:
     return peer
 
 
+def renewal(query_id: int, allowance: int) -> dict[str, Any]:
+    return {"kind": "query", "id": query_id, "method": "renew_egress", "args": {"allowance": allowance}}
+
+
+def stage_query(request: dict[str, Any], media_type: str = "image/png") -> dict[str, Any]:
+    return {"kind": "query", "id": 1, "call": request["id"], "method": "stage", "args": {"media_type": media_type}}
+
+
 def page_reply(request_id: int, **changes: Any) -> list[dict[str, Any]]:
     value = encode(ProviderResult("completed", PAGE))
     value["value"].update(changes)
@@ -280,6 +300,22 @@ def page_reply(request_id: int, **changes: Any) -> list[dict[str, Any]]:
             lambda request: [{"kind": "reply", "id": request["id"], "part": '{"ok": {"@type": "X"}}', "more": False}],
             "malformed",
         ),
+        (lambda request: [{"kind": "reply", "id": [request["id"]], "part": "{}", "more": False}], "unexpected"),
+        (lambda request: [(200_000).to_bytes(4, "big") + b"[" * 200_000], "malformed"),
+        (
+            lambda request: [{"kind": "reply", "id": request["id"], "part": '{"raise": [1]}', "more": False}],
+            "malformed",
+        ),
+        (
+            lambda request: [{"kind": "reply", "id": request["id"], "part": '{"raise": "SystemExit"}', "more": False}],
+            "malformed",
+        ),
+        (lambda request: [{"kind": "chunk", "stage": [1], "data": "AAAA"}], "unexpected"),
+        (lambda request: [renewal(1, 10**18)], "bound"),
+        (lambda request: [renewal(1, LIMITS.max_download_bytes), renewal(2, LIMITS.max_download_bytes)], "bound"),
+        (lambda request: [stage_query(request, media_type=""), {"kind": "end", "stage": 1}], "malformed"),
+        (lambda request: [stage_query(request), *page_reply(request["id"])], "unexpected"),
+        (lambda request: [{**stage_query(request), "call": [request["id"]]}], "unexpected"),
     ],
 )
 async def test_a_hostile_reply_loses_the_worker_and_answers_interrupted(
@@ -396,3 +432,39 @@ async def test_the_downloads_backstop_stops_a_worker_over_its_limit(
         (tmp_path / "a").write_bytes(b"x" * (LIMITS.max_download_bytes + 1025))
         assert await asyncio.wait_for(task, 5) == LOST
     assert engine.lost == [("h1", "bound")]
+
+
+@pytest.mark.parametrize("blocked", ["request", "reply"])
+async def test_a_host_that_stops_reading_is_lost_at_the_send_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: str
+) -> None:
+    """The service's writes are bounded: a request by its call's bound, a query's reply by ``SEND_BOUND_S``."""
+    monkeypatch.setattr(remote_module, "SEND_BOUND_S", 0.5)
+    write = write_frame
+
+    async def full_socket(writer: Any, message: Any) -> None:
+        if message.get("kind") == blocked:
+            await asyncio.Event().wait()  # a socket the host has stopped reading stays full
+        await write(writer, message)
+
+    monkeypatch.setattr(remote_module, "write_frame", full_socket)
+    query = {"kind": "query", "id": 1, "method": "egress_remaining", "args": {}}
+    seconds = 0.5 if blocked == "request" else 30.0
+    started = time.monotonic()
+    async with remote(tmp_path, hostile(lambda request: [query])) as (controller, engine):
+        assert await controller.navigate(navigation(), context(seconds=seconds)) == LOST
+    # A request waits until its call's bound, the deadline plus REPLY_RESERVE_S; a reply far less than 30 s.
+    assert time.monotonic() - started < 0.5 + REPLY_RESERVE_S + 1
+    assert engine.lost == [("h1", "timeout")]
+
+
+def test_every_string_and_list_of_a_result_is_bounded() -> None:
+    long_anchor = Observation(PAGE, links=(Link("https://example.test/", None, "internal", "a" * 9000),))
+    with pytest.raises(ProtocolViolation, match="bound"):
+        check_bounds(ProviderResult("completed", long_anchor))
+    many_issues = tuple(Issue("resource_limit", "x") for _ in range(1000))
+    with pytest.raises(ProtocolViolation, match="bound"):
+        check_bounds(ProviderResult("partial", PAGE, many_issues))
+    with pytest.raises(ProtocolViolation, match="bound"):
+        check_bounds(ProviderResult("completed", Observation(PAGE, text="t" * 101)), text_chars=99)
+    check_bounds(ProviderResult("completed", Observation(PAGE, text="t" * 100)), text_chars=99)

@@ -28,8 +28,17 @@ import typing
 from collections.abc import Mapping
 from typing import Any, Literal, TypeVar, Union, cast, get_args, get_origin, get_type_hints
 
-from grenslan.browser.observation import COLLECT_LIMIT, MAX_FRAMES, STRING_CHARS
-from grenslan.providers.contract import BrowserPage, Observation, ProviderResult
+from grenslan.browser.observation import COLLECT_LIMIT, FACT_OPTIONS, FACT_STRING_CHARS, MAX_FRAMES, STRING_CHARS
+from grenslan.browser.write_guard import MAX_REFUSALS
+from grenslan.providers.contract import (
+    BrowserPage,
+    ElementFacts,
+    FormFacts,
+    FrameContent,
+    Issue,
+    Observation,
+    ProviderResult,
+)
 from grenslan.search.urls import MAX_URL_CHARS
 
 PROTOCOL_VERSION = 1
@@ -271,8 +280,21 @@ def _decode_dataclass(kind: type[Any], data: Any, bound: dict[Any, Any]) -> Any:
     return kind(**{field.name: _decode(hints[field.name], data[field.name], bound) for field in fields})
 
 
-def check_bounds(result: object) -> None:
-    """Refuse a decoded controller result that breaks a bound the controller promises (AD-437)."""
+# Every other string and list a result carries: the observation script cuts strings to STRING_CHARS (URLs to
+# MAX_URL_CHARS), element facts to FACT_STRING_CHARS and a select's options to FACT_OPTIONS; the controller's own
+# lists (issues, headers, refusals, brands) are far shorter. An issue's message may quote an address.
+_SEQUENCE_ITEMS = max(COLLECT_LIMIT, FACT_OPTIONS, MAX_REFUSALS)
+_STRING_CHARS = max(STRING_CHARS, MAX_URL_CHARS)
+_MESSAGE_CHARS = 4 * _STRING_CHARS
+
+
+def check_bounds(result: object, *, text_chars: int | None = None) -> None:
+    """Refuse a decoded controller result that breaks a bound the controller promises (AD-437).
+
+    ``text_chars`` is the observation's ``max_chars``: its text and each frame's text are read to one more
+    character than that, to tell a cut text from a whole one.
+    """
+    _check_walk(result, text_chars)
     value = result.value if isinstance(result, ProviderResult) else result
     page = getattr(value, "page", value)
     if isinstance(page, BrowserPage):
@@ -303,6 +325,33 @@ def check_bounds(result: object) -> None:
                 _url(link.original_url)
                 if link.resolved_url is not None:
                     _url(link.resolved_url)
+
+
+def _check_walk(value: object, text_chars: int | None) -> None:
+    """Check every string and list in ``value``, a decoded result, against the bounds above."""
+    pending: list[tuple[object, int]] = [(value, _STRING_CHARS)]
+    while pending:
+        item, chars = pending.pop()
+        if isinstance(item, str):
+            if len(item) > chars:
+                raise ProtocolViolation("bound", "a string over its limit")
+        elif isinstance(item, tuple):
+            if len(item) > _SEQUENCE_ITEMS:
+                raise ProtocolViolation("bound", "a list over its limit")
+            pending.extend((element, chars) for element in item)
+        elif dataclasses.is_dataclass(item) and not isinstance(item, type):
+            for field in dataclasses.fields(item):
+                pending.append((getattr(item, field.name), _field_chars(item, field.name, text_chars)))
+
+
+def _field_chars(item: object, name: str, text_chars: int | None) -> int:
+    if name == "text" and isinstance(item, Observation | FrameContent):
+        return MAX_REPLY_BYTES if text_chars is None else text_chars + 1
+    if name == "message" and isinstance(item, Issue):
+        return _MESSAGE_CHARS
+    if isinstance(item, ElementFacts | FormFacts):
+        return FACT_STRING_CHARS
+    return _STRING_CHARS
 
 
 def _url(url: str) -> None:
