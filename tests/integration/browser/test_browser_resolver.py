@@ -71,14 +71,22 @@ from system_dns import (
     system_nameservers,
 )
 
-from grenslan.browser.worker import BrowserWorker, WorkerSettings
+from grenslan.browser.worker import WorkerSettings
 from grenslan.config.secrets import SecretStore
 from grenslan.network.backend import Resolver
 from grenslan.network.policy import NetworkPolicy
 from grenslan.network.resolver import build_resolver
 from grenslan.network.resolver_settings import ResolverRoute, ResolverServer, ResolverSettings
 
-from browser_fixtures import ATTEMPT, RefusalLog, as_test_user, navigation_error, page_outcome, refusal_log
+from browser_fixtures import (
+    ATTEMPT,
+    HostedWorker,
+    RefusalLog,
+    as_test_user,
+    navigation_error,
+    page_outcome,
+    refusal_log,
+)
 from tls_fixtures import TlsMaterial, make_tls_material
 
 pytestmark = [pytest.mark.browser, pytest.mark.gate("R-G25")]
@@ -170,9 +178,9 @@ class Lab:
     looked_up: list[str]
     secrets: SecretStore
 
-    def worker(self, policy: NetworkPolicy, resolver: Resolver | None = None) -> BrowserWorker:
+    def worker(self, policy: NetworkPolicy, resolver: Resolver | None = None) -> HostedWorker:
         settings = WorkerSettings(trust_anchors=(self.tls.ca_file,))
-        return BrowserWorker(settings, policy, resolver=resolver if resolver is not None else self.resolver)
+        return HostedWorker(settings, policy, resolver=resolver if resolver is not None else self.resolver)
 
     def sentinel_contacts(self) -> int:
         """Contacts with the plain-DNS sentinel, or with the stand-in at 127.0.0.1 when it is the sentinel."""

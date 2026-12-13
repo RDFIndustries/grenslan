@@ -45,7 +45,7 @@ async def visit(
 ) -> dict[str, Any]:
     """Load ``script`` at ``path``, wait for ``#done`` and ``linger`` seconds more, and report what happened."""
     url = lab.page(path, page_with(script))
-    provider, _, controller = lab.provider([FIXED], background_write_hosts=background_write_hosts)
+    provider, _, controller = lab.hosted_provider([FIXED], background_write_hosts=background_write_hosts)
     try:
         started = await provider.initialize(lifecycle())
         assert started.outcome == "completed", started.issues

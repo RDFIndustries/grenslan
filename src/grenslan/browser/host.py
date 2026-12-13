@@ -44,6 +44,7 @@ from grenslan.browser.protocol import (
     encode,
     read_frame,
     reply_frames,
+    reply_text,
     write_frame,
 )
 from grenslan.browser.write_guard import Refusal
@@ -360,9 +361,10 @@ class ControllerHost:
             if name not in RAISED:
                 logger.warning("a controller call failed (%s)", name)
             payload = {"raise": name if name in RAISED else "RuntimeError"}
-        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        with contextlib.suppress(Exception):
-            await link.send_all(reply_frames(request_id, text))
+        try:
+            await link.send_all(reply_frames(request_id, reply_text(payload)))
+        except Exception as error:  # noqa: BLE001 - the service notices the missing reply at its bound
+            logger.warning("a reply could not be sent (%s)", type(error).__name__)
 
     async def _run(
         self, call: int, method: str, args: list[Any], context_data: Any, cancellation: _Cancellation, link: _Link

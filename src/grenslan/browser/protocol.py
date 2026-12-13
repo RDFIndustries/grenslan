@@ -28,7 +28,7 @@ import typing
 from collections.abc import Mapping
 from typing import Any, Literal, TypeVar, Union, cast, get_args, get_origin, get_type_hints
 
-from grenslan.browser.observation import COLLECT_LIMIT, MAX_FRAMES
+from grenslan.browser.observation import COLLECT_LIMIT, MAX_FRAMES, STRING_CHARS
 from grenslan.providers.contract import BrowserPage, Observation, ProviderResult
 from grenslan.search.urls import MAX_URL_CHARS
 
@@ -104,11 +104,17 @@ class FrameWriter(typing.Protocol):
 
 async def write_frame(writer: FrameWriter, message: Mapping[str, Any]) -> None:
     """Write one frame; a message over ``MAX_FRAME_BYTES`` is refused before anything is written."""
-    body = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    # ASCII JSON: a page can hand the controller a lone surrogate, which has no UTF-8 encoding but has an escape.
+    body = json.dumps(message, separators=(",", ":")).encode("ascii")
     if len(body) > MAX_FRAME_BYTES:
         raise ProtocolViolation("oversized", f"a frame of {len(body)} bytes")
     writer.write(_HEADER.pack(len(body)) + body)
     await writer.drain()
+
+
+def reply_text(payload: Mapping[str, Any]) -> str:
+    """A reply's payload as ASCII JSON text, so every part of it fits its frame however the characters are escaped."""
+    return json.dumps(payload, separators=(",", ":"))
 
 
 def reply_frames(request_id: int, payload_json: str) -> list[dict[str, Any]]:
@@ -146,10 +152,14 @@ class ReplyAssembler:
             raise ProtocolViolation("malformed", "a reply that is not JSON") from None
 
 
+# The key that names a dataclass's class in its encoding; no Python field name can be it.
+CLASS_KEY = "@type"
+
+
 def encode(value: object) -> Any:
     """``value`` as JSON-ready data. A dataclass carries its class name, so a union of them can be decoded."""
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        data: dict[str, Any] = {"type": type(value).__name__}
+        data: dict[str, Any] = {CLASS_KEY: type(value).__name__}
         for field in dataclasses.fields(value):
             data[field.name] = encode(getattr(value, field.name))
         return data
@@ -236,7 +246,7 @@ def _decode_union(members: tuple[Any, ...], data: Any, bound: dict[Any, Any]) ->
             return None
         raise ProtocolViolation("malformed", "a missing value")
     if isinstance(data, dict):
-        name = data.get("type")
+        name = data.get(CLASS_KEY)
         named = [member for member in members if _dataclass_type(member) and member.__name__ == name]
         if len(named) != 1:
             raise ProtocolViolation("malformed", "a value of no declared kind")
@@ -252,11 +262,11 @@ def _decode_union(members: tuple[Any, ...], data: Any, bound: dict[Any, Any]) ->
 
 
 def _decode_dataclass(kind: type[Any], data: Any, bound: dict[Any, Any]) -> Any:
-    if not isinstance(data, dict) or data.get("type") != kind.__name__:
+    if not isinstance(data, dict) or data.get(CLASS_KEY) != kind.__name__:
         raise ProtocolViolation("malformed", f"a value that is not a {kind.__name__}")
     hints = get_type_hints(kind)
     fields = [field for field in dataclasses.fields(kind) if field.init]
-    if set(data) != {"type", *(field.name for field in fields)}:
+    if set(data) != {CLASS_KEY, *(field.name for field in fields)}:
         raise ProtocolViolation("malformed", f"a {kind.__name__} with other fields")
     return kind(**{field.name: _decode(hints[field.name], data[field.name], bound) for field in fields})
 
@@ -267,7 +277,9 @@ def check_bounds(result: object) -> None:
     page = getattr(value, "page", value)
     if isinstance(page, BrowserPage):
         _url(page.url)
-        if page.title is not None and len(page.title) > TITLE_CHARS:
+        # A navigation reads at most TITLE_CHARS of the title; an observation's strings are cut to STRING_CHARS.
+        title_chars = STRING_CHARS if isinstance(value, Observation) else TITLE_CHARS
+        if page.title is not None and len(page.title) > title_chars:
             raise ProtocolViolation("bound", "a title over its limit")
         for download in page.downloads:
             _url(download.requested_url)

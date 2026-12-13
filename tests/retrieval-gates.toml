@@ -137,7 +137,11 @@ asserts = "a second session sees no cookie, localStorage entry or cached respons
 
 [R-G06]
 title = "Create/navigate/observe/close; bounded load/dom_ready/selector fixtures including perpetual background work; explicit incomplete observation; independent context/session IDs and lifecycle expiry"
-t_refs = ["T-394", "T-396", "T-420", "T-424", "T-514", "T-520"]
+t_refs = ["T-394", "T-396", "T-420", "T-424", "T-514", "T-520", "T-523"]
+
+[[R-G06.negative]]
+test = "tests/integration/browser/test_worker_boundary.py::test_a_page_pushing_huge_values_does_not_grow_the_service"
+asserts = "a page's 32 Mi-character title and frame name, 100,000 console lines and 64 Mi-character address reach the service only as frames of at most MAX_FRAME_BYTES, its peak RSS grows by less than 32 MiB, the title arrives cut to TITLE_CHARS and the address is a failed retrieval"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_real_browser_sessions.py::test_create_and_close_a_real_chromium_session"
@@ -929,7 +933,11 @@ asserts = "each of two concurrent workers is refused the host only the other wor
 
 [R-G15]
 title = "Browser worker filesystem/process probes deny unrelated secrets, files, protected internal SearXNG/inference/DB endpoints and Docker host socket; actual sandbox remains enabled; nonprivileged runtime where applicable"
-t_refs = ["T-425", "T-428", "T-432", "T-448 (portion)", "T-472"]
+t_refs = ["T-425", "T-428", "T-432", "T-448 (portion)", "T-472", "T-523"]
+
+[[R-G15.negative]]
+test = "tests/integration/browser/test_worker_boundary.py::test_a_hostile_host_is_stopped_and_the_call_interrupted"
+asserts = "a confined controller host that answers a navigation with an oversized frame, or with a 10,000-character title, has its worker stopped: the call answers interrupted and the worker's process group and directory are gone"
 
 [[R-G15.negative]]
 test = "tests/integration/browser/test_browser_isolation.py::test_page_cannot_read_local_files"

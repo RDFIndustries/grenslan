@@ -10,10 +10,12 @@ from typing import Any
 
 import pytest
 
+from grenslan.browser.observation import STRING_CHARS
 from grenslan.browser.protocol import (
     CHUNK_BYTES,
     MAX_FRAME_BYTES,
     MAX_REPLY_BYTES,
+    TITLE_CHARS,
     ProtocolViolation,
     ReplyAssembler,
     check_bounds,
@@ -21,6 +23,7 @@ from grenslan.browser.protocol import (
     encode,
     read_frame,
     reply_frames,
+    reply_text,
     write_frame,
 )
 from grenslan.browser.write_guard import Refusal
@@ -31,11 +34,14 @@ from grenslan.providers.contract import (
     Click,
     Element,
     ElementFacts,
+    FormFacts,
     FrameContent,
+    Heading,
     InteractionRequest,
     InteractionResult,
     Issue,
     Link,
+    Locator,
     Observation,
     ProviderResult,
     Screenshot,
@@ -50,6 +56,19 @@ def reader_with(data: bytes, *, eof: bool = True) -> asyncio.StreamReader:
     if eof:
         reader.feed_eof()
     return reader
+
+
+class Sink:
+    """A writer that keeps what is written."""
+
+    def __init__(self) -> None:
+        self.data = bytearray()
+
+    def write(self, data: bytes) -> None:
+        self.data.extend(data)
+
+    async def drain(self) -> None:
+        return None
 
 
 def framed(body: bytes) -> bytes:
@@ -169,7 +188,7 @@ def test_decode_refuses_unknown_fields_and_wrong_types() -> None:
     with pytest.raises(ProtocolViolation, match="malformed"):
         decode(ProviderResult[BrowserPage], {"outcome": "won", "value": None, "issues": []})
     with pytest.raises(ProtocolViolation, match="malformed"):
-        decode(InteractionRequest, {**encode(RESULTS[-1][1]), "action": {"type": "Exec", "element": "e1"}})
+        decode(InteractionRequest, {**encode(RESULTS[-1][1]), "action": {"@type": "Exec", "element": "e1"}})
 
 
 def observation(**changes: Any) -> Observation:
@@ -240,3 +259,52 @@ def test_a_full_chunk_frame_fits_in_a_frame() -> None:
 
     frame = {"kind": "chunk", "stage": 2**31, "data": base64.b64encode(b"x" * CHUNK_BYTES).decode("ascii")}
     assert len(json.dumps(frame).encode()) <= MAX_FRAME_BYTES
+
+
+def test_a_full_observation_survives_the_round_trip() -> None:
+    """Every observation part, including a ``Locator``, whose own ``type`` field must not clash with the class tag."""
+    locator = Locator("element", path="/html/body/a")
+    form = FormFacts("get", "https://example.test/f", False, False, False, False, False)
+    facts = ElementFacts("a", "https://example.test", form=form, options=("x",), aria_expanded=True)
+    observation = Observation(
+        BrowserPage("h1", "p1", "https://example.test/", "2026-12-13T00:00:00Z", True, "Example"),
+        "text",
+        (Heading("Title", locator, 1),),
+        (Link("https://example.test/b", "https://example.test/b", "internal", "b", locator),),
+        (Element("e1", "link", "b", "b", ("click",), facts),),
+        (BrowserRepresentation("html", StagedResource("r1", "text/html", 3)),),
+        None,
+        True,
+        (FrameContent("https://frames.test/", False, "inner", (), ()),),
+        1,
+    )
+    result = ProviderResult("completed", observation)
+    assert decode(ProviderResult[Observation], json.loads(json.dumps(encode(result)))) == result
+
+
+async def test_a_reply_with_a_lone_surrogate_and_astral_characters_is_sent_and_read_back() -> None:
+    """A page can hand the controller a lone surrogate; its reply must still be written, and read back unchanged."""
+    payload = {"ok": {"title": "Ti\ud800tle \U0001f600" * 40_000}}
+    frames = reply_frames(7, reply_text(payload))
+    sink = Sink()
+    # A frame of the host's own, a query naming a downloaded file, may carry one too.
+    await write_frame(sink, {"kind": "query", "id": 1, "args": {"filename": "a\udc80.pdf"}})
+    for frame in frames:
+        await write_frame(sink, frame)
+    reader = reader_with(bytes(sink.data))
+    assert (await read_frame(reader, time.monotonic() + 5))["args"] == {"filename": "a\udc80.pdf"}
+    assembler = ReplyAssembler()
+    result = None
+    for _ in frames:
+        frame = await read_frame(reader, time.monotonic() + 5)
+        result = assembler.add(frame)
+    assert result == payload
+
+
+def test_an_observation_title_has_the_observation_string_bound_and_a_navigation_title_its_own() -> None:
+    check_bounds(ProviderResult("completed", Observation(page(title="t" * STRING_CHARS))))
+    with pytest.raises(ProtocolViolation, match="bound"):
+        check_bounds(ProviderResult("completed", Observation(page(title="t" * (STRING_CHARS + 1)))))
+    check_bounds(ProviderResult("completed", page(title="t" * TITLE_CHARS)))
+    with pytest.raises(ProtocolViolation, match="bound"):
+        check_bounds(ProviderResult("completed", page(title="t" * (TITLE_CHARS + 1))))

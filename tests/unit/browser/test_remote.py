@@ -277,7 +277,7 @@ def page_reply(request_id: int, **changes: Any) -> list[dict[str, Any]]:
         (lambda request: [{"kind": "chunk", "stage": 5, "data": "AAAA"}], "unexpected"),
         (lambda request: [{"kind": "reply", "id": request["id"], "part": "{}", "more": False}], "malformed"),
         (
-            lambda request: [{"kind": "reply", "id": request["id"], "part": '{"ok": {"type": "X"}}', "more": False}],
+            lambda request: [{"kind": "reply", "id": request["id"], "part": '{"ok": {"@type": "X"}}', "more": False}],
             "malformed",
         ),
     ],

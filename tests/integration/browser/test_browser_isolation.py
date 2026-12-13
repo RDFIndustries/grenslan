@@ -54,6 +54,7 @@ from grenslan.network.policy import NetworkPolicy
 from browser_fixtures import (
     ATTEMPT,
     PROXY_LOGGER,
+    HostedWorker,
     RefusalLog,
     as_test_user,
     live_browsers,
@@ -112,9 +113,9 @@ class Lab:
     decoys: Decoys
     internal: dict[str, Sentinel]
 
-    def worker(self, **overrides: Any) -> BrowserWorker:
+    def worker(self, **overrides: Any) -> HostedWorker:
         settings = WorkerSettings(trust_anchors=(self.tls.ca_file,), **overrides)
-        return BrowserWorker(settings, POLICY, resolver=self.resolver)
+        return HostedWorker(settings, POLICY, resolver=self.resolver)
 
     def page(self, path: str, body: str) -> str:
         """Serve ``body`` as HTML at ``path`` on the permitted server; returns its URL."""

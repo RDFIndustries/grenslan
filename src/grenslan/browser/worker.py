@@ -403,11 +403,7 @@ class BrowserWorker:
             "grenslan.workers.confine",
             *arguments,
             "--",
-            sys.executable,
-            "-I",
-            "-B",
-            "-m",
-            "grenslan.browser.host",
+            *self._confined_command(),
             env=self._environment(driver, browsers),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -440,6 +436,10 @@ class BrowserWorker:
         connection = await self._connect(deadline)
         await self._check_sandbox(deadline)
         return connection
+
+    def _confined_command(self) -> list[str]:
+        """What the launcher runs inside the confinement: the controller host."""
+        return [sys.executable, "-I", "-B", "-m", "grenslan.browser.host"]
 
     async def _connect(self, deadline: float) -> WorkerConnection:
         """Connect to the host through ``control.sock`` and require its ``hello`` in this protocol's version."""
