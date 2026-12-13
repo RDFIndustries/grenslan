@@ -3,17 +3,17 @@
 A session's ``ActionDownloads`` owns the downloads whose Playwright ``download``
 event fires while an action's window is open, from ``open`` (before the
 action's input) to ``close_window`` (after the action settled). Any other
-download is late: it is cancelled and deleted at once, and reported by origin
+download is late: it is canceled and deleted at once, and reported by origin
 only in the next answer that reports the write guard's refusals.
 
 ``finish`` waits for each owned download until the end it is given, never the
-navigation timeout. One that does not finish in time is cancelled; one that
+navigation timeout. One that does not finish in time is canceled; one that
 failed is reported with a fixed category, never Chromium's failure text. A
 finished one is streamed through Playwright's connection into the call's
 ``DownloadAccess``, which charges the byte budget and publishes it. Every
 download's file is deleted from the worker afterwards, kept or not. While
 ``finish`` waits, the size of the worker's ``downloads/`` directory is watched
-from outside, and every pending download is cancelled once it grows past the
+from outside, and every pending download is canceled once it grows past the
 call's download limit.
 
 The pinned Playwright Python port has no public read stream for a download, so
@@ -363,14 +363,14 @@ class ActionDownloads:
     def abandon(self) -> tuple[Issue, ...]:
         """Cancel and delete the current action's downloads for a call that answers without a page.
 
-        The answer is what was recorded about them, and one issue when downloads were cancelled.
+        The answer is what was recorded about them, and one issue when downloads were canceled.
         """
         self._open = False
-        cancelled = bool(self._owned)
+        canceled = bool(self._owned)
         issues = self._issues
         self._issues = []
         self._discard_owned()
-        if cancelled:
+        if canceled:
             issues.append(Issue("retrieval_failed", ABANDONED_MESSAGE))
         return _unique(issues)
 

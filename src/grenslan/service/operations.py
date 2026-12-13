@@ -42,7 +42,7 @@ _STATE_BY_STATUS = {
     Status.COMPLETED: "completed",
     Status.PARTIAL: "partial",
     Status.FAILED: "failed",
-    Status.CANCELLED: "cancelled",
+    Status.CANCELED: "cancelled",
     Status.TIMED_OUT: "timed_out",
     Status.INTERRUPTED: "interrupted",
 }
@@ -312,9 +312,9 @@ class OperationStore:
         if record.terminal:
             return "already_terminal"
         if record.state == QUEUED:
-            self._stop_queued(record, CancelReason.CANCELLED)
+            self._stop_queued(record, CancelReason.CANCELED)
         else:
-            record.cancellation.cancel(CancelReason.CANCELLED)
+            record.cancellation.cancel(CancelReason.CANCELED)
         return "requested"
 
     def interrupt_all(self) -> None:
@@ -331,9 +331,9 @@ class OperationStore:
         if record is None:
             return
         if record.state == QUEUED:
-            self._stop_queued(record, CancelReason.CANCELLED)
+            self._stop_queued(record, CancelReason.CANCELED)
         elif record.state == RUNNING:
-            record.cancellation.cancel(CancelReason.CANCELLED)
+            record.cancellation.cancel(CancelReason.CANCELED)
 
     def recheck(self) -> None:
         """Discard every operation that no current authority can reach any more."""

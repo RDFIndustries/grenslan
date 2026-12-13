@@ -9,13 +9,13 @@ from operation_fixtures import OPERATION_TOOLS, Harness, caller, harness
 from grenslan.server.auth import ApplicationCredential, CredentialStore, token_digest
 from grenslan.server.authenticator import Authenticator
 
-from fixture_providers import FixtureBehaviour
+from fixture_providers import FixtureBehavior
 from search_fixtures import d
 
 pytestmark = pytest.mark.gate("F-G05")
 
-FAST = FixtureBehaviour(results=(d(1, "https://fast.example/a"),))
-SLOW = FixtureBehaviour(results=(d(1, "https://slow.example/a"),), search_delay=30)
+FAST = FixtureBehavior(results=(d(1, "https://fast.example/a"),))
+SLOW = FixtureBehavior(results=(d(1, "https://slow.example/a"),), search_delay=30)
 PERMISSIONS = frozenset({"web_search", *OPERATION_TOOLS})
 
 

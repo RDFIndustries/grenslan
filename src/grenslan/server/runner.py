@@ -408,7 +408,7 @@ class _DrainingServer(uvicorn.Server):
 
     uvicorn installs its handlers with ``signal.signal`` while it serves, so a
     loop signal handler would be replaced; the drain is hooked in here instead.
-    Other signals keep uvicorn's behaviour. A ``SIGTERM`` that arrives while a
+    Other signals keep uvicorn's behavior. A ``SIGTERM`` that arrives while a
     drain is already under way changes nothing: the drain is bounded.
     """
 

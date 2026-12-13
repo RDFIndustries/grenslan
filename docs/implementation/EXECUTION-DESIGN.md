@@ -15,7 +15,7 @@ Goals:
 - A bounded, expiring, in-memory operation store with opaque, owner-scoped identifiers.
 - One shared budget per invocation. Concurrent or nested provider work draws from it, and it cannot be multiplied.
 - Cooperative cancellation that keeps authorized partial results, with a hard bound behind it.
-- Cancelling a synchronous call when its client disconnects.
+- Canceling a synchronous call when its client disconnects.
 - Graceful shutdown that stops admission and reports interrupted work.
 
 Non-goals:
@@ -55,7 +55,7 @@ The remaining limits come from the new required `execution` section of the servi
 - `max_concurrent_per_application`: the same, per application namespace.
 - `max_waiting`: invocations allowed to wait for a slot, across all applications. A synchronous call waits at most `max_wait_ms`, and never past its own deadline.
 
-A call that cannot be admitted fails at once with `rate_limited`, `retryable: true` and a `retry_after_ms` estimate. REST answers 429 with a `Retry-After` header in whole seconds, rounded up. MCP returns the same envelope as an error tool result. Slots are released in a `finally` block, so a cancelled or failed invocation always frees its slot. An async operation takes a slot only while it runs. Queued operations live in the operation store (E3) and are bounded there; they do not count against `max_waiting`.
+A call that cannot be admitted fails at once with `rate_limited`, `retryable: true` and a `retry_after_ms` estimate. REST answers 429 with a `Retry-After` header in whole seconds, rounded up. MCP returns the same envelope as an error tool result. Slots are released in a `finally` block, so a canceled or failed invocation always frees its slot. An async operation takes a slot only while it runs. Queued operations live in the operation store (E3) and are bounded there; they do not count against `max_waiting`.
 
 Ordering. Waiting sync calls and queued async operations form one arrival-ordered queue. When a slot frees, it goes to the oldest entry whose application is under its own limit, so an application at its limit never blocks other applications. A sync waiter that reaches `max_wait_ms` or its deadline leaves the queue with `rate_limited` or `timed_out`. A queued operation whose deadline passes becomes `timed_out` without running. With one queue, neither kind can starve the other. (Builder's call, recorded for review.)
 
@@ -66,7 +66,7 @@ Sizing for many agents in one application (for example 50 users with 2 to 4 agen
 - Set `limits.max_concurrency` and `max_concurrent_per_application` to what the configured providers can actually serve at once. More slots than the upstream engines tolerate produces provider rate limiting, not faster answers.
 - Size `max_waiting` for the expected burst, and `max_wait_ms` for how long a caller should wait before being refused. Together they decide whether a burst is absorbed as latency or returned as `rate_limited`.
 - Give separately operated consumers their own application credentials where isolation between them matters, because the per-application cap is the only boundary between them.
-- Clients should honour `retry_after_ms`, and use `execution.mode: async` for searches that need not hold a connection open.
+- Clients should honor `retry_after_ms`, and use `execution.mode: async` for searches that need not hold a connection open.
 
 ### E2. Shared invocation budget
 
@@ -99,21 +99,21 @@ The record holds the owner, the tool, `created_at`, `expires_at`, the state, the
 States follow TC-007: `queued` → `running` → one of `completed`, `partial`, `failed`, `cancelled`, `timed_out` or `interrupted`. A terminal state never changes again. Acceptance returns a `202` / `accepted` envelope with `effective_mode: async` and an initial snapshot (`operation_id`, `state`, `tool_name`, `created_at`, `expires_at`, `results_available: false`).
 
 - **`operation_status`** returns `{operation}`. Progress is reported only when it is actually known. For search it is `{unit: "providers", processed, total}` once providers have been selected, and it is omitted before that. The call itself is `completed`, whatever the operation's state.
-- **`operation_results`** returns `{operation, operation_issues}`, plus `output: {tool_name, result}` when a result exists, which is when the operation is terminal with a result, including partial results of cancelled, timed-out and interrupted work. `operation_issues` are the issues of the operation's own outcome. The envelope's `issues` are the status call's issues. If the stored result is larger than the call's `max_output_bytes`, `output` is left out, `omitted: true` is set, and a `resource_limit` issue says so. No `continuation` is issued, because search results are already bounded and paged by their own cursor.
-- **`operation_cancel`** returns `{operation, disposition}`. For a queued operation, the state becomes `cancelled` at once with a `cancelled` issue. For a running operation it is `requested`: cancellation is signalled (E5), and the returned snapshot may still say `running`. For a terminal one it is `already_terminal`, unchanged. Repeating a cancel is safe. Search performs no irreversible external actions, so `irreversible_or_uncertain_actions` is omitted.
+- **`operation_results`** returns `{operation, operation_issues}`, plus `output: {tool_name, result}` when a result exists, which is when the operation is terminal with a result, including partial results of canceled, timed-out and interrupted work. `operation_issues` are the issues of the operation's own outcome. The envelope's `issues` are the status call's issues. If the stored result is larger than the call's `max_output_bytes`, `output` is left out, `omitted: true` is set, and a `resource_limit` issue says so. No `continuation` is issued, because search results are already bounded and paged by their own cursor.
+- **`operation_cancel`** returns `{operation, disposition}`. For a queued operation, the state becomes `cancelled` at once with a `cancelled` issue. For a running operation it is `requested`: cancellation is signaled (E5), and the returned snapshot may still say `running`. For a terminal one it is `already_terminal`, unchanged. Repeating a cancel is safe. Search performs no irreversible external actions, so `irreversible_or_uncertain_actions` is omitted.
 
 ### E5. Cancellation and deadlines
 
-Each work invocation has one `InvocationCancellation`, carrying a reason: `cancelled`, `disconnected`, `revoked`, `shutdown` or `timeout`. The first reason given is kept; later signals change nothing. It is passed to the handler on the `Invocation`. The search handler watches it alongside its provider calls. Calls that already answered keep their answers, outstanding calls get their provider `Cancellation` set, and their scopes are cancelled. The handler then assembles a result from what it has.
+Each work invocation has one `InvocationCancellation`, carrying a reason: `cancelled`, `disconnected`, `revoked`, `shutdown` or `timeout`. The first reason given is kept; later signals change nothing. It is passed to the handler on the `Invocation`. The search handler watches it alongside its provider calls. Calls that already answered keep their answers, outstanding calls get their provider `Cancellation` set, and their scopes are canceled. The handler then assembles a result from what it has.
 
-The outcome is `cancelled` for a cancellation request or a disconnect, `interrupted` for a shutdown and `timed_out` for a timeout. A revocation, unlike these, discloses nothing to the revoked principal: sync work keeps F03's behaviour, which is REST 401 or an MCP protocol error with the result discarded, and an async operation is discarded (E6). In each case, a partial result is included when any provider had answered, together with a matching issue (TC-050).
+The outcome is `cancelled` for a cancellation request or a disconnect, `interrupted` for a shutdown and `timed_out` for a timeout. A revocation, unlike these, discloses nothing to the revoked principal: sync work keeps F03's behavior, which is REST 401 or an MCP protocol error with the result discarded, and an async operation is discarded (E6). In each case, a partial result is included when any provider had answered, together with a matching issue (TC-050).
 
 **Cooperative and enforced steps.** Every stop is two steps:
 
 1. **Cooperative:** the handler sees the signal and returns its own outcome, with any partial result. It also stops itself at its deadline: the shared deadline (E2) ends its provider calls, which answer `timed_out`.
-2. **Enforced (the hard bound):** if the handler has not returned `cancel_grace_ms` after the signal, the dispatcher cancels its task scope and records the outcome for the reason, without a result. That interrupts any await. Work running in a worker thread (hashing or reading a file) cannot be interrupted; its scope is cancelled when the thread returns, before anything further is sent or counted.
+2. **Enforced (the hard bound):** if the handler has not returned `cancel_grace_ms` after the signal, the dispatcher cancels its task scope and records the outcome for the reason, without a result. That interrupts any await. Work running in a worker thread (hashing or reading a file) cannot be interrupted; its scope is canceled when the thread returns, before anything further is sent or counted.
 
-**The timeout signal.** Any invocation with a deadline is signalled `timeout` at its deadline plus `cancel_grace_ms`, and the hard bound cuts it off `cancel_grace_ms` after that. Work therefore holds its slot for at most its timeout plus twice `cancel_grace_ms`. Signalling exactly at the deadline would race the handler's own provider timeouts. (Builder's call, recorded for review.)
+**The timeout signal.** Any invocation with a deadline is signaled `timeout` at its deadline plus `cancel_grace_ms`, and the hard bound cuts it off `cancel_grace_ms` after that. Work therefore holds its slot for at most its timeout plus twice `cancel_grace_ms`. Signaling exactly at the deadline would race the handler's own provider timeouts. (Builder's call, recorded for review.)
 
 **What ends each kind of work** (maintainer decision, 2026-12-02: every admitted synchronous call has a hard deadline, MCP artifact reads are bounded by the same deadline, and the HTTPS artifact download is exempt from a total deadline):
 
@@ -123,14 +123,14 @@ The outcome is `cancelled` for a cancellation request or a disconnect, `interrup
   - **Timeout:** the dispatcher signals `timeout` at the deadline plus `cancel_grace_ms` (cooperative), and cancels the scope `cancel_grace_ms` later (enforced). The answer is `timed_out`, with the handler's partial result if it returned one.
   - **Disconnect:** the ingress signals `disconnected`; the result is discarded and the slot released.
   - **Revocation:** `run_while_authorized` cancels the call when its principal is revoked, changed or expired (enforced, E6).
-  - **Drain:** the call is signalled `shutdown` and ends `interrupted` (E7), with the same hard bound.
+  - **Drain:** the call is signaled `shutdown` and ends `interrupted` (E7), with the same hard bound.
 - **Asynchronous operation:**
   - **Deadline:** fixed at acceptance from the same two timeouts, so time spent queued counts. A queued operation whose deadline passes becomes `timed_out` without running.
   - **Timeout:** while it runs, the operation store and the dispatcher each signal `timeout` at the deadline plus `cancel_grace_ms`; the first signal wins and the second changes nothing. The hard bound cuts it off `cancel_grace_ms` later.
   - **Cancellation:** `operation_cancel` stops a queued operation at once and signals a running one (E4), with the same hard bound.
   - **Not tied to the connection** that started it: a disconnect after `accepted` does not cancel it.
-  - **Revocation:** the operation is cancelled and discarded when no remaining authority covers it (E6).
-  - **Drain:** queued operations become `interrupted` at once; running ones are signalled `shutdown` (E7).
+  - **Revocation:** the operation is canceled and discarded when no remaining authority covers it (E6).
+  - **Drain:** queued operations become `interrupted` at once; running ones are signaled `shutdown` (E7).
 - **HTTPS artifact download** (`GET /api/v1/artifacts/{id}`, admitted as `artifact_get` work):
   - **No total deadline.** A large file over a slow link is legitimate.
   - **Stall bound (enforced):** the transfer is aborted when the response start, or the reading and sending of any chunk, takes longer than `limits.timeout_ms`, so a stuck transfer ends without a total deadline.
@@ -148,10 +148,10 @@ The outcome is `cancelled` for a cancellation request or a disconnect, `interrup
 
 - **Sync work:** as F03 established, `run_while_authorized` cancels it when its principal is revoked, changed or expired.
 - **Async operations:**
-  - **Revocation:** an operation is cancelled with reason `revoked`, and its record discarded so that it reads as `not_found`, when the credential that started it is revoked *and* no remaining authority covers it.
+  - **Revocation:** an operation is canceled with reason `revoked`, and its record discarded so that it reads as `not_found`, when the credential that started it is revoked *and* no remaining authority covers it.
   - **Access-token expiry** is treated as rotation (maintainer decision, 2026-11-28). An access token expiring on its own does not cancel the operation while the token's issuer is still configured for the application. A refreshed token for the same owner context can read it. Removing the issuer or its signing key is revocation.
-  - **Rotation:** an operation survives when the operator replaces a credential with another one for the same application, which happens on `SIGHUP`. It can then be read or cancelled with the new credential if the new context matches the operation's owner and permits the operation tools.
-  - **How the two are told apart:** the operation continues only if some remaining authority can still reach it. That means a current application credential of the same application that permits the originating tool and can produce the operation's owner context: either its fixed user, agent and instance equal the owner's, or it may delegate them. For an access token, the test is that the OAuth configuration still maps its issuer to that application with the tool permitted. If none qualifies, the operation is cancelled. An operation nobody can reach therefore never keeps holding quota.
+  - **Rotation:** an operation survives when the operator replaces a credential with another one for the same application, which happens on `SIGHUP`. It can then be read or canceled with the new credential if the new context matches the operation's owner and permits the operation tools.
+  - **How the two are told apart:** the operation continues only if some remaining authority can still reach it. That means a current application credential of the same application that permits the originating tool and can produce the operation's owner context: either its fixed user, agent and instance equal the owner's, or it may delegate them. For an access token, the test is that the OAuth configuration still maps its issuer to that application with the tool permitted. If none qualifies, the operation is canceled. An operation nobody can reach therefore never keeps holding quota.
   - **Re-checking:** the store does not depend on a per-principal watch, which fires only once. It re-runs this check for every live operation on each credential-store replacement and each OAuth configuration replacement, so revoking the replacement credential later also cancels the operation. (Builder's call, recorded for review.)
 - **Every call is authorized afresh.** Each `operation_status`, `operation_results` or `operation_cancel` call is authorized by the caller's current context, and holding the ID is never enough.
 
@@ -160,7 +160,7 @@ The outcome is `cancelled` for a cancellation request or a disconnect, `interrup
 Grenslan handles `SIGTERM` itself, before uvicorn. The runner already installs its own `SIGHUP` handler and runs `server.serve()` as a task:
 
 1. Admission closes. New work gets `provider_unavailable`/503 for REST, with the MCP equivalent. The listener stays open, so lightweight calls keep working.
-2. Every queued operation becomes `interrupted` at once, and every running invocation is signalled with reason `shutdown`.
+2. Every queued operation becomes `interrupted` at once, and every running invocation is signaled with reason `shutdown`.
 3. The service waits up to `shutdown_grace_ms` for running work to end, then cancels whatever is left. Running work ends `interrupted`, with any partial result, so in-flight sync calls receive their `interrupted` envelope before the listener closes.
 4. Grenslan then sets `server.should_exit`. uvicorn's `timeout_graceful_shutdown` is set to `cancel_grace_ms`, as a bound on closing connections that are still writing, and the lifespan shutdown stops the providers as it does today. (Builder's call, recorded for review.)
 
@@ -202,7 +202,7 @@ Every value is a positive integer. The values are reported through capability di
 
 ## 4. Validation
 
-Fixtures are controlled and local: fixture search providers that block, answer slowly, stream bytes, honour or ignore cancellation, or return a rate limit. Required evidence, by gate:
+Fixtures are controlled and local: fixture search providers that block, answer slowly, stream bytes, honor or ignore cancellation, or return a rate limit. Required evidence, by gate:
 
 - **F-G11:**
   - Two concurrent searches sharing one rate-limited provider respect its pause and `Retry-After`.
@@ -210,7 +210,7 @@ Fixtures are controlled and local: fixture search providers that block, answer s
   - An application at its own limit does not block another application.
   - Lightweight calls succeed while work is saturated.
   - Six providers streaming concurrently cannot together exceed one `max_download_bytes`.
-  - A queued and a running search can each be cancelled, and their slots are released.
+  - A queued and a running search can each be canceled, and their slots are released.
 - **F-G18:**
   - Sync and async searches each reach `completed`, `partial`, `failed`, `cancelled` and `timed_out`.
   - Status and result calls report the operation's state separately from their own outcome.

@@ -183,7 +183,7 @@ async def test_start_failure_is_provider_unavailable_and_stops_the_worker() -> N
         chromium.browser("h1")
 
 
-async def test_cancel_during_start_stops_the_worker_and_reports_cancelled() -> None:
+async def test_cancel_during_start_stops_the_worker_and_reports_canceled() -> None:
     factory = Factory(hang=True)
     chromium = engine(factory)
     cancel = Cancel()
@@ -208,7 +208,7 @@ async def test_a_cancellation_requested_before_launch_starts_nothing() -> None:
     assert factory.workers == []
 
 
-async def test_cancelling_the_launching_task_stops_the_worker_and_propagates() -> None:
+async def test_canceling_the_launching_task_stops_the_worker_and_propagates() -> None:
     factory = Factory(hang=True)
     chromium = engine(factory)
     launching = asyncio.create_task(chromium.launch_within(launch(), time.monotonic() + 10, Cancel()))
@@ -414,7 +414,7 @@ async def test_terminate_all_stops_launches_in_progress_and_refuses_new_ones() -
     assert len(factory.workers) == 2
 
 
-async def test_a_cancelled_terminate_all_still_stops_running_sessions() -> None:
+async def test_a_canceled_terminate_all_still_stops_running_sessions() -> None:
     factory = Factory()
     chromium = engine(factory)
     await chromium.launch_within(launch("running"), time.monotonic() + 10, Cancel())
@@ -430,7 +430,7 @@ async def test_a_cancelled_terminate_all_still_stops_running_sessions() -> None:
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(shutting_down, 5)
     result = await asyncio.wait_for(launching, 5)
-    assert running_stops == 1, "a cancelled terminate_all left a running worker unstopped"
+    assert running_stops == 1, "a canceled terminate_all left a running worker unstopped"
     assert result.outcome == "cancelled"
     assert factory.workers[1].stops >= 1
     for handle in ("running", "starting"):

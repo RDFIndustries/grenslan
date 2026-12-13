@@ -79,7 +79,7 @@ def retry_delay_s(
     """The pause before retry ``attempt`` (0 for the first), or None when no retry fits the deadline.
 
     A retry must leave ``reserve_s`` after its pause for the attempt itself, so the pause is chosen within
-    the room, ``remaining_s - reserve_s``. A Retry-After is honoured: the pause is that time plus a random
+    the room, ``remaining_s - reserve_s``. A Retry-After is honored: the pause is that time plus a random
     spread of 0 to 10% of it, so it is never shorter than the source asked, and it is clipped to the room.
     When the Retry-After is not shorter than the room there is no retry. Without one, the pause is drawn
     uniformly from [0, min(4 s, 250 ms * 2^attempt, room)). Whether to retry never depends on the random

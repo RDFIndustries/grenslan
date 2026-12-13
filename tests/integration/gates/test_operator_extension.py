@@ -24,7 +24,7 @@ from grenslan.providers.contract import Discovery
 from grenslan.providers.registry import ImplementationRegistry
 
 import government_extension
-from fixture_providers import FixtureBehaviour, FixtureSet, fixture_config
+from fixture_providers import FixtureBehavior, FixtureSet, fixture_config
 from service_fixtures import QOR_TOKEN
 
 pytestmark = [pytest.mark.integration, pytest.mark.gate("F-G09")]
@@ -54,7 +54,7 @@ def registry(fixtures: FixtureSet, manifest: Path | None = None) -> Implementati
 
 
 def deployment(tmp_path: Path, manifest: Path | None = None) -> Deployment:
-    fixtures = FixtureSet(behaviours={"primary": FixtureBehaviour(results=WEB, categories=("general", "government"))})
+    fixtures = FixtureSet(behaviors={"primary": FixtureBehavior(results=WEB, categories=("general", "government"))})
     running = Deployment(tmp_path, fixtures)
     running.registry = registry(fixtures, manifest)
     running.provider_path.write_text(yaml.safe_dump(configuration()), encoding="utf-8")

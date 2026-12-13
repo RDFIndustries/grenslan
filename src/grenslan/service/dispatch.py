@@ -274,7 +274,7 @@ class ToolDispatcher:
 
     @property
     def cancel_grace_seconds(self) -> float:
-        """How long cancelled work may take to stop before its scope is cut off."""
+        """How long canceled work may take to stop before its scope is cut off."""
         return self._cancel_grace
 
     def exposed_tools(self, context: InvocationContext) -> tuple[str, ...]:
@@ -455,7 +455,7 @@ class ToolDispatcher:
         return outcome
 
     async def _admitted(self, invocation: Invocation, admission: Admission, wait: float) -> ToolOutcome:
-        """Run once admitted. Cancelled while still waiting (a disconnect), the caller leaves the queue unrun."""
+        """Run once admitted. Canceled while still waiting (a disconnect), the caller leaves the queue unrun."""
         outcome: ToolOutcome | None = None
         refused: AdmissionRefused | None = None
         admitted = False
@@ -517,7 +517,7 @@ class ToolDispatcher:
 
         Admission closes, so new work is refused while lightweight calls still
         answer. Queued operations are interrupted at once and running work is
-        signalled with reason ``shutdown``; each ends ``interrupted`` with any
+        signaled with reason ``shutdown``; each ends ``interrupted`` with any
         partial result, and work that ignores the signal is cut off after the
         cancellation grace. Returns whether everything ended within ``timeout``.
         """
@@ -554,11 +554,11 @@ class ToolDispatcher:
         Cancellation is cooperative: the handler sees ``invocation.cancellation``
         and may return its own outcome, with any partial result. If it has not
         returned ``cancel_grace_seconds`` after cancellation was requested, its
-        scope is cancelled and the outcome for the reason is reported without a
+        scope is canceled and the outcome for the reason is reported without a
         result. That interrupts any await; work shielded from cancellation is
         outside what an in-process bound can stop.
 
-        An invocation with a deadline is signalled ``timeout`` at the deadline
+        An invocation with a deadline is signaled ``timeout`` at the deadline
         plus ``cancel_grace_seconds``, after the handler's own provider timeouts
         have had their chance, so it holds its slot for at most its timeout plus
         twice the grace (EXECUTION-DESIGN.md E5). The signal keeps the first
@@ -600,7 +600,7 @@ class ToolDispatcher:
         if outcome is None:
             reason = invocation.cancellation.reason
             if reason is None:
-                # The handler was cancelled by something other than this invocation's own signal.
+                # The handler was canceled by something other than this invocation's own signal.
                 raise anyio.get_cancelled_exc_class()()
             status, issue = cancellation_outcome(reason)
             return ToolOutcome(status, issues=[issue])

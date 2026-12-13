@@ -15,7 +15,7 @@
 - No credential is used.
 
 The record carries Crossref metadata: title, authors, publication date, DOI,
-container (journal) title, work type, publisher, licence URL and the first
+container (journal) title, work type, publisher, license URL and the first
 part of the abstract when deposited. Abstracts may be copyrighted by their
 publishers or authors.
 """

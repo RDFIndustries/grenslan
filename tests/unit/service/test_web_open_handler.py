@@ -179,7 +179,7 @@ class Site:
     finished: list[str] = field(default_factory=list)
     running: int = 0
     most: int = 0
-    # A real retrieval behaviour every request is passed to instead of the fixture pages, when set.
+    # A real retrieval behavior every request is passed to instead of the fixture pages, when set.
     behind: Callable[..., Any] | None = None
 
     async def __call__(
@@ -510,7 +510,7 @@ async def test_deadline_reports_unstarted_items_timed_out(tmp_path: Path) -> Non
 async def test_cancel_mid_batch_closes_transient_sessions(tmp_path: Path) -> None:
     async with rig(tmp_path, retrieval={"batch_concurrency": 2}) as r:
         r.browser.navigate_gate = asyncio.Event()
-        r.browser.honour_cancellation = True
+        r.browser.honor_cancellation = True
         call = Invocation(
             request_id="req_cancel",
             tool="web_open",
@@ -521,9 +521,9 @@ async def test_cancel_mid_batch_closes_transient_sessions(tmp_path: Path) -> Non
         task = asyncio.ensure_future(r.open(invocation=call))
         await until(lambda: len(r.browser.navigations) == 2)
         assert len(r.sessions._live) == 2
-        call.cancellation.cancel(CancelReason.CANCELLED)
+        call.cancellation.cancel(CancelReason.CANCELED)
         outcome = await task
-        assert outcome.status is Status.CANCELLED
+        assert outcome.status is Status.CANCELED
         assert [item["status"] for item in items(outcome)] == ["cancelled"] * 3
         assert any(issue.code.value == "cancelled" for issue in outcome.issues)
         r.nothing_open()
@@ -1109,7 +1109,7 @@ async def test_cancel_mid_fetch_and_mid_escalation_leaves_nothing_behind(tmp_pat
         r.site.pages[held] = Page(staged_gate=asyncio.Event())
         r.site.pages[SHELL_URL] = Page(SHELL)
         r.browser.navigate_gate = asyncio.Event()
-        r.browser.honour_cancellation = True
+        r.browser.honor_cancellation = True
         call = Invocation(
             request_id="req_cancel_http",
             tool="web_open",
@@ -1119,9 +1119,9 @@ async def test_cancel_mid_fetch_and_mid_escalation_leaves_nothing_behind(tmp_pat
         )
         task = asyncio.ensure_future(r.open(invocation=call))
         await until(lambda: len(r.browser.navigations) == 1 and len(list(tmp_path.glob("grenslan-staging-*/*"))) == 1)
-        call.cancellation.cancel(CancelReason.CANCELLED)
+        call.cancellation.cancel(CancelReason.CANCELED)
         outcome = await task
-        assert outcome.status is Status.CANCELLED
+        assert outcome.status is Status.CANCELED
         assert [item["status"] for item in items(outcome)] == ["cancelled"] * 3
         assert list(tmp_path.glob("grenslan-staging-*")) == []
         assert r.published() == 0

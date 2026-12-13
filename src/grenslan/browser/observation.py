@@ -482,7 +482,7 @@ __FACT_HELPERS__  const INPUT_ROLES = {
 # in the isolated world that made it, with an operation name and its argument. It answers null when the element is
 # gone from the document, and otherwise:
 # - "facts": the element's facts, read as the extraction reads them;
-# - "point": scrolls the element into view and answers the viewport point at its centre, or null when the element
+# - "point": scrolls the element into view and answers the viewport point at its center, or null when the element
 #   has no box or another element is on top of it there (its own labels excepted);
 # - "focus": focuses the element, with its text selected when the argument is true, and says whether it has focus;
 # - "box": the element's box in document coordinates, [left, top, width, height], without scrolling;

@@ -1166,7 +1166,7 @@ async def test_a_challenge_marked_429_creates_no_hold(tmp_path: Path, marker: tu
     assert gate.held == []
 
 
-async def test_no_gate_keeps_the_existing_behaviour(tmp_path: Path) -> None:
+async def test_no_gate_keeps_the_existing_behavior(tmp_path: Path) -> None:
     with plain_fixture_server() as origin:
         _in_turn(origin, "/limited", [(429, [("Retry-After", "1")], b"slow down"), (200, [], b"the page")])
         url = f"http://origin.test:{origin.port}/limited"
@@ -1189,7 +1189,7 @@ async def test_a_real_hold_from_a_retry_does_not_delay_that_retry(tmp_path: Path
     assert result.value.retrieval_conditions == ("retried:1",)
 
 
-async def test_a_call_cancelled_while_waiting_for_a_hold_returns_at_once_without_a_request(tmp_path: Path) -> None:
+async def test_a_call_canceled_while_waiting_for_a_hold_returns_at_once_without_a_request(tmp_path: Path) -> None:
     gate = OriginHolds(max_hold_ms=600_000, max_entries=16)
     cancellation = Cancel()
     with plain_fixture_server() as origin:

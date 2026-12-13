@@ -473,7 +473,7 @@ class _Traversal:
         elif start_unread:
             description = "The starting page could not be acquired, so none of its links were read."
         elif "cancelled" in reasons:
-            description = "The traversal was cancelled before it visited every link."
+            description = "The traversal was canceled before it visited every link."
         elif "deadline" in reasons:
             description = "The traversal reached its deadline before it visited every link."
         elif "budget" in reasons:

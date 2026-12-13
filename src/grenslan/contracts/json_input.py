@@ -2,7 +2,7 @@
 
 Standard ``json.loads`` silently keeps the last of duplicated keys and accepts
 ``NaN`` and ``Infinity``. A request whose meaning depends on which duplicate a
-component honours is ambiguous, so both are rejected here, along with
+component honors is ambiguous, so both are rejected here, along with
 non-object bodies, invalid UTF-8, a byte-order mark, trailing data, oversized
 bodies and excessive nesting. Error reasons never quote the body.
 """

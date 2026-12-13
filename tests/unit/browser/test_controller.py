@@ -1145,7 +1145,7 @@ async def test_a_title_session_that_fails_before_the_read_is_still_a_title_sessi
 @pytest.mark.gate("R-G06")
 @pytest.mark.parametrize("stopped_by", ["cancellation", "crash"])
 async def test_a_title_read_stopped_by_a_cancellation_or_a_crash_detaches_its_session(stopped_by: str) -> None:
-    """A navigation cancelled, or whose renderer crashes, while the title is read answers at once, and the title
+    """A navigation canceled, or whose renderer crashes, while the title is read answers at once, and the title
     read's CDP session is still detached."""
     controller, browser = await attached()
     page = await first_page(controller, browser)
@@ -1653,7 +1653,7 @@ async def test_a_page_already_open_in_the_context_is_adopted_rather_than_duplica
 
 
 @pytest.mark.gate("R-G06")
-async def test_a_cancellation_during_the_load_answers_cancelled_long_before_the_deadline() -> None:
+async def test_a_cancellation_during_the_load_answers_canceled_long_before_the_deadline() -> None:
     controller, browser = await attached()
     page = await first_page(controller, browser)
     page.hold = asyncio.Event()
@@ -1667,7 +1667,7 @@ async def test_a_cancellation_during_the_load_answers_cancelled_long_before_the_
     stop.cancel()
     result = await asyncio.wait_for(navigating, 5)
     assert (result.outcome, result.value, codes(result)) == ("cancelled", None, ["cancelled"])
-    assert result.issues[0].message == "the navigation was cancelled"
+    assert result.issues[0].message == "the navigation was canceled"
     assert time.monotonic() - began < 5
     assert (page.listeners["request"], page.listeners["framenavigated"]) == ([], [])
     # The page stays the session's page and serves the next navigation.
@@ -1677,7 +1677,7 @@ async def test_a_cancellation_during_the_load_answers_cancelled_long_before_the_
     assert browser.contexts[0].pages == [page]
 
 
-async def test_a_navigation_already_cancelled_does_not_load() -> None:
+async def test_a_navigation_already_canceled_does_not_load() -> None:
     controller, browser = await attached()
     page = await first_page(controller, browser)
     stop = Cancel()
@@ -1864,7 +1864,7 @@ async def test_a_failed_navigation_drops_the_observed_handles() -> None:
     assert controller._elements.get("h1", {}) == {}
 
 
-async def test_a_cancelled_navigation_drops_the_observed_handles() -> None:
+async def test_a_canceled_navigation_drops_the_observed_handles() -> None:
     controller, browser = await attached()
     page = await first_page(controller, browser)
     await controller.observe(observation(), execution())
@@ -2091,7 +2091,7 @@ async def test_a_popup_is_reported_by_the_next_observation() -> None:
     assert result.value.page.complete is False
 
 
-async def test_a_cancellation_during_observe_answers_cancelled() -> None:
+async def test_a_cancellation_during_observe_answers_canceled() -> None:
     controller, browser = await attached()
     page = await first_page(controller, browser)
     page.cdp_hang = "Runtime.getProperties"
@@ -2107,12 +2107,12 @@ async def test_a_cancellation_during_observe_answers_cancelled() -> None:
     result = await asyncio.wait_for(observing, 5)
 
     assert (result.outcome, result.value, codes(result)) == ("cancelled", None, ["cancelled"])
-    assert result.issues[0].message == "the observation was cancelled"
+    assert result.issues[0].message == "the observation was canceled"
     assert page.cdp_sessions[0].detached is True
     assert ("Runtime.releaseObjectGroup", {"objectGroup": "grenslan-observe"}) in page.cdp_sessions[0].sent
 
 
-async def test_an_observation_already_cancelled_does_not_extract() -> None:
+async def test_an_observation_already_canceled_does_not_extract() -> None:
     controller, browser = await attached()
     page = await first_page(controller, browser)
     stop = Cancel()
@@ -3141,7 +3141,7 @@ async def test_a_download_after_the_action_is_reported_by_the_next_observation()
     observed = await controller.observe(observation(("text",)), execution())
     await controller._downloads["h1"].settle()
 
-    assert late.cancelled
+    assert late.canceled
     assert late.deleted
     late_issues = [issue for issue in observed.issues if issue.code == "access_restricted"]
     assert [issue.message for issue in late_issues] == [
@@ -3168,7 +3168,7 @@ async def test_detach_waits_for_the_background_release_of_its_downloads() -> Non
 
     await controller.detach("h1", CONTEXT)
 
-    assert late.cancelled
+    assert late.canceled
     assert late.deleted
 
 
@@ -3180,7 +3180,7 @@ async def test_settle_waits_for_the_background_release_of_an_attached_handle_s_d
 
     await controller.settle()
 
-    assert late.cancelled
+    assert late.canceled
     assert late.deleted
 
 
@@ -3284,7 +3284,7 @@ async def test_a_download_not_finished_by_the_call_deadline_makes_the_action_par
     assert "timeout" in codes(result)
     assert result.value is not None
     assert result.value.page.downloads == ()
-    assert download.cancelled
+    assert download.canceled
     assert download.deleted
 
 
@@ -3359,7 +3359,7 @@ async def test_a_refused_navigation_with_a_page_generated_download_is_still_refu
     assert codes(result) == ["access_restricted", "retrieval_failed"]
     assert "not kept" in result.issues[1].message
     assert staging.staged == []
-    assert blob.cancelled
+    assert blob.canceled
     assert blob.deleted
 
 

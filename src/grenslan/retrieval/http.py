@@ -344,7 +344,7 @@ class DirectHttpProvider:
             _logger.info("direct retrieval of %s refused: %s", redact_url(request.url), refusal.issues[0].code)
             return refusal
         if context.cancellation.requested():
-            return _failed("cancelled", "cancelled", "the retrieval was cancelled")
+            return _failed("cancelled", "cancelled", "the retrieval was canceled")
         result: ProviderResult[RetrievalResult] | None = None
         async with anyio.create_task_group() as group:
 
@@ -356,8 +356,8 @@ class DirectHttpProvider:
             result = await self._attempts(request, context)
             group.cancel_scope.cancel()
         if result is None:
-            _logger.info("direct retrieval of %s cancelled", redact_url(request.url))
-            return _failed("cancelled", "cancelled", "the retrieval was cancelled")
+            _logger.info("direct retrieval of %s canceled", redact_url(request.url))
+            return _failed("cancelled", "cancelled", "the retrieval was canceled")
         return result
 
     def _refusal(self, request: RetrievalRequest) -> ProviderResult[RetrievalResult] | None:

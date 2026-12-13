@@ -1,4 +1,4 @@
-"""Shared behaviour of the specialized discovery adapters (PC-019).
+"""Shared behavior of the specialized discovery adapters (PC-019).
 
 The arXiv, Crossref, PubMed, OpenAlex and GitHub adapters are each a
 ``SearchProvider`` over one hosted API. What they share lives here:
@@ -584,16 +584,16 @@ class ApiSearchProvider:
                 ApiFailure("timeout", "the request deadline has passed", retryable=True, outcome="timed_out")
             )
         if context.cancellation.requested():
-            return _failed(ApiFailure("cancelled", "the request was cancelled", outcome="cancelled"))
+            return _failed(ApiFailure("cancelled", "the request was canceled", outcome="cancelled"))
         found: tuple[list[Discovery], list[ConstraintDisposition], str | None, tuple[Issue, ...]] | None = None
         failure: ApiFailure | None = None
-        cancelled = False
+        canceled = False
         async with anyio.create_task_group() as tasks:
 
             async def watch() -> None:
-                nonlocal cancelled
+                nonlocal canceled
                 await context.cancellation.wait()
-                cancelled = True
+                canceled = True
                 tasks.cancel_scope.cancel()
 
             async def run() -> None:
@@ -609,8 +609,8 @@ class ApiSearchProvider:
             tasks.start_soon(run)
         if failure is not None:
             return _failed(failure)
-        if cancelled:
-            return _failed(ApiFailure("cancelled", "the request was cancelled", outcome="cancelled"))
+        if canceled:
+            return _failed(ApiFailure("cancelled", "the request was canceled", outcome="cancelled"))
         if found is None:
             return _failed(
                 ApiFailure("timeout", "the provider did not respond in time", retryable=True, outcome="timed_out")

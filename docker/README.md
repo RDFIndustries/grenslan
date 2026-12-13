@@ -191,7 +191,7 @@ Then copy `out/rules.json` into `/srv/grenslan/tracker-rules/` on the restricted
 
 In Kubernetes, the CronJob runs the update inside a running Grenslan pod with `kubectl exec`, then signals each pod. This assumes:
 - the Grenslan Deployment mounts a PersistentVolumeClaim at `/var/lib/grenslan/tracker-rules`, with `securityContext.fsGroup: 10001` so it is writable;
-- the pods are labelled `app.kubernetes.io/name: grenslan`, and the container is named `grenslan`;
+- the pods are labeled `app.kubernetes.io/name: grenslan`, and the container is named `grenslan`;
 - the steps in "Setup" were done once (`kubectl exec` instead of `docker exec`).
 
 With more than one replica, the claim must be `ReadWriteMany`, so that every pod reads the same file.
@@ -298,6 +298,6 @@ The test starts the image with a throwaway certificate A mounted, replaces the m
 
 ## Source and notices
 
-Grenslan's licence and every third-party notice are in `/usr/share/doc/grenslan/`. `NOTICE.md` there gives the layout. SearXNG's complete source is in `/opt/grenslan/searxng/src`.
+Grenslan's license and every third-party notice are in `/usr/share/doc/grenslan/`. `NOTICE.md` there gives the layout. SearXNG's complete source is in `/opt/grenslan/searxng/src`.
 
 This image is built locally from the repository. When a built image is distributed, its distributor must also make the source of the bundled components available (see the README's License section and `docs/implementation/DEPENDENCIES.md`). `packaging/searxng/fetch-sources.sh` assembles it.

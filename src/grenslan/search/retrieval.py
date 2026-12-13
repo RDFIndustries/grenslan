@@ -289,7 +289,7 @@ _WHY: Mapping[Stop, tuple[IssueCode, str]] = {
     ),
     "deadline": (IssueCode.TIMEOUT, "the deadline came first"),
     "budget": (IssueCode.RESOURCE_LIMIT, "the download allowance ran out"),
-    "cancelled": (IssueCode.CANCELLED, "the search was stopped"),
+    "cancelled": (IssueCode.CANCELED, "the search was stopped"),
 }
 
 

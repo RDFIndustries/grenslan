@@ -451,7 +451,7 @@ def test_the_shared_budget_stops_the_second_file() -> None:
 
 
 def test_a_slow_download_past_the_deadline_is_discarded() -> None:
-    """A download still arriving at the call's deadline is cancelled and discarded with ``timeout`` (T-439)."""
+    """A download still arriving at the call's deadline is canceled and discarded with ``timeout`` (T-439)."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         lab_with_downloads(lab)
@@ -501,8 +501,8 @@ def test_a_dropped_download_is_discarded() -> None:
     assert result["empty"] is True
 
 
-def test_a_cancelled_call_releases_its_download() -> None:
-    """A call cancelled while its download arrives answers ``cancelled``, keeps nothing and leaves no file; the
+def test_a_canceled_call_releases_its_download() -> None:
+    """A call canceled while its download arrives answers ``cancelled``, keeps nothing and leaves no file; the
     session then loads the next page (T-439)."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:

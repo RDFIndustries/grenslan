@@ -4,7 +4,7 @@ Startup builds credentials, issuers, ingress policy, the exposure profile and
 the security log from a :class:`ServiceConfig`. ``SIGHUP`` re-reads the
 service file and its key-set files through :class:`AccessReloader`: if
 everything validates, consumer credentials and OAuth issuers are replaced and
-only work whose grant was removed or changed is cancelled; if anything fails,
+only work whose grant was removed or changed is canceled; if anything fails,
 nothing changes. Every other setting needs a restart, and a change to one is
 logged rather than applied.
 """

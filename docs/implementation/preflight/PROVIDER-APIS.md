@@ -523,7 +523,7 @@
   - NCBI: 3/s or 10/s.
   - Crossref: 1/s and concurrency 1 for public list queries; 3/s and 3 concurrent when polite.
 - Attribution or notice obligations:
-  - arXiv: requested acknowledgement statement.
+  - arXiv: requested acknowledgment statement.
   - NCBI: disclaimer must be evident.
   - NLM: acknowledgment requested.
   - OpenAlex: CC0, with a citation suggestion on the help site.
@@ -536,5 +536,5 @@
 3. arXiv: whether 429/503 or `Retry-After` is returned on overload. Whether delivering or caching arXiv PDFs for consumers is permitted, since the ToU forbids serving e-prints.
 4. Crossref: whether `Retry-After` is sent. Whether the README's sort-value list and `sample` maximum of 100 are still current, since that doc is deprecated and Swagger defers. No named metadata license (only "almost none ... subject to copyright").
 5. NCBI: the HTTP status and `Retry-After` behavior on rate-limit errors. PubMed XML/JSON field mapping (not verified against the DTD). Doc pages are captcha-gated for non-browser clients.
-6. OpenAlex: pricing is new (2026) and changing quickly (per-second limits cut on 2026-06-27; new-account pacing from 2026-11-03). Re-verify before release. Citation-boosted `relevance_score`: decided by the maintainer on 2026-11-26 to pass OpenAlex's own order through unchanged and labelled, never enable `rerank`, and add no Grenslan-side weighting (FOUNDATION-VALIDATION.md Section 4.9). The maintainer may revisit the citation boost.
+6. OpenAlex: pricing is new (2026) and changing quickly (per-second limits cut on 2026-06-27; new-account pacing from 2026-11-03). Re-verify before release. Citation-boosted `relevance_score`: decided by the maintainer on 2026-11-26 to pass OpenAlex's own order through unchanged and labeled, never enable `rerank`, and add no Grenslan-side weighting (FOUNDATION-VALIDATION.md Section 4.9). The maintainer may revisit the citation boost.
 7. GitHub: the API ToS and acceptable-use terms were not read. The anonymous live `code_search` bucket (limit 60) conflicts with the documented auth requirement.

@@ -33,7 +33,7 @@ title = "Missing/invalid/revoked bearer denied; forged app namespace or model ar
 t_refs = ["T-419", "T-422", "T-491"]
 
 [F-G05]
-title = "Concurrent three applications and multiple users/agents with identical names; private searches, cursors, cache, operations/results/status/cancel remain isolated, ID guessing denied without unrelated existence disclosure; revoke one active credential without cancelling other work"
+title = "Concurrent three applications and multiple users/agents with identical names; private searches, cursors, cache, operations/results/status/cancel remain isolated, ID guessing denied without unrelated existence disclosure; revoke one active credential without canceling other work"
 t_refs = ["T-420–422 (foundation objects)", "T-437", "T-443", "T-490 (scope portion)", "T-492"]
 
 [F-G06]
@@ -95,7 +95,7 @@ command = ["docker/smoke-test.sh", "grenslan:gate"]
 precondition = "docker-image"
 
 [F-G18]
-title = "Sync and async search accepted/complete/partial/failed/cancelled/timed_out states, authorized results; disconnect cancellation, restart expiry/interruption, resource cleanup; no durable replay"
+title = "Sync and async search accepted/complete/partial/failed/canceled/timed_out states, authorized results; disconnect cancellation, restart expiry/interruption, resource cleanup; no durable replay"
 t_refs = ["T-443–445 (search portion)", "T-436 (foundation config portion)"]
 
 [F-G19]
@@ -288,8 +288,8 @@ test = "tests/unit/packaging/test_notices.py::test_compiled_code_not_listed_anyw
 asserts = "compiled code without a notice is reported, not accepted"
 
 [[F-G19.negative]]
-test = "tests/unit/packaging/test_notices.py::test_packages_without_licence_files_are_reported"
-asserts = "a package without licence files is reported"
+test = "tests/unit/packaging/test_notices.py::test_packages_without_license_files_are_reported"
+asserts = "a package without license files is reported"
 
 [[F-G20.negative]]
 test = "tests/integration/gates/test_independent_client.py::test_the_independent_client_imports_nothing_from_grenslan"

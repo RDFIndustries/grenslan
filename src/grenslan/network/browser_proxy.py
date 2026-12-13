@@ -180,23 +180,23 @@ def _is_websocket_upgrade(head: bytes) -> bool:
     )
 
 
-def _tunnel_scheme(data: bytes) -> Scheme | Literal["unrecognised"] | None:
+def _tunnel_scheme(data: bytes) -> Scheme | Literal["unrecognized"] | None:
     """What the first bytes of a tunnel carry, or None while more bytes are needed."""
     if not data:
         return None
     if data[0] == 0x16:
         if len(data) < 2:
             return None
-        return "https" if data[1] == 0x03 else "unrecognised"
+        return "https" if data[1] == 0x03 else "unrecognized"
     prefix = min(len(data), len(UPGRADE_PREFIX))
     if data[:prefix] != UPGRADE_PREFIX[:prefix]:
-        return "unrecognised"
+        return "unrecognized"
     head, separator, _ = data.partition(b"\r\n\r\n")
     if not separator:
-        return "unrecognised" if len(data) > MAX_HEAD_BYTES else None
+        return "unrecognized" if len(data) > MAX_HEAD_BYTES else None
     if len(head) > MAX_HEAD_BYTES:
-        return "unrecognised"
-    return "http" if _is_websocket_upgrade(head) else "unrecognised"
+        return "unrecognized"
+    return "http" if _is_websocket_upgrade(head) else "unrecognized"
 
 
 class BrowserEgressProxy(EgressProxy):
@@ -377,8 +377,8 @@ class BrowserEgressProxy(EgressProxy):
             raise _Refused(403)
         await client.send(b"HTTP/1.1 200 Connection established\r\n\r\n")
         scheme, data = await self._classify(client, rest)
-        if scheme is None or scheme == "unrecognised":
-            reason = "no recognisable request within the idle timeout" if scheme is None else "unrecognised bytes"
+        if scheme is None or scheme == "unrecognized":
+            reason = "no recognizable request within the idle timeout" if scheme is None else "unrecognized bytes"
             self._log_refusal("unknown", host, port, reason)
             return
         if not self._allowed(scheme, host, port):
@@ -475,8 +475,8 @@ class BrowserEgressProxy(EgressProxy):
 
     async def _classify(
         self, client: SocketStream, data: bytes
-    ) -> tuple[Scheme | Literal["unrecognised"] | None, bytes]:
-        """Read until the tunnel's first bytes are recognisable; None if the client stays silent."""
+    ) -> tuple[Scheme | Literal["unrecognized"] | None, bytes]:
+        """Read until the tunnel's first bytes are recognizable; None if the client stays silent."""
         try:
             with anyio.fail_after(self._idle_timeout):
                 while (scheme := _tunnel_scheme(data)) is None:

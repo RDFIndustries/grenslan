@@ -1,4 +1,4 @@
-"""packaging/notices/notices.py: coverage checks for third-party notices, and licence copying."""
+"""packaging/notices/notices.py: coverage checks for third-party notices, and license copying."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def dist(
     version: str,
     *,
     compiled: bool = False,
-    licence: bool = True,
+    license: bool = True,
     crates: list[dict[str, object]] | None = None,
 ) -> Path:
     info = site / f"{name.replace('-', '_')}-{version}.dist-info"
@@ -45,9 +45,9 @@ def dist(
     if compiled:
         records.append(f"{name}/_core.cpython-312-x86_64-linux-gnu.so,,")
     (info / "RECORD").write_text("\n".join(records) + "\n", encoding="utf-8")
-    if licence:
+    if license:
         (info / "licenses").mkdir()
-        (info / "licenses" / "LICENSE").write_text(f"{name} licence\n", encoding="utf-8")
+        (info / "licenses" / "LICENSE").write_text(f"{name} license\n", encoding="utf-8")
     if crates is not None:
         (info / "sboms").mkdir()
         (info / "sboms" / "x.cyclonedx.json").write_text(json.dumps({"components": crates}), encoding="utf-8")
@@ -82,7 +82,7 @@ NATIVE = f"native  libz-1.0.tar.gz  {SHA}  https://example.org/libz-1.0.tar.gz  
 
 
 def crate_entry(name: str, version: str, used_by: str) -> str:
-    return f"\n{'=' * 78}\ncrate: {name} {version}\ndeclared licence: MIT\nused by: {used_by}\n"
+    return f"\n{'=' * 78}\ncrate: {name} {version}\ndeclared license: MIT\nused by: {used_by}\n"
 
 
 @pytest.fixture
@@ -124,7 +124,7 @@ def test_a_version_change_of_an_embedding_wheel_is_reported(tmp_path: Path, site
     assert "native.lock: libz-1.0.tar.gz names wrapz==2.0, which is not installed" in problems
 
 
-def test_a_missing_native_licence_file_is_reported(tmp_path: Path, site: Path) -> None:
+def test_a_missing_native_license_file_is_reported(tmp_path: Path, site: Path) -> None:
     dist(site, "wrapz", "2.0", compiled=True)
     assert notices.check([site], notices_dir(tmp_path, NATIVE)) == ["native/libz-1.0.tar.gz/LICENSE is missing"]
 
@@ -149,14 +149,14 @@ def test_stale_own_code_entries_are_reported(tmp_path: Path, site: Path) -> None
     ]
 
 
-def test_packages_without_licence_files_are_reported(tmp_path: Path, site: Path) -> None:
-    dist(site, "bare", "1.0", licence=False)
-    assert notices.check([site], notices_dir(tmp_path, "")) == ["bare==1.0: no licence file in bare-1.0.dist-info"]
+def test_packages_without_license_files_are_reported(tmp_path: Path, site: Path) -> None:
+    dist(site, "bare", "1.0", license=False)
+    assert notices.check([site], notices_dir(tmp_path, "")) == ["bare==1.0: no license file in bare-1.0.dist-info"]
     with pytest.raises(notices.NoticeError, match=r"bare==1\.0"):
         notices.copy_python(site, tmp_path / "out")
 
 
-def test_copy_python_keeps_each_packages_licence_files(tmp_path: Path, site: Path) -> None:
+def test_copy_python_keeps_each_packages_license_files(tmp_path: Path, site: Path) -> None:
     info = dist(site, "Some_Package", "1.2")
     (info / "licenses" / "NOTICE").write_text("notice\n", encoding="utf-8")
     (info / "AUTHORS.rst").write_text("authors\n", encoding="utf-8")
@@ -184,7 +184,7 @@ def test_malformed_lock_lines_are_refused(tmp_path: Path, line: str) -> None:
 
 def test_sbom_purls_are_classified() -> None:
     registry = notices._crate(crate("serde", "1.0.0") | {"hashes": [{"alg": "SHA-256", "content": SHA}]})
-    assert (registry.kind, registry.sha256, registry.licence) == ("registry", SHA, "MIT")
+    assert (registry.kind, registry.sha256, registry.license) == ("registry", SHA, "MIT")
     commit = "0123456789abcdef0123456789abcdef01234567"
     git = notices._crate(crate("tls", "0.1.0", f"?vcs_url=git%2Bhttps://github.com/owner/tls.git%40{commit}"))
     assert (git.kind, git.git) == ("git", ("owner", "tls", commit))

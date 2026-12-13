@@ -60,7 +60,7 @@ async def _staged(request: RetrievalRequest, context: ProviderExecutionContext) 
 
 
 async def _run(
-    behaviour: Any,
+    behavior: Any,
     tmp_path: Path,
     *,
     timeout: float = 5.0,
@@ -69,7 +69,7 @@ async def _run(
     request: RetrievalRequest | None = None,
     **options: Any,
 ) -> tuple[RetrievalAnswer, InvocationBudget]:
-    providers = await retrieval_providers({"direct": behaviour}, timeout_ms=timeout_ms)
+    providers = await retrieval_providers({"direct": behavior}, timeout_ms=timeout_ms)
     budget = InvocationBudget(deadline=time.monotonic() + 60, download_bytes=download_bytes, output_bytes=1000)
     handle = LEDGER.open(budget)
     invocation = Invocation(request_id="req_1", tool="web_open", arguments={}, context=CALLER)
@@ -353,13 +353,11 @@ class _Gate:
 async def test_the_origin_gate_reaches_the_provider_context(tmp_path: Path) -> None:
     seen: list[Any] = []
 
-    async def behaviour(
-        request: RetrievalRequest, context: ProviderExecutionContext
-    ) -> ProviderResult[RetrievalResult]:
+    async def behavior(request: RetrievalRequest, context: ProviderExecutionContext) -> ProviderResult[RetrievalResult]:
         seen.append(context.origin_gate)
         return await _staged(request, context)
 
     gate = _Gate()
-    await _run(behaviour, tmp_path, origin_gate=gate)
-    await _run(behaviour, tmp_path)
+    await _run(behavior, tmp_path, origin_gate=gate)
+    await _run(behavior, tmp_path)
     assert seen == [gate, None]

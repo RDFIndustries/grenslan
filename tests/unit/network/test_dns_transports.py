@@ -216,14 +216,14 @@ async def test_doh_with_wrong_identity_is_a_tls_failure(tls: Tls) -> None:
     assert server.log.names == []
 
 
-@pytest.mark.parametrize("behaviour", ["redirect", "oversize", "wrong_type", "status_500"])
-async def test_doh_misbehaviour_is_unresolved(tls: Tls, behaviour: str) -> None:
+@pytest.mark.parametrize("behavior", ["redirect", "oversize", "wrong_type", "status_500"])
+async def test_doh_misbehavior_is_unresolved(tls: Tls, behavior: str) -> None:
     target = await doh_server(LOOPBACK, ZONE, tls.server_context(tls.good))
     server = await doh_server(
         LOOPBACK,
         ZONE,
         tls.server_context(tls.good),
-        behaviour=behaviour,
+        behavior=behavior,
         redirect_to=f"https://doh.test:{target.port}/dns-query",
     )
     transport = transport_for(

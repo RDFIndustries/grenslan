@@ -4,7 +4,7 @@ Each launch starts a fresh ``BrowserWorker`` and keeps it under the handle the
 caller chose; nothing is shared between handles and a lost browser is never
 relaunched. A worker's own startup timeout is cut to what is left of the
 caller's deadline, and the deadline and the caller's cancellation are also
-enforced around the start, so a start that hangs or is cancelled is stopped
+enforced around the start, so a start that hangs or is canceled is stopped
 before ``launch`` returns.
 
 Playwright and the worker module are imported only when a worker is
@@ -78,18 +78,18 @@ def _issue_result(outcome: Outcome, code: IssueCode, message: str) -> ProviderRe
 
 
 async def _stop_shielded(worker: WorkerLike) -> None:
-    """Run ``worker.stop()`` to completion even if this task is cancelled meanwhile; then re-raise that."""
+    """Run ``worker.stop()`` to completion even if this task is canceled meanwhile; then re-raise that."""
     stopping = asyncio.ensure_future(worker.stop())
-    cancelled = False
+    canceled = False
     while not stopping.done():
         try:
             await asyncio.shield(stopping)
         except asyncio.CancelledError:
-            cancelled = True
+            canceled = True
         except Exception:
             logger.exception("a browser worker failed to stop")
             break
-    if cancelled:
+    if canceled:
         raise asyncio.CancelledError
 
 
@@ -144,14 +144,14 @@ class ChromiumEngine:
     async def launch_within(
         self, request: EngineLaunch, deadline_monotonic: float, cancellation: Cancellation
     ) -> ProviderResult[EngineHandle]:
-        """Start a worker for ``request.worker_handle`` before the deadline, unless cancelled first."""
+        """Start a worker for ``request.worker_handle`` before the deadline, unless canceled first."""
         handle = request.worker_handle
         if self._closed:
             return _issue_result("failed", "provider_unavailable", "the browser engine has been shut down")
         if handle in self._sessions or handle in self._starting:
             return _issue_result("failed", "conflict", "the engine handle is already in use")
         if cancellation.requested():
-            return _issue_result("cancelled", "cancelled", "the browser launch was cancelled")
+            return _issue_result("cancelled", "cancelled", "the browser launch was canceled")
         remaining = deadline_monotonic - time.monotonic()
         if remaining <= 0:
             return _issue_result("timed_out", "timeout", "the deadline passed before the browser worker was started")
@@ -180,21 +180,21 @@ class ChromiumEngine:
         from grenslan.browser.worker import BrowserWorkerUnavailable
 
         starting = asyncio.ensure_future(worker.start())
-        cancelled = asyncio.ensure_future(cancellation.wait())
+        canceled = asyncio.ensure_future(cancellation.wait())
         terminated = asyncio.ensure_future(terminate.wait())
         try:
             await asyncio.wait(
-                {starting, cancelled, terminated},
+                {starting, canceled, terminated},
                 timeout=deadline - time.monotonic(),
                 return_when=asyncio.FIRST_COMPLETED,
             )
         finally:
-            cancelled.cancel()
+            canceled.cancel()
             terminated.cancel()
             interrupted = not starting.done()
             if interrupted:
                 starting.cancel()
-            await asyncio.gather(starting, cancelled, terminated, return_exceptions=True)
+            await asyncio.gather(starting, canceled, terminated, return_exceptions=True)
 
         # A terminate request wins over everything else: the caller has already been promised the stop.
         if terminate.is_set():
@@ -203,7 +203,7 @@ class ChromiumEngine:
         if interrupted:
             await _stop_shielded(worker)
             if cancellation.requested():
-                return _issue_result("cancelled", "cancelled", "the browser launch was cancelled")
+                return _issue_result("cancelled", "cancelled", "the browser launch was canceled")
             return _issue_result("timed_out", "timeout", "the browser worker did not start before the deadline")
         try:
             browser = starting.result()
@@ -214,7 +214,7 @@ class ChromiumEngine:
             return _issue_result("failed", "provider_unavailable", str(error))
         if cancellation.requested():
             await _stop_shielded(worker)
-            return _issue_result("cancelled", "cancelled", "the browser launch was cancelled")
+            return _issue_result("cancelled", "cancelled", "the browser launch was canceled")
 
         session = _Session(worker, browser)
         self._sessions[handle] = session
@@ -256,18 +256,18 @@ class ChromiumEngine:
             starting.terminate.set()
         sessions, self._sessions = self._sessions, {}
         # Every stop and every launch's end is started before anything is awaited, and the wait outlasts the
-        # caller's cancellation, so a cancelled terminate_all still stops every worker before it re-raises.
+        # caller's cancellation, so a canceled terminate_all still stops every worker before it re-raises.
         waits: list[asyncio.Future[Any]] = [
             asyncio.ensure_future(_stop_shielded(session.worker)) for session in sessions.values()
         ]
         waits += [asyncio.ensure_future(starting.ended.wait()) for starting in launches]
-        cancelled = False
+        canceled = False
         while not all(wait.done() for wait in waits):
             try:
                 await asyncio.shield(asyncio.gather(*waits, return_exceptions=True))
             except asyncio.CancelledError:
-                cancelled = True
-        if cancelled:
+                canceled = True
+        if canceled:
             raise asyncio.CancelledError
 
     def browser(self, handle: str) -> Browser:

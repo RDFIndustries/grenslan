@@ -500,7 +500,7 @@ async def test_a_failed_observe_after_staging_keeps_nothing(tmp_path: Path, monk
     assert answer.artifacts == ()
 
 
-async def test_a_cancelled_observe_after_staging_keeps_nothing(tmp_path: Path) -> None:
+async def test_a_canceled_observe_after_staging_keeps_nothing(tmp_path: Path) -> None:
     async with rig(tmp_path) as r:
         session_id = await r.open()
         r.fake.observe_gate = gate = asyncio.Event()
@@ -988,7 +988,7 @@ class _Waiting:
         self.closed = True
 
 
-async def test_a_screenshot_cancelled_while_its_head_is_read_closes_its_chunks(tmp_path: Path) -> None:
+async def test_a_screenshot_canceled_while_its_head_is_read_closes_its_chunks(tmp_path: Path) -> None:
     d = direct(tmp_path, frozenset({"screenshot"}))
     chunks = _Waiting()
     staging = asyncio.ensure_future(d.staging.stage(chunks, "image/png"))

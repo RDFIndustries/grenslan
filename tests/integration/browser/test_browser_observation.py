@@ -549,7 +549,7 @@ def test_a_page_whose_address_grew_to_sixty_four_mebi_characters_is_not_observed
     """After a navigation, the page pushes an address of 64 Mi characters. The observation answers a failed
     retrieval within a tenth of the deadline, because the address is longer than ``MAX_URL_CHARS``; the message
     does not carry it and no element handle is kept. Navigating away from that address may crash the page's
-    renderer; whether it does is Chromium's behaviour, which has changed between versions. The session's next navigation
+    renderer; whether it does is Chromium's behavior, which has changed between versions. The session's next navigation
     answers by what happened: when the renderer reported its ``crash`` event, that the browser was lost; when it did
     not, ``timed_out`` within that navigation's deadline, with the browser still connected. The address does reach
     the service through Playwright's own channel, which is a known limitation. The duration, the crash event and the
@@ -1110,7 +1110,7 @@ def test_a_page_with_only_hidden_frames_is_complete() -> None:
     assert "Hidden frame text" not in (result["observation"].text or "")
 
 
-def test_a_cross_site_frame_is_read_and_labelled() -> None:
+def test_a_cross_site_frame_is_read_and_labeled() -> None:
     body = (
         b"<!doctype html><title>top</title><body><h1>Top</h1><p>Top text</p>"
         + f'<iframe src="{FRAMES_ORIGIN}/consent" style="width:400px;height:200px"></iframe>'.encode()
@@ -1132,7 +1132,7 @@ def test_a_cross_site_frame_is_read_and_labelled() -> None:
     assert "Top text" in (result["observation"].text or "")
 
 
-def test_a_srcdoc_frame_is_labelled_with_the_parent_url_and_inline() -> None:
+def test_a_srcdoc_frame_is_labeled_with_the_parent_url_and_inline() -> None:
     body = b'<!doctype html><title>top</title><body><p>Top</p><iframe srcdoc="<p>Inline words</p>"></iframe></body>'
 
     async def scenario(lab: Lab) -> dict[str, Any]:
@@ -1197,7 +1197,7 @@ def test_frames_deeper_than_three_are_named() -> None:
 
 
 def test_a_frame_that_navigates_while_read_is_reported_unread_or_read_under_its_own_url() -> None:
-    """The frame keeps replacing its own document. Whatever the race, a frame's content is never labelled with an
+    """The frame keeps replacing its own document. Whatever the race, a frame's content is never labeled with an
     address other than the one of the document it was read from."""
     pages = {
         "/nav1": b"<!doctype html><p>First document</p><script>setTimeout(() => location.replace('/nav2'), 5)</script>",

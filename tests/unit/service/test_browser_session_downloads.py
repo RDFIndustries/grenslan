@@ -387,7 +387,7 @@ async def test_closing_the_session_mid_download_releases_everything(tmp_path: Pa
     assert answer.downloads == ()
 
 
-async def test_a_cancelled_call_releases_what_it_downloaded(tmp_path: Path) -> None:
+async def test_a_canceled_call_releases_what_it_downloaded(tmp_path: Path) -> None:
     async with rig(tmp_path) as r:
         session_id, page_state = await r.opened()
         r.fake.files = [b"%PDF-finished", b"%PDF-held"]

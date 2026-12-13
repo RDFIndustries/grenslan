@@ -1,4 +1,4 @@
-"""A synchronous call whose client disconnects is cancelled (EXECUTION-DESIGN.md E5, TC-050)."""
+"""A synchronous call whose client disconnects is canceled (EXECUTION-DESIGN.md E5, TC-050)."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ async def send_and_drop(server: RunningServer, path: str, body: bytes, extra: di
         await writer.wait_closed()
 
 
-async def signalled(server: RunningServer, index: int = 0) -> CancelReason | None:
+async def signaled(server: RunningServer, index: int = 0) -> CancelReason | None:
     for _ in range(200):
         if len(server.handler.calls) > index and server.handler.calls[index].cancellation.requested():
             return server.handler.calls[index].cancellation.reason
@@ -79,14 +79,14 @@ async def test_mcp_disconnect_cancels_search(material: TlsMaterial) -> None:
     async with running_server(material, gate=asyncio.Event()) as server:
         body, headers = mcp_call()
         await send_and_drop(server, "/mcp", body, headers)
-        assert await signalled(server) is CancelReason.DISCONNECTED
+        assert await signaled(server) is CancelReason.DISCONNECTED
 
 
 async def test_rest_disconnect_cancels_search_and_releases_its_slot(material: TlsMaterial) -> None:
     admission = Admission(max_concurrent=1, max_per_application=1, max_waiting=1)
     async with running_server(material, gate=asyncio.Event(), admission=admission) as server:
         await send_and_drop(server, "/api/v1/tools/web_search", json.dumps({"query": "q"}).encode(), {})
-        assert await signalled(server) is CancelReason.DISCONNECTED
+        assert await signaled(server) is CancelReason.DISCONNECTED
         for _ in range(200):
             if admission.running() == 0:
                 break

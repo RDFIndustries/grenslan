@@ -302,7 +302,7 @@ class WebSearchHandler:
             try:
                 answer = self._accept(provider_id, await provider.search(request, context))
             except anyio.get_cancelled_exc_class():
-                # The invocation is being cancelled: tell the provider before unwinding.
+                # The invocation is being canceled: tell the provider before unwinding.
                 cancellation.cancel()
                 raise
             except Exception as error:  # noqa: BLE001 - provider failures are contained, never surfaced raw
@@ -503,7 +503,7 @@ class WebSearchHandler:
             outcomes = {answer.outcome for answer in fetched}
             status = Status.FAILED
             if len(outcomes) == 1:
-                status = {"timed_out": Status.TIMED_OUT, "cancelled": Status.CANCELLED}.get(
+                status = {"timed_out": Status.TIMED_OUT, "cancelled": Status.CANCELED}.get(
                     outcomes.pop(), Status.FAILED
                 )
             return ToolOutcome(status, issues=issues)

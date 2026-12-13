@@ -348,7 +348,7 @@ async def test_deadline_mid_traversal_is_partial_with_unvisited_deadline(tmp_pat
     assert any(issue.code is IssueCode.TIMEOUT for issue in outcome.issues)
 
 
-async def test_cancel_mid_traversal_reports_cancelled_and_unvisited(tmp_path: Path) -> None:
+async def test_cancel_mid_traversal_reports_canceled_and_unvisited(tmp_path: Path) -> None:
     gate = asyncio.Event()
     pages: dict[str, bytes | Page] = {
         f"{ORIGIN}/start": article("Start.", ("/held", "Held"), ("/after", "After")),
@@ -359,9 +359,9 @@ async def test_cancel_mid_traversal_reports_cancelled_and_unvisited(tmp_path: Pa
         running = asyncio.create_task(traverse(handler, call))
         while f"{ORIGIN}/held" not in r.site.requested:
             await asyncio.sleep(0.005)
-        call.cancellation.cancel(CancelReason.CANCELLED)
+        call.cancellation.cancel(CancelReason.CANCELED)
         outcome = await running
-    assert outcome.status is Status.CANCELLED
+    assert outcome.status is Status.CANCELED
     assert urls(outcome) == [f"{ORIGIN}/start"]
     reasons = {entry["url"]: entry["reason"] for entry in result(outcome)["unvisited"]}
     assert reasons == {f"{ORIGIN}/held": "cancelled", f"{ORIGIN}/after": "cancelled"}

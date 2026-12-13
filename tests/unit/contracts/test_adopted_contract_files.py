@@ -1,7 +1,7 @@
 """Integrity checks on the adopted public contract files in docs/contracts/.
 
 These tests exercise the canonical registry as committed. They do not test
-service behaviour.
+service behavior.
 """
 
 from __future__ import annotations

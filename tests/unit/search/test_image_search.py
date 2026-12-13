@@ -18,7 +18,7 @@ from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
 from grenslan.service.profiles import profile_tools
 
-from fixture_providers import FixtureBehaviour, FixtureSet, fixture_config
+from fixture_providers import FixtureBehavior, FixtureSet, fixture_config
 from search_fixtures import searcher
 
 pytestmark = pytest.mark.gate("F-G07")
@@ -36,8 +36,8 @@ def img(rank: int, name: str, **fields: Any) -> Discovery:
     return Discovery(**values)
 
 
-async def images(behaviours: dict[str, FixtureBehaviour], **kwargs: Any) -> Any:
-    return await searcher(behaviours, tool="image_search", **kwargs)
+async def images(behaviors: dict[str, FixtureBehavior], **kwargs: Any) -> Any:
+    return await searcher(behaviors, tool="image_search", **kwargs)
 
 
 def image_urls(envelope: dict[str, Any]) -> list[str | None]:
@@ -63,7 +63,7 @@ async def test_image_records_carry_discovery_properties_only() -> None:
         upstream_engine="wikimedia",
         metadata=Metadata(description="Longer description"),
     )
-    search = await images({"alpha": FixtureBehaviour(results=(item,), categories=IMAGES)})
+    search = await images({"alpha": FixtureBehavior(results=(item,), categories=IMAGES)})
     envelope = await search()
     assert envelope["status"] == "completed"
     assert set(envelope["result"]) == {"results", "constraints", "freshness"}  # no ranking field for images
@@ -88,7 +88,7 @@ async def test_image_records_carry_discovery_properties_only() -> None:
 
 async def test_no_thumbnail_artifact_is_claimed_and_nothing_is_fetched() -> None:
     search = await images(
-        {"alpha": FixtureBehaviour(results=(img(1, "a", thumbnail_url="https://cdn.test/t.jpg"),), categories=IMAGES)}
+        {"alpha": FixtureBehavior(results=(img(1, "a", thumbnail_url="https://cdn.test/t.jpg"),), categories=IMAGES)}
     )
     result = (await search())["result"]["results"][0]
     assert "thumbnail" not in result
@@ -98,7 +98,7 @@ async def test_no_thumbnail_artifact_is_claimed_and_nothing_is_fetched() -> None
 
 async def test_the_provider_snippet_serves_as_the_description_when_there_is_none() -> None:
     search = await images(
-        {"alpha": FixtureBehaviour(results=(img(1, "a", snippet="from the engine"),), categories=IMAGES)}
+        {"alpha": FixtureBehavior(results=(img(1, "a", snippet="from the engine"),), categories=IMAGES)}
     )
     assert (await search())["result"]["results"][0]["description"] == "from the engine"
 
@@ -120,7 +120,7 @@ async def test_records_keep_whatever_valid_location_and_dimensions_exist(
     fields: dict[str, Any], expected: dict[str, Any]
 ) -> None:
     item = img(1, "a", **fields)
-    search = await images({"alpha": FixtureBehaviour(results=(item,), categories=IMAGES)})
+    search = await images({"alpha": FixtureBehavior(results=(item,), categories=IMAGES)})
     record = (await search())["result"]["results"][0]
     for name, value in expected.items():
         assert record[name] == value
@@ -134,14 +134,14 @@ async def test_results_without_any_usable_url_are_dropped() -> None:
         img(2, "b", image_url=None, source_page_url="https://user:pw@site.test/b"),
         img(3, "c"),
     )
-    search = await images({"alpha": FixtureBehaviour(results=unusable, categories=IMAGES)})
+    search = await images({"alpha": FixtureBehavior(results=unusable, categories=IMAGES)})
     assert image_urls(await search()) == ["https://cdn.test/c.jpg"]
 
 
 @pytest.mark.gate("F-G08")
 async def test_the_same_image_from_two_providers_is_merged_by_image_url() -> None:
-    alpha = FixtureBehaviour(results=(img(1, "a"), img(2, "b")), categories=IMAGES)
-    beta = FixtureBehaviour(results=(img(1, "a", source_page_url="https://elsewhere.test/a"),), categories=IMAGES)
+    alpha = FixtureBehavior(results=(img(1, "a"), img(2, "b")), categories=IMAGES)
+    beta = FixtureBehavior(results=(img(1, "a", source_page_url="https://elsewhere.test/a"),), categories=IMAGES)
     envelope = await (await images({"alpha": alpha, "beta": beta}))()
     first = envelope["result"]["results"][0]
     assert first["image_url"] == "https://cdn.test/a.jpg"
@@ -153,12 +153,12 @@ async def test_the_same_image_from_two_providers_is_merged_by_image_url() -> Non
 
 async def test_only_providers_declaring_images_are_searched() -> None:
     search = await images(
-        {"alpha": FixtureBehaviour(results=(img(1, "a"),)), "beta": FixtureBehaviour(categories=IMAGES)}
+        {"alpha": FixtureBehavior(results=(img(1, "a"),)), "beta": FixtureBehavior(categories=IMAGES)}
     )
     envelope = await search()
     assert envelope["status"] == "completed"
     assert search.calls["alpha"].requests == []
-    general_only = await images({"alpha": FixtureBehaviour(results=(img(1, "a"),))})
+    general_only = await images({"alpha": FixtureBehavior(results=(img(1, "a"),))})
     failed = await general_only()
     assert failed["status"] == "failed"
     assert failed["issues"] == [
@@ -172,7 +172,7 @@ async def test_domains_match_the_image_or_its_source_page_host() -> None:
         img(2, "b"),
         img(3, "c", image_url="https://cdn.test/c.jpg", source_page_url="https://blocked.test/c"),
     )
-    search = await images({"alpha": FixtureBehaviour(results=items, categories=IMAGES)})
+    search = await images({"alpha": FixtureBehavior(results=items, categories=IMAGES)})
     included = await search(include_domains=["wikipedia.test", "cdn.test"])
     assert image_urls(included) == [
         "https://upload.wikimedia.test/a.jpg",
@@ -191,7 +191,7 @@ async def test_minimum_sizes_are_applied_locally_and_unknown_sizes_are_kept() ->
         img(3, "unknown"),
         img(4, "short", width=2000, height=100),
     )
-    search = await images({"alpha": FixtureBehaviour(results=items, categories=IMAGES)})
+    search = await images({"alpha": FixtureBehavior(results=items, categories=IMAGES)})
     envelope = await search(min_width=1000, min_height=1000)
     assert image_urls(envelope) == ["https://cdn.test/big.jpg", "https://cdn.test/unknown.jpg"]
     for name in ("min_width", "min_height"):
@@ -202,19 +202,19 @@ async def test_minimum_sizes_are_applied_locally_and_unknown_sizes_are_kept() ->
 
 
 async def test_a_minimum_size_over_known_sizes_is_locally_applied() -> None:
-    search = await images({"alpha": FixtureBehaviour(results=(img(1, "a", width=500, height=10),), categories=IMAGES)})
+    search = await images({"alpha": FixtureBehavior(results=(img(1, "a", width=500, height=10),), categories=IMAGES)})
     envelope = await search(min_width=100)
     assert local(envelope, "min_width")["status"] == "locally_applied"
     assert [c["name"] for c in envelope["result"]["constraints"] if "provider" not in c] == ["min_width"]
 
 
 async def test_unreported_image_constraints_are_unsupported_for_the_provider() -> None:
-    behaviour = FixtureBehaviour(
+    behavior = FixtureBehavior(
         results=(img(1, "a"),),
         categories=IMAGES,
         constraints=(ConstraintDisposition("safe_search", "provider_applied"),),
     )
-    envelope = await (await images({"alpha": behaviour}))(safe_search="off", min_height=10, region="fr")
+    envelope = await (await images({"alpha": behavior}))(safe_search="off", min_height=10, region="fr")
     reported = {c["name"]: c["status"] for c in envelope["result"]["constraints"] if c.get("provider") == "alpha"}
     assert reported == {
         "safe_search": "provider_applied",
@@ -226,7 +226,7 @@ async def test_unreported_image_constraints_are_unsupported_for_the_provider() -
 
 async def test_image_search_pages_and_retains_like_web_search() -> None:
     pages = ((img(1, "a"), img(2, "b")), (img(3, "c"),))
-    search = await images({"alpha": FixtureBehaviour(pages=pages, categories=IMAGES)})
+    search = await images({"alpha": FixtureBehavior(pages=pages, categories=IMAGES)})
     first = await search(max_results=2)
     second = await search(cursor=first["result"]["continuation"], max_results=2)
     assert image_urls(second) == ["https://cdn.test/c.jpg"]
@@ -235,24 +235,24 @@ async def test_image_search_pages_and_retains_like_web_search() -> None:
 
 
 async def test_web_search_cursors_are_not_image_search_cursors() -> None:
-    web = await searcher({"alpha": FixtureBehaviour(pages=((Discovery(original_rank=1, url="https://a.test/"),), ()))})
+    web = await searcher({"alpha": FixtureBehavior(pages=((Discovery(original_rank=1, url="https://a.test/"),), ()))})
     cursor = (await web())["result"]["continuation"]
-    image = await images({"alpha": FixtureBehaviour(categories=IMAGES)})
+    image = await images({"alpha": FixtureBehavior(categories=IMAGES)})
     assert (await image(cursor=cursor))["issues"][0]["code"] == "cursor_expired"
 
 
 async def test_asynchronous_image_search_without_an_operation_store_is_refused() -> None:
-    envelope = await (await images({"alpha": FixtureBehaviour(categories=IMAGES)}))(execution={"mode": "async"})
+    envelope = await (await images({"alpha": FixtureBehavior(categories=IMAGES)}))(execution={"mode": "async"})
     assert envelope["issues"][0]["message"] == "asynchronous execution is not available in this deployment"
 
 
 # Capability discovery
 
 
-async def capability_status(behaviours: dict[str, FixtureBehaviour]) -> str:
-    fixtures = FixtureSet(behaviours=dict(behaviours))
+async def capability_status(behaviors: dict[str, FixtureBehavior]) -> str:
+    fixtures = FixtureSet(behaviors=dict(behaviors))
     registry = ImplementationRegistry([fixtures.implementation()])
-    config = validate_provider_config(fixture_config(*behaviours), registry.specs())
+    config = validate_provider_config(fixture_config(*behaviors), registry.specs())
     providers = await ProviderSet.start(config, registry, resolver=system_resolver)
     handler = CapabilitiesHandler(
         registry=ToolRegistry.load(),
@@ -269,7 +269,7 @@ async def capability_status(behaviours: dict[str, FixtureBehaviour]) -> str:
 
 
 async def test_image_search_is_enabled_only_with_a_serving_images_provider() -> None:
-    assert await capability_status({"alpha": FixtureBehaviour(categories=IMAGES)}) == "enabled"
-    assert await capability_status({"alpha": FixtureBehaviour()}) == "disabled"
-    down = FixtureBehaviour(initialize="fail", categories=IMAGES)
-    assert await capability_status({"alpha": FixtureBehaviour(), "beta": down}) == "unavailable"
+    assert await capability_status({"alpha": FixtureBehavior(categories=IMAGES)}) == "enabled"
+    assert await capability_status({"alpha": FixtureBehavior()}) == "disabled"
+    down = FixtureBehavior(initialize="fail", categories=IMAGES)
+    assert await capability_status({"alpha": FixtureBehavior(), "beta": down}) == "unavailable"

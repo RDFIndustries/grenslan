@@ -32,7 +32,7 @@ class IssueCode(StrEnum):
     ARTIFACT_UNAVAILABLE = "artifact_unavailable"
     INTEGRITY_ERROR = "integrity_error"
     TIMEOUT = "timeout"
-    CANCELLED = "cancelled"
+    CANCELED = "cancelled"
     INTERRUPTED = "interrupted"
     INTERNAL_ERROR = "internal_error"
     STALE_HANDLE = "stale_handle"
@@ -46,7 +46,7 @@ class Status(StrEnum):
     PARTIAL = "partial"
     ACCEPTED = "accepted"
     FAILED = "failed"
-    CANCELLED = "cancelled"
+    CANCELED = "cancelled"
     TIMED_OUT = "timed_out"
     INTERRUPTED = "interrupted"
 
@@ -56,7 +56,7 @@ class EffectiveMode(StrEnum):
     ASYNC = "async"
 
 
-FAILURE_STATUSES = frozenset({Status.FAILED, Status.CANCELLED, Status.TIMED_OUT, Status.INTERRUPTED})
+FAILURE_STATUSES = frozenset({Status.FAILED, Status.CANCELED, Status.TIMED_OUT, Status.INTERRUPTED})
 
 
 @dataclass(frozen=True, slots=True)

@@ -94,7 +94,7 @@ async def test_async_disconnect_does_not_cancel(material: TlsMaterial) -> None:
         gate.set()
         async with client(material, server.base_url) as http:
             assert (await terminal(http, "ops-x", operation_id))["state"] == "completed"
-        assert server.handler.cancelled is False
+        assert server.handler.canceled is False
 
 
 @pytest.mark.gate("F-G05")

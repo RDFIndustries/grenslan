@@ -1,4 +1,4 @@
-"""Disposable check of the spike harness's own judgements.
+"""Disposable check of the spike harness's own judgments.
 
 Not Grenslan service code or conformance evidence. Exercises, with
 constructed process records and target strings, the helpers that decide
@@ -30,7 +30,7 @@ def process(pid: int, kind: str | None, filters: int, nspid: list[int], user: st
     return ProcessInfo(pid, 1, cmdline, "2", filters, nspid, {"user": user, "pid": "pid:[1]", "net": "net:[1]"})
 
 
-def judgements() -> list[str]:
+def judgments() -> list[str]:
     failures = []
     browser = process(10, None, 2, [10])
     sandboxed = process(11, "renderer", 3, [11, 4, 1], USER_B)
@@ -70,7 +70,7 @@ async def launch_failure() -> dict[str, Any]:
 
 
 def main() -> int:
-    failures = judgements()
+    failures = judgments()
     result = anyio.run(launch_failure)
     if "launch" not in result:
         failures.append("the shipped profile was expected to stop the browser from launching")

@@ -68,7 +68,7 @@ async def test_concurrent_calls_share_one_request(tmp_path: Path) -> None:
         assert capture(followed)["capture_id"] == capture(led)["capture_id"]
 
 
-async def test_leader_cancelled_follower_fetches_itself(tmp_path: Path) -> None:
+async def test_leader_canceled_follower_fetches_itself(tmp_path: Path) -> None:
     async with rig(tmp_path, cached=True) as r:
         gate = held(r)
         lead = call("req_lead", url=STATIC_URL)
@@ -76,7 +76,7 @@ async def test_leader_cancelled_follower_fetches_itself(tmp_path: Path) -> None:
         await started(r)
         following = asyncio.ensure_future(r.open(invocation=call("req_follow", url=STATIC_URL)))
         await asyncio.sleep(0.05)
-        lead.cancellation.cancel(CancelReason.CANCELLED)
+        lead.cancellation.cancel(CancelReason.CANCELED)
         assert (await leading).result is not None
         await started(r, 2)
         gate.set()
@@ -103,7 +103,7 @@ async def test_leader_failure_is_not_copied_to_follower(tmp_path: Path) -> None:
         assert len(r.site.requested) == 2
 
 
-async def test_follower_cancelled_leader_unaffected(tmp_path: Path) -> None:
+async def test_follower_canceled_leader_unaffected(tmp_path: Path) -> None:
     async with rig(tmp_path, cached=True) as r:
         gate = held(r)
         leading = asyncio.ensure_future(r.open(invocation=call("req_lead", url=STATIC_URL)))
@@ -111,7 +111,7 @@ async def test_follower_cancelled_leader_unaffected(tmp_path: Path) -> None:
         follow = call("req_follow", url=STATIC_URL)
         following = asyncio.ensure_future(r.open(invocation=follow))
         await asyncio.sleep(0.05)
-        follow.cancellation.cancel(CancelReason.CANCELLED)
+        follow.cancellation.cancel(CancelReason.CANCELED)
         assert only(await following)["status"] == "cancelled"
         gate.set()
         led = only(await leading)

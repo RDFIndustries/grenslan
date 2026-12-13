@@ -1,4 +1,4 @@
-"""Text and labelled links read from a page's markup without running it (Tool Contract TC-018 Links).
+"""Text and labeled links read from a page's markup without running it (Tool Contract TC-018 Links).
 
 ``read_page`` parses HTML with the standard library's tolerant parser. It never executes anything, never
 fetches anything and never raises on malformed input. Each link gets exactly one label:
@@ -152,7 +152,7 @@ class FoundLink:
 class PageReading:
     """What a page's markup showed.
 
-    ``links`` are in document order, at most ``max_links`` of them, with at most one labelled ``next``.
+    ``links`` are in document order, at most ``max_links`` of them, with at most one labeled ``next``.
     ``links_omitted`` counts links past ``max_links``; links after a cut read are unknown, which ``cut``
     says. ``unsupported`` counts links whose URL is not an ``http`` or ``https`` URL that can be parsed.
     ``scripts`` counts the page's ``script`` elements.
@@ -476,7 +476,7 @@ def _is_document(url: str) -> bool:
 
 
 def read_page(data: bytes, *, page_url: str, cut: bool, max_links: int) -> PageReading:
-    """Read ``data``, the page at ``page_url``, for its text and labelled links.
+    """Read ``data``, the page at ``page_url``, for its text and labeled links.
 
     ``cut`` says the bytes end at a read limit, so an unfinished trailing character or tag is left unread.
     """

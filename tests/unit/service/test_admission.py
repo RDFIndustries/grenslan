@@ -111,7 +111,7 @@ async def test_slot_released_on_exception_and_cancellation() -> None:
     assert gate.running() == 0
 
 
-async def test_cancelled_waiter_leaves_the_queue() -> None:
+async def test_canceled_waiter_leaves_the_queue() -> None:
     gate = admission(max_concurrent=1, waiting=1)
     release = anyio.Event()
     entered: list[str] = []

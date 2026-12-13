@@ -46,7 +46,7 @@ PAGE = (
     b"<script>let s=0,r=0;const show=()=>{document.title='scrolls='+s+' resizes='+r};"
     b"addEventListener('scroll',()=>{s++;show()},true);addEventListener('resize',()=>{r++;show()});</script>"
 )
-# The same page in two colours, red above 1000 CSS pixels and blue below, so where a capture was taken shows.
+# The same page in two colors, red above 1000 CSS pixels and blue below, so where a capture was taken shows.
 BANDED = PAGE.replace(
     b"<style>body{margin:0}</style>",
     b"<style>body{margin:0;background:linear-gradient(#f00 0 1000px,#00f 1000px)}</style>",

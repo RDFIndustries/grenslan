@@ -23,7 +23,7 @@ For each URL, every provider whose ``urlPattern`` matches and none of whose
    their original order and encoding.
 
 ``completeProvider`` (blocking whole URLs) and ``forceRedirection`` (a browser
-behaviour) are not applied: removal never drops a result. Patterns are
+behavior) are not applied: removal never drops a result. Patterns are
 matched without regard to case and with ASCII character classes, as the
 rules are written for JavaScript. URLs longer than ``MAX_URL_CHARS`` are left
 unchanged, which also bounds the matching work.

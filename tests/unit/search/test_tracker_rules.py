@@ -22,7 +22,7 @@ from grenslan.search.tracker_rules import (
     parse_rules,
 )
 
-from fixture_providers import FixtureBehaviour
+from fixture_providers import FixtureBehavior
 from search_fixtures import searcher, urls
 
 
@@ -229,8 +229,8 @@ def test_the_cleaner_switches_rules_atomically_and_states_them() -> None:
 
 
 async def test_search_results_carry_only_the_cleaned_url_and_merge_on_it() -> None:
-    alpha = FixtureBehaviour(results=(Discovery(original_rank=1, url="https://a.test/p?utm_source=alpha&k=1"),))
-    beta = FixtureBehaviour(results=(Discovery(original_rank=1, url="https://a.test/p?k=1&fbclid=beta"),))
+    alpha = FixtureBehavior(results=(Discovery(original_rank=1, url="https://a.test/p?utm_source=alpha&k=1"),))
+    beta = FixtureBehavior(results=(Discovery(original_rank=1, url="https://a.test/p?k=1&fbclid=beta"),))
     search = await searcher({"alpha": alpha, "beta": beta}, cleaner=TrackerCleaner(ruleset(global_rules=GLOBAL)))
     envelope = await search()
     assert urls(envelope) == ["https://a.test/p?k=1"]
@@ -245,8 +245,8 @@ async def test_image_urls_are_cleaned_too() -> None:
         source_page_url="https://site.test/a?fbclid=y",
         thumbnail_url="https://cdn.test/t.jpg?utm_medium=z",
     )
-    behaviour = FixtureBehaviour(results=(image,), categories=("general", "images"))
-    search = await searcher({"alpha": behaviour}, tool="image_search", cleaner=TrackerCleaner(ruleset(g=GLOBAL)))
+    behavior = FixtureBehavior(results=(image,), categories=("general", "images"))
+    search = await searcher({"alpha": behavior}, tool="image_search", cleaner=TrackerCleaner(ruleset(g=GLOBAL)))
     (record,) = (await search())["result"]["results"]
     assert (record["image_url"], record["source_page_url"], record["thumbnail_url"]) == (
         "https://cdn.test/a.jpg",

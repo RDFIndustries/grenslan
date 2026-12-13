@@ -44,7 +44,7 @@ class RecordingSearch:
     calls: list[Invocation] = field(default_factory=list)
     gate: asyncio.Event | None = None
     started: asyncio.Event = field(default_factory=asyncio.Event)
-    cancelled: bool = False
+    canceled: bool = False
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         return ()
@@ -56,7 +56,7 @@ class RecordingSearch:
             try:
                 await self.gate.wait()
             except asyncio.CancelledError:
-                self.cancelled = True
+                self.canceled = True
                 raise
         return ToolOutcome(status=Status.COMPLETED, result=SEARCH_RESULT)
 

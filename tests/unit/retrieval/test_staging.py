@@ -2,7 +2,7 @@
 
 Staged files live in one owner-only directory per request, are hashed while
 written, are bounded in total by ``max_temp_bytes``, and are removed when the
-request's staging closes. A failed or cancelled stage leaves nothing behind.
+request's staging closes. A failed or canceled stage leaves nothing behind.
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ async def test_failed_stage_leaves_no_file(tmp_path: Path) -> None:
     assert kept.size_bytes == 990
 
 
-async def test_cancelled_stage_leaves_no_file(tmp_path: Path) -> None:
+async def test_canceled_stage_leaves_no_file(tmp_path: Path) -> None:
     async def slow() -> AsyncIterator[bytes]:
         yield b"first"
         await anyio.sleep(10)

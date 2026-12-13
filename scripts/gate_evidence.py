@@ -12,7 +12,7 @@ a later run on the same date gets a ``-2``, ``-3``, ... suffix.
 Outcomes:
 
 - PASS: every selected test and every portion passed (a cited portion counts
-  as passed and is labelled with its source).
+  as passed and is labeled with its source).
 - FAIL: a test or portion failed or errored, or a foundation gate has no
   tests at all, or a retrieval gate has tests but lists no negative assertion.
 - BLOCKED: the environment prevented a portion, such as an image that does

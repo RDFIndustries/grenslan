@@ -23,7 +23,7 @@ CONTEXT = InvocationContext(application_id="app-a", user_id=None, agent_id=None,
 
 
 class Stubborn:
-    """Never checks its cancellation; only cancelling its scope stops it."""
+    """Never checks its cancellation; only canceling its scope stops it."""
 
     def __init__(self) -> None:
         self.started = anyio.Event()
@@ -63,8 +63,8 @@ def test_first_reason_wins() -> None:
 @pytest.mark.parametrize(
     ("reason", "status", "code"),
     [
-        (CancelReason.CANCELLED, Status.CANCELLED, "cancelled"),
-        (CancelReason.DISCONNECTED, Status.CANCELLED, "cancelled"),
+        (CancelReason.CANCELED, Status.CANCELED, "cancelled"),
+        (CancelReason.DISCONNECTED, Status.CANCELED, "cancelled"),
         (CancelReason.SHUTDOWN, Status.INTERRUPTED, "interrupted"),
         (CancelReason.TIMEOUT, Status.TIMED_OUT, "timeout"),
     ],
@@ -89,7 +89,7 @@ async def test_hard_bound_when_handler_ignores_cancellation() -> None:
     async with anyio.create_task_group() as group:
         group.start_soon(call)
         await handler.started.wait()
-        cancellation.cancel(CancelReason.CANCELLED)
+        cancellation.cancel(CancelReason.CANCELED)
     assert time.monotonic() - started < 1.5
     assert result["status"] == "cancelled"
     assert "result" not in result
@@ -128,6 +128,6 @@ async def test_hard_bound_frees_the_admission_slot() -> None:
         group.start_soon(call)
         await handler.started.wait()
         assert admission.running() == 1
-        cancellation.cancel(CancelReason.CANCELLED)
+        cancellation.cancel(CancelReason.CANCELED)
     assert result["status"] == "cancelled"
     assert admission.running() == 0

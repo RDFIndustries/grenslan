@@ -2,7 +2,7 @@
 
 Needs SearXNG installed by packaging/searxng/install.sh, at
 ``GRENSLAN_TEST_SEARXNG_PREFIX`` or ``local/searxng``, and unprivileged
-namespaces. Otherwise the test is skipped and the behaviour is unverified in
+namespaces. Otherwise the test is skipped and the behavior is unverified in
 that environment. Nothing reaches the internet: the resolver maps the one
 approved engine host to loopback, where nothing serves port 443.
 """

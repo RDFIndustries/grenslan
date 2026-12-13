@@ -27,7 +27,7 @@ from grenslan.service.execution import CancelReason, InvocationCancellation
 from grenslan.service.operation_tools import OperationResultsHandler, OperationStatusHandler
 from grenslan.service.operations import OperationStore
 
-from fixture_providers import FixtureBehaviour
+from fixture_providers import FixtureBehavior
 from search_fixtures import REGISTRY, Granted, d, searcher
 from service_fixtures import EXECUTION
 
@@ -289,7 +289,7 @@ async def test_cancellation_stops_the_walk(tmp_path: Path) -> None:
         running = asyncio.create_task(walk(r, found("a", "held", "c"), call=call))
         while f"{ORIGIN}/held" not in r.site.requested:
             await asyncio.sleep(0.005)
-        call.cancellation.cancel(CancelReason.CANCELLED)
+        call.cancellation.cancel(CancelReason.CANCELED)
         retrieval = await running
     assert retrieval.stop == "cancelled"
     assert attempted(retrieval) == [f"{ORIGIN}/a"]
@@ -322,8 +322,8 @@ SEARCH_ONLY = InvocationContext(
 )
 
 
-def discovered(*paths: str) -> FixtureBehaviour:
-    return FixtureBehaviour(
+def discovered(*paths: str) -> FixtureBehavior:
+    return FixtureBehavior(
         results=tuple(
             d(n, f"{ORIGIN}/{path}", title=path, snippet=f"snippet {path}") for n, path in enumerate(paths, 1)
         )
@@ -331,9 +331,9 @@ def discovered(*paths: str) -> FixtureBehaviour:
 
 
 async def searched(
-    r: Rig, behaviour: FixtureBehaviour, caller: InvocationContext = SEARCHER, **arguments: Any
+    r: Rig, behavior: FixtureBehavior, caller: InvocationContext = SEARCHER, **arguments: Any
 ) -> dict[str, Any]:
-    search = await searcher({"alpha": behaviour}, retriever=r.handler)
+    search = await searcher({"alpha": behavior}, retriever=r.handler)
     return await search(caller, **{"retrieve": {"max_sources": 3}, **arguments})
 
 
@@ -403,11 +403,11 @@ async def test_output_limit_shares_text_before_dropping_results(tmp_path: Path) 
 async def test_results_with_retrieved_items_are_never_dropped(tmp_path: Path) -> None:
     # The page read comes from the last result; the results before it are skipped as forbidden destinations.
     blocked = tuple(d(n, f"https://10.0.0.{n}/manual", title="x" * 200) for n in range(1, 9))
-    behaviour = FixtureBehaviour(results=(*blocked, d(9, f"{ORIGIN}/a", title="a")))
+    behavior = FixtureBehavior(results=(*blocked, d(9, f"{ORIGIN}/a", title="a")))
     async with rig(tmp_path) as r:
         serve(r, {"a": page()})
         envelope = await searched(
-            r, behaviour, max_results=9, execution={"max_output_bytes": 2_500}, retrieve={"max_sources": 1}
+            r, behavior, max_results=9, execution={"max_output_bytes": 2_500}, retrieve={"max_sources": 1}
         )
     result = envelope["result"]
     kept = {entry["source_id"] for entry in result["results"]}
@@ -570,12 +570,12 @@ async def test_search_without_artifact_access_returns_discovery_only(tmp_path: P
         assert r.site.requested == []
 
 
-async def test_a_cancelled_search_still_fits_its_output_limit(tmp_path: Path) -> None:
+async def test_a_canceled_search_still_fits_its_output_limit(tmp_path: Path) -> None:
     gate = asyncio.Event()
     paths = [f"p{n}" for n in range(12)]
     # The first result, whose page is read, is itself larger than the output limit: only the general bound on the
     # results can make the answer fit.
-    big = FixtureBehaviour(
+    big = FixtureBehavior(
         results=tuple(
             d(n, f"{ORIGIN}/{path}", title="x" * (4_000 if n == 1 else 300)) for n, path in enumerate(paths, 1)
         )
@@ -595,7 +595,7 @@ async def test_a_cancelled_search_still_fits_its_output_limit(tmp_path: Path) ->
         )
         while f"{ORIGIN}/p1" not in r.site.requested:
             await asyncio.sleep(0.005)
-        cancellation.cancel(CancelReason.CANCELLED)
+        cancellation.cancel(CancelReason.CANCELED)
         envelope = await running
     assert envelope["status"] == "cancelled"
     assert len(json.dumps(envelope["result"], ensure_ascii=False).encode()) <= 3_000

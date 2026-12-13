@@ -132,7 +132,7 @@ async def retrieve(
         try:
             answer = _accept(provider_id, request, await provider.retrieve(request, context), staging)
         except anyio.get_cancelled_exc_class():
-            # The invocation is being cancelled: tell the provider before unwinding.
+            # The invocation is being canceled: tell the provider before unwinding.
             cancellation.cancel()
             raise
         except Exception as error:  # noqa: BLE001 - provider failures are contained, never surfaced raw

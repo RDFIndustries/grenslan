@@ -295,7 +295,7 @@ async def open_http(
             result.reported_media_type,
         )
     except BaseException:
-        # Cancelled or failed while inspecting: no caller will hold this item, so its bytes are released here.
+        # Canceled or failed while inspecting: no caller will hold this item, so its bytes are released here.
         if original is not None:
             staging.discard(original)
         raise
@@ -723,7 +723,7 @@ class WebOpenHandler:
 
     Items run concurrently up to ``retrieval.batch_concurrency`` and are answered in request order. The call is
     ``completed`` when every item completed, ``partial`` when some item returned a result, and ``failed`` when
-    none did; a cancelled call answers its finished items and reports the rest as stopped. Each item's issues are
+    none did; a canceled call answers its finished items and reports the rest as stopped. Each item's issues are
     repeated as call issues carrying its ``item_index``.
     """
 

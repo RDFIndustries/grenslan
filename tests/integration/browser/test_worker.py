@@ -436,8 +436,8 @@ def test_confinement_failure_fails_closed(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 @pytest.mark.gate("R-G15")
-def test_cancelled_worker_still_cleans_up() -> None:
-    """Cancelling the task that holds a worker, even twice while it stops, leaves no process and no files."""
+def test_canceled_worker_still_cleans_up() -> None:
+    """Canceling the task that holds a worker, even twice while it stops, leaves no process and no files."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         baseline = scratch_entries()
@@ -455,12 +455,12 @@ def test_cancelled_worker_still_cleans_up() -> None:
         holder.cancel()
         await asyncio.sleep(0.05)
         holder.cancel()  # a second cancellation arrives while the worker is stopping
-        cancelled = False
+        canceled = False
         try:
             await asyncio.wait_for(holder, 60)
         except asyncio.CancelledError:
-            cancelled = True
-        return {"cancelled": cancelled, "cleanliness": cleanliness(groups, worker.directory, baseline)}
+            canceled = True
+        return {"cancelled": canceled, "cleanliness": cleanliness(groups, worker.directory, baseline)}
 
     result = in_lab(scenario)
     assert result["cancelled"] is True
@@ -601,7 +601,7 @@ require({server});
 
 @pytest.mark.gate("R-G15")
 def test_stop_kills_a_browser_descendant_that_left_its_group(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A process inside the worker that left every signalled process group still ends with stop()."""
+    """A process inside the worker that left every signaled process group still ends with stop()."""
     marker = f"grenslan-detached-{secrets.token_hex(8)}"
 
     async def scenario(lab: Lab) -> dict[str, Any]:

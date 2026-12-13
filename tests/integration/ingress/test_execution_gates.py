@@ -17,7 +17,7 @@ from grenslan.search.web_search import WebSearchHandler
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
 
-from fixture_providers import FixtureBehaviour
+from fixture_providers import FixtureBehavior
 from search_fixtures import d, searcher
 
 pytestmark = [pytest.mark.integration, pytest.mark.gate("F-G11")]
@@ -87,14 +87,14 @@ async def test_shared_provider_rate_limit_across_applications() -> None:
 
 async def test_nested_budget_cannot_enlarge() -> None:
     """A request cannot raise the operator's download ceiling, and providers are told only the shared budget (T-444)."""
-    behaviours = {
-        name: FixtureBehaviour(results=(d(1, f"https://example.org/{name}"),), download_charge=400)
+    behaviors = {
+        name: FixtureBehavior(results=(d(1, f"https://example.org/{name}"),), download_charge=400)
         for name in ("one", "two", "three")
     }
-    search = await searcher(behaviours, max_download_bytes=500)
+    search = await searcher(behaviors, max_download_bytes=500)
     await search(execution={"max_download_bytes": 1_000_000})
-    charged = sum(search.calls[name].charged for name in behaviours)
+    charged = sum(search.calls[name].charged for name in behaviors)
     assert charged == 400
-    for name in behaviours:
+    for name in behaviors:
         (context,) = search.calls[name].contexts
         assert context.limits.max_download_bytes <= 500

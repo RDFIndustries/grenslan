@@ -22,7 +22,7 @@ from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ArgumentLimits, DispatchKind, ToolDispatcher
 from grenslan.service.execution import InvocationCancellation
 
-from fixture_providers import Calls, FixtureBehaviour, FixtureSet, fixture_config
+from fixture_providers import Calls, FixtureBehavior, FixtureSet, fixture_config
 
 REGISTRY = ToolRegistry.load()
 CALLER = InvocationContext(
@@ -106,7 +106,7 @@ class Search:
 
 
 async def searcher(
-    behaviours: dict[str, FixtureBehaviour],
+    behaviors: dict[str, FixtureBehavior],
     *,
     disabled: tuple[str, ...] = (),
     timeout_ms: int = 2000,
@@ -116,10 +116,10 @@ async def searcher(
     retriever: Any = None,
     **limits: int,
 ) -> Search:
-    fixtures = FixtureSet(behaviours=dict(behaviours))
+    fixtures = FixtureSet(behaviors=dict(behaviors))
     registry = ImplementationRegistry([fixtures.implementation()])
     config = validate_provider_config(
-        fixture_config(*behaviours, disabled=disabled, timeout_ms=timeout_ms), registry.specs()
+        fixture_config(*behaviors, disabled=disabled, timeout_ms=timeout_ms), registry.specs()
     )
     providers = await ProviderSet.start(config, registry, resolver=system_resolver)
     limits = {**config.data["limits"], **limits}

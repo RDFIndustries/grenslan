@@ -14,7 +14,7 @@
 - Pacing: at least 100 ms apart (ten requests a second), one at a time.
 
 Records are CC0 metadata: title, authors, publication date, DOI, OpenAlex ID,
-source (journal) name, work type, licence and the first part of the abstract
+source (journal) name, work type, license and the first part of the abstract
 rebuilt from OpenAlex's word index.
 """
 

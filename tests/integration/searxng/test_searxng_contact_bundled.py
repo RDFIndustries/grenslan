@@ -7,7 +7,7 @@ interface, where an HTTPS fixture certified by a throwaway test CA records
 every request. Nothing reaches the internet. SearXNG still reaches the
 fixture only through Grenslan's egress proxy and still verifies its
 certificate: the test CA is the one trusted root it is given (through
-``SSL_CERT_FILE``, which SearXNG's HTTP client honours), and its generated
+``SSL_CERT_FILE``, which SearXNG's HTTP client honors), and its generated
 settings keep verification on.
 
 Skipped when SearXNG is not installed (see test_bundled_searxng_process), and
@@ -58,7 +58,7 @@ def prefix() -> Path:
     return PREFIX
 
 
-class _NeverCancelled:
+class _NeverCanceled:
     def requested(self) -> bool:
         return False
 
@@ -104,7 +104,7 @@ def execution_context() -> ProviderExecutionContext:
         limits=Limits(*(1_000_000,) * 10, max_redirects=0, max_retries=0),
         budget_handle=LEDGER.open(InvocationBudget(deadline=0.0, download_bytes=1 << 40, output_bytes=1)),
         resource_scope=(), resources=None,  # type: ignore[arg-type]
-        cancellation=_NeverCancelled(), network_scope_id="searxng_engines", disclosure_scope_id="search_queries",
+        cancellation=_NeverCanceled(), network_scope_id="searxng_engines", disclosure_scope_id="search_queries",
     )  # fmt: skip
 
 

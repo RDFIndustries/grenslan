@@ -48,7 +48,7 @@ PROFILES: dict[str, frozenset[str]] = {
 
 
 class UnknownProfileError(ValueError):
-    """The profile name or a custom profile member is not recognised."""
+    """The profile name or a custom profile member is not recognized."""
 
 
 def profile_tools(name: str, *, custom: Iterable[str] | None = None) -> frozenset[str]:

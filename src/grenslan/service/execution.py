@@ -82,7 +82,7 @@ LEDGER = BudgetLedger()
 class CancelReason(StrEnum):
     """Why an invocation is being stopped before it finished on its own."""
 
-    CANCELLED = "cancelled"
+    CANCELED = "cancelled"
     DISCONNECTED = "disconnected"
     SHUTDOWN = "shutdown"
     TIMEOUT = "timeout"
@@ -108,13 +108,13 @@ class InvocationCancellation:
 
 
 _OUTCOMES: dict[CancelReason, tuple[Status, Issue]] = {
-    CancelReason.CANCELLED: (
-        Status.CANCELLED,
-        Issue(IssueCode.CANCELLED, "the work was cancelled before it finished", retryable=True),
+    CancelReason.CANCELED: (
+        Status.CANCELED,
+        Issue(IssueCode.CANCELED, "the work was canceled before it finished", retryable=True),
     ),
     CancelReason.DISCONNECTED: (
-        Status.CANCELLED,
-        Issue(IssueCode.CANCELLED, "the work was cancelled because the client disconnected", retryable=True),
+        Status.CANCELED,
+        Issue(IssueCode.CANCELED, "the work was canceled because the client disconnected", retryable=True),
     ),
     CancelReason.SHUTDOWN: (
         Status.INTERRUPTED,

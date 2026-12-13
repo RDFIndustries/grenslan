@@ -543,7 +543,7 @@ def test_sessions_of_identical_agents_in_two_applications_use_separate_workers()
 def test_a_killed_browser_is_reported_interrupted_and_not_recreated() -> None:
     """A session whose Chromium is killed from outside is closed with an ``interrupted`` issue, never relaunched.
 
-    Only the worker's own browser process group is signalled. The engine launched once for the session, no new
+    Only the worker's own browser process group is signaled. The engine launched once for the session, no new
     browser process appears, the worker's PID namespace empties and a repeated close answers the same.
     """
 
@@ -1072,7 +1072,7 @@ def test_a_disconnect_stops_a_real_navigation_and_frees_the_session() -> None:
     result = in_lab(scenario)
     assert result["status"] == "cancelled"
     assert result["issues"] == [
-        {"code": "cancelled", "message": "the work was cancelled because the client disconnected", "retryable": True}
+        {"code": "cancelled", "message": "the work was canceled because the client disconnected", "retryable": True}
     ]
     assert result["seconds"] < 5
     assert (result["after"]["status"], result["after"]["issues"]) == ("completed", [])

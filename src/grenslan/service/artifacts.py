@@ -20,7 +20,7 @@ Artifacts are never evicted to make room, by a publish or by anything else. A st
 call that fails (opening, writing, protecting or closing the file, as on a full
 disk) is refused as a retryable storage limit; an error raised by the
 producer's chunks, such as a network failure, propagates unchanged. A
-publish that fails or is cancelled removes its partial file and releases what
+publish that fails or is canceled removes its partial file and releases what
 it reserved. Every publish names the principal that made it, which revocation
 re-checks.
 

@@ -7,7 +7,7 @@ change cannot redirect an established check, and a name that resolves to a
 mix of public and private addresses is refused outright. Unix sockets are
 never an outbound destination.
 
-A connection whose TLS handshake fails or is cancelled, as when a deadline
+A connection whose TLS handshake fails or is canceled, as when a deadline
 ends it, is closed at once: httpcore2 closes it only for an ``Exception``, so
 a cancellation would otherwise leave the socket open until it is collected.
 """
@@ -46,7 +46,7 @@ def _literal(host: str) -> IPAddress | None:
 
 
 class _ClosingStream(httpcore2.AsyncNetworkStream):
-    """A connected TCP stream that closes itself when its TLS handshake fails or is cancelled."""
+    """A connected TCP stream that closes itself when its TLS handshake fails or is canceled."""
 
     def __init__(self, inner: httpcore2.AsyncNetworkStream) -> None:
         self._inner = inner

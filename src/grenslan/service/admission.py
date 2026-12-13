@@ -102,7 +102,7 @@ class Admission:
                 with anyio.move_on_after(wait_seconds):
                     await ticket.granted.wait()
             except BaseException:
-                # Cancelled while waiting: leave the queue, or give back a slot granted at the same moment.
+                # Canceled while waiting: leave the queue, or give back a slot granted at the same moment.
                 if ticket.granted.is_set():
                     self._release(application_id)
                 else:

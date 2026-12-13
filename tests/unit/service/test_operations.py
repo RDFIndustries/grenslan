@@ -13,13 +13,13 @@ from grenslan.contracts.envelope import Status
 from grenslan.service.dispatch import DispatchKind, Invocation, ToolOutcome
 from grenslan.service.execution import CancelReason, cancellation_outcome
 
-from fixture_providers import FixtureBehaviour
+from fixture_providers import FixtureBehavior
 from search_fixtures import d
 
 pytestmark = pytest.mark.gate("F-G18")
 
-FAST = FixtureBehaviour(results=(d(1, "https://fast.example/a"),))
-SLOW = FixtureBehaviour(results=(d(1, "https://slow.example/a"),), search_delay=30)
+FAST = FixtureBehavior(results=(d(1, "https://fast.example/a"),))
+SLOW = FixtureBehavior(results=(d(1, "https://slow.example/a"),), search_delay=30)
 NOT_FOUND = {"code": "not_found", "message": "the operation does not exist or is not available to this caller"}
 
 
@@ -57,7 +57,7 @@ async def test_completed_operation_results() -> None:
 
 
 async def test_status_reports_state_separately_from_call_outcome() -> None:
-    failing = FixtureBehaviour(search_raises=True)
+    failing = FixtureBehavior(search_raises=True)
     async with harness({"broken": failing}) as h:
         operation_id = await h.start()
         status = await h.until_terminal(operation_id)
@@ -70,7 +70,7 @@ async def test_status_reports_state_separately_from_call_outcome() -> None:
 
 
 async def test_partial_operation_keeps_results() -> None:
-    async with harness({"fast": FAST, "broken": FixtureBehaviour(search_raises=True)}) as h:
+    async with harness({"fast": FAST, "broken": FixtureBehavior(search_raises=True)}) as h:
         operation_id = await h.start()
         status = await h.until_terminal(operation_id)
         assert status["result"]["operation"]["state"] == "partial"
@@ -102,9 +102,9 @@ async def test_cancel_running_is_requested_and_keeps_partial_results() -> None:
         with anyio.fail_after(5):
             while (await h.status(operation_id))["result"]["operation"].get("progress", {}).get("processed") != 1:
                 await anyio.sleep(0.01)
-        cancelled = await h.cancel(operation_id)
-        assert cancelled["status"] == "completed"
-        assert cancelled["result"]["disposition"] == "requested"
+        canceled = await h.cancel(operation_id)
+        assert canceled["status"] == "completed"
+        assert canceled["result"]["disposition"] == "requested"
         status = await h.until_terminal(operation_id)
         assert status["result"]["operation"]["state"] == "cancelled"
         results = await h.results(operation_id)
@@ -118,9 +118,9 @@ async def test_cancel_queued_is_immediate() -> None:
         first = await h.start()
         queued = await h.start()
         assert (await h.status(queued))["result"]["operation"]["state"] == "queued"
-        cancelled = await h.cancel(queued)
-        assert cancelled["result"]["disposition"] == "requested"
-        assert cancelled["result"]["operation"]["state"] == "cancelled"
+        canceled = await h.cancel(queued)
+        assert canceled["result"]["disposition"] == "requested"
+        assert canceled["result"]["operation"]["state"] == "cancelled"
         await h.cancel(first)
         await h.until_terminal(first)
         assert h.calls["slow"].searched == ["fixture query"]
@@ -282,7 +282,7 @@ async def test_submitting_does_not_measure_stored_results_again(monkeypatch: pyt
 
 
 async def test_an_operation_granted_after_its_deadline_ends_timed_out_without_running() -> None:
-    slow = FixtureBehaviour(results=(d(1, "https://slow.example/a"),), search_delay=30)
+    slow = FixtureBehavior(results=(d(1, "https://slow.example/a"),), search_delay=30)
     async with harness({"slow": slow}, max_concurrent=1) as h:
         holder = await h.start(query="holder")
         queued = await h.start(query="queued")
@@ -341,7 +341,7 @@ async def test_cancel_while_the_work_is_completing_reports_the_work_outcome(monk
 
 
 async def test_a_submit_during_shutdown_is_unavailable_even_when_the_store_is_full() -> None:
-    slow = FixtureBehaviour(results=(d(1, "https://slow.example/a"),), search_delay=30)
+    slow = FixtureBehavior(results=(d(1, "https://slow.example/a"),), search_delay=30)
     async with harness({"slow": slow}, max_operations=1, max_operations_per_application=1) as h:
         await h.start()
         h.admission.close()

@@ -53,7 +53,7 @@ CDP.
 
 The page's content frames, those shown in its document, are read too (``_read_frames``): each in an isolated world
 of its own document, through the page's CDP session, which reports every frame's document with bounded replies
-(``Runtime.enable``) rather than through the frame tree. A frame's text, headings and links are returned labelled
+(``Runtime.enable``) rather than through the frame tree. A frame's text, headings and links are returned labeled
 with its address, never merged into the page's; its elements are never listed; its DOM is staged on its own.
 Content frames past ``MAX_FRAMES`` or ``MAX_FRAME_DEPTH``, and those that could not be read, are named by origin in
 an issue; those whose document did not load are counted and logged.
@@ -460,7 +460,7 @@ def _lost() -> ProviderResult[Any]:
     return _failed("interrupted", "the browser session's browser was lost", "interrupted")
 
 
-def _cancelled(message: str) -> ProviderResult[Any]:
+def _canceled(message: str) -> ProviderResult[Any]:
     return _failed("cancelled", message, "cancelled")
 
 
@@ -508,13 +508,13 @@ async def _await_error_page(committed: asyncio.Event, end: float) -> None:
 def _retrieve(task: asyncio.Task[Any]) -> None:
     """Retrieve the outcome of a call stopped by cancellation, so a late failure is logged, never unretrieved."""
     if not task.cancelled() and task.exception() is not None:
-        logger.info("a cancelled browser call failed (%s)", type(task.exception()).__name__)
+        logger.info("a canceled browser call failed (%s)", type(task.exception()).__name__)
 
 
 async def _race[T](
     work: Coroutine[Any, Any, ProviderResult[T]],
     context: ProviderExecutionContext,
-    cancelled: str,
+    canceled: str,
     crashed: asyncio.Event,
 ) -> ProviderResult[T]:
     """Run ``work`` until it answers, ``context.cancellation`` is requested, which answers ``cancelled``, or
@@ -524,7 +524,7 @@ async def _race[T](
     """
     if context.cancellation.requested():
         work.close()
-        return _cancelled(cancelled)
+        return _canceled(canceled)
     if crashed.is_set():
         work.close()
         return _lost()
@@ -541,7 +541,7 @@ async def _race[T](
             working.add_done_callback(_retrieve)
     if working.cancelled() or not working.done():
         await asyncio.wait((working,))
-        return _lost() if crashed.is_set() and not context.cancellation.requested() else _cancelled(cancelled)
+        return _lost() if crashed.is_set() and not context.cancellation.requested() else _canceled(canceled)
     return working.result()
 
 
@@ -554,7 +554,7 @@ async def _cleanup(cdp: CDPSession) -> None:
     session, each step within ``CDP_CLEANUP_S``.
 
     It also runs while the observation unwinds from a deadline or a cancellation, so it is waited out even if
-    this task is cancelled meanwhile, and that cancellation is re-raised afterwards. Once cancelled, the wait goes
+    this task is canceled meanwhile, and that cancellation is re-raised afterwards. Once canceled, the wait goes
     on in a shielded cancel scope, because an anyio cancel scope re-delivers its cancellation on every event loop
     cycle. A step that fails or takes too long is logged and the next one still runs; the browser drops a
     detached session's objects in any case.
@@ -579,18 +579,18 @@ async def _cleanup(cdp: CDPSession) -> None:
                 logger.info("browser observation: could not %s (%s)", step, type(error).__name__)
 
     task = asyncio.ensure_future(steps())
-    cancelled: asyncio.CancelledError | None = None
+    canceled: asyncio.CancelledError | None = None
     while not task.done():
         try:
-            if cancelled is None:
+            if canceled is None:
                 await asyncio.shield(task)
             else:
                 with anyio.CancelScope(shield=True):
                     await asyncio.wait((task,))
         except asyncio.CancelledError as error:
-            cancelled = cancelled or error
-    if cancelled is not None:
-        raise cancelled
+            canceled = canceled or error
+    if canceled is not None:
+        raise canceled
 
 
 async def _release_group(cdp: CDPSession, group: str) -> None:
@@ -780,7 +780,7 @@ def _links(parsed: Extraction) -> tuple[Link, ...]:
 
 @dataclass
 class _FramePlan:
-    """Which frames of a page an observation reads, by frame ID with the URL and inline flag each is labelled
+    """Which frames of a page an observation reads, by frame ID with the URL and inline flag each is labeled
     with, in document order; the origins of the content frames it does not read; and those of the content frames
     whose document did not load."""
 
@@ -1557,7 +1557,7 @@ class PlaywrightController:
             except TimeoutError:
                 logger.warning("a browser context did not close within %.1f s; it was dropped", self.close_seconds)
         if downloads is not None:
-            # Cancelling and deleting the handle's downloads ran in the background; they end with the context.
+            # Canceling and deleting the handle's downloads ran in the background; they end with the context.
             try:
                 await asyncio.wait_for(downloads.settle(), self.close_seconds)
             except TimeoutError:
@@ -1573,7 +1573,7 @@ class PlaywrightController:
         under an empty page state when the session had no page yet.
         """
         crashed = self._crash_event(request.session)
-        return await _race(self._navigate(request, context), context, "the navigation was cancelled", crashed)
+        return await _race(self._navigate(request, context), context, "the navigation was canceled", crashed)
 
     async def _navigate(self, request: Navigation, context: ProviderExecutionContext) -> ProviderResult[BrowserPage]:
         handle = request.session
@@ -2054,7 +2054,7 @@ class PlaywrightController:
         records what it refused. The observation races ``context.cancellation`` as a navigation does.
         """
         crashed = self._crash_event(request.session)
-        return await _race(self._observe(request, context), context, "the observation was cancelled", crashed)
+        return await _race(self._observe(request, context), context, "the observation was canceled", crashed)
 
     async def _observe(
         self, request: ObservationRequest, context: ProviderExecutionContext
@@ -2313,7 +2313,7 @@ class PlaywrightController:
         """Read the page's content frames as ``include`` asks, over a CDP session of their own, before ``end``
         less a reserve for the rest of the observation; a frame not read by then is named.
 
-        Each frame is placed and read in one isolated world of its document, so its content is always labelled
+        Each frame is placed and read in one isolated world of its document, so its content is always labeled
         with the address of the document it came from: a frame that replaced its document since it was placed
         cannot be read, and is named instead. Every frame is read with the page's own extraction arguments; the
         core bounds the page and its frames together. A frame's DOM is staged when ``dom`` is included, the page's
@@ -2512,11 +2512,11 @@ class PlaywrightController:
         running are reported as one ``access_restricted`` issue.
         """
         crashed = self._crash_event(request.session)
-        result = await _race(self._interact(request, context), context, "the action was cancelled", crashed)
+        result = await _race(self._interact(request, context), context, "the action was canceled", crashed)
         if result.outcome == "interrupted" and result.value is None and crashed.is_set():
             return self._uncertain(request.session, "the browser was lost")
         if result.outcome == "cancelled":
-            reason = Issue("cancelled", UNCERTAIN_MESSAGE.format(reason="the action was cancelled"))
+            reason = Issue("cancelled", UNCERTAIN_MESSAGE.format(reason="the action was canceled"))
             return replace(result, issues=(reason,))
         return result
 
@@ -2760,7 +2760,7 @@ class PlaywrightController:
         meanwhile moves to a new page state, whose element IDs are those of a new observation.
         """
         crashed = self._crash_event(request.session)
-        return await _race(self._screenshot(request, context), context, "the screenshot was cancelled", crashed)
+        return await _race(self._screenshot(request, context), context, "the screenshot was canceled", crashed)
 
     async def _screenshot(
         self, request: ScreenshotRequest, context: ProviderExecutionContext

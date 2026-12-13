@@ -262,7 +262,7 @@ async def test_revocation_stops_active_mcp_work(material: TlsMaterial) -> None:
             running.store.replace([])
             with pytest.raises(MCPError):
                 await asyncio.wait_for(call, 5)
-        assert running.handler.cancelled
+        assert running.handler.canceled
 
 
 @pytest.mark.gate("F-G02")
