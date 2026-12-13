@@ -2980,3 +2980,39 @@ Browser tests, `tests/integration/browser/test_search_retrieve_gates.py` (R-G17)
 - **Challenges follow the deployment's policy.** Under the default `refuse` a challenged result is an attempt that fails; CAPTCHA puzzles are never solved.
 - **Pages are read one at a time.** A search that needs many attempts is bounded by its deadline.
 - T-411, T-463 and T-485 stay `partial` until the whole retrieval milestone run.
+
+## 33. Cleanup after the R08 packages: artifact access, search and traversal bounds, frames (Revision 30)
+
+Requirements exercised: Revision 30 (Tool Contract revision 21, Documentation Checkpoint 029): TC-013, TC-018, TC-020, TC-061 and TC-062 as amended, and PC-067. Gates R-G04, R-G06, R-G16 and R-G17; acceptance rows are unchanged.
+
+### 33.1 Behavior
+
+- **Artifact access is required for retrieval.** `web_open`, `web_traverse` and search retrieval return content as artifacts, so a caller without `artifact_get` is refused: `web_open` with `access_restricted` before any fetch or cache read, `web_traverse` `failed` with one issue, and `web_search` with `retrieve` `partial` with the discovery results only. `capabilities_get` reports `web_search.retrieve` `disabled` for that caller.
+- **Search and retrieve.** The walk stops with `budget` when a page's download charge is refused. A canceled search still fits its output limit. A read page whose text is under the threshold carries an `extraction_failed` issue saying so.
+- **Traversal.** Text is shared in characters first, then the output room in UTF-8 bytes. Response streams are closed on every path. Link hosts are IDNA-encoded. `include_domains` entries must be host names (`invalid_request` naming `/include_domains/<i>` otherwise), and entries and link hosts are compared in IDNA form. What a walk holds is released when it ends in an error.
+- **Frames.** The core caps a page's frames at 16, whatever the provider lists. Shown `object` and `embed` elements are named as not observed, with unread frames, when the page's text, headings, links or DOM is requested; a screenshot shows them and is not made partial. The DOM walk is iterative and bounded, and names any cut.
+- **Spelling.** The repository uses US English. The wire value `cancelled`, external API names and vendored third-party text keep their spelling.
+
+### 33.2 Tests
+
+Unit: `tests/unit/service/test_web_open*.py`, `test_web_traverse*.py`, `test_search_retrieval.py`, `test_capabilities.py` (artifact access, R-G04, R-G16, R-G17); `tests/unit/service/test_traversal_scope.py` (IDNA entries); `tests/unit/service/test_browser_observation_rules.py` (frame cap). Browser: `tests/integration/browser/test_browser_observation.py` (`object` and `embed` named for text, not for a screenshot; a 20 000-level hidden subtree beside an open shadow root). Two R-G06 tests, `test_browser_navigation.py::test_a_page_that_moves_to_an_address_of_sixty_four_mebi_characters_fails_its_navigation` and `test_real_browser_sessions.py::test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page`, pinned a renderer crash; they now accept a crash or a hang, each with its own answer, and keep every Grenslan assertion.
+
+### 33.3 Commands and results
+
+2026-12-13 (UTC), host WSL2 (Linux 6.18.58.1, Python 3.15.2).
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow -q` on `d1e31a0`, tree clean | Exit 0: 4 805 passed, 278 skipped, 940 s |
+| A review of the whole branch (`d66785e..d1e31a0`) | No critical findings. Two important ones, fixed test-first in `87c0db6`: an `include_domains` entry in a non-Latin script matched no link, and `object`/`embed` made a screenshot-only observation partial. The new browser test failed on the image built before the fix. Four minor findings are deferred |
+| `scripts/check.sh -q` on the US English change (`463786f`) | Exit 0: 4 802 passed, 281 skipped, 931 s |
+| `scripts/check.sh --run-slow -q` on `87c0db6`, run alongside the browser gates | Exit 1: 4 804 passed, 279 skipped, 938 s; ruff and mypy clean. Two bundled-SearXNG tests failed because SearXNG did not become healthy within 9 s while the browser image was building; both pass when run alone (2 passed, 13 s) |
+| `scripts/browser-gates.sh` on `87c0db6`, tree clean | Exit 0. Container: 781 passed, 1 skipped, 1 185 s; no-browser-sandbox run: 1 passed. Gate report [`RETRIEVAL-GATES-2026-12-13-partial.md`](evidence/RETRIEVAL-GATES-2026-12-13-partial.md): R-G03 PASS (22 / 0 / 0), R-G04 PASS (19 / 0 / 0), R-G08 PASS (278 / 0 / 0), R-G09 PASS (56 / 0 / 0), R-G10 PASS (41 / 0 / 0), R-G14 PASS (76 / 0 / 0), R-G15 PASS (78 / 0 / 0), R-G16 PASS (45 / 0 / 0), R-G17 PASS (41 / 0 / 0), R-G18 PASS (109 / 0 / 0), R-G25 PASS (23 / 0 / 0) |
+| `pytest --run-slow --gate=R-G06` in `grenslan:browser-test` (built from `87c0db6`) under the gate confinement flags, with the two R-G06 tests updated | Exit 0: 163 passed, 7.4 min. Before the update both failed: the next navigation after the 64 Mi address and the 2 000-level page timed out at the deadline instead of crashing |
+
+### 33.4 Findings and limitations
+
+- **This Chromium stops answering past about 1 000 rendered nesting levels.** Observing such a page times out at its deadline, with or without shadow roots. The deep-walk test therefore uses a hidden subtree, which the browser never lays out.
+- **A 64 Mi-character `pushState` address now hangs the renderer instead of crashing it.** Grenslan still refuses the address within a third of the deadline; the next navigation of that session times out at its deadline, and the browser stays connected.
+- **Host names use Python's IDNA 2003 codec,** not the UTS #46 rules browsers use: `straße.de` becomes `strasse.de`. Network policy still applies.
+- Deferred minor findings: see Archon "R08 cleanup review: deferred minors".
