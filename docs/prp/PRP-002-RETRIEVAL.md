@@ -6,7 +6,7 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 2 of 6 |
-| Architecture | v0.1, Revision 30, Documentation Checkpoint 029 |
+| Architecture | v0.1, Revision 31, Documentation Checkpoint 030 |
 | Architecture decisions | AD-365 through AD-436 (72) |
 | Architecture acceptance criteria | T-384 through T-522 (139) |
 | Tool Contract | Revision 12; wire 1.0; TC-001 through TC-063 |
@@ -252,7 +252,7 @@ Per AD-428, an explicitly authorized outbound HTTP-only research source may be r
 | document_* and image_open/image_inspect/image_transform/image_ocr | Deferred to applicable processing milestones; original image/PDF bytes may be captured by web_open |
 | citation_get, source_verify, quotation_verify; uploads | Deferred to applicable PRP-003/005 scope; preserve capture/locator/identity metadata needed by later tools |
 
-The six foundation tools plus eight new web/browser tools plus minimal artifact_get and artifact_release are a maximum of 16 implemented public tools at the exit gate, subject to authorization/configuration/capability. Other 17 remain defined but not operational. Do not silently advertise unsupported operations or fake completeness. No public schema additions other than the adopted `artifact_release` amendment (TC-058). Retain exact names and adopted error/status mapping, including partial with explanatory issues, stale_handle, conflict, access_restricted, resource_limit, timeout, canceled, interrupted, artifact_expired, integrity_error and other applicable adopted issue codes.
+The six foundation tools plus eight new web/browser tools plus minimal artifact_get and artifact_release are a maximum of 16 implemented public tools at the exit gate, subject to authorization/configuration/capability. Other 17 remain defined but not operational. Do not silently advertise unsupported operations or fake completeness. No public schema additions other than the adopted `artifact_release` amendment (TC-058). Retain exact names and adopted error/status mapping, including partial with explanatory issues, stale_handle, conflict, access_restricted, resource_limit, timeout, cancelled, interrupted, artifact_expired, integrity_error and other applicable adopted issue codes.
 
 ## 7. Controlled fixtures and milestone acceptance gates
 
@@ -395,6 +395,8 @@ The maintainer approved Revision 28 on 2026-12-11, with Tool Contract revision 1
 The maintainer approved Revision 29 on 2026-12-12, with Tool Contract revision 20 (TC-013, TC-062 and TC-063 amended). `web_search` with `retrieve` reads up to `max_sources` pages from its returned results in order, trying the next result when one is not readable, up to twice `max_sources` attempts; each retrieved item names its discovery result; direct pages' text is read without running them, as traversal reads it. R08 implements it; gate R-G17 measures it under T-411, T-463, T-485 and T-486. No decision or acceptance criterion is added or changed.
 
 The maintainer approved Revision 30 on 2026-12-12, with Tool Contract revision 21 (TC-013, TC-018 and TC-062 amended). A caller that cannot fetch artifacts is refused with `access_restricted` before `web_open`, `web_traverse` or `web_search` retrieval acquires any page, and `web_search.retrieve` is `disabled` for it; a search result passed over for too little text says so. Gates R-G04, R-G16 and R-G17 measure it. No decision or acceptance criterion is added or changed.
+
+The maintainer approved Revision 31 on 2026-12-13, which adds AD-437 with T-523: the Playwright client runs inside each confined browser worker, and the service exchanges only bounded messages with it. It is implemented with the retrieval work before R09.
 
 The text below is the proposal as reviewed.
 

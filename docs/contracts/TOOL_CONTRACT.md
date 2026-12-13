@@ -89,7 +89,7 @@ Illustrative completed search with no results:
 }
 ```
 
-Common outcomes: completed, partial, accepted, failed, canceled, timed_out, interrupted. An empty successful result is distinct from an outage or denied request. The companion registry and TC-050 define discriminators and error mappings.
+Common outcomes: completed, partial, accepted, failed, cancelled, timed_out, interrupted. An empty successful result is distinct from an outage or denied request. The companion registry and TC-050 define discriminators and error mappings.
 
 ## TC-006: Resource identities
 
@@ -105,7 +105,7 @@ Public identifiers are opaque, server-generated and do not expose internal paths
 
 Default execution is synchronous. Explicit async requests may return an authorized, bounded operation reference with the accepted status and current state, then support operation_status, operation_results and operation_cancel. Operation state is distinct from the outcome of a request to inspect the operation.
 
-States: queued, running, completed, partial, failed, canceled, timed_out, interrupted. Report effective mode and available authorized partial results. Never silently detach synchronous requests. Document disconnect, expiration, cancellation and restart behavior; durable job recovery is not required.
+States: queued, running, completed, partial, failed, cancelled, timed_out, interrupted. Report effective mode and available authorized partial results. Never silently detach synchronous requests. Document disconnect, expiration, cancellation and restart behavior; durable job recovery is not required.
 
 Illustrative async acceptance:
 
@@ -123,7 +123,7 @@ Illustrative async acceptance:
 
 **Status:** Accepted. **Authority:** AD-371, AD-378, AD-389–390, AD-411–412, AD-428–430.
 
-Machine-readable issues identify failures and limitations while preserving authorized successful partial results. Common initial code vocabulary: invalid_request, unsupported_capability, unauthorized, access_restricted, provider_unavailable, rate_limited, network_error, retrieval_failed, extraction_failed, resource_limit, artifact_expired, integrity_error, timeout, canceled, interrupted, internal_error. Issue descriptors may include a safe message, retryability and applicable provider. The companion registry defines the complete issue schema and vocabulary. Errors must not leak unauthorized resources, secrets or sensitive internals.
+Machine-readable issues identify failures and limitations while preserving authorized successful partial results. Common initial code vocabulary: invalid_request, unsupported_capability, unauthorized, access_restricted, provider_unavailable, rate_limited, network_error, retrieval_failed, extraction_failed, resource_limit, artifact_expired, integrity_error, timeout, cancelled, interrupted, internal_error. Issue descriptors may include a safe message, retryability and applicable provider. The companion registry defines the complete issue schema and vocabulary. Errors must not leak unauthorized resources, secrets or sensitive internals.
 
 ## TC-009: Authorized URI-first artifact delivery
 
@@ -499,7 +499,7 @@ Basic, technical, advanced, full and operator-defined custom profiles expose app
 
 **Status:** Accepted. **Authority:** AD-410–412.
 
-operation_status returns authorized operation state and available progress; no fabricated percentage when workload is unknown. States queued, running, completed, partial, failed, canceled, timed_out, interrupted. The request outcome differs from operation state.
+operation_status returns authorized operation state and available progress; no fabricated percentage when workload is unknown. States queued, running, completed, partial, failed, cancelled, timed_out, interrupted. The request outcome differs from operation state.
 
 ## TC-045: Operation results and partial delivery
 
@@ -553,7 +553,7 @@ Search pagination reuses query and filters with the returned cursor; it does not
 
 **Status:** Accepted. **Authority:** AD-378, AD-390, AD-411–412, AD-428–430.
 
-Every tool envelope requires `schema_version`, `request_id`, `status`, `effective_mode`, and `issues`. Completed and partial require a tool-specific result; partial requires an explanatory issue. Failed, canceled, timed_out and interrupted require at least one issue and may include valid authorized partial results. Accepted requires an initial queued/running operation reference and async effective mode, not a result. A genuine empty result is completed with the empty typed array and not a provider failure. Resource-specific findings and operation state are distinct from the status of the current invocation.
+Every tool envelope requires `schema_version`, `request_id`, `status`, `effective_mode`, and `issues`. Completed and partial require a tool-specific result; partial requires an explanatory issue. Failed, cancelled, timed_out and interrupted require at least one issue and may include valid authorized partial results. Accepted requires an initial queued/running operation reference and async effective mode, not a result. A genuine empty result is completed with the empty typed array and not a provider failure. Resource-specific findings and operation state are distinct from the status of the current invocation.
 
 For REST tool calls: valid synchronous application outcomes use HTTP 200; async acceptance uses 202. HTTP 400 for malformed input/invalid invocation, 401 for missing/invalid credentials, 403 for denied authentication scope where safe to disclose, 404 for unknown or undisclosable protected objects, 409 for conflicting state where disclosure is authorized, 413 for excessive request body, 429 for service admission/rate limitation, and 503 for service-level unavailability. Return the typed failure envelope where an invocation can safely be identified; transport-level failures may not yield a complete envelope. Never disclose unauthorized object existence via error text or distinctions. For authenticated artifact downloads, 200 returns binary bytes, 404 undisclosed/missing object, 410 explicitly expired authorized object where safe, 409 integrity conflict, and other applicable error statuses. HTTP status and issue code are complementary. Upstream retrieval errors, including upstream HTTP failures, normally belong in the tool outcome rather than being blindly forwarded as service transport status. Preserve retryability and safe retry-after information where available. No unbounded retries or hidden fallback.
 
