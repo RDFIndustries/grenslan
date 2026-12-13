@@ -119,9 +119,10 @@ class _Link:
         await self.send({"kind": "query", "id": query_id, "method": method, "args": dict(args)})
         return _unwrap(await future)
 
-    async def stage(self, method: str, args: Mapping[str, Any], chunks: AsyncIterator[bytes]) -> Any:
+    async def stage(self, call: int, method: str, args: Mapping[str, Any], chunks: AsyncIterator[bytes]) -> Any:
+        """Stage ``chunks`` through the context of the service's request ``call``."""
         query_id, future = self._new_query()
-        await self.send({"kind": "query", "id": query_id, "method": method, "args": dict(args)})
+        await self.send({"kind": "query", "id": query_id, "call": call, "method": method, "args": dict(args)})
         buffered = bytearray()
         try:
             async for chunk in chunks:
@@ -185,14 +186,15 @@ class _Cancellation:
 class _Resources:
     """Staging for one call, through the service; ``stage_download`` only when the service's context allows it."""
 
-    def __init__(self, link: _Link) -> None:
+    def __init__(self, link: _Link, call: int) -> None:
         self._link = link
+        self._call = call
 
     def read(self, resource: InputResource) -> AsyncIterator[bytes]:
         raise PermissionError("a browser worker reads no input resources")
 
     async def stage(self, chunks: AsyncIterator[bytes], media_type: str) -> StagedResource:
-        staged = await self._link.stage("stage", {"media_type": media_type}, chunks)
+        staged = await self._link.stage(self._call, "stage", {"media_type": media_type}, chunks)
         return decode(StagedResource, staged)
 
 
@@ -203,7 +205,7 @@ class _DownloadResources(_Resources):
         *,
         media_type: str,
         requested_url: str,
-        final_url: str | None,
+        final_url: str,
         generated_by_page: bool,
         filename: str | None,
     ) -> StagedResource:
@@ -214,7 +216,7 @@ class _DownloadResources(_Resources):
             "generated_by_page": generated_by_page,
             "filename": filename,
         }
-        staged = await self._link.stage("stage_download", args, chunks)
+        staged = await self._link.stage(self._call, "stage_download", args, chunks)
         return decode(StagedResource, staged)
 
 
@@ -352,7 +354,7 @@ class ControllerHost:
         link: _Link,
     ) -> None:
         try:
-            payload = {"ok": encode(await self._run(method, args, context_data, cancellation, link))}
+            payload = {"ok": encode(await self._run(request_id, method, args, context_data, cancellation, link))}
         except Exception as error:  # noqa: BLE001 - every failure is answered by its kind alone
             name = type(error).__name__
             if name not in RAISED:
@@ -363,14 +365,14 @@ class ControllerHost:
             await link.send_all(reply_frames(request_id, text))
 
     async def _run(
-        self, method: str, args: list[Any], context_data: Any, cancellation: _Cancellation, link: _Link
+        self, call: int, method: str, args: list[Any], context_data: Any, cancellation: _Cancellation, link: _Link
     ) -> Any:
         kinds = METHODS.get(method)
         if kinds is None or sum(kind is not None for kind in kinds) != len(args):
             raise ValueError("an unknown method or the wrong arguments")
         given = iter(args)
         values = [
-            self._context(context_data, cancellation, link) if kind is None else decode(kind, next(given))
+            self._context(context_data, cancellation, link, call) if kind is None else decode(kind, next(given))
             for kind in kinds
         ]
         bound = getattr(self._controller, method)
@@ -383,7 +385,7 @@ class ControllerHost:
         return result
 
     @staticmethod
-    def _context(data: Any, cancellation: _Cancellation, link: _Link) -> ProviderExecutionContext | None:
+    def _context(data: Any, cancellation: _Cancellation, link: _Link, call: int) -> ProviderExecutionContext | None:
         if data is None:
             return None
         if not isinstance(data, dict):
@@ -391,7 +393,7 @@ class ControllerHost:
         deadline_s = data.get("deadline_s")
         if isinstance(deadline_s, bool) or not isinstance(deadline_s, int | float):
             raise ValueError("a context without its deadline")
-        resources = _DownloadResources(link) if data.get("download_access") is True else _Resources(link)
+        resources = _DownloadResources(link, call) if data.get("download_access") is True else _Resources(link, call)
         # The identifiers name the service's request; the controller reads none of them.
         return ProviderExecutionContext(
             request_id="worker",

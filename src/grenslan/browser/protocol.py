@@ -52,6 +52,15 @@ T = TypeVar("T")
 ViolationKind = Literal["oversized", "truncated", "timeout", "malformed", "unexpected", "bound"]
 
 
+@dataclasses.dataclass(frozen=True)
+class WorkerConnection:
+    """A started worker's connection to its controller host, after its ``hello``."""
+
+    reader: asyncio.StreamReader
+    writer: asyncio.StreamWriter
+    browser_version: str
+
+
 class ProtocolViolation(Exception):
     """A worker broke the protocol; ``kind`` says how. The message never carries the worker's data."""
 
