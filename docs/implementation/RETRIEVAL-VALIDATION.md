@@ -3016,3 +3016,39 @@ Unit: `tests/unit/service/test_web_open*.py`, `test_web_traverse*.py`, `test_sea
 - **A 64 Mi-character `pushState` address now hangs the renderer instead of crashing it.** Grenslan still refuses the address within a third of the deadline; the next navigation of that session times out at its deadline, and the browser stays connected.
 - **Host names use Python's IDNA 2003 codec,** not the UTS #46 rules browsers use: `straße.de` becomes `strasse.de`. Network policy still applies.
 - Deferred minor findings: see Archon "R08 cleanup review: deferred minors".
+
+## 34. The browser automation client in the worker (Revision 31)
+
+Requirements exercised: AD-437 (Revision 31, Documentation Checkpoint 030), which refines AD-399 and AD-403, with AD-400 enforcement unchanged in the service; T-523. Gates R-G06 and R-G15. This closes the limitation of §15.3, "Playwright's own channel carried page data into the service".
+
+### 34.1 Behavior
+
+- **Where the client runs.** Each browser worker runs a controller host (`python -m grenslan.browser.host`) inside its confinement. The host starts Playwright's browser server on a loopback port of its own, connects Playwright's client to it, opens a self-test page and listens on the port that `control.sock` relays to. The Playwright controller runs in the host. The service holds no Playwright object.
+- **What stays in the service.** The egress proxy and its byte allowance (AD-400), the downloads directory and a backstop on its size, the renderer-sandbox check through the worker's `/proc`, and stopping the worker. Start-up ends only when the host's `hello` names this protocol's version; otherwise the worker fails closed.
+- **The protocol** (`grenslan.browser.protocol`). Each frame is a 4-byte big-endian length and a JSON object of at most `MAX_FRAME_BYTES` (1 MiB), written as ASCII JSON, so a lone surrogate from a page is escaped rather than unencodable. A reply may span frames up to `MAX_REPLY_BYTES` (32 MiB). Staged output (screenshots, DOMs, downloads) crosses as base64 chunks of at most `CHUNK_BYTES` (765 KiB) and is staged through the call's own resources in the service. Dataclasses carry their class under the key `@type`.
+- **What the service checks** (`grenslan.browser.remote.RemoteController`). Every reply is decoded strictly against the controller's declared result types and checked against the controller's bounds: addresses of at most `MAX_URL_CHARS`, navigation titles of at most `TITLE_CHARS`, observation titles of at most `STRING_CHARS`, at most `MAX_FRAMES` frames and `COLLECT_LIMIT` items per list. Each call waits for its reply until its deadline plus `REPLY_RESERVE_S` (5 s), or, without a context, the close bound plus that reserve. More than `MAX_FRAMES_PER_CALL` (4 096) frames other than chunks during one call is a violation. While a call may download, the downloads directory may hold at most the action's download limits plus 64 MiB. A frame the host may not send, a malformed, oversized or out-of-bound one, a missed reply bound, an exceeded backstop or the connection's end loses the worker: the engine stops it, `on_lost` fires once, and every call on it answers `interrupted` ("the browser session's browser was lost"). There is no fallback that runs the client in the service.
+
+### 34.2 Tests
+
+Unit: `tests/unit/browser/test_protocol.py` (frames, replies, the codec, a full observation round trip, lone surrogates, bounds), `test_host.py` (dispatch, staging, cancellation, deadlines, malformed service messages), `test_remote.py` (results, staging, refusals, egress queries, cancellation, hostile replies: an oversized header, an out-of-bound title, a reply to another call or a second reply, an unknown frame or query, a chunk of no stage, a malformed payload, a missed bound, a header then silence, a flood of frames, EOF, a cancel mid-stage, the downloads backstop), `test_engine.py` (`lose`), `test_worker_startup.py` (a missing or wrong `hello`).
+
+Browser: most browser tests run through the confined host. Tests that need a `Browser` or the controller's page state use `HostedWorker` (`tests/support/browser_fixtures.py`), whose browser stays confined but whose controller host runs in the test process over a socket pair; their calls still cross the protocol. New: `tests/integration/browser/test_worker_boundary.py::test_a_page_pushing_huge_values_does_not_grow_the_service` (R-G06) and `::test_a_hostile_host_is_stopped_and_the_call_interrupted` (R-G15, with a confined stand-in host that answers a navigation with an oversized frame, or a 10 000-character title). The two 64 Mi-character R-G06 tests now run through the confined host and tell a crash from a hang by the next navigation's answer, since the service no longer sees the page's `crash` event.
+
+### 34.3 Commands and results
+
+2026-12-13 (UTC), host WSL2 (Linux 6.18.58.1, Python 3.15.2).
+
+| Command | Result |
+|---|---|
+| The browser integration suite in `grenslan:browser-test` under the gate confinement flags, with the branch's source overlaid on the image's package, before the fixes below | 18 failed, 263 passed, 1 skipped. Causes: the codec's class key collided with `Locator.type`, so observations with locators were malformed and their workers lost; a reply carrying a lone surrogate could not be encoded and was never sent; an observation title over `TITLE_CHARS` was taken as out of bound; two harness faults. Fixed in `a1ebcc1`, with unit tests for each |
+| The 18 tests again, then `test_worker_boundary.py` | All pass but two that write evidence, which the overlay run could not; both pass in the gate run below. The R-G06 boundary test printed: navigation `completed` with the title cut to 1 025 characters, observation `completed`, the 64 Mi-character address `failed`; largest frame received 9 055 bytes; peak RSS of the service process grew by 444 KiB |
+| `scripts/browser-gates.sh` on `a1ebcc1`, tree clean, images rebuilt | Exit 0. Container: 788 passed, 1 skipped, 1 202 s; no-browser-sandbox run: 1 passed. Gate report [`RETRIEVAL-GATES-2026-12-13-partial-2.md`](evidence/RETRIEVAL-GATES-2026-12-13-partial-2.md): R-G03 PASS (22 / 0 / 0), R-G04 PASS (19 / 0 / 0), R-G08 PASS (278 / 0 / 0), R-G09 PASS (56 / 0 / 0), R-G10 PASS (41 / 0 / 0), R-G14 PASS (76 / 0 / 0), R-G15 PASS (85 / 0 / 0), R-G16 PASS (45 / 0 / 0), R-G17 PASS (41 / 0 / 0), R-G18 PASS (109 / 0 / 0), R-G25 PASS (23 / 0 / 0) |
+| `pytest --run-slow --gate=R-G06 --gate=R-G23 tests/integration/browser` in the rebuilt image under the gate confinement flags | Exit 0: 65 passed, 6.8 min |
+| `scripts/check.sh --run-slow` on `a1ebcc1` | Exit 1: 4 870 passed, 282 skipped, 879 s; one registration test still read the controller's attributes in the service. Updated in `61c8367` to check the settings each host is sent; the file then passes (14 passed), and ruff and mypy are clean |
+
+### 34.4 Findings and limitations
+
+- **Tests on `HostedWorker` do not exercise the confined host process itself.** Every other browser test and gate does, including the two new boundary tests.
+- **The service no longer observes the renderer's `crash` event or the browser's connection directly.** A crashed page still answers `interrupted` through the controller in the host; a browser that disconnects ends the host, and the service sees the connection end.
+- **The downloads backstop has a 64 MiB margin** past the action's download limits, because the host's own watch polls every 0.1 s and a fast download can pass a limit by what it writes between two polls. It guards against a host that stops enforcing the limit, not against that overshoot.
+- **The host process runs under the worker's data-segment limit** with the browser server; its own memory is bounded by that limit, not by a separate one.
