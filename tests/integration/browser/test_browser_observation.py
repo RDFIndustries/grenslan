@@ -1317,6 +1317,24 @@ def test_object_and_embed_are_named_as_not_observed() -> None:
     assert message in result["messages"]
 
 
+def test_object_and_embed_do_not_make_a_screenshot_partial() -> None:
+    """A screenshot shows what an ``object`` or ``embed`` element displays, so only a request for the page's text,
+    headings, links or DOM names them as not observed."""
+    body = (
+        b"<!doctype html><title>embedded</title><body><p>Top</p>"
+        + f'<object data="{FRAMES_ORIGIN}/report.bin" type="application/x-grenslan-test"'.encode()
+        + b' style="display:block;width:300px;height:150px">fallback</object>'
+        + b"</body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body, include=("screenshot",))
+
+    result = in_lab(scenario)
+    assert result["outcome"] == "completed", result["messages"]
+    assert "unsupported_capability" not in result["codes"]
+
+
 def test_a_very_deep_hidden_subtree_beside_an_open_shadow_root_is_read() -> None:
     """A hidden subtree nested 20 000 levels deep, which the browser never lays out, beside an open shadow root: the
     walks over the composed tree keep their own stacks, so they read the page where a recursive walk of the same

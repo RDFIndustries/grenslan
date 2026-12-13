@@ -2129,12 +2129,14 @@ class PlaywrightController:
                 issues.append(Issue("unsupported_capability", SHADOW_UNREAD_MESSAGE))
         staged = await self._stage_outputs(handle, page, parsed, request.include, context, end, issues)
         frames = _Frames()
-        if parsed is not None and len(page.frames) > 1 and any(part in request.include for part in _FRAME_OUTPUTS):
+        frame_outputs = any(part in request.include for part in _FRAME_OUTPUTS)
+        if parsed is not None and len(page.frames) > 1 and frame_outputs:
             page_dom = any(item.representation == "html" for item in staged)
             frames = await self._read_frames(handle, page, request_args, request.include, page_dom, context, end)
             staged = (*staged, *frames.staged)
-        # What object and embed elements show is not read either; they are named with the frames that were not.
-        embedded = extracted.embedded if parsed is not None and extracted is not None else ()
+        # What object and embed elements show is not read either; they are named with the frames that were not, for
+        # the same outputs. A screenshot shows them.
+        embedded = extracted.embedded if frame_outputs and parsed is not None and extracted is not None else ()
         unread = [*frames.unread, *(origin_of(address) for address in embedded)]
         if unread:
             issues.append(Issue("unsupported_capability", UNREAD_FRAMES_MESSAGE.format(origins=_named(unread))))

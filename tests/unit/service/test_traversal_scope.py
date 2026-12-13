@@ -52,3 +52,12 @@ def test_www_start_redirect_joins_the_boundary_and_others_do_not() -> None:
     assert not elsewhere.admit_start_redirect("https://login.example/sso")
     assert not elsewhere.contains("https://login.example/x")
     assert elsewhere.admit_start_redirect("https://site.example/moved")
+
+
+def test_an_include_domains_entry_in_any_script_matches_its_encoded_link_hosts() -> None:
+    """Link hosts are compared in their IDNA form, so an entry written in its own script must be too."""
+    scope = TraversalScope("https://start.example/", ["Bücher.de"])
+    assert scope.contains("https://xn--bcher-kva.de/x")
+    assert scope.contains("https://shop.xn--bcher-kva.de/x")
+    assert scope.contains("https://bücher.de/x")
+    assert not scope.contains("https://xn--bcher-kva.de.evil.example/x")
