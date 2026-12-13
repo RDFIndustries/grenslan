@@ -1,4 +1,4 @@
-"""Cancelling a search keeps the providers that already answered (EXECUTION-DESIGN.md E5, TC-050)."""
+"""Canceling a search keeps the providers that already answered (EXECUTION-DESIGN.md E5, TC-050)."""
 
 from __future__ import annotations
 
@@ -9,13 +9,13 @@ import pytest
 
 from grenslan.service.execution import CancelReason, InvocationCancellation
 
-from fixture_providers import FixtureBehaviour
+from fixture_providers import FixtureBehavior
 from search_fixtures import d, searcher, urls
 
 pytestmark = pytest.mark.gate("F-G11", "F-G18")
 
 
-async def cancelled_after(search: Any, provider: str, reason: CancelReason) -> dict[str, Any]:
+async def canceled_after(search: Any, provider: str, reason: CancelReason) -> dict[str, Any]:
     cancellation = InvocationCancellation()
     envelope: dict[str, Any] = {}
 
@@ -35,11 +35,11 @@ async def cancelled_after(search: Any, provider: str, reason: CancelReason) -> d
 async def test_cancel_keeps_answered_providers() -> None:
     search = await searcher(
         {
-            "fast": FixtureBehaviour(results=(d(1, "https://fast.example/a"),)),
-            "slow": FixtureBehaviour(results=(d(1, "https://slow.example/a"),), search_delay=30),
+            "fast": FixtureBehavior(results=(d(1, "https://fast.example/a"),)),
+            "slow": FixtureBehavior(results=(d(1, "https://slow.example/a"),), search_delay=30),
         }
     )
-    envelope = await cancelled_after(search, "fast", CancelReason.CANCELLED)
+    envelope = await canceled_after(search, "fast", CancelReason.CANCELED)
     assert envelope["status"] == "cancelled"
     assert urls(envelope) == ["https://fast.example/a"]
     assert "cancelled" in [issue["code"] for issue in envelope["issues"]]
@@ -48,8 +48,8 @@ async def test_cancel_keeps_answered_providers() -> None:
 
 
 async def test_cancel_before_any_answer_has_no_result() -> None:
-    search = await searcher({"slow": FixtureBehaviour(results=(d(1, "https://slow.example/a"),), search_delay=30)})
-    envelope = await cancelled_after(search, "slow", CancelReason.CANCELLED)
+    search = await searcher({"slow": FixtureBehavior(results=(d(1, "https://slow.example/a"),), search_delay=30)})
+    envelope = await canceled_after(search, "slow", CancelReason.CANCELED)
     assert envelope["status"] == "cancelled"
     assert "result" not in envelope
     assert envelope["issues"]
@@ -58,11 +58,11 @@ async def test_cancel_before_any_answer_has_no_result() -> None:
 async def test_shutdown_reason_maps_to_interrupted() -> None:
     search = await searcher(
         {
-            "fast": FixtureBehaviour(results=(d(1, "https://fast.example/a"),)),
-            "slow": FixtureBehaviour(results=(d(1, "https://slow.example/a"),), search_delay=30),
+            "fast": FixtureBehavior(results=(d(1, "https://fast.example/a"),)),
+            "slow": FixtureBehavior(results=(d(1, "https://slow.example/a"),), search_delay=30),
         }
     )
-    envelope = await cancelled_after(search, "fast", CancelReason.SHUTDOWN)
+    envelope = await canceled_after(search, "fast", CancelReason.SHUTDOWN)
     assert envelope["status"] == "interrupted"
     assert urls(envelope) == ["https://fast.example/a"]
     assert "interrupted" in [issue["code"] for issue in envelope["issues"]]

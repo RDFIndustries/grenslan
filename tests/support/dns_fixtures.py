@@ -197,7 +197,7 @@ async def dot_server(
     return running
 
 
-DohBehaviour = str  # "ok", "redirect", "oversize", "wrong_type" or "status_500"
+DohBehavior = str  # "ok", "redirect", "oversize", "wrong_type" or "status_500"
 
 
 async def doh_server(
@@ -206,10 +206,10 @@ async def doh_server(
     context: ssl.SSLContext,
     *,
     port: int = 0,
-    behaviour: DohBehaviour = "ok",
+    behavior: DohBehavior = "ok",
     redirect_to: str = "",
 ) -> Running:
-    """DNS-over-HTTPS (RFC 8484) POST at /dns-query, or one of the misbehaviours the resolver must refuse."""
+    """DNS-over-HTTPS (RFC 8484) POST at /dns-query, or one of the misbehaviors the resolver must refuse."""
     running = Running(Log(), 0)
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -228,14 +228,14 @@ async def doh_server(
                     or headers.get("content-type") != "application/dns-message"
                 ):
                     writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
-                elif behaviour == "redirect":
+                elif behavior == "redirect":
                     writer.write(f"HTTP/1.1 302 Found\r\nLocation: {redirect_to}\r\nContent-Length: 0\r\n\r\n".encode())
-                elif behaviour == "status_500":
+                elif behavior == "status_500":
                     writer.write(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n")
                 else:
                     reply = answer(body, zone, running.log)
-                    kind = "text/plain" if behaviour == "wrong_type" else "application/dns-message"
-                    if behaviour == "oversize":
+                    kind = "text/plain" if behavior == "wrong_type" else "application/dns-message"
+                    if behavior == "oversize":
                         reply = reply + bytes(70_000)
                     writer.write(
                         f"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {len(reply)}\r\n\r\n".encode()

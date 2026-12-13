@@ -429,3 +429,10 @@ def test_bound_output_cuts_frames_before_elements() -> None:
     assert cut == ("frames",)
     assert result["frames"] == []
     assert result["elements"] == [{"element_id": "el", "role": "button"}]
+
+
+def test_core_caps_frames_at_sixteen() -> None:
+    frames = tuple(frame(f"https://f{index}.test/", f"frame {index}") for index in range(20))
+    cleaned = clean(observed(text="page", frames=frames), page_url=PAGE_URL, include=EVERYTHING, max_chars=10_000)
+    assert [view.text for view in got(cleaned.frames)] == [f"frame {index}" for index in range(16)]
+    assert cleaned.cut == ("frames beyond the first 16",)

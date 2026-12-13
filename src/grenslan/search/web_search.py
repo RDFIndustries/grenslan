@@ -302,7 +302,7 @@ class WebSearchHandler:
             try:
                 answer = self._accept(provider_id, await provider.search(request, context))
             except anyio.get_cancelled_exc_class():
-                # The invocation is being cancelled: tell the provider before unwinding.
+                # The invocation is being canceled: tell the provider before unwinding.
                 cancellation.cancel()
                 raise
             except Exception as error:  # noqa: BLE001 - provider failures are contained, never surfaced raw
@@ -503,7 +503,7 @@ class WebSearchHandler:
             outcomes = {answer.outcome for answer in fetched}
             status = Status.FAILED
             if len(outcomes) == 1:
-                status = {"timed_out": Status.TIMED_OUT, "cancelled": Status.CANCELLED}.get(
+                status = {"timed_out": Status.TIMED_OUT, "cancelled": Status.CANCELED}.get(
                     outcomes.pop(), Status.FAILED
                 )
             return ToolOutcome(status, issues=issues)
@@ -558,7 +558,8 @@ class WebSearchHandler:
                 issues.append(
                     Issue(
                         IssueCode.ACCESS_RESTRICTED,
-                        "retrieving the results requires web_open; only discovery results are returned",
+                        "retrieving the results requires web_open and artifact_get; "
+                        "only discovery results are returned",
                     )
                 )
             else:
@@ -585,6 +586,7 @@ class WebSearchHandler:
                     issues.extend(numbered_issues(attempt, index))
                 if walked.stop == "cancelled" and stop.reason is not None:
                     status, issue = cancellation_outcome(stop.reason)
+                    self._bound_output(result, execution.get("max_output_bytes"), issues)
                     pages.settle(walked.items)
                     return ToolOutcome(status, result=result, issues=[*issues, issue])
                 if short is not None:

@@ -160,7 +160,7 @@ async def test_token_expiry_stops_active_work(material: TlsMaterial, http: httpx
             http.post(f"{running.base_url}/api/v1/tools/web_search", json={"query": "x"}, headers=bearer(token)), 10
         )
         assert response.status_code == 401
-        assert running.handler.cancelled
+        assert running.handler.canceled
 
 
 async def test_issuer_removal_stops_active_work(
@@ -178,7 +178,7 @@ async def test_issuer_removal_stops_active_work(
         validator.replace([])
         response = await asyncio.wait_for(request, 5)
         assert response.status_code == 401
-        assert running.handler.cancelled
+        assert running.handler.canceled
 
 
 async def test_static_credentials_still_work_with_oauth_enabled(
@@ -204,4 +204,4 @@ async def test_revoked_token_rejected_with_mcp_protocol_error(
             validator.replace([])
             with pytest.raises(MCPError):
                 await asyncio.wait_for(call, 5)
-        assert running.handler.cancelled
+        assert running.handler.canceled

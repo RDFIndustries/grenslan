@@ -69,6 +69,8 @@ STRING_CHARS = 8192
 # is bounded however large the page is. A page whose first open shadow root lies beyond them is reported like one
 # without, as undetermined.
 OPEN_SHADOW_SEARCH_MAX_NODES = 50_000
+# The most shown ``object`` and ``embed`` elements an extraction lists, to be named as content it did not read.
+EMBEDDED_MAX = 16
 
 ROLE_ACTIONS: Mapping[str, tuple[str, ...]] = {
     "link": ("click",),
@@ -333,30 +335,51 @@ __FACT_HELPERS__  const INPUT_ROLES = {
   // its computed visibility is.
   const boxless = (el) => getComputedStyle(el).display === "contents";
   const textShown = (parent) => (boxless(parent) ? getComputedStyle(parent).visibility === "visible" : shown(parent));
-  const composedText = (node) => {
-    if (!step()) return "";
-    if (node.nodeType === Node.TEXT_NODE) {
-      const parent = node.parentElement;
-      if (parent !== null && !textShown(parent)) return "";
-      return node.data.replace(/\\s+/g, " ");
+  // The text of the composed tree under start, in order. The walk keeps its own stack, so a page nested however
+  // deep is read up to the step bound and never exhausts the script's call stack: each entry is a node to read or
+  // the newline that closes a block element whose children are still on the stack.
+  const composedText = (start) => {
+    const pieces = [];
+    const pending = [start];
+    const enter = (children) => {
+      for (let index = children.length - 1; index >= 0; index--) pending.push(children[index]);
+    };
+    while (pending.length > 0) {
+      const node = pending.pop();
+      if (typeof node === "string") {
+        pieces.push(node);
+        continue;
+      }
+      if (!step()) break;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const parent = node.parentElement;
+        if (parent === null || textShown(parent)) pieces.push(node.data.replace(/\\s+/g, " "));
+        continue;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) {
+        if (node instanceof ShadowRoot || node instanceof Document) enter(composedChildren(node));
+        continue;
+      }
+      if (node.localName === "br") {
+        pieces.push("\\n");
+        continue;
+      }
+      const through = node instanceof HTMLSlotElement || boxless(node);
+      if (!through && !shown(node)) continue;
+      const display = getComputedStyle(node).display;
+      const block = !display.startsWith("inline") && display !== "contents";
+      if (!onPath.has(node) && !inShadow(node) && !through) {
+        const inner = typeof node.innerText === "string" ? node.innerText : "";
+        pieces.push(block ? "\\n" + inner + "\\n" : inner);
+        continue;
+      }
+      if (block) {
+        pieces.push("\\n");
+        pending.push("\\n");
+      }
+      enter(composedChildren(node));
     }
-    if (node.nodeType !== Node.ELEMENT_NODE) {
-      return node instanceof ShadowRoot || node instanceof Document
-        ? composedChildren(node).map(composedText).join("")
-        : "";
-    }
-    if (node.localName === "br") return "\\n";
-    const through = node instanceof HTMLSlotElement || boxless(node);
-    if (!through && !shown(node)) return "";
-    const display = getComputedStyle(node).display;
-    const block = !display.startsWith("inline") && display !== "contents";
-    let inner;
-    if (!onPath.has(node) && !inShadow(node) && !through) {
-      inner = typeof node.innerText === "string" ? node.innerText : "";
-    } else {
-      inner = composedChildren(node).map(composedText).join("");
-    }
-    return block ? "\\n" + inner + "\\n" : inner;
+    return pieces.join("");
   };
   const tidy = (text) =>
     text.split("\\n").map((line) => line.replace(/ {2,}/g, " ").trim()).join("\\n")
@@ -365,16 +388,22 @@ __FACT_HELPERS__  const INPUT_ROLES = {
   const matching = (selector) => {
     if (found.hosts.length === 0) return Array.from(document.querySelectorAll(selector));
     const out = [];
-    const visit = (node) => {
-      for (const child of composedChildren(node)) {
-        if (!step()) return;
-        if (child.nodeType !== Node.ELEMENT_NODE) continue;
-        if (child.matches(selector)) out.push(child);
-        visit(child);
-      }
+    // In document order, each element before the elements inside it, on an explicit stack: depth never exhausts the
+    // script's call stack.
+    const pending = [];
+    const enter = (node) => {
+      const children = composedChildren(node);
+      for (let index = children.length - 1; index >= 0; index--) pending.push(children[index]);
     };
     walked = 0;
-    visit(document);
+    enter(document);
+    while (pending.length > 0) {
+      const child = pending.pop();
+      if (!step()) break;
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      if (child.matches(selector)) out.push(child);
+      enter(child);
+    }
     return out;
   };
 
@@ -408,6 +437,15 @@ __FACT_HELPERS__  const INPUT_ROLES = {
     });
     nodes.push(wrap(el));
   }
+  // Addresses of the shown object and embed elements: what they show is not read, so the page names them.
+  const embedded = [];
+  for (const el of document.querySelectorAll("object[data], embed[src]")) {
+    if (embedded.length >= __EMBEDDED_MAX__) break;
+    if (!shown(el)) continue;
+    const box = el.getBoundingClientRect();
+    if (box.width < 2 || box.height < 2) continue;
+    embedded.push(String(el instanceof HTMLObjectElement ? el.data : el.src).slice(0, __STRING_CHARS__));
+  }
   let body;
   if (found.hosts.length === 0) {
     body = document.body ? document.body.innerText : "";
@@ -426,6 +464,7 @@ __FACT_HELPERS__  const INPUT_ROLES = {
       size: root ? [root.scrollWidth, root.scrollHeight] : null,
       open_shadow_root: found.hosts.length > 0,
       shadow_unread: found.hosts.length > 0 && (found.exceeded || walkCut),
+      embedded,
     },
     nodes,
   };
@@ -433,6 +472,7 @@ __FACT_HELPERS__  const INPUT_ROLES = {
     .replace("__ROLE_ACTIONS__", json.dumps({role: list(actions) for role, actions in ROLE_ACTIONS.items()}))
     .replace("__STRING_CHARS__", str(STRING_CHARS))
     .replace("__OPEN_SHADOW_MAX_NODES__", str(OPEN_SHADOW_SEARCH_MAX_NODES))
+    .replace("__EMBEDDED_MAX__", str(EMBEDDED_MAX))
     .replace("__PAYMENT_MARKERS__", json.dumps(list(PAYMENT_MARKERS)))
     .replace("__FORM_FIELDS_SCANNED__", str(FORM_FIELDS_SCANNED))
     .replace("__ELEMENT_PROPERTY__", ELEMENT_PROPERTY)
@@ -442,7 +482,7 @@ __FACT_HELPERS__  const INPUT_ROLES = {
 # in the isolated world that made it, with an operation name and its argument. It answers null when the element is
 # gone from the document, and otherwise:
 # - "facts": the element's facts, read as the extraction reads them;
-# - "point": scrolls the element into view and answers the viewport point at its centre, or null when the element
+# - "point": scrolls the element into view and answers the viewport point at its center, or null when the element
 #   has no box or another element is on top of it there (its own labels excepted);
 # - "focus": focuses the element, with its text selected when the argument is true, and says whether it has focus;
 # - "box": the element's box in document coordinates, [left, top, width, height], without scrolling;
@@ -1079,6 +1119,15 @@ def parse_extraction(data: object) -> Extraction | None:
 def has_open_shadow_root(data: object) -> bool:
     """Whether the extraction's ``data`` reports an open shadow root; anything but ``true`` does not."""
     return isinstance(data, Mapping) and data.get("open_shadow_root") is True
+
+
+def embedded_addresses(data: object) -> tuple[str, ...]:
+    """The addresses of the shown ``object`` and ``embed`` elements the extraction's ``data`` lists, at most
+    ``EMBEDDED_MAX`` of them; entries that are not strings are skipped."""
+    raw = data.get("embedded") if isinstance(data, Mapping) else None
+    if not isinstance(raw, list):
+        return ()
+    return tuple(entry[:STRING_CHARS] for entry in raw[:EMBEDDED_MAX] if isinstance(entry, str))
 
 
 def has_unread_shadow_content(data: object) -> bool:

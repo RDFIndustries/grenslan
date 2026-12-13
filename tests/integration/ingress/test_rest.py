@@ -205,7 +205,7 @@ async def test_revocation_stops_active_work(material: TlsMaterial) -> None:
         running.store.replace([])
         response = await asyncio.wait_for(request, 5)
         assert response.status_code == 401
-        assert running.handler.cancelled
+        assert running.handler.canceled
 
 
 @pytest.mark.gate("F-G05")

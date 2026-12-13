@@ -53,7 +53,7 @@ class FakeDownload:
         self._artifact = FakeArtifact(data)
         self.finished = asyncio.Event()
         self.outcome: str | None = None
-        self.cancelled = False
+        self.canceled = False
         self.deleted = False
 
     async def failure(self) -> str | None:
@@ -61,7 +61,7 @@ class FakeDownload:
         return self.outcome
 
     async def cancel(self) -> None:
-        self.cancelled = True
+        self.canceled = True
         if not self.finished.is_set():
             self.outcome = "canceled"
             self.finished.set()

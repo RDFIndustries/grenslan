@@ -562,7 +562,7 @@ async def test_racing_creates_at_capacity_admit_exactly_one() -> None:
     assert len(engine.launches) == 2  # the probe and the one admitted session
 
 
-async def test_cancelled_create_terminates_the_worker_and_frees_the_slot() -> None:
+async def test_canceled_create_terminates_the_worker_and_frees_the_slot() -> None:
     gate = asyncio.Event()
     provider, engine, _ = await ready(FakeEngine(), max_sessions=1)
     engine.hold(gate)
@@ -577,7 +577,7 @@ async def test_cancelled_create_terminates_the_worker_and_frees_the_slot() -> No
     await open_session(provider)
 
 
-async def test_a_requested_cancellation_ends_the_create_as_cancelled() -> None:
+async def test_a_requested_cancellation_ends_the_create_as_canceled() -> None:
     gate = asyncio.Event()
     provider, engine, _ = await ready(FakeEngine(), max_sessions=1)
     engine.hold(gate)
@@ -704,7 +704,7 @@ async def test_browser_lost_during_attach_interrupts_the_create_and_cleans_up() 
     await open_session(provider)  # the slot was released
 
 
-async def test_a_close_cancelled_by_a_cancel_scope_waits_out_the_ending_without_spinning() -> None:
+async def test_a_close_canceled_by_a_cancel_scope_waits_out_the_ending_without_spinning() -> None:
     held_seconds = 0.5
     provider, engine, controller = await ready()
     handle = await open_session(provider)
@@ -720,7 +720,7 @@ async def test_a_close_cancelled_by_a_cancel_scope_waits_out_the_ending_without_
     used = time.process_time() - started
     # A cancel scope re-delivers its cancellation on every loop cycle; waiting must not turn that into a busy loop.
     assert used < held_seconds / 5
-    # The scope's own cancellation is re-raised, so the scope recognises and absorbs it.
+    # The scope's own cancellation is re-raised, so the scope recognizes and absorbs it.
     assert not escaped
     assert scope.cancelled_caught
     assert handle in engine.terminated

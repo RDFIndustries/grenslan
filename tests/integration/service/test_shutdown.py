@@ -16,13 +16,13 @@ from deployment_fixtures import Deployment
 
 from grenslan.providers.contract import Discovery
 
-from fixture_providers import FixtureBehaviour, FixtureSet, fixture_config
+from fixture_providers import FixtureBehavior, FixtureSet, fixture_config
 from service_fixtures import QOR_TOKEN, service_data
 
 pytestmark = [pytest.mark.integration, pytest.mark.gate("F-G18")]
 
-FAST = FixtureBehaviour(results=(Discovery(original_rank=1, url="https://example.org/a", title="Fast"),))
-SLOW = FixtureBehaviour(search_delay=20.0)
+FAST = FixtureBehavior(results=(Discovery(original_rank=1, url="https://example.org/a", title="Fast"),))
+SLOW = FixtureBehavior(search_delay=20.0)
 OPERATION_TOOLS = ["operation_status", "operation_results", "operation_cancel"]
 
 
@@ -37,9 +37,9 @@ def harmless_sigterm() -> Iterator[None]:
 
 
 def deployment(tmp_path: Path, fixtures: FixtureSet) -> Deployment:
-    deployed = Deployment(tmp_path, fixtures, tuple(fixtures.behaviours))
+    deployed = Deployment(tmp_path, fixtures, tuple(fixtures.behaviors))
     deployed.provider_path.write_text(
-        yaml.safe_dump(fixture_config(*fixtures.behaviours, timeout_ms=25_000)), encoding="utf-8"
+        yaml.safe_dump(fixture_config(*fixtures.behaviors, timeout_ms=25_000)), encoding="utf-8"
     )
     data = service_data()
     data["credentials"]["qor"]["permissions"] = [*data["credentials"]["qor"]["permissions"], *OPERATION_TOOLS]
@@ -62,7 +62,7 @@ async def until_called(fixtures: FixtureSet, provider_id: str) -> None:
 
 
 async def test_sigterm_interrupts_an_inflight_sync_call_with_its_envelope(tmp_path: Path) -> None:
-    fixtures = FixtureSet(behaviours={"fast": FAST, "slow": SLOW})
+    fixtures = FixtureSet(behaviors={"fast": FAST, "slow": SLOW})
     deployed = deployment(tmp_path, fixtures)
     async with deployed.running() as client:
         call = asyncio.create_task(post(client, "web_search", {"query": "grenslan"}))
@@ -80,7 +80,7 @@ async def test_sigterm_interrupts_an_inflight_sync_call_with_its_envelope(tmp_pa
 
 
 async def test_sigterm_stops_the_service_and_shuts_providers_down(tmp_path: Path) -> None:
-    fixtures = FixtureSet(behaviours={"slow": SLOW})
+    fixtures = FixtureSet(behaviors={"slow": SLOW})
     deployed = deployment(tmp_path, fixtures)
     async with deployed.running() as client:
         call = asyncio.create_task(post(client, "web_search", {"query": "grenslan"}))
@@ -93,7 +93,7 @@ async def test_sigterm_stops_the_service_and_shuts_providers_down(tmp_path: Path
 
 
 async def test_restart_makes_earlier_operation_ids_not_found(tmp_path: Path) -> None:
-    fixtures = FixtureSet(behaviours={"slow": SLOW})
+    fixtures = FixtureSet(behaviors={"slow": SLOW})
     deployed = deployment(tmp_path, fixtures)
     async with deployed.running() as client:
         accepted = await post(client, "web_search", {"query": "grenslan", "execution": {"mode": "async"}})

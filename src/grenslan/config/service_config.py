@@ -159,7 +159,7 @@ def apply_environment(
             continue
         override = _OVERRIDES.get(variable)
         if override is None:
-            problems.append(ConfigProblem(variable, "not a recognised Grenslan setting"))
+            problems.append(ConfigProblem(variable, "not a recognized Grenslan setting"))
             continue
         (section, key), kind = override
         try:

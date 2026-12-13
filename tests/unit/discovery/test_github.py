@@ -88,7 +88,7 @@ async def test_with_a_token_code_search_serves_the_technical_category() -> None:
     )
 
 
-async def test_unasserted_licences_are_not_reported() -> None:
+async def test_unasserted_licenses_are_not_reported() -> None:
     searcher = await provider()
     scripted(
         searcher, ok(found({**REPOSITORY, "license": {"spdx_id": "NOASSERTION"}}, {**REPOSITORY, "license": None}))

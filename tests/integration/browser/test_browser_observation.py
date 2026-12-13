@@ -540,15 +540,20 @@ def test_a_wrapper_from_a_destroyed_world_reaches_no_element() -> None:
     assert result == {"observed": ("completed", True), "before": ["/gone"], "after": "Error"}
 
 
+# The deadline of the navigation away from a 64 Mi-character address, which may run to it when the renderer hangs.
+AFTER_SECONDS = 5.0
+
+
 @pytest.mark.gate("R-G06")
 def test_a_page_whose_address_grew_to_sixty_four_mebi_characters_is_not_observed() -> None:
     """After a navigation, the page pushes an address of 64 Mi characters. The observation answers a failed
     retrieval within a tenth of the deadline, because the address is longer than ``MAX_URL_CHARS``; the message
-    does not carry it and no element handle is kept. Navigating away from that address crashes the page's renderer:
-    the page reports its ``crash`` event while the browser stays connected, and the session's next navigation
-    answers that the browser was lost rather than waiting for its deadline. The address does reach the service
-    through Playwright's own channel, which is a known limitation. The duration, the crash event and the browser's
-    connection are printed for the record."""
+    does not carry it and no element handle is kept. Navigating away from that address may crash the page's
+    renderer; whether it does is Chromium's behavior, which has changed between versions. The session's next navigation
+    answers by what happened: when the renderer reported its ``crash`` event, that the browser was lost; when it did
+    not, ``timed_out`` within that navigation's deadline, with the browser still connected. The address does reach
+    the service through Playwright's own channel, which is a known limitation. The duration, the crash event and the
+    browser's connection are printed for the record."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         provider, _, controller = lab.provider([FIXED])
@@ -570,13 +575,19 @@ def test_a_page_whose_address_grew_to_sixty_four_mebi_characters_is_not_observed
             )
             seconds = time.monotonic() - began
             crashed_before = renderer_crashed(controller, session.handle)
-            after = await controller.navigate(Navigation(session.handle, lab.page("/small"), "load"), execution())
+            leaving = time.monotonic()
+            after = await controller.navigate(
+                Navigation(session.handle, lab.page("/small"), "load"),
+                dataclasses.replace(execution(), deadline_monotonic=leaving + AFTER_SECONDS),
+            )
+            after_seconds = time.monotonic() - leaving
             return {
                 "address_chars": address_chars,
                 "outcome": result.outcome,
                 "observation": result.value,
                 "issues": [(issue.code, issue.message) for issue in result.issues],
                 "seconds": seconds,
+                "after_seconds": after_seconds,
                 "deadline": controller._navigation_timeout_s,
                 "elements": session.handle in controller._elements,
                 "after": (after.outcome, [(issue.code, issue.message) for issue in after.issues]),
@@ -599,9 +610,12 @@ def test_a_page_whose_address_grew_to_sixty_four_mebi_characters_is_not_observed
     assert result["issues"] == [("retrieval_failed", ADDRESS_TOO_LONG_MESSAGE)]
     assert result["seconds"] < result["deadline"] / 10, result["seconds"]
     assert result["elements"] is False
-    assert result["after"] == ("interrupted", [("interrupted", "the browser session's browser was lost")])
-    # The loss is the renderer's crash, not a closed page or a disconnected browser.
-    assert (result["crashed_before"], result["crashed_after"], result["connected_after"]) == (False, True, True)
+    assert (result["crashed_before"], result["connected_after"]) == (False, True)
+    if result["crashed_after"]:
+        assert result["after"] == ("interrupted", [("interrupted", "the browser session's browser was lost")])
+    else:
+        assert result["after"][0] == "timed_out", result["after"]
+    assert result["after_seconds"] < AFTER_SECONDS + 5, result["after_seconds"]
 
 
 @pytest.mark.gate("R-G06")
@@ -1096,7 +1110,7 @@ def test_a_page_with_only_hidden_frames_is_complete() -> None:
     assert "Hidden frame text" not in (result["observation"].text or "")
 
 
-def test_a_cross_site_frame_is_read_and_labelled() -> None:
+def test_a_cross_site_frame_is_read_and_labeled() -> None:
     body = (
         b"<!doctype html><title>top</title><body><h1>Top</h1><p>Top text</p>"
         + f'<iframe src="{FRAMES_ORIGIN}/consent" style="width:400px;height:200px"></iframe>'.encode()
@@ -1118,7 +1132,7 @@ def test_a_cross_site_frame_is_read_and_labelled() -> None:
     assert "Top text" in (result["observation"].text or "")
 
 
-def test_a_srcdoc_frame_is_labelled_with_the_parent_url_and_inline() -> None:
+def test_a_srcdoc_frame_is_labeled_with_the_parent_url_and_inline() -> None:
     body = b'<!doctype html><title>top</title><body><p>Top</p><iframe srcdoc="<p>Inline words</p>"></iframe></body>'
 
     async def scenario(lab: Lab) -> dict[str, Any]:
@@ -1183,7 +1197,7 @@ def test_frames_deeper_than_three_are_named() -> None:
 
 
 def test_a_frame_that_navigates_while_read_is_reported_unread_or_read_under_its_own_url() -> None:
-    """The frame keeps replacing its own document. Whatever the race, a frame's content is never labelled with an
+    """The frame keeps replacing its own document. Whatever the race, a frame's content is never labeled with an
     address other than the one of the document it was read from."""
     pages = {
         "/nav1": b"<!doctype html><p>First document</p><script>setTimeout(() => location.replace('/nav2'), 5)</script>",
@@ -1279,3 +1293,68 @@ def test_frame_doms_are_staged_only_after_the_page_s_own() -> None:
     (frame,) = frames_of(result)
     assert frame.text is not None
     assert "We use cookies" in frame.text
+
+
+def test_object_and_embed_are_named_as_not_observed() -> None:
+    """Content an ``object`` or ``embed`` element shows is not read; the page names their origins, as it names
+    frames it could not read."""
+    body = (
+        b"<!doctype html><title>embedded</title><body><p>Top</p>"
+        + f'<object data="{FRAMES_ORIGIN}/report.bin" type="application/x-grenslan-test"'.encode()
+        + b' style="display:block;width:300px;height:150px">fallback</object>'
+        + f'<embed src="{ORIGIN}/clip.bin" type="application/x-grenslan-test"'.encode()
+        + b' style="display:block;width:300px;height:150px">'
+        + f'<object data="{FRAMES_ORIGIN}/hidden.bin" style="display:none"></object>'.encode()
+        + b"</body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body)
+
+    result = in_lab(scenario)
+    message = UNREAD_FRAMES_MESSAGE.format(origins=f"{FRAMES_ORIGIN}, {ORIGIN}")
+    assert result["outcome"] == "partial"
+    assert message in result["messages"]
+
+
+def test_object_and_embed_do_not_make_a_screenshot_partial() -> None:
+    """A screenshot shows what an ``object`` or ``embed`` element displays, so only a request for the page's text,
+    headings, links or DOM names them as not observed."""
+    body = (
+        b"<!doctype html><title>embedded</title><body><p>Top</p>"
+        + f'<object data="{FRAMES_ORIGIN}/report.bin" type="application/x-grenslan-test"'.encode()
+        + b' style="display:block;width:300px;height:150px">fallback</object>'
+        + b"</body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body, include=("screenshot",))
+
+    result = in_lab(scenario)
+    assert result["observation"] is not None, result["messages"]
+    assert "unsupported_capability" not in result["codes"], result["messages"]
+
+
+def test_a_very_deep_hidden_subtree_beside_an_open_shadow_root_is_read() -> None:
+    """A hidden subtree nested 20 000 levels deep, which the browser never lays out, beside an open shadow root: the
+    walks over the composed tree keep their own stacks, so they read the page where a recursive walk of the same
+    tree exceeds the script's call stack, and the observation answers rather than failing its extraction."""
+    body = (
+        b"<!doctype html><title>deep</title><body><p>Top</p><div style='display:none' id='deep'></div><script>"
+        b'let node = document.getElementById("deep");'
+        b'for (let i = 0; i < 20000; i++) { const div = document.createElement("div"); node.appendChild(div);'
+        b" node = div; }"
+        b'node.innerHTML = "<h2>Hidden heading</h2>";'
+        b'const host = document.createElement("section"); document.body.appendChild(host);'
+        b'host.attachShadow({mode: "open"}).innerHTML = "<h2>Deep heading</h2><p>Deep shadow text</p>";'
+        b"</script></body>"
+    )
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        return await observe(lab, body, include=("text", "headings"))
+
+    result = in_lab(scenario)
+    assert result["observation"] is not None, (result["outcome"], result["messages"])
+    assert "extraction_failed" not in result["codes"]
+    assert "Deep shadow text" in result["observation"].text
+    assert [heading.title for heading in result["observation"].headings] == ["Deep heading"]

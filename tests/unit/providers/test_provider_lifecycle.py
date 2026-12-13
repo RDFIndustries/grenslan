@@ -28,7 +28,7 @@ from fixture_providers import (
     FAILURE_DETAIL_TEXT,
     FIXTURE_IMPLEMENTATION,
     FIXTURE_MANIFEST,
-    FixtureBehaviour,
+    FixtureBehavior,
     FixtureSet,
     NoSearchMethod,
     fixture_config,
@@ -79,7 +79,7 @@ async def test_disabled_provider_is_never_created_or_eligible() -> None:
 
 
 async def test_failed_initialization_leaves_other_providers_usable() -> None:
-    fixtures = FixtureSet(behaviours={"broken": FixtureBehaviour(initialize="fail")})
+    fixtures = FixtureSet(behaviors={"broken": FixtureBehavior(initialize="fail")})
     providers = await started(fixtures, "broken", "primary")
     assert providers.state("broken") == "unavailable"
     assert providers.health("broken").issues[0].code == "provider_unavailable"
@@ -88,7 +88,7 @@ async def test_failed_initialization_leaves_other_providers_usable() -> None:
 
 async def test_initialization_exception_is_contained_without_its_message(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO)
-    fixtures = FixtureSet(behaviours={"broken": FixtureBehaviour(initialize="raise")})
+    fixtures = FixtureSet(behaviors={"broken": FixtureBehavior(initialize="raise")})
     providers = await started(fixtures, "broken", "primary")
     assert providers.state("broken") == "unavailable"
     assert providers.health("broken").issues[0].code == "internal_error"
@@ -98,7 +98,7 @@ async def test_initialization_exception_is_contained_without_its_message(caplog:
 
 async def test_the_reason_for_an_unavailable_provider_is_logged(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger="grenslan.providers")
-    fixtures = FixtureSet(behaviours={"broken": FixtureBehaviour(initialize="fail")})
+    fixtures = FixtureSet(behaviors={"broken": FixtureBehavior(initialize="fail")})
     await started(fixtures, "broken", "primary")
     lines = [record.getMessage() for record in caplog.records]
     assert "provider broken: initializing -> unavailable (provider_unavailable: fixture initialization failed)" in lines
@@ -108,7 +108,7 @@ async def test_the_reason_for_an_unavailable_provider_is_logged(caplog: pytest.L
 async def test_logged_reasons_are_escaped_and_bounded(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger="grenslan.providers")
     message = "first line\nFAKE provider other: ready" + "x" * 900  # within the contract's 1000-character limit
-    fixtures = FixtureSet(behaviours={"broken": FixtureBehaviour(initialize="fail", failure_message=message)})
+    fixtures = FixtureSet(behaviors={"broken": FixtureBehavior(initialize="fail", failure_message=message)})
     await started(fixtures, "broken")
     (line,) = [r.getMessage() for r in caplog.records if "-> unavailable" in r.getMessage()]
     assert "\n" not in line
@@ -118,7 +118,7 @@ async def test_logged_reasons_are_escaped_and_bounded(caplog: pytest.LogCaptureF
 
 
 async def test_hung_initialization_is_bounded_by_the_deadline() -> None:
-    fixtures = FixtureSet(behaviours={"slow": FixtureBehaviour(initialize="hang")})
+    fixtures = FixtureSet(behaviors={"slow": FixtureBehavior(initialize="hang")})
     begin = time.monotonic()
     providers = await bounded(started(fixtures, "slow", "primary", timeout_ms=200))
     assert time.monotonic() - begin < 2
@@ -128,14 +128,14 @@ async def test_hung_initialization_is_bounded_by_the_deadline() -> None:
 
 
 async def test_degraded_provider_remains_eligible() -> None:
-    fixtures = FixtureSet(behaviours={"partial": FixtureBehaviour(initial_state="degraded")})
+    fixtures = FixtureSet(behaviors={"partial": FixtureBehavior(initial_state="degraded")})
     providers = await started(fixtures, "partial")
     assert providers.state("partial") == "degraded"
     assert providers.eligible("search", "search.query") == ("partial",)
 
 
 async def test_invalid_initial_state_is_treated_as_unavailable() -> None:
-    fixtures = FixtureSet(behaviours={"odd": FixtureBehaviour(initial_state="stopped")})
+    fixtures = FixtureSet(behaviors={"odd": FixtureBehavior(initial_state="stopped")})
     providers = await started(fixtures, "odd")
     assert providers.state("odd") == "unavailable"
 
@@ -166,7 +166,7 @@ async def test_no_configured_provider_means_no_eligible_route() -> None:
     ],
 )
 async def test_declaration_mismatch_stops_startup(overrides: dict[str, object], message: str) -> None:
-    fixtures = FixtureSet(behaviours={"primary": FixtureBehaviour(describe_overrides=overrides)})
+    fixtures = FixtureSet(behaviors={"primary": FixtureBehavior(describe_overrides=overrides)})
     with pytest.raises(ProviderRegistrationError, match=message) as excinfo:
         await started(fixtures, "primary")
     assert "primary" in str(excinfo.value)
@@ -192,18 +192,18 @@ async def test_factory_failure_stops_startup_without_its_message() -> None:
 async def test_health_refresh_follows_provider_state() -> None:
     fixtures = FixtureSet()
     providers = await started(fixtures, "primary")
-    behaviour = fixtures.behaviours["primary"]
+    behavior = fixtures.behaviors["primary"]
     for state in ("degraded", "unavailable", "ready"):
-        behaviour.health_state = state
+        behavior.health_state = state
         await providers.refresh_health()
         assert providers.state("primary") == state
 
 
-@pytest.mark.parametrize(("behaviour", "code"), [("raise", "internal_error"), ("hang", "timeout")])
-async def test_failed_health_check_marks_unavailable(behaviour: str, code: str) -> None:
+@pytest.mark.parametrize(("behavior", "code"), [("raise", "internal_error"), ("hang", "timeout")])
+async def test_failed_health_check_marks_unavailable(behavior: str, code: str) -> None:
     fixtures = FixtureSet()
     providers = await started(fixtures, "primary", timeout_ms=200)
-    fixtures.behaviours["primary"].health = behaviour  # type: ignore[assignment]
+    fixtures.behaviors["primary"].health = behavior  # type: ignore[assignment]
     await bounded(providers.refresh_health())
     assert providers.state("primary") == "unavailable"
     assert providers.health("primary").issues[0].code == code
@@ -218,7 +218,7 @@ async def test_health_refresh_skips_disabled_providers() -> None:
 
 async def test_shutdown_stops_every_provider_within_the_deadline() -> None:
     fixtures = FixtureSet(
-        behaviours={"stuck": FixtureBehaviour(shutdown="hang"), "noisy": FixtureBehaviour(shutdown="raise")}
+        behaviors={"stuck": FixtureBehavior(shutdown="hang"), "noisy": FixtureBehavior(shutdown="raise")}
     )
     providers = await started(fixtures, "stuck", "noisy", "primary", timeout_ms=200)
     begin = time.monotonic()
@@ -233,7 +233,7 @@ async def test_global_timeout_applies_without_an_instance_override() -> None:
     raw = fixture_config("slow")
     raw["providers"]["slow"]["limits"] = {}
     raw["limits"] = {**raw["limits"], "timeout_ms": 200}
-    fixtures = FixtureSet(behaviours={"slow": FixtureBehaviour(initialize="hang")})
+    fixtures = FixtureSet(behaviors={"slow": FixtureBehavior(initialize="hang")})
     registry = ImplementationRegistry([fixtures.implementation()])
     begin = time.monotonic()
     providers = await bounded(
@@ -244,7 +244,7 @@ async def test_global_timeout_applies_without_an_instance_override() -> None:
 
 
 async def test_provider_instance_is_available_only_while_eligible() -> None:
-    fixtures = FixtureSet(behaviours={"broken": FixtureBehaviour(initialize="fail")})
+    fixtures = FixtureSet(behaviors={"broken": FixtureBehavior(initialize="fail")})
     providers = await started(fixtures, "broken", "primary")
     assert providers.provider("primary").describe().implementation_id == FIXTURE_IMPLEMENTATION
     with pytest.raises(LookupError):
@@ -284,7 +284,7 @@ def test_check_registers_enabled_instances_without_initializing() -> None:
 
 def test_unsupported_platform_stops_registration() -> None:
     fixtures = FixtureSet(
-        behaviours={"primary": FixtureBehaviour(describe_overrides={"supported_platforms": ("linux-aarch64",)})}
+        behaviors={"primary": FixtureBehavior(describe_overrides={"supported_platforms": ("linux-aarch64",)})}
     )
     registry = ImplementationRegistry([fixtures.implementation()], platform="linux-x86_64")
     with pytest.raises(ProviderRegistrationError, match="platform"):

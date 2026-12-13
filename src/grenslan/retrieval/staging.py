@@ -5,7 +5,7 @@ directory under the system temporary directory, writes each staged original
 to a new owner-only file while hashing it, bounds the total staged bytes by
 the request's ``max_temp_bytes``, and removes the directory and everything in
 it when the request's scope closes, however it ends. A stage that fails or is
-cancelled deletes its own partial file first. Handles are random and are not
+canceled deletes its own partial file first. Handles are random and are not
 file names; a handle from another staging is unknown here.
 """
 

@@ -39,6 +39,19 @@ def static_content(text: str) -> list[dict[str, Any]]:
     return [{"text": text, "locator": {"type": "whole"}, "processing": dict(STATIC_TEXT)}]
 
 
+def share_bytes(texts: Sequence[str], budget: int) -> list[str]:
+    """Each text cut to its even share of ``budget`` UTF-8 bytes, as ``shares`` divides it, on a character boundary.
+
+    Text is measured in the bytes the output limit counts, so text in a script of wide characters fits as well as
+    text in ASCII does.
+    """
+    encoded = [text.encode("utf-8") for text in texts]
+    out: list[str] = []
+    for text, data, share in zip(texts, encoded, shares([len(data) for data in encoded], budget), strict=True):
+        out.append(text if share >= len(data) else data[:share].decode("utf-8", "ignore"))
+    return out
+
+
 def shares(lengths: Sequence[int], budget: int) -> list[int]:
     """Each length's share of ``budget``, divided evenly: a length below its share keeps all of it, and what it
     leaves is divided among the longer ones (water-filling)."""

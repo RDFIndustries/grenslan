@@ -67,7 +67,7 @@ Operator setup: [`SERVICE-CONFIGURATION.md`](SERVICE-CONFIGURATION.md) covers th
 - **Untested hosts:** arm64, rootless Docker, and Windows and macOS Docker.
 - **Admission fairness** is per application only. Many users of one application share its limit, so a busy application can delay its own users' searches (EXECUTION-DESIGN E1, "Fairness", with sizing guidance).
 - **Execution and cache defaults** are illustrative values in the sample configuration, not measured recommendations.
-- **Live checks** of the hosted APIs were anonymous only; keyed behaviour is unverified (`preflight/PROVIDER-APIS.md`).
+- **Live checks** of the hosted APIs were anonymous only; keyed behavior is unverified (`preflight/PROVIDER-APIS.md`).
 
 ## 7. Deferred work
 
@@ -78,5 +78,5 @@ Later milestones, per PRP-000: direct HTTP and browser retrieval and worker isol
 1. Maintainer review of this handoff, the gate report and ACCEPTANCE-STATUS.md, and acceptance of the F01–F08 work currently in review.
 2. A drafted and reviewed PRP-002 (no PRP-002 document exists yet). PRP-001 §10 says not to start PRP-002 implementation before then.
 3. A decision on the Ubuntu 23.10+ AppArmor workaround, or confirmation that it stays an open risk. PRP-002's browser workers will meet the same user-namespace restriction.
-4. Technical preflight for the PRP-002 choices: the browser build and its licence, Playwright, the worker sandbox design (a container alone is not sufficient, AGENTS.md §5), and the direct HTTP retrieval stack on top of the existing outbound client.
+4. Technical preflight for the PRP-002 choices: the browser build and its license, Playwright, the worker sandbox design (a container alone is not sufficient, AGENTS.md §5), and the direct HTTP retrieval stack on top of the existing outbound client.
 5. Where browser and retrieval workers get their network scope and credentials: they must not inherit the internal SearXNG or inference endpoints (T-428, T-472).

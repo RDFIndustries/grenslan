@@ -303,19 +303,19 @@ async def test_render_closes_session_on_success_failure_and_cancel(tmp_path: Pat
         r.nothing_open()
         r.fake.navigate_result = None
 
-        # The invocation is cancelled while the provider navigates: the render answers cancelled.
+        # The invocation is canceled while the provider navigates: the render answers canceled.
         r.fake.navigate_gate = asyncio.Event()
-        r.fake.honour_cancellation = True
+        r.fake.honor_cancellation = True
         invocation = call()
         task = asyncio.ensure_future(r.render(invocation=invocation))
         await until(lambda: len(r.fake.navigations) == 3)
-        invocation.cancellation.cancel(CancelReason.CANCELLED)
+        invocation.cancellation.cancel(CancelReason.CANCELED)
         stopped = await task
         assert stopped.outcome == "cancelled"
         assert codes(stopped) == ["cancelled"]
         r.nothing_open()
 
-        # The task itself is cancelled while the provider navigates: the session is still closed.
+        # The task itself is canceled while the provider navigates: the session is still closed.
         task = asyncio.ensure_future(r.render())
         await until(lambda: len(r.fake.navigations) == 4)
         task.cancel()
@@ -326,7 +326,7 @@ async def test_render_closes_session_on_success_failure_and_cancel(tmp_path: Pat
         assert len(r.artifacts.store._live) == 1
 
 
-async def test_render_task_cancelled_while_closing_still_closes(tmp_path: Path) -> None:
+async def test_render_task_canceled_while_closing_still_closes(tmp_path: Path) -> None:
     async with rig(tmp_path) as r:
         r.fake.close_gate = asyncio.Event()
         task = asyncio.ensure_future(r.render())
@@ -734,7 +734,7 @@ async def test_render_screenshot_only_charges_only_the_screenshot(tmp_path: Path
         assert budget.remaining_download == 0
 
 
-async def test_render_cancelled_during_challenge_wait_closes_the_session(
+async def test_render_canceled_during_challenge_wait_closes_the_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(browser_sessions, "CHALLENGE_POLL_SECONDS", 30.0)
@@ -744,7 +744,7 @@ async def test_render_cancelled_during_challenge_wait_closes_the_session(
         task = asyncio.ensure_future(r.render(invocation=invocation, challenge_wait_ms=60_000))
         await until(lambda: len(r.fake.observations) == 1)
         await asyncio.sleep(0.05)
-        invocation.cancellation.cancel(CancelReason.CANCELLED)
+        invocation.cancellation.cancel(CancelReason.CANCELED)
         answer = await asyncio.wait_for(task, 5)
         assert answer.outcome == "cancelled"
         assert codes(answer) == ["cancelled"]
@@ -752,7 +752,7 @@ async def test_render_cancelled_during_challenge_wait_closes_the_session(
         r.nothing_published()
         r.nothing_open()
 
-        # The task itself cancelled while it waits: the session is closed as well.
+        # The task itself canceled while it waits: the session is closed as well.
         task = asyncio.ensure_future(r.render(challenge_wait_ms=60_000))
         await until(lambda: len(r.fake.observations) == 2)
         await asyncio.sleep(0.05)
@@ -1148,7 +1148,7 @@ async def test_cancel_during_reload_backoff_closes_the_session(tmp_path: Path) -
         task = asyncio.ensure_future(r.render(invocation=invocation, budget=budget))
         await until(lambda: len(r.fake.observations) == 1)
         await asyncio.sleep(0.05)
-        invocation.cancellation.cancel(CancelReason.CANCELLED)
+        invocation.cancellation.cancel(CancelReason.CANCELED)
         answer = await asyncio.wait_for(task, 5)
         assert answer.outcome == "cancelled"
         assert codes(answer) == ["cancelled"]
@@ -1158,7 +1158,7 @@ async def test_cancel_during_reload_backoff_closes_the_session(tmp_path: Path) -
         r.nothing_published()
         r.nothing_open()
 
-        # The task itself cancelled while it waits to reload: the session is closed as well.
+        # The task itself canceled while it waits to reload: the session is closed as well.
         task = asyncio.ensure_future(r.render())
         await until(lambda: len(r.fake.observations) == 2)
         await asyncio.sleep(0.05)
@@ -1525,7 +1525,7 @@ async def test_cancel_during_a_hold_wait_starts_no_session(tmp_path: Path) -> No
         invocation = call()
         task = asyncio.ensure_future(r.render(invocation=invocation, origin_gate=holds))
         await asyncio.sleep(0.1)
-        invocation.cancellation.cancel(CancelReason.CANCELLED)
+        invocation.cancellation.cancel(CancelReason.CANCELED)
         answer = await asyncio.wait_for(task, 5)
         assert answer.outcome == "cancelled"
         assert codes(answer) == ["cancelled"]
@@ -1535,7 +1535,7 @@ async def test_cancel_during_a_hold_wait_starts_no_session(tmp_path: Path) -> No
         r.nothing_published()
         r.nothing_open()
 
-        # The task itself cancelled while it waits: no session was started either.
+        # The task itself canceled while it waits: no session was started either.
         task = asyncio.ensure_future(r.render(origin_gate=holds))
         await asyncio.sleep(0.1)
         task.cancel()

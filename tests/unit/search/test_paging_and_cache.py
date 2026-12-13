@@ -13,7 +13,7 @@ from grenslan.search.cursors import CursorState, CursorStore
 from grenslan.service.budget import ByteBudget
 from grenslan.service.context import InvocationContext
 
-from fixture_providers import FixtureBehaviour
+from fixture_providers import FixtureBehavior
 from search_fixtures import CALLER, searcher, urls
 
 pytestmark = pytest.mark.gate("F-G12")
@@ -54,7 +54,7 @@ def searched(search: Any, provider: str = "alpha") -> int:
 
 
 async def test_a_cursor_continues_through_the_providers_pages_to_the_end() -> None:
-    search = await searcher({"alpha": FixtureBehaviour(pages=PAGES)})
+    search = await searcher({"alpha": FixtureBehavior(pages=PAGES)})
     first = await search(max_results=2)
     assert urls(first) == ["https://a.test/1", "https://a.test/2"]
     cursor = first["result"]["continuation"]
@@ -69,8 +69,8 @@ async def test_a_cursor_continues_through_the_providers_pages_to_the_end() -> No
 
 
 async def test_results_already_fetched_are_returned_before_fetching_more() -> None:
-    alpha = FixtureBehaviour(pages=((d(1, "https://a.test/1"), d(2, "https://a.test/2"), d(3, "https://a.test/3")),))
-    beta = FixtureBehaviour(pages=((d(1, "https://b.test/1"), d(2, "https://b.test/2"), d(3, "https://a.test/2")),))
+    alpha = FixtureBehavior(pages=((d(1, "https://a.test/1"), d(2, "https://a.test/2"), d(3, "https://a.test/3")),))
+    beta = FixtureBehavior(pages=((d(1, "https://b.test/1"), d(2, "https://b.test/2"), d(3, "https://a.test/2")),))
     search = await searcher({"alpha": alpha, "beta": beta})
     first = await search(max_results=3)
     second = await search(cursor=first["result"]["continuation"], max_results=3)
@@ -83,7 +83,7 @@ async def test_results_already_fetched_are_returned_before_fetching_more() -> No
 
 async def test_a_provider_with_enough_waiting_results_is_not_asked_for_its_next_page() -> None:
     pages = (tuple(d(rank, f"https://a.test/{rank}") for rank in range(1, 5)), (d(5, "https://a.test/5"),))
-    search = await searcher({"alpha": FixtureBehaviour(pages=pages)})
+    search = await searcher({"alpha": FixtureBehavior(pages=pages)})
     first = await search(max_results=2)
     second = await search(cursor=first["result"]["continuation"], max_results=2)
     assert urls(second) == ["https://a.test/3", "https://a.test/4"]
@@ -95,14 +95,14 @@ async def test_a_provider_with_enough_waiting_results_is_not_asked_for_its_next_
 
 async def test_a_url_returned_on_an_earlier_page_is_not_returned_again() -> None:
     pages = ((d(1, "https://a.test/1"),), (d(2, "https://a.test/1"), d(3, "https://a.test/2")))
-    search = await searcher({"alpha": FixtureBehaviour(pages=pages)})
+    search = await searcher({"alpha": FixtureBehavior(pages=pages)})
     first = await search(max_results=1)
     second = await search(cursor=first["result"]["continuation"], max_results=5)
     assert urls(second) == ["https://a.test/2"]
 
 
 async def test_a_cursor_may_be_presented_again_until_it_expires() -> None:
-    search = await searcher({"alpha": FixtureBehaviour(pages=PAGES)})
+    search = await searcher({"alpha": FixtureBehavior(pages=PAGES)})
     cursor = (await search(max_results=2))["result"]["continuation"]
     again = [urls(await search(cursor=cursor, max_results=2)) for _ in range(2)]
     assert again[0] == again[1] == ["https://a.test/3", "https://a.test/4"]
@@ -121,7 +121,7 @@ async def test_a_cursor_may_be_presented_again_until_it_expires() -> None:
 )
 @pytest.mark.gate("F-G05")
 async def test_another_callers_cursor_is_indistinguishable_from_an_unknown_one(other: InvocationContext) -> None:
-    search = await searcher({"alpha": FixtureBehaviour(pages=PAGES)})
+    search = await searcher({"alpha": FixtureBehavior(pages=PAGES)})
     cursor = (await search(max_results=2))["result"]["continuation"]
     stolen = await search(caller=other, cursor=cursor)
     guessed = await search(caller=other, cursor="cur_" + "A" * 32)
@@ -135,7 +135,7 @@ async def test_another_callers_cursor_is_indistinguishable_from_an_unknown_one(o
     [{"query": "another query"}, {"category": "news"}, {"include_domains": ["a.test"]}, {"ranking": "recency"}],
 )
 async def test_a_cursor_continues_only_its_own_search(changed: dict[str, Any]) -> None:
-    search = await searcher({"alpha": FixtureBehaviour(pages=PAGES)})
+    search = await searcher({"alpha": FixtureBehavior(pages=PAGES)})
     cursor = (await search(max_results=2))["result"]["continuation"]
     envelope = await search(cursor=cursor, **changed)
     assert envelope["status"] == "failed"
@@ -144,7 +144,7 @@ async def test_a_cursor_continues_only_its_own_search(changed: dict[str, Any]) -
 
 
 async def test_a_cursor_request_may_repeat_parameters_and_change_page_size_and_freshness() -> None:
-    search = await searcher({"alpha": FixtureBehaviour(pages=PAGES)})
+    search = await searcher({"alpha": FixtureBehavior(pages=PAGES)})
     cursor = (await search(max_results=2, language="en"))["result"]["continuation"]
     envelope = await search(cursor=cursor, language="en", max_results=1, freshness="fresh_independent")
     assert envelope["status"] == "completed"
@@ -154,7 +154,7 @@ async def test_a_cursor_request_may_repeat_parameters_and_change_page_size_and_f
 
 async def test_pagination_stops_at_the_bound_for_one_search(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(web_search, "MAX_RETURNED", 3)
-    search = await searcher({"alpha": FixtureBehaviour(pages=PAGES)})
+    search = await searcher({"alpha": FixtureBehavior(pages=PAGES)})
     first = await search(max_results=2)
     second = await search(cursor=first["result"]["continuation"], max_results=2)
     assert urls(second) == ["https://a.test/3"]
@@ -166,15 +166,15 @@ async def test_pagination_stops_at_the_bound_for_one_search(monkeypatch: pytest.
 
 
 async def test_cursors_do_not_survive_a_restart() -> None:
-    first = await searcher({"alpha": FixtureBehaviour(pages=PAGES)})
+    first = await searcher({"alpha": FixtureBehavior(pages=PAGES)})
     cursor = (await first(max_results=2))["result"]["continuation"]
-    restarted = await searcher({"alpha": FixtureBehaviour(pages=PAGES)})
+    restarted = await searcher({"alpha": FixtureBehavior(pages=PAGES)})
     assert (await restarted(cursor=cursor))["issues"][0]["code"] == "cursor_expired"
 
 
 async def test_results_omitted_for_size_come_on_the_next_page() -> None:
     page = tuple(d(rank, f"https://a.test/{rank}") for rank in range(1, 7))
-    search = await searcher({"alpha": FixtureBehaviour(pages=(page,))})
+    search = await searcher({"alpha": FixtureBehavior(pages=(page,))})
     first = await search(max_results=6, execution={"max_output_bytes": 700})
     assert first["result"]["omitted"] is True
     shown = len(first["result"]["results"])
@@ -198,7 +198,7 @@ def test_the_cursor_store_is_bounded_and_drops_the_oldest() -> None:
 
 
 async def test_default_freshness_searches_live_when_reuse_is_off() -> None:
-    search = await searcher({"alpha": FixtureBehaviour(results=PAGES[0])})
+    search = await searcher({"alpha": FixtureBehavior(results=PAGES[0])})
     await search()
     envelope = await search()
     assert searched(search) == 2
@@ -206,7 +206,7 @@ async def test_default_freshness_searches_live_when_reuse_is_off() -> None:
 
 
 async def test_default_freshness_reuses_results_within_the_operator_window() -> None:
-    search = await searcher({"alpha": FixtureBehaviour(results=PAGES[0])}, cache={"default_freshness_ms": 60_000})
+    search = await searcher({"alpha": FixtureBehavior(results=PAGES[0])}, cache={"default_freshness_ms": 60_000})
     live = await search()
     search.clock.offset = 30
     reused = await search()
@@ -221,7 +221,7 @@ async def test_default_freshness_reuses_results_within_the_operator_window() -> 
 
 
 async def test_cache_only_serves_retained_results_without_searching() -> None:
-    search = await searcher({"alpha": FixtureBehaviour(results=PAGES[0])})
+    search = await searcher({"alpha": FixtureBehavior(results=PAGES[0])})
     live = await search()
     retained = await search(freshness="cache_only")
     assert searched(search) == 1
@@ -232,7 +232,7 @@ async def test_cache_only_serves_retained_results_without_searching() -> None:
 
 
 async def test_cache_only_with_nothing_retained_makes_no_live_search() -> None:
-    search = await searcher({"alpha": FixtureBehaviour(results=PAGES[0])})
+    search = await searcher({"alpha": FixtureBehavior(results=PAGES[0])})
     envelope = await search(freshness="cache_only")
     assert envelope["status"] == "failed"
     assert envelope["issues"] == [
@@ -247,7 +247,7 @@ async def test_cache_only_with_nothing_retained_makes_no_live_search() -> None:
 
 
 async def test_cache_only_reports_each_provider_separately() -> None:
-    search = await searcher({"alpha": FixtureBehaviour(results=PAGES[0]), "beta": FixtureBehaviour(results=PAGES[1])})
+    search = await searcher({"alpha": FixtureBehavior(results=PAGES[0]), "beta": FixtureBehavior(results=PAGES[1])})
     await search(providers=["alpha"])
     envelope = await search(freshness="cache_only")
     assert envelope["status"] == "partial"
@@ -261,7 +261,7 @@ async def test_cache_only_reports_each_provider_separately() -> None:
 
 @pytest.mark.parametrize("value", ["fresh_independent", "revalidate"])
 async def test_fresh_and_revalidated_searches_never_reuse(value: str) -> None:
-    search = await searcher({"alpha": FixtureBehaviour(results=PAGES[0])}, cache={"default_freshness_ms": 60_000})
+    search = await searcher({"alpha": FixtureBehavior(results=PAGES[0])}, cache={"default_freshness_ms": 60_000})
     await search()
     envelope = await search(freshness=value)
     assert searched(search) == 2
@@ -270,17 +270,17 @@ async def test_fresh_and_revalidated_searches_never_reuse(value: str) -> None:
 
 
 async def test_a_revalidated_search_replaces_the_retained_result() -> None:
-    behaviour = FixtureBehaviour(results=PAGES[0])
-    search = await searcher({"alpha": behaviour})
+    behavior = FixtureBehavior(results=PAGES[0])
+    search = await searcher({"alpha": behavior})
     await search()
-    behaviour.results = PAGES[1]
+    behavior.results = PAGES[1]
     await search(freshness="revalidate")
     assert urls(await search(freshness="cache_only")) == ["https://a.test/3", "https://a.test/4"]
 
 
 @pytest.mark.gate("F-G05")
 async def test_retained_results_are_private_to_the_caller_by_default() -> None:
-    search = await searcher({"alpha": FixtureBehaviour(results=PAGES[0])})
+    search = await searcher({"alpha": FixtureBehavior(results=PAGES[0])})
     await search()
     for other in (caller(user="u2"), caller(application="app-b")):
         assert (await search(caller=other, freshness="cache_only"))["status"] == "failed"
@@ -289,23 +289,21 @@ async def test_retained_results_are_private_to_the_caller_by_default() -> None:
 
 @pytest.mark.gate("F-G05")
 async def test_sharing_is_within_one_application_only() -> None:
-    search = await searcher(
-        {"alpha": FixtureBehaviour(results=PAGES[0])}, cache={"share_eligible_public_content": True}
-    )
+    search = await searcher({"alpha": FixtureBehavior(results=PAGES[0])}, cache={"share_eligible_public_content": True})
     await search()
     assert (await search(caller=caller(user="u2"), freshness="cache_only"))["status"] == "completed"
     assert (await search(caller=caller(application="app-b"), freshness="cache_only"))["status"] == "failed"
 
 
 async def test_retained_results_expire_after_the_artifact_lifetime() -> None:
-    search = await searcher({"alpha": FixtureBehaviour(results=PAGES[0])})
+    search = await searcher({"alpha": FixtureBehavior(results=PAGES[0])})
     await search()
     search.clock.offset = 3601
     assert (await search(freshness="cache_only"))["status"] == "failed"
 
 
 async def test_incomplete_provider_results_are_not_retained() -> None:
-    partial = FixtureBehaviour(
+    partial = FixtureBehavior(
         results=PAGES[0], search_outcome="partial", search_issues=(Issue(code="network_error", message="engine down"),)
     )
     search = await searcher({"alpha": partial})
@@ -314,7 +312,7 @@ async def test_incomplete_provider_results_are_not_retained() -> None:
 
 
 async def test_retained_pages_can_be_followed_with_cache_only() -> None:
-    search = await searcher({"alpha": FixtureBehaviour(pages=PAGES)})
+    search = await searcher({"alpha": FixtureBehavior(pages=PAGES)})
     first = await search(max_results=2)
     await search(cursor=first["result"]["continuation"], max_results=2)
     again = await search(max_results=2, freshness="cache_only")

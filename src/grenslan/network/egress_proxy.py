@@ -4,7 +4,7 @@ A confined process has no network of its own. Its only way out is this proxy,
 which listens on a Unix socket and accepts only ``CONNECT host:port``. Each
 tunnel is checked against the process's network scope as an https
 destination. It is then opened through ``PolicyBackend``, with the same
-resolution, address and peer checks as Grenslan's own requests. The tunnelled
+resolution, address and peer checks as Grenslan's own requests. The tunneled
 bytes are relayed unchanged: TLS runs end to end between the confined process
 and the destination, and the confined process verifies the certificate.
 
@@ -88,7 +88,7 @@ class EgressProxy:
         self._active = 0
 
     async def serve(self, path: Path, *, task_status: TaskStatus[None] = anyio.TASK_STATUS_IGNORED) -> None:
-        """Listen on a new Unix socket at ``path`` until cancelled; an existing file is never replaced."""
+        """Listen on a new Unix socket at ``path`` until canceled; an existing file is never replaced."""
         if os.path.lexists(path):
             raise FileExistsError(f"{path} already exists")
         listener = await anyio.create_unix_listener(path)

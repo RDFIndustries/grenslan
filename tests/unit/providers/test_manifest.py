@@ -12,11 +12,11 @@ import pytest
 
 from grenslan.providers.manifest import ManifestError, load_manifest, running_platform, verify_manifest
 
-from fixture_providers import FIXTURE_MANIFEST, Calls, FixtureBehaviour, FixtureSearchProvider
+from fixture_providers import FIXTURE_MANIFEST, Calls, FixtureBehavior, FixtureSearchProvider
 
 pytestmark = pytest.mark.gate("F-G15")
 
-DESCRIPTION = FixtureSearchProvider("p", FixtureBehaviour(), Calls()).describe()
+DESCRIPTION = FixtureSearchProvider("p", FixtureBehavior(), Calls()).describe()
 
 
 def base() -> dict[str, Any]:

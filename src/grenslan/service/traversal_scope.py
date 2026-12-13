@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from urllib.parse import urlsplit, urlunsplit
 
+from grenslan.network.policy import DestinationDenied, normalize_host
 from grenslan.search.urls import MAX_URL_CHARS
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -18,7 +19,15 @@ def _host(url: str) -> str | None:
         return None
     if parts.scheme.lower() not in _DEFAULT_PORTS or not parts.hostname:
         return None
-    return parts.hostname.rstrip(".").lower()
+    return _ascii_host(parts.hostname)
+
+
+def _ascii_host(host: str) -> str | None:
+    """``host`` in the IDNA form link hosts are compared in, or None when it is not a valid host name."""
+    try:
+        return normalize_host(host.strip())
+    except DestinationDenied:
+        return None
 
 
 def visit_key(url: str) -> str | None:
@@ -59,9 +68,7 @@ class TraversalScope:
     def __init__(self, start_url: str, include_domains: Sequence[str]) -> None:
         start = _host(start_url)
         self._hosts: set[str] = {start} if start is not None else set()
-        self._domains = tuple(
-            domain for domain in (entry.strip().rstrip(".").lower() for entry in include_domains) if domain
-        )
+        self._domains = tuple(domain for domain in (_ascii_host(entry) for entry in include_domains) if domain)
 
     def admit_start_redirect(self, final_url: str) -> bool:
         """Whether the start page's final URL lies within the boundary, after letting a host that differs from a

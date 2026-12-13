@@ -171,7 +171,7 @@ def test_a_password_entry_keeps_its_name_and_only_press() -> None:
     )
 
 
-def test_the_script_skips_hidden_headings_and_links_and_recognises_masked_password_fields() -> None:
+def test_the_script_skips_hidden_headings_and_links_and_recognizes_masked_password_fields() -> None:
     assert "if (hidden(heading)) continue;" in EXTRACTION_SCRIPT
     assert "!(link instanceof HTMLAnchorElement) || hidden(link)" in EXTRACTION_SCRIPT
     for marker in ("current-password", "new-password", "-webkit-text-security"):

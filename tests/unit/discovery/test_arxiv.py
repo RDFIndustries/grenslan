@@ -195,7 +195,7 @@ def test_configuration() -> None:
     (capability,) = description.capabilities
     assert capability.categories == ("academic", "technical")
     assert capability.constraints == ("date_from", "date_to")
-    assert arxiv.ACKNOWLEDGEMENT in capability.limitations
+    assert arxiv.ACKNOWLEDGMENT in capability.limitations
     assert created._pacer.interval == 3
     with pytest.raises(ConfigurationProblem, match="does not use a credential"):
         arxiv.create(instance("export.arxiv.org", secret=lambda: "x"))

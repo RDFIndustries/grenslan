@@ -5,7 +5,7 @@ response with ``Content-Encoding`` gzip, deflate (zlib-wrapped and raw) or br
 can be decoded incrementally with a cap on decoded bytes and on the
 expansion ratio, so that a compression bomb is stopped early with bounded
 memory. Also records what happens with an encoding the request did not ask
-for and with a body mislabelled as gzip. The origin runs in a separate
+for and with a body mislabeled as gzip. The origin runs in a separate
 process; each case runs in its own forked process so its peak memory is its
 own. Loopback only.
 
@@ -59,7 +59,7 @@ ROUTES: dict[str, tuple[str, Any]] = {
     "/deflate-raw": ("deflate", lambda: [_raw_deflate(TEXT)]),
     "/br": ("br", lambda: [brotli.compress(TEXT)]),
     "/unrequested-gzip": ("gzip", lambda: [gzip.compress(TEXT)]),
-    "/mislabelled-gzip": ("gzip", lambda: [TEXT]),
+    "/mislabeled-gzip": ("gzip", lambda: [TEXT]),
     "/bomb-gzip": ("gzip", bomb_gzip),
     "/bomb-br": ("br", bomb_brotli),
 }
@@ -218,7 +218,7 @@ def main() -> dict[str, Any]:
         ("/deflate-raw", "gzip, deflate", MAX_RATIO, mib),
         ("/br", "gzip, deflate, br", MAX_RATIO, mib),
         ("/unrequested-gzip", "identity", MAX_RATIO, mib),
-        ("/mislabelled-gzip", "gzip, deflate", MAX_RATIO, mib),
+        ("/mislabeled-gzip", "gzip, deflate", MAX_RATIO, mib),
         ("/bomb-gzip", "gzip, deflate", None, mib),
         ("/bomb-gzip", "gzip, deflate", MAX_RATIO, mib),
         ("/bomb-br", "gzip, deflate, br", None, mib),

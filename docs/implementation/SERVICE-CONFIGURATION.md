@@ -145,7 +145,7 @@ Every section and field is required unless marked optional. Unknown keys are rej
 | `execution.max_operations`, `.max_operations_per_application` | integers ≥ 1; the second at most the first | Asynchronous operations held at once (queued, running or retained), in total and per application. |
 | `execution.max_retained_bytes` | integer ≥ 1, at least the provider file's `limits.max_output_bytes` | Total size of retained operation results. A live operation counts its output allowance until its result is stored. |
 | `execution.operation_lifetime_ms` | integer ≥ 1, at least the provider file's `limits.timeout_ms` plus twice `cancel_grace_ms` | Time from acceptance until an operation and its results are discarded. The lower bound is the longest an operation can run, so none expires while running. |
-| `execution.cancel_grace_ms` | integer ≥ 1 | How long cancelled work may take to stop cooperatively before it is ended. An operation that overruns its deadline is told to stop `cancel_grace_ms` after it, and ended after one more `cancel_grace_ms`. |
+| `execution.cancel_grace_ms` | integer ≥ 1 | How long canceled work may take to stop cooperatively before it is ended. An operation that overruns its deadline is told to stop `cancel_grace_ms` after it, and ended after one more `cancel_grace_ms`. |
 | `execution.shutdown_grace_ms` | integer ≥ 1, at least `cancel_grace_ms` | How long shutdown waits for running work before ending it as `interrupted`. The lower bound lets work that ignores the signal be ended, and answer, before connections close. |
 
 There are no numeric defaults. Every limit is stated by the operator, and the shipped sample supplies reviewed starting values. This follows the rule against fabricated defaults that affect security.
@@ -162,7 +162,7 @@ The alternative is a `secret_ref` to a file holding the raw token, as the illust
 
 **D3.** `SIGHUP` re-reads and fully validates the service file, the referenced key-set files and the tracker rules file.
 
-- **If valid:** credentials, OAuth issuers (including re-read keys) and tracker rules are replaced atomically. In-flight work whose credential, issuer or key was removed or changed is cancelled; all other work continues. This is the revocation path F03 and F-G05 require without a restart.
+- **If valid:** credentials, OAuth issuers (including re-read keys) and tracker rules are replaced atomically. In-flight work whose credential, issuer or key was removed or changed is canceled; all other work continues. This is the revocation path F03 and F-G05 require without a restart.
 - **If invalid:** nothing changes, and the problems are logged as on startup.
 - **Changes needing a restart:** `listen`, `tls`, `ingress`, `tools`, `security_events`, `resolver`, adding the `oauth` section, and `oauth.resource`, `oauth.leeway_seconds` and `oauth.max_token_lifetime_seconds`. These are reported in the log and not applied.
 - **Removing the `oauth` section** removes every issuer, so all access tokens are revoked at once. The metadata document is withdrawn at the next restart.
@@ -263,7 +263,7 @@ These settings are in a browser provider's `browser` block of the provider file,
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `browser.max_downloads_per_action` | 8 | The most downloads one browser action may complete. Further downloads the page starts during the action are cancelled. |
+| `browser.max_downloads_per_action` | 8 | The most downloads one browser action may complete. Further downloads the page starts during the action are canceled. |
 | `browser.max_action_bytes` | 268435456 (256 MiB) | The bytes the browser worker may move out of the confined browser in one action for page data. Before each action the worker's allowance is renewed to `max_action_bytes` plus the action's effective `max_download_bytes`, and page data and downloads both draw on that allowance. |
 | `limits.max_download_bytes` | the global limit | The cap on each downloaded file and on the action's downloads together. A request's `execution.max_download_bytes` can only lower it. |
 | `browser.background_write_hosts` | none | Hosts whose requests the write guard refuses as background writes (TC-059, Revision 24), in addition to beacons and requests to other sites than the page's: still refused, counted in the capture condition `background_writes_refused:<n>`, not reported as issues. Exact lower-case DNS host names of at least two labels; no scheme, port, path or wildcard; IP addresses, duplicates and more than 1,000 entries are refused at load. Applied when the provider starts (a restart, not `SIGHUP`). [`docs/guides/BACKGROUND-WRITE-HOSTS.md`](../guides/BACKGROUND-WRITE-HOSTS.md) says how to choose them. |
@@ -331,7 +331,7 @@ retrieval:
 
 **Retrieval cache.** Kept answers are private to the exact caller that acquired them (application, user, agent and instance); `cache.share_eligible_public_content` applies to search only. A reused answer is the same capture, with `cache_status: hit`, the same `capture_id` and `captured_at`, and the same artifact references; it fetches nothing and charges no download allowance. Kept answers are lost on restart.
 
-[RETRIEVAL-VALIDATION.md](RETRIEVAL-VALIDATION.md) §23 and §24 record the behaviour and its known limitations.
+[RETRIEVAL-VALIDATION.md](RETRIEVAL-VALIDATION.md) §23 and §24 record the behavior and its known limitations.
 
 ## 7d. Bundled SearXNG: contact value and engine availability
 

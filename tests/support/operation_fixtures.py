@@ -21,7 +21,7 @@ from grenslan.service.dispatch import ArgumentLimits, DispatchResult, ToolDispat
 from grenslan.service.operation_tools import OperationCancelHandler, OperationResultsHandler, OperationStatusHandler
 from grenslan.service.operations import OperationStore, Reach
 
-from fixture_providers import Calls, FixtureBehaviour, FixtureSet, fixture_config
+from fixture_providers import Calls, FixtureBehavior, FixtureSet, fixture_config
 from search_fixtures import REGISTRY
 from service_fixtures import EXECUTION
 
@@ -109,16 +109,16 @@ class Harness:
 
 @contextlib.asynccontextmanager
 async def harness(
-    behaviours: dict[str, FixtureBehaviour],
+    behaviors: dict[str, FixtureBehavior],
     *,
     max_concurrent: int = 4,
     timeout_ms: int = 2000,
     reach: Reach | None = None,
     **execution: int,
 ) -> AsyncIterator[Harness]:
-    fixtures = FixtureSet(behaviours=dict(behaviours))
+    fixtures = FixtureSet(behaviors=dict(behaviors))
     registry = ImplementationRegistry([fixtures.implementation()])
-    config = validate_provider_config(fixture_config(*behaviours, timeout_ms=timeout_ms), registry.specs())
+    config = validate_provider_config(fixture_config(*behaviors, timeout_ms=timeout_ms), registry.specs())
     providers = await ProviderSet.start(config, registry, resolver=system_resolver)
     clock, wall = Clock(), Clock()
     settings = ExecutionSettings(**{**EXECUTION, **execution})

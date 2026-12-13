@@ -543,7 +543,7 @@ def test_sessions_of_identical_agents_in_two_applications_use_separate_workers()
 def test_a_killed_browser_is_reported_interrupted_and_not_recreated() -> None:
     """A session whose Chromium is killed from outside is closed with an ``interrupted`` issue, never relaunched.
 
-    Only the worker's own browser process group is signalled. The engine launched once for the session, no new
+    Only the worker's own browser process group is signaled. The engine launched once for the session, no new
     browser process appears, the worker's PID namespace empties and a repeated close answers the same.
     """
 
@@ -1072,7 +1072,7 @@ def test_a_disconnect_stops_a_real_navigation_and_frees_the_session() -> None:
     result = in_lab(scenario)
     assert result["status"] == "cancelled"
     assert result["issues"] == [
-        {"code": "cancelled", "message": "the work was cancelled because the client disconnected", "retryable": True}
+        {"code": "cancelled", "message": "the work was canceled because the client disconnected", "retryable": True}
     ]
     assert result["seconds"] < 5
     assert (result["after"]["status"], result["after"]["issues"]) == ("completed", [])
@@ -1478,9 +1478,10 @@ def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
     check. All but the deepest answer partial, reporting that whether the page has content in shadow roots could not
     be determined, and the same session then navigates to a small page and observes it the same way; the comment,
     attribute, closed-root and date pages answer within a tenth of the deadline, with the peak RSS of the service
-    process grown by less than ``UNREAD_PEAK_RSS_KIB``. The 2 000-level page's renderer crashes as it loads, which
-    loses the session: its navigation answers within a third of the deadline and its observation within a tenth,
-    one of them ``interrupted``, rather than waiting out the deadline.
+    process grown by less than ``UNREAD_PEAK_RSS_KIB``. The 2 000-level page either crashes its renderer as it loads,
+    which loses the session (its navigation answers within a third of the deadline and its observation within a
+    tenth, one of them ``interrupted``), or stops the renderer answering, when its navigation times out by the
+    deadline plus the cleanup reserve and its observation does not complete; Chromium versions differ.
 
     For each page the navigation and observe outcomes, whether the shadow-root check answered (or no observation was
     returned at all), the observe's duration, the change in the peak RSS of the Python process running the service
@@ -1578,10 +1579,17 @@ def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
         measured = result["probes"][page]
         assert measured["seconds"] < result["deadline"] / 10, (page, measured)
         assert measured["peak_rss_kib_change"] < UNREAD_PEAK_RSS_KIB, (page, measured)
-    crashed = result["probes"]["2000 levels"]
-    assert "interrupted" in (crashed["navigate"], crashed["observe"]), crashed
-    assert crashed["navigate_seconds"] < result["deadline"] / 3, crashed
-    assert crashed["seconds"] < result["deadline"] / 10, crashed
+    # Past about 1 000 levels Chromium either crashes the renderer or stops answering until the deadline; versions
+    # differ. Either way the call ends by its deadline, nothing internal is disclosed, and the service goes on.
+    deepest = result["probes"]["2000 levels"]
+    if "interrupted" in (deepest["navigate"], deepest["observe"]):
+        assert deepest["navigate_seconds"] < result["deadline"] / 3, deepest
+        assert deepest["seconds"] < result["deadline"] / 10, deepest
+    else:
+        assert deepest["navigate"] == "timed_out", deepest
+        assert deepest["navigate_codes"] == ["timeout"], deepest
+        assert deepest["navigate_seconds"] < result["deadline"] + CLEANUP_RESERVE_S, deepest
+        assert deepest["observe"] != "completed", deepest
     assert result["navigated"]["status"] == "completed", result["navigated"]
     following = result["following"]
     assert (following["status"], issues_of(following)) == ("partial", [UNDETERMINED_ISSUE]), following

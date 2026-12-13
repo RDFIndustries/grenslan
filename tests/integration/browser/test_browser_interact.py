@@ -721,6 +721,6 @@ def test_a_login_s_allowance_ends_when_its_page_commits() -> None:
         await asyncio.sleep(1.0)
         return submit, b.seen("/session")
 
-    submit, seen = browse("/cancelled", body, scenario)
+    submit, seen = browse("/canceled", body, scenario)
     assert seen == []
     assert isinstance(submit, ProviderResult)

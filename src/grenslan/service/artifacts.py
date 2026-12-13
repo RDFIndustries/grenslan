@@ -20,7 +20,7 @@ Artifacts are never evicted to make room, by a publish or by anything else. A st
 call that fails (opening, writing, protecting or closing the file, as on a full
 disk) is refused as a retryable storage limit; an error raised by the
 producer's chunks, such as a network failure, propagates unchanged. A
-publish that fails or is cancelled removes its partial file and releases what
+publish that fails or is canceled removes its partial file and releases what
 it reserved. Every publish names the principal that made it, which revocation
 re-checks.
 
@@ -769,6 +769,10 @@ class ArtifactStore:
         if record is None or self._live.get(artifact_id) is not record:
             return None
         return record.blob.handle
+
+    def fetchable(self, context: InvocationContext) -> bool:
+        """Whether ``context`` may be given artifacts: ``artifact_get`` is permitted and in its profile."""
+        return self._fetchable(context)
 
     def blob_available(self, handle: str) -> bool:
         """Whether the bytes of ``handle`` are still held by a live record, so another owner may attach to them."""

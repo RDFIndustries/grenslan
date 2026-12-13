@@ -61,7 +61,7 @@ async def test_downloads_in_the_window_belong_to_the_action(tmp_path: Path) -> N
     await subject.settle()
     assert first.deleted
     assert second.deleted
-    assert not first.cancelled
+    assert not first.canceled
     assert all(stream.destroyed for stream in first._artifact.streams)
 
 
@@ -72,7 +72,7 @@ async def test_a_download_after_the_window_is_late_and_reported_next(tmp_path: P
     late = FakeDownload("https://late.test:8443/secret/path/file.zip?token=1")
     own(subject, late)
     await subject.settle()
-    assert late.cancelled
+    assert late.canceled
     assert late.deleted
     assert subject.owned == 0
     assert subject.drain_late() == (Issue("access_restricted", LATE_MESSAGE.format(origins="https://late.test:8443")),)
@@ -85,7 +85,7 @@ async def test_a_download_before_any_action_is_late(tmp_path: Path) -> None:
     own(subject, blob)
     own(subject, FakeDownload("data:text/plain,secret"))
     await subject.settle()
-    assert blob.cancelled
+    assert blob.canceled
     assert blob.deleted
     (issue,) = subject.drain_late()
     assert issue.code == "access_restricted"
@@ -96,7 +96,7 @@ async def test_a_download_before_any_action_is_late(tmp_path: Path) -> None:
     assert "secret" not in issue.message
 
 
-async def test_more_than_max_files_are_cancelled(tmp_path: Path) -> None:
+async def test_more_than_max_files_are_canceled(tmp_path: Path) -> None:
     subject = collector(tmp_path, max_files=2)
     subject.open(max_bytes=1000)
     downloads = [FakeDownload(f"https://allowed.test/{n}") for n in range(4)]
@@ -109,7 +109,7 @@ async def test_more_than_max_files_are_cancelled(tmp_path: Path) -> None:
     await subject.settle()
     assert len(kept) == 2
     assert [issue.code for issue in issues] == ["resource_limit"]
-    assert all(download.cancelled and download.deleted for download in downloads[2:])
+    assert all(download.canceled and download.deleted for download in downloads[2:])
 
 
 async def test_a_download_completing_at_the_deadline_is_listed_or_released(tmp_path: Path) -> None:
@@ -133,7 +133,7 @@ async def test_a_download_completing_at_the_deadline_is_listed_or_released(tmp_p
         assert download.deleted
 
 
-async def test_a_download_still_running_at_the_deadline_is_cancelled_and_deleted(tmp_path: Path) -> None:
+async def test_a_download_still_running_at_the_deadline_is_canceled_and_deleted(tmp_path: Path) -> None:
     subject = collector(tmp_path)
     subject.open(max_bytes=1000)
     download = FakeDownload(f"{PAGE}.pdf")
@@ -144,7 +144,7 @@ async def test_a_download_still_running_at_the_deadline_is_cancelled_and_deleted
     assert time.monotonic() - started < 1
     assert kept == ()
     assert issues == (Issue("timeout", TIMEOUT_MESSAGE),)
-    assert download.cancelled
+    assert download.canceled
     assert download.deleted
 
 
@@ -262,7 +262,7 @@ async def test_a_file_scheme_download_is_refused(tmp_path: Path) -> None:
     download = FakeDownload("file:///etc/passwd")
     own(subject, download)
     await subject.settle()
-    assert download.cancelled
+    assert download.canceled
     assert download.deleted
     kept, issues = await subject.finish(Staging(), time.monotonic() + 5)
     assert kept == ()
@@ -292,7 +292,7 @@ async def test_the_watcher_cancels_past_the_limit(tmp_path: Path) -> None:
     assert time.monotonic() - started < 5
     assert kept == ()
     assert issues == (Issue("resource_limit", LIMIT_MESSAGE),)
-    assert download.cancelled
+    assert download.canceled
     assert download.deleted
 
 
@@ -319,7 +319,7 @@ async def test_a_call_without_download_staging_keeps_nothing(tmp_path: Path) -> 
     await subject.settle()
     assert kept == ()
     assert issues == (Issue("unsupported_capability", "this call cannot keep downloads"),)
-    assert download.cancelled
+    assert download.canceled
     assert download.deleted
 
 
@@ -339,7 +339,7 @@ async def test_a_refused_staging_adds_no_issue_of_its_own_and_deletes_the_file(t
     assert download.deleted
 
 
-async def test_a_cancelled_finish_cancels_and_deletes_its_downloads(tmp_path: Path) -> None:
+async def test_a_canceled_finish_cancels_and_deletes_its_downloads(tmp_path: Path) -> None:
     subject = collector(tmp_path)
     subject.open(max_bytes=1000)
     download = FakeDownload(f"{PAGE}.pdf")
@@ -349,7 +349,7 @@ async def test_a_cancelled_finish_cancels_and_deletes_its_downloads(tmp_path: Pa
     finishing.cancel()
     await asyncio.wait((finishing,))
     await subject.settle()
-    assert download.cancelled
+    assert download.canceled
     assert download.deleted
 
 
@@ -361,7 +361,7 @@ async def test_opening_a_new_window_discards_what_the_last_one_left(tmp_path: Pa
     subject.open(max_bytes=1000)
     await subject.settle()
     assert subject.owned == 0
-    assert download.cancelled
+    assert download.canceled
     assert download.deleted
 
 
@@ -422,7 +422,7 @@ async def test_an_abandoned_action_reports_its_downloads_and_deletes_them(tmp_pa
     await subject.settle()
     assert [issue.code for issue in issues] == ["unsupported_capability", "retrieval_failed"]
     assert issues[1].message == ABANDONED_MESSAGE
-    assert download.cancelled
+    assert download.canceled
     assert download.deleted
     assert subject.abandon() == ()
 

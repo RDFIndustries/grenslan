@@ -481,7 +481,7 @@ class SearxngProvider:
         self, request: SearchRequest, page: int, engines: Sequence[str]
     ) -> tuple[bytes, list[ConstraintDisposition]]:
         fields = [("q", request.query), ("format", "json"), ("engines", ",".join(engines)), ("pageno", str(page))]
-        dispositions = [ConstraintDisposition("category", "locally_applied", "results labelled with the category")]
+        dispositions = [ConstraintDisposition("category", "locally_applied", "results labeled with the category")]
         if request.language is not None:
             if LANGUAGE.fullmatch(request.language):
                 fields.append(("language", request.language))
@@ -544,17 +544,17 @@ class SearxngProvider:
         if remaining <= 0:
             return self._failed("timeout", "the request deadline has passed", outcome="timed_out", retryable=True)
         if context.cancellation.requested():
-            return self._failed("cancelled", "the request was cancelled", outcome="cancelled")
+            return self._failed("cancelled", "the request was canceled", outcome="cancelled")
         form, dispositions = self._form(request, position[0], engines)
         reply: Reply | None = None
         failure: TransportFailure | None = None
-        cancelled = False
+        canceled = False
         async with anyio.create_task_group() as tasks:
 
             async def watch() -> None:
-                nonlocal cancelled
+                nonlocal canceled
                 await context.cancellation.wait()
-                cancelled = True
+                canceled = True
                 tasks.cancel_scope.cancel()
 
             async def send() -> None:
@@ -573,8 +573,8 @@ class SearxngProvider:
         if failure is not None:
             outcome: Outcome = "timed_out" if failure.issue.code == "timeout" else "failed"
             return ProviderResult(outcome=outcome, value=None, issues=(failure.issue,))
-        if cancelled:
-            return self._failed("cancelled", "the request was cancelled", outcome="cancelled")
+        if canceled:
+            return self._failed("cancelled", "the request was canceled", outcome="cancelled")
         if reply is None:
             return self._failed("timeout", "SearXNG did not respond in time", outcome="timed_out", retryable=True)
         return self._interpret(reply, request, dispositions, position, unloaded)

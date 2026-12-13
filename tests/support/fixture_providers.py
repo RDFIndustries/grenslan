@@ -59,16 +59,16 @@ from config_fixtures import connected_config
 
 FIXTURE_IMPLEMENTATION = "fixture_search"
 FIXTURE_MANIFEST = Path(__file__).with_name("manifests") / "fixture.json"
-Behaviour = Literal["ok", "fail", "raise", "hang"]
+Behavior = Literal["ok", "fail", "raise", "hang"]
 
 
 @dataclass
-class FixtureBehaviour:
+class FixtureBehavior:
     initial_state: ProviderState = "ready"
-    initialize: Behaviour = "ok"
-    health: Behaviour = "ok"
+    initialize: Behavior = "ok"
+    health: Behavior = "ok"
     health_state: ProviderState = "ready"
-    shutdown: Behaviour = "ok"
+    shutdown: Behavior = "ok"
     failure_message: str = "fixture initialization failed"
     describe_overrides: Mapping[str, Any] = field(default_factory=dict)
     results: tuple[Discovery, ...] = ()
@@ -99,9 +99,9 @@ FAILURE_DETAIL_TEXT = "fixture-secret-detail"
 
 
 class FixtureSearchProvider:
-    def __init__(self, provider_id: str, behaviour: FixtureBehaviour, calls: Calls) -> None:
+    def __init__(self, provider_id: str, behavior: FixtureBehavior, calls: Calls) -> None:
         self.provider_id = provider_id
-        self.behaviour = behaviour
+        self.behavior = behavior
         self.calls = calls
 
     def describe(self) -> ProviderDescription:
@@ -110,67 +110,67 @@ class FixtureSearchProvider:
             "family": "search",
             "contract_version": "1.0",
             "implementation_version": "0-test",
-            "capabilities": (CapabilityDeclaration(capability="search.query", categories=self.behaviour.categories),),
+            "capabilities": (CapabilityDeclaration(capability="search.query", categories=self.behavior.categories),),
             "supported_platforms": ("any",),
             "dependency_manifest_id": "fixture",
         }
-        values.update(self.behaviour.describe_overrides)
+        values.update(self.behavior.describe_overrides)
         return ProviderDescription(**values)
 
-    async def _act(self, behaviour: Behaviour) -> None:
-        if behaviour == "raise":
+    async def _act(self, behavior: Behavior) -> None:
+        if behavior == "raise":
             raise RuntimeError(FAILURE_DETAIL_TEXT)
-        if behaviour == "hang":
+        if behavior == "hang":
             await asyncio.sleep(3600)
 
     async def initialize(self, context: LifecycleContext) -> ProviderResult[Health]:
         self.calls.initialized += 1
-        await self._act(self.behaviour.initialize)
-        if self.behaviour.initialize == "fail":
-            issue = Issue(code="provider_unavailable", message=self.behaviour.failure_message)
+        await self._act(self.behavior.initialize)
+        if self.behavior.initialize == "fail":
+            issue = Issue(code="provider_unavailable", message=self.behavior.failure_message)
             return ProviderResult(outcome="failed", value=None, issues=(issue,))
-        return ProviderResult(outcome="completed", value=Health(state=self.behaviour.initial_state))
+        return ProviderResult(outcome="completed", value=Health(state=self.behavior.initial_state))
 
     async def health(self, context: LifecycleContext) -> Health:
         self.calls.health += 1
-        await self._act(self.behaviour.health)
-        return Health(state=self.behaviour.health_state)
+        await self._act(self.behavior.health)
+        return Health(state=self.behavior.health_state)
 
     async def shutdown(self, context: LifecycleContext) -> ProviderResult[None]:
         self.calls.shut_down += 1
-        await self._act(self.behaviour.shutdown)
+        await self._act(self.behavior.shutdown)
         return ProviderResult(outcome="completed", value=None)
 
     async def search(self, request: SearchRequest, context: ProviderExecutionContext) -> ProviderResult[SearchResult]:
         self.calls.searched.append(request.query)
         self.calls.requests.append(request)
         self.calls.contexts.append(context)
-        behaviour = self.behaviour
-        if behaviour.search_delay:
-            await asyncio.sleep(behaviour.search_delay)
-        if behaviour.search_raises:
+        behavior = self.behavior
+        if behavior.search_delay:
+            await asyncio.sleep(behavior.search_delay)
+        if behavior.search_raises:
             raise RuntimeError(FAILURE_DETAIL_TEXT)
-        if behaviour.download_charge:
+        if behavior.download_charge:
             try:
-                LEDGER.charge(context.budget_handle, behaviour.download_charge)
+                LEDGER.charge(context.budget_handle, behavior.download_charge)
             except BudgetExhausted:
                 issue = Issue(code="resource_limit", message="the download budget is exhausted")
                 return ProviderResult(outcome="failed", value=None, issues=(issue,))
-            self.calls.charged += behaviour.download_charge
-        if behaviour.search_outcome in ("failed", "cancelled", "timed_out", "interrupted"):
-            return ProviderResult(outcome=behaviour.search_outcome, value=None, issues=behaviour.search_issues)
-        items, continuation = behaviour.results, None
-        if behaviour.pages:
+            self.calls.charged += behavior.download_charge
+        if behavior.search_outcome in ("failed", "cancelled", "timed_out", "interrupted"):
+            return ProviderResult(outcome=behavior.search_outcome, value=None, issues=behavior.search_issues)
+        items, continuation = behavior.results, None
+        if behavior.pages:
             index = int(request.continuation or "0")
-            items = behaviour.pages[index]
-            continuation = str(index + 1) if index + 1 < len(behaviour.pages) else None
+            items = behavior.pages[index]
+            continuation = str(index + 1) if index + 1 < len(behavior.pages) else None
         result = SearchResult(
             items=items,
-            constraints=behaviour.constraints,
+            constraints=behavior.constraints,
             observed_at="2026-11-27T00:00:00Z",
             continuation=continuation,
         )
-        return ProviderResult(outcome=behaviour.search_outcome, value=result, issues=behaviour.search_issues)
+        return ProviderResult(outcome=behavior.search_outcome, value=result, issues=behavior.search_issues)
 
 
 class NoSearchMethod(FixtureSearchProvider):
@@ -181,16 +181,16 @@ class NoSearchMethod(FixtureSearchProvider):
 
 @dataclass
 class FixtureSet:
-    behaviours: dict[str, FixtureBehaviour] = field(default_factory=dict)
+    behaviors: dict[str, FixtureBehavior] = field(default_factory=dict)
     calls: dict[str, Calls] = field(default_factory=dict)
     provider_class: type[FixtureSearchProvider] = FixtureSearchProvider
     manifest: Path = FIXTURE_MANIFEST
 
     def implementation(self) -> Implementation:
         def create(settings: InstanceSettings) -> FixtureSearchProvider:
-            behaviour = self.behaviours.setdefault(settings.provider_id, FixtureBehaviour())
+            behavior = self.behaviors.setdefault(settings.provider_id, FixtureBehavior())
             calls = self.calls.setdefault(settings.provider_id, Calls())
-            return self.provider_class(settings.provider_id, behaviour, calls)
+            return self.provider_class(settings.provider_id, behavior, calls)
 
         return Implementation(
             implementation_id=FIXTURE_IMPLEMENTATION, family="search", factory=create, manifest=self.manifest
@@ -221,15 +221,15 @@ def fixture_config(*provider_ids: str, disabled: tuple[str, ...] = (), timeout_m
 
 FIXTURE_RETRIEVAL_IMPLEMENTATION = "fixture_retrieval"
 FIXTURE_RETRIEVAL_MANIFEST = Path(__file__).with_name("manifests") / "fixture_retrieval.json"
-RetrievalBehaviour = Callable[[RetrievalRequest, ProviderExecutionContext], Awaitable[Any]]
+RetrievalBehavior = Callable[[RetrievalRequest, ProviderExecutionContext], Awaitable[Any]]
 
 
 class FixtureRetrievalProvider:
-    """A retrieval provider whose ``retrieve`` is the test's own behaviour."""
+    """A retrieval provider whose ``retrieve`` is the test's own behavior."""
 
-    def __init__(self, provider_id: str, behaviour: RetrievalBehaviour) -> None:
+    def __init__(self, provider_id: str, behavior: RetrievalBehavior) -> None:
         self.provider_id = provider_id
-        self.behaviour = behaviour
+        self.behavior = behavior
 
     def describe(self) -> ProviderDescription:
         return ProviderDescription(
@@ -252,14 +252,14 @@ class FixtureRetrievalProvider:
         return ProviderResult(outcome="completed", value=None)
 
     async def retrieve(self, request: RetrievalRequest, context: ProviderExecutionContext) -> Any:
-        return await self.behaviour(request, context)
+        return await self.behavior(request, context)
 
 
-async def retrieval_providers(behaviours: Mapping[str, RetrievalBehaviour], *, timeout_ms: int = 2000) -> ProviderSet:
-    """Running fixture retrieval instances, one per behaviour, routed in order."""
+async def retrieval_providers(behaviors: Mapping[str, RetrievalBehavior], *, timeout_ms: int = 2000) -> ProviderSet:
+    """Running fixture retrieval instances, one per behavior, routed in order."""
 
     def create(settings: InstanceSettings) -> FixtureRetrievalProvider:
-        return FixtureRetrievalProvider(settings.provider_id, behaviours[settings.provider_id])
+        return FixtureRetrievalProvider(settings.provider_id, behaviors[settings.provider_id])
 
     registry = ImplementationRegistry(
         [
@@ -281,10 +281,10 @@ async def retrieval_providers(behaviours: Mapping[str, RetrievalBehaviour], *, t
             "disclosure_scope": "search_queries",
             "limits": {"timeout_ms": timeout_ms},
         }
-        for provider_id in behaviours
+        for provider_id in behaviors
     }
     config["routing"] = {family: [] for family in config["routing"]}
-    config["routing"]["retrieval"] = list(behaviours)
+    config["routing"]["retrieval"] = list(behaviors)
     return await ProviderSet.start(
         validate_provider_config(config, registry.specs()), registry, resolver=system_resolver
     )

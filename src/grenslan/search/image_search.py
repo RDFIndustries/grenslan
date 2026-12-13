@@ -8,7 +8,7 @@ and freshness. What differs:
   searched.
 - Results are image records (:func:`grenslan.search.normalize.image_candidate`).
   Discovery never fetches an original or a thumbnail, and metadata such as a
-  licence says nothing about whether the original is still available or may
+  license says nothing about whether the original is still available or may
   be reused. Acquiring an image is ``image_open``.
 - Domain constraints are matched against both the image's host and its
   source page's host, so an image hosted on a content network is still found

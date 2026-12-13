@@ -21,7 +21,7 @@ from grenslan.providers.registry import ImplementationRegistry, ProviderRegistra
 from grenslan.search.urls import source_id
 from grenslan.server.runner import run_service
 
-from fixture_providers import FixtureBehaviour, FixtureSet
+from fixture_providers import FixtureBehavior, FixtureSet
 from service_fixtures import QOR_TOKEN, ZYGOS_TOKEN, service_data
 
 pytestmark = pytest.mark.integration
@@ -79,7 +79,7 @@ async def test_unknown_environment_setting_stops_startup(tmp_path: Path) -> None
 
 
 async def test_provider_declaration_mismatch_stops_startup(tmp_path: Path) -> None:
-    fixtures = FixtureSet(behaviours={"primary": FixtureBehaviour(describe_overrides={"family": "retrieval"})})
+    fixtures = FixtureSet(behaviors={"primary": FixtureBehavior(describe_overrides={"family": "retrieval"})})
     deployment = Deployment(tmp_path, fixtures, ("primary",))
     with pytest.raises(ProviderRegistrationError):
         await run_service(deployment.environ, implementations=deployment.registry)
@@ -87,7 +87,7 @@ async def test_provider_declaration_mismatch_stops_startup(tmp_path: Path) -> No
 
 @pytest.mark.gate("F-G15")
 async def test_failed_provider_does_not_stop_startup_and_is_shut_down(tmp_path: Path) -> None:
-    fixtures = FixtureSet(behaviours={"broken": FixtureBehaviour(initialize="fail")})
+    fixtures = FixtureSet(behaviors={"broken": FixtureBehavior(initialize="fail")})
     deployment = Deployment(tmp_path, fixtures, ("broken", "primary"))
     async with deployment.running() as client:
         assert await search(client, QOR_TOKEN) == 200
@@ -132,9 +132,7 @@ async def test_capabilities_reflect_the_credential_and_configuration(tmp_path: P
 @pytest.mark.gate("F-G02")
 async def test_a_search_runs_end_to_end_through_the_configured_provider(tmp_path: Path) -> None:
     results = (Discovery(original_rank=1, url="https://example.org/a", title="Fixture result"),)
-    deployment = Deployment(
-        tmp_path, FixtureSet(behaviours={"primary": FixtureBehaviour(results=results)}), ("primary",)
-    )
+    deployment = Deployment(tmp_path, FixtureSet(behaviors={"primary": FixtureBehavior(results=results)}), ("primary",))
     async with deployment.running() as client:
         response = await client.post(
             "/api/v1/tools/web_search",
@@ -162,9 +160,7 @@ async def test_a_search_runs_end_to_end_through_the_configured_provider(tmp_path
 async def test_the_running_service_removes_trackers_with_the_bundled_rules(tmp_path: Path) -> None:
     tracked = "https://example.org/a?utm_source=feed&id=7&fbclid=IwAR0"
     results = (Discovery(original_rank=1, url=tracked, title="Tracked"),)
-    deployment = Deployment(
-        tmp_path, FixtureSet(behaviours={"primary": FixtureBehaviour(results=results)}), ("primary",)
-    )
+    deployment = Deployment(tmp_path, FixtureSet(behaviors={"primary": FixtureBehavior(results=results)}), ("primary",))
     async with deployment.running() as client:
         response = await client.post(
             "/api/v1/tools/web_search", json={"query": "grenslan"}, headers={"Authorization": f"Bearer {QOR_TOKEN}"}
@@ -188,8 +184,8 @@ async def test_an_image_search_runs_end_to_end(tmp_path: Path) -> None:
             height=600,
         ),
     )
-    behaviour = FixtureBehaviour(results=results, categories=("general", "images"))
-    deployment = Deployment(tmp_path, FixtureSet(behaviours={"primary": behaviour}), ("primary",))
+    behavior = FixtureBehavior(results=results, categories=("general", "images"))
+    deployment = Deployment(tmp_path, FixtureSet(behaviors={"primary": behavior}), ("primary",))
     async with deployment.running() as client:
         response = await client.post(
             "/api/v1/tools/image_search",

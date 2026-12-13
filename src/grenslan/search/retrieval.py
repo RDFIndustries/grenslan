@@ -26,7 +26,7 @@ from grenslan.contracts.envelope import Issue, IssueCode
 from grenslan.retrieval.page_reader import PageReading
 from grenslan.service.browser_observation import DEFAULT_MAX_CHARS
 from grenslan.service.dispatch import Invocation
-from grenslan.service.page_text import read_static, shares, static_content
+from grenslan.service.page_text import read_static, share_bytes, static_content
 from grenslan.service.web_open import PageSession
 
 Stop = Literal["results", "ceiling", "deadline", "budget", "cancelled"]
@@ -107,6 +107,20 @@ def readable(item: Mapping[str, Any], reading: PageReading | None, threshold: in
     return bool(retrieval.get("artifacts"))
 
 
+def _too_little_text(item: Mapping[str, Any], reading: PageReading | None, threshold: int) -> int | None:
+    """How much text an answered HTML page showed, when too little text is what kept it from being read.
+
+    None when something else did: a failure, an issue other than a cut, or a document that is not HTML.
+    """
+    if item["status"] not in _ANSWERED or any(issue["code"] not in _HARMLESS for issue in item["issues"]):
+        return None
+    if reading is not None:
+        return len(reading.text)
+    if item.get("retrieval", {}).get("capture", {}).get("method") == "browser":
+        return len(_text(item))
+    return None
+
+
 async def retrieve_results(
     retriever: PageRetriever,
     invocation: Invocation,
@@ -135,6 +149,7 @@ async def retrieve_results(
         )
     representation = options.get("representation", "text")
     reads_text = representation == "text"
+    cache_only = invocation.arguments.get("freshness") == "cache_only"
     arguments = {
         "representation": representation,
         "freshness": invocation.arguments.get("freshness", "default"),
@@ -152,7 +167,7 @@ async def retrieve_results(
 
             async def run_walk() -> None:
                 try:
-                    await _walk(retriever, pages, run, results, settings, reads_text=reads_text)
+                    await _walk(retriever, pages, run, results, settings, reads_text=reads_text, cache_only=cache_only)
                 finally:
                     group.cancel_scope.cancel()
 
@@ -171,6 +186,7 @@ async def _walk(
     settings: RetrievalSettings,
     *,
     reads_text: bool,
+    cache_only: bool,
 ) -> None:
     budget = pages.budget
     end = budget.deadline
@@ -201,7 +217,8 @@ async def _walk(
         if now >= end:
             run.stop = "deadline"
             return
-        if budget.remaining_download < 1:
+        if budget.remaining_download < 1 and not cache_only:
+            # A cache_only walk downloads nothing, so its allowance never ends it.
             run.stop = "budget"
             return
         attempted.add(key)
@@ -214,14 +231,25 @@ async def _walk(
         item["discovery_source_id"] = result["source_id"]
         reading = await _read_text(pages, item, settings, text_cap) if reads_text else None
         run.items.append(item)
-        run.readable_flags.append(readable(item, reading, settings.auto_render_max_text_chars, text=reads_text))
-        if item["status"] == "failed" and any(
-            issue["code"] == IssueCode.RESOURCE_LIMIT.value and not issue.get("retryable") for issue in item["issues"]
-        ):
+        threshold = settings.auto_render_max_text_chars
+        is_readable = readable(item, reading, threshold, text=reads_text)
+        run.readable_flags.append(is_readable)
+        if not is_readable and reads_text:
+            shown = _too_little_text(item, reading, threshold)
+            if shown is not None:
+                item["issues"].append(
+                    Issue(
+                        IssueCode.EXTRACTION_FAILED,
+                        f"the page showed {shown} characters of text; at least {threshold} are needed to read it",
+                    ).to_wire()
+                )
+        if item["status"] == "failed" and budget.download_refused and not cache_only:
             run.stop = "budget"
             return
     if run.readable < run.wanted:
-        run.stop = "results"
+        # The results ran out, unless the last attempt was cut by its share of the time, or no time is left.
+        cut = bool(run.items) and run.items[-1]["status"] == "timed_out"
+        run.stop = "deadline" if cut or time.monotonic() >= end else "results"
 
 
 async def _read_text(
@@ -261,7 +289,7 @@ _WHY: Mapping[Stop, tuple[IssueCode, str]] = {
     ),
     "deadline": (IssueCode.TIMEOUT, "the deadline came first"),
     "budget": (IssueCode.RESOURCE_LIMIT, "the download allowance ran out"),
-    "cancelled": (IssueCode.CANCELLED, "the search was stopped"),
+    "cancelled": (IssueCode.CANCELED, "the search was stopped"),
 }
 
 
@@ -334,11 +362,11 @@ def _share_text(result: dict[str, Any], items: list[dict[str, Any]], limit: int)
             item["issues"] = list(before)
         room = budget - _size(result) - _MARGIN
         cut: list[int] = []
-        portions = shares([len(t) for t in texts], room)
-        for (item, entry), text, locator, share in zip(entries, texts, locators, portions, strict=True):
-            entry["text"] = text[:share]
-            if share < len(text):
-                entry["locator"] = _prefix(share)
+        portions = share_bytes(texts, room)
+        for (item, entry), text, locator, shown in zip(entries, texts, locators, portions, strict=True):
+            entry["text"] = shown
+            if len(shown) < len(text):
+                entry["locator"] = _prefix(len(shown))
                 item.setdefault("retrieval", {})["omitted"] = True
                 if id(item) not in cut:
                     cut.append(id(item))

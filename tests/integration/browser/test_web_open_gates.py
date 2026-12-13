@@ -60,7 +60,7 @@ from grenslan.retrieval import http
 from grenslan.retrieval.challenges import detect_challenge
 from grenslan.server.auth import token_digest
 
-from fixture_providers import FixtureBehaviour, FixtureSet, fixture_config
+from fixture_providers import FixtureBehavior, FixtureSet, fixture_config
 from independent_client import IndependentClient
 from service_fixtures import service_data
 
@@ -270,7 +270,7 @@ async def deployed(
         secrets = lab_secrets(lab, work)
         hosts = work / "hosts"
         hosts.write_text(f"{lab_address(lab)} allowed.test mismatch.test\n", encoding="utf-8")
-        fixtures = FixtureSet(behaviours={"primary": FixtureBehaviour(results=search)})
+        fixtures = FixtureSet(behaviors={"primary": FixtureBehavior(results=search)})
         implementations = [lab_http(lab.tls.ca_file)]
         if browser:
             implementations.append(recorded_browser(recorder))
@@ -1382,7 +1382,7 @@ def test_a_long_retry_after_is_returned_not_waited() -> None:
 def test_a_rate_limited_render_keeps_the_page_and_its_retry_after() -> None:
     """On ``route: browser`` a 429 is ``rate_limited`` with the page's Retry-After as ``retry_after_ms``, and the
     rendered page is published with the item ``partial``. A Retry-After longer than the deadline is not waited for
-    (no reload); one that fits is honoured by reloading, recorded as ``retried:<n>``."""
+    (no reload); one that fits is honored by reloading, recorded as ``retried:<n>``."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         async with deployed(lab) as gate:

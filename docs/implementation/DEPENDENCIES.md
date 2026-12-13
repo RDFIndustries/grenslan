@@ -1,10 +1,10 @@
 # Grenslan dependency inventory
 
-Generated from the installed metadata of a `uv sync --locked` environment, first on 2026-11-26 at the commit that introduced `uv.lock`, and updated when a dependency changes. Last regenerated 2026-12-03 on Python 3.15.2, Linux x86_64; every version and declared licence was unchanged from the Python 3.12.3 environment. Licences are as declared in each package's metadata (`License-Expression`, else trove classifiers). Declared metadata is a starting point for licence review, not a substitute for it.
+Generated from the installed metadata of a `uv sync --locked` environment, first on 2026-11-26 at the commit that introduced `uv.lock`, and updated when a dependency changes. Last regenerated 2026-12-03 on Python 3.15.2, Linux x86_64; every version and declared license was unchanged from the Python 3.12.3 environment. Licenses are as declared in each package's metadata (`License-Expression`, else trove classifiers). Declared metadata is a starting point for license review, not a substitute for it.
 
 Runtime packages are those `uv export --no-dev` includes. Dev packages are needed only for linting, type checking and tests and are not distributed with the service.
 
-| Package | Version | Declared licence | Scope | Direct or transitive |
+| Package | Version | Declared license | Scope | Direct or transitive |
 |---|---|---|---|---|
 | annotated-types | 0.8.0 | MIT | runtime | transitive |
 | anyio | 4.16.0 | MIT | runtime | direct |
@@ -64,10 +64,10 @@ Runtime packages are those `uv export --no-dev` includes. Dev packages are neede
 | types-jsonschema | 4.26.0.20261006 | Apache-2.0 | dev | direct |
 | types-pyyaml | 6.0.12.20261122 | Apache-2.0 | dev | direct |
 
-## Licence review notes
+## License review notes
 
 - No GPL, LGPL or AGPL licensed package is present. The ClearURLs rules data (LGPL-3.0, below) is bundled as a data file, not a package. `jsonschema` is installed with the `format-nongpl` extra because the `format` extra depends on `rfc3987`, which is GPL-3.0-or-later.
-- `fqdn` (runtime, via `jsonschema[format-nongpl]`) and `pathspec` (dev only, via `mypy`) are MPL-2.0, a file-level copyleft licence. Distributing unmodified MPL-2.0 files alongside Apache-2.0 code is permitted; modified MPL-2.0 files must remain available under MPL-2.0. Neither file is modified.
+- `fqdn` (runtime, via `jsonschema[format-nongpl]`) and `pathspec` (dev only, via `mypy`) are MPL-2.0, a file-level copyleft license. Distributing unmodified MPL-2.0 files alongside Apache-2.0 code is permitted; modified MPL-2.0 files must remain available under MPL-2.0. Neither file is modified.
 - `cryptography` is dual-licensed Apache-2.0 OR BSD-3-Clause, and `packaging` Apache-2.0 OR BSD-2-Clause.
 - `typing_extensions` is PSF-2.0.
 - `cryptography` is a direct runtime dependency: `grenslan tls new` uses it to issue a private CA and server certificate, and tests use it for throwaway TLS material. It was already locked at the same version through `mcp` and `pyjwt[crypto]`, so no package was added.
@@ -75,13 +75,13 @@ Runtime packages are those `uv export --no-dev` includes. Dev packages are neede
 - `pyyaml` (added for the operator configuration loader, PC-059) has no dependencies and ships CPython 3.15 manylinux wheels for x86_64 and aarch64. Only its safe loader is used, behind `grenslan.config.yaml_loader`, which additionally rejects duplicate keys, every explicit tag, anchors, aliases and merge keys.
 - `pyjwt` (with its `crypto` extra, which uses `cryptography`) is a direct dependency for validating OAuth access tokens. It was already locked at the same version through `mcp`, so no package was added. Only the RS256 and ES256 verification paths are used, with keys supplied as configuration; PyJWT's key-set fetching client is not used.
 - SearXNG (AGPL-3.0) is not a Python dependency of this package. Its distribution and corresponding-source obligations are tracked separately in the validation record.
-- Not yet reviewed: licence texts and notice files that must ship in the container, and security advisories for each pinned version.
+- Not yet reviewed: license texts and notice files that must ship in the container, and security advisories for each pinned version.
 
 ## Compiled code in Grenslan's environment
 
 Identified on 2026-11-27 from the runtime environment `uv export --no-dev` installs, using the same methods as for SearXNG below. The development tools, such as ruff and mypy, are not part of the runtime or the image.
 
-| Wheel | Compiled into it | Licences |
+| Wheel | Compiled into it | Licenses |
 |---|---|---|
 | cryptography 50.0.2 | OpenSSL 4.0.3, recorded with its hash in the wheel's `sbom.json`; 39 Rust crates in its CycloneDX SBOM | Apache-2.0 (OpenSSL); crates MIT and/or Apache-2.0 |
 | pydantic-core 2.50.5 | 101 Rust crates, from its SBOM | Permissive (MIT, Apache-2.0, BSD, Unicode-3.0 and similar) |
@@ -95,7 +95,7 @@ No LGPL or GPL code is compiled into Grenslan's environment.
 
 Playwright is an optional extra until the redistribution review (G11) is resolved, then a base dependency with the browser stage in the release image. Until then `pip install grenslan[browser]` and `uv sync --extra browser` install it, `uv export --no-dev` without the extra does not, and the release image contains neither Playwright nor a browser. The browser binary and its Debian packages exist only in `docker/Dockerfile.browser-test`, whose images (`local`, for running the service on the operator's own machine, and `test`, for the browser gates) must not be published.
 
-| Package | Version | Declared licence | Role |
+| Package | Version | Declared license | Role |
 |---|---|---|---|
 | playwright | 1.65.2 | Apache-2.0 | direct, optional extra `browser`; its wheel bundles a Node.js driver |
 | greenlet | 3.5.6 | MIT AND PSF-2.0 | transitive, via playwright; compiled C extension |
@@ -127,7 +127,7 @@ Decided by the maintainer on 2026-11-28 (SEARXNG-EGRESS.md T1): Grenslan ships a
 | Commit | `7c30a16c37c13526bd43eead3135459e79975585` (2026-11-21) |
 | File | `data.min.json`, 106 385 bytes |
 | SHA-256 | `6778b151d3cc9f9e08a05b333f7268df835d0419d40ce7e6c3ad166ac507165d` |
-| Licence | LGPL-3.0, the licence of the whole repository; no separate data licence is stated |
+| License | LGPL-3.0, the license of the whole repository; no separate data license is stated |
 | Location | `src/grenslan/search/clearurls/`, installed with the package |
 
 The directory holds `data.min.json`, `SOURCE.json` (the record above, which the service checks the file against at startup), `NOTICE.txt`, `LICENSE` (the LGPL-3.0 text from that commit) and `COPYING` (the GPL-3.0 text from https://www.gnu.org/licenses/gpl-3.0.txt, which the LGPL-3.0 supplements).
@@ -135,20 +135,20 @@ The directory holds `data.min.json`, `SOURCE.json` (the record above, which the 
 - The file is distributed exactly as published, so it is its own corresponding source; Grenslan reads it as data and does not link it.
 - The release source set includes it like the other LGPL components, and the same commit is available upstream.
 - An operator may replace it with `tracker_rules_file`. A copy fetched by `grenslan tracker-rules update` is the operator's own and not part of the image.
-- To move the pin: replace `data.min.json` and `LICENSE` from the new commit, update `SOURCE.json`, and run the tests, which check the digest, the licence files and the rule count.
+- To move the pin: replace `data.min.json` and `LICENSE` from the new commit, update `SOURCE.json`, and run the tests, which check the digest, the license files and the rule count.
 
 ### How notices are kept
 
 `packaging/notices/` holds the notices for all compiled code in both environments:
-- `native.lock`: each native library, the source archive its licence files come from (by hash), and the exact wheel versions that embed it. It also lists the compiled wheels that contain only their own code (markupsafe, msgspec, setproctitle).
-- `native/`: those licence files, extracted from the verified archives.
-- `crates.txt`: the licence files of every Rust crate in the installed wheels' SBOMs (274 crates across granian, cryptography, pydantic-core and rpds-py), with texts that repeat referenced instead of duplicated.
+- `native.lock`: each native library, the source archive its license files come from (by hash), and the exact wheel versions that embed it. It also lists the compiled wheels that contain only their own code (markupsafe, msgspec, setproctitle).
+- `native/`: those license files, extracted from the verified archives.
+- `crates.txt`: the license files of every Rust crate in the installed wheels' SBOMs (274 crates across granian, cryptography, pydantic-core and rpds-py), with texts that repeat referenced instead of duplicated.
   - Each crate download is verified against the SBOM's hash where it has one. Otherwise it is verified against the `Cargo.lock` in the wheel's PyPI source distribution, itself verified against PyPI's hash.
-  - The SBOMs list every platform's dependencies, so a few crates are never compiled on Linux. Two of those (`r-efi`, `wit-bindgen-rt`) ship no licence file; their declared licence is recorded instead.
+  - The SBOMs list every platform's dependencies, so a few crates are never compiled on Linux. Two of those (`r-efi`, `wit-bindgen-rt`) ship no license file; their declared license is recorded instead.
 - `notices.py`:
   - `collect` regenerates the notices. A second run produces identical output.
-  - `check` runs during the image build. It fails unless every installed wheel with compiled code is accounted for at its exact version, every SBOM crate has a notice, no entry is stale, and every installed package has licence files.
-  - `copy-python` copies each package's own licence files into the image.
+  - `check` runs during the image build. It fails unless every installed wheel with compiled code is accounted for at its exact version, every SBOM crate has a notice, no entry is stale, and every installed package has license files.
+  - `copy-python` copies each package's own license files into the image.
 
 The image installs all of this under `/usr/share/doc/grenslan/`, described by `docker/NOTICE.md`.
 
@@ -156,11 +156,11 @@ The image installs all of this under `/usr/share/doc/grenslan/`, described by `d
 
 SearXNG is a separately managed component (AD-423). It is not a Grenslan dependency, and nothing in Grenslan imports it. `packaging/searxng/install.sh` installs its complete source at the pinned commit (`packaging/searxng/SOURCE`) and its own virtual environment from `packaging/searxng/requirements.lock`. The lock is hash-verified, Linux-only, and identical for x86_64 and aarch64, and every version equals the official image of the same commit. Grenslan runs SearXNG only as a confined child process, through its HTTP interface on a Unix socket.
 
-SearXNG itself: version `2026.12.1+21ec6283b`, commit `21ec6283bd8708c3a8c732a6e3d2bcc232957bba`, licence AGPL-3.0-or-later. The installed tree keeps the full source, including `LICENSE`, as the corresponding source for the bundled build (S6).
+SearXNG itself: version `2026.12.1+21ec6283b`, commit `21ec6283bd8708c3a8c732a6e3d2bcc232957bba`, license AGPL-3.0-or-later. The installed tree keeps the full source, including `LICENSE`, as the corresponding source for the bundled build (S6).
 
 Its environment, from installed metadata on 2026-12-03 (Python 3.15.2, Linux x86_64). Every version equals the official image `searxng/searxng@sha256:d33fb80abb0cfc1fcb131d2d6eb85f9de0db11c6b0c37b173f2131611cc5566e`, which runs the same commit on Python 3.14.8. SearXNG's own CI (`local/searxng/src/.github/workflows/integration.yml`) runs its tests on a matrix of Python 3.11, 3.12, 3.13 and 3.14, and its `setup.py` declares `python_requires=">=3.10"` with classifiers up to 3.13; on 3.15 it is verified only by Grenslan's own SearXNG tests and gates.
 
-| Package | Version | Declared licence |
+| Package | Version | Declared license |
 |---|---|---|
 | annotated-doc | 0.0.7 | MIT |
 | annotated-types | 0.8.0 | MIT |
@@ -204,12 +204,12 @@ Its environment, from installed metadata on 2026-12-03 (Python 3.15.2, Linux x86
 
 Several wheels in the lock contain compiled third-party libraries, statically linked, with no separate shared objects. Each extension module links only the system C runtime dynamically (`libc`, `libm`, `libpthread`, `librt`, `libdl`, `libgcc_s`). The libraries below were identified on 2026-11-27, and again for the wheels that changed with SearXNG 2026.12.1 on 2026-12-03 (the cp315 builds), by three means:
 - the build paths, version strings and exported symbols in the installed x86_64 binaries;
-- the wheels' own licence files and SBOM;
+- the wheels' own license files and SBOM;
 - the build pins of the releases they come from.
 
 **curl_cffi 0.17.0:** `_wrapper.abi3t-x86_64-linux-gnu.so` (from the `cp315-abi3.abi3t` wheel) is libcurl-impersonate v2.3.1 (github.com/lexiforest/curl-impersonate), pinned in curl_cffi's `Makefile` and `scripts/build.py`. The wheel ships only curl_cffi's own MIT `LICENSE`.
 
-| Library | Version | Licence |
+| Library | Version | License |
 |---|---|---|
 | curl (with curl-impersonate patches) | 8.23.0 | curl (MIT-style) |
 | BoringSSL | commit `156c7b75ae9b8c3b3f847acf264f17594c3859fb` | Apache-2.0, with ISC and OpenSSL/SSLeay-derived portions |
@@ -223,9 +223,9 @@ Several wheels in the lock contain compiled third-party libraries, statically li
 | libidn2 | 2.3.7 | LGPL-3.0-or-later OR GPL-2.0-or-later |
 | libunistring subset, embedded in libidn2 | from libidn2 2.3.7 | LGPL-3.0-or-later OR GPL-2.0-or-later |
 
-**lxml 6.1.3:** the wheel's `LICENSES.txt` lists the bundled libraries and their licences.
+**lxml 6.1.3:** the wheel's `LICENSES.txt` lists the bundled libraries and their licenses.
 
-| Library | Version | Licence |
+| Library | Version | License |
 |---|---|---|
 | libxml2 | 2.14.6 | MIT |
 | libxslt and libexslt | 1.1.43 | MIT |
@@ -234,9 +234,9 @@ Several wheels in the lock contain compiled third-party libraries, statically li
 
 **Other wheels:**
 
-| Wheel | Bundled library | Licence |
+| Wheel | Bundled library | License |
 |---|---|---|
-| granian 2.8.9 | 145 Rust crates, listed in the wheel's CycloneDX SBOM (`granian-2.8.9.dist-info/sboms/`) | All permissive: MIT and/or Apache-2.0 (most), plus BSD-2-Clause, BSD-3-Clause, ISC, 0BSD, Unlicense-or-MIT, Unicode-3.0 and Apache-2.0 WITH LLVM-exception. Every crate declares a licence. |
+| granian 2.8.9 | 145 Rust crates, listed in the wheel's CycloneDX SBOM (`granian-2.8.9.dist-info/sboms/`) | All permissive: MIT and/or Apache-2.0 (most), plus BSD-2-Clause, BSD-3-Clause, ISC, 0BSD, Unlicense-or-MIT, Unicode-3.0 and Apache-2.0 WITH LLVM-exception. Every crate declares a license. |
 | pyyaml 6.0.4 | libyaml 0.2.6 | MIT |
 | pydantic-core 2.50.5 | 101 Rust crates, from its SBOM (the same wheel version as in Grenslan's environment) | Permissive |
 | cffi 2.1.1 | libffi 3.4.6, the version cffi's Linux release workflow builds | MIT |
@@ -245,7 +245,7 @@ msgspec, markupsafe and setproctitle contain only their own code.
 
 ### Distribution obligations
 
-- **Permissive components** (MIT, BSD, Apache-2.0, ISC, Zlib, curl and the Rust crates) require their copyright and licence notices to accompany the binaries. The wheels ship only their own package's licence, so the container must carry a third-party notices file covering the libraries above. That includes the Granian crate notices and the BoringSSL `LICENSE`. Apache-2.0 components also need any `NOTICE` files.
+- **Permissive components** (MIT, BSD, Apache-2.0, ISC, Zlib, curl and the Rust crates) require their copyright and license notices to accompany the binaries. The wheels ship only their own package's license, so the container must carry a third-party notices file covering the libraries above. That includes the Granian crate notices and the BoringSSL `LICENSE`. Apache-2.0 components also need any `NOTICE` files.
 - **`python-dateutil`** (Apache-2.0 and BSD-3-Clause) and **`certifi`** (MPL-2.0, unmodified CA bundle) need their notices. MPL-2.0 also requires the source to be available, and it is the published package.
 - **SearXNG** (AGPL-3.0-or-later): the complete source is installed alongside it (S6).
 - **LGPL components statically linked:** libidn2 and its libunistring subset in curl_cffi, and GNU libiconv in lxml. The LGPL permits static linking, but anyone receiving the binary must be able to rebuild it with a modified version of the library. In practice that means providing:
@@ -265,7 +265,7 @@ The source is not included in the container or committed to the repository. The 
 - MPL-2.0 §3.2 requires telling recipients how to obtain the source.
 
 The container must therefore carry:
-- the licence texts: AGPL-3.0, GPL-3.0, LGPL-3.0, LGPL-2.1 and MPL-2.0;
+- the license texts: AGPL-3.0, GPL-3.0, LGPL-3.0, LGPL-2.1 and MPL-2.0;
 - the permissive notices listed above;
 - a statement of where the release's source is published.
 

@@ -406,9 +406,10 @@ def test_a_title_of_ten_mebi_characters_is_cut_in_the_page(script: str, expected
 def test_a_page_that_moves_to_an_address_of_sixty_four_mebi_characters_fails_its_navigation() -> None:
     """A page whose script pushes an address of 64 Mi characters while it loads is a failed retrieval: the address
     is longer than ``MAX_URL_CHARS``, so it is never passed on, and the message does not carry it. Navigating away
-    from that address crashes the page's renderer: the page reports its ``crash`` event while the browser stays
-    connected, and the session's next navigation answers that the browser was lost rather than waiting for its
-    deadline. The duration, the crash event and the browser's connection are printed for the record."""
+    from that address either crashes the page's renderer, when the page reports its ``crash`` event and the next
+    navigation answers that the browser was lost, or hangs the renderer, when the next navigation times out at its
+    deadline; Chromium versions differ. Either way the browser stays connected. The duration, the crash event and the
+    browser's connection are printed for the record."""
     body = f"<!doctype html><title>moving</title><script>{LONG_ADDRESS_SCRIPT};</script>".encode()
 
     async def scenario(lab: Lab) -> dict[str, Any]:
@@ -423,7 +424,11 @@ def test_a_page_that_moves_to_an_address_of_sixty_four_mebi_characters_fails_its
     assert (result["outcome"], result["page"]) == ("failed", None)
     assert result["issues"] == [("retrieval_failed", ADDRESS_TOO_LONG_MESSAGE)]
     assert result["seconds"] < result["deadline"] / 3, result["seconds"]
-    assert result["after"] == ("interrupted", None)
-    assert result["after_issues"] == [("interrupted", "the browser session's browser was lost")]
-    # The loss is the renderer's crash, not a closed page or a disconnected browser.
-    assert (result["crashed_before"], result["crashed_after"], result["connected_after"]) == (False, True, True)
+    assert (result["crashed_before"], result["connected_after"]) == (False, True)
+    if result["crashed_after"]:
+        # The loss is the renderer's crash, not a closed page or a disconnected browser.
+        assert result["after"] == ("interrupted", None)
+        assert result["after_issues"] == [("interrupted", "the browser session's browser was lost")]
+    else:
+        assert result["after"] == ("timed_out", None)
+        assert [code for code, _ in result["after_issues"]] == ["timeout"], result["after_issues"]

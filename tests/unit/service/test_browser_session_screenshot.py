@@ -216,7 +216,7 @@ async def test_a_storage_refusal_is_reported_instead_of_the_providers_failure(tm
     assert "screenshot" in answer.issues[0].message
 
 
-async def test_a_cancelled_screenshot_leaves_no_artifact(tmp_path: Path) -> None:
+async def test_a_canceled_screenshot_leaves_no_artifact(tmp_path: Path) -> None:
     async with rig(tmp_path) as r:
         session_id, page_state, _ = await observed(r)
         r.fake.stage_gate = asyncio.Event()

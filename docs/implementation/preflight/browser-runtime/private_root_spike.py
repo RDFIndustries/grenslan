@@ -53,7 +53,7 @@ NEW_ROOT = Path("/mnt")
 PRIVATE_ROOT_FAILED = 71
 
 # The /etc entries bound into the root. localtime is a symlink into /usr in
-# this image and is recreated as one. Overridable for minimisation runs with
+# this image and is recreated as one. Overridable for minimization runs with
 # SPIKE_ETC (comma-separated; "," for none). Launch, the sandbox and the page
 # load also succeeded with none of them; fonts is kept for text rendering
 # and passwd, group and nsswitch.conf for user lookups, which those runs did

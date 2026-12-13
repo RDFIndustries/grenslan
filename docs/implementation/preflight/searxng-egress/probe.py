@@ -1,4 +1,4 @@
-"""Disposable observer for SearXNG's outbound behaviour on a network with no route out.
+"""Disposable observer for SearXNG's outbound behavior on a network with no route out.
 
 Runs inside a container on the same Docker --internal network as SearXNG:
 - UDP 53: answers every A query with this container's address and logs the

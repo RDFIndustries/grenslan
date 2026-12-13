@@ -18,7 +18,7 @@ refusal is ``resource_limit`` and retryable. A session holds its slot from
 reservation until its ending finishes; a create that does not complete
 releases it. The ending finishes when the provider's close answers, fails or
 raises, or when the provider's timeout passes. The core stops waiting at that
-timeout only for a provider that honours cancellation; a provider that finishes
+timeout only for a provider that honors cancellation; a provider that finishes
 its own bounded ending first (the built-in browser provider's close bound plus
 its terminate step) is waited for until it does. In every case the session
 reads as ended (``closed``, or ``expired`` for an expiry whose provider close
@@ -54,8 +54,8 @@ action (navigate or observe) runs on a session at a time: another arriving
 meanwhile is refused with a retryable ``conflict`` issue, never queued. A
 close is never refused: it ends the session and the action in flight answers
 ``interrupted``. A caller that disconnects or cancels has that cancellation
-forwarded to the provider; a provider that honours it answers at once, the
-action answers as any cancelled invocation does (``cancellation_outcome``) and
+forwarded to the provider; a provider that honors it answers at once, the
+action answers as any canceled invocation does (``cancellation_outcome``) and
 the session is free for the next action. A provider that ignores it is bounded
 by its timeout. An observe of a session that has never reached a page is
 ``invalid_request``, and the provider is not called.
@@ -79,7 +79,7 @@ stages as originals of one browser capture (``browser_capture``). The capture's
 complete, or whose page is found at another address, releases everything it
 published: artifacts that cannot be attributed to the capture's URL are never
 kept, and the next observe, made from the recorded new address, keeps them.
-The release also runs when the observe itself is cancelled, so a close while
+The release also runs when the observe itself is canceled, so a close while
 the provider stages leaves nothing behind. Artifacts that were kept outlive the
 session.
 
@@ -91,7 +91,7 @@ capture}`` pair; one that was not kept is reported and makes the answer
 partial. A navigation whose target was a download leaves the session's
 document and requested URL as they were; in a session without a page it
 answers without one, and the session still has none. A call that does not
-complete, or whose task is cancelled, releases everything it downloaded.
+complete, or whose task is canceled, releases everything it downloaded.
 
 Crash. A lost browser is never replaced. The core learns of the loss when it
 next acts on the session, from the provider's answer, and reports an
@@ -231,7 +231,7 @@ AnswerOutcome = Literal["completed", "failed", "timed_out", "cancelled", "interr
 PageOutcome = Literal["completed", "partial", "failed", "timed_out", "cancelled", "interrupted"]
 """A page answer's outcome: a page that was not completely reached is ``partial``."""
 _STOPPED_OUTCOMES: dict[Status, AnswerOutcome] = {
-    Status.CANCELLED: "cancelled",
+    Status.CANCELED: "cancelled",
     Status.TIMED_OUT: "timed_out",
     Status.INTERRUPTED: "interrupted",
 }
@@ -675,27 +675,27 @@ def _stopped(reason: CancelReason) -> SessionAnswer:
 async def _outlast(
     future: asyncio.Future[Any], on_cancel: Callable[[], None] | None = None
 ) -> asyncio.CancelledError | None:
-    """Wait for ``future`` to finish even if this task is cancelled meanwhile; returns that cancellation, if any.
+    """Wait for ``future`` to finish even if this task is canceled meanwhile; returns that cancellation, if any.
 
-    Once cancelled, the wait goes on in a shielded cancel scope: an anyio cancel
+    Once canceled, the wait goes on in a shielded cancel scope: an anyio cancel
     scope re-delivers its cancellation on every event loop cycle, so catching it
     and waiting again would spin. The caller re-raises the returned cancellation
-    itself, so the scope that sent it recognises it. ``future`` being cancelled
+    itself, so the scope that sent it recognizes it. ``future`` being canceled
     itself only ends the wait: ``asyncio.wait`` does not re-raise it.
     """
-    cancelled: asyncio.CancelledError | None = None
+    canceled: asyncio.CancelledError | None = None
     while not future.done():
         try:
-            if cancelled is None:
+            if canceled is None:
                 await asyncio.wait((future,))
             else:
                 with anyio.CancelScope(shield=True):
                     await asyncio.wait((future,))
         except asyncio.CancelledError as error:
-            cancelled = cancelled or error
+            canceled = canceled or error
             if on_cancel is not None:
                 on_cancel()
-    return cancelled
+    return canceled
 
 
 class _Held:
@@ -1066,14 +1066,14 @@ class BrowserSessionStore:
                 provider, replace(request, lifetime_ms=lifetime_ms), execution, session.cancellation, seconds
             )
         )
-        outer_cancelled = await self._settle(call, invocation.cancellation, session.cancellation)
+        outer_canceled = await self._settle(call, invocation.cancellation, session.cancellation)
         result = call.result()
         reason = invocation.cancellation.reason
 
         if result.outcome != "completed" or not isinstance(result.value, pc.BrowserSession):
             del self._live[session.session_id]
-            if outer_cancelled is not None:
-                raise outer_cancelled
+            if outer_canceled is not None:
+                raise outer_canceled
             if reason is not None or self._closed or session.discarded:
                 return self._withheld(session, reason), None
             issues = tuple(_public(issue, provider_id) for issue in result.issues)
@@ -1084,12 +1084,12 @@ class BrowserSessionStore:
 
         session.handle = result.value.handle
         session.profile_id = result.value.profile_id
-        if outer_cancelled is not None or reason is not None or self._closed or session.discarded:
+        if outer_canceled is not None or reason is not None or self._closed or session.discarded:
             # Nobody will receive this session: close it at the provider and forget it.
             session.discarded = True
             await self._wait_out(self._end(session, "closed", request_id=invocation.request_id))
-            if outer_cancelled is not None:
-                raise outer_cancelled
+            if outer_canceled is not None:
+                raise outer_canceled
             return self._withheld(session, reason), None
 
         session.state = _OPEN
@@ -1191,10 +1191,10 @@ class BrowserSessionStore:
 
     @staticmethod
     async def _wait_out(task: asyncio.Task[None]) -> None:
-        """Wait for ``task`` even if this task is cancelled meanwhile; then re-raise that cancellation."""
-        cancelled = await _outlast(task)
-        if cancelled is not None:
-            raise cancelled
+        """Wait for ``task`` even if this task is canceled meanwhile; then re-raise that cancellation."""
+        canceled = await _outlast(task)
+        if canceled is not None:
+            raise canceled
 
     # Navigation
 
@@ -1243,7 +1243,7 @@ class BrowserSessionStore:
         listed: tuple[dict[str, Any], ...] = ()
         kept = False
         try:
-            call, outer_cancelled = await self._run_action(
+            call, outer_canceled = await self._run_action(
                 invocation,
                 session,
                 lambda context, cancellation, seconds: self._call(
@@ -1253,14 +1253,14 @@ class BrowserSessionStore:
             )
             answer = self._page_answer(session, call, invocation.cancellation.reason, navigation.url, staging)
             listed = answer.downloads
-            kept = outer_cancelled is None
+            kept = outer_canceled is None
         finally:
             # Whatever stops the navigate before it answers, this task's own cancellation included, nothing it
             # downloaded is left behind.
             if not kept:
                 self._release_downloads(invocation, staging, listed)
-        if outer_cancelled is not None:
-            raise outer_cancelled
+        if outer_canceled is not None:
+            raise outer_canceled
         return answer
 
     def _download_staging(
@@ -1349,7 +1349,7 @@ class BrowserSessionStore:
         call = asyncio.ensure_future(start(context, cancellation, seconds))
         session.busy, session.busy_cancellation = call, cancellation
         try:
-            outer_cancelled = await self._settle(call, invocation.cancellation, cancellation)
+            outer_canceled = await self._settle(call, invocation.cancellation, cancellation)
         finally:
             session.busy, session.busy_cancellation = None, None
         if (
@@ -1361,7 +1361,7 @@ class BrowserSessionStore:
         ):
             session.interrupted = True
             await asyncio.shield(self._end(session, "closed"))
-        return cast("asyncio.Future[pc.ProviderResult[Any] | _Refused]", call), outer_cancelled
+        return cast("asyncio.Future[pc.ProviderResult[Any] | _Refused]", call), outer_canceled
 
     def _stopped_answer(
         self, session: _Session, call: asyncio.Future[pc.ProviderResult[Any] | _Refused], reason: CancelReason | None
@@ -1537,7 +1537,7 @@ class BrowserSessionStore:
             )
         kept = False
         try:
-            call, outer_cancelled = await self._run_action(
+            call, outer_canceled = await self._run_action(
                 invocation,
                 session,
                 lambda context, cancellation, seconds: self._call(
@@ -1554,14 +1554,14 @@ class BrowserSessionStore:
             answer = self._observe_answer(
                 session, call, invocation.cancellation.reason, include, request.max_chars, staging
             )
-            kept = outer_cancelled is None
+            kept = outer_canceled is None
         finally:
             # Whatever stops the observe before it answers, this task's own cancellation included, nothing it
             # published is left behind.
             if staging is not None and not kept:
                 staging.release_all()
-        if outer_cancelled is not None:
-            raise outer_cancelled
+        if outer_canceled is not None:
+            raise outer_canceled
         return answer
 
     def _observe_answer(
@@ -1746,7 +1746,7 @@ class BrowserSessionStore:
         listed: tuple[dict[str, Any], ...] = ()
         answered = False
         try:
-            call, outer_cancelled = await self._run_action(
+            call, outer_canceled = await self._run_action(
                 invocation,
                 session,
                 lambda context, cancellation, seconds: self._call(
@@ -1756,7 +1756,7 @@ class BrowserSessionStore:
             )
             answer = self._interaction_answer(session, call, invocation.cancellation.reason, kept, staging)
             listed = answer.downloads
-            answered = outer_cancelled is None
+            answered = outer_canceled is None
         finally:
             # Whatever stops the action before it answers, this task's own cancellation included, nothing it
             # downloaded is left behind.
@@ -1774,8 +1774,8 @@ class BrowserSessionStore:
             and answer.page.page_state_id == request.page_state_id
         ):
             session.typed_logins[form_key] = login.login_id
-        if outer_cancelled is not None:
-            raise outer_cancelled
+        if outer_canceled is not None:
+            raise outer_canceled
         return answer
 
     def _interaction_answer(
@@ -1882,7 +1882,7 @@ class BrowserSessionStore:
         kept_elements = (dict(session.elements), dict(session.element_facts))
         kept = False
         try:
-            call, outer_cancelled = await self._run_action(
+            call, outer_canceled = await self._run_action(
                 invocation,
                 session,
                 lambda context, cancellation, seconds: self._call(
@@ -1899,12 +1899,12 @@ class BrowserSessionStore:
                 # A screenshot leaves the page state as it was, so its element IDs stay current.
                 session.elements, session.element_facts = kept_elements
             answer = self._screenshot_answer(session, call, invocation.cancellation.reason, staging)
-            kept = outer_cancelled is None and answer.artifact is not None
+            kept = outer_canceled is None and answer.artifact is not None
         finally:
             if not kept:
                 staging.release_all()
-        if outer_cancelled is not None:
-            raise outer_cancelled
+        if outer_canceled is not None:
+            raise outer_canceled
         return answer
 
     def _screenshot_answer(
@@ -2001,7 +2001,7 @@ class BrowserSessionStore:
         ``challenge_encountered`` even when the browser never shows a marker, with ``challenge_cleared`` when the
         page it captures has none. A challenge is recorded once, however often it is seen.
 
-        The session is closed before this returns or raises. When this task is cancelled while the session closes,
+        The session is closed before this returns or raises. When this task is canceled while the session closes,
         the answer is never delivered, so what it published is released.
         """
         if any(condition.startswith("challenge_") for condition in conditions):
@@ -2320,7 +2320,7 @@ class BrowserSessionStore:
             return "interrupted", (_INTERRUPTED,)
         held = _Held(budget.remaining_download, counted)
         captured_at = self._wall()
-        call, outer_cancelled = await self._run_action(
+        call, outer_canceled = await self._run_action(
             invocation,
             session,
             lambda context, cancellation, seconds: self._call(
@@ -2334,8 +2334,8 @@ class BrowserSessionStore:
             ),
             held,
         )
-        if outer_cancelled is not None:
-            raise outer_cancelled
+        if outer_canceled is not None:
+            raise outer_canceled
         if session.discarded:
             return "failed", (_RENDER_REVOKED,)
         stopped = self._stopped_answer(session, call, invocation.cancellation.reason)

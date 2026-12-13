@@ -1,21 +1,21 @@
 # Notices for this image
 
-Grenslan's own code is licensed under the Apache License 2.0 (`LICENSE`). Everything else in this image keeps its own licence. The notices for each component are in this directory:
+Grenslan's own code is licensed under the Apache License 2.0 (`LICENSE`). Everything else in this image keeps its own license. The notices for each component are in this directory:
 
 | Path | Contents |
 |---|---|
 | `LICENSE` | Grenslan, Apache-2.0 |
-| `python/grenslan/` | The licence files of every Python package in Grenslan's environment (`/opt/grenslan/venv`) |
-| `python/searxng/` | The licence files of every Python package in SearXNG's environment (`/opt/grenslan/searxng/venv`) |
-| `searxng/` | SearXNG's licence (AGPL-3.0-or-later) and `SOURCE`, which records the exact commit installed |
-| `native/` | The licence files of the native libraries compiled into those packages (OpenSSL, curl and its libraries, BoringSSL, libxml2, libxslt, zlib, libidn2, GNU libiconv, libyaml, libffi, c-ares) |
-| `crates.txt` | The licence texts of the Rust crates compiled into those packages |
+| `python/grenslan/` | The license files of every Python package in Grenslan's environment (`/opt/grenslan/venv`) |
+| `python/searxng/` | The license files of every Python package in SearXNG's environment (`/opt/grenslan/searxng/venv`) |
+| `searxng/` | SearXNG's license (AGPL-3.0-or-later) and `SOURCE`, which records the exact commit installed |
+| `native/` | The license files of the native libraries compiled into those packages (OpenSSL, curl and its libraries, BoringSSL, libxml2, libxslt, zlib, libidn2, GNU libiconv, libyaml, libffi, c-ares) |
+| `crates.txt` | The license texts of the Rust crates compiled into those packages |
 
 The base image (Debian and Python) carries its own notices: Debian packages in `/usr/share/doc/*/copyright`, and Python in `/usr/local/lib/python3.15/LICENSE.txt`.
 
-Some of these components are licensed under the GNU AGPL, GPL or LGPL. Their full licence texts are included above:
+Some of these components are licensed under the GNU AGPL, GPL or LGPL. Their full license texts are included above:
 
-| Licence | Where its text is |
+| License | Where its text is |
 |---|---|
 | AGPL-3.0 | `searxng/LICENSE` |
 | GPL-3.0 | `native/libidn2-2.3.7.tar.gz/COPYING` |

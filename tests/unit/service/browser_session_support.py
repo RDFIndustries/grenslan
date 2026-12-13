@@ -60,7 +60,7 @@ class FakeBrowser:
     until the gate is released, and ``stage_held`` is set while it waits. A session found lost after staging
     answers ``interrupted``.
 
-    With ``honour_cancellation`` a held create, navigate or observe also ends, as ``cancelled``, when its
+    With ``honor_cancellation`` a held create, navigate or observe also ends, as ``cancelled``, when its
     cancellation is requested.
     """
 
@@ -95,7 +95,7 @@ class FakeBrowser:
         self.page_title: str | None = "Fixture page"
         self.fail_create = False
         self.fail_close = False
-        self.honour_cancellation = False
+        self.honor_cancellation = False
         self.state: pc.ProviderState = "ready"
         self.interactions: list[tuple[pc.InteractionRequest, pc.ProviderExecutionContext]] = []
         self.interact_gate: asyncio.Event | None = None
@@ -133,11 +133,11 @@ class FakeBrowser:
     ) -> pc.ProviderResult[pc.BrowserSession]:
         self.created.append((request, context))
         if self.create_gate is not None:
-            if self.honour_cancellation:
+            if self.honor_cancellation:
                 await _first(self.create_gate.wait, context.cancellation.wait)
             else:
                 await self.create_gate.wait()
-        if self.honour_cancellation and context.cancellation.requested():
+        if self.honor_cancellation and context.cancellation.requested():
             return pc.ProviderResult("cancelled", None, (pc.Issue("cancelled", "the fake browser was stopped"),))
         if self.fail_create:
             return pc.ProviderResult("failed", None, (pc.Issue("internal_error", "the fake browser failed"),))
@@ -161,11 +161,11 @@ class FakeBrowser:
     ) -> pc.ProviderResult[pc.BrowserPage]:
         self.navigations.append((request, context))
         if self.navigate_gate is not None:
-            if self.honour_cancellation:
+            if self.honor_cancellation:
                 await _first(self.navigate_gate.wait, context.cancellation.wait)
             else:
                 await self.navigate_gate.wait()
-        if self.honour_cancellation and context.cancellation.requested():
+        if self.honor_cancellation and context.cancellation.requested():
             return pc.ProviderResult("cancelled", None, (pc.Issue("cancelled", "the fake browser was stopped"),))
         if self.navigate_seconds:
             await asyncio.sleep(self.navigate_seconds)
@@ -192,11 +192,11 @@ class FakeBrowser:
     ) -> pc.ProviderResult[pc.Observation]:
         self.observations.append((request, context))
         if self.observe_gate is not None:
-            if self.honour_cancellation:
+            if self.honor_cancellation:
                 await _first(self.observe_gate.wait, context.cancellation.wait)
             else:
                 await self.observe_gate.wait()
-        if self.honour_cancellation and context.cancellation.requested():
+        if self.honor_cancellation and context.cancellation.requested():
             return pc.ProviderResult("cancelled", None, (pc.Issue("cancelled", "the fake browser was stopped"),))
         if request.session in self.lost:
             return pc.ProviderResult("interrupted", None, (pc.Issue("interrupted", "the fake browser was lost"),))
@@ -255,11 +255,11 @@ class FakeBrowser:
         held while ``screenshot_gate`` is set and not yet released, and ``stage_gate`` holds its stream."""
         self.screenshots.append((request, context))
         if self.screenshot_gate is not None:
-            if self.honour_cancellation:
+            if self.honor_cancellation:
                 await _first(self.screenshot_gate.wait, context.cancellation.wait)
             else:
                 await self.screenshot_gate.wait()
-        if self.honour_cancellation and context.cancellation.requested():
+        if self.honor_cancellation and context.cancellation.requested():
             return pc.ProviderResult("cancelled", None, (pc.Issue("cancelled", "the fake browser was stopped"),))
         if request.session in self.lost:
             return pc.ProviderResult("interrupted", None, (pc.Issue("interrupted", "the fake browser was lost"),))

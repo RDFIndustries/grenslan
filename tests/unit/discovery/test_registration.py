@@ -153,5 +153,5 @@ async def test_capability_discovery_shows_the_provider_notices() -> None:
     assert outcome.result is not None
     (entry,) = outcome.result["capabilities"]
     assert entry["status"] == "enabled"
-    assert arxiv.ACKNOWLEDGEMENT in entry["limitations"]
+    assert arxiv.ACKNOWLEDGMENT in entry["limitations"]
     assert pubmed.NCBI_NOTICE in entry["limitations"]

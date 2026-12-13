@@ -53,7 +53,7 @@ group while the launcher is still unreaped, and the browser's (Playwright
 starts Chromium in a group of its own) while a running member of it is in
 the worker's PID namespace, waits until no process is left in that
 namespace, stops the proxy and removes the directory. A group ID that a
-process outside the worker may have reused is never signalled. The
+process outside the worker may have reused is never signaled. The
 launcher's group holds the namespace's init, and when the init dies the
 kernel kills every process in the namespace, so a process that left both
 groups ends too.
@@ -177,7 +177,7 @@ def _group_in_namespace(group: int, namespace: str | None) -> bool:
     Only the worker's own processes run in its PID namespace, so such a group
     is the worker's. Once a group's last member is reaped its ID may be
     reused by an unrelated process, even one whose command line looks like a
-    worker's; this check keeps it from being signalled. With no namespace
+    worker's; this check keeps it from being signaled. With no namespace
     known, no group qualifies.
     """
     if namespace is None:
@@ -429,7 +429,7 @@ class BrowserWorker:
         return browser
 
     async def _before_deadline[T](self, deadline: float, step: Coroutine[Any, Any, T], name: str) -> T:
-        """Run ``step`` within what is left of the startup timeout; on timeout it is cancelled and start fails."""
+        """Run ``step`` within what is left of the startup timeout; on timeout it is canceled and start fails."""
         try:
             return await asyncio.wait_for(step, self._remaining(deadline))
         except TimeoutError:
@@ -476,7 +476,7 @@ class BrowserWorker:
             try:
                 _, error = await run.communicate()
             except BaseException:
-                # Cancelled at the startup deadline, or with the start: certutil must not outlive it.
+                # Canceled at the startup deadline, or with the start: certutil must not outlive it.
                 with contextlib.suppress(ProcessLookupError):
                     run.kill()
                 raise
@@ -596,33 +596,33 @@ class BrowserWorker:
                     logger.warning("browser worker %s left its directory %s", self.worker_id, self.directory)
 
     async def _stop_shielded(self) -> None:
-        """Run ``stop()`` to completion, within ``STOP_SECONDS``, even if this task is cancelled meanwhile.
+        """Run ``stop()`` to completion, within ``STOP_SECONDS``, even if this task is canceled meanwhile.
 
         A cancellation that arrives during the stop is re-raised once the stop has finished.
         """
         stopping = asyncio.ensure_future(asyncio.wait_for(self.stop(), STOP_SECONDS))
-        cancelled = False
+        canceled = False
         while not stopping.done():
             try:
                 await asyncio.shield(stopping)
             except asyncio.CancelledError:
-                cancelled = True
+                canceled = True
             except Exception:  # noqa: BLE001 - stop() logs its own problems; a timeout here is reported below
                 break
         if not stopping.cancelled() and isinstance(stopping.exception(), TimeoutError):
             logger.warning("browser worker %s did not stop within %s seconds", self.worker_id, STOP_SECONDS)
-        if cancelled:
+        if canceled:
             raise asyncio.CancelledError
 
     async def _end_processes(self, process: asyncio.subprocess.Process) -> None:
         """SIGTERM the launcher's and the browser's process groups, then SIGKILL whatever outlives the grace period.
 
         Killing the launcher's group kills the PID namespace's init, which ends
-        every process in the namespace. The launcher's group is signalled only
+        every process in the namespace. The launcher's group is signaled only
         while the launcher has not been reaped, so its ID cannot have been
         reused; once it has exited, the init and the namespace died with it
         (the init's parent-death signal). Playwright starts Chromium in a
-        process group of its own, which is signalled as well, but only while
+        process group of its own, which is signaled as well, but only while
         one of its running members is in the worker's PID namespace
         (``_group_in_namespace``). The browser's group and the namespace are
         taken from start, or, if start ended before they were recorded, looked

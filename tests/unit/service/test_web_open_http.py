@@ -93,9 +93,7 @@ def _serve(
     conditions: tuple[str, ...] = (),
     retry_after_ms: int | None = None,
 ) -> Any:
-    async def behaviour(
-        request: RetrievalRequest, context: ProviderExecutionContext
-    ) -> ProviderResult[RetrievalResult]:
+    async def behavior(request: RetrievalRequest, context: ProviderExecutionContext) -> ProviderResult[RetrievalResult]:
         if calls is not None:
             calls.append(request)
         original = None if body is None else await context.resources.stage(_body(body), media_type)
@@ -113,7 +111,7 @@ def _serve(
         )
         return ProviderResult(outcome=outcome, value=value, issues=issues)  # type: ignore[arg-type]
 
-    return behaviour
+    return behavior
 
 
 async def _outage(request: RetrievalRequest, context: ProviderExecutionContext) -> ProviderResult[RetrievalResult]:
@@ -132,14 +130,14 @@ class Opened:
 
     async def open(
         self,
-        behaviour: Any,
+        behavior: Any,
         *,
         freshness: Any = "default",
         representation: str = "original",
         settings: RetrievalSettings | None = None,
         origin_gate: Any = None,
     ) -> HttpItem:
-        providers = await retrieval_providers({"direct": behaviour})
+        providers = await retrieval_providers({"direct": behavior})
         return await open_http(
             invocation(),
             providers,
@@ -452,9 +450,7 @@ async def test_challenge_failure_without_any_issue_is_refused(opened: Opened) ->
 async def test_failed_inspection_releases_the_staged_original(opened: Opened, monkeypatch: pytest.MonkeyPatch) -> None:
     staged: list[Any] = []
 
-    async def behaviour(
-        request: RetrievalRequest, context: ProviderExecutionContext
-    ) -> ProviderResult[RetrievalResult]:
+    async def behavior(request: RetrievalRequest, context: ProviderExecutionContext) -> ProviderResult[RetrievalResult]:
         served: ProviderResult[RetrievalResult] = await _serve()(request, context)
         assert served.value is not None
         staged.append(served.value.original)
@@ -465,7 +461,7 @@ async def test_failed_inspection_releases_the_staged_original(opened: Opened, mo
 
     monkeypatch.setattr("grenslan.service.web_open._inspect", broken)
     with pytest.raises(OSError, match="read failed"):
-        await opened.open(behaviour)
+        await opened.open(behavior)
     with pytest.raises(Exception, match="not known"):
         opened.staging.open(staged[0].handle)
 
@@ -613,12 +609,10 @@ def _direct(port: int, hosts: tuple[str, ...] = ("origin.test",)) -> Any:
         resolver=StaticResolver({host: ["127.0.0.1"] for host in hosts}),
     )
 
-    async def behaviour(
-        request: RetrievalRequest, context: ProviderExecutionContext
-    ) -> ProviderResult[RetrievalResult]:
+    async def behavior(request: RetrievalRequest, context: ProviderExecutionContext) -> ProviderResult[RetrievalResult]:
         return await provider.retrieve(request, context)
 
-    return behaviour
+    return behavior
 
 
 async def test_origin_body_marked_403_is_detected_and_never_kept(
@@ -783,15 +777,13 @@ async def test_the_origin_gate_reaches_the_provider(opened: Opened) -> None:
     gate = _Gate()
     seen: list[Any] = []
 
-    async def behaviour(
-        request: RetrievalRequest, context: ProviderExecutionContext
-    ) -> ProviderResult[RetrievalResult]:
+    async def behavior(request: RetrievalRequest, context: ProviderExecutionContext) -> ProviderResult[RetrievalResult]:
         seen.append(context.origin_gate)
         served: ProviderResult[RetrievalResult] = await _serve()(request, context)
         return served
 
-    discard_http(await opened.open(behaviour, origin_gate=gate))
-    discard_http(await opened.open(behaviour))
+    discard_http(await opened.open(behavior, origin_gate=gate))
+    discard_http(await opened.open(behavior))
     assert seen == [gate, None]
 
 
@@ -889,10 +881,10 @@ async def _origin_handler(
     hosts: tuple[str, ...] = ("origin.test",),
     cached: bool = False,
 ) -> AsyncIterator[WebOpenHandler]:
-    behaviour = _direct(port, hosts)
+    behavior = _direct(port, hosts)
 
     def create(settings: InstanceSettings) -> FixtureRetrievalProvider:
-        return FixtureRetrievalProvider(settings.provider_id, behaviour)
+        return FixtureRetrievalProvider(settings.provider_id, behavior)
 
     registry = ImplementationRegistry(
         [

@@ -213,7 +213,7 @@ async def transfer_artifact[T](
     deleted meanwhile, or that the context may no longer fetch, is refused as
     a lookup then would be. An artifact its owner released meanwhile is still
     sent: the transfer was already in progress. ``body`` is stopped when
-    ``cancellation`` is signalled (a drain or a disconnect); the result is
+    ``cancellation`` is signaled (a drain or a disconnect); the result is
     then None. A refusal found before ``body`` starts, or raised while it runs
     (such as bytes that vanish mid-stream), is returned, outside the task
     group, for the caller to answer.
@@ -221,11 +221,11 @@ async def transfer_artifact[T](
     outcome: T | TransferRefused | ArtifactRefused | None = None
     async with anyio.create_task_group() as group:
 
-        async def stop_when_cancelled() -> None:
+        async def stop_when_canceled() -> None:
             await cancellation.wait()
             group.cancel_scope.cancel()
 
-        group.start_soon(stop_when_cancelled)
+        group.start_soon(stop_when_canceled)
         try:
             async with dispatcher.transfer(ARTIFACT_TOOL, context, cancellation):
                 screened = None if screen is None else _screen(store, context, artifact_id, screen)

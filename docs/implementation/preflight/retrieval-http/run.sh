@@ -39,10 +39,10 @@ evaluation_python() (
 import sys
 from importlib.metadata import distribution
 dist = distribution(sys.argv[1])
-licences = [f for f in (dist.files or []) if "licen" in str(f).lower() or "copying" in str(f).lower()]
-print("Licence-Expression:", dist.metadata.get("License-Expression"))
+licenses = [f for f in (dist.files or []) if "licen" in str(f).lower() or "copying" in str(f).lower()]
+print("License-Expression:", dist.metadata.get("License-Expression"))
 print("Classifiers:", [c for c in dist.metadata.get_all("Classifier") or [] if c.startswith("License")])
-for f in licences:
+for f in licenses:
     print(f"--- {f}\n" + f.read_text()[:400])
 EOF
   done

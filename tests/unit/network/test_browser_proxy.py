@@ -295,7 +295,7 @@ def test_websocket_upgrade_in_a_tunnel_is_checked_as_http() -> None:
     assert observed["https_only_contacts"] == 0
 
 
-UNRECOGNISED = {
+UNRECOGNIZED = {
     "binary": b"\x00\x01\x02\x03 not a protocol",
     "not-a-tls-record-version": b"\x16\x01\x00\x00\x10",
     "plain-request-without-upgrade": b"GET / HTTP/1.1\r\nHost: allowed.test\r\n\r\n",
@@ -303,7 +303,7 @@ UNRECOGNISED = {
 }
 
 
-async def _unrecognised(lab: Lab, payload: bytes) -> dict[str, Any]:
+async def _unrecognized(lab: Lab, payload: bytes) -> dict[str, Any]:
     with sentinel((ALLOWED,), port=443) as upstream:
         async with lab.running(lab.proxy(idle_timeout=5)) as path:
             stream, head = await connect(path, "allowed.test:443")
@@ -315,9 +315,9 @@ async def _unrecognised(lab: Lab, payload: bytes) -> dict[str, Any]:
         return {"head": head, "rest": rest, "elapsed": elapsed, "contacts": len(upstream.contacts)}
 
 
-@pytest.mark.parametrize("payload", UNRECOGNISED.values(), ids=UNRECOGNISED.keys())
-def test_unrecognised_tunnel_bytes_are_refused(payload: bytes) -> None:
-    observed = in_lab(lambda lab: _unrecognised(lab, payload))
+@pytest.mark.parametrize("payload", UNRECOGNIZED.values(), ids=UNRECOGNIZED.keys())
+def test_unrecognized_tunnel_bytes_are_refused(payload: bytes) -> None:
+    observed = in_lab(lambda lab: _unrecognized(lab, payload))
     assert observed["head"].startswith(b"HTTP/1.1 200")
     assert observed["rest"] == b""
     assert observed["elapsed"] < 2  # closed on sight, not left to the idle timeout

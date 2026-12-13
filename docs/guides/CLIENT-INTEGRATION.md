@@ -91,6 +91,14 @@ another agent of the same user in the same application, and a new instance of
 the same agent. A URI is not a credential: passing it to another agent does not
 let that agent fetch it.
 
+`web_open`, `web_traverse` and `web_search` retrieval deliver what they read as
+artifacts, so they need a credential that may use `artifact_get`. A caller
+without it is refused before anything is fetched: `web_open` fails each item
+with `access_restricted`, `web_traverse` fails with one `access_restricted`
+issue, and `web_search` returns its discovery results with an issue saying the
+pages were not read. `capabilities` reports `web_search.retrieve` as
+`disabled` for such a caller.
+
 ## 4. Fetch, save, release
 
 Grenslan never pushes files to a consumer. It holds each artifact briefly and
@@ -328,6 +336,9 @@ is in its item's `content`. The caller needs `web_open` as well as
 `web_search`, and `browser_render` for pages that need a browser. A status of
 `partial` with an issue saying how many pages could be read means fewer than
 `max_sources` were read; open further results with `web_open` if you need them.
+The caller also needs `artifact_get` (section 3). A page that shows too little
+text to read carries an `extraction_failed` issue giving how many characters
+it showed and how many are needed.
 
 ## 13. Later tools
 

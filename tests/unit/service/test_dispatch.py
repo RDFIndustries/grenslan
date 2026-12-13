@@ -510,23 +510,23 @@ async def test_transfer_is_refused_as_unavailable_once_admission_closes(registry
 class PastDeadline:
     """A synchronous search handler that runs past its deadline.
 
-    With ``honour`` unset it ignores its cancellation signal, so only the
-    dispatcher's hard bound stops it; with ``honour`` set it answers the
+    With ``honor`` unset it ignores its cancellation signal, so only the
+    dispatcher's hard bound stops it; with ``honor`` set it answers the
     signal with ``timed_out`` and a partial result.
     """
 
-    honour: bool = False
-    signalled: list[CancelReason | None] = field(default_factory=list)
+    honor: bool = False
+    signaled: list[CancelReason | None] = field(default_factory=list)
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         return ()
 
     async def __call__(self, invocation: Invocation) -> ToolOutcome:
-        if not self.honour:
+        if not self.honor:
             await asyncio.sleep(3600)
             raise AssertionError("not reached")
         await invocation.cancellation.wait()
-        self.signalled.append(invocation.cancellation.reason)
+        self.signaled.append(invocation.cancellation.reason)
         timeout = Issue(IssueCode.TIMEOUT, "the search did not finish before its deadline", retryable=True)
         return ToolOutcome(Status.TIMED_OUT, result=SEARCH_RESULT, issues=[timeout])
 
@@ -563,14 +563,14 @@ async def test_a_sync_call_that_ignores_cancellation_is_cut_off(registry: ToolRe
 
 
 @pytest.mark.gate("F-G11", "F-G18")
-async def test_a_sync_call_that_honours_the_signal_returns_its_partial_result(registry: ToolRegistry) -> None:
-    handler = PastDeadline(honour=True)
+async def test_a_sync_call_that_honors_the_signal_returns_its_partial_result(registry: ToolRegistry) -> None:
+    handler = PastDeadline(honor=True)
     admission = Admission(max_concurrent=1, max_per_application=1, max_waiting=1)
     started = time.monotonic()
     dispatcher = deadline_bound(registry, handler, admission)
     result = await asyncio.wait_for(dispatcher.invoke("web_search", {"query": "q"}, CONTEXT), 5)
     elapsed = time.monotonic() - started
-    assert handler.signalled == [CancelReason.TIMEOUT]
+    assert handler.signaled == [CancelReason.TIMEOUT]
     # The signal comes at the deadline plus the grace, not at the deadline.
     assert 0.2 + 0.1 - 0.05 <= elapsed < 0.2 + 2 * 0.1 + 0.5
     assert result.envelope is not None

@@ -3,7 +3,7 @@
 Not Grenslan service code or conformance evidence. Run inside the spike
 container (Dockerfile.spike) with no network. Records the installed
 Playwright, its Node driver and browser build, SHA-256 of the browser files,
-their licence files, the Debian packages Playwright's dependency installer
+their license files, the Debian packages Playwright's dependency installer
 added, and shows that launching never downloads anything: a missing browser
 fails with Playwright's error instead.
 
@@ -27,7 +27,7 @@ from playwright.async_api import async_playwright
 
 BROWSERS = Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"])
 SPIKE = Path("/opt/spike")
-LICENCE = re.compile(r"licen[cs]e|copying|notice|credits|third.?party", re.I)
+LICENSE = re.compile(r"licen[cs]e|copying|notice|credits|third.?party", re.I)
 
 
 def sha256(path: Path) -> str:
@@ -43,7 +43,7 @@ def packages(name: str) -> dict[str, str]:
     return dict(line.split("\t", 1) for line in lines if "\t" in line)
 
 
-def copyright_licences(package: str) -> list[str]:
+def copyright_licenses(package: str) -> list[str]:
     path = Path("/usr/share/doc") / package / "copyright"
     if not path.exists():
         return ["no copyright file"]
@@ -54,32 +54,32 @@ def copyright_licences(package: str) -> list[str]:
 
 def browser_record() -> dict[str, Any]:
     record: dict[str, Any] = {"directories": sorted(p.name for p in BROWSERS.iterdir())}
-    large, licences = {}, {}
+    large, licenses = {}, {}
     for path in sorted(BROWSERS.rglob("*")):
         if not path.is_file() or path.is_symlink():
             continue
         relative = str(path.relative_to(BROWSERS))
         if path.stat().st_size > 1 << 20:
             large[relative] = sha256(path)
-        if LICENCE.search(path.name):
-            licences[relative] = {"bytes": path.stat().st_size, "start": path.read_text(errors="replace")[:400]}
+        if LICENSE.search(path.name):
+            licenses[relative] = {"bytes": path.stat().st_size, "start": path.read_text(errors="replace")[:400]}
     record["sha256_over_1_mib"] = large
-    record["licence_files"] = licences
+    record["license_files"] = licenses
     return record
 
 
 def package_record() -> dict[str, Any]:
     dist = distribution("playwright")
-    files = [f for f in dist.files or [] if LICENCE.search(str(f))]
+    files = [f for f in dist.files or [] if LICENSE.search(str(f))]
     driver = Path(str(dist.locate_file("playwright/driver")))
     node = subprocess.run([str(driver / "node"), "--version"], capture_output=True, text=True, check=True)
     driver_package = json.loads((driver / "package" / "package.json").read_text())
     return {
         "version": dist.version,
         "requires": dist.requires,
-        "licence_expression": dist.metadata.get("License-Expression"),
+        "license_expression": dist.metadata.get("License-Expression"),
         "classifiers": [c for c in dist.metadata.get_all("Classifier") or [] if c.startswith("License")],
-        "licence_files": {str(f): Path(str(dist.locate_file(f))).read_text(errors="replace")[:400] for f in files},
+        "license_files": {str(f): Path(str(dist.locate_file(f))).read_text(errors="replace")[:400] for f in files},
         "node_version": node.stdout.strip(),
         "node_sha256": sha256(driver / "node"),
         "driver_package": {k: driver_package.get(k) for k in ("name", "version", "license")},
@@ -109,11 +109,11 @@ def main() -> dict[str, Any]:
         "install_log_tail": install_log.strip().splitlines()[-8:],
         "browser": browser_record(),
         "debian_packages_added": {
-            name: {"version": after[name], "licences": copyright_licences(name)}
+            name: {"version": after[name], "licenses": copyright_licenses(name)}
             for name in sorted(set(after) - set(before))
         },
         "debian_tool_packages_added": {
-            name: {"version": tools[name], "licences": copyright_licences(name)}
+            name: {"version": tools[name], "licenses": copyright_licenses(name)}
             for name in sorted(set(tools) - set(after))
         },
     }

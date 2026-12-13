@@ -12,7 +12,7 @@ from deployment_fixtures import Deployment
 from grenslan.providers.contract import Discovery
 from grenslan.server.auth import token_digest
 
-from fixture_providers import FixtureBehaviour, FixtureSet
+from fixture_providers import FixtureBehavior, FixtureSet
 from independent_client import IndependentClient
 from service_fixtures import service_data
 
@@ -65,9 +65,9 @@ def credentials() -> dict[str, Any]:
 
 def deployment(tmp_path: Path) -> Deployment:
     fixtures = FixtureSet(
-        behaviours={
-            "primary": FixtureBehaviour(results=WEB, categories=("general", "images")),
-            "secondary": FixtureBehaviour(results=OTHER),
+        behaviors={
+            "primary": FixtureBehavior(results=WEB, categories=("general", "images")),
+            "secondary": FixtureBehavior(results=OTHER),
         }
     )
     running = Deployment(tmp_path, fixtures, ("primary", "secondary"))

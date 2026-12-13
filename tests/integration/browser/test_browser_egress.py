@@ -560,7 +560,7 @@ def test_two_workers_keep_separate_scopes() -> None:
     assert result["requests"] == [1, 1]
 
 
-def test_download_beyond_the_byte_budget_is_cancelled() -> None:
+def test_download_beyond_the_byte_budget_is_canceled() -> None:
     """A download larger than the worker's byte budget is cut off by the proxy and does not complete."""
     budget, size = 1024**2, 8 * 1024**2
 

@@ -1,4 +1,4 @@
-"""The static page reader: text and labelled links read from markup without running it (TC-018 Links)."""
+"""The static page reader: text and labeled links read from markup without running it (TC-018 Links)."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def read(name: str, url: str, *, max_links: int = 2000) -> PageReading:
     return read_page((PAGES / name).read_bytes(), page_url=url, cut=False, max_links=max_links)
 
 
-def labelled(reading: PageReading, label: str) -> list[str]:
+def labeled(reading: PageReading, label: str) -> list[str]:
     return [link.url for link in reading.links if link.label == label]
 
 
@@ -30,29 +30,29 @@ def label_of(reading: PageReading, url: str) -> str:
 
 def test_docusaurus_next_inside_nav_is_next_and_sidebar_is_clutter() -> None:
     reading = read("docs_chain.html", "https://docs.example/docs/installation/agent-harness")
-    assert labelled(reading, "next") == ["https://docs.example/docs/installation/agent"]
+    assert labeled(reading, "next") == ["https://docs.example/docs/installation/agent"]
     assert label_of(reading, "https://docs.example/docs/intro") == "clutter"
     assert label_of(reading, "https://docs.example/docs/installation/") == "clutter"
-    assert labelled(reading, "content") == ["https://docs.example/docs/config/router"]
+    assert labeled(reading, "content") == ["https://docs.example/docs/config/router"]
 
 
 def test_rel_next_in_head_wins_over_text_next() -> None:
     reading = read("forum_thread.html", "https://forum.example/forum/944-idle-surge?page=2")
-    assert labelled(reading, "next") == ["https://forum.example/forum/944-idle-surge?page=3"]
+    assert labeled(reading, "next") == ["https://forum.example/forum/944-idle-surge?page=3"]
 
 
 def test_only_one_next_link_per_page() -> None:
     page = b"""<body><main><p><a href="/a">Next</a> <a href="/b">next page</a>
     <a href="/c" rel="next">c</a></p></main></body>"""
     reading = read_page(page, page_url="https://site.example/", cut=False, max_links=100)
-    assert labelled(reading, "next") == ["https://site.example/c"]
-    assert sorted(labelled(reading, "content")) == ["https://site.example/a", "https://site.example/b"]
+    assert labeled(reading, "next") == ["https://site.example/c"]
+    assert sorted(labeled(reading, "content")) == ["https://site.example/a", "https://site.example/b"]
 
 
 def test_text_next_is_used_without_rel_or_container() -> None:
     page = b"""<body><article><p>Part one.</p><a href="/part-2">Older posts</a></article></body>"""
     reading = read_page(page, page_url="https://blog.example/", cut=False, max_links=100)
-    assert labelled(reading, "next") == ["https://blog.example/part-2"]
+    assert labeled(reading, "next") == ["https://blog.example/part-2"]
 
 
 def test_forum_ugc_links_are_content_and_sponsored_is_sponsored() -> None:
@@ -65,7 +65,7 @@ def test_forum_ugc_links_are_content_and_sponsored_is_sponsored() -> None:
 
 def test_article_inside_cluttered_main_is_the_content_region() -> None:
     reading = read("repo_readme.html", "https://code.example/org/project")
-    assert labelled(reading, "content") == [
+    assert labeled(reading, "content") == [
         "https://docs.example/docs/intro",
         "https://code.example/org/project/blob/main/CONTRIBUTING.md",
     ]
@@ -75,25 +75,25 @@ def test_article_inside_cluttered_main_is_the_content_region() -> None:
 
 def test_pdf_links_are_documents_even_in_content() -> None:
     reading = read("category_index.html", "https://library.example/index.php/library-archery/")
-    assert labelled(reading, "document") == [
+    assert labeled(reading, "document") == [
         "https://library.example/library/an_essay_on_archery_1792.pdf",
         "https://library.example/library/archery_rules_1870.PDF",
     ]
-    assert labelled(reading, "content") == ["https://library.example/index.php/main-category-index/"]
+    assert labeled(reading, "content") == ["https://library.example/index.php/main-category-index/"]
     pdf = next(link for link in reading.links if link.label == "document")
     assert pdf.anchor_text == "PDF 9 mb"
     repo = read("repo_readme.html", "https://code.example/org/project")
-    assert labelled(repo, "document") == ["https://papers.example/paper.pdf"]
+    assert labeled(repo, "document") == ["https://papers.example/paper.pdf"]
 
 
 def test_body_without_landmarks_drops_nav_header_footer_aside() -> None:
     reading = read("plain_body.html", "https://parts.example/944/944tech_articles.htm")
-    assert labelled(reading, "content") == [
+    assert labeled(reading, "content") == [
         "https://parts.example/",
         "https://parts.example/944/idle_air_control.htm",
         "https://parts.example/944/dme_relay.htm",
     ]
-    assert sorted(labelled(reading, "clutter")) == [
+    assert sorted(labeled(reading, "clutter")) == [
         "https://parts.example/about",
         "https://parts.example/cart",
         "https://parts.example/specials",
@@ -150,7 +150,7 @@ def test_cut_read_reports_cut() -> None:
     assert [link.url for link in reading.links] == ["https://site.example/a"]
 
 
-def test_base_href_is_honoured_only_within_the_page_host() -> None:
+def test_base_href_is_honored_only_within_the_page_host() -> None:
     same = b'<head><base href="https://site.example/docs/"></head><body><main><a href="page">p</a></main></body>'
     assert [link.url for link in read_page(same, page_url="https://site.example/", cut=False, max_links=9).links] == [
         "https://site.example/docs/page"
@@ -202,10 +202,10 @@ def test_every_link_url_is_a_valid_uri(href: str, expected: str) -> None:
 def test_unclosed_list_items_and_paragraphs_keep_their_links_as_content() -> None:
     archive = b"<body><ul>" + b"".join(b"<LI><A HREF=msg%05d.html>Message %d</A>" % (n, n) for n in range(400))
     reading = read_page(archive + b"</ul></body>", page_url="https://lists.example/", cut=False, max_links=1000)
-    assert len(labelled(reading, "content")) == 400
+    assert len(labeled(reading, "content")) == 400
     paragraphs = b"<body>" + b"<p>Para " * 300 + b"<a href='/end'>End</a> tail text</body>"
     reading = read_page(paragraphs, page_url="https://site.example/", cut=False, max_links=10)
-    assert labelled(reading, "content") == ["https://site.example/end"]
+    assert labeled(reading, "content") == ["https://site.example/end"]
     assert "tail text" in reading.text
 
 
@@ -226,7 +226,7 @@ def test_deeply_nested_page_reads_about_as_fast_as_a_flat_one() -> None:
 def test_deep_nesting_treats_links_as_clutter() -> None:
     page = b"<body><main>" + b"<div>" * 300 + b"<a href='/deep'>deep</a></main></body>"
     reading = read_page(page, page_url="https://site.example/", cut=False, max_links=100)
-    assert labelled(reading, "clutter") == ["https://site.example/deep"]
+    assert labeled(reading, "clutter") == ["https://site.example/deep"]
 
 
 def test_script_and_template_contents_are_neither_text_nor_links() -> None:
@@ -266,3 +266,17 @@ def test_script_elements_are_counted() -> None:
         b"<script>a</script><p>x</p><script></script>", page_url="https://cars.example/", cut=False, max_links=10
     )
     assert reading.scripts == 2
+
+
+def test_non_ascii_link_host_is_idna_encoded() -> None:
+    page = '<body><main><a href="https://bücher.example/x y">b</a></main></body>'.encode()
+    reading = read_page(page, page_url="https://site.example/", cut=False, max_links=10)
+    assert [link.url for link in reading.links] == ["https://xn--bcher-kva.example/x%20y"]
+
+
+def test_invalid_idna_link_host_is_counted_unsupported() -> None:
+    long_label = "bü" + "x" * 70
+    page = f'<body><main><a href="https://{long_label}.example/">b</a><a href="/ok">ok</a></main></body>'.encode()
+    reading = read_page(page, page_url="https://site.example/", cut=False, max_links=10)
+    assert [link.url for link in reading.links] == ["https://site.example/ok"]
+    assert reading.unsupported == 1

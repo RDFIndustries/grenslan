@@ -6,7 +6,7 @@
 
 The maintainer directed on 2026-11-26 that SearXNG's actual outbound requests be examined before an egress design was chosen. Section 1 records that examination; Section 3 proposes decisions S1–S6.
 
-## 1. Observed behaviour
+## 1. Observed behavior
 
 **Method.** `docs/implementation/preflight/searxng-egress/run.sh` runs the official image `searxng/searxng@sha256:1ef964f6dcc811a60e01049717b6e526b25a1c52935350143f04e0ae291b3dbd` (version `2026.9.21-df67eb6c2`) on a Docker `--internal` network with no route out. A probe container answers every DNS query with its own address and records each name, each TLS ClientHello's server name, each HTTP `Host`, and each proxy `CONNECT`. It then closes the connection. Nothing reached the internet. Each run records a startup window of 25 seconds, then one JSON search for a neutral query. Executed 2026-11-27.
 
@@ -54,18 +54,18 @@ The maintainer wants tracker removal kept, with bundled rules. SearXNG's plugin 
 
 | ID | Proposal |
 |---|---|
-| T1 | The image ships a pinned copy of the ClearURLs rules, recorded with source URL, commit, SHA-256 and licence notice. This is subject to verifying the rules' licence. |
+| T1 | The image ships a pinned copy of the ClearURLs rules, recorded with source URL, commit, SHA-256 and license notice. This is subject to verifying the rules' license. |
 | T2 | An optional service setting, `tracker_rules_file`, names an operator-maintained rules file that replaces the bundled copy. It is validated like the key-set files: strict JSON, bounded size, expected structure, every pattern compiled and bounded. |
 | T3 | `grenslan tracker-rules update --output FILE`, run by the operator, fetches the current rules, validates them and replaces the file atomically. The operator schedules it (every one to two weeks). Restricted sites run it on a connected machine and copy the file. Grenslan never fetches the rules by itself. |
 | T4 | `SIGHUP` reloads the rules. An invalid file changes nothing. |
 | T5 | Grenslan applies the rules to search results from every provider; SearXNG's plugin list stays empty (S3). How a cleaned URL is represented in results, and whether the original is retained, is settled against the Tool Contract in F06. |
 
 Settled on 2026-11-28 with the maintainer:
-- **Licence (T1):** the ClearURLs rules are LGPL-3.0, the licence of their whole repository. They are bundled unmodified with the LGPL-3.0 and GPL-3.0 texts, a notice, the commit and the SHA-256 (DEPENDENCIES.md, "Bundled data: ClearURLs rules").
+- **License (T1):** the ClearURLs rules are LGPL-3.0, the license of their whole repository. They are bundled unmodified with the LGPL-3.0 and GPL-3.0 texts, a notice, the commit and the SHA-256 (DEPENDENCIES.md, "Bundled data: ClearURLs rules").
 - **What is applied:** tracking parameters (`rules`, `referralMarketing`), `rawRules`, `exceptions` and `redirections`, which unwrap redirect links. `completeProvider` and `forceRedirection` are not applied, so no result is dropped.
 - **Representation (T5):** `url` holds only the cleaned URL.
 
-The behaviour, limits and command are described in SERVICE-CONFIGURATION.md §7b.
+The behavior, limits and command are described in SERVICE-CONFIGURATION.md §7b.
 
 ## 5. Shared launcher and container profiles (2026-11-30)
 

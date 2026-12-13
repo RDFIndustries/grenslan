@@ -208,13 +208,13 @@ class _ArtifactReader:
             raise MCPError(INVALID_REQUEST, _SHUTTING_DOWN)
         if cancellation.reason is not None:
             # Stopped by a disconnect: the client has gone, so this answer is never read.
-            raise MCPError(INVALID_REQUEST, "the request was cancelled")
+            raise MCPError(INVALID_REQUEST, "the request was canceled")
         raise MCPError(INVALID_REQUEST, _REVOKED)
 
     async def _read(
         self, context: InvocationContext, artifact_id: str, uri: str, cancellation: InvocationCancellation
     ) -> ReadResourceResult | None:
-        """Admit, verify and read; None when the read was cancelled before it completed."""
+        """Admit, verify and read; None when the read was canceled before it completed."""
         with anyio.move_on_after(self._bound) as bound:
             outcome = await transfer_artifact(
                 self._dispatcher,
@@ -240,7 +240,7 @@ class _ArtifactReader:
     async def _contents(
         self, delivery: Delivery, uri: str, cancellation: InvocationCancellation
     ) -> ReadResourceResult | MCPError | None:
-        """The whole artifact as one contents item, an error when it is over the limit, or None when cancelled."""
+        """The whole artifact as one contents item, an error when it is over the limit, or None when canceled."""
         payload = await inline_payload(delivery, self._limit)
         if payload is None:
             return MCPError(INVALID_PARAMS, _OVER_READ_LIMIT)
@@ -404,7 +404,7 @@ async def _read_bounded(receive: Receive, limit: int, headers: dict[str, list[by
 async def _serve_watching_disconnect(
     app: ASGIApp, scope: Scope, body: bytes, receive: Receive, send: Send, cancellation: InvocationCancellation
 ) -> None:
-    """Run the SDK app on the already-read body, signalling ``disconnected`` if the client goes away.
+    """Run the SDK app on the already-read body, signaling ``disconnected`` if the client goes away.
 
     The SDK does not watch the connection itself while a tool call runs, so the
     gate becomes the only reader of ``receive`` once the body is consumed. The

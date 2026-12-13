@@ -28,7 +28,7 @@ from grenslan.service.profiles import CHALLENGE_PERMISSION, RENDER_PERMISSION, p
 from fixture_providers import (
     FIXTURE_RETRIEVAL_IMPLEMENTATION,
     FIXTURE_RETRIEVAL_MANIFEST,
-    FixtureBehaviour,
+    FixtureBehavior,
     FixtureBrowsers,
     FixtureRetrievalProvider,
     FixtureSearchProvider,
@@ -143,7 +143,7 @@ async def test_unimplemented_visible_tools_are_unsupported() -> None:
 
 
 async def test_failed_provider_makes_its_functions_unavailable_and_not_others() -> None:
-    fixtures = FixtureSet(behaviours={"broken": FixtureBehaviour(initialize="fail")})
+    fixtures = FixtureSet(behaviors={"broken": FixtureBehavior(initialize="fail")})
     providers, config = await providers_for(fixtures, "broken")
     entries = by_name(await capabilities(providers, config))
     assert entries["web_search"]["status"] == "unavailable"
@@ -151,7 +151,7 @@ async def test_failed_provider_makes_its_functions_unavailable_and_not_others() 
 
 
 async def test_one_working_provider_keeps_the_function_enabled() -> None:
-    fixtures = FixtureSet(behaviours={"broken": FixtureBehaviour(initialize="fail")})
+    fixtures = FixtureSet(behaviors={"broken": FixtureBehavior(initialize="fail")})
     providers, config = await providers_for(fixtures, "broken", "primary")
     assert by_name(await capabilities(providers, config))["web_search"]["status"] == "enabled"
 
@@ -165,7 +165,7 @@ async def test_no_enabled_provider_means_disabled() -> None:
 
 
 async def test_degraded_provider_is_enabled_with_a_limitation() -> None:
-    fixtures = FixtureSet(behaviours={"partial": FixtureBehaviour(initial_state="degraded")})
+    fixtures = FixtureSet(behaviors={"partial": FixtureBehavior(initial_state="degraded")})
     providers, config = await providers_for(fixtures, "partial")
     entry = by_name(await capabilities(providers, config))["web_search"]
     assert entry["status"] == "enabled"
@@ -178,7 +178,7 @@ async def test_formats_and_limitations_come_from_serving_declarations() -> None:
             capability="search.query", formats=("json", "html"), limitations=("results are snippets only",)
         ),
     )
-    fixtures = FixtureSet(behaviours={"primary": FixtureBehaviour(describe_overrides={"capabilities": declaration})})
+    fixtures = FixtureSet(behaviors={"primary": FixtureBehavior(describe_overrides={"capabilities": declaration})})
     providers, config = await providers_for(fixtures, "primary")
     entry = by_name(await capabilities(providers, config))["web_search"]
     assert entry["formats"] == ["html", "json"]
@@ -194,12 +194,12 @@ async def test_limitations_a_provider_declares_after_a_health_check_are_reported
             capability="search.query", categories=("general",), limitations=("an upstream source is unavailable",)
         ),
     )
-    fixtures.behaviours["primary"].describe_overrides = {"capabilities": changed}
+    fixtures.behaviors["primary"].describe_overrides = {"capabilities": changed}
     await providers.refresh_health()
     assert by_name(await capabilities(providers, config))["web_search"]["limitations"] == [
         "an upstream source is unavailable"
     ]
-    fixtures.behaviours["primary"].describe_overrides = {}
+    fixtures.behaviors["primary"].describe_overrides = {}
     await providers.refresh_health()
     assert "limitations" not in by_name(await capabilities(providers, config))["web_search"]
 
@@ -214,7 +214,7 @@ async def test_a_description_that_fails_after_a_health_check_keeps_the_stored_on
             capability="search.query", categories=("general",), limitations=("an upstream source is unavailable",)
         ),
     )
-    fixtures.behaviours["primary"].describe_overrides = {"capabilities": limited}
+    fixtures.behaviors["primary"].describe_overrides = {"capabilities": limited}
     await providers.refresh_health()
 
     def failing(self: FixtureSearchProvider) -> None:
@@ -237,7 +237,7 @@ async def test_a_declaration_that_changes_more_than_its_limitations_is_not_adopt
     widened = (
         CapabilityDeclaration(capability="search.query", categories=("general", "images"), limitations=("changed",)),
     )
-    fixtures.behaviours["primary"].describe_overrides = {"capabilities": widened}
+    fixtures.behaviors["primary"].describe_overrides = {"capabilities": widened}
     await providers.refresh_health()
     assert "limitations" not in by_name(await capabilities(providers, config))["web_search"]
     description = providers.description("primary")
@@ -273,7 +273,7 @@ async def test_asynchronous_support_is_stated_for_enabled_work_tools() -> None:
 
 
 async def test_provider_identities_and_health_details_are_never_reported() -> None:
-    fixtures = FixtureSet(behaviours={"secret_instance": FixtureBehaviour(initialize="fail")})
+    fixtures = FixtureSet(behaviors={"secret_instance": FixtureBehavior(initialize="fail")})
     providers, config = await providers_for(fixtures, "secret_instance")
     text = json.dumps(await capabilities(providers, config))
     assert "secret_instance" not in text
@@ -326,7 +326,7 @@ async def test_credential_profile_name_is_reported() -> None:
 async def test_health_changes_are_reflected() -> None:
     fixtures = FixtureSet()
     providers, config = await providers_for(fixtures, "primary")
-    fixtures.behaviours["primary"].health_state = "unavailable"
+    fixtures.behaviors["primary"].health_state = "unavailable"
     await providers.refresh_health()
     assert by_name(await capabilities(providers, config))["web_search"]["status"] == "unavailable"
 
@@ -393,7 +393,7 @@ async def test_identical_browser_session_limits_are_stated_once() -> None:
 
 @pytest.mark.gate("F-G16", "R-G24")
 async def test_advertised_leaves_out_only_tools_no_enabled_provider_declares() -> None:
-    fixtures = FixtureSet(behaviours={"primary": FixtureBehaviour(initial_state="unavailable")})
+    fixtures = FixtureSet(behaviors={"primary": FixtureBehavior(initial_state="unavailable")})
     providers, config = await providers_for(fixtures, "primary")
     handler = CapabilitiesHandler(
         registry=REGISTRY,
@@ -691,6 +691,11 @@ async def test_web_search_retrieve_follows_web_open() -> None:
     assert unimplemented["web_search.retrieve"]["status"] == "unavailable"
     named = await rendering(both, arguments={"tools": ["web_search.retrieve"]})
     assert named == {"web_search.retrieve": {"name": "web_search.retrieve", "status": "enabled"}}
+
+
+async def test_web_search_retrieve_is_disabled_without_artifact_get() -> None:
+    caller = context(EVERYTHING - {"artifact_get"})
+    assert (await rendering(caller))["web_search.retrieve"]["status"] == "disabled"
 
 
 async def test_web_search_retrieve_is_not_listed_without_web_search() -> None:

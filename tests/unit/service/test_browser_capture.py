@@ -196,9 +196,7 @@ async def test_dom_and_screenshot_are_originals_of_one_capture(tmp_path: Path) -
         len(DOM),
         hashlib.sha256(DOM).hexdigest(),
     )
-    assert dom["metadata"] == {
-        "description": "the browser's serialization of the rendered DOM, not the server's response body"
-    }
+    assert dom["metadata"] == dict(DOM_METADATA)
     assert (screenshot["media_type"], screenshot["sha256"]) == ("image/png", hashlib.sha256(PNG).hexdigest())
     assert screenshot["metadata"] == {"description": "a full-page screenshot of the rendered page"}
 
@@ -502,7 +500,7 @@ async def test_a_failed_observe_after_staging_keeps_nothing(tmp_path: Path, monk
     assert answer.artifacts == ()
 
 
-async def test_a_cancelled_observe_after_staging_keeps_nothing(tmp_path: Path) -> None:
+async def test_a_canceled_observe_after_staging_keeps_nothing(tmp_path: Path) -> None:
     async with rig(tmp_path) as r:
         session_id = await r.open()
         r.fake.observe_gate = gate = asyncio.Event()
@@ -682,7 +680,8 @@ def representation(resource: pc.StagedResource) -> pc.BrowserRepresentation:
 def test_the_output_media_types_and_metadata_are_pinned() -> None:
     assert dict(OUTPUT_MEDIA_TYPES) == {"text/html": "dom", "image/png": "screenshot"}
     assert dict(DOM_METADATA) == {
-        "description": "the browser's serialization of the rendered DOM, not the server's response body"
+        "description": "the browser's serialization of the rendered DOM, with the open shadow roots it found as "
+        "declarative shadow DOM, not the server's response body"
     }
     assert dict(SCREENSHOT_METADATA) == {"description": "a full-page screenshot of the rendered page"}
 
@@ -989,7 +988,7 @@ class _Waiting:
         self.closed = True
 
 
-async def test_a_screenshot_cancelled_while_its_head_is_read_closes_its_chunks(tmp_path: Path) -> None:
+async def test_a_screenshot_canceled_while_its_head_is_read_closes_its_chunks(tmp_path: Path) -> None:
     d = direct(tmp_path, frozenset({"screenshot"}))
     chunks = _Waiting()
     staging = asyncio.ensure_future(d.staging.stage(chunks, "image/png"))

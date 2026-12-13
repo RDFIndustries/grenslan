@@ -17,16 +17,17 @@ from test_web_open_handler import CHALLENGE, OPERATION_TOOLS, PLAIN, RENDERER, S
 
 from grenslan.config.service_config import ExecutionSettings
 from grenslan.network.policy import NetworkPolicy
+from grenslan.providers import contract as pc
 from grenslan.retrieval.http import DirectHttpProvider
 from grenslan.search.retrieval import Retrieval, retrieve_results
 from grenslan.service.admission import Admission
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import ArgumentLimits, Invocation, ToolDispatcher
-from grenslan.service.execution import CancelReason
+from grenslan.service.execution import CancelReason, InvocationCancellation
 from grenslan.service.operation_tools import OperationResultsHandler, OperationStatusHandler
 from grenslan.service.operations import OperationStore
 
-from fixture_providers import FixtureBehaviour
+from fixture_providers import FixtureBehavior
 from search_fixtures import REGISTRY, Granted, d, searcher
 from service_fixtures import EXECUTION
 
@@ -288,7 +289,7 @@ async def test_cancellation_stops_the_walk(tmp_path: Path) -> None:
         running = asyncio.create_task(walk(r, found("a", "held", "c"), call=call))
         while f"{ORIGIN}/held" not in r.site.requested:
             await asyncio.sleep(0.005)
-        call.cancellation.cancel(CancelReason.CANCELLED)
+        call.cancellation.cancel(CancelReason.CANCELED)
         retrieval = await running
     assert retrieval.stop == "cancelled"
     assert attempted(retrieval) == [f"{ORIGIN}/a"]
@@ -321,8 +322,8 @@ SEARCH_ONLY = InvocationContext(
 )
 
 
-def discovered(*paths: str) -> FixtureBehaviour:
-    return FixtureBehaviour(
+def discovered(*paths: str) -> FixtureBehavior:
+    return FixtureBehavior(
         results=tuple(
             d(n, f"{ORIGIN}/{path}", title=path, snippet=f"snippet {path}") for n, path in enumerate(paths, 1)
         )
@@ -330,9 +331,9 @@ def discovered(*paths: str) -> FixtureBehaviour:
 
 
 async def searched(
-    r: Rig, behaviour: FixtureBehaviour, caller: InvocationContext = SEARCHER, **arguments: Any
+    r: Rig, behavior: FixtureBehavior, caller: InvocationContext = SEARCHER, **arguments: Any
 ) -> dict[str, Any]:
-    search = await searcher({"alpha": behaviour}, retriever=r.handler)
+    search = await searcher({"alpha": behavior}, retriever=r.handler)
     return await search(caller, **{"retrieve": {"max_sources": 3}, **arguments})
 
 
@@ -402,11 +403,11 @@ async def test_output_limit_shares_text_before_dropping_results(tmp_path: Path) 
 async def test_results_with_retrieved_items_are_never_dropped(tmp_path: Path) -> None:
     # The page read comes from the last result; the results before it are skipped as forbidden destinations.
     blocked = tuple(d(n, f"https://10.0.0.{n}/manual", title="x" * 200) for n in range(1, 9))
-    behaviour = FixtureBehaviour(results=(*blocked, d(9, f"{ORIGIN}/a", title="a")))
+    behavior = FixtureBehavior(results=(*blocked, d(9, f"{ORIGIN}/a", title="a")))
     async with rig(tmp_path) as r:
         serve(r, {"a": page()})
         envelope = await searched(
-            r, behaviour, max_results=9, execution={"max_output_bytes": 2_500}, retrieve={"max_sources": 1}
+            r, behavior, max_results=9, execution={"max_output_bytes": 2_500}, retrieve={"max_sources": 1}
         )
     result = envelope["result"]
     kept = {entry["source_id"] for entry in result["results"]}
@@ -555,3 +556,86 @@ async def test_a_render_with_enough_text_is_readable(tmp_path: Path) -> None:
         retrieval = await walk(r, found("a", "b"), max_sources=1)
     assert attempted(retrieval) == [f"{ORIGIN}/a"]
     assert retrieval.readable_flags == [True]
+
+
+async def test_search_without_artifact_access_returns_discovery_only(tmp_path: Path) -> None:
+    caller = InvocationContext("app-a", "user-1", "agent-1", "i-1", permissions=frozenset({"web_search", "web_open"}))
+    async with rig(tmp_path) as r:
+        serve(r, {"a": page(), "b": page()})
+        envelope = await searched(r, discovered("a", "b"), caller)
+        assert envelope["status"] == "partial"
+        assert "retrieved" not in envelope["result"]
+        assert len(envelope["result"]["results"]) == 2
+        assert [issue["code"] for issue in envelope["issues"]] == ["access_restricted"]
+        assert r.site.requested == []
+
+
+async def test_a_canceled_search_still_fits_its_output_limit(tmp_path: Path) -> None:
+    gate = asyncio.Event()
+    paths = [f"p{n}" for n in range(12)]
+    # The first result, whose page is read, is itself larger than the output limit: only the general bound on the
+    # results can make the answer fit.
+    big = FixtureBehavior(
+        results=tuple(
+            d(n, f"{ORIGIN}/{path}", title="x" * (4_000 if n == 1 else 300)) for n, path in enumerate(paths, 1)
+        )
+    )
+    async with rig(tmp_path) as r:
+        serve(r, {"p0": page(), "p1": Page(body=page(), gate=gate)})
+        search = await searcher({"alpha": big}, retriever=r.handler)
+        cancellation = InvocationCancellation()
+        running = asyncio.create_task(
+            search(
+                SEARCHER,
+                cancellation=cancellation,
+                max_results=12,
+                execution={"max_output_bytes": 3_000},
+                retrieve={"max_sources": 3},
+            )
+        )
+        while f"{ORIGIN}/p1" not in r.site.requested:
+            await asyncio.sleep(0.005)
+        cancellation.cancel(CancelReason.CANCELED)
+        envelope = await running
+    assert envelope["status"] == "cancelled"
+    assert len(json.dumps(envelope["result"], ensure_ascii=False).encode()) <= 3_000
+
+
+async def test_full_temporary_storage_is_an_ordinary_failed_attempt(tmp_path: Path) -> None:
+    full = pc.Issue("resource_limit", "temporary storage is full", retryable=False)
+    async with rig(tmp_path) as r:
+        serve(r, {"a": Page(body=None, outcome="failed", issues=(full,)), "b": page()})
+        retrieval = await walk(r, found("a", "b"), max_sources=1)
+    assert attempted(retrieval) == [f"{ORIGIN}/a", f"{ORIGIN}/b"]
+    assert retrieval.readable == 1
+    assert retrieval.stop is None
+
+
+async def test_cache_only_walk_ignores_an_exhausted_allowance(tmp_path: Path) -> None:
+    async with rig(tmp_path, cached=True) as r:
+        serve(r, {"a": page(), "b": page()})
+        await walk(r, found("a", "b"), max_sources=2)
+        before = list(r.site.requested)
+        call = search_call(freshness="cache_only")
+        retrieval = await walk(r, found("a", "b"), call=call, max_sources=2, download=0)
+    assert retrieval.readable == 2
+    assert r.site.requested == before
+
+
+async def test_a_page_cut_on_the_last_share_reports_the_deadline(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        serve(r, {"a": page(), "hung": Page(body=page(), gate=asyncio.Event())})
+        retrieval = await walk(r, found("a", "hung"), max_sources=2, seconds=1.0)
+    assert retrieval.items[-1]["status"] == "timed_out"
+    assert retrieval.stop == "deadline"
+
+
+async def test_too_little_text_is_named_on_the_item(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        serve(r, {"a": page("Loading the manual...").replace(b"<body>", b"<body><script>x()</script>"), "b": page()})
+        retrieval = await walk(r, found("a", "b"), call=search_call(PLAIN), max_sources=1)
+    first = retrieval.items[0]
+    assert retrieval.readable_flags[0] is False
+    (short,) = [issue for issue in first["issues"] if issue["code"] == "extraction_failed"]
+    assert "21" in short["message"]
+    assert "200" in short["message"]

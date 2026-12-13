@@ -34,7 +34,7 @@ An extension is a Python distribution that provides:
    - known limitations.
 
    Platform names are `linux-x86_64`, `linux-aarch64` and `any`.
-5. **Documentation and tests:** the implementation ID, family, capabilities, settings, license evidence, and tests of its declared behaviour and failure modes.
+5. **Documentation and tests:** the implementation ID, family, capabilities, settings, license evidence, and tests of its declared behavior and failure modes.
 
 ## 2. What Grenslan checks at registration
 

@@ -21,7 +21,7 @@ uv sync --locked
 uv sync --frozen --offline
 ```
 
-Direct dependencies are pinned exactly in `pyproject.toml`. To change one, edit the pin, run `uv lock`, and record the new version, licence and reason in `docs/implementation/DEPENDENCIES.md` before committing.
+Direct dependencies are pinned exactly in `pyproject.toml`. To change one, edit the pin, run `uv lock`, and record the new version, license and reason in `docs/implementation/DEPENDENCIES.md` before committing.
 
 ## Checks
 
@@ -60,7 +60,7 @@ packaging/searxng/install.sh local/searxng python3.15   # fetches the pinned com
 unshare -rn true && echo "namespaces available"
 ```
 
-`local/` is ignored by git. The tests look for `local/searxng`, or for `GRENSLAN_TEST_SEARXNG_PREFIX`, and are skipped when neither is present. A skipped test means that behaviour is unverified in that environment. They make no internet connections.
+`local/` is ignored by git. The tests look for `local/searxng`, or for `GRENSLAN_TEST_SEARXNG_PREFIX`, and are skipped when neither is present. A skipped test means that behavior is unverified in that environment. They make no internet connections.
 
 ## Container
 

@@ -92,6 +92,9 @@ _URI = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
 # The parts of a result that bound_output cuts, in order: whole trailing items first, the text last.
 _CUT_ORDER = ("frames", "elements", "links", "headings")
 _FRAME_PARTS = frozenset({"text", "headings", "links", "dom"})
+# The most content frames an observation answers with, as many as a browser observation reads; frames past them are
+# cut, so a provider that lists more never enlarges the answer.
+MAX_FRAMES = 16
 _UNUSABLE_FRAME_URL = f"frames whose address is not a web address of at most {URL_LIMIT} characters"
 
 Relation = Literal["internal", "external", "unknown"]
@@ -305,6 +308,9 @@ def _frames(
     for frame in returned if isinstance(returned, (tuple, list)) else ():
         if not isinstance(frame, pc.FrameContent):
             continue
+        if len(views) >= MAX_FRAMES:
+            cut.append(f"frames beyond the first {MAX_FRAMES}")
+            break
         url = frame_address(frame.url)
         if url is None or not isinstance(frame.inline, bool):
             dropped = True

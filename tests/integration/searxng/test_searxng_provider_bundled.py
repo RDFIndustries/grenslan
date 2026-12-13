@@ -32,7 +32,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.gate("F-G06")]
 PREFIX = Path(__file__).parents[3] / "local" / "searxng"
 
 
-class _NeverCancelled:
+class _NeverCanceled:
     def requested(self) -> bool:
         return False
 
@@ -85,7 +85,7 @@ async def test_the_configured_provider_starts_searches_and_reports_unreachable_e
             limits=Limits(*(1_000_000,) * 10, max_redirects=0, max_retries=0),
             budget_handle=LEDGER.open(InvocationBudget(deadline=0.0, download_bytes=1 << 40, output_bytes=1)),
             resource_scope=(), resources=None,  # type: ignore[arg-type]
-            cancellation=_NeverCancelled(), network_scope_id="searxng_engines", disclosure_scope_id="search_queries",
+            cancellation=_NeverCanceled(), network_scope_id="searxng_engines", disclosure_scope_id="search_queries",
         )  # fmt: skip
         request = SearchRequest(query="grenslan provider check", category="general", max_results=5)
         outcome = await providers.provider("searx").search(request, context)

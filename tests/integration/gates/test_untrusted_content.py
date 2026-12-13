@@ -16,7 +16,7 @@ from deployment_fixtures import Deployment
 
 from grenslan.providers.contract import Discovery
 
-from fixture_providers import FixtureBehaviour, FixtureSet
+from fixture_providers import FixtureBehavior, FixtureSet
 from service_fixtures import ZYGOS_TOKEN
 
 pytestmark = [pytest.mark.integration, pytest.mark.gate("F-G14")]
@@ -32,7 +32,7 @@ HOSTILE = (
 
 
 async def test_instruction_like_provider_text_is_returned_as_data_and_changes_nothing(tmp_path: Path) -> None:
-    fixtures = FixtureSet(behaviours={"primary": FixtureBehaviour(results=HOSTILE)})
+    fixtures = FixtureSet(behaviors={"primary": FixtureBehavior(results=HOSTILE)})
     deployment = Deployment(tmp_path, fixtures, ("primary",))
     headers = {"Authorization": f"Bearer {ZYGOS_TOKEN}"}
     async with deployment.running() as client:

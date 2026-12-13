@@ -1,4 +1,4 @@
-"""The shared behaviour of the specialized discovery adapters (PC-019, PC-022, PC-023)."""
+"""The shared behavior of the specialized discovery adapters (PC-019, PC-022, PC-023)."""
 
 from __future__ import annotations
 
@@ -277,7 +277,7 @@ async def test_requests_outside_the_provider_are_refused_without_sending() -> No
 
 
 @pytest.mark.gate("F-G10", "F-G11")
-async def test_a_slow_provider_times_out_and_a_cancelled_search_stops() -> None:
+async def test_a_slow_provider_times_out_and_a_canceled_search_stops() -> None:
     searcher = await started(provider())
     scripted(searcher, status(200, REPOSITORIES), delay=5)
     slow = await searcher.search(request(category="software"), context(deadline=0.2))

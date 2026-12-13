@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
+import json
 import secrets
 from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
@@ -19,8 +21,10 @@ from grenslan.contracts.envelope import IssueCode, Status
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers import contract as pc
 from grenslan.retrieval.http import DirectHttpProvider
+from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.execution import CancelReason
+from grenslan.service.page_text import read_static
 from grenslan.service.web_traverse import WebTraverseHandler
 
 pytestmark = pytest.mark.gate("R-G16")
@@ -344,7 +348,7 @@ async def test_deadline_mid_traversal_is_partial_with_unvisited_deadline(tmp_pat
     assert any(issue.code is IssueCode.TIMEOUT for issue in outcome.issues)
 
 
-async def test_cancel_mid_traversal_reports_cancelled_and_unvisited(tmp_path: Path) -> None:
+async def test_cancel_mid_traversal_reports_canceled_and_unvisited(tmp_path: Path) -> None:
     gate = asyncio.Event()
     pages: dict[str, bytes | Page] = {
         f"{ORIGIN}/start": article("Start.", ("/held", "Held"), ("/after", "After")),
@@ -355,9 +359,9 @@ async def test_cancel_mid_traversal_reports_cancelled_and_unvisited(tmp_path: Pa
         running = asyncio.create_task(traverse(handler, call))
         while f"{ORIGIN}/held" not in r.site.requested:
             await asyncio.sleep(0.005)
-        call.cancellation.cancel(CancelReason.CANCELLED)
+        call.cancellation.cancel(CancelReason.CANCELED)
         outcome = await running
-    assert outcome.status is Status.CANCELLED
+    assert outcome.status is Status.CANCELED
     assert urls(outcome) == [f"{ORIGIN}/start"]
     reasons = {entry["url"]: entry["reason"] for entry in result(outcome)["unvisited"]}
     assert reasons == {f"{ORIGIN}/held": "cancelled", f"{ORIGIN}/after": "cancelled"}
@@ -562,3 +566,56 @@ async def test_links_cut_by_a_read_limit_are_counted(tmp_path: Path, cut: bool) 
     assert any("links" in issue["message"] for issue in item["issues"])
     if not cut:
         assert result(outcome)["skipped"]["links_omitted"] > 0
+
+
+async def test_traversal_refuses_a_caller_that_cannot_fetch_artifacts(tmp_path: Path) -> None:
+    pages = {f"{ORIGIN}/start": thread_page(1, 3, ("/article-a", "A"))}
+    caller = InvocationContext("app-a", "user-1", "agent-1", "i-1", permissions=frozenset({"web_open", "web_traverse"}))
+    async with traversal_rig(tmp_path, pages) as (r, handler):
+        call = dataclasses.replace(traverse_call(url=f"{ORIGIN}/start"), context=caller)
+        outcome = await handler(call)
+        assert outcome.status is Status.FAILED
+        assert [issue.code.value for issue in outcome.issues] == ["access_restricted"]
+        assert r.site.requested == []
+
+
+async def test_shared_text_fits_with_multibyte_text(tmp_path: Path) -> None:
+    wide = "語" * 3000
+    pages = {
+        f"{ORIGIN}/start": article(wide, ("/a", "A"), ("/b", "B")),
+        f"{ORIGIN}/a": article(wide),
+        f"{ORIGIN}/b": article(wide),
+    }
+    async with traversal_rig(tmp_path, pages) as (_, handler):
+        outcome = await traverse(handler, url=f"{ORIGIN}/start", execution={"max_output_bytes": 9_000})
+    assert outcome.result is not None
+    assert len(json.dumps(outcome.result, ensure_ascii=False).encode("utf-8")) <= 9_000
+    assert all(text_of(item) for item in outcome.result["items"])
+
+
+async def test_invalid_include_domains_entry_is_rejected(tmp_path: Path) -> None:
+    async with traversal_rig(tmp_path, {}) as (_, handler):
+        for entry in ("exa mple.com", "*.example.com", "https://example.com", "example.com/docs", "example.com:443"):
+            issues = handler.semantic_issues({"url": f"{ORIGIN}/start", "include_domains": ["ok.example", entry]})
+            assert [issue.message.split(":")[0] for issue in issues] == ["/include_domains/1"], entry
+
+
+async def test_live_artifacts_are_released_when_the_walk_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pages = {f"{ORIGIN}/start": article("Start.", ("/a", "A")), f"{ORIGIN}/a": article("A.")}
+    calls = 0
+    real = read_static
+
+    async def failing(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("reading failed")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr("grenslan.service.web_traverse.read_static", failing)
+    async with traversal_rig(tmp_path, pages) as (r, handler):
+        with pytest.RaisesGroup(RuntimeError, flatten_subgroups=True, allow_unwrapped=True):
+            await traverse(handler, url=f"{ORIGIN}/start")
+        assert r.artifacts.store._live == {}

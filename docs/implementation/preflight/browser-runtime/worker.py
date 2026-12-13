@@ -104,7 +104,7 @@ def _control_answers(control: Path) -> bool:
 
 def stop_confined(confined: Confined) -> None:
     # The launcher makes no PID namespace, so Chromium's processes can outlive it;
-    # the whole session (process group) is signalled.
+    # the whole session (process group) is signaled.
     group = confined.process.pid
     if confined.process.poll() is None:
         confined.process.send_signal(signal.SIGTERM)

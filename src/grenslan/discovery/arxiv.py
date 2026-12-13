@@ -52,7 +52,7 @@ IMPLEMENTATION_ID = "arxiv"
 MANIFEST = Path(__file__).with_name("arxiv.manifest.json")
 DEFAULT_BASE = "https://export.arxiv.org"
 MIN_INTERVAL_MS = 3000
-ACKNOWLEDGEMENT = "Thank you to arXiv for use of its open access interoperability."
+ACKNOWLEDGMENT = "Thank you to arXiv for use of its open access interoperability."
 
 ATOM = "{http://www.w3.org/2005/Atom}"
 OPENSEARCH = "{http://a9.com/-/spec/opensearch/1.1/}"
@@ -136,7 +136,7 @@ class ArxivProvider(ApiSearchProvider):
     implementation_id = IMPLEMENTATION_ID
     constraints = ("date_from", "date_to")
     limitations = (
-        ACKNOWLEDGEMENT,
+        ACKNOWLEDGMENT,
         "Query terms are combined with AND across all fields; arXiv query syntax is treated as text.",
         "Dates are applied to the submission date of the first version.",
         "Requests are paced to one every 3 seconds, so concurrent searches wait or time out.",

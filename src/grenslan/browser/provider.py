@@ -111,7 +111,7 @@ OBSERVATION_LIMITATIONS = (
     "Open shadow roots are read as part of the page; closed shadow roots cannot be located, so whether a page has "
     "content in them is undetermined.",
     "Rendered child frames are read in isolated worlds of their own, at most 16 to a depth of 3, and returned "
-    "labelled with their URLs; hidden frames are not read, frames whose document did not load are counted, and "
+    "labeled with their URLs; hidden frames are not read, frames whose document did not load are counted, and "
     "frames that could not be read are named by origin. A frame inside a shadow root cannot be placed and is "
     "always named.",
     "Password fields are listed without their value and without a fill action.",
@@ -179,24 +179,24 @@ def _unsuccessful(result: ProviderResult[Any]) -> ProviderResult[Any]:
 
 
 async def _wait_out(future: asyncio.Future[BrowserSession]) -> BrowserSession:
-    """Wait for ``future`` even if this task is cancelled meanwhile; then re-raise that cancellation.
+    """Wait for ``future`` even if this task is canceled meanwhile; then re-raise that cancellation.
 
-    Once cancelled, the wait goes on in a shielded cancel scope: an anyio cancel scope re-delivers its
+    Once canceled, the wait goes on in a shielded cancel scope: an anyio cancel scope re-delivers its
     cancellation on every event loop cycle, so catching it and waiting again would spin. The original
-    cancellation is re-raised so the scope that sent it recognises it.
+    cancellation is re-raised so the scope that sent it recognizes it.
     """
-    cancelled: asyncio.CancelledError | None = None
+    canceled: asyncio.CancelledError | None = None
     while not future.done():
         try:
-            if cancelled is None:
+            if canceled is None:
                 await asyncio.shield(future)
             else:
                 with anyio.CancelScope(shield=True):
                     await asyncio.wait((future,))
         except asyncio.CancelledError as error:
-            cancelled = cancelled or error
-    if cancelled is not None:
-        raise cancelled
+            canceled = canceled or error
+    if canceled is not None:
+        raise canceled
     return future.result()
 
 
@@ -282,7 +282,7 @@ class BrowserProvider:
         self._closed = True
         endings = [self._end(session, "closed") for session in list(self._sessions.values())]
         try:
-            # Shielded: a shutdown cut off at its deadline leaves each ending running rather than cancelling
+            # Shielded: a shutdown cut off at its deadline leaves each ending running rather than canceling
             # it between detach and terminate.
             await asyncio.gather(*(asyncio.shield(ending) for ending in endings))
         finally:

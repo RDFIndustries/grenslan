@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import secrets
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
 
+import pytest
 from test_web_open_handler import RENDERED, RENDERER, SHELL, SHELL_URL, STATIC, STATIC_URL, Page, items, rig
 
+from grenslan.service.artifacts import Delivery
 from grenslan.service.dispatch import Invocation
 
 
@@ -117,3 +120,25 @@ async def test_text_by_caller_pages_have_no_text_issue_and_are_kept_apart(tmp_pa
         assert own["retrieval"]["capture"]["cache_status"] == "live"
         assert [issue["code"] for issue in own["issues"]] == ["unsupported_capability"]
         assert r.site.requested == [STATIC_URL, STATIC_URL]
+
+
+async def test_page_bytes_closes_its_stream(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    closed: list[bool] = []
+    real = Delivery.chunks
+
+    async def recorded(self: Delivery, size: int = 65536) -> AsyncGenerator[bytes]:
+        try:
+            async for piece in real(self, 8):
+                yield piece
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(Delivery, "chunks", recorded)
+    async with rig(tmp_path) as r:
+        r.site.pages[STATIC_URL] = Page()
+        async with r.handler.open_pages(traversal(representation="original"), text_chars=1000) as pages:
+            item = await pages.open(0, STATIC_URL)
+            read = await pages.page_bytes(item, 16)
+            assert read is not None
+            assert read[2] is True
+            assert closed == [True]

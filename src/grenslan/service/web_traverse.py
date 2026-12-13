@@ -15,6 +15,7 @@ import copy
 import dataclasses
 import heapq
 import json
+import re
 import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -24,11 +25,12 @@ from typing import Any, Literal
 import anyio
 
 from grenslan.contracts.envelope import Issue, IssueCode, Status
+from grenslan.network.policy import DestinationDenied, normalize_host
 from grenslan.retrieval.page_reader import PageReading
 from grenslan.retrieval.robots import RobotsRules
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.execution import cancellation_outcome
-from grenslan.service.page_text import read_static, shares, static_content
+from grenslan.service.page_text import read_static, share_bytes, shares, static_content
 from grenslan.service.traversal_scope import TraversalScope, visit_key
 from grenslan.service.web_open import (
     PageSession,
@@ -60,6 +62,18 @@ class _Entry:
     from_item: int | None = field(compare=False)
 
 
+_DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
+
+
+def _is_domain(entry: str) -> bool:
+    """Whether an ``include_domains`` entry is a host name, in any script: no scheme, path, port or wildcard."""
+    try:
+        host = normalize_host(entry.strip())
+    except DestinationDenied:
+        return False
+    return _DOMAIN.fullmatch(host) is not None
+
+
 def _size(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
@@ -87,6 +101,14 @@ class WebTraverseHandler:
                     "(retrieval.max_traverse_pages)",
                 )
             )
+        for index, entry in enumerate(arguments.get("include_domains", ())):
+            if not _is_domain(str(entry)):
+                issues.append(
+                    Issue(
+                        IssueCode.INVALID_REQUEST,
+                        f"/include_domains/{index}: {entry!r} is not a host name (no scheme, path, port or wildcard)",
+                    )
+                )
         if int(arguments.get("max_depth", 0)) > settings.max_traverse_depth:
             issues.append(
                 Issue(
@@ -98,6 +120,8 @@ class WebTraverseHandler:
         return issues
 
     async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        if not self._web_open.receives(invocation):
+            return ToolOutcome(Status.FAILED, issues=[self._web_open.refusal])
         arguments = dict(invocation.arguments)
         representation = arguments.setdefault("representation", "text")
         reads_text = representation == "text"
@@ -107,7 +131,12 @@ class WebTraverseHandler:
         async with self._web_open.open_pages(
             call, text_chars=settings.traverse_text_chars if reads_text else None, text_by_caller=reads_text
         ) as pages:
-            await run.walk(pages, self._web_open)
+            try:
+                await run.walk(pages, self._web_open)
+            except BaseException:
+                # No answer is built, so nothing the walk acquired could ever be fetched.
+                pages.release(run.items)
+                raise
         outcome: ToolOutcome | None = None
         try:
             outcome = run.outcome(pages)
@@ -376,12 +405,16 @@ class _Traversal:
         for entry in entries:
             entry["text"] = ""
         self._trim_lists(output_bytes - _OUTPUT_MARGIN)
-        room = output_bytes - _size(self._result()) - _OUTPUT_MARGIN
-        budget = max(0, min(self.text_chars, room))
-        for entry, text, share in zip(entries, texts, shares([len(text) for text in texts], budget), strict=True):
-            entry["text"] = text[:share]
-            if share < len(text):
-                entry["locator"] = {"type": "offset", "character_range": {"start": 0, "end": share}}
+        room = max(0, output_bytes - _size(self._result()) - _OUTPUT_MARGIN)
+        # The traversal's text budget is in characters; the room the output leaves is in bytes. Each is shared in
+        # its own unit, the characters first.
+        by_chars = [
+            text[:share] for text, share in zip(texts, shares([len(t) for t in texts], self.text_chars), strict=True)
+        ]
+        for entry, text, shown in zip(entries, texts, share_bytes(by_chars, room), strict=True):
+            entry["text"] = shown
+            if len(shown) < len(text):
+                entry["locator"] = {"type": "offset", "character_range": {"start": 0, "end": len(shown)}}
                 entry["cut"] = True
         for item in self.items:
             retrieval = item.get("retrieval", {})
@@ -440,7 +473,7 @@ class _Traversal:
         elif start_unread:
             description = "The starting page could not be acquired, so none of its links were read."
         elif "cancelled" in reasons:
-            description = "The traversal was cancelled before it visited every link."
+            description = "The traversal was canceled before it visited every link."
         elif "deadline" in reasons:
             description = "The traversal reached its deadline before it visited every link."
         elif "budget" in reasons:

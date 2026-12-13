@@ -342,7 +342,7 @@ async def test_a_failed_provider_create_releases_the_slot(providers_and_fake: An
     await h.open()
 
 
-async def test_a_cancelled_create_closes_the_provider_session_and_releases_the_slot(providers_and_fake: Any) -> None:
+async def test_a_canceled_create_closes_the_provider_session_and_releases_the_slot(providers_and_fake: Any) -> None:
     h = build(providers_and_fake, limits(max_sessions=1))
     h.fake.create_gate = asyncio.Event()
     task = asyncio.ensure_future(h.create())
@@ -359,7 +359,7 @@ async def test_a_cancelled_create_closes_the_provider_session_and_releases_the_s
     await h.open()
 
 
-async def test_a_create_cancelled_by_a_cancel_scope_waits_out_the_provider_without_spinning(
+async def test_a_create_canceled_by_a_cancel_scope_waits_out_the_provider_without_spinning(
     providers_and_fake: Any,
 ) -> None:
     held_seconds = 0.5
@@ -376,7 +376,7 @@ async def test_a_create_cancelled_by_a_cancel_scope_waits_out_the_provider_witho
     used = time.process_time() - started
     # A cancel scope re-delivers its cancellation on every loop cycle; waiting must not turn that into a busy loop.
     assert used < held_seconds / 5
-    # The scope's own cancellation is re-raised, so the scope recognises and absorbs it.
+    # The scope's own cancellation is re-raised, so the scope recognizes and absorbs it.
     assert not escaped
     assert scope.cancelled_caught
     _, context = h.fake.created[0]
@@ -657,12 +657,12 @@ async def test_shutdown_closes_every_open_session_and_refuses_new_ones(providers
 
 # Creates stopped while the provider is creating
 
-HONOURING = pytest.mark.parametrize("honour", [False, True], ids=["provider_finishes", "provider_stops"])
+HONORING = pytest.mark.parametrize("honor", [False, True], ids=["provider_finishes", "provider_stops"])
 
 
-async def start_held_create(h: Harness, invocation_: Invocation, *, honour: bool) -> asyncio.Future[SessionAnswer]:
+async def start_held_create(h: Harness, invocation_: Invocation, *, honor: bool) -> asyncio.Future[SessionAnswer]:
     h.fake.create_gate = asyncio.Event()
-    h.fake.honour_cancellation = honour
+    h.fake.honor_cancellation = honor
     request = pc.BrowserSessionRequest(PROFILE, LIFETIME_MS, transient=False)
     creating = asyncio.ensure_future(h.store.create(invocation_, PROVIDER, request))
     await until(lambda: len(h.fake.created) == 1)
@@ -679,21 +679,21 @@ async def finish_held_create(h: Harness, creating: asyncio.Future[SessionAnswer]
     assert h.fake.closed == h.fake.handles
     assert h.store._live == {}
     h.fake.create_gate = None
-    h.fake.honour_cancellation = False
+    h.fake.honor_cancellation = False
     return answer
 
 
-@HONOURING
-async def test_a_disconnect_during_create_answers_cancelled_and_releases_the_slot(
-    providers_and_fake: Any, honour: bool
+@HONORING
+async def test_a_disconnect_during_create_answers_canceled_and_releases_the_slot(
+    providers_and_fake: Any, honor: bool
 ) -> None:
     h = build(providers_and_fake, limits(per_context=1))
     disconnecting = invocation(caller())
-    creating = await start_held_create(h, disconnecting, honour=honour)
+    creating = await start_held_create(h, disconnecting, honor=honor)
     disconnecting.cancellation.cancel(CancelReason.DISCONNECTED)
     answer = await finish_held_create(h, creating)
     assert answer.outcome == "cancelled"
-    assert [issue.code for issue in answer.issues] == [IssueCode.CANCELLED]
+    assert [issue.code for issue in answer.issues] == [IssueCode.CANCELED]
     assert "disconnected" in answer.issues[0].message
     await h.open()
 
@@ -716,15 +716,15 @@ async def test_a_deadline_passing_during_create_answers_timed_out_and_releases_t
     await h.open()
 
 
-@HONOURING
+@HONORING
 async def test_revocation_during_create_answers_unauthorized_and_releases_the_slot(
-    providers_and_fake: Any, honour: bool
+    providers_and_fake: Any, honor: bool
 ) -> None:
     original = credential("a")
     credentials = CredentialStore([original])
     h = build(providers_and_fake, limits(per_context=1), reach=Authenticator(credentials))
     context = caller(instance=None)
-    creating = await start_held_create(h, invocation(context, original), honour=honour)
+    creating = await start_held_create(h, invocation(context, original), honor=honor)
     credentials.replace([])
     answer = await finish_held_create(h, creating)
     assert answer.outcome == "failed"
@@ -738,18 +738,18 @@ async def test_revocation_during_create_answers_unauthorized_and_releases_the_sl
     await h.open(context)
 
 
-@HONOURING
+@HONORING
 async def test_shutdown_during_create_answers_interrupted_and_closes_the_provider_session(
-    providers_and_fake: Any, honour: bool
+    providers_and_fake: Any, honor: bool
 ) -> None:
     h = build(providers_and_fake)
-    creating = await start_held_create(h, invocation(caller()), honour=honour)
+    creating = await start_held_create(h, invocation(caller()), honor=honor)
     stopping = asyncio.ensure_future(h.store.shutdown())
     answer = await finish_held_create(h, creating)
     await stopping
     assert answer.outcome == "interrupted"
     assert [issue.code for issue in answer.issues] == [IssueCode.INTERRUPTED]
-    assert len(h.fake.handles) == (0 if honour else 1)
+    assert len(h.fake.handles) == (0 if honor else 1)
 
 
 async def test_unavailable_provider_is_reported_as_provider_unavailable(providers_and_fake: Any) -> None:
@@ -1050,10 +1050,10 @@ async def test_a_revoked_caller_s_navigate_is_not_found(providers_and_fake: Any)
 
 
 async def test_a_disconnect_during_navigate_is_forwarded_to_the_provider(providers_and_fake: Any) -> None:
-    """A provider that honours the forwarded cancellation answers at once; the session is free again."""
+    """A provider that honors the forwarded cancellation answers at once; the session is free again."""
     h = build(providers_and_fake)
     session_id = await h.open()
-    h.fake.honour_cancellation = True
+    h.fake.honor_cancellation = True
     h.fake.navigate_gate = asyncio.Event()
     disconnecting = invocation(caller(), tool="browser_navigate")
     navigating = asyncio.ensure_future(
@@ -1066,7 +1066,7 @@ async def test_a_disconnect_during_navigate_is_forwarded_to_the_provider(provide
     assert context.cancellation.requested()
     assert (answer.outcome, answer.page) == ("cancelled", None)
     assert [issue.to_wire() for issue in answer.issues] == [
-        {"code": "cancelled", "message": "the work was cancelled because the client disconnected", "retryable": True}
+        {"code": "cancelled", "message": "the work was canceled because the client disconnected", "retryable": True}
     ]
     # The gate was never opened: the session is no longer busy, so the next navigate is no conflict.
     h.fake.navigate_gate = None
@@ -1090,7 +1090,7 @@ async def test_a_disconnect_reaching_a_provider_that_ignores_it_is_bounded_by_th
     await until(context.cancellation.requested)
     answer = await asyncio.wait_for(navigating, 5)
     assert (answer.outcome, answer.page) == ("cancelled", None)
-    assert [issue.code for issue in answer.issues] == [IssueCode.CANCELLED]
+    assert [issue.code for issue in answer.issues] == [IssueCode.CANCELED]
     h.fake.navigate_gate = None
     assert_page(await h.navigate(session_id), session_id)
 

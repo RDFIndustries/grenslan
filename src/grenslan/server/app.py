@@ -6,7 +6,7 @@ configured; a present but unlisted origin gets 403. Each protected request is
 then authenticated independently. The trusted context is established from the
 credential and any permitted delegation headers, and the request is handed to
 the common dispatcher. If the credential is revoked or changed while its work
-runs, the work is cancelled.
+runs, the work is canceled.
 
 ``GET /api/v1/artifacts/{artifact_id}`` streams a retained artifact's exact
 bytes; it is registered only when the service runs an artifact store. Routes
@@ -402,7 +402,7 @@ class _ArtifactDownload:
                             return
                         await send({"type": "http.response.body", "body": b"", "more_body": False})
                         # A send that waited for the socket to drain may return after the client went away, the
-                        # disconnect (or a drain) already signalled; such a response is not counted as delivered.
+                        # disconnect (or a drain) already signaled; such a response is not counted as delivered.
                         # Checked with no checkpoint in between: once the response is complete, the server reports
                         # it to the next receive as a disconnect.
                         if cancellation.requested():

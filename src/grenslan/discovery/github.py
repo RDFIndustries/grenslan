@@ -12,11 +12,11 @@
 - ``credential_ref``: optional GitHub token, sent as a bearer token. Without
   one, GitHub allows 10 searches a minute per address.
 - Pacing: at least 6 seconds apart without a token and 2 seconds with one, one
-  at a time, per GitHub's search limits. A rate-limit answer is honoured until
+  at a time, per GitHub's search limits. A rate-limit answer is honored until
   GitHub's reset time.
 
 Records carry the repository or file URL, its name, the repository
-description and its licence. Code itself is not retrieved; each repository's
+description and its license. Code itself is not retrieved; each repository's
 code is licensed by its owners.
 """
 
@@ -77,8 +77,8 @@ def _repository(rank: int, item: Any) -> Discovery | None:
     category_metadata: list[tuple[str, str]] = []
     if name is not None:
         category_metadata.append(("repository", name))
-    licence = item.get("license")
-    spdx = text(licence.get("spdx_id")) if isinstance(licence, dict) else None
+    license = item.get("license")
+    spdx = text(license.get("spdx_id")) if isinstance(license, dict) else None
     if spdx is not None and spdx != "NOASSERTION":
         category_metadata.append(("license", spdx))
     return Discovery(
