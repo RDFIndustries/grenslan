@@ -1311,6 +1311,7 @@ OPERATOR = InvocationContext(
 class Operations:
     dispatcher: ToolDispatcher
     admission: Admission
+    store: OperationStore
 
     async def finished(
         self, arguments: Mapping[str, Any], context: InvocationContext, tool: str = "web_open"
@@ -1389,7 +1390,7 @@ async def operations(
     )
     async with anyio.create_task_group() as group:
         await group.start(store.run)
-        yield Operations(dispatcher, admission)
+        yield Operations(dispatcher, admission, store)
         group.cancel_scope.cancel()
 
 

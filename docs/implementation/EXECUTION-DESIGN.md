@@ -169,6 +169,8 @@ Grenslan handles `SIGTERM` itself, before uvicorn. The runner already installs i
 
 Nothing is persisted. After a restart, every earlier operation ID is unknown and reads as `not_found`, so a reference becomes unavailable rather than completed (AD-414, TC-046). No work is replayed.
 
+Temporary data does not survive a restart either (T-436). Each request's staging directory, bundled SearXNG's runtime directory and each browser worker's directory has a record of its owning process beside it (`<name>.owner`). The first time a process makes a directory of one of these kinds under a root, it removes that kind's directories there whose owner no longer exists, so what a crashed service left is cleared when its successor next stages, starts SearXNG or starts a browser. Retained artifacts follow their own rule (the store removes dead processes' directories at startup). If the service dies without stopping bundled SearXNG, the confinement launcher is signaled by the kernel and kills its process group, so SearXNG does not outlive it.
+
 ### E8. Configuration
 
 The new `execution` section of `SERVICE_CONFIG_SCHEMA.json` is required. Following ARCHITECTURE.md's rule of no hard-coded concurrency or retention values until measured, there are no built-in defaults:

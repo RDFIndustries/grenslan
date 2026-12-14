@@ -1560,6 +1560,18 @@ asserts = "when the process that started the confinement launcher is killed, the
 test = "tests/unit/test_temp_directories.py::test_a_dead_process_directory_is_removed_and_a_live_one_kept"
 asserts = "a directory recorded for a dead process, or for this pid but not made by this process, is removed; a live process's, an unrecorded one and look-alike names are kept"
 
+[[R-G22.negative]]
+test = "tests/unit/service/test_async_retrieval.py::test_a_shutdown_ends_an_async_open_interrupted_with_what_it_had"
+asserts = "a shutdown during an async web_open ends it interrupted, not completed, with its finished item kept, the held item not completed and not fetched again, and nothing left open"
+
+[[R-G22.negative]]
+test = "tests/unit/retrieval/test_http_provider.py::test_temp_limit_is_retrieval_failed"
+asserts = "a body larger than the call's temporary storage is a failed retrieval with no original kept"
+
+[[R-G22.negative]]
+test = "tests/unit/retrieval/test_staging.py::test_temp_limit_spans_stages"
+asserts = "the temporary storage limit counts every stage of a call together"
+
 [R-G23]
 title = "Actual configured reference Chromium/Playwright integration and approved alternative target evaluation via shared controller/engine contracts, observed platform/licensing/sandbox/egress results; unavailable alternatives disabled and blocked/unverified criteria recorded"
 t_refs = ["T-393", "T-454", "T-460", "T-462"]

@@ -85,6 +85,7 @@ async def test_canceled_stage_leaves_no_file(tmp_path: Path) -> None:
         assert list(directory.iterdir()) == []
 
 
+@pytest.mark.gate("R-G22")
 async def test_temp_limit_spans_stages(tmp_path: Path) -> None:
     async with RequestStaging(max_temp_bytes=100, root=tmp_path) as staging:
         await staging.stage(chunks(bytes(60)), "application/octet-stream")

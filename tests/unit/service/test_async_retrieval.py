@@ -66,3 +66,28 @@ async def test_another_caller_cannot_see_or_cancel_an_async_open(tmp_path: Any, 
             gate.set()
             output = await dispatch.ended(operation_id, OPERATOR)
     assert output["status"] == "completed"
+
+
+@pytest.mark.gate("R-G22")
+async def test_a_shutdown_ends_an_async_open_interrupted_with_what_it_had(tmp_path: Any) -> None:
+    """A shutdown stops a running operation: it ends interrupted, never completed, with the item it finished
+    and the rest stopped (AD-411, T-445); nothing is run again."""
+    gate = asyncio.Event()
+    held = "https://static.example/held"
+    async with rig(tmp_path) as r:
+        r.site.pages[STATIC_URL] = Page(body=STATIC)
+        r.site.pages[held] = Page(body=STATIC, gate=gate)
+        async with operations(r) as dispatch:
+            arguments = {"urls": [STATIC_URL, held], "execution": {"mode": "async"}}
+            operation_id = await dispatch.start(arguments, OPERATOR)
+            while held not in r.site.requested or STATIC_URL not in r.site.requested:
+                await asyncio.sleep(0.005)
+            dispatch.store.interrupt_all()
+            output = await dispatch.ended(operation_id, OPERATOR)
+            await dispatch.idle()
+    assert output["status"] == "interrupted", output
+    first, second = output["result"]["items"]
+    assert first["status"] == "completed"
+    assert second["status"] != "completed"
+    assert r.site.requested.count(held) == 1
+    r.nothing_open()

@@ -286,6 +286,7 @@ async def test_truncated_expanded_oversized_and_bad_encoding_report_incomplete(t
     assert held == []
 
 
+@pytest.mark.gate("R-G22")
 async def test_temp_limit_is_retrieval_failed(tmp_path: Path) -> None:
     with plain_fixture_server() as origin:
         origin.routes.responses["/doc"] = (200, [], bytes(50_000))
