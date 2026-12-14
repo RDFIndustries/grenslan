@@ -266,6 +266,7 @@ async def test_a_navigation_forgets_what_was_typed(providers_and_fake: Any) -> N
     assert (codes(answer), answer.issues[0].message) == ([IssueCode.UNAUTHORIZED], FORM_DENIED)
 
 
+@pytest.mark.gate("R-G22")
 async def test_an_interrupted_action_answers_interrupted_with_an_uncertain_effect_issue(
     providers_and_fake: Any,
 ) -> None:

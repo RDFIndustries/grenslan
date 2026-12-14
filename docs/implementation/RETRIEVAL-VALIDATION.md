@@ -3055,3 +3055,42 @@ Browser: most browser tests run through the confined host. Tests that need a `Br
 - **The downloads backstop has a 64 MiB margin** past the action's download limits, because the host's own watch polls every 0.1 s and a fast download can pass a limit by what it writes between two polls. It guards against a host that stops enforcing the limit, not against that overshoot.
 - **A reply is decoded whole, up to `MAX_REPLY_BYTES`,** so a hostile host can make one call's decoding transiently cost far more memory than the reply's bytes; it is deferred with the other minor findings.
 - **The host process runs under the worker's data-segment limit** with the browser server; its own memory is bounded by that limit, not by a separate one.
+
+## 35. Bounded execution: admission classes, shared retries, restart cleanup (R09)
+
+Requirements exercised: AD-405, AD-410, AD-411, AD-412; T-436, T-442, T-443, T-444, T-445. Gates R-G20, R-G21 and R-G22, which `scripts/browser-gates.sh` now runs with the other browser gates.
+
+### 35.1 Behavior
+
+- **Heavy and light admission** (`grenslan.service.admission`). A call is heavy when it fetches pages or drives a browser: `web_open`, `web_traverse`, every `browser_*` tool but `browser_session_close`, and `web_search` with `retrieve`. Heavy calls may hold at most `max_concurrent - reserved_light` of the global slots, so the rest stay free for searches and other light calls. Both admission paths, a synchronous call's slot and a queued asynchronous operation, mark the call. The optional `execution.reserved_light` defaults to a quarter of `max_concurrent`, at least 1 and at most `max_concurrent - 1`; a value that leaves heavy work no slot is a configuration error (`/execution/reserved_light`).
+- **One retry budget per call** (AD-412). A call's `InvocationBudget` carries `max_retries` retries, which every request of the call shares: each item of a `web_open` batch, each child of a `web_search` with `retrieve`, and each reload of a render. A retry is taken from the budget only when an attempt has decided to retry, so an item still in flight does not hold a retry another item needs.
+- **Cleanup after a service that died.** Each temporary directory (request staging, browser workers, the bundled SearXNG's state, the outbound CA bundle) is `<prefix>-<8–16 hex digits>`, with an owner record `<name>.owner` beside it naming the owning process: its pid, its PID namespace and the boot it ran in. The record is written before its directory. The first directory a process makes of a kind under a root removes that kind's directories whose owner is gone: a dead process in this namespace and boot, or any process of an earlier boot. A directory from another PID namespace in this boot is left alone, because its pid cannot be checked from here; this covers a root shared between containers. A removal that fails is logged and keeps its record, so a later sweep finishes it. The confinement launcher asks the kernel for `SIGTERM` when its parent dies, then kills its process group, so a service that is killed no longer leaves a bundled SearXNG running.
+- **Revocation** is unchanged: a revoked context's operations end, and their results are refused to everyone.
+
+### 35.2 Tests
+
+R-G20: `tests/unit/service/test_admission.py` (heavy work leaves the reserved slots to light work; a queued heavy operation waits for a heavy slot; the reserve's validation; which calls are heavy), `tests/unit/config/test_execution_config.py`, `tests/unit/retrieval/test_http_provider.py` (retries come from the shared budget; an attempt in flight does not hold the call's retry), `tests/unit/service/test_browser_render.py` (a render does not reload once its call's retries are spent), `tests/unit/service/test_async_retrieval.py` (web_open admitted as heavy work, synchronous and asynchronous; a batch shares one retry budget).
+
+R-G21: `tests/unit/service/test_async_retrieval.py` (an asynchronous traversal completes; a canceled one keeps what it read; another caller is refused) and the `web_open` handler tests of a batch canceled or disconnected midway and of revocation.
+
+R-G22: `tests/unit/test_temp_directories.py` (dead and live owners, other namespaces and earlier boots, a failed removal, a taken name), `tests/unit/workers/test_confine.py::test_a_launcher_whose_parent_dies_stops_its_whole_group`, a shutdown that ends an asynchronous `web_open` interrupted with what it had, the temporary-limit tests, and, now that downloads and interactions have landed, the download tests that discard partial downloads and keep one context's download from another, and an interrupted action reported as uncertain without replay.
+
+### 35.3 Commands and results
+
+2026-12-14 (UTC), host WSL2 (Linux 6.18.58.1, Python 3.15.2).
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow` on `c1db9aa` | Exit 0: 4 907 passed, 287 skipped; five bundled-SearXNG tests skipped for a missing local SearXNG checkout pass with it (5 passed) |
+| A review of the whole branch | No critical findings. Five important: a retry was reserved before it was needed and not returned on an exception; the cleanup sweep could remove a live directory of another PID namespace sharing the root; a failed removal was silent and dropped its record; the admission and retry wiring had no test; the committed gate report described the main branch. All fixed in `6bd560b` with tests that fail without the fix. Minor findings are deferred (Archon "R09 review: deferred minors") |
+| `scripts/check.sh --run-slow` on `79f404a` | Exit 0: 4 918 passed, 282 skipped, 898 s |
+| `scripts/browser-gates.sh` on `79f404a` | Exit 1: 852 passed, 1 failed. Two faults, both in tests and the new directory code: a test used the test process's parent as a live owner, which in the container is no process; and tests removed a worker's directory but not its record, so the worker's next start made a directory under another name and failed. Fixed in `9512c0a`: a directory named by its caller is refused, not renamed, when taken |
+| `scripts/browser-gates.sh` on `9512c0a` | Exit 1: 854 passed, 1 skipped; every gate PASS but R-G22, NOT RUN for its open criteria T-424, T-439–440 and T-445, whose reasons predated downloads and interactions. The covering tests were marked R-G22 |
+| `scripts/browser-gates.sh` on `bf87b5c`, tree clean, images rebuilt | Exit 1 only because R-G22 keeps T-436 open: container 854 passed, 1 skipped, 1 255 s; no-browser-sandbox run 1 passed. Gate report [`RETRIEVAL-GATES-2026-12-14-partial-2.md`](evidence/RETRIEVAL-GATES-2026-12-14-partial-2.md): R-G03 PASS (22 / 0 / 0), R-G04 PASS (19 / 0 / 0), R-G08 PASS (278 / 0 / 0), R-G09 PASS (56 / 0 / 0), R-G10 PASS (41 / 0 / 0), R-G14 PASS (76 / 0 / 0), R-G15 PASS (85 / 0 / 0), R-G16 PASS (45 / 0 / 0), R-G17 PASS (41 / 0 / 0), R-G18 PASS (109 / 0 / 0), R-G20 PASS (8 / 0 / 0), R-G21 PASS (14 / 0 / 0), R-G22 NOT RUN (52 / 0 / 0; every test passed, T-436 unverified), R-G25 PASS (23 / 0 / 0) |
+
+### 35.4 Findings and limitations
+
+- **R-G20's "lightweight search progresses" is shown at admission level** and by the wiring tests of both admission paths, not by an end-to-end load test with real renders.
+- **Two choices differ from the design.** The reserve is `execution.reserved_light`, beside `max_concurrent`, not a per-application admission limit. Cleanup uses owner records beside each directory rather than file locks or a pid in the directory's name: the pid made the bundled SearXNG's socket path longer than `AF_UNIX` allows.
+- **T-436 stays partial**: configuration surviving container replacement is R10.
+- **The first sweep of a root removes stale directories on the event loop**; a large leftover staging tree delays that first request. Deferred with the other minor findings.

@@ -31,7 +31,7 @@ from anyio.abc import TaskGroup, TaskStatus
 from grenslan.config.service_config import ExecutionSettings
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.search.cursors import Owner, owner_of
-from grenslan.service.admission import Admission, AdmissionRefused, Release, Ticket
+from grenslan.service.admission import Admission, AdmissionRefused, Release, Ticket, is_heavy
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.execution import CancelReason, InvocationCancellation, cancellation_outcome
@@ -210,7 +210,7 @@ class OperationStore:
             self._group.start_soon(self._execute, record, running, work, release, remaining)
 
         try:
-            ticket = self._admission.enqueue(context.application_id, start)
+            ticket = self._admission.enqueue(context.application_id, start, heavy=is_heavy(tool, invocation.arguments))
         except AdmissionRefused:
             del self._records[operation_id]
             raise

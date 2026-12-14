@@ -507,7 +507,10 @@ async def test_deadline_reports_unstarted_items_timed_out(tmp_path: Path) -> Non
         assert outcome.status is Status.FAILED
 
 
-async def test_cancel_mid_batch_closes_transient_sessions(tmp_path: Path) -> None:
+@pytest.mark.gate("R-G21")
+@pytest.mark.parametrize("reason", [CancelReason.CANCELED, CancelReason.DISCONNECTED])
+async def test_cancel_mid_batch_closes_transient_sessions(tmp_path: Path, reason: CancelReason) -> None:
+    """A cancel, or the caller's disconnect from a synchronous call, stops every item and closes its sessions."""
     async with rig(tmp_path, retrieval={"batch_concurrency": 2}) as r:
         r.browser.navigate_gate = asyncio.Event()
         r.browser.honor_cancellation = True
@@ -521,7 +524,7 @@ async def test_cancel_mid_batch_closes_transient_sessions(tmp_path: Path) -> Non
         task = asyncio.ensure_future(r.open(invocation=call))
         await until(lambda: len(r.browser.navigations) == 2)
         assert len(r.sessions._live) == 2
-        call.cancellation.cancel(CancelReason.CANCELED)
+        call.cancellation.cancel(reason)
         outcome = await task
         assert outcome.status is Status.CANCELED
         assert [item["status"] for item in items(outcome)] == ["cancelled"] * 3
@@ -1308,14 +1311,17 @@ OPERATOR = InvocationContext(
 class Operations:
     dispatcher: ToolDispatcher
     admission: Admission
+    store: OperationStore
 
-    async def finished(self, arguments: Mapping[str, Any], context: InvocationContext) -> dict[str, Any]:
+    async def finished(
+        self, arguments: Mapping[str, Any], context: InvocationContext, tool: str = "web_open"
+    ) -> dict[str, Any]:
         """Start ``arguments`` as an operation, wait for it to end and return its final state, result and issues."""
-        return await self.ended(await self.start(arguments, context), context)
+        return await self.ended(await self.start(arguments, context, tool), context, tool)
 
-    async def start(self, arguments: Mapping[str, Any], context: InvocationContext) -> str:
+    async def start(self, arguments: Mapping[str, Any], context: InvocationContext, tool: str = "web_open") -> str:
         """Start ``arguments`` as an operation of ``principal-a``; its operation ID."""
-        accepted = await self.dispatcher.invoke("web_open", dict(arguments), context, principal="principal-a")
+        accepted = await self.dispatcher.invoke(tool, dict(arguments), context, principal="principal-a")
         assert accepted.envelope is not None
         assert accepted.envelope["status"] == "accepted", accepted.envelope
         operation_id = accepted.envelope["operation"]["operation_id"]
@@ -1332,7 +1338,7 @@ class Operations:
         """Wait until no admitted work is running, including work whose operation was discarded."""
         await until(lambda: self.admission.running() == 0)
 
-    async def ended(self, operation_id: str, context: InvocationContext) -> dict[str, Any]:
+    async def ended(self, operation_id: str, context: InvocationContext, tool: str = "web_open") -> dict[str, Any]:
         """Wait for ``operation_id`` to end and return its final state, result and issues."""
         with anyio.fail_after(10):
             while True:
@@ -1347,7 +1353,7 @@ class Operations:
         found = results.envelope["result"]
         output = found.get("output")
         if output is not None:
-            assert output["tool_name"] == "web_open"
+            assert output["tool_name"] == tool
         return {
             "status": found["operation"]["state"],
             "result": None if output is None else output["result"],
@@ -1356,7 +1362,9 @@ class Operations:
 
 
 @contextlib.asynccontextmanager
-async def operations(r: Rig, *, reach: Reach | None = None) -> AsyncIterator[Operations]:
+async def operations(
+    r: Rig, *, reach: Reach | None = None, handlers: Mapping[str, Any] | None = None
+) -> AsyncIterator[Operations]:
     settings = ExecutionSettings(**EXECUTION)
     admission = Admission(max_concurrent=4, max_per_application=4, max_waiting=8)
     store = OperationStore(
@@ -1369,6 +1377,7 @@ async def operations(r: Rig, *, reach: Reach | None = None) -> AsyncIterator[Ope
             "operation_status": OperationStatusHandler(store),
             "operation_results": OperationResultsHandler(store),
             "operation_cancel": OperationCancelHandler(store),
+            **(handlers or {}),
         },
         policy=_Granted(),
         profile=profile_tools("full"),
@@ -1381,7 +1390,7 @@ async def operations(r: Rig, *, reach: Reach | None = None) -> AsyncIterator[Ope
     )
     async with anyio.create_task_group() as group:
         await group.start(store.run)
-        yield Operations(dispatcher, admission)
+        yield Operations(dispatcher, admission, store)
         group.cancel_scope.cancel()
 
 
@@ -1420,6 +1429,7 @@ class Credentials:
             callback()
 
 
+@pytest.mark.gate("R-G21")
 @pytest.mark.parametrize("revoked", [(RENDER_PERMISSION,), ()], ids=["browser_render", "credential"])
 async def test_revoking_an_async_open_mid_render_ends_its_transient_session(
     tmp_path: Path, revoked: tuple[str, ...]
@@ -1452,6 +1462,7 @@ async def test_revoking_an_async_open_mid_render_ends_its_transient_session(
             assert [issue["code"] for issue in envelope["issues"]] == ["not_found"]
 
 
+@pytest.mark.gate("R-G21")
 @pytest.mark.parametrize("revoked", [(ARTIFACT_TOOL,), ()], ids=["artifact_get", "credential"])
 async def test_revoking_takes_back_what_a_finished_async_open_published(
     tmp_path: Path, revoked: tuple[str, ...]

@@ -398,6 +398,7 @@ def test_a_redirect_to_a_refused_address_keeps_nothing() -> None:
     assert result["empty"] is True
 
 
+@pytest.mark.gate("R-G22")
 def test_a_download_over_the_limit_is_discarded() -> None:
     """A file larger than the request's ``max_download_bytes`` is discarded with ``resource_limit``: nothing is
     published and the worker's ``downloads/`` directory is empty afterwards (T-440)."""
@@ -478,6 +479,7 @@ def test_a_slow_download_past_the_deadline_is_discarded() -> None:
     assert issues_of(clicked) == [("timeout", TIMEOUT_MESSAGE)], clicked
 
 
+@pytest.mark.gate("R-G22")
 def test_a_dropped_download_is_discarded() -> None:
     """A download whose server closes the connection mid-body is discarded, never kept in part (T-439)."""
 
@@ -781,6 +783,7 @@ def test_a_script_download_is_never_executed() -> None:
 
 
 @pytest.mark.gate("R-G11")
+@pytest.mark.gate("R-G22")
 def test_another_context_cannot_read_a_download() -> None:
     """A download kept for one application is ``not_found`` to another one's ``artifact_get``."""
 

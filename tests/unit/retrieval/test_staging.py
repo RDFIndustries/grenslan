@@ -21,6 +21,11 @@ from grenslan.retrieval.staging import RequestStaging, StagingIntegrityError, St
 EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 
+def staged_directories(root: Path) -> list[Path]:
+    """The staging directories under ``root``, without the owner records beside them."""
+    return [path for path in root.iterdir() if path.suffix != ".owner"]
+
+
 async def chunks(*parts: bytes) -> AsyncIterator[bytes]:
     for part in parts:
         yield part
@@ -32,7 +37,7 @@ async def failing(after: bytes) -> AsyncIterator[bytes]:
 
 
 def entries(root: Path) -> list[Path]:
-    return sorted(root.rglob("*"))
+    return sorted(path for path in root.rglob("*") if path.suffix != ".owner")
 
 
 async def test_stage_hashes_and_sizes(tmp_path: Path) -> None:
@@ -49,7 +54,7 @@ async def test_stage_hashes_and_sizes(tmp_path: Path) -> None:
 async def test_directory_is_owner_only(tmp_path: Path) -> None:
     async with RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging:
         staged = await staging.stage(chunks(b"x"), "text/plain")
-        (directory,) = list(tmp_path.iterdir())
+        (directory,) = list(staged_directories(tmp_path))
         assert stat.S_IMODE(directory.stat().st_mode) == 0o700
         (file,) = list(directory.iterdir())
         assert stat.S_IMODE(file.stat().st_mode) == 0o600
@@ -60,7 +65,7 @@ async def test_failed_stage_leaves_no_file(tmp_path: Path) -> None:
     async with RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging:
         with pytest.raises(ConnectionResetError):
             await staging.stage(failing(b"partial"), "text/plain")
-        (directory,) = list(tmp_path.iterdir())
+        (directory,) = list(staged_directories(tmp_path))
         assert list(directory.iterdir()) == []
         kept = await staging.stage(chunks(b"0123456789" * 99), "text/plain")
     assert kept.size_bytes == 990
@@ -76,16 +81,17 @@ async def test_canceled_stage_leaves_no_file(tmp_path: Path) -> None:
         with anyio.move_on_after(0.2) as scope:
             await staging.stage(slow(), "text/plain")
         assert scope.cancelled_caught
-        (directory,) = list(tmp_path.iterdir())
+        (directory,) = list(staged_directories(tmp_path))
         assert list(directory.iterdir()) == []
 
 
+@pytest.mark.gate("R-G22")
 async def test_temp_limit_spans_stages(tmp_path: Path) -> None:
     async with RequestStaging(max_temp_bytes=100, root=tmp_path) as staging:
         await staging.stage(chunks(bytes(60)), "application/octet-stream")
         with pytest.raises(StagingLimit):
             await staging.stage(chunks(bytes(30), bytes(30)), "application/octet-stream")
-        (directory,) = list(tmp_path.iterdir())
+        (directory,) = list(staged_directories(tmp_path))
         assert len(list(directory.iterdir())) == 1
         await staging.stage(chunks(bytes(40)), "application/octet-stream")
 
@@ -165,7 +171,7 @@ async def test_discard_removes_the_file_and_frees_its_allowance(tmp_path: Path) 
         first = await staging.stage(chunks(b"0123456789"), "text/plain")
         staging.discard(first)
         staging.discard(first)  # already gone: nothing to do
-        assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
+        assert [path for path in tmp_path.rglob("*") if path.is_file() and path.suffix != ".owner"] == []
         with pytest.raises(StagingIntegrityError):
             staging.open(first.handle)
         second = await staging.stage(chunks(b"abcdefghij"), "text/plain")

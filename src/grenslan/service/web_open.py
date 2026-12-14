@@ -899,6 +899,7 @@ class WebOpenHandler:
             deadline=time.monotonic() + timeout,
             download_bytes=self._requested("max_download_bytes", execution),
             output_bytes=self._requested("max_output_bytes", execution),
+            retries=int(self._limits["max_retries"]),
         )
         handle = LEDGER.open(budget)
         session: PageSession | None = None

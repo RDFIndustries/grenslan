@@ -48,6 +48,7 @@ from network_fixtures import Sentinel, sentinel
 from outbound_fixtures import FixtureServer, StaticResolver, fixture_server
 from playwright.async_api import Browser, Error
 
+from grenslan import temp_directories
 from grenslan.browser.worker import BrowserWorker, BrowserWorkerUnavailable, WorkerSettings
 from grenslan.network.policy import NetworkPolicy
 
@@ -264,7 +265,7 @@ async def confined_probe(lab: Lab, paths: list[Path], ports: list[int]) -> dict[
             check=False,
         )
     finally:
-        shutil.rmtree(probe.directory, ignore_errors=True)
+        temp_directories.remove(probe.directory)
     assert completed.returncode == 0, completed.stderr
     result: dict[str, Any] = json.loads(completed.stdout.strip().splitlines()[-1])
     result["own_control"] = str(probe.directory / "control.sock")
@@ -594,7 +595,7 @@ def test_without_the_sandbox_rules_the_worker_fails_closed() -> None:
                 check=False,
             )
         finally:
-            shutil.rmtree(worker.directory, ignore_errors=True)
+            temp_directories.remove(worker.directory)
         failure: str | None = None
         try:
             await worker.start()

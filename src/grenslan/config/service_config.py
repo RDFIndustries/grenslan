@@ -88,10 +88,19 @@ class ExecutionSettings:
     operation_lifetime_ms: int
     cancel_grace_ms: int
     shutdown_grace_ms: int
+    reserved_light: int | None = None
+    """Running slots kept for light work (AD-410); None for the default, :meth:`light_reserve`."""
 
     @classmethod
     def from_config(cls, service: ServiceConfig) -> ExecutionSettings:
         return cls(**{name: int(value) for name, value in service.data["execution"].items()})
+
+    def light_reserve(self, max_concurrency: int) -> int:
+        """The slots of ``max_concurrency`` kept for light work: as configured, or a quarter of them, at least one,
+        while at least one slot is left for heavy work."""
+        if self.reserved_light is not None:
+            return self.reserved_light
+        return min(max(1, max_concurrency // 4), max_concurrency - 1)
 
 
 def execution_problems(settings: ExecutionSettings, *, provider_limits: Mapping[str, Any]) -> list[ConfigProblem]:
@@ -103,6 +112,13 @@ def execution_problems(settings: ExecutionSettings, *, provider_limits: Mapping[
             ConfigProblem(
                 "/execution/max_concurrent_per_application",
                 f"must not exceed the provider configuration's limits.max_concurrency ({limit})",
+            )
+        )
+    if settings.reserved_light is not None and settings.reserved_light >= limit:
+        found.append(
+            ConfigProblem(
+                "/execution/reserved_light",
+                f"must be below the provider configuration's limits.max_concurrency ({limit})",
             )
         )
     output = int(provider_limits["max_output_bytes"])

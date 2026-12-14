@@ -36,7 +36,7 @@ from grenslan.contracts import envelope as env
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.contracts.json_input import MalformedInput, decode_arguments
 from grenslan.contracts.registry import SchemaError, ToolRegistry
-from grenslan.service.admission import Admission, AdmissionRefused
+from grenslan.service.admission import Admission, AdmissionRefused, is_heavy
 from grenslan.service.context import InvocationContext
 from grenslan.service.execution import CancelReason, InvocationCancellation, cancellation_outcome
 
@@ -468,7 +468,8 @@ class ToolDispatcher:
 
             group.start_soon(abandon)
             try:
-                async with admission.slot(invocation.context.application_id, wait_seconds=wait):
+                heavy = is_heavy(invocation.tool, invocation.arguments)
+                async with admission.slot(invocation.context.application_id, wait_seconds=wait, heavy=heavy):
                     admitted = True
                     outcome = await self.run(invocation)
             except AdmissionRefused as exc:

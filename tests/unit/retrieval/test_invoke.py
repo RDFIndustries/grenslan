@@ -111,7 +111,7 @@ async def test_tampered_original_is_an_integrity_failure(tmp_path: Path) -> None
         request: RetrievalRequest, context: ProviderExecutionContext
     ) -> ProviderResult[RetrievalResult]:
         result = await _staged(request, context)
-        (file,) = [path for path in tmp_path.rglob("*") if path.is_file()]
+        (file,) = [path for path in tmp_path.rglob("*") if path.is_file() and path.suffix != ".owner"]
         file.write_bytes(b"%PDF-forgery")
         return result
 
@@ -309,7 +309,7 @@ async def test_a_refused_answer_releases_what_it_staged(tmp_path: Path) -> None:
                     staging=staging,
                 )
                 assert _codes(answer) == ["internal_error"]
-                assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
+                assert [path for path in tmp_path.rglob("*") if path.is_file() and path.suffix != ".owner"] == []
     finally:
         LEDGER.close(handle)
 

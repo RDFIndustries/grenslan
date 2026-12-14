@@ -34,16 +34,15 @@ import json
 import logging
 import os
 import secrets
-import shutil
 import signal
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 import anyio
 import httpcore2
 
+from grenslan import temp_directories
 from grenslan.network.backend import Resolver
 from grenslan.network.egress_proxy import EgressProxy
 from grenslan.network.policy import NetworkPolicy
@@ -148,7 +147,7 @@ class BundledSearxng:
                     f"the SearXNG installation at {settings.install_prefix} is not the expected build "
                     f"(commit {recorded or 'unknown'}, expected {settings.expected_commit})"
                 )
-        runtime = Path(tempfile.mkdtemp(prefix="grenslan-searxng-", dir=settings.runtime_parent))
+        runtime = temp_directories.make("grenslan-searxng", settings.runtime_parent)
         self._runtime = runtime
         try:
             (runtime / "settings.yml").write_text(
@@ -319,5 +318,5 @@ class BundledSearxng:
         self._tasks.clear()
         runtime, self._runtime = self._runtime, None
         if runtime is not None:
-            shutil.rmtree(runtime, ignore_errors=True)
+            temp_directories.remove(runtime)
         self._healthy = False

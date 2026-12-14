@@ -7,7 +7,7 @@ from collections.abc import Callable
 import anyio
 import pytest
 
-from grenslan.service.admission import Admission, AdmissionRefused
+from grenslan.service.admission import Admission, AdmissionRefused, is_heavy
 
 pytestmark = pytest.mark.gate("F-G11")
 
@@ -190,3 +190,84 @@ async def test_a_start_that_releases_at_once_leaves_the_queue_consistent() -> No
     assert started == [0, 1, 2]
     assert gate.running() == 0
     assert gate.waiting() == 0
+
+
+async def heavy_hold(gate: Admission, release: anyio.Event, entered: list[str], name: str) -> None:
+    async with gate.slot("a", wait_seconds=5, heavy=True):
+        entered.append(name)
+        await release.wait()
+
+
+@pytest.mark.gate("R-G20")
+async def test_heavy_work_leaves_the_reserved_slots_to_light_work() -> None:
+    """Heavy calls hold at most ``max_concurrent - reserved_light`` slots; a light call behind a waiting heavy one
+    still starts, and the heavy one starts when a heavy slot frees (T-442)."""
+    gate = Admission(max_concurrent=3, max_per_application=3, max_waiting=4, reserved_light=1)
+    heavy_release, light_release = anyio.Event(), anyio.Event()
+    entered: list[str] = []
+    async with anyio.create_task_group() as group:
+        group.start_soon(heavy_hold, gate, heavy_release, entered, "h1")
+        group.start_soon(heavy_hold, gate, heavy_release, entered, "h2")
+        await settle()
+        group.start_soon(heavy_hold, gate, anyio.Event(), entered, "h3")
+        await settle()
+        group.start_soon(hold, gate, "b", light_release, entered, "light")
+        await settle()
+        assert entered == ["h1", "h2", "light"]
+        assert gate.running() == 3
+        light_release.set()
+        await settle()
+        assert entered == ["h1", "h2", "light"]  # the freed slot is the reserved one
+        heavy_release.set()
+        await settle()
+        assert entered == ["h1", "h2", "light", "h3"]
+        group.cancel_scope.cancel()
+    assert gate.running() == 0
+
+
+@pytest.mark.gate("R-G20")
+async def test_a_queued_heavy_operation_waits_for_a_heavy_slot() -> None:
+    gate = Admission(max_concurrent=2, max_per_application=2, max_waiting=4, reserved_light=1)
+    started: list[str] = []
+    releases: list[Callable[[], None]] = []
+
+    def start(name: str) -> Callable[[Callable[[], None]], None]:
+        def begin(release: Callable[[], None]) -> None:
+            started.append(name)
+            releases.append(release)
+
+        return begin
+
+    gate.enqueue("a", start("h1"), heavy=True)
+    gate.enqueue("a", start("h2"), heavy=True)
+    gate.enqueue("a", start("light"))
+    assert started == ["h1", "light"]
+    releases[0]()
+    assert started == ["h1", "light", "h2"]
+    releases[1]()
+    releases[2]()
+    assert gate.running() == 0
+
+
+def test_the_reserve_must_leave_a_slot_for_heavy_work() -> None:
+    with pytest.raises(ValueError, match="reserved"):
+        Admission(max_concurrent=2, max_per_application=2, max_waiting=1, reserved_light=2)
+    Admission(max_concurrent=2, max_per_application=2, max_waiting=1, reserved_light=0)
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "heavy"),
+    [
+        ("web_search", {"query": "q"}, False),
+        ("web_search", {"query": "q", "retrieve": {"max_sources": 2}}, True),
+        ("image_search", {"query": "q"}, False),
+        ("web_open", {}, True),
+        ("web_traverse", {}, True),
+        ("browser_navigate", {}, True),
+        ("browser_session_close", {}, False),
+        ("artifact_get", {}, False),
+        ("operation_status", {}, False),
+    ],
+)
+def test_which_calls_are_heavy(tool: str, arguments: dict[str, object], heavy: bool) -> None:
+    assert is_heavy(tool, arguments) is heavy

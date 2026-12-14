@@ -33,8 +33,6 @@ import asyncio
 import logging
 import os
 import secrets
-import shutil
-import tempfile
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
@@ -44,7 +42,7 @@ from typing import Any, Literal
 
 import anyio
 
-from grenslan import __version__
+from grenslan import __version__, temp_directories
 from grenslan.browser.controller import (
     CONTROLLER_ID,
     DEFAULT_MAX_ACTION_BYTES,
@@ -470,7 +468,7 @@ class BrowserProvider:
             return None
         try:
             pem = self._read_private_ca()
-            self._ca_directory = Path(tempfile.mkdtemp(prefix="grenslan-browser-ca-"))
+            self._ca_directory = temp_directories.make("grenslan-browser-ca")
             path = self._ca_directory / "private-ca.pem"
             descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(descriptor, "w", encoding="ascii") as file:
@@ -490,7 +488,7 @@ class BrowserProvider:
 
     def _remove_private_ca(self) -> None:
         if self._ca_directory is not None:
-            shutil.rmtree(self._ca_directory, ignore_errors=True)
+            temp_directories.remove(self._ca_directory)
             self._ca_directory = None
 
     # Probe

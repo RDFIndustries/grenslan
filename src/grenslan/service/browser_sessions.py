@@ -2279,6 +2279,9 @@ class BrowserSessionStore:
             if pause is None or remaining - pause < reserve:
                 # No room to reload before the deadline: the page observed is the answer.
                 break
+            # A reload is a retry of the call's, from the retries its requests share (AD-412).
+            if not budget.take_retry():
+                break
             if await self._pause(invocation, pause):
                 outcome, issue = stopped(invocation.cancellation.reason)
                 return unobserved(outcome, (issue,))

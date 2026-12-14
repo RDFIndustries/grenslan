@@ -44,7 +44,9 @@ Anti-goals, which would make this a failure even if it worked:
 
 ### E1. Admission control
 
-An `Admission` component in the service layer bounds *work* invocations. These are calls to tools that reach providers, which in this milestone means `web_search` and `image_search`, sync or async. Lightweight tools (`capabilities_get`, `operation_status`, `operation_results`, `operation_cancel`) are not queued behind work. They are bounded only by the existing request size and argument limits, so resource-intensive work cannot starve them (AD-410).
+An `Admission` component in the service layer bounds *work* invocations. These are calls to tools that reach providers or browsers: the search tools, `web_open`, `web_traverse` and the browser tools, sync or async, and artifact transfers. Lightweight tools (`capabilities_get`, `operation_status`, `operation_results`, `operation_cancel`) are not queued behind work. They are bounded only by the existing request size and argument limits, so resource-intensive work cannot starve them (AD-410).
+
+Work is light or heavy. Heavy work fetches, renders or traverses pages: `web_open`, `web_traverse`, `web_search` with `retrieve`, and the browser tools other than `browser_session_close`. It may hold at most `limits.max_concurrency - reserved_light` slots, so `reserved_light` slots are always left to light work, such as searches without `retrieve` (T-442). A heavy entry waiting for a heavy slot does not hold up the light entries behind it in the queue. Browser sessions keep their own `max_sessions` bound, refused at once with `resource_limit` when full.
 
 Limits:
 
@@ -54,6 +56,7 @@ The remaining limits come from the new required `execution` section of the servi
 
 - `max_concurrent_per_application`: the same, per application namespace.
 - `max_waiting`: invocations allowed to wait for a slot, across all applications. A synchronous call waits at most `max_wait_ms`, and never past its own deadline.
+- `reserved_light` (optional): running slots kept for light work. Omitted, it is a quarter of `limits.max_concurrency`, at least one, and never all of them; 0 turns the reserve off. It must be below `limits.max_concurrency`.
 
 A call that cannot be admitted fails at once with `rate_limited`, `retryable: true` and a `retry_after_ms` estimate. REST answers 429 with a `Retry-After` header in whole seconds, rounded up. MCP returns the same envelope as an error tool result. Slots are released in a `finally` block, so a canceled or failed invocation always frees its slot. An async operation takes a slot only while it runs. Queued operations live in the operation store (E3) and are bounded there; they do not count against `max_waiting`.
 
@@ -165,6 +168,8 @@ Grenslan handles `SIGTERM` itself, before uvicorn. The runner already installs i
 4. Grenslan then sets `server.should_exit`. uvicorn's `timeout_graceful_shutdown` is set to `cancel_grace_ms`, as a bound on closing connections that are still writing, and the lifespan shutdown stops the providers as it does today. (Builder's call, recorded for review.)
 
 Nothing is persisted. After a restart, every earlier operation ID is unknown and reads as `not_found`, so a reference becomes unavailable rather than completed (AD-414, TC-046). No work is replayed.
+
+Temporary data does not survive a restart either (T-436). Each request's staging directory, bundled SearXNG's runtime directory and each browser worker's directory has a record of its owning process beside it (`<name>.owner`). The first time a process makes a directory of one of these kinds under a root, it removes that kind's directories there whose owner no longer exists, so what a crashed service left is cleared when its successor next stages, starts SearXNG or starts a browser. Retained artifacts follow their own rule (the store removes dead processes' directories at startup). If the service dies without stopping bundled SearXNG, the confinement launcher is signaled by the kernel and kills its process group, so SearXNG does not outlive it.
 
 ### E8. Configuration
 
