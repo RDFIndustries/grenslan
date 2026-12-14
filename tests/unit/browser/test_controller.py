@@ -66,6 +66,7 @@ from grenslan.browser.write_guard import Refusal
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
     BrowserController,
+    BrowserPersona,
     BrowserProfile,
     BrowserSessionRequest,
     ElementFacts,
@@ -301,6 +302,16 @@ def test_the_controller_identifies_itself_and_the_engines_it_drives() -> None:
     )
     controller: BrowserController = controller_for()
     assert controller is not None
+
+
+def test_a_persona_profile_leaves_language_and_time_zone_to_the_engine() -> None:
+    persona = BrowserProfile(
+        "persona", "chromium", (1280, 800), locale="de-DE", timezone="UTC", persona=BrowserPersona(1001, "windows")
+    )
+    options = context_options(persona)
+    assert "locale" not in options
+    assert "timezone_id" not in options
+    assert options["viewport"] == {"width": 1280, "height": 800}
 
 
 def test_context_options_carry_exactly_the_profile_s_set_properties() -> None:

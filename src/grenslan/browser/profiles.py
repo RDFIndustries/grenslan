@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from grenslan.providers.contract import BrowserProfile
+from grenslan.providers.contract import BrowserPersona, BrowserProfile
 
 # A Chromium user agent for Linux x86_64. Its version is either the reduced ``<major>.0.0.0`` or the
 # engine's full version, which the headless shell reports in its own user agent.
@@ -38,6 +38,7 @@ def _size(value: Mapping[str, Any]) -> tuple[int, int]:
 def profile_from_config(profile_id: str, data: Mapping[str, Any]) -> BrowserProfile:
     """Build a profile from its validated configuration entry."""
     screen = data.get("screen")
+    persona = data.get("persona")
     return BrowserProfile(
         profile_id=profile_id,
         engine=data["engine"],
@@ -47,7 +48,25 @@ def profile_from_config(profile_id: str, data: Mapping[str, Any]) -> BrowserProf
         locale=data.get("locale"),
         timezone=data.get("timezone"),
         device_scale_factor=data.get("device_scale_factor"),
+        persona=None if persona is None else BrowserPersona(int(persona["seed"]), persona.get("platform", "linux")),
     )
+
+
+def persona_arguments(profile: BrowserProfile) -> tuple[str, ...]:
+    """The engine switches that apply a profile's persona, or none for a profile without one.
+
+    A persona's language and time zone are the engine's to apply, so the profile's ``timezone`` and ``locale``
+    become switches here rather than browser-context overrides.
+    """
+    persona = profile.persona
+    if persona is None:
+        return ()
+    switches = [f"--fingerprint={persona.seed}", f"--fingerprint-platform={persona.platform}"]
+    if profile.timezone is not None:
+        switches.append(f"--timezone={profile.timezone}")
+    if profile.locale is not None:
+        switches.append(f"--accept-lang={profile.locale}")
+    return tuple(switches)
 
 
 def select_profile(

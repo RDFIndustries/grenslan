@@ -360,9 +360,10 @@ def context_options(profile: BrowserProfile) -> dict[str, object]:
         options["device_scale_factor"] = profile.device_scale_factor
     if profile.user_agent is not None:
         options["user_agent"] = profile.user_agent
-    if profile.locale is not None:
+    # A persona's language and time zone are applied by the engine (``persona_arguments``), not overridden here.
+    if profile.locale is not None and profile.persona is None:
         options["locale"] = profile.locale
-    if profile.timezone is not None:
+    if profile.timezone is not None and profile.persona is None:
         options["timezone_id"] = profile.timezone
     return options
 

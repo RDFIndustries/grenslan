@@ -8,11 +8,13 @@ from grenslan.browser.profiles import (
     ObservedIdentity,
     ProfileNotAllowed,
     identity_problem,
+    persona_arguments,
     profile_from_config,
     select_profile,
     user_agent_problem,
 )
-from grenslan.providers.contract import BrowserProfile
+from grenslan.browser.worker import WorkerSettings
+from grenslan.providers.contract import BrowserPersona, BrowserProfile
 
 CHROME_141 = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
 GOOD_BRANDS = (("Chromium", "141"), ("Not.A/Brand", "99"))
@@ -126,3 +128,63 @@ def test_profile_from_full_config_entry() -> None:
 def test_profile_from_minimal_config_entry() -> None:
     profile = profile_from_config("min", {"engine": "chromium", "viewport": {"width": 800, "height": 600}})
     assert profile == BrowserProfile("min", "chromium", (800, 600))
+
+
+WINDOWS_PERSONA = BrowserProfile(
+    "win",
+    "chromium",
+    (1280, 800),
+    locale="de-DE",
+    timezone="America/New_York",
+    persona=BrowserPersona(1001, "windows"),
+)
+
+
+def test_a_persona_profile_becomes_engine_switches() -> None:
+    switches = persona_arguments(WINDOWS_PERSONA)
+    assert switches == (
+        "--fingerprint=1001",
+        "--fingerprint-platform=windows",
+        "--timezone=America/New_York",
+        "--accept-lang=de-DE",
+    )
+    # The worker accepts every switch a persona produces.
+    assert WorkerSettings(trust_anchors=(), extra_arguments=switches).extra_arguments == switches
+
+
+def test_a_persona_without_language_or_time_zone_names_only_seed_and_platform() -> None:
+    profile = BrowserProfile("plain", "chromium", (800, 600), persona=BrowserPersona(7))
+    assert persona_arguments(profile) == ("--fingerprint=7", "--fingerprint-platform=linux")
+
+
+def test_a_profile_without_a_persona_has_no_switches() -> None:
+    assert persona_arguments(BrowserProfile("x", "chromium", (800, 600), locale="de-DE", timezone="UTC")) == ()
+
+
+def test_profile_from_config_reads_the_persona() -> None:
+    profile = profile_from_config("p", {"engine": "chromium", "viewport": {"width": 800, "height": 600},
+                                        "persona": {"seed": 42}})  # fmt: skip
+    assert profile.persona == BrowserPersona(42, "linux")
+    windows = profile_from_config(
+        "w", {"engine": "chromium", "viewport": {"width": 800, "height": 600},
+              "persona": {"seed": 42, "platform": "windows"}}
+    )  # fmt: skip
+    assert windows.persona == BrowserPersona(42, "windows")
+    assert profile_from_config("n", {"engine": "chromium", "viewport": {"width": 8, "height": 6}}).persona is None
+
+
+@pytest.mark.parametrize("seed", [0, -1, 2_147_483_648])
+def test_a_persona_seed_out_of_range_is_refused(seed: int) -> None:
+    with pytest.raises(ValueError, match="seed"):
+        BrowserPersona(seed)
+
+
+def test_an_unknown_persona_platform_is_refused() -> None:
+    with pytest.raises(ValueError, match="platform"):
+        BrowserPersona(1, "android")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("field", [{"user_agent": CHROME_141}, {"screen": (1920, 1080)}, {"device_scale_factor": 2.0}])
+def test_a_persona_profile_may_not_set_what_the_persona_decides(field: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match="persona"):
+        BrowserProfile("p", "chromium", (800, 600), persona=BrowserPersona(1), **field)  # type: ignore[arg-type]
