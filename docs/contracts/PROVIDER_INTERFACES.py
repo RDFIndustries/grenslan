@@ -480,6 +480,12 @@ class RetrievalProvider(Provider, Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class BrowserPersona:
+    seed: int
+    platform: Literal["windows", "macos", "linux"] = "linux"
+
+
+@dataclass(frozen=True, slots=True)
 class BrowserProfile:
     profile_id: Identifier
     engine: Identifier
@@ -489,6 +495,7 @@ class BrowserProfile:
     locale: str | None = None
     timezone: str | None = None
     device_scale_factor: float | None = None
+    persona: BrowserPersona | None = None
 
 
 @dataclass(frozen=True, slots=True)
