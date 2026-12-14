@@ -32,7 +32,6 @@ import asyncio
 import contextlib
 import json
 import os
-import shutil
 import ssl
 import sys
 import tempfile
@@ -48,6 +47,7 @@ from network_fixtures import Sentinel, sentinel
 from outbound_fixtures import FixtureServer, StaticResolver, add_redirect, fixture_server, plain_fixture_server
 from playwright.async_api import Error
 
+from grenslan import temp_directories
 from grenslan.browser.worker import RELAY_PORT, WorkerSettings
 from grenslan.network.policy import NetworkPolicy
 
@@ -470,7 +470,7 @@ def test_raw_sockets_from_the_confined_namespace_are_unreachable() -> None:
                 command = [sys.executable, "-m", "grenslan.workers.confine", *arguments]
                 confined = await run_probe([*command, "--", sys.executable, "-c", PROBE, json.dumps(targets)])
             finally:
-                shutil.rmtree(probe.directory, ignore_errors=True)
+                temp_directories.remove(probe.directory)
         return {"unconfined": unconfined, "contacted": contacted, "confined": confined}
 
     result = in_lab(scenario)

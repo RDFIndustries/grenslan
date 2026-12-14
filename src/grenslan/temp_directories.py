@@ -38,8 +38,10 @@ _swept: set[tuple[Path, str]] = set()
 def make(prefix: str, root: Path | None = None, suffix: str | None = None) -> Path:
     """Make an owner-only directory ``<prefix>-<suffix>`` under ``root`` (the system temporary directory).
 
-    ``suffix`` is 8 to 16 lowercase hex digits, 8 random ones when not given.
+    ``suffix`` is 8 to 16 lowercase hex digits, 8 random ones when not given. A random name already taken is
+    chosen again; a given one raises ``FileExistsError``.
     """
+    chosen = suffix is not None
     if suffix is None:
         suffix = secrets.token_hex(4)
     if re.fullmatch(r"[0-9a-f]{8,16}", suffix) is None:
@@ -56,6 +58,8 @@ def make(prefix: str, root: Path | None = None, suffix: str | None = None) -> Pa
         try:
             descriptor = os.open(_record(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         except FileExistsError:
+            if chosen:
+                raise  # the caller named this directory: it is not renamed behind the caller's back
             suffix = secrets.token_hex(4)
             continue
         with os.fdopen(descriptor, "w", encoding="ascii") as record:

@@ -22,7 +22,6 @@ import contextlib
 import json
 import os
 import secrets
-import shutil
 import signal
 import stat
 import subprocess
@@ -39,6 +38,7 @@ from netns_fixtures import run_in_namespace
 from outbound_fixtures import FixtureServer, StaticResolver, fixture_server
 from playwright.async_api import Browser, Error, async_playwright
 
+from grenslan import temp_directories
 from grenslan.browser import worker as worker_module
 from grenslan.browser.sandbox import BROWSER_EXECUTABLE, ProcessInfo, read_processes, sandbox_problems
 from grenslan.browser.worker import (
@@ -579,7 +579,7 @@ def test_worker_view_has_no_outside_processes() -> None:
                     subprocess.run, command, capture_output=True, text=True, timeout=60, check=False
                 )
             finally:
-                shutil.rmtree(probe.directory, ignore_errors=True)
+                temp_directories.remove(probe.directory)
             await page.close()
         assert completed.returncode == 0, completed.stderr
         view = json.loads(completed.stdout)
