@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from test_browser_provider import Lab, in_lab
 from test_interact_tool import elements, interact
-from test_real_browser_sessions import APP_A, OBSERVED_PAGE, PRINCIPAL, Service, invocation, service
+from test_real_browser_sessions import APP_A, APP_B, OBSERVED_PAGE, PRINCIPAL, Service, invocation, service
 
 from grenslan.service.browser_tools import BrowserScreenshotHandler
 
@@ -48,6 +48,7 @@ async def opened(lab: Lab, running: Service) -> tuple[str, str, dict[str, str]]:
     return session_id, page_state, ids
 
 
+@pytest.mark.gate("R-G19")
 def test_artifact_get_returns_the_screenshots_exact_bytes_and_digest() -> None:
     async def scenario(lab: Lab) -> dict[str, Any]:
         async with service(lab, navigable=True) as running:
@@ -88,6 +89,7 @@ def test_artifact_get_returns_the_screenshots_exact_bytes_and_digest() -> None:
     assert png_size(result["fetched"]["region"]["data"]) == (64, 32)
 
 
+@pytest.mark.gate("R-G19")
 def test_a_text_only_client_gets_a_reference_and_no_image_bytes() -> None:
     async def scenario(lab: Lab) -> dict[str, Any]:
         async with service(lab, navigable=True) as running:
@@ -100,6 +102,31 @@ def test_a_text_only_client_gets_a_reference_and_no_image_bytes() -> None:
     assert shot["status"] == "completed", shot
     assert set(shot["result"]) == {"page", "artifact"}
     assert len(json.dumps(shot)) < 4096
+
+
+@pytest.mark.gate("R-G06", "R-G11")
+def test_another_application_cannot_read_a_screenshot() -> None:
+    """A screenshot one application captured is ``not_found`` to another application's ``artifact_get``,
+    with the same answer as an unknown artifact, and stays readable to its own."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        async with service(lab, navigable=True) as running:
+            session_id, page_state, _ = await opened(lab, running)
+            shot = await shoot(running, session_id, page_state)
+            uri = shot["result"]["artifact"]["uri"]
+            other = await running.artifact_bytes(APP_B, uri)
+            unknown = await running.artifact_bytes(APP_B, uri[:-4] + "0000")
+            own = await running.artifact_bytes(APP_A, uri)
+            await running.close(APP_A, session_id)
+            return {"other": other, "unknown": unknown, "own": own, "digest": shot["result"]["artifact"]["sha256"]}
+
+    result = in_lab(scenario)
+    assert result["other"]["status"] == "failed"
+    assert result["other"]["data"] is None
+    assert [issue["code"] for issue in result["other"]["issues"]] == ["not_found"]
+    assert result["other"]["issues"] == result["unknown"]["issues"]
+    assert result["own"]["status"] == "completed"
+    assert hashlib.sha256(result["own"]["data"]).hexdigest() == result["digest"]
 
 
 def test_inline_delivery_is_the_same_png() -> None:

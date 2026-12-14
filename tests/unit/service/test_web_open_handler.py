@@ -474,6 +474,7 @@ async def test_status_completed_partial_failed(tmp_path: Path) -> None:
         assert [issue.item_index for issue in none.issues] == [0, 1]
 
 
+@pytest.mark.gate("R-G19")
 async def test_budget_shared_across_items_and_escalations(tmp_path: Path) -> None:
     async with rig(tmp_path, retrieval={"batch_concurrency": 1}) as r:
         r.site.pages[SHELL_URL] = Page(SHELL)
@@ -1106,6 +1107,7 @@ async def test_unavailable_freshness_fails_every_route_without_activity(
         assert outcome.status is Status.FAILED
 
 
+@pytest.mark.gate("R-G19")
 async def test_cancel_mid_fetch_and_mid_escalation_leaves_nothing_behind(tmp_path: Path) -> None:
     async with rig(tmp_path, retrieval={"batch_concurrency": 2}) as r:
         held = "https://example.org/held"
