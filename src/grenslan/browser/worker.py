@@ -394,6 +394,7 @@ class BrowserWorker:
         driver = playwright_driver()
         browsers = _browsers_path()
         arguments = self.confinement_arguments()
+        await temp_directories.sweep("grenslan-browser", self.directory.parent)
         self.create_directory()
         await self._before_deadline(deadline, self._build_trust_store(self.directory / NSS_DATABASE), "trust store")
         await self._start_proxy(self.directory / "egress.sock")

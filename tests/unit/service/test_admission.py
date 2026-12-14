@@ -267,6 +267,9 @@ def test_the_reserve_must_leave_a_slot_for_heavy_work() -> None:
         ("browser_session_close", {}, False),
         ("artifact_get", {}, False),
         ("operation_status", {}, False),
+        ("document_open", {}, True),
+        ("source_verify", {}, True),
+        ("a_tool_not_yet_known", {}, True),
     ],
 )
 def test_which_calls_are_heavy(tool: str, arguments: dict[str, object], heavy: bool) -> None:

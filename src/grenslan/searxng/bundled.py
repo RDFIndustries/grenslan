@@ -147,6 +147,7 @@ class BundledSearxng:
                     f"the SearXNG installation at {settings.install_prefix} is not the expected build "
                     f"(commit {recorded or 'unknown'}, expected {settings.expected_commit})"
                 )
+        await temp_directories.sweep("grenslan-searxng", settings.runtime_parent)
         runtime = temp_directories.make("grenslan-searxng", settings.runtime_parent)
         self._runtime = runtime
         try:

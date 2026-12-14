@@ -10,7 +10,7 @@ application is under its own limit, so an application at its limit never
 holds up the others, and neither kind of entry can starve the other.
 
 Each call is light or heavy (:func:`is_heavy`). Heavy calls, the ones that
-fetch, render or traverse pages, hold at most ``max_concurrent -
+fetch, render, traverse or process content, hold at most ``max_concurrent -
 reserved_light`` slots, so ``reserved_light`` slots are always left to light
 work such as searches: resource-intensive work cannot starve lightweight
 research (AD-410, T-442). A heavy entry waiting for a heavy slot does not hold
@@ -40,23 +40,27 @@ _RECENT_HOLDS = 32
 
 Release = Callable[[], None]
 
-# The tools whose calls fetch, render or traverse pages. Closing a browser session frees capacity and stays light.
-HEAVY_TOOLS = frozenset(
+# The tools whose calls only search, read what the service already holds, or free capacity. Every other tool is
+# heavy, so a tool that fetches, renders or processes content is heavy without being listed.
+LIGHT_TOOLS = frozenset(
     {
-        "web_open",
-        "web_traverse",
-        "browser_session_create",
-        "browser_navigate",
-        "browser_observe",
-        "browser_interact",
-        "browser_screenshot",
+        "web_search",
+        "image_search",
+        "browser_session_close",
+        "artifact_get",
+        "artifact_release",
+        "operation_status",
+        "operation_results",
+        "operation_cancel",
+        "capabilities_get",
     }
 )
 
 
 def is_heavy(tool: str, arguments: Mapping[str, Any]) -> bool:
-    """Whether a call of ``tool`` with ``arguments`` is heavy work: a heavy tool, or a search that retrieves pages."""
-    return tool in HEAVY_TOOLS or (tool == "web_search" and arguments.get("retrieve") is not None)
+    """Whether a call of ``tool`` with ``arguments`` is heavy work: any tool not listed light, or a search that
+    retrieves pages."""
+    return tool not in LIGHT_TOOLS or (tool == "web_search" and arguments.get("retrieve") is not None)
 
 
 class AdmissionRefused(Exception):

@@ -445,31 +445,38 @@ async def _run(command: Sequence[str], relay_port: int, egress: str, control: tu
     """Serve the relays and run the command; return its status.
 
     SIGTERM and SIGINT are passed to the command. When the process that
-    started the launcher dies, the kernel sends the launcher SIGTERM
+    started the launcher dies, the kernel sends the launcher SIGUSR1
     (``PR_SET_PDEATHSIG``), and the launcher then kills the command, and its
     whole process group when it leads one of its own (as bundled SearXNG's
     does), descendants included, since nothing is left to stop them: a
-    command that ignores SIGTERM must not outlive the service.
+    command that ignores SIGTERM must not outlive the service. The kernel
+    also sends that signal when only the thread that started the launcher
+    exits, so the launcher acts on it only once its parent has changed.
     """
     parent = os.getppid()
     servers = await _start_servers(relay_port, egress, control)
     child = await asyncio.create_subprocess_exec(*command)
     loop = asyncio.get_running_loop()
 
+    def orphaned() -> None:
+        if os.getppid() == parent:
+            return  # only the thread that started the launcher exited
+        if os.getpgrp() == os.getpid():
+            os.killpg(os.getpgrp(), signal.SIGKILL)  # a group of its own: only what it started is in it
+        child.kill()
+
     def stop(number: signal.Signals) -> None:
         if os.getppid() != parent:
-            if os.getpgrp() == os.getpid():
-                os.killpg(os.getpgrp(), signal.SIGKILL)  # a group of its own: only what it started is in it
-            child.kill()
+            orphaned()
         child.send_signal(number)
 
     for number in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(number, stop, number)
+    loop.add_signal_handler(signal.SIGUSR1, orphaned)
     libc = ctypes.CDLL(None, use_errno=True)
-    if libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0) != 0:
+    if libc.prctl(PR_SET_PDEATHSIG, signal.SIGUSR1, 0, 0, 0) != 0:
         raise ConfinementError(f"prctl PR_SET_PDEATHSIG: {os.strerror(ctypes.get_errno())}")
-    if os.getppid() != parent:
-        stop(signal.SIGTERM)  # the parent died before the signal was asked for
+    orphaned()  # the parent may have died before the signal was asked for
     try:
         return await child.wait()
     finally:

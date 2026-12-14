@@ -62,6 +62,7 @@ class RequestStaging:
     async def __aenter__(self) -> RequestStaging:
         if self._directory is not None or self._closed:
             raise RuntimeError("a request staging is opened once")
+        await temp_directories.sweep("grenslan-staging", self._root)
         directory = temp_directories.make("grenslan-staging", self._root)
         self._directory = directory
         return self

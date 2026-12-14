@@ -266,6 +266,8 @@ class BrowserProvider:
         )
 
     async def initialize(self, context: LifecycleContext) -> ProviderResult[Health]:
+        if self._read_private_ca is not None:
+            await temp_directories.sweep("grenslan-browser-ca")
         self._health = self._trust_private_ca() or await self._probe(context)
         if self._health.state != "ready":
             return ProviderResult("failed", self._health, self._health.issues)
