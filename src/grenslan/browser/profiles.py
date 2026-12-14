@@ -113,6 +113,11 @@ class ObservedIdentity:
     brands: tuple[tuple[str, str], ...]
     platform: str
     mobile: bool
+    navigator_platform: str = ""
+    languages: tuple[str, ...] = ()
+    time_zone: str = ""
+    # Whether a dedicated worker of the page reported the same identity; None when it was not read.
+    worker_agrees: bool | None = None
 
 
 def identity_problem(expected_user_agent: str, observed: ObservedIdentity) -> str | None:
@@ -132,4 +137,55 @@ def identity_problem(expected_user_agent: str, observed: ObservedIdentity) -> st
     headless_brand = any(name == "HeadlessChrome" for name, _ in observed.brands)
     if headless_brand != (match.group(1) == "HeadlessChrome"):
         return "the HeadlessChrome brand disagrees with the user agent's product token"
+    return None
+
+
+# What each persona platform shows: the user agent's platform token, userAgentData.platform and navigator.platform.
+PERSONA_PLATFORMS = {
+    "windows": ("Windows NT 10.0; Win64; x64", "Windows", "Win32"),
+    "macos": ("Macintosh; Intel Mac OS X 10_15_7", "macOS", "MacIntel"),
+    "linux": ("X11; Linux x86_64", "Linux", "Linux x86_64"),
+}
+
+PERSONA_USER_AGENT = re.compile(
+    r"^Mozilla/5\.0 \((?P<platform>[^)]+)\) AppleWebKit/537\.36 \(KHTML, like Gecko\) "
+    r"Chrome/(?P<major>\d+)\.\d+\.\d+\.\d+ Safari/537\.36$"
+)
+
+
+def persona_identity_problem(profile: BrowserProfile, observed: ObservedIdentity, engine_version: str) -> str | None:
+    """Explain how a persona profile's observed identity contradicts what the profile claims, or return None.
+
+    The persona decides the user agent, so it is checked for the claimed platform and the engine's major version;
+    the engine's patch version need not appear, since a persona may report another patch of the same major.
+    """
+    if profile.persona is None:
+        raise ValueError("the profile has no persona")
+    token, ua_data_platform, navigator_platform = PERSONA_PLATFORMS[profile.persona.platform]
+    major = _major(engine_version)
+    match = PERSONA_USER_AGENT.match(observed.user_agent)
+    if match is None:
+        return "the user agent is not a Chrome user agent"
+    if match.group("platform") != token:
+        return f"the user agent's platform is {match.group('platform')!r}, not {token!r}"
+    if match.group("major") != major:
+        return f"the user agent claims Chrome {match.group('major')} but the engine is {major}"
+    if observed.platform != ua_data_platform:
+        return f"userAgentData.platform is {observed.platform!r}, not {ua_data_platform!r}"
+    if observed.navigator_platform != navigator_platform:
+        return f"navigator.platform is {observed.navigator_platform!r}, not {navigator_platform!r}"
+    if observed.mobile:
+        return "userAgentData.mobile is true"
+    if any(name == "HeadlessChrome" for name, _ in observed.brands):
+        return "a userAgentData brand is HeadlessChrome"
+    if not any(_major(version) == major for _, version in observed.brands):
+        return f"no userAgentData brand carries major version {major}"
+    if profile.locale is not None and (
+        not observed.languages or observed.languages[0].lower() != profile.locale.lower()
+    ):
+        return f"the first language is not the profile's {profile.locale}"
+    if profile.timezone is not None and observed.time_zone != profile.timezone:
+        return f"the time zone is {observed.time_zone!r}, not the profile's {profile.timezone!r}"
+    if observed.worker_agrees is not True:
+        return "a dedicated worker did not report the same identity as the page"
     return None

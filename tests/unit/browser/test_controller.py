@@ -407,15 +407,25 @@ def test_the_context_close_bound_is_the_worker_close_bound() -> None:
     assert controller_for().close_seconds == CLOSE_SECONDS
 
 
-async def test_identity_reads_the_client_hints_of_a_real_page_and_closes_it() -> None:
-    hints: dict[str, Any] = {
+def identity_reading(**worker_changes: Any) -> dict[str, Any]:
+    """What the identity script returns: a page's reading and, unless ``worker`` is given, an identical worker's."""
+    page: dict[str, Any] = {
         "ua": HEADLESS_UA,
         "data": {
             "brands": [{"brand": "HeadlessChrome", "version": "141"}, {"brand": "Not;A=Brand", "version": "99"}],
             "platform": "Linux",
             "mobile": False,
         },
+        "navigator_platform": "Linux x86_64",
+        "languages": ["en-US"],
+        "time_zone": "UTC",
     }
+    worker = worker_changes.pop("worker", {**page, **worker_changes})
+    return {**page, "worker": worker}
+
+
+async def test_identity_reads_the_client_hints_of_a_real_page_and_closes_it() -> None:
+    hints = identity_reading()
     browser = FakeBrowser(hints)
     controller = controller_for(h1=browser)
     await controller.attach(EngineHandle("h1"), request(), CONTEXT)
@@ -427,6 +437,10 @@ async def test_identity_reads_the_client_hints_of_a_real_page_and_closes_it() ->
         brands=(("HeadlessChrome", "141"), ("Not;A=Brand", "99")),
         platform="Linux",
         mobile=False,
+        navigator_platform="Linux x86_64",
+        languages=("en-US",),
+        time_zone="UTC",
+        worker_agrees=True,
     )
     page = browser.contexts[0].pages[0]
     # navigator.userAgentData exists only in a secure context, so the page is an https one served by the browser.
@@ -442,10 +456,24 @@ async def test_identity_reads_the_client_hints_of_a_real_page_and_closes_it() ->
 
 
 async def test_identity_without_client_hints_reports_nothing_rather_than_inventing_values() -> None:
-    browser = FakeBrowser({"ua": "Mozilla/5.0 test", "data": None})
+    reading = {"ua": "Mozilla/5.0 test", "data": None, "navigator_platform": "", "languages": [], "time_zone": ""}
+    browser = FakeBrowser({**reading, "worker": None})
     controller = controller_for(h1=browser)
     await controller.attach(EngineHandle("h1"), request(), CONTEXT)
     assert await controller.identity("h1") == ObservedIdentity("Mozilla/5.0 test", (), "", False)
+
+
+@pytest.mark.parametrize(
+    ("worker_changes", "agrees"),
+    [({"time_zone": "Europe/Berlin"}, False), ({"navigator_platform": "Win32"}, False), ({"worker": None}, None)],
+)
+async def test_identity_says_whether_a_dedicated_worker_reports_the_same(
+    worker_changes: dict[str, Any], agrees: bool | None
+) -> None:
+    browser = FakeBrowser(identity_reading(**worker_changes))
+    controller = controller_for(h1=browser)
+    await controller.attach(EngineHandle("h1"), request(), CONTEXT)
+    assert (await controller.identity("h1")).worker_agrees is agrees
 
 
 async def test_identity_closes_the_page_when_the_evaluation_fails() -> None:

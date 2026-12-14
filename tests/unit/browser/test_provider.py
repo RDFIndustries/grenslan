@@ -751,7 +751,14 @@ class StubPage:
 
     async def evaluate(self, script: str) -> object:
         brands = [{"brand": "Chromium", "version": "141"}, {"brand": "HeadlessChrome", "version": "141"}]
-        return {"ua": HEADLESS_UA, "data": {"brands": brands, "platform": "Linux", "mobile": False}}
+        reading = {
+            "ua": HEADLESS_UA,
+            "data": {"brands": brands, "platform": "Linux", "mobile": False},
+            "navigator_platform": "Linux x86_64",
+            "languages": ["en-US"],
+            "time_zone": "UTC",
+        }
+        return {**reading, "worker": dict(reading)}
 
     async def close(self) -> None:
         pass
