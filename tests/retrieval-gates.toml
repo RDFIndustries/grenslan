@@ -1591,8 +1591,24 @@ title = "Independent authorized MCP and REST consumers retrieve equivalent contr
 t_refs = ["T-385 (portion)", "T-386", "T-450 (portion)", "T-481–484", "T-494–500"]
 
 [[R-G24.negative]]
+test = "tests/integration/browser/test_independent_retrieval.py::test_each_delivery_path_returns_the_captured_bytes"
+asserts = "another application's artifact_get answers not_found, its HTTPS GET of the download URL answers 404 without the bytes, and its MCP resources/read fails"
+
+[[R-G24.negative]]
+test = "tests/integration/browser/test_independent_retrieval.py::test_a_batch_uses_the_controls_of_single_requests"
+asserts = "a web_open batch over retrieval.max_batch_urls answers invalid_request over REST and MCP and fetches nothing"
+
+[[R-G24.negative]]
+test = "tests/integration/browser/test_independent_retrieval.py::test_only_implemented_configured_and_permitted_tools_are_listed"
+asserts = "no deferred tool and no tool outside the caller's permissions is listed over MCP, and no deferred tool is reported enabled"
+
+[[R-G24.negative]]
+test = "tests/integration/browser/test_independent_retrieval.py::test_retrieval_tools_are_refused_over_plaintext_and_legacy_transport"
+asserts = "a web_open over plaintext HTTP gets no HTTP 200 or envelope, a legacy MCP initialize answers 400 without a session, a client without the service CA fails certificate verification, and the fixture origin receives no request"
+
+[[R-G24.negative]]
 test = "tests/integration/ingress/test_browser_sessions_http.py::test_browser_tools_are_listed_only_when_a_browser_provider_is_configured"
-asserts = "the browser session tools are not listed without a browser provider, and the permitted but unimplemented browser_navigate is never listed"
+asserts = "the browser session tools are not listed without a browser provider, and browser_navigate is not listed while the configured provider does not declare navigation"
 
 [[R-G24.negative]]
 test = "tests/integration/ingress/test_browser_sessions_http.py::test_create_without_a_browser_provider_is_refused_as_unavailable"
@@ -1605,26 +1621,6 @@ asserts = "a tool that no enabled provider serves is left out of the exposed too
 [[R-G24.negative]]
 test = "tests/integration/ingress/test_browser_sessions_http.py::test_browser_observe_is_listed_with_an_observing_provider"
 asserts = "browser_observe is not listed and reports disabled without an observing browser provider, and is listed enabled with the observation note when one is configured"
-
-[[R-G24.unverified]]
-ref = "T-385 (portion)"
-reason = "equivalent MCP and REST retrieval of controlled fixture evidence needs web_open (R08); the SDK and CLI are PRP-006-INTEGRATION"
-
-[[R-G24.unverified]]
-ref = "T-386"
-reason = "discovery of supported, disabled and unavailable browser session tools is shown; batch controls equal to atomic requests need web_open batches (R08)"
-
-[[R-G24.unverified]]
-ref = "T-450 (portion)"
-reason = "independent clients that search, open, find and download need web_open, browser navigation and artifact delivery (R05.2, R06/R07, R08)"
-
-[[R-G24.unverified]]
-ref = "T-481–484"
-reason = "MCP and REST equivalence of research capabilities needs the retrieval tools (R05.2, R08); only browser session create and close are proven here"
-
-[[R-G24.unverified]]
-ref = "T-494–500"
-reason = "ordinary research without optional components (T-494) and third-party integration through public contracts (T-495) are shown end to end at integration (R10); resource URIs for large documents and their independent inspection need artifact delivery (R07); the end-to-end HTTPS and legacy-transport regressions for retrieval tools run at integration (R10)"
 
 [R-G25]
 title = "One service-wide resolver configuration applies on the direct client, the bundled SearXNG egress proxy and a browser worker: a DNS-over-HTTPS or DNS-over-TLS default leaves a plain-DNS sentinel untouched; routed internal names reach only their route's resolver and fail closed when it is down, with no query to any other resolver; a plain-DNS route to a public address is refused at configuration load; a resolver identity failure fails the lookup; a private answer is denied unless the destination allows private addresses; without configuration the system resolver is used"
