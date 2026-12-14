@@ -10,27 +10,33 @@ Developed by RDF Industries, Inc., Grenslan takes its name from the Old Norse wo
 
 ## Project status
 
-Grenslan is in development. The foundational v0.1 architecture is adopted as **Revision 28, Documentation Checkpoint 027**. The capabilities described below are the intended v0.1 scope; only those listed in the next paragraph are implemented.
+Grenslan is in development. The foundational v0.1 architecture is adopted as **Revision 31**, with Tool Contract revision 21 and Provider Contract revision 18. The capabilities described below are the intended v0.1 scope; only those listed in the next paragraphs are implemented. Nothing is released.
 
-The first milestone (PRP-001, the foundation) is implemented and its 20 gate checks passed on 2026-11-29. It is awaiting maintainer review and is not released. What works today:
+The first milestone (PRP-001, the foundation) is implemented and its 20 gate checks pass. It provides:
 
 - `web_search` and `image_search`, through bundled SearXNG or an approved external SearXNG instance, plus specialized discovery from arXiv, Crossref, PubMed, OpenAlex and GitHub;
-- `capabilities_get`, and the operation tools `operation_status`, `operation_results` and `operation_cancel` for searches run asynchronously;
+- `capabilities_get`, and the operation tools `operation_status`, `operation_results` and `operation_cancel` for work run asynchronously;
 - MCP (Streamable HTTP, revision 2026-07-28) and REST, over HTTPS only, with static application credentials or OAuth access tokens.
 
-The second milestone (PRP-002, retrieval) is in progress and its gates are not all demonstrated. Implemented so far, each subject to the caller's permissions and the operator's configuration:
+The second milestone (PRP-002, retrieval) is implemented and handed off for review. Its full gate run passes every gate but one, R-G23, which waits on the deferred evaluation of an alternative browser, so the milestone is not yet demonstrated ([`RETRIEVAL-HANDOFF.md`](docs/implementation/RETRIEVAL-HANDOFF.md)). It adds, each subject to the caller's permissions and the operator's configuration:
 
-- `web_open`: one URL or a bounded batch over direct HTTP(S), or rendered in a transient confined Chromium session for a caller holding `browser_render`, with a published rule for when `route: auto` renders, and bot-detection challenges handled by the deployment's policy (refused by default);
+- `web_open`: one URL or a bounded batch over direct HTTP(S), or rendered in a transient confined Chromium session for a caller holding `browser_render`, with a published rule for when `route: auto` renders, bounded retries, a bounded retrieval cache, and bot-detection challenges handled by the deployment's policy (refused by default);
+- `web_traverse`, which follows a site's content links within its host under depth, page and destination limits, and `web_search` with `retrieve`, which acquires pages from its own results;
 - the browser session tools `browser_session_create`, `browser_navigate`, `browser_observe`, `browser_interact`, `browser_screenshot` and `browser_session_close`;
 - `artifact_get` and `artifact_release` for the originals, DOMs, screenshots and downloads these tools retain.
 
-The other 18 tools in the contract, including traversal, document processing, citation and verification, are not implemented yet; Grenslan reports them as unsupported. [`FOUNDATION-HANDOFF.md`](docs/implementation/FOUNDATION-HANDOFF.md) summarizes the milestone, [`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md) gives the status of each of the 139 acceptance criteria, and [`FOUNDATION-VALIDATION.md`](docs/implementation/FOUNDATION-VALIDATION.md) records how each part was validated.
+That makes 16 of the contract's 33 tools. The other 17, including page reading and link listing, document and image processing, citation and verification, are not implemented yet; Grenslan reports them as unsupported. The release image contains no browser: rendering and the browser session tools need the local browser image described under [Trying it](#trying-it). [`FOUNDATION-HANDOFF.md`](docs/implementation/FOUNDATION-HANDOFF.md) and [`RETRIEVAL-HANDOFF.md`](docs/implementation/RETRIEVAL-HANDOFF.md) summarize the milestones, [`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md) gives the status of each acceptance criterion, and [`FOUNDATION-VALIDATION.md`](docs/implementation/FOUNDATION-VALIDATION.md) and [`RETRIEVAL-VALIDATION.md`](docs/implementation/RETRIEVAL-VALIDATION.md) record how each part was validated.
 
 ### Known limitations
 
-- **Validated host:** the container is validated on one host only: Docker Engine 29.8.2 on WSL2, Linux x86_64. arm64, rootless Docker, and Windows and macOS Docker are untested.
-- **Ubuntu 23.10 and later:** bundled SearXNG is expected to be unavailable there, because of the AppArmor restriction on unprivileged user namespaces. It fails closed rather than running unconfined. This lasts until an AppArmor workaround is tested on an Ubuntu 24.04 host. An external SearXNG instance is not affected.
-- **Admission fairness:** limits apply per application, so users of one busy application can delay each other's searches. EXECUTION-DESIGN.md E1 gives sizing guidance.
+- **Validated host:** the containers are validated on one host only: Docker Engine 29.8.2 on WSL2, Linux x86-64. The seccomp rules are written for x86-64 and arm64, but arm64, rootless Docker, and Windows and macOS Docker are untested.
+- **Ubuntu 23.10 and later:** bundled SearXNG and browser workers are expected to be unavailable there, because of the AppArmor restriction on unprivileged user namespaces. They fail closed rather than running unconfined. The AppArmor profile in `docker/` has never been loaded on an AppArmor host. An external SearXNG instance is not affected.
+- **Browser image:** the browser binary is not yet cleared for redistribution, so the browser image may only be built and used locally, never published.
+- **Browser identity:** a browser profile can use only the engine's own user agent; alternative browsers are not evaluated.
+- **Render readiness:** a page whose content arrives after the chosen readiness point is answered `partial` with `complete: false`, never as complete.
+- **Formats:** retrieved pages and files are kept as originals; text extraction from HTML beyond a page's text, and PDF, image, OCR and Office processing, come in later milestones.
+- **Retry holds:** an origin held by a Retry-After is held in the service process's memory only, and a restart forgets it.
+- **Admission fairness:** limits apply per application, so users of one busy application can delay each other's work. Heavy work is bounded at admission; there is no end-to-end load test yet. EXECUTION-DESIGN.md E1 gives sizing guidance.
 - **Sample values:** the limits in the sample configuration are illustrative, not measured recommendations.
 
 ### Trying it
