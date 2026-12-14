@@ -28,6 +28,12 @@ python3 docker/seccomp.py --variant no-browser-sandbox --output "$VARIANT_PROFIL
 # Only tests, scripts and pyproject.toml are mounted, so modules that read other
 # repository files at import time cannot be collected here. They carry the
 # gates F-G01, F-G02, F-G16, F-G19 and F-G20, which scripts/check.sh runs.
+# Every gate with browser-marked tests. The host run below covers every gate.
+BROWSER_GATES=(
+    R-G03 R-G04 R-G05 R-G06 R-G07 R-G08 R-G09 R-G10 R-G11 R-G14 R-G15 R-G16 R-G17
+    R-G18 R-G19 R-G20 R-G21 R-G22 R-G23 R-G24 R-G25
+)
+
 IGNORED=(
     --ignore=tests/integration/gates/test_independent_client.py
     --ignore=tests/unit/contracts
@@ -56,7 +62,7 @@ RUN=(
     -v "$ROOT/evidence/browser:/results"
     -w /src
     grenslan:browser-test
-    pytest -p no:cacheprovider --gate=R-G03 --gate=R-G04 --gate=R-G08 --gate=R-G09 --gate=R-G10 --gate=R-G14 --gate=R-G15 --gate=R-G16 --gate=R-G17 --gate=R-G18 --gate=R-G20 --gate=R-G21 --gate=R-G22 --gate=R-G25 --run-slow -q
+    pytest -p no:cacheprovider "${BROWSER_GATES[@]/#/--gate=}" --run-slow -q
     --gate-results=/results/results.json "${IGNORED[@]}" "$@"
 )
 
@@ -117,11 +123,11 @@ for run in results results-no-browser-sandbox; do
     fi
 done
 
-# Merge both container runs' results with a host run of the same gates and write
-# the gate evidence report. The exit status is non-zero unless both container
+# Merge both container runs' results with a host run of every retrieval gate and
+# write the milestone's gate evidence report. The exit status is non-zero unless both container
 # runs passed and every gate was demonstrated (a gate left NOT RUN or BLOCKED is not).
 gate_status=0
-scripts/gate-evidence.sh --milestone retrieval --gate R-G03 --gate R-G04 --gate R-G08 --gate R-G09 --gate R-G10 --gate R-G14 --gate R-G15 --gate R-G16 --gate R-G17 --gate R-G18 --gate R-G20 --gate R-G21 --gate R-G22 --gate R-G25 \
+scripts/gate-evidence.sh --milestone retrieval \
     --require-demonstrated \
     --import-results evidence/browser/results.json \
     --import-environment evidence/browser/environment.json \
