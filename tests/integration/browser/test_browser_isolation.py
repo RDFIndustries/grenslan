@@ -409,18 +409,21 @@ def test_browser_process_view_has_no_secrets_or_foreign_sockets() -> None:
 
 
 @pytest.mark.gate("R-G11")
-def test_a_worker_cannot_see_another_workers_downloads_or_the_artifact_store() -> None:
-    """A confined worker finds neither a file another running worker downloaded nor a retained artifact file.
+def test_a_worker_cannot_see_another_workers_downloads_staged_originals_or_the_artifact_store() -> None:
+    """A confined worker finds no file another running worker downloaded, no staged original and no artifact file.
 
-    Another application's worker keeps a download in its directory and the
-    service keeps an artifact file beside the workers' root; from outside
-    the confinement the test reads both, and the probe finds neither.
+    Another application's worker keeps a download in its directory, and the
+    service keeps a request's staged original and an artifact file beside the
+    workers' root; from outside the confinement the test reads all three, and
+    the probe finds none.
     """
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         other = lab.worker(runtime_parent=lab.decoys.workers)
         store = SERVICE / "grenslan-artifacts"
         store.mkdir(mode=0o700)
+        staging = SERVICE / "grenslan-staging-0123456789abcdef"
+        staging.mkdir(mode=0o700)
         try:
             async with other:
                 download = other.directory / "downloads" / "report.pdf"
@@ -428,11 +431,14 @@ def test_a_worker_cannot_see_another_workers_downloads_or_the_artifact_store() -
                 download.write_bytes(b"%PDF-1.7 another application's download")
                 artifact = store / "artifact.bin"
                 artifact.write_bytes(b"retained artifact bytes")
-                paths = [download.parent, download, store, artifact]
+                staged = staging / "original"
+                staged.write_bytes(b"<html>a request's staged original</html>")
+                paths = [download.parent, download, store, artifact, staging, staged]
                 outside = {str(path): path.exists() for path in paths}
                 inside = await confined_probe(lab, paths, [])
         finally:
             shutil.rmtree(store, ignore_errors=True)
+            shutil.rmtree(staging, ignore_errors=True)
         return {"outside": outside, "inside": inside, "paths": [str(path) for path in paths]}
 
     result = in_lab(scenario)

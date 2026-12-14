@@ -3098,7 +3098,7 @@ R-G22: `tests/unit/test_temp_directories.py` (dead and live owners, other namesp
 
 ## 36. Integration, regression and handoff (R10)
 
-Requirements exercised: every retrieval gate R-G01 to R-G25 (PRP-002 §7); T-436 by container replacement; T-385, T-386, T-450, T-481–484 and T-494–500 by independent consumers (R-G24). The handoff is [`RETRIEVAL-HANDOFF.md`](RETRIEVAL-HANDOFF.md).
+Requirements exercised: every retrieval gate R-G01 to R-G25 (PRP-002 §7); T-436 by container replacement; T-385, T-386, T-450, T-481, T-482, T-484 and T-494–500 by independent consumers (R-G24). T-483, the SDK and CLI, belongs to PRP-006, as does T-385's SDK and CLI clause; ACCEPTANCE-STATUS.md records both. The handoff is [`RETRIEVAL-HANDOFF.md`](RETRIEVAL-HANDOFF.md).
 
 ### 36.1 Gate holds
 
@@ -3106,12 +3106,12 @@ Earlier gate runs left R-G06, R-G07, R-G11, R-G19, R-G22 and R-G24 NOT RUN throu
 
 | Gate | Criteria | Outcome |
 |---|---|---|
-| R-G06 | T-394, T-420, T-424 | Closed. The existing stale-handle, screenshot and download tests now carry the gate; a new test shows another application cannot read a screenshot artifact |
+| R-G06 | T-394, T-420, T-424 | Closed. The existing stale-handle, screenshot, download and request-staging tests now carry the gate; a new test shows another application cannot read a screenshot artifact |
 | R-G07 | T-394, T-420, T-421 | Closed. New tests: another session's element ID is stale to `browser_interact` and to `browser_screenshot` |
-| R-G11 | T-420, T-424, T-432 | Closed. New test: a confined worker cannot see another worker's downloads or the artifact store |
+| R-G11 | T-420, T-424, T-432 | Closed. The request-staging tests (owner-only, removed on exit, unknown handles refused) carry the gate; new test: a confined worker cannot see another worker's downloads, a request's staged original or the artifact store |
 | R-G19 | T-417, T-439–440, T-497–498 | Closed by the screenshot, download, `web_open` publication and delivery tests |
 | R-G22 | T-436 | Closed by `docker/container-replacement-test.sh` (36.2) |
-| R-G24 | T-385 (portion) and the rest | Closed by `tests/integration/browser/test_independent_retrieval.py` (36.3). T-385's SDK and CLI clause belongs to PRP-006 and is recorded in ACCEPTANCE-STATUS.md, not as a hold |
+| R-G24 | T-385 (portion) and the rest | Closed by `tests/integration/browser/test_independent_retrieval.py` (36.3). T-483 and T-385's SDK and CLI clause belong to PRP-006 and are recorded in ACCEPTANCE-STATUS.md, not as holds, since a hold names only this milestone's scope |
 | R-G23 | T-454, T-462 | Kept: the alternative-browser evaluation (R01.4) is deferred |
 | R-G23 | T-460 | Kept: the browser redistribution review (G11) is open |
 
@@ -3137,6 +3137,7 @@ The first full run also found two stale pieces of evidence wiring, both fixed in
 | `docker/container-replacement-test.sh grenslan:dev` | All checks passed; the invalid-configuration variant exits 1 |
 | `scripts/browser-gates.sh` on `a437890` | Exit 1: R-G01 FAIL (the smoke test's socket check) and R-G06 FAIL (three renamed tests), every other gate PASS but R-G23. Fixed in `400e406` |
 | `scripts/browser-gates.sh` on `400e406`, tree clean, images rebuilt | Exit 1 only for R-G23: container 1 153 passed, 1 skipped, 1 881 s; no-browser-sandbox run 1 passed. Gate report [`RETRIEVAL-GATES-2026-12-14.md`](evidence/RETRIEVAL-GATES-2026-12-14.md): every gate PASS but R-G23, NOT RUN for T-454, T-460 and T-462; "Milestone gate demonstrated: no". R-G01's foundation run [`FOUNDATION-GATES-2026-12-14.md`](evidence/FOUNDATION-GATES-2026-12-14.md): all 20 gates PASS, demonstrated |
+| After the run, for the staging scope of T-424 and T-432: the request-staging unit tests marked R-G06 and R-G11, and the isolation probe extended with a staged original | `uv run --locked pytest tests/unit/retrieval/test_staging.py`: 14 passed; the extended probe in the browser image: 1 passed. The gate report predates this change; it records R-G06 and R-G11 without these tests |
 
 ### 36.5 Findings and limitations
 

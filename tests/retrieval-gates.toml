@@ -784,8 +784,8 @@ test = "tests/integration/browser/test_screenshot_tool.py::test_another_applicat
 asserts = "a screenshot one application captured is not_found to another application's artifact_get, with the same issues as an unknown artifact"
 
 [[R-G11.negative]]
-test = "tests/integration/browser/test_browser_isolation.py::test_a_worker_cannot_see_another_workers_downloads_or_the_artifact_store"
-asserts = "a confined worker finds neither another running worker's downloaded file nor a retained artifact file, which exist outside the confinement"
+test = "tests/integration/browser/test_browser_isolation.py::test_a_worker_cannot_see_another_workers_downloads_staged_originals_or_the_artifact_store"
+asserts = "a confined worker gets ENOENT for another running worker's download, a request's staged original and a retained artifact file, all of which exist outside the confinement"
 
 [[R-G11.negative]]
 test = "tests/integration/browser/test_real_browser_downloads.py::test_another_context_cannot_read_a_download"

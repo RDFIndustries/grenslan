@@ -51,6 +51,7 @@ async def test_stage_hashes_and_sizes(tmp_path: Path) -> None:
     assert content == b"hello world"
 
 
+@pytest.mark.gate("R-G06", "R-G11")
 async def test_directory_is_owner_only(tmp_path: Path) -> None:
     async with RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging:
         staged = await staging.stage(chunks(b"x"), "text/plain")
@@ -96,6 +97,7 @@ async def test_temp_limit_spans_stages(tmp_path: Path) -> None:
         await staging.stage(chunks(bytes(40)), "application/octet-stream")
 
 
+@pytest.mark.gate("R-G06", "R-G11")
 async def test_exit_removes_everything(tmp_path: Path) -> None:
     async with RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging:
         await staging.stage(chunks(b"a"), "text/plain")
@@ -104,6 +106,7 @@ async def test_exit_removes_everything(tmp_path: Path) -> None:
     assert entries(tmp_path) == []
 
 
+@pytest.mark.gate("R-G06", "R-G11")
 async def test_exit_after_an_error_removes_everything(tmp_path: Path) -> None:
     async def failed_request() -> None:
         async with RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging:
@@ -130,6 +133,7 @@ async def test_verify_detects_tampering(tmp_path: Path) -> None:
             staging.verify(StagedResource(staged.handle, staged.media_type, staged.size_bytes, None))
 
 
+@pytest.mark.gate("R-G06", "R-G11")
 async def test_unknown_handle_is_refused(tmp_path: Path) -> None:
     async with (
         RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging,
