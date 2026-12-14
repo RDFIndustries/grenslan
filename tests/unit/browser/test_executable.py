@@ -86,14 +86,44 @@ def test_a_removed_executable_fails_verification(tmp_path: Path) -> None:
 def test_an_unchanged_executable_is_not_rehashed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = install(tmp_path)
     pinned = PinnedExecutable.open(path, digest())
-    hashed: list[Path] = []
-    original = executable_module.file_sha256
+    hashed: list[object] = []
+    original = executable_module.stream_sha256
 
-    def counting(target: Path) -> str:
-        hashed.append(target)
-        return original(target)
+    def counting(stream: object) -> str:
+        hashed.append(stream)
+        return original(stream)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(executable_module, "file_sha256", counting)
+    monkeypatch.setattr(executable_module, "stream_sha256", counting)
     assert pinned.verify() is None
     assert pinned.verify() is None
     assert hashed == []
+
+
+def test_a_failed_executable_is_not_rehashed_while_it_stays_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = install(tmp_path)
+    pinned = PinnedExecutable.open(path, digest())
+    path.write_bytes(b"#!/bin/sh\necho changed\n")
+    first = pinned.verify()
+    hashed: list[object] = []
+    original = executable_module.stream_sha256
+
+    def counting(stream: object) -> str:
+        hashed.append(stream)
+        return original(stream)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(executable_module, "stream_sha256", counting)
+    assert first is not None
+    assert pinned.verify() == first
+    assert hashed == []
+
+
+def test_a_restored_executable_passes_again(tmp_path: Path) -> None:
+    path = install(tmp_path)
+    pinned = PinnedExecutable.open(path, digest())
+    replacement = install(tmp_path, b"#!/bin/sh\necho other\n", name="other")
+    os.replace(replacement, path)
+    assert pinned.verify() is not None
+    install(tmp_path)
+    assert pinned.verify() is None

@@ -300,6 +300,8 @@ class BrowserProvider:
         return ProviderResult("completed", self._health)
 
     async def health(self, context: LifecycleContext) -> Health:
+        if self._health.state == "ready" and (changed := await self._engine.executable_problem()) is not None:
+            return _unavailable("provider_unavailable", changed)
         if self._health.state == "ready" and len(self._sessions) >= self._settings["max_sessions"]:
             issue = _issue("resource_limit", "every browser session slot is in use", retryable=True)
             return Health(state="degraded", issues=(issue,))

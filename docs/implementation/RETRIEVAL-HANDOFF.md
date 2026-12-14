@@ -10,7 +10,7 @@ A second run on 2026-12-14, with the alternative browsers (`evidence/RETRIEVAL-G
 
 **Milestone gate demonstrated: no.** The one reason is R-G23, which stays NOT RUN:
 
-- T-454, T-462 and T-524, the alternative browsers and personas, were evaluated on 2026-12-14 (R01.4, RETRIEVAL-VALIDATION §37 and §38): Brave Origin and Clearcote's open build run through the registered provider, sandboxed and egress-confined, and their R-G23 tests pass, except that Clearcote's pages cannot be acted on (§38). They no longer hold R-G23.
+- T-454, T-462 and T-524, the alternative browsers and personas, were evaluated on 2026-12-14 (R01.4, RETRIEVAL-VALIDATION §37 and §38): Brave Origin and Clearcote's open build run through the registered provider, sandboxed and egress-confined, and their R-G23 tests pass, except that Clearcote's pages cannot be acted on (§38). R-G23 holds none of them.
 - T-460 needs the browser redistribution review, gap G11 (RETRIEVAL-VALIDATION §5, DEPENDENCIES.md), which the maintainer chose on 2026-12-13 to keep open. Until it is resolved, the release image contains neither Playwright nor a browser.
 
 Every other gate's tests and container checks passed in the same run. The reference half of R-G23 (the reference browser against the common browser contract) passes; only its open criteria hold it at NOT RUN.

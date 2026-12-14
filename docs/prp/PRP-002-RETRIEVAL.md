@@ -355,7 +355,7 @@ The maintainer amended this PRP on 2026-11-29, after adopting AD-434 (resolver s
 The maintainer decided on 2026-11-29, after the browser runtime preflight (RETRIEVAL-VALIDATION §5), to defer the alternative browser evaluation (R01 part 4):
 
 - Playwright's bundled Chromium (the pin approved in RETRIEVAL-VALIDATION §5.9) is the only browser built and tested in this milestone. The Clearcote open build and Brave Origin are evaluated after the rest of this PRP is complete. This is permitted by AD-419, which names them as targets subject to licensing, compatibility and validation, and by the gate policy in Section 7.
-- R-G23 is assessed on the reference Chromium only. T-454 and T-462 are reported unverified, with the deferral as the reason, and are not passed. They remain v0.1 criteria. (The evaluation was made on 2026-12-14, RETRIEVAL-VALIDATION §37 and §38, and both are now assessed in R-G23.)
+- R-G23 is assessed on the reference Chromium only. T-454 and T-462 are reported unverified, with the deferral as the reason, and are not passed. They remain v0.1 criteria. (Superseded on 2026-12-14: R-G23 assesses T-454 and T-462 on the alternative browsers, RETRIEVAL-VALIDATION §37 and §38.)
 - R04 keeps the browser engine and controller contracts separate (AD-375), with the browser executable chosen by operator configuration, so an alternative can be added without changing the contracts.
 - For that later evaluation, the maintainer, acting as operator, accepted Brave Origin's Linux free tier, so the evaluation may launch it with the switch that records that acceptance. This does not change the default: Grenslan never accepts third-party terms unless the operator configures it.
 

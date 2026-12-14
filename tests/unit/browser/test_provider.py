@@ -104,6 +104,10 @@ class FakeEngine:
         self.trusted: list[tuple[Path, ...]] = []
         self.trust_files: list[tuple[str, int]] = []
         self.events: list[str] = []
+        self.executable_changed: str | None = None
+
+    async def executable_problem(self) -> str | None:
+        return self.executable_changed
 
     def trust(self, anchors: tuple[Path, ...]) -> None:
         self.events.append("trust")
@@ -1004,6 +1008,19 @@ async def test_health_at_capacity_is_degraded() -> None:
     assert health.issues[0].code == "resource_limit"
     await provider.close_session(handle, execution())
     assert (await provider.health(lifecycle())).state == "ready"
+
+
+async def test_health_is_unavailable_while_the_executable_does_not_match_its_pin() -> None:
+    provider, engine, _ = await ready()
+    engine.executable_changed = "the browser executable no longer matches its configured SHA-256"
+    health = await provider.health(lifecycle())
+    assert health.state == "unavailable"
+    assert [(issue.code, issue.message) for issue in health.issues] == [
+        ("provider_unavailable", "the browser executable no longer matches its configured SHA-256")
+    ]
+    engine.executable_changed = None
+    assert (await provider.health(lifecycle())).state == "ready"
+    await provider.shutdown(lifecycle())
 
 
 # Private CA
