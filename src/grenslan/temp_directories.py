@@ -1,15 +1,18 @@
 """Temporary directories with a record of the process that owns them (AD-411, T-436).
 
 A directory is ``<prefix>-<suffix>``, mode 0700, with a file
-``<prefix>-<suffix>.owner`` beside it naming the owning process's pid, so
+``<prefix>-<suffix>.owner`` beside it naming the owning process: its pid,
+its PID namespace and the boot it ran in, so
 what a process that died left behind can be told from what a running one
 uses. The record is beside the directory, not in it, because a directory may
 be shared with a confined worker. Nothing in them survives a restart: the
 first time a process makes a directory of a kind under a root, it removes
 that kind's directories there whose process no longer exists, and those
 naming its own pid that it did not make (an earlier process that had the
-same pid left them). Only this user's directories with a record are
-considered. A process that reuses a dead owner's pid keeps that owner's
+same pid left them). A directory from an earlier boot is stale. One from
+another PID namespace in this boot, as when a root is shared between
+containers, is left alone: its pid cannot be checked from here. Only this
+user's directories with a record are considered. A process that reuses a dead owner's pid keeps that owner's
 directories until it exits, which only delays their removal.
 """
 
@@ -47,30 +50,66 @@ def make(prefix: str, root: Path | None = None, suffix: str | None = None) -> Pa
         _swept.add((parent.resolve(), prefix))
     if sweep:
         _remove_stale(parent, prefix)
-    path = parent / f"{prefix}-{suffix}"
-    path.mkdir(mode=0o700)
-    descriptor = os.open(_record(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(descriptor, "w", encoding="ascii") as record:
-        record.write(f"{os.getpid()}\n")
+    while True:
+        path = parent / f"{prefix}-{suffix}"
+        # The record comes first, so a directory is never left without one.
+        try:
+            descriptor = os.open(_record(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except FileExistsError:
+            suffix = secrets.token_hex(4)
+            continue
+        with os.fdopen(descriptor, "w", encoding="ascii") as record:
+            record.write(f"{os.getpid()} {_namespace()} {_boot()}\n")
+        try:
+            path.mkdir(mode=0o700)
+        except BaseException:
+            _record(path).unlink(missing_ok=True)
+            raise
+        break
     with _lock:
         _own.add(path)
     return path
 
 
-def remove(path: Path) -> None:
-    """Remove a directory :func:`make` made, and everything in it."""
-    shutil.rmtree(path, ignore_errors=True)
-    _record(path).unlink(missing_ok=True)
+def remove(path: Path) -> bool:
+    """Remove a directory :func:`make` made, and everything in it; False, logged, when it could not be.
+
+    The record is removed only with the directory, so what is left is removed by a later process's sweep.
+    """
     with _lock:
         _own.discard(path)
+    try:
+        shutil.rmtree(path)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        logger.warning("could not remove temporary directory %s: %s", path, error.strerror)
+        return False
+    _record(path).unlink(missing_ok=True)
+    return True
+
+
+def _namespace() -> str:
+    try:
+        return os.readlink("/proc/self/ns/pid").replace(" ", "")
+    except OSError:
+        return "-"
+
+
+def _boot() -> str:
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip() or "-"
+    except OSError:
+        return "-"
 
 
 def _record(path: Path) -> Path:
     return path.with_name(path.name + ".owner")
 
 
-def _owner(path: Path) -> int | None:
-    """The pid the directory's record names, or None when it has no readable record of this user's."""
+def _owner(path: Path) -> tuple[int, str, str] | None:
+    """The pid, PID namespace and boot the directory's record names, or None with no readable record of this
+    user's."""
     record = _record(path)
     try:
         status = record.lstat()
@@ -79,7 +118,8 @@ def _owner(path: Path) -> int | None:
         text = record.read_text(encoding="ascii").strip()
     except OSError, UnicodeDecodeError:
         return None
-    return int(text) if re.fullmatch(r"[1-9][0-9]{0,9}", text) else None
+    match = re.fullmatch(r"([1-9][0-9]{0,9}) (\S+) (\S+)", text)
+    return None if match is None else (int(match.group(1)), match.group(2), match.group(3))
 
 
 def _remove_stale(parent: Path, prefix: str) -> None:
@@ -108,7 +148,12 @@ def _remove_stale(parent: Path, prefix: str) -> None:
             logger.warning("could not remove stale directory %s: %s", entry, error.strerror)
 
 
-def _stale(path: Path, pid: int) -> bool:
+def _stale(path: Path, owner: tuple[int, str, str]) -> bool:
+    pid, namespace, boot = owner
+    if boot != _boot():
+        return True  # a process of an earlier boot
+    if namespace != _namespace():
+        return False  # its pid means nothing here
     if pid == os.getpid():
         with _lock:
             return path not in _own

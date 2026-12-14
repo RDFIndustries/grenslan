@@ -413,12 +413,9 @@ class DirectHttpProvider:
             remaining = context.deadline_monotonic - started
             if remaining <= 0:
                 return _failed("timed_out", "timeout", _FAILURES["timeout"][1], retryable=True)
-            # A retry is reserved from the call's shared retries (AD-412) and given back if it is not used.
-            may_retry = retries < context.limits.max_retries and LEDGER.take_retry(context.budget_handle)
+            may_retry = retries < context.limits.max_retries
             answer = await self._once(request, context, remaining, attempt=retries, may_retry=may_retry)
             if not isinstance(answer, float):
-                if may_retry:
-                    LEDGER.return_retry(context.budget_handle)
                 return _with_conditions(answer, retries, waited=waited)
             pause = answer
             reserve = max(MIN_RETRY_RESERVE_S, time.monotonic() - started)
@@ -436,8 +433,16 @@ class DirectHttpProvider:
         attempt: int,
         may_retry: bool,
     ) -> ProviderResult[RetrievalResult] | float:
-        """One attempt: its result, or the pause in seconds before the attempt is retried."""
+        """One attempt: its result, or the pause in seconds before the attempt is retried.
+
+        A retry is taken from the call's shared retries (AD-412) only once this attempt has decided to retry; when
+        none is left, the attempt's own answer stands.
+        """
         started = time.monotonic()
+
+        def take_retry() -> bool:
+            return LEDGER.take_retry(context.budget_handle)
+
         heads: list[ResponseHead] = []
 
         async def stage(head: ResponseHead, chunks: AsyncIterator[bytes]) -> _Body:
@@ -459,7 +464,7 @@ class DirectHttpProvider:
                 elif not _marked(head, read, size):
                     # The read took time: the pause must still end before the deadline.
                     pause = _fitting_pause(attempt, retry_after, deadline, started)
-                    if pause is not None:
+                    if pause is not None and take_retry():
                         gate = context.origin_gate
                         if gate is not None and retry_after is not None and status in HOLD_STATUSES:
                             # The pause already waits the time asked for, so this hold does not delay the retry.
@@ -503,7 +508,7 @@ class DirectHttpProvider:
             head = error.head or (heads[-1] if heads else None)
             if may_retry and error.kind in _RETRIED_BEFORE_A_RESPONSE and head is None:
                 pause = _fitting_pause(attempt, None, context.deadline_monotonic, started)
-                if pause is not None:
+                if pause is not None and take_retry():
                     return pause
             return self._transfer_failure(request, error.kind, head)
         except StagingLimit:

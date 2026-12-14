@@ -1408,6 +1408,18 @@ asserts = "two retrievals of one call share its single retry: the second answers
 test = "tests/unit/service/test_browser_render.py::test_a_render_does_not_reload_once_its_calls_retries_are_spent"
 asserts = "a render whose call has no retry left does not reload its 503 page"
 
+[[R-G20.negative]]
+test = "tests/unit/retrieval/test_http_provider.py::test_an_attempt_in_flight_does_not_hold_the_calls_retry"
+asserts = "an item still in flight does not hold the call's only retry: a concurrent item's 503 is retried and answers 200"
+
+[[R-G20.negative]]
+test = "tests/unit/service/test_async_retrieval.py::test_web_open_is_admitted_as_heavy_work"
+asserts = "a synchronous and an asynchronous web_open each run as heavy work, and release it when done"
+
+[[R-G20.negative]]
+test = "tests/unit/service/test_async_retrieval.py::test_a_web_open_batch_shares_one_retry_budget"
+asserts = "a batch of max_retries + 1 items can take only max_retries retries from its call's budget"
+
 [R-G21]
 title = "Explicit async web_open/traverse accepted then scoped status/results/cancel; preserve usable partial results; sync disconnect/timeout stops eligible work, revoked context blocked, unrelated session unaffected"
 t_refs = ["T-420", "T-422", "T-443–446"]
@@ -1571,6 +1583,14 @@ asserts = "a body larger than the call's temporary storage is a failed retrieval
 [[R-G22.negative]]
 test = "tests/unit/retrieval/test_staging.py::test_temp_limit_spans_stages"
 asserts = "the temporary storage limit counts every stage of a call together"
+
+[[R-G22.negative]]
+test = "tests/unit/test_temp_directories.py::test_another_namespaces_directory_is_kept_and_an_earlier_boots_removed"
+asserts = "a directory recorded in another PID namespace is kept, one from an earlier boot is removed"
+
+[[R-G22.negative]]
+test = "tests/unit/test_temp_directories.py::test_a_directory_that_could_not_be_removed_keeps_its_record"
+asserts = "a removal that fails returns False and keeps the owner record, so a later sweep can remove what is left"
 
 [R-G23]
 title = "Actual configured reference Chromium/Playwright integration and approved alternative target evaluation via shared controller/engine contracts, observed platform/licensing/sandbox/egress results; unavailable alternatives disabled and blocked/unverified criteria recorded"

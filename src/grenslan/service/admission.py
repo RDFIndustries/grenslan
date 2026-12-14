@@ -109,6 +109,10 @@ class Admission:
     def running(self, application_id: str | None = None) -> int:
         return self._total if application_id is None else self._running[application_id]
 
+    def running_heavy(self) -> int:
+        """Heavy work running now, across all applications."""
+        return self._heavy
+
     def waiting(self) -> int:
         """Synchronous callers currently waiting."""
         return sum(1 for ticket in self._queue if ticket.start is None)

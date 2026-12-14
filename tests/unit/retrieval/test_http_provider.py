@@ -10,6 +10,7 @@ or bodies.
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import functools
 import gzip
@@ -1313,3 +1314,35 @@ def test_a_budgets_retries_are_taken_once_and_given_back() -> None:
     shared.return_retry()
     assert shared.take_retry() is True
     assert InvocationBudget(deadline=time.monotonic() + 60, download_bytes=1, output_bytes=1).take_retry() is True
+
+
+@pytest.mark.gate("R-G20")
+async def test_an_attempt_in_flight_does_not_hold_the_calls_retry(tmp_path: Path) -> None:
+    """A retry is taken only when an attempt retries: an item still in flight, which will not need one, does not
+    keep the call's only retry from another item that does."""
+    released = threading.Event()
+    with plain_fixture_server() as origin:
+
+        def slow(full_path: str) -> Any:
+            released.wait(10)  # answers only once the other item has finished
+            return 200, [("Content-Type", "text/plain")], 4, [b"slow"]
+
+        origin.routes.generated["/slow"] = slow
+        _in_turn(origin, "/flaky", [(503, [], b"busy"), (200, [("Content-Type", "text/plain")], b"the page")])
+        provider = _plain(origin.port)
+        async with RequestStaging(max_temp_bytes=128 * MIB, root=tmp_path) as staging:
+            with budget(retries=1) as handle:
+
+                async def fetch(path: str) -> ProviderResult[RetrievalResult]:
+                    request = RetrievalRequest(url=f"http://origin.test:{origin.port}{path}", freshness="default")
+                    try:
+                        return await provider.retrieve(request, context(staging, handle, max_retries=2))
+                    finally:
+                        if path == "/flaky":
+                            released.set()
+
+                slow_result, flaky = await asyncio.gather(fetch("/slow"), fetch("/flaky"))
+    assert slow_result.outcome == "completed"
+    assert _retried(flaky) == ["retried:1"]
+    assert flaky.value is not None
+    assert flaky.value.http_status == 200

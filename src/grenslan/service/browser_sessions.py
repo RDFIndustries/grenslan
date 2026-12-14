@@ -2269,9 +2269,6 @@ class BrowserSessionStore:
                 origin_gate.hold(navigated.page.url, navigated.retry_after_ms)
             if challenged_here or navigated.http_status not in RETRYABLE_STATUSES or retries >= max_retries:
                 break
-            # A reload is a retry of the call's, from the retries its requests share (AD-412).
-            if not budget.take_retry():
-                break
             deadline = invocation.deadline
             remaining = float("inf") if deadline is None else deadline - time.monotonic()
             # A reload needs room after its pause for a navigation as long as the last one, and never under the minimum.
@@ -2281,6 +2278,9 @@ class BrowserSessionStore:
             )
             if pause is None or remaining - pause < reserve:
                 # No room to reload before the deadline: the page observed is the answer.
+                break
+            # A reload is a retry of the call's, from the retries its requests share (AD-412).
+            if not budget.take_retry():
                 break
             if await self._pause(invocation, pause):
                 outcome, issue = stopped(invocation.cancellation.reason)

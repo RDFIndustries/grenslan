@@ -10,6 +10,8 @@ import pytest
 from test_web_open_handler import OPERATOR, STATIC, STATIC_URL, Page, operations, rig
 from test_web_traverse import ORIGIN, article
 
+from grenslan.providers import contract as pc
+from grenslan.service.execution import LEDGER
 from grenslan.service.web_traverse import WebTraverseHandler
 
 pytestmark = pytest.mark.gate("R-G21")
@@ -91,3 +93,41 @@ async def test_a_shutdown_ends_an_async_open_interrupted_with_what_it_had(tmp_pa
     assert second["status"] != "completed"
     assert r.site.requested.count(held) == 1
     r.nothing_open()
+
+
+@pytest.mark.gate("R-G20")
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_web_open_is_admitted_as_heavy_work(tmp_path: Any, mode: str) -> None:
+    """Both ways a call is admitted, a synchronous slot and a queued operation, mark web_open heavy."""
+    gate = asyncio.Event()
+    async with rig(tmp_path) as r:
+        r.site.pages[STATIC_URL] = Page(body=STATIC, gate=gate)
+        async with operations(r) as dispatch:
+            arguments = {"url": STATIC_URL, "execution": {"mode": mode}}
+            call = asyncio.ensure_future(
+                dispatch.dispatcher.invoke("web_open", arguments, OPERATOR, principal="principal-a")
+            )
+            while STATIC_URL not in r.site.requested:
+                await asyncio.sleep(0.005)
+            assert dispatch.admission.running_heavy() == 1
+            gate.set()
+            await call
+            await dispatch.idle()
+            assert dispatch.admission.running_heavy() == 0
+
+
+@pytest.mark.gate("R-G20")
+async def test_a_web_open_batch_shares_one_retry_budget(tmp_path: Any) -> None:
+    """Every item of a batch takes its retries from the one budget the call holds (AD-412)."""
+    taken: list[bool] = []
+
+    async def retrieval(request: pc.RetrievalRequest, context: pc.ProviderExecutionContext) -> Any:
+        taken.append(LEDGER.take_retry(context.budget_handle))
+        return pc.ProviderResult("failed", None, (pc.Issue("retrieval_failed", "the fixture failed"),))
+
+    async with rig(tmp_path) as r:
+        retries = int(r.handler._limits["max_retries"])
+        r.site.behind = retrieval
+        urls = [f"https://static.example/{n}" for n in range(retries + 1)]
+        await r.open(urls=urls, route="http")
+    assert sorted(taken, reverse=True) == [True] * retries + [False]
