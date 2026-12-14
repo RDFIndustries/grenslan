@@ -2004,6 +2004,7 @@ async def test_a_cdp_error_or_malformed_data_is_partial_extraction_failed() -> N
     assert controller._elements.get("h1", {}) == {}
 
 
+@pytest.mark.gate("R-G06")
 async def test_a_frame_the_page_s_session_does_not_account_for_is_named_unread() -> None:
     """A frame the browser lists but whose document the page's session reports no context for (one in another
     process, or one between documents) cannot be read; it is named by origin, and the page itself is still read."""

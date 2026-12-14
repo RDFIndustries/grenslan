@@ -296,8 +296,8 @@ test = "tests/integration/browser/test_browser_observation.py::test_password_fie
 asserts = "a password field with a script-set value is listed as a textbox with no text and only press, and the value appears nowhere in the observation"
 
 [[R-G06.negative]]
-test = "tests/integration/browser/test_browser_observation.py::test_a_page_with_an_iframe_is_partially_observed"
-asserts = "a page with an iframe answers partial with one unsupported_capability issue and complete false, and nothing from inside the frame is observed"
+test = "tests/integration/browser/test_browser_observation.py::test_an_iframe_s_text_is_read_but_none_of_its_elements_are_listed"
+asserts = "an iframe's text is read into its own frame entry and never into the page's text, and none of the frame's elements is listed"
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_browser_observation.py::test_elements_with_megabyte_attributes_are_listed_promptly_without_transferring_them"
@@ -316,8 +316,8 @@ test = "tests/integration/browser/test_browser_observation.py::test_a_closed_sha
 asserts = "a page with a closed shadow root answers partial with one unsupported_capability issue saying whether the page has content in shadow roots could not be determined, and complete false; its light text is observed and the shadow content never appears"
 
 [[R-G06.negative]]
-test = "tests/integration/browser/test_browser_observation.py::test_an_open_shadow_root_is_reported_unobserved_within_the_search_bound"
-asserts = "an open shadow root whose host is the first node of the body, or exactly the 50 000th node the search visits, is reported with one unsupported_capability issue saying content in shadow roots was not observed; one whose host is the 50 001st node, or 1 000 000 comments past it, is reported undetermined; each is partial and incomplete and the shadow content never appears"
+test = "tests/integration/browser/test_browser_observation.py::test_an_open_shadow_root_within_the_search_bound_is_read"
+asserts = "an open shadow root whose host the search reaches is read with none of its elements listed, and is partial with the unread-shadow issue when more nodes lie past the bound; a host one node past the bound, or 1 000 000 comments past it, is never read and the page is reported undetermined"
 
 [[R-G06.negative]]
 test = "tests/unit/browser/test_controller.py::test_a_crashed_page_is_interrupted_at_once_and_its_handle_can_be_detached"
@@ -336,8 +336,8 @@ test = "tests/unit/browser/test_controller.py::test_closed_shadow_roots_are_unde
 asserts = "an extraction that reports no open shadow root, or reports it as anything but true, or carries a small page's node count, sends no DOM command and no frame-tree read, answers partial with the shadow-root check undetermined and complete false, still lists the page's elements, and keeps its CDP session only to hold their wrappers"
 
 [[R-G06.negative]]
-test = "tests/unit/browser/test_controller.py::test_a_page_with_frames_is_never_read_whole"
-asserts = "a page with a frame sends no DOM command and no frame-tree read, answers partial with one unsupported_capability issue saying content in frames or shadow roots was not observed, and keeps its CDP session only to hold the listed elements' wrappers"
+test = "tests/unit/browser/test_controller.py::test_a_frame_the_page_s_session_does_not_account_for_is_named_unread"
+asserts = "a frame the page's session reports no context for is never read: the page answers partial with one unsupported_capability issue naming the frame's origin and complete false, no document read is sent, and the page's own text is still read"
 
 [[R-G06.negative]]
 test = "tests/unit/browser/test_controller.py::test_listed_elements_are_never_described_and_their_handles_are_the_wrappers_object_ids"
