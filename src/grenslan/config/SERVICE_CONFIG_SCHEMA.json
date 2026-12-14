@@ -148,7 +148,8 @@
         "max_retained_bytes": { "$ref": "#/$defs/positive_integer" },
         "operation_lifetime_ms": { "$ref": "#/$defs/positive_integer" },
         "cancel_grace_ms": { "$ref": "#/$defs/positive_integer" },
-        "shutdown_grace_ms": { "$ref": "#/$defs/positive_integer" }
+        "shutdown_grace_ms": { "$ref": "#/$defs/positive_integer" },
+        "reserved_light": { "type": "integer", "minimum": 0 }
       }
     }
   },

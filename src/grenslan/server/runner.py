@@ -302,6 +302,7 @@ async def run_service(
                 max_concurrent=int(limits["max_concurrency"]),
                 max_per_application=execution.max_concurrent_per_application,
                 max_waiting=execution.max_waiting,
+                reserved_light=execution.light_reserve(int(limits["max_concurrency"])),
             )
             operations = OperationStore(
                 execution,

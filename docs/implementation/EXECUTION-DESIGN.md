@@ -44,7 +44,9 @@ Anti-goals, which would make this a failure even if it worked:
 
 ### E1. Admission control
 
-An `Admission` component in the service layer bounds *work* invocations. These are calls to tools that reach providers, which in this milestone means `web_search` and `image_search`, sync or async. Lightweight tools (`capabilities_get`, `operation_status`, `operation_results`, `operation_cancel`) are not queued behind work. They are bounded only by the existing request size and argument limits, so resource-intensive work cannot starve them (AD-410).
+An `Admission` component in the service layer bounds *work* invocations. These are calls to tools that reach providers or browsers: the search tools, `web_open`, `web_traverse` and the browser tools, sync or async, and artifact transfers. Lightweight tools (`capabilities_get`, `operation_status`, `operation_results`, `operation_cancel`) are not queued behind work. They are bounded only by the existing request size and argument limits, so resource-intensive work cannot starve them (AD-410).
+
+Work is light or heavy. Heavy work fetches, renders or traverses pages: `web_open`, `web_traverse`, `web_search` with `retrieve`, and the browser tools other than `browser_session_close`. It may hold at most `limits.max_concurrency - reserved_light` slots, so `reserved_light` slots are always left to light work, such as searches without `retrieve` (T-442). A heavy entry waiting for a heavy slot does not hold up the light entries behind it in the queue. Browser sessions keep their own `max_sessions` bound, refused at once with `resource_limit` when full.
 
 Limits:
 
@@ -54,6 +56,7 @@ The remaining limits come from the new required `execution` section of the servi
 
 - `max_concurrent_per_application`: the same, per application namespace.
 - `max_waiting`: invocations allowed to wait for a slot, across all applications. A synchronous call waits at most `max_wait_ms`, and never past its own deadline.
+- `reserved_light` (optional): running slots kept for light work. Omitted, it is a quarter of `limits.max_concurrency`, at least one, and never all of them; 0 turns the reserve off. It must be below `limits.max_concurrency`.
 
 A call that cannot be admitted fails at once with `rate_limited`, `retryable: true` and a `retry_after_ms` estimate. REST answers 429 with a `Retry-After` header in whole seconds, rounded up. MCP returns the same envelope as an error tool result. Slots are released in a `finally` block, so a canceled or failed invocation always frees its slot. An async operation takes a slot only while it runs. Queued operations live in the operation store (E3) and are bounded there; they do not count against `max_waiting`.
 

@@ -82,3 +82,19 @@ def test_store_settings_are_checked_against_provider_limits(values: dict[str, in
 def test_shutdown_grace_not_below_cancel_grace() -> None:
     found = problems(with_execution(cancel_grace_ms=5000, shutdown_grace_ms=2000))
     assert "/execution/shutdown_grace_ms" in found
+
+
+def test_reserved_light_defaults_to_a_quarter_of_the_running_cap() -> None:
+    settings = ExecutionSettings(**EXECUTION)
+    assert settings.reserved_light is None
+    assert settings.light_reserve(16) == 4
+    assert settings.light_reserve(2) == 1
+    assert settings.light_reserve(1) == 0  # a single slot cannot be reserved
+    assert ExecutionSettings(**{**EXECUTION, "reserved_light": 0}).light_reserve(16) == 0
+
+
+def test_reserved_light_must_leave_a_slot_for_heavy_work() -> None:
+    limit = int(LIMITS["max_concurrency"])
+    found = execution_problems(ExecutionSettings(**{**EXECUTION, "reserved_light": limit}), provider_limits=LIMITS)
+    assert [problem.location for problem in found] == ["/execution/reserved_light"]
+    assert problems(with_execution(reserved_light=-1)) != {}

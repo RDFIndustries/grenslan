@@ -107,3 +107,6 @@ execution:
   operation_lifetime_ms: 600000
   cancel_grace_ms: 2000
   shutdown_grace_ms: 10000
+  # Running slots kept for light work such as searches, which heavy work (pages fetched, rendered or
+  # traversed) may not take. Omitted: a quarter of limits.max_concurrency, at least one.
+  # reserved_light: 4
