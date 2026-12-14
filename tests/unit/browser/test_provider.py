@@ -8,6 +8,7 @@ asks of them.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import stat
 import time
 from collections.abc import Callable, Coroutine, Mapping
@@ -27,6 +28,7 @@ from grenslan.config.secrets import SecretUnavailable
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
     BrowserPage,
+    BrowserPersona,
     BrowserProfile,
     BrowserSession,
     BrowserSessionRequest,
@@ -102,6 +104,10 @@ class FakeEngine:
         self.trusted: list[tuple[Path, ...]] = []
         self.trust_files: list[tuple[str, int]] = []
         self.events: list[str] = []
+        self.executable_changed: str | None = None
+
+    async def executable_problem(self) -> str | None:
+        return self.executable_changed
 
     def trust(self, anchors: tuple[Path, ...]) -> None:
         self.events.append("trust")
@@ -751,7 +757,14 @@ class StubPage:
 
     async def evaluate(self, script: str) -> object:
         brands = [{"brand": "Chromium", "version": "141"}, {"brand": "HeadlessChrome", "version": "141"}]
-        return {"ua": HEADLESS_UA, "data": {"brands": brands, "platform": "Linux", "mobile": False}}
+        reading = {
+            "ua": HEADLESS_UA,
+            "data": {"brands": brands, "platform": "Linux", "mobile": False},
+            "navigator_platform": "Linux x86_64",
+            "languages": ["en-US"],
+            "time_zone": "UTC",
+        }
+        return {**reading, "worker": dict(reading)}
 
     async def close(self) -> None:
         pass
@@ -866,6 +879,62 @@ async def test_probe_success_is_ready_and_stops_its_worker_in_the_background() -
     assert probe.worker_handle in engine.terminated
 
 
+WIN = BrowserProfile("win", "chromium", (1280, 800), timezone="UTC", persona=BrowserPersona(1001, "windows"))
+WIN_AGAIN = BrowserProfile("win-again", "chromium", (800, 600), timezone="UTC", persona=BrowserPersona(1001, "windows"))
+WINDOWS_UA = CHROME_UA.replace("X11; Linux x86_64", "Windows NT 10.0; Win64; x64")
+
+
+def persona_aware(profile: BrowserProfile) -> ObservedIdentity:
+    """What a persona-capable engine reports: the persona's identity for a persona profile, Chromium's otherwise."""
+    if profile.persona is None:
+        return honest(profile)
+    return ObservedIdentity(
+        WINDOWS_UA,
+        (("Chromium", "141"), ("Google Chrome", "141"), ("Not?A_Brand", "99")),
+        "Windows",
+        False,
+        navigator_platform="Win32",
+        languages=("en-US",),
+        time_zone="UTC",
+        worker_agrees=True,
+    )
+
+
+async def test_the_probe_launches_once_per_distinct_persona() -> None:
+    profiles = {**PROFILES, "win": WIN, "win-again": WIN_AGAIN}
+    provider, engine, controller = build(
+        controller=FakeController(persona_aware), profiles=profiles, allowed_profiles=list(profiles)
+    )
+    result = await provider.initialize(lifecycle())
+    assert result.value is not None
+    assert result.value.state == "ready", result.value.issues
+    assert [launch.validated_profile.profile_id for launch in engine.launches] == ["default", "win"]
+    default_handle, persona_handle = (launch.worker_handle for launch in engine.launches)
+    assert controller.detached == [default_handle, default_handle, persona_handle, persona_handle]
+    # The persona's worker is stopped once checked; the default's in the background, as before.
+    assert persona_handle in engine.terminated
+    await provider.shutdown(lifecycle())
+    assert default_handle in engine.terminated
+
+
+async def test_a_persona_profile_is_checked_by_the_persona_rule() -> None:
+    def linux_everywhere(profile: BrowserProfile) -> ObservedIdentity:
+        return dataclasses.replace(persona_aware(profile), user_agent=CHROME_UA, platform="Linux")
+
+    profiles = {**PROFILES, "win": WIN}
+    provider, engine, _ = build(
+        controller=FakeController(linux_everywhere), profiles=profiles, allowed_profiles=list(profiles)
+    )
+    result = await provider.initialize(lifecycle())
+    assert result.value is not None
+    assert result.value.state == "unavailable"
+    (issue,) = result.value.issues
+    assert "win:" in issue.message
+    assert "Windows" in issue.message
+    await provider.shutdown(lifecycle())
+    assert all(launch.worker_handle in engine.terminated for launch in engine.launches)
+
+
 async def test_probe_launch_deadline_keeps_a_reserve_for_stopping() -> None:
     provider, engine, _ = build()
     context = lifecycle(10)
@@ -939,6 +1008,19 @@ async def test_health_at_capacity_is_degraded() -> None:
     assert health.issues[0].code == "resource_limit"
     await provider.close_session(handle, execution())
     assert (await provider.health(lifecycle())).state == "ready"
+
+
+async def test_health_is_unavailable_while_the_executable_does_not_match_its_pin() -> None:
+    provider, engine, _ = await ready()
+    engine.executable_changed = "the browser executable no longer matches its configured SHA-256"
+    health = await provider.health(lifecycle())
+    assert health.state == "unavailable"
+    assert [(issue.code, issue.message) for issue in health.issues] == [
+        ("provider_unavailable", "the browser executable no longer matches its configured SHA-256")
+    ]
+    engine.executable_changed = None
+    assert (await provider.health(lifecycle())).state == "ready"
+    await provider.shutdown(lifecycle())
 
 
 # Private CA

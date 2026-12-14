@@ -331,6 +331,10 @@ class _Checker:
                 self.problem(f"{base}/background_write_hosts/{index}", "an IP address is not accepted; name a DNS host")
 
     def browser_profile(self, base: str, profile: Mapping[str, Any]) -> None:
+        if "persona" in profile:
+            for field in ("user_agent", "screen", "device_scale_factor"):
+                if field in profile:
+                    self.problem(f"{base}/{field}", "a persona profile leaves this to the persona")
         screen = profile.get("screen")
         if screen is not None and (
             profile["viewport"]["width"] > screen["width"] or profile["viewport"]["height"] > screen["height"]

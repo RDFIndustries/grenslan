@@ -6,11 +6,11 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 2 of 6 |
-| Architecture | v0.1, Revision 31, Documentation Checkpoint 030 |
-| Architecture decisions | AD-365 through AD-436 (72) |
-| Architecture acceptance criteria | T-384 through T-522 (139) |
+| Architecture | v0.1, Revision 32, Documentation Checkpoint 031 |
+| Architecture decisions | AD-365 through AD-437 (73) |
+| Architecture acceptance criteria | T-384 through T-524 (141) |
 | Tool Contract | Revision 12; wire 1.0; TC-001 through TC-063 |
-| Provider Contract | Revision 11; internal 1.0; PC-001 through PC-067 |
+| Provider Contract | Revision 19; internal 1.0; PC-001 through PC-067 |
 | Prerequisite | PRP-001-FOUNDATION adopted; supplied handoff reports all 20 foundation gates passed on selected host; formal implementation acceptance and raw evidence review remain prerequisites |
 | Status | Adopted by maintainer, 2026-11-28 |
 | Scope | Direct HTTP(S) acquisition, browser execution, scoped interaction, traversal, isolation, bounded execution and minimum retained-resource delivery |
@@ -284,7 +284,7 @@ The following R-G labels are milestone evidence labels, not new architecture acc
 | R-G20 | Queue/global/provider/application/browser/byte/time/worker limits under concurrent retrieval; lightweight search progresses; nested subrequests and traversal cannot multiply allocation; bounded Retry-After/retry and cancellation | T-398, T-441, T-442 (browser portion), T-443–444 |
 | R-G21 | Explicit async web_open/traverse accepted then scoped status/results/cancel; preserve usable partial results; sync disconnect/timeout stops eligible work, revoked context blocked, unrelated session unaffected | T-420, T-422, T-443–446 |
 | R-G22 | Browser crash, worker failure, session expiry, service shutdown/restart, interrupted staging, storage quota and cleanup; no silently recreated session or automatic replay; no unverified bytes published; retained authorized artifacts independent of session closure; released bytes return to the artifact budget at once or when the last reader ends | T-424, T-436, T-439–440, T-445, T-512 |
-| R-G23 | Actual configured reference Chromium/Playwright integration and approved alternative target evaluation via shared controller/engine contracts, observed platform/licensing/sandbox/egress results; unavailable alternatives disabled and blocked/unverified criteria recorded | T-393, T-454, T-460, T-462 |
+| R-G23 | Actual configured reference Chromium/Playwright integration and approved alternative target evaluation via shared controller/engine contracts, observed platform/licensing/sandbox/egress results; unavailable alternatives disabled and blocked/unverified criteria recorded | T-393, T-454, T-460, T-462, T-524 |
 | R-G24 | Independent authorized MCP and REST consumers retrieve equivalent controlled fixture evidence (both HTTPS); only actually supported/configured tools advertised; no reliance on QOR, GPU/LLM or permanent archive; invalid TLS and legacy MCP still denied | T-385 (portion), T-386, T-450 (portion), T-481–484, T-494–500 |
 | R-G25 | One service-wide resolver configuration applies on the direct client, the bundled SearXNG egress proxy and a browser worker: a DNS-over-HTTPS or DNS-over-TLS default leaves a plain-DNS sentinel untouched; routed internal names reach only their route's resolver and fail closed when it is down, with no query to any other resolver; a plain-DNS route to a public address is refused at configuration load; a resolver identity failure fails the lookup; a private answer is denied unless the destination allows private addresses; without configuration the system resolver is used | T-504–507 |
 
@@ -355,7 +355,7 @@ The maintainer amended this PRP on 2026-11-29, after adopting AD-434 (resolver s
 The maintainer decided on 2026-11-29, after the browser runtime preflight (RETRIEVAL-VALIDATION §5), to defer the alternative browser evaluation (R01 part 4):
 
 - Playwright's bundled Chromium (the pin approved in RETRIEVAL-VALIDATION §5.9) is the only browser built and tested in this milestone. The Clearcote open build and Brave Origin are evaluated after the rest of this PRP is complete. This is permitted by AD-419, which names them as targets subject to licensing, compatibility and validation, and by the gate policy in Section 7.
-- R-G23 is assessed on the reference Chromium only. T-454 and T-462 are reported unverified, with the deferral as the reason, and are not passed. They remain v0.1 criteria.
+- R-G23 is assessed on the reference Chromium only. T-454 and T-462 are reported unverified, with the deferral as the reason, and are not passed. They remain v0.1 criteria. (Superseded on 2026-12-14: R-G23 assesses T-454 and T-462 on the alternative browsers, RETRIEVAL-VALIDATION §37 and §38.)
 - R04 keeps the browser engine and controller contracts separate (AD-375), with the browser executable chosen by operator configuration, so an alternative can be added without changing the contracts.
 - For that later evaluation, the maintainer, acting as operator, accepted Brave Origin's Linux free tier, so the evaluation may launch it with the switch that records that acceptance. This does not change the default: Grenslan never accepts third-party terms unless the operator configures it.
 
@@ -397,6 +397,8 @@ The maintainer approved Revision 29 on 2026-12-12, with Tool Contract revision 2
 The maintainer approved Revision 30 on 2026-12-12, with Tool Contract revision 21 (TC-013, TC-018 and TC-062 amended). A caller that cannot fetch artifacts is refused with `access_restricted` before `web_open`, `web_traverse` or `web_search` retrieval acquires any page, and `web_search.retrieve` is `disabled` for it; a search result passed over for too little text says so. Gates R-G04, R-G16 and R-G17 measure it. No decision or acceptance criterion is added or changed.
 
 The maintainer approved Revision 31 on 2026-12-13, which adds AD-437 with T-523: the Playwright client runs inside each confined browser worker, and the service exchanges only bounded messages with it. It is implemented with the retrieval work before R09.
+
+The maintainer approved Revision 32 on 2026-12-14, with Provider Contract revision 19 (PC-026 and PC-028 amended) and T-524: a browser profile may carry an engine-level persona, such as Clearcote's, on a browser whose operator declares persona support, and an operator may select an installed alternative browser executable pinned by SHA-256. It belongs to R01.4 and gate R-G23.
 
 The text below is the proposal as reviewed.
 

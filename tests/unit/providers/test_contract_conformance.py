@@ -20,10 +20,10 @@ RECORDS = [
     "Issue", "ProviderResult", "CapabilityDeclaration", "ProviderDescription", "Health", "Limits", "InputResource",
     "StagedResource", "HoldAdmission", "ProviderExecutionContext", "LifecycleContext", "Range", "Region", "Locator",
     "Heading", "Metadata", "SearchRequest", "ConstraintDisposition", "Discovery", "SearchResult", "RetrievalRequest",
-    "RetrievalResult", "Link", "BrowserProfile", "BrowserSessionRequest", "BrowserSession", "Navigation",
-    "BrowserDownload", "BrowserPage", "ObservationRequest", "Element", "BrowserRepresentation", "Observation", "Scroll",
-    "Click", "Fill", "Select", "Press", "InteractionRequest", "InteractionResult", "ScreenshotRequest", "Screenshot",
-    "EngineLaunch", "EngineHandle",
+    "RetrievalResult", "Link", "BrowserPersona", "BrowserProfile", "BrowserSessionRequest", "BrowserSession",
+    "Navigation", "BrowserDownload", "BrowserPage", "ObservationRequest", "Element", "BrowserRepresentation",
+    "Observation", "Scroll", "Click", "Fill", "Select", "Press", "InteractionRequest", "InteractionResult",
+    "ScreenshotRequest", "Screenshot", "EngineLaunch", "EngineHandle",
 ]  # fmt: skip
 PROTOCOLS = [
     "Cancellation", "ResourceAccess", "OriginGate", "Provider", "SearchProvider", "RetrievalProvider",

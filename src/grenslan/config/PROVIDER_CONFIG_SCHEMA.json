@@ -325,11 +325,36 @@
         "device_scale_factor": {
           "type": "number",
           "exclusiveMinimum": 0
+        },
+        "persona": {
+          "$ref": "#/$defs/BrowserPersona"
         }
       },
       "required": [
         "engine",
         "viewport"
+      ],
+      "additionalProperties": false
+    },
+    "BrowserPersona": {
+      "type": "object",
+      "description": "An engine-level identity the engine applies at launch (PC-028): a seed and a platform, used only on a browser instance whose adapter_settings.personas is true.",
+      "properties": {
+        "seed": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "platform": {
+          "enum": [
+            "windows",
+            "macos",
+            "linux"
+          ]
+        }
+      },
+      "required": [
+        "seed"
       ],
       "additionalProperties": false
     },

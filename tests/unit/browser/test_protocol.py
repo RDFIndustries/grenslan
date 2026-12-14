@@ -29,8 +29,11 @@ from grenslan.browser.protocol import (
 from grenslan.browser.write_guard import Refusal
 from grenslan.providers.contract import (
     BrowserPage,
+    BrowserPersona,
+    BrowserProfile,
     BrowserRepresentation,
     BrowserSession,
+    BrowserSessionRequest,
     Click,
     Element,
     ElementFacts,
@@ -308,3 +311,12 @@ def test_an_observation_title_has_the_observation_string_bound_and_a_navigation_
     check_bounds(ProviderResult("completed", page(title="t" * TITLE_CHARS)))
     with pytest.raises(ProtocolViolation, match="bound"):
         check_bounds(ProviderResult("completed", page(title="t" * (TITLE_CHARS + 1))))
+
+
+def test_a_persona_profile_survives_the_message_encoding() -> None:
+    request = BrowserSessionRequest(
+        BrowserProfile("win", "chromium", (1280, 800), locale="de-DE", persona=BrowserPersona(1001, "windows")),
+        60_000,
+        transient=True,
+    )
+    assert decode(BrowserSessionRequest, json.loads(json.dumps(encode(request)))) == request

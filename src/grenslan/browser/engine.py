@@ -26,6 +26,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
+from grenslan.browser.executable import PinnedExecutable
+from grenslan.browser.profiles import persona_arguments
 from grenslan.providers.contract import (
     MAX_ISSUE_MESSAGE_CHARS,
     Cancellation,
@@ -145,8 +147,10 @@ class ChromiumEngine:
         resolver: Resolver,
         on_lost: Callable[[str], None] | None = None,
         worker_factory: WorkerFactory | None = None,
+        executable: PinnedExecutable | None = None,
     ) -> None:
         self._settings = settings
+        self._executable = executable
         self._policy = policy
         self._resolver = resolver
         self.on_lost = on_lost
@@ -158,6 +162,12 @@ class ChromiumEngine:
     def trust(self, anchors: tuple[Path, ...]) -> None:
         """Replace the CA certificate files that workers launched from now on trust besides the public roots."""
         self._settings = dataclasses.replace(self._settings, trust_anchors=anchors)
+
+    async def executable_problem(self) -> str | None:
+        """Why the configured executable cannot be launched, or None; always None for the pinned shell."""
+        if self._executable is None:
+            return None
+        return await asyncio.to_thread(self._executable.verify)
 
     async def launch(self, request: EngineLaunch, context: ProviderExecutionContext) -> ProviderResult[EngineHandle]:
         return await self.launch_within(request, context.deadline_monotonic, context.cancellation)
@@ -173,11 +183,16 @@ class ChromiumEngine:
             return _issue_result("failed", "conflict", "the engine handle is already in use")
         if cancellation.requested():
             return _issue_result("cancelled", "cancelled", "the browser launch was canceled")
+        if (changed := await self.executable_problem()) is not None:
+            return _issue_result("failed", "provider_unavailable", changed)
         remaining = deadline_monotonic - time.monotonic()
         if remaining <= 0:
             return _issue_result("timed_out", "timeout", "the deadline passed before the browser worker was started")
+        # A persona is the engine's, so each launch carries its own profile's persona switches.
         settings = dataclasses.replace(
-            self._settings, startup_timeout_s=min(self._settings.startup_timeout_s, remaining)
+            self._settings,
+            startup_timeout_s=min(self._settings.startup_timeout_s, remaining),
+            extra_arguments=persona_arguments(request.validated_profile),
         )
         worker = self._worker_factory(settings, self._policy, self._resolver)
         starting = self._starting[handle] = _Launch()

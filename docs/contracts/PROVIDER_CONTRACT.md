@@ -4,13 +4,13 @@
 |---|---|
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
-| Architecture baseline | v0.1, Revision 28, Checkpoint 027 |
-| Public Tool Contract | Revision 19, TC-001 through TC-063 accepted |
+| Architecture baseline | v0.1, Revision 32, Checkpoint 031 |
+| Public Tool Contract | Revision 21, TC-001 through TC-063 accepted |
 | Public wire contract | 1.0 |
-| Provider Contract revision | 18 |
+| Provider Contract revision | 19 |
 | Review round | PC-5 |
 | Status | Adopted: PC-001 through PC-067 |
-| Date | 2026-12-11 (Pacific) |
+| Date | 2026-12-14 (Pacific) |
 
 This is the adopted internal Provider Contract. It is an internal implementation contract, not a competing public API or replacement for the adopted architecture, decision register or Tool Contract. PC identifiers do not consume architecture decision IDs. The adopted Master PRP gates service implementation on finalized Tool and Provider Contracts, approved PRP-001 and resolved foundation-affecting implementation choices. Examples in PC-001 through PC-054 express accepted direction. Exact interface declarations in PROVIDER_INTERFACES.py, provider configuration in PROVIDER_CONFIG_SCHEMA.json and PC-5 semantic rules are normative. No service conformance is claimed.
 
@@ -197,9 +197,9 @@ Keep the browser controller and engine contracts separate. Playwright is the ref
 
 ## PC-026: Reference and alternative browser implementations
 
-**Status:** Accepted. **Authority:** AD-375, AD-419, AD-422, AD-424.
+**Status:** Accepted (amended by the maintainer, 2026-12-14, Revision 32). **Authority:** AD-375, AD-419, AD-422, AD-424.
 
-Chromium is the reference engine; Clearcote Open and Brave Origin are alternative integration targets subject to compatibility, licensing, redistribution, platform and security validation. Firefox is outside initial scope. Chromium must remain independent of alternatives. Do not automatically select a licensed Clearcote edition or require a proprietary licensing service. Report unavailable platform-specific capabilities.
+Chromium is the reference engine; Clearcote Open and Brave Origin are alternative integration targets subject to compatibility, licensing, redistribution, platform and security validation. Firefox is outside initial scope. Chromium must remain independent of alternatives. Do not automatically select a licensed Clearcote edition or require a proprietary licensing service. Report unavailable platform-specific capabilities. An operator selects an installed alternative executable for the reference browser implementation through its `adapter_settings` (`executable_path`, `executable_sha256` and `personas`); the executable runs only while its SHA-256 matches the pin, and every other launch option, sandbox check and network rule is unchanged.
 
 ## PC-027: Common typed BrowserProvider interface
 
@@ -209,9 +209,11 @@ Support create_session, navigate, observe, interact, screenshot and close_sessio
 
 ## PC-028: Session-consistent browser identity profiles
 
-**Status:** Accepted (amended by the maintainer, 2026-12-07, Revision 20). **Authority:** AD-375, AD-399–401, AD-436, TC-019.
+**Status:** Accepted (amended by the maintainer, 2026-12-07, Revision 20, and 2026-12-14, Revision 32). **Authority:** AD-375, AD-399–401, AD-436, TC-019.
 
 Use operator-defined, internally consistent, validated profiles including applicable engine, user agent, viewport and screen, device scale factor, language, locale, time zone and supported device characteristics. Default or specifically requested authorized profile; optionally select randomly from an operator-approved set of compatible profiles once at creation. Preserve the chosen profile for the session lifetime; no independent per-request randomization. Identity settings confer no authority and cannot override access restrictions or network rules. Whether a browser proceeds through a bot-detection challenge is decided by the deployment's challenge policy (AD-436, TC-063), not by identity settings, and a profile is never changed to get past a challenge. Unsupported settings are reported, not fabricated.
+
+A profile MAY carry a persona: an engine-level identity, a seed and a platform (`windows`, `macos` or `linux`, default `linux`), that the engine applies at launch. A persona is used only on a browser instance whose operator declares persona support; each session of a persona profile launches the engine with that persona, and the profile's `locale` and `timezone` are applied by the engine. A persona profile sets no user agent, screen or device scale factor, which the persona decides. A persona profile passes when a page and a dedicated worker report the same identity, naming the claimed platform, the engine's major version, the profile's language and time zone, and no headless brand; the engine's patch version need not appear. Profiles without a persona keep the rules for a Linux user agent at the engine's version.
 
 ## PC-029: Transient and explicit browser sessions
 
@@ -446,7 +448,7 @@ PROVIDER_CONFIG_SCHEMA.json defines the provider/execution portion of versioned 
 
 Required top-level fields: config_version, deployment_mode, limits, providers, routing, network_scopes, disclosure_scopes, credential_refs, browser_profiles, optional_intelligence_enabled, cache. The optional top-level `retrieval` object holds the web acquisition settings of TC-062 and TC-063 (`max_batch_urls`, `batch_concurrency`, `auto_render`, `auto_render_max_text_chars`, `auto_render_inspect_bytes`, `challenges`, `challenge_wait_ms`); each is optional and takes its documented default when absent. Each provider instance is keyed by configured ID and has family, approved implementation ID, enabled flag and limit overrides. Optional endpoint, credential reference, network/disclosure policy and family-specific settings are schema-validated. adapter_settings is additionally validated against an approved adapter-specific closed schema; unrecognized fields are rejected there. No raw secret values in ordinary configuration or schema diagnostics. Credentials refer to protected operator-managed secret sources, not arbitrary caller paths; restrict use to approved provider purpose and destination scope. A private CA reference is a protected deployment reference. Endpoint URL must not contain userinfo or secret query parameters. Numeric default and load targets remain implementation validation choices; required global limits are explicit, provider overrides can only reduce effective global/parent limits.
 
-Cross-field checks are normative in addition to JSON Schema: provider IDs uniquely resolve approved installed implementations of matching family/version; routing entries exist, are family-compatible, and only enabled/authorized instances execute; all scope references exist; credential purpose and destination scope agree; every enabled network-capable provider has applicable approved network/disclosure policy (including bundled SearXNG upstream); local/offline modes deny prohibited egress regardless of configured route; approved external endpoints require policy match; actual network connections independently enforced; configured profile exists and is compatible with engine; default and allowed profiles agree; model-assisted OCR references an enabled compatible intelligence provider with model_ocr support, plus optional-intelligence master switch; disabled optional components cannot invoke inference. Empty routing allowed in restricted/offline profiles, but connected reference distribution includes adopted required provider implementations and ordinary research capability; disabled/unavailable capabilities reported. Limits are positive where applicable, retries/redirects may be zero, with sane operator maximums and resource validation. No auto-download to fix missing providers.
+Cross-field checks are normative in addition to JSON Schema: provider IDs uniquely resolve approved installed implementations of matching family/version; routing entries exist, are family-compatible, and only enabled/authorized instances execute; all scope references exist; credential purpose and destination scope agree; every enabled network-capable provider has applicable approved network/disclosure policy (including bundled SearXNG upstream); local/offline modes deny prohibited egress regardless of configured route; approved external endpoints require policy match; actual network connections independently enforced; configured profile exists and is compatible with engine; default and allowed profiles agree; a persona profile sets no user agent, screen or device scale factor, and a browser instance allows one only when its `adapter_settings.personas` is true; model-assisted OCR references an enabled compatible intelligence provider with model_ocr support, plus optional-intelligence master switch; disabled optional components cannot invoke inference. Empty routing allowed in restricted/offline profiles, but connected reference distribution includes adopted required provider implementations and ordinary research capability; disabled/unavailable capabilities reported. Limits are positive where applicable, retries/redirects may be zero, with sane operator maximums and resource validation. No auto-download to fix missing providers.
 
 ## PC-060: Registration, dependency and release validation
 
@@ -601,3 +603,5 @@ Revision 26 (Checkpoint 025, Provider Contract revision 16), approved by the mai
 Revision 27 (Checkpoint 026, Provider Contract revision 17), approved by the maintainer on 2026-12-11 with Tool Contract revision 18 (TC-062 Freshness and the browser-capture record amended), amends PC-067's caching directives with whether a response is private to its visitor: the direct provider's `private_response` safe metadata and `BrowserPage.private_response` in PROVIDER_INTERFACES.py, from which the core decides whether `web_open` may share an answer between contexts. The configuration schema adds `retrieval.cache_sharing`. No architecture decision or acceptance criterion is added or changed.
 
 Revision 28 (Checkpoint 027, Provider Contract revision 18), approved by the maintainer on 2026-12-11 with Tool Contract revision 19 (TC-018, TC-062 and TC-063 amended), adds the operator settings of bounded traversal to the configuration schema: `retrieval.robots`, `retrieval.max_traverse_pages`, `retrieval.max_traverse_depth`, `retrieval.traverse_read_bytes`, `retrieval.traverse_text_chars`, `retrieval.max_traverse_documents` and `retrieval.max_traverse_links_per_page`. Traversal reads links in the core from the artifacts providers already publish, so no provider interface changes. No architecture decision or acceptance criterion is added or changed.
+
+Revision 32 (Checkpoint 031, Provider Contract revision 19), approved by the maintainer on 2026-12-14, amends PC-026 with an operator-selected browser executable pinned by SHA-256 in the reference implementation's `adapter_settings`, and PC-028, the browser profiles of the configuration schema and `BrowserProfile` in PROVIDER_INTERFACES.py with an optional engine-level `persona` (`BrowserPersona`: a seed and a platform), its configuration rules and its identity check, and adds acceptance criterion T-524. No architecture decision is added or changed, and the Tool Contract stays at revision 21.

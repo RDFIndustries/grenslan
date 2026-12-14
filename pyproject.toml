@@ -72,6 +72,7 @@ markers = [
     "gate(*ids): evidence for milestone gates (PRP-001 §8, PRP-002 §7); select with --gate",
     "slow: long-running; skipped unless --run-slow is given",
     "browser: needs the pinned headless browser; runs in the browser test image",
+    "alternative: evaluates alternative browsers; runs only through scripts/alternative-browsers.sh",
 ]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

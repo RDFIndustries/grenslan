@@ -460,6 +460,48 @@ def test_valid_browser_profile_with_screen_and_locale_is_accepted() -> None:
     validate_provider_config(config, IMPLEMENTATIONS)
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("user_agent", "Mozilla/5.0"),
+        ("screen", {"width": 1920, "height": 1080}),
+        ("device_scale_factor", 2),
+    ],
+)
+def test_a_persona_profile_may_not_set_what_the_persona_decides(field: str, value: object) -> None:
+    config = connected_config()
+    config["browser_profiles"]["persona"] = {
+        "engine": "chromium",
+        "viewport": {"width": 800, "height": 600},
+        "persona": {"seed": 1001, "platform": "windows"},
+        field: value,
+    }
+    assert_problem(config, f"/browser_profiles/persona/{field}", "persona")
+
+
+@pytest.mark.parametrize("seed", [0, 2_147_483_648])
+def test_a_persona_seed_out_of_range_is_refused_by_the_schema(seed: int) -> None:
+    config = connected_config()
+    config["browser_profiles"]["persona"] = {
+        "engine": "chromium",
+        "viewport": {"width": 800, "height": 600},
+        "persona": {"seed": seed},
+    }
+    assert problems(config)
+
+
+def test_a_valid_persona_profile_is_accepted() -> None:
+    config = connected_config()
+    config["browser_profiles"]["persona"] = {
+        "engine": "chromium",
+        "viewport": {"width": 800, "height": 600},
+        "locale": "de-DE",
+        "timezone": "America/New_York",
+        "persona": {"seed": 1001, "platform": "macos"},
+    }
+    validate_provider_config(config, IMPLEMENTATIONS)
+
+
 @pytest.mark.gate("R-G05")
 def test_browser_profile_unsupported_option_is_rejected() -> None:
     config = connected_config()

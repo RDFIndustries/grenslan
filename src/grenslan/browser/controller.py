@@ -220,10 +220,27 @@ _IDENTITY_PAGE = "<!doctype html><title>identity</title>"
 
 logger = logging.getLogger(__name__)
 
+# What the identity page reads about the browser, in the page and again in a dedicated worker it starts, so that a
+# persona can be checked to look the same in both. The worker's reading is null when it cannot be had within
+# IDENTITY_WORKER_MS.
+IDENTITY_WORKER_MS = 5000
+_IDENTITY_READ = (
+    "() => ({ua: navigator.userAgent, data: navigator.userAgentData ? "
+    "{brands: navigator.userAgentData.brands.map((b) => ({brand: b.brand, version: b.version})), "
+    "platform: navigator.userAgentData.platform, mobile: navigator.userAgentData.mobile} : null, "
+    "navigator_platform: navigator.platform, languages: Array.from(navigator.languages), "
+    "time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone})"
+)
 _IDENTITY_SCRIPT = (
-    "({ua: navigator.userAgent, data: navigator.userAgentData ? "
-    "{brands: navigator.userAgentData.brands, platform: navigator.userAgentData.platform, "
-    "mobile: navigator.userAgentData.mobile} : null})"
+    "async () => { const read = " + _IDENTITY_READ + "; let worker = null; try {"
+    " const source = 'postMessage((' + read.toString() + ')())';"
+    " const url = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));"
+    " const started = new Worker(url);"
+    " worker = await Promise.race(["
+    "  new Promise((done) => { started.onmessage = (e) => done(e.data); started.onerror = () => done(null); }),"
+    f"  new Promise((done) => setTimeout(() => done(null), {IDENTITY_WORKER_MS}))]);"
+    " started.terminate(); } catch (e) { worker = null; }"
+    " return {...read(), worker: worker}; }"
 )
 
 
@@ -360,9 +377,10 @@ def context_options(profile: BrowserProfile) -> dict[str, object]:
         options["device_scale_factor"] = profile.device_scale_factor
     if profile.user_agent is not None:
         options["user_agent"] = profile.user_agent
-    if profile.locale is not None:
+    # A persona's language and time zone are applied by the engine (``persona_arguments``), not overridden here.
+    if profile.locale is not None and profile.persona is None:
         options["locale"] = profile.locale
-    if profile.timezone is not None:
+    if profile.timezone is not None and profile.persona is None:
         options["timezone_id"] = profile.timezone
     return options
 
@@ -1531,11 +1549,19 @@ class PlaywrightController:
             observed = await page.evaluate(_IDENTITY_SCRIPT)
         finally:
             await page.close()
+        worker = observed.pop("worker")
         data = observed["data"]
-        if data is None:
-            return ObservedIdentity(observed["ua"], (), "", False)
-        brands = tuple((entry["brand"], entry["version"]) for entry in data["brands"])
-        return ObservedIdentity(observed["ua"], brands, data["platform"], bool(data["mobile"]))
+        brands = () if data is None else tuple((entry["brand"], entry["version"]) for entry in data["brands"])
+        return ObservedIdentity(
+            observed["ua"],
+            brands,
+            "" if data is None else data["platform"],
+            False if data is None else bool(data["mobile"]),
+            navigator_platform=str(observed["navigator_platform"]),
+            languages=tuple(str(language) for language in observed["languages"]),
+            time_zone=str(observed["time_zone"]),
+            worker_agrees=None if worker is None else worker == observed,
+        )
 
     async def detach(self, session: Identifier, context: ProviderExecutionContext | None) -> ProviderResult[None]:
         """Close the handle's context. An unknown or already detached handle completes as well.

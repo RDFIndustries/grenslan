@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
+import hashlib
 import subprocess
 import sys
 import time
@@ -21,11 +23,13 @@ from outbound_fixtures import StaticResolver
 from retrieval_fixtures import Cancel
 
 from grenslan.browser.engine import ENGINE_ID, ChromiumEngine, WorkerLike
+from grenslan.browser.executable import PinnedExecutable
 from grenslan.browser.worker import BrowserWorkerUnavailable, WorkerSettings
 from grenslan.network.backend import Resolver
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
     MAX_ISSUE_MESSAGE_CHARS,
+    BrowserPersona,
     BrowserProfile,
     EngineHandle,
     EngineLaunch,
@@ -476,3 +480,37 @@ async def test_engine_renews_the_handles_worker() -> None:
     await chromium.terminate(EngineHandle("h1"), None)
     with pytest.raises(KeyError):
         chromium.renew_egress("h1", 1)
+
+
+async def test_each_launch_carries_its_own_profile_s_persona() -> None:
+    factory = Factory()
+    chromium = engine(factory)
+    persona = BrowserProfile("win", ENGINE_ID, (1280, 800), timezone="UTC", persona=BrowserPersona(1001, "windows"))
+    await chromium.launch_within(EngineLaunch(ENGINE_ID, "h1", persona), time.monotonic() + 10, Cancel())
+    await chromium.launch_within(EngineLaunch(ENGINE_ID, "h2", PROFILE), time.monotonic() + 10, Cancel())
+    assert [worker.settings.extra_arguments for worker in factory.workers] == [
+        ("--fingerprint=1001", "--fingerprint-platform=windows", "--timezone=UTC"),
+        (),
+    ]
+
+
+async def test_a_launch_is_refused_when_the_executable_changed(tmp_path: Path) -> None:
+    browser = tmp_path / "chrome"
+    browser.write_bytes(b"#!/bin/sh\n")
+    browser.chmod(0o755)
+    pinned = PinnedExecutable.open(browser, hashlib.sha256(b"#!/bin/sh\n").hexdigest())
+    factory = Factory()
+    chromium = ChromiumEngine(
+        dataclasses.replace(SETTINGS, executable=pinned.path),
+        POLICY,
+        resolver=StaticResolver({}),
+        worker_factory=factory,
+        executable=pinned,
+    )
+    assert (await chromium.launch_within(launch("h1"), time.monotonic() + 10, Cancel())).outcome == "completed"
+    browser.write_bytes(b"#!/bin/sh\nexit 1\n")
+    result = await chromium.launch_within(launch("h2"), time.monotonic() + 10, Cancel())
+    assert result.outcome == "failed"
+    assert result.issues[0].code == "provider_unavailable"
+    assert "SHA-256" in result.issues[0].message
+    assert len(factory.workers) == 1

@@ -270,6 +270,49 @@ A browser provider needs an image with Playwright and a browser. The release ima
 | `limits.max_download_bytes` | the global limit | The cap on each downloaded file and on the action's downloads together. A request's `execution.max_download_bytes` can only lower it. |
 | `browser.background_write_hosts` | none | Hosts whose requests the write guard refuses as background writes (TC-059, Revision 24), in addition to beacons and requests to other sites than the page's: still refused, counted in the capture condition `background_writes_refused:<n>`, not reported as issues. Exact lower-case DNS host names of at least two labels; no scheme, port, path or wildcard; IP addresses, duplicates and more than 1,000 entries are refused at load. Applied when the provider starts (a restart, not `SIGHUP`). [`docs/guides/BACKGROUND-WRITE-HOSTS.md`](../guides/BACKGROUND-WRITE-HOSTS.md) says how to choose them. |
 
+## 7c-1a. Alternative browser executables and personas
+
+The `browser` implementation runs the image's reference Chromium unless its provider entry names another Chromium-family executable in `adapter_settings` (Provider Contract PC-026, PC-028, revision 19; RETRIEVAL-VALIDATION §37, §38). The operator installs that browser; Grenslan neither downloads nor bundles it.
+
+| `adapter_settings` key | Meaning |
+|---|---|
+| `executable_path` | Absolute path of the browser executable. Must be a regular, executable file; a link is followed and its target is what runs. Requires `executable_sha256`. |
+| `executable_sha256` | 64 lower-case hex digits: the executable's SHA-256 (`sha256sum`). Checked when the provider starts; a mismatch refuses the provider at `/adapter_settings/executable_sha256`. Before each browser session starts, a changed file (size, times or inode) is hashed again, and a session whose executable no longer matches is refused `provider_unavailable`. While the pin fails, the provider's health is `unavailable`. The check comes before the browser starts by its path, so the installation must not be writable by the service, and only the executable is pinned, not the libraries and resources installed beside it. Requires `executable_path`. |
+| `personas` | `true` declares that the executable applies engine-level personas (Clearcote's open build). Default `false`. Requires `executable_path`. |
+
+A browser profile with a `persona` is allowed only on a provider with `personas: true`. Its `seed` (1 to 2147483647) and `platform` (`windows`, `macos` or `linux`, default `linux`) select the identity the engine presents everywhere, including in workers; the profile's `locale` and `timezone` are passed to the engine as well. A persona profile may not set `user_agent`, `screen` or `device_scale_factor`. The same seed gives the same identity. The provider's probe checks each persona in a browser started with it.
+
+```yaml
+providers:
+  clearcote:
+    family: browser
+    implementation: browser
+    enabled: true
+    network_scope: browser_web
+    disclosure_scope: browser_pages
+    adapter_settings:
+      executable_path: /opt/clearcote/chrome
+      executable_sha256: <the output of sha256sum /opt/clearcote/chrome>
+      personas: true
+    browser:
+      # the other browser settings as for the reference browser (examples/providers.yaml)
+      allowed_profiles: [desktop_windows]
+      default_profile: desktop_windows
+browser_profiles:
+  desktop_windows:
+    engine: chromium
+    viewport: {width: 1280, height: 800}
+    persona: {seed: 1001, platform: windows}
+    locale: de-DE
+    timezone: America/New_York
+```
+
+The other fields of a browser provider entry are as for the reference browser. Known limitations:
+
+- **Brave Origin** presents a headless identity of its own, which the probe refuses. Give each of its profiles `user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/<major>.0.0.0 Safari/537.36"`, with `<major>` the major version of the installed Brave Origin's Chromium. Brave Origin is free on Linux under Brave's terms; installing and running it is the operator's decision.
+- **Clearcote's open build** cannot act on pages: `browser_interact` loses the session after a click (RETRIEVAL-VALIDATION §38). Navigation, observation, screenshots, rendering and personas work.
+- The local browser image may install both for testing (`INSTALL_CLEARCOTE=1`, `INSTALL_BRAVE_ORIGIN=1`, `docker/README.md`); like the rest of that image, it is never published.
+
 **Artifact store.** An enabled browser provider's effective `limits.max_download_bytes` (its own value, else the global one) must not exceed `cache.max_artifact_bytes`. Otherwise a download could never be published. The configuration is refused with a problem at `/cache/max_artifact_bytes` that names the required minimum, in both service start and `check-config`.
 
 **Disk.** Each browser session's worker has a directory of its own in the system temporary directory (`TMPDIR`, else `/tmp`), and the browser writes downloads to `downloads/` inside it, owner-only (0700). The effective `max_download_bytes` caps each file and the action's downloads together, and the directory is checked against it while downloads run, so in one session it normally holds at most about `max_download_bytes`. The hard bound is the action's egress allowance: no session can receive more than `max_action_bytes` + `max_download_bytes` in one action. Across the provider that is at most `max_sessions` x (`max_action_bytes` + `max_download_bytes`). A kept download is briefly held twice, in `downloads/` and in the artifact store, which is in the same temporary directory (§7c). The temporary directory must therefore be disk-backed, or a memory-backed one sized for those downloads as well as for `cache.max_artifact_bytes`; on a small `/tmp` tmpfs, large downloads fail and are not kept.

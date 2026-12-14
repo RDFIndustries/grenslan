@@ -6,9 +6,11 @@ This is the handoff for the retrieval milestone (PRP-002 §9). It summarizes wha
 
 One run of `scripts/browser-gates.sh` on 2026-12-14 (UTC), at commit `400e406` with a clean tree, on this WSL2 host (x86-64, Docker Engine 29.8.2, Python 3.15.2), ran every retrieval gate R-G01 to R-G25. 24 gates passed and R-G23 is NOT RUN. The browser gates ran in the browser test image with no network, a read-only root and Grenslan's seccomp profile (1 153 passed, 1 skipped), and the no-browser-sandbox variant failed closed as required (1 passed). R-G01 reran the foundation milestone, which is demonstrated again with all 20 gates passing, including the container smoke test, certificate replacement and the offline installation. R-G22 includes the new container replacement check.
 
-**Milestone gate demonstrated: no.** The one reason is R-G23, which stays NOT RUN for three criteria:
+A second run on 2026-12-14, with the alternative browsers (`evidence/RETRIEVAL-GATES-2026-12-14-2.md`, RETRIEVAL-VALIDATION §38), again passed 24 gates, with R-G23 NOT RUN on T-460 alone.
 
-- T-454 and T-462 need the evaluation of an alternative browser (Clearcote and Brave, work package R01.4, Archon task 39f0021d). The maintainer deferred it on 2026-11-29 (PRP-002 §10) and decided on 2026-12-13 to hand off with it open.
+**Milestone gate demonstrated: no.** The one reason is R-G23, which stays NOT RUN:
+
+- T-454, T-462 and T-524, the alternative browsers and personas, were evaluated on 2026-12-14 (R01.4, RETRIEVAL-VALIDATION §37 and §38): Brave Origin and Clearcote's open build run through the registered provider, sandboxed and egress-confined, and their R-G23 tests pass, except that Clearcote's pages cannot be acted on (§38). R-G23 holds none of them.
 - T-460 needs the browser redistribution review, gap G11 (RETRIEVAL-VALIDATION §5, DEPENDENCIES.md), which the maintainer chose on 2026-12-13 to keep open. Until it is resolved, the release image contains neither Playwright nor a browser.
 
 Every other gate's tests and container checks passed in the same run. The reference half of R-G23 (the reference browser against the common browser contract) passes; only its open criteria hold it at NOT RUN.
@@ -21,7 +23,7 @@ The work is on branch `r10`, not merged, pushed or released.
 
 | Package | What it delivered | Record |
 |---|---|---|
-| R01 | Foundation checkpoint (R-G01), controlled fixtures, the browser runtime and its records; R01.4, the alternative-browser evaluation, is open | RETRIEVAL-VALIDATION §1–5 |
+| R01 | Foundation checkpoint (R-G01), controlled fixtures, the browser runtime and its records; R01.4, the alternative browsers (Clearcote's open build, Brave Origin) selected by `adapter_settings`, with engine-level personas (Revision 32) | RETRIEVAL-VALIDATION §1–5, §37, §38 |
 | R02 | Core acquisition and the direct HTTP(S) retrieval provider | §3, §6 |
 | R03 | The service-wide resolver (AD-434) and the confined browser worker: private root, PID namespace, loopback-only network, an egress relay enforcing the scope | §7 |
 | R04 | The reference browser provider (Playwright, Chrome Headless Shell), its profiles and private CA | §8 |
@@ -77,7 +79,7 @@ Operator setup: [`SERVICE-CONFIGURATION.md`](SERVICE-CONFIGURATION.md) (§7c cov
 
 ## 6. Open risks and limitations
 
-- **Alternative browsers** are not evaluated (R01.4); browser profiles use only the engine's own user agent.
+- **Alternative browsers** are operator-installed and pinned by the executable's SHA-256 only, not their whole installation. Clearcote's open build cannot act on pages through `browser_interact` (RETRIEVAL-VALIDATION §38, cause not found); Brave Origin needs a Chrome user agent in its profiles.
 - **Browser redistribution** (G11): the browser image may not be published; operators build it locally.
 - **AppArmor hosts** (Ubuntu 23.10 and later): bundled SearXNG and browser workers are expected to fail closed. The AppArmor profile compiles but has never been loaded on an AppArmor host.
 - **Untested hosts:** arm64, rootless Docker, and Windows and macOS Docker. Everything is validated on Docker Engine 29.8.2 on WSL2, x86-64.
@@ -89,7 +91,7 @@ Operator setup: [`SERVICE-CONFIGURATION.md`](SERVICE-CONFIGURATION.md) (§7c cov
 
 ## 7. Deferred work
 
-- R01.4, the alternative-browser evaluation (Archon 39f0021d), and with it R-G23, T-454 and T-462.
+- Clearcote's interaction failure (RETRIEVAL-VALIDATION §38).
 - G11, the browser redistribution review, and with it T-460 and a browser in the release image.
 - Deferred review findings: Archon 57feeec9 and bff18576.
 - Parked by the maintainer: user-agent profiles beyond the engine's own (Archon 4b5a03bf), ad blocking (dffd5715), testing on an AppArmor host (f903475c).
@@ -100,7 +102,7 @@ Operator setup: [`SERVICE-CONFIGURATION.md`](SERVICE-CONFIGURATION.md) (§7c cov
 PRP-002 §9 says not to start PRP-003 implementation until the retrieval milestone gate is demonstrated and PRP-003 is reviewed. Before then:
 
 1. Maintainer review of this handoff, the gate report and ACCEPTANCE-STATUS.md, and of the branch `r10`.
-2. R01.4 completed, or a maintainer decision on how R-G23 is closed without it; that is what stands between this run and a demonstrated milestone gate.
+2. G11 resolved, or a maintainer decision on how R-G23 is closed without it; that is what stands between this run and a demonstrated milestone gate.
 3. A drafted and reviewed PRP-003.
 
 What PRP-003 can rely on:

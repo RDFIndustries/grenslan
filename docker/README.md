@@ -102,6 +102,13 @@ docker build -f docker/Dockerfile.browser-test --target local \
 
 It adds the `browser` extra (Playwright for Python) from the hash-verified lock and Playwright's pinned Chrome Headless Shell, whose SHA-256 the build checks, with Chromium's Debian runtime libraries. It runs `grenslan serve` like `grenslan:dev`.
 
+Two build arguments, off by default, also install alternative Chromium-family browsers for evaluation. The service does not use them yet.
+
+- `--build-arg INSTALL_CLEARCOTE=1`: Clearcote's open build (151.0.7922.108), downloaded from its GitHub release. The build checks the archive's and the `chrome` executable's SHA-256 against the release's GPG-signed `SHA256SUMS.txt`. It is installed under `/opt/alternative-browsers/clearcote`.
+- `--build-arg INSTALL_BRAVE_ORIGIN=1`: Brave Origin (`brave-origin` 1.101.63), from Brave's apt repository. The build checks the repository keyring's and the package's SHA-256. It is installed under `/opt/brave.com/brave-origin`. Brave Origin is free on Linux under Brave's terms, which the operator accepts by choosing to install it.
+
+The same never-publish rule applies to an image built with either argument.
+
 **Never publish or distribute this image** (push it to a registry, export it for others, or base a distributed image on it). The browser binary and its Debian packages are not cleared for redistribution until the review in gap G11 (`docs/implementation/RETRIEVAL-VALIDATION.md` §5) is resolved, and the image's notices do not cover them.
 
 Run it as above, with a larger `/tmp` and shared memory for the browser:

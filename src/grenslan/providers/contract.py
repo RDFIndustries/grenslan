@@ -504,6 +504,22 @@ class RetrievalProvider(Provider, Protocol):
     ) -> ProviderResult[RetrievalResult]: ...
 
 
+# The largest persona seed the configuration schema admits.
+MAX_PERSONA_SEED = 2_147_483_647
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserPersona:
+    seed: int
+    platform: Literal["windows", "macos", "linux"] = "linux"
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.seed <= MAX_PERSONA_SEED:
+            raise ValueError(f"a persona seed must be from 1 to {MAX_PERSONA_SEED}")
+        if self.platform not in ("windows", "macos", "linux"):
+            raise ValueError("a persona platform must be windows, macos or linux")
+
+
 @dataclass(frozen=True, slots=True)
 class BrowserProfile:
     profile_id: Identifier
@@ -514,6 +530,7 @@ class BrowserProfile:
     locale: str | None = None
     timezone: str | None = None
     device_scale_factor: float | None = None
+    persona: BrowserPersona | None = None
 
     def __post_init__(self) -> None:
         if min(self.viewport) < 1:
@@ -522,6 +539,10 @@ class BrowserProfile:
             raise ValueError("screen dimensions must be at least 1")
         if self.device_scale_factor is not None and not self.device_scale_factor > 0:
             raise ValueError("device_scale_factor must be positive")
+        if self.persona is not None and (
+            self.user_agent is not None or self.screen is not None or self.device_scale_factor is not None
+        ):
+            raise ValueError("a persona profile sets no user agent, screen or device scale factor; the persona does")
 
 
 @dataclass(frozen=True, slots=True)
