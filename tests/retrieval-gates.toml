@@ -1497,12 +1497,8 @@ test = "tests/integration/ingress/test_browser_sessions_http.py::test_rest_obser
 asserts = "over HTTPS the observed DOM and screenshot are downloaded with their exact bytes after the session that captured them is closed"
 
 [[R-G22.unverified]]
-ref = "T-424"
-reason = "cleanup after a crash, expiry and shutdown is shown, but session state that could leak through worker reuse needs downloads (R06/R07)"
-
-[[R-G22.unverified]]
 ref = "T-436"
-reason = "behavior of temporary resources across a service restart and container replacement is R09/R10"
+reason = "temporary resources' restart behavior is shown (owner-recorded directories removed by the next process, the confinement launcher stopped with the service); that persistent configuration survives container replacement is R10"
 
 [[R-G22.negative]]
 test = "tests/unit/service/test_artifacts.py::test_publish_over_the_application_share_is_refused_and_keeps_existing"
@@ -1556,14 +1552,6 @@ asserts = "artifact_release through the dispatcher returns the artifact's bytes 
 test = "tests/integration/ingress/test_artifacts_http.py::test_release_during_an_https_download_lets_it_finish"
 asserts = "the released artifact's file stays while a download is in progress and is gone once it ends"
 
-[[R-G22.unverified]]
-ref = "T-439–440"
-reason = "quota refusal and cleanup at startup and shutdown are shown with test-supplied bytes, and interrupted staging with browser_observe's DOM and screenshot; staging of downloads is R06"
-
-[[R-G22.unverified]]
-ref = "T-445"
-reason = "shutdown closes browser sessions, but reporting interrupted operations without replay of uncertain interactions needs interactions (R06/R07) and async browser work (R08/R09)"
-
 [[R-G22.negative]]
 test = "tests/unit/workers/test_confine.py::test_a_launcher_whose_parent_dies_stops_its_whole_group"
 asserts = "when the process that started the confinement launcher is killed, the launcher, its command and a descendant that ignore SIGTERM are all gone within 5 s"
@@ -1591,6 +1579,22 @@ asserts = "a directory recorded in another PID namespace is kept, one from an ea
 [[R-G22.negative]]
 test = "tests/unit/test_temp_directories.py::test_a_directory_that_could_not_be_removed_keeps_its_record"
 asserts = "a removal that fails returns False and keeps the owner record, so a later sweep can remove what is left"
+
+[[R-G22.negative]]
+test = "tests/integration/browser/test_real_browser_downloads.py::test_another_context_cannot_read_a_download"
+asserts = "a download of one session's context is not readable from another context; workers are never reused across sessions"
+
+[[R-G22.negative]]
+test = "tests/integration/browser/test_real_browser_downloads.py::test_a_dropped_download_is_discarded"
+asserts = "a download the server drops midway is discarded, not published"
+
+[[R-G22.negative]]
+test = "tests/integration/browser/test_real_browser_downloads.py::test_a_download_over_the_limit_is_discarded"
+asserts = "a download over its byte limit is discarded and nothing partial is published"
+
+[[R-G22.negative]]
+test = "tests/unit/service/test_browser_session_interact.py::test_an_interrupted_action_answers_interrupted_with_an_uncertain_effect_issue"
+asserts = "an action whose browser is lost answers interrupted with an issue saying its effect is uncertain, and the session is gone rather than recreated, so nothing is replayed"
 
 [R-G23]
 title = "Actual configured reference Chromium/Playwright integration and approved alternative target evaluation via shared controller/engine contracts, observed platform/licensing/sandbox/egress results; unavailable alternatives disabled and blocked/unverified criteria recorded"
