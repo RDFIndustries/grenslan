@@ -314,6 +314,32 @@ def test_personas_need_an_executable() -> None:
         create(data)
 
 
+def declared(provider: Any) -> list[str]:
+    return [declaration.capability for declaration in provider.describe().capabilities]
+
+
+@pytest.mark.usefixtures("pinned_files_left_out")
+def test_an_executable_declared_unable_to_interact_does_not_declare_interaction(tmp_path: Path) -> None:
+    provider, description = create(with_executable(tmp_path, interact=False))
+    assert "browser.interact" not in declared(provider)
+    assert "browser.interact" not in [declaration.capability for declaration in description.capabilities]
+    assert {"browser.session", "browser.navigate", "browser.observe", "browser.screenshot"} <= set(declared(provider))
+
+
+@pytest.mark.usefixtures("pinned_files_left_out")
+def test_a_browser_declares_interaction_unless_told_otherwise(tmp_path: Path) -> None:
+    for data in (with_browser(), with_executable(tmp_path), with_executable(tmp_path, interact=True)):
+        provider, _ = create(data)
+        assert "browser.interact" in declared(provider)
+
+
+def test_declining_interaction_needs_an_executable() -> None:
+    data = with_browser()
+    data["providers"]["browser"]["adapter_settings"] = {"interact": False}
+    with pytest.raises(ProviderRegistrationError, match="/adapter_settings/interact"):
+        create(data)
+
+
 @pytest.mark.usefixtures("pinned_files_left_out")
 def test_a_wrong_pin_is_a_registration_error(tmp_path: Path) -> None:
     data = with_executable(tmp_path)
@@ -331,6 +357,7 @@ def test_a_wrong_pin_is_a_registration_error(tmp_path: Path) -> None:
         {"executable_path": "/opt/browser/chrome", "executable_sha256": "ABC"},
         {"accept_third_party_terms": True},
         {"personas": "yes"},
+        {"interact": "no"},
     ],
 )
 def test_malformed_adapter_settings_are_refused_at_load(adapter: dict[str, Any]) -> None:

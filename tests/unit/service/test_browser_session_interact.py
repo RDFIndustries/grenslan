@@ -4,11 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from typing import Any
 
 import pytest
-from browser_session_support import OBSERVED_AT
+from browser_session_support import (
+    BROWSER_CAPABILITIES,
+    OBSERVED_AT,
+    PROVIDER,
+    FakeBrowser,
+    browser_config,
+    browser_settings,
+    registry,
+    validated,
+)
 from test_browser_sessions import (
     LOGIN_PASSWORD,
     Harness,
@@ -20,8 +30,10 @@ from test_browser_sessions import (
 )
 
 from grenslan.contracts.envelope import IssueCode
+from grenslan.network.backend import system_resolver
 from grenslan.providers import contract as pc
 from grenslan.providers.effects import decode_effect_handle
+from grenslan.providers.runtime import ProviderSet
 from grenslan.service.browser_sessions import InteractAnswer, InteractRequest, ObserveRequest
 from grenslan.service.context import InvocationContext
 from grenslan.service.interaction_policy import COMMENT_DENIED, FORM_DENIED
@@ -122,6 +134,29 @@ async def test_an_allowed_action_reaches_the_provider_with_its_effect_handle(pro
     assert request.secret_value is None
     allowed = decode_effect_handle(request.authorized_effect_handle)
     assert (allowed.effect_class, allowed.method, allowed.action_url) == ("submit", "GET", f"{ORIGIN}/results")
+
+
+@pytest.fixture
+async def without_interaction() -> AsyncIterator[tuple[ProviderSet, FakeBrowser]]:
+    fake = FakeBrowser()
+    fake.declared = tuple(capability for capability in BROWSER_CAPABILITIES if capability != "browser.interact")
+    config = validated(browser_config({PROVIDER: browser_settings(max_sessions=8)}), fake)
+    providers = await ProviderSet.start(config, registry(fake), resolver=system_resolver)
+    try:
+        yield providers, fake
+    finally:
+        await providers.shutdown()
+
+
+async def test_a_session_whose_browser_does_not_declare_interaction_refuses_it(
+    without_interaction: tuple[ProviderSet, FakeBrowser],
+) -> None:
+    h = login_harness(without_interaction)
+    session_id, state, ids = await observed(h)
+    answer = await act(h, session_id, state, {"type": "click", "element_id": ids["Search"]})
+    assert (answer.outcome, codes(answer)) == ("failed", [IssueCode.UNSUPPORTED_CAPABILITY])
+    assert answer.issues[0].message == "this browser session's browser does not support interaction"
+    assert h.fake.interactions == []
 
 
 @pytest.mark.gate("R-G07")

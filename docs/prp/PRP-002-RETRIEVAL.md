@@ -6,11 +6,11 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 2 of 6 |
-| Architecture | v0.1, Revision 32, Documentation Checkpoint 031 |
+| Architecture | v0.1, Revision 33, Documentation Checkpoint 032 |
 | Architecture decisions | AD-365 through AD-437 (73) |
 | Architecture acceptance criteria | T-384 through T-524 (141) |
 | Tool Contract | Revision 12; wire 1.0; TC-001 through TC-063 |
-| Provider Contract | Revision 19; internal 1.0; PC-001 through PC-067 |
+| Provider Contract | Revision 20; internal 1.0; PC-001 through PC-067 |
 | Prerequisite | PRP-001-FOUNDATION adopted; supplied handoff reports all 20 foundation gates passed on selected host; formal implementation acceptance and raw evidence review remain prerequisites |
 | Status | Adopted by maintainer, 2026-11-28 |
 | Scope | Direct HTTP(S) acquisition, browser execution, scoped interaction, traversal, isolation, bounded execution and minimum retained-resource delivery |
@@ -399,6 +399,8 @@ The maintainer approved Revision 30 on 2026-12-12, with Tool Contract revision 2
 The maintainer approved Revision 31 on 2026-12-13, which adds AD-437 with T-523: the Playwright client runs inside each confined browser worker, and the service exchanges only bounded messages with it. It is implemented with the retrieval work before R09.
 
 The maintainer approved Revision 32 on 2026-12-14, with Provider Contract revision 19 (PC-026 and PC-028 amended) and T-524: a browser profile may carry an engine-level persona, such as Clearcote's, on a browser whose operator declares persona support, and an operator may select an installed alternative browser executable pinned by SHA-256. It belongs to R01.4 and gate R-G23.
+
+The maintainer approved Revision 33 on 2026-12-14, with Provider Contract revision 20 (PC-026 amended): the executable pin's check precedes a launch that starts the executable by its path, so the installation must not be writable by the service; and an operator may declare with `interact: false` that an executable cannot act on pages. Clearcote's open build is configured that way, because its pages cannot be acted on through the controller (RETRIEVAL-VALIDATION §38), and T-454 stays partial.
 
 The text below is the proposal as reviewed.
 

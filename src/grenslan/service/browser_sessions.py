@@ -579,6 +579,9 @@ def _redirected(requested_url: str, final_url: str) -> tuple[str, ...]:
     return (REDIRECTED,) if final_url != requested_url else ()
 
 
+# The refusal of an action on a session whose browser does not declare interaction.
+NO_INTERACTION_MESSAGE = "this browser session's browser does not support interaction"
+
 # How each screenshot target is named in its artifact's description.
 _SHOT_WORDS = {"viewport": "viewport", "full_page": "full-page", "region": "region", "element": "element"}
 
@@ -1107,6 +1110,12 @@ class BrowserSessionStore:
         if self._closed:
             return _stopped(CancelReason.SHUTDOWN)
         return _failed(_REVOKED)
+
+    def _declares_interaction(self, provider_id: str) -> bool:
+        description = self._providers.description(provider_id)
+        return description is not None and any(
+            declaration.capability == "browser.interact" for declaration in description.capabilities
+        )
 
     def _refusal(self, owner: Owner, provider_id: str) -> Issue | None:
         if self._closed:
@@ -1691,11 +1700,21 @@ class BrowserSessionStore:
         one never reaches it. ``fill_login`` takes the login from the session's own logins; the login form's
         submission is allowed only after ``fill_login`` typed into that form since the page last navigated. An
         action that keeps the provider's page state keeps the public page state and its element IDs; one that
-        navigates gives a new page state, and the old element IDs become stale.
+        navigates gives a new page state, and the old element IDs become stale. A session whose provider instance
+        does not declare ``browser.interact`` refuses every action as unsupported.
         """
         session = self._acting_session(invocation, session_id)
         if isinstance(session, Issue):
             return _no_interaction(session)
+        if not self._declares_interaction(session.provider_id):
+            return _no_interaction(
+                Issue(
+                    IssueCode.UNSUPPORTED_CAPABILITY,
+                    NO_INTERACTION_MESSAGE,
+                    retryable=False,
+                    provider=session.provider_id,
+                )
+            )
         if session.page_state_id is None or session.provider_page_state is None:
             return _no_interaction(_NO_PAGE)
         if request.page_state_id != session.page_state_id:

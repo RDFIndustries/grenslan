@@ -40,6 +40,15 @@ StagedOutput = tuple[str, AsyncIterator[bytes]] | tuple[str, AsyncIterator[bytes
 whether the frame is inline."""
 
 
+BROWSER_CAPABILITIES: tuple[pc.Capability, ...] = (
+    "browser.session",
+    "browser.navigate",
+    "browser.observe",
+    "browser.interact",
+    "browser.screenshot",
+)
+
+
 class FakeBrowser:
     """A browser provider that records its calls and can be held, failed, made to report a lost browser or not ready.
 
@@ -107,6 +116,8 @@ class FakeBrowser:
         self.screenshot_page_state: str | None = None
         self.screenshot_result: pc.ProviderResult[pc.Screenshot] | None = None
         self.screenshot_image = SCREENSHOT_PNG
+        # The capabilities the fake declares when its instance is created.
+        self.declared: tuple[pc.Capability, ...] = BROWSER_CAPABILITIES
 
     def describe(self) -> pc.ProviderDescription:
         return pc.ProviderDescription(
@@ -114,7 +125,7 @@ class FakeBrowser:
             family="browser",
             contract_version="1.0",
             implementation_version="0-test",
-            capabilities=(pc.CapabilityDeclaration(capability="browser.session"),),
+            capabilities=tuple(pc.CapabilityDeclaration(capability=capability) for capability in self.declared),
             supported_platforms=("any",),
             dependency_manifest_id=FIXTURE_BROWSER,
         )

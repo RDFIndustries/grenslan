@@ -103,7 +103,8 @@ async def engine_major(lab: Lab, executable: Path) -> str:
 
 
 async def configured(lab: Lab, browser: str, data: dict[str, Any], *, personas: bool = False) -> dict[str, Any]:
-    """``data`` running ``browser``: its pinned executable and, for Brave Origin, a Chrome user agent.
+    """``data`` running ``browser``: its pinned executable; for Clearcote, declared unable to act on pages
+    (RETRIEVAL-VALIDATION §38); for Brave Origin, a Chrome user agent.
 
     ``reference`` leaves ``data`` on the pinned headless shell, as a control for the same steps.
     """
@@ -113,6 +114,8 @@ async def configured(lab: Lab, browser: str, data: dict[str, Any], *, personas: 
     adapter: dict[str, Any] = {"executable_path": str(executable), "executable_sha256": sha256(executable)}
     if personas:
         adapter["personas"] = True
+    if browser == "clearcote":
+        adapter["interact"] = False
     data["providers"]["browser"]["adapter_settings"] = adapter
     if browser == "brave-origin":
         major = await engine_major(lab, executable)
@@ -147,6 +150,7 @@ def test_a_registered_alternative_starts_sandboxed(browser: str) -> None:
             browser_pid = next(p.pid for p in processes if p.kind == "browser")
             return {
                 "issues": [],
+                "declared": [declaration.capability for declaration in provider.describe().capabilities],
                 "problems": problems,
                 "renderers": sum(p.kind == "renderer" for p in processes),
                 "executable": str(Path(f"/proc/{browser_pid}/exe").resolve()),
@@ -159,6 +163,7 @@ def test_a_registered_alternative_starts_sandboxed(browser: str) -> None:
     assert result["problems"] == []
     assert result["renderers"] >= 1
     assert result["executable"] == str(ALTERNATIVES[browser].resolve())
+    assert ("browser.interact" in result["declared"]) == (browser != "clearcote")
 
 
 @pytest.mark.parametrize("browser", BROWSERS)
@@ -202,7 +207,8 @@ PDF = b"%PDF-1.4\n% alternative browser download\n%%EOF\n"
 
 
 # Clearcote's open build is not driven here: under the controller, a trusted click stops its page's renderer in
-# most runs, so its sessions cannot act on pages (RETRIEVAL-VALIDATION §38). The reference shell is the control.
+# most runs, so it is configured not to declare interaction (RETRIEVAL-VALIDATION §38). The reference shell is the
+# control.
 DRIVEN = [
     "reference",
     *(browser for browser in BROWSERS if browser.values != ("clearcote",)),

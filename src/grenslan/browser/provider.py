@@ -24,8 +24,10 @@ profile. The default profile's worker is stopped in the background, and
 The implementation's ``adapter_settings`` may name an operator-installed
 Chromium executable and its SHA-256 (``executable_path``,
 ``executable_sha256``), checked when the instance is created and again
-before each launch (``executable``), and declare that it applies personas
-(``personas``); only then may an allowed profile carry one.
+before each launch (``executable``), declare that it applies personas
+(``personas``), only then may an allowed profile carry one, and declare
+that it cannot act on pages (``interact: false``), which leaves
+``browser.interact`` undeclared.
 
 When the instance has a ``private_ca_ref``, ``initialize`` reads it before the probe and every worker then
 trusts those certificates in addition to Chromium's public roots; a reference that cannot be used leaves the
@@ -153,8 +155,9 @@ SCREENSHOT_LIMITATIONS = (
     "(image pixels) or normalized fractions of the page.",
     "No screenshot is taken while a login typed into the page is on it.",
 )
-# The implementation's adapter_settings (PC-026): an operator-installed Chromium executable pinned by SHA-256, and
-# whether it applies engine-level personas (PC-028). Without them the pinned headless shell is launched.
+# The implementation's adapter_settings (PC-026): an operator-installed Chromium executable pinned by SHA-256,
+# whether it applies engine-level personas (PC-028) and whether it can carry out page interaction. Without them the
+# pinned headless shell is launched.
 SETTINGS_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
@@ -162,6 +165,7 @@ SETTINGS_SCHEMA: dict[str, Any] = {
         "executable_path": {"type": "string", "pattern": "^/", "maxLength": 4096},
         "executable_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "personas": {"type": "boolean"},
+        "interact": {"type": "boolean"},
     },
     "dependentRequired": {
         "executable_path": ["executable_sha256"],
@@ -257,8 +261,11 @@ class BrowserProvider:
         engine: ChromiumEngine,
         controller: RemoteController | PlaywrightController,
         private_ca: Callable[[], str] | None = None,
+        interact: bool = True,
     ) -> None:
+        """``interact`` false leaves ``browser.interact`` undeclared, for a browser that cannot act on pages."""
         self._settings = settings
+        self._interact = interact
         self._read_private_ca = private_ca
         self._ca_directory: Path | None = None
         self._profiles = profiles
@@ -284,7 +291,11 @@ class BrowserProvider:
                 CapabilityDeclaration(capability="browser.session", limitations=KNOWN_LIMITATIONS),
                 CapabilityDeclaration(capability="browser.navigate", limitations=NAVIGATION_LIMITATIONS),
                 CapabilityDeclaration(capability="browser.observe", limitations=OBSERVATION_LIMITATIONS),
-                CapabilityDeclaration(capability="browser.interact", limitations=INTERACTION_LIMITATIONS),
+                *(
+                    (CapabilityDeclaration(capability="browser.interact", limitations=INTERACTION_LIMITATIONS),)
+                    if self._interact
+                    else ()
+                ),
                 CapabilityDeclaration(capability="browser.screenshot", limitations=SCREENSHOT_LIMITATIONS),
             ),
             supported_platforms=SUPPORTED_PLATFORMS,
@@ -656,6 +667,8 @@ def create(instance: InstanceSettings) -> BrowserProvider:
     personas = bool(adapter.get("personas", False))
     if personas and "executable_path" not in adapter:
         raise ConfigurationProblem("/adapter_settings/personas", "personas need a configured executable_path")
+    if "interact" in adapter and "executable_path" not in adapter:
+        raise ConfigurationProblem("/adapter_settings/interact", "interact applies to a configured executable_path")
     for index, name in enumerate(settings["allowed_profiles"]):
         if profiles[name].persona is not None and not personas:
             raise ConfigurationProblem(
@@ -692,6 +705,7 @@ def create(instance: InstanceSettings) -> BrowserProvider:
         engine=engine,
         controller=controller,
         private_ca=instance.private_ca,
+        interact=bool(adapter.get("interact", True)),
     )
 
 
