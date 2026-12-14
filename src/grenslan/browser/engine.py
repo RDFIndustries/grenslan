@@ -26,6 +26,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
+from grenslan.browser.executable import PinnedExecutable
+from grenslan.browser.profiles import persona_arguments
 from grenslan.providers.contract import (
     MAX_ISSUE_MESSAGE_CHARS,
     Cancellation,
@@ -145,8 +147,10 @@ class ChromiumEngine:
         resolver: Resolver,
         on_lost: Callable[[str], None] | None = None,
         worker_factory: WorkerFactory | None = None,
+        executable: PinnedExecutable | None = None,
     ) -> None:
         self._settings = settings
+        self._executable = executable
         self._policy = policy
         self._resolver = resolver
         self.on_lost = on_lost
@@ -176,8 +180,13 @@ class ChromiumEngine:
         remaining = deadline_monotonic - time.monotonic()
         if remaining <= 0:
             return _issue_result("timed_out", "timeout", "the deadline passed before the browser worker was started")
+        if self._executable is not None and (changed := self._executable.verify()) is not None:
+            return _issue_result("failed", "provider_unavailable", changed)
+        # A persona is the engine's, so each launch carries its own profile's persona switches.
         settings = dataclasses.replace(
-            self._settings, startup_timeout_s=min(self._settings.startup_timeout_s, remaining)
+            self._settings,
+            startup_timeout_s=min(self._settings.startup_timeout_s, remaining),
+            extra_arguments=persona_arguments(request.validated_profile),
         )
         worker = self._worker_factory(settings, self._policy, self._resolver)
         starting = self._starting[handle] = _Launch()

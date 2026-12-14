@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import hashlib
 import subprocess
 import sys
 from pathlib import Path
@@ -20,7 +21,7 @@ from grenslan.browser import provider as browser_provider
 from grenslan.browser.provider import BrowserProvider
 from grenslan.browser.remote import RemoteController
 from grenslan.config.loader import read_config_data
-from grenslan.config.provider_config import validate_provider_config
+from grenslan.config.provider_config import ConfigValidationError, validate_provider_config
 from grenslan.config.secrets import SecretStore, SecretUnavailable
 from grenslan.network.backend import system_resolver
 from grenslan.network.policy import NetworkPolicy
@@ -239,3 +240,103 @@ def test_importing_the_builtin_registry_needs_no_playwright() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False
     )
     assert completed.returncode == 0, completed.stderr
+
+
+# An operator-selected executable and personas (PC-026, PC-028)
+
+BROWSER = b"#!/bin/sh\necho browser\n"
+
+
+def installed_browser(directory: Path) -> tuple[Path, str]:
+    path = directory / "chrome"
+    path.write_bytes(BROWSER)
+    path.chmod(0o755)
+    return path, hashlib.sha256(BROWSER).hexdigest()
+
+
+def with_executable(directory: Path, **adapter: Any) -> dict[str, Any]:
+    path, digest = installed_browser(directory)
+    data = with_browser()
+    data["providers"]["browser"]["adapter_settings"] = {
+        "executable_path": str(path),
+        "executable_sha256": digest,
+        **adapter,
+    }
+    return data
+
+
+def windows_persona(data: dict[str, Any]) -> dict[str, Any]:
+    data["browser_profiles"]["win"] = {
+        "engine": "chromium",
+        "viewport": {"width": 1280, "height": 800},
+        "persona": {"seed": 1001, "platform": "windows"},
+    }
+    data["providers"]["browser"]["browser"]["allowed_profiles"] = ["desktop", "win"]
+    return data
+
+
+def worker_settings(provider: BrowserProvider) -> Any:
+    return provider._engine._settings  # type: ignore[attr-defined]
+
+
+@pytest.mark.usefixtures("pinned_files_left_out")
+def test_without_adapter_settings_the_pinned_shell_is_launched() -> None:
+    provider, _ = create(with_browser())
+    assert worker_settings(provider).executable is None
+    assert provider._engine._executable is None  # type: ignore[attr-defined]
+
+
+@pytest.mark.usefixtures("pinned_files_left_out")
+def test_a_configured_executable_is_pinned_and_launched(tmp_path: Path) -> None:
+    provider, _ = create(with_executable(tmp_path))
+    assert worker_settings(provider).executable == (tmp_path / "chrome").resolve()
+    assert provider._engine._executable.verify() is None  # type: ignore[attr-defined]
+
+
+@pytest.mark.usefixtures("pinned_files_left_out")
+def test_a_persona_profile_is_accepted_where_personas_are_declared(tmp_path: Path) -> None:
+    provider, _ = create(windows_persona(with_executable(tmp_path, personas=True)))
+    assert isinstance(provider, BrowserProvider)
+
+
+@pytest.mark.usefixtures("pinned_files_left_out")
+def test_a_persona_profile_needs_declared_persona_support(tmp_path: Path) -> None:
+    for data in (windows_persona(with_browser()), windows_persona(with_executable(tmp_path))):
+        with pytest.raises(ProviderRegistrationError, match="/browser/allowed_profiles/1"):
+            create(data)
+
+
+@pytest.mark.usefixtures("pinned_files_left_out")
+def test_personas_need_an_executable() -> None:
+    data = with_browser()
+    data["providers"]["browser"]["adapter_settings"] = {"personas": True}
+    with pytest.raises(ProviderRegistrationError, match="/adapter_settings/personas"):
+        create(data)
+
+
+@pytest.mark.usefixtures("pinned_files_left_out")
+def test_a_wrong_pin_is_a_registration_error(tmp_path: Path) -> None:
+    data = with_executable(tmp_path)
+    data["providers"]["browser"]["adapter_settings"]["executable_sha256"] = "0" * 64
+    with pytest.raises(ProviderRegistrationError, match="/adapter_settings/executable_sha256"):
+        create(data)
+
+
+@pytest.mark.parametrize(
+    "adapter",
+    [
+        {"executable_path": "/opt/browser/chrome"},
+        {"executable_sha256": "0" * 64},
+        {"executable_path": "relative/chrome", "executable_sha256": "0" * 64},
+        {"executable_path": "/opt/browser/chrome", "executable_sha256": "ABC"},
+        {"accept_third_party_terms": True},
+        {"personas": "yes"},
+    ],
+)
+def test_malformed_adapter_settings_are_refused_at_load(adapter: dict[str, Any]) -> None:
+    data = with_browser()
+    data["providers"]["browser"]["adapter_settings"] = adapter
+    registry = builtin_registry()
+    with pytest.raises(ConfigValidationError) as refused:
+        validate_provider_config(data, registry.specs())
+    assert any(problem.location.startswith("/providers/browser/adapter_settings") for problem in refused.value.problems)

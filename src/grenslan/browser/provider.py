@@ -13,10 +13,19 @@ repeated close returns it.
 
 ``initialize`` runs one probe: it launches the default profile's worker and,
 for every allowed profile, opens a context and compares what a real page
-reports with the profile's user agent and the engine's version. Any failure
-leaves the provider unavailable with one issue naming the step or every
-rejected profile. The probe's worker is stopped in the background, and
+reports with the profile's user agent and the engine's version, or, for a
+persona profile, with the persona it claims (PC-028). A persona is applied
+when the engine starts, so each persona other than the default profile's is
+checked in a worker of its own, stopped once checked. Any failure leaves the
+provider unavailable with one issue naming the step or every rejected
+profile. The default profile's worker is stopped in the background, and
 ``shutdown`` waits for that stop.
+
+The implementation's ``adapter_settings`` may name an operator-installed
+Chromium executable and its SHA-256 (``executable_path``,
+``executable_sha256``), checked when the instance is created and again
+before each launch (``executable``), and declare that it applies personas
+(``personas``); only then may an allowed profile carry one.
 
 When the instance has a ``private_ca_ref``, ``initialize`` reads it before the probe and every worker then
 trusts those certificates in addition to Chromium's public roots; a reference that cannot be used leaves the
@@ -52,8 +61,11 @@ from grenslan.browser.controller import (
     PlaywrightController,
 )
 from grenslan.browser.engine import ENGINE_ID, ChromiumEngine
+from grenslan.browser.executable import PinnedExecutable
 from grenslan.browser.profiles import (
     identity_problem,
+    persona_arguments,
+    persona_identity_problem,
     profile_from_config,
     select_profile,
     user_agent_problem,
@@ -141,7 +153,21 @@ SCREENSHOT_LIMITATIONS = (
     "(image pixels) or normalized fractions of the page.",
     "No screenshot is taken while a login typed into the page is on it.",
 )
-SETTINGS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": False, "properties": {}}
+# The implementation's adapter_settings (PC-026): an operator-installed Chromium executable pinned by SHA-256, and
+# whether it applies engine-level personas (PC-028). Without them the pinned headless shell is launched.
+SETTINGS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "executable_path": {"type": "string", "pattern": "^/", "maxLength": 4096},
+        "executable_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "personas": {"type": "boolean"},
+    },
+    "dependentRequired": {
+        "executable_path": ["executable_sha256"],
+        "executable_sha256": ["executable_path"],
+    },
+}
 
 # Time kept back from the lifecycle deadline for stopping the probe's worker.
 PROBE_STOP_RESERVE_S = 1.0
@@ -514,12 +540,22 @@ class BrowserProvider:
             self.probe_startup_seconds = time.monotonic() - started
             step = "reading the engine version"
             version = self._engine.version(handle)
-            rejected: list[str] = []
+            # A persona is applied at launch, so the profiles are checked in one worker per distinct persona: the
+            # default profile's worker for those launched like it, and one more worker for each other persona.
+            groups: dict[tuple[str, ...], list[BrowserProfile]] = {persona_arguments(default): []}
             for profile_id in self._settings["allowed_profiles"]:
-                step = f"checking profile {profile_id}"
-                problem = await self._profile_problem(handle, self._profiles[profile_id], version)
-                if problem is not None:
-                    rejected.append(f"{profile_id}: {problem}")
+                profile = self._profiles[profile_id]
+                groups.setdefault(persona_arguments(profile), []).append(profile)
+            rejected: list[str] = []
+            for switches, profiles in groups.items():
+                if not profiles:
+                    continue
+                step = f"checking profile {profiles[0].profile_id}"
+                if switches == persona_arguments(default):
+                    rejected.extend(await self._check_profiles(handle, profiles, version))
+                    continue
+                step = f"launching the browser for profile {profiles[0].profile_id}"
+                rejected.extend(await self._check_in_own_worker(profiles, deadline, context))
             if rejected:
                 return _unavailable(
                     "provider_unavailable", "the probe rejected browser profiles: " + "; ".join(rejected)
@@ -530,6 +566,33 @@ class BrowserProvider:
             return _unavailable("internal_error", f"the browser probe failed at {step} ({type(error).__name__})")
         finally:
             self._track(_quietly("stop the probe browser", self._engine.terminate(EngineHandle(handle), None)))
+
+    async def _check_profiles(self, handle: str, profiles: list[BrowserProfile], version: str) -> list[str]:
+        """Each of ``profiles`` that the worker ``handle`` does not present consistently, with the reason."""
+        rejected = []
+        for profile in profiles:
+            problem = await self._profile_problem(handle, profile, version)
+            if problem is not None:
+                rejected.append(f"{profile.profile_id}: {problem}")
+        return rejected
+
+    async def _check_in_own_worker(
+        self, profiles: list[BrowserProfile], deadline: float, context: LifecycleContext
+    ) -> list[str]:
+        """Check ``profiles``, which share a persona, in a worker launched with it, and stop that worker."""
+        handle = secrets.token_hex(16)
+        try:
+            launched = await self._engine.launch_within(
+                EngineLaunch(self._settings["engine"], handle, profiles[0]), deadline, context.cancellation
+            )
+            if launched.outcome != "completed":
+                return [
+                    f"{profile.profile_id}: its browser did not launch ({launched.issues[0].message})"
+                    for profile in profiles
+                ]
+            return await self._check_profiles(handle, profiles, self._engine.version(handle))
+        finally:
+            await _quietly("stop a probe browser", self._engine.terminate(EngineHandle(handle), None))
 
     async def _profile_problem(self, handle: str, profile: BrowserProfile, version: str) -> str | None:
         if profile.user_agent is not None:
@@ -544,6 +607,8 @@ class BrowserProvider:
             observed = await self._controller.identity(handle)
         finally:
             await self._controller.detach(handle, None)
+        if profile.persona is not None:
+            return persona_identity_problem(profile, observed, version)
         if profile.user_agent is None:
             problem = user_agent_problem(observed.user_agent, version)
             if problem is not None:
@@ -585,13 +650,26 @@ def create(instance: InstanceSettings) -> BrowserProvider:
     profiles = {
         name: profile_from_config(name, instance.browser_profiles[name]) for name in settings["allowed_profiles"]
     }
+    adapter = instance.settings.get("adapter_settings", {})
+    personas = bool(adapter.get("personas", False))
+    if personas and "executable_path" not in adapter:
+        raise ConfigurationProblem("/adapter_settings/personas", "personas need a configured executable_path")
+    for index, name in enumerate(settings["allowed_profiles"]):
+        if profiles[name].persona is not None and not personas:
+            raise ConfigurationProblem(
+                f"/browser/allowed_profiles/{index}", "a persona profile needs a browser that declares persona support"
+            )
+    executable = None
+    if "executable_path" in adapter:
+        executable = PinnedExecutable.open(Path(adapter["executable_path"]), adapter["executable_sha256"])
     worker_settings = WorkerSettings(
         trust_anchors=(),
         local_data_bytes=int(instance.limits["max_temp_bytes"]),
         max_bytes=int(settings.get("max_action_bytes", DEFAULT_MAX_ACTION_BYTES)),
+        executable=None if executable is None else executable.path,
     )
     policy = NetworkPolicy.from_scope(instance.network_scope, retrieval=True)
-    engine = engine_class(worker_settings, policy, resolver=instance.resolver)
+    engine = engine_class(worker_settings, policy, resolver=instance.resolver, executable=executable)
     # The controller runs in each worker's controller host (AD-437); these are the settings it is built from there.
     controller = RemoteController(
         engine,
