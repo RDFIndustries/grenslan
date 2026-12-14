@@ -54,6 +54,51 @@ RUN apt-get update \
     && echo "${CHROMIUM_SHA256}  ${CHROMIUM_EXECUTABLE}" | sha256sum --check - \
     && chmod -R a-w /opt/ms-playwright
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+# Alternative Chromium-family browsers, off by default and never in a
+# distributed image. Each is installed from its publisher at build time and
+# pinned: Clearcote's open build by the archive and executable SHA-256 in its
+# release's GPG-signed SHA256SUMS.txt (signing key fingerprint
+# CA96F185F96A693AEDB3AC1FCB00D851B7A86B0F), and Brave Origin by Brave's apt
+# signing keyring, the package version and the package SHA-256 in the signed
+# repository index.
+ARG INSTALL_CLEARCOTE=0
+ARG CLEARCOTE_VERSION=151.0.7922.108
+ARG CLEARCOTE_URL=https://github.com/clearcotelabs/clearcote-browser/releases/download/v0.1.0-pre.25/clearcote-151.0.7922.108-linux-x64.tar.xz
+ARG CLEARCOTE_ARCHIVE_SHA256=6c06f95783410d09799828b93f7bb26ac8174354b87f580827c8bcf1f2226b7e
+ARG CLEARCOTE_EXECUTABLE_SHA256=6261bae468ced0b7b1fe0f71d73344cb6feca2d9abf4a1da285ba4f572c546cc
+ARG INSTALL_BRAVE_ORIGIN=0
+ARG BRAVE_ORIGIN_VERSION=1.101.63
+ARG BRAVE_KEYRING_SHA256=c85e85aa3d1783ffaa649ee8dbbc22af7f87192d304602d37e3018226b394788
+ARG BRAVE_ORIGIN_DEB_SHA256=c4bafb42bc159ee495e134259b329d637c2fbd2e5d2cf5861b86317eb5f9f648
+USER root
+RUN if [ "${INSTALL_CLEARCOTE}${INSTALL_BRAVE_ORIGIN}" != 00 ]; then \
+        apt-get update && apt-get install -y --no-install-recommends curl ca-certificates xz-utils; \
+    fi \
+    && if [ "${INSTALL_CLEARCOTE}" = 1 ]; then \
+        curl -fsSL -o /tmp/clearcote.tar.xz "${CLEARCOTE_URL}" \
+        && echo "${CLEARCOTE_ARCHIVE_SHA256}  /tmp/clearcote.tar.xz" | sha256sum --check - \
+        && mkdir -p /opt/alternative-browsers/clearcote \
+        && tar -C /opt/alternative-browsers/clearcote -xJf /tmp/clearcote.tar.xz \
+        && rm /tmp/clearcote.tar.xz \
+        && echo "${CLEARCOTE_EXECUTABLE_SHA256}  /opt/alternative-browsers/clearcote/chrome" | sha256sum --check - \
+        && chmod -R a-w /opt/alternative-browsers/clearcote; \
+    fi \
+    && if [ "${INSTALL_BRAVE_ORIGIN}" = 1 ]; then \
+        curl -fsSL -o /usr/share/keyrings/brave-browser-archive-keyring.gpg \
+            https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg \
+        && echo "${BRAVE_KEYRING_SHA256}  /usr/share/keyrings/brave-browser-archive-keyring.gpg" | sha256sum --check - \
+        && printf '%s\n' 'Types: deb' 'URIs: https://brave-browser-apt-release.s3.brave.com' 'Suites: stable' \
+            'Components: main' 'Architectures: amd64' \
+            'Signed-By: /usr/share/keyrings/brave-browser-archive-keyring.gpg' \
+            > /etc/apt/sources.list.d/brave-browser-release.sources \
+        && apt-get update \
+        && apt-get install -y --no-install-recommends --download-only "brave-origin=${BRAVE_ORIGIN_VERSION}" \
+        && echo "${BRAVE_ORIGIN_DEB_SHA256}  /var/cache/apt/archives/brave-origin_${BRAVE_ORIGIN_VERSION}_amd64.deb" \
+            | sha256sum --check - \
+        && apt-get install -y --no-install-recommends "brave-origin=${BRAVE_ORIGIN_VERSION}" \
+        && apt-get clean; \
+    fi \
+    && rm -rf /var/lib/apt/lists/*
 USER 10001:10001
 
 FROM local AS test
