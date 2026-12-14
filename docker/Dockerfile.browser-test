@@ -110,5 +110,11 @@ RUN cd /tmp/lock \
     && uv export --locked --no-emit-project --only-group dev --format requirements-txt --output-file /tmp/dev.txt \
     && uv pip install --python /opt/grenslan/venv/bin/python --require-hashes --no-deps -r /tmp/dev.txt \
     && rm -rf /tmp/lock /tmp/dev.txt /usr/local/bin/uv
+# A stand-in for a browser that never becomes ready, for the worker's start-up
+# deadline test (tests/integration/browser/test_alternative_browsers.py). The
+# container's writable mounts are noexec, so it has to be in the image.
+RUN mkdir -p /opt/test-browsers \
+    && printf '#!/bin/sh\nexec sleep 3600\n' > /opt/test-browsers/hang-browser \
+    && chmod 0555 /opt/test-browsers/hang-browser
 USER 10001:10001
 ENTRYPOINT []

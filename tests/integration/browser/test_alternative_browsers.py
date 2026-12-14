@@ -16,6 +16,7 @@ record. These tests run only through ``scripts/alternative-browsers.sh``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import tempfile
@@ -159,8 +160,8 @@ def test_fails_closed_without_the_sandbox_rules(browser: str) -> None:
 
 @pytest.mark.skipif(VARIANT is not None, reason="runs under the shipped seccomp profile")
 @pytest.mark.parametrize("browser", BROWSERS)
-def test_first_run_ends_within_the_startup_deadline(browser: str) -> None:
-    """A first run either starts or fails within the start-up deadline, and stopping leaves nothing behind."""
+def test_first_run_starts_and_stops_clean(browser: str) -> None:
+    """A first run starts within the start-up deadline, and stopping leaves nothing behind."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         worker = lab.worker(**overrides(browser, startup_timeout_s=FIRST_RUN_SECONDS))
@@ -180,6 +181,7 @@ def test_first_run_ends_within_the_startup_deadline(browser: str) -> None:
 
     result = in_lab(scenario)
     record("first_run_ends_within_the_startup_deadline", browser, result)
+    assert result["error"] is None
     assert result["seconds"] < FIRST_RUN_SECONDS + 15
     assert result["browsers_left"] == []
     assert result["directory_left"] is False
@@ -394,3 +396,53 @@ def test_a_chrome_user_agent_profile_passes_the_profile_checks(browser: str) -> 
     record("a_chrome_user_agent_profile_passes_the_profile_checks", browser, result)
     assert result["user_agent_problem"] is None
     assert result["identity_problem"] is None
+
+
+HANG_SECONDS = 10.0
+# Stands in for a browser that never becomes ready, such as one waiting at a first-run prompt; the
+# browser test image installs it.
+HANGING_BROWSER = Path("/opt/test-browsers/hang-browser")
+
+
+@pytest.mark.skipif(VARIANT is not None, reason="runs under the shipped seccomp profile")
+@pytest.mark.skipif(not HANGING_BROWSER.is_file(), reason="the stand-in browser is not installed")
+def test_a_browser_that_never_becomes_ready_fails_at_the_startup_deadline() -> None:
+    """A browser that hangs at start fails the worker at its start-up deadline and leaves no process behind."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        worker = lab.worker(executable=HANGING_BROWSER, startup_timeout_s=HANG_SECONDS)
+        began = time.monotonic()
+        error = None
+        try:
+            async with worker:
+                pass
+        except BrowserWorkerUnavailable as failure:
+            error = str(failure)
+        seconds = time.monotonic() - began
+        deadline = time.monotonic() + 10
+        while (left := sleeping()) and time.monotonic() < deadline:
+            await asyncio.sleep(0.1)
+        return {
+            "error": error,
+            "seconds": round(seconds, 1),
+            "left": left,
+            "directory_left": worker.directory.exists(),
+        }
+
+    result = in_lab(scenario)
+    record("a_browser_that_never_becomes_ready_fails_at_the_startup_deadline", "stub", result)
+    assert result["error"] is not None
+    assert HANG_SECONDS - 1 <= result["seconds"] < HANG_SECONDS + 15
+    assert result["left"] == []
+    assert result["directory_left"] is False
+
+
+def sleeping() -> list[int]:
+    """Processes still running the stub's ``sleep 3600``."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit():
+            with contextlib.suppress(OSError):
+                if (entry / "cmdline").read_bytes() == b"sleep\x003600\x00":
+                    found.append(int(entry.name))
+    return found

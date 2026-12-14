@@ -17,7 +17,6 @@ from outbound_fixtures import StaticResolver
 
 from grenslan.browser.sandbox import BROWSER_EXECUTABLE
 from grenslan.browser.worker import (
-    FORBIDDEN_ARGUMENT_PREFIXES,
     BrowserWorker,
     BrowserWorkerUnavailable,
     WorkerSettings,
@@ -150,11 +149,49 @@ def test_extra_arguments_follow_the_fixed_ones(tmp_path: Path, monkeypatch: pyte
     assert launch_options(subject)["args"] == [*FIXED_ARGUMENTS, "--fingerprint=7"]
 
 
-@pytest.mark.parametrize("prefix", FORBIDDEN_ARGUMENT_PREFIXES)
-@pytest.mark.parametrize("suffix", ["", "=x"])
-def test_a_forbidden_extra_argument_is_refused(prefix: str, suffix: str) -> None:
+@pytest.mark.parametrize(
+    "argument",
+    [
+        "--no-sandbox",
+        "-no-sandbox",
+        "-proxy-bypass-list=<local>",
+        "-remote-debugging-port=9222",
+        "--proxy-server=http://elsewhere:8080",
+        "--no-proxy-server",
+        "--proxy-auto-detect",
+        "--host-resolver-rules=MAP * 10.0.0.5",
+        "--ignore-certificate-errors",
+        "--allow-insecure-localhost",
+        "--disable-site-isolation-trials",
+        "--disable-features=IsolateOrigins,site-per-process",
+        "--renderer-cmd-prefix=/bin/sh",
+        "--browser-subprocess-path=/bin/sh",
+        "--js-flags=--max-old-space-size=99999",
+        "--load-extension=/tmp/x",
+        "--log-file=/tmp/log",
+        "--fingerprint-tls-profile=native",
+        "--fingerprinting-canvas-image-data-noise",
+        "--fingerprint",
+        "fingerprint=7",
+    ],
+)
+def test_an_extra_argument_outside_the_persona_switches_is_refused(argument: str) -> None:
     with pytest.raises(ValueError, match="extra_arguments"):
-        WorkerSettings(trust_anchors=(), extra_arguments=("--fingerprint=7", prefix + suffix))
+        WorkerSettings(trust_anchors=(), extra_arguments=("--fingerprint=7", argument))
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        "--fingerprint=1001",
+        "--fingerprint-platform=windows",
+        "--fingerprint-hardware-concurrency=8",
+        "--timezone=America/New_York",
+        "--accept-lang=de-DE",
+    ],
+)
+def test_a_persona_switch_is_accepted(argument: str) -> None:
+    assert WorkerSettings(trust_anchors=(), extra_arguments=(argument,)).extra_arguments == (argument,)
 
 
 def test_a_relative_executable_is_refused() -> None:

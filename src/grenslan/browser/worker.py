@@ -78,6 +78,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import secrets
 import signal
 import sys
@@ -127,21 +128,12 @@ class BrowserWorkerUnavailable(Exception):
     """The browser worker could not be started confined and sandboxed; the reason is the message."""
 
 
-# Chromium switches extra launch arguments may not carry: the worker sets the proxy, resolver and profile
-# switches itself, and the rest would turn off the sandbox, the same-origin policy or open a debugging port.
-FORBIDDEN_ARGUMENT_PREFIXES = (
-    "--no-sandbox",
-    "--disable-setuid-sandbox",
-    "--proxy-server",
-    "--proxy-bypass-list",
-    "--host-resolver-rules",
-    "--proxy-pac-url",
-    "--disable-web-security",
-    "--remote-debugging",
-    "--user-data-dir",
-    "--single-process",
-    "--no-zygote",
-)
+# The only switches extra launch arguments may carry: Clearcote's persona switches, in Chromium's
+# "--name=value" form. Anything else could turn off the sandbox, replace the proxy or resolver,
+# weaken TLS validation or site isolation, run another program or override the worker's own
+# switches. Clearcote's TLS persona is excluded: it may change the key exchanges the browser offers.
+PERSONA_SWITCH = re.compile(r"--(fingerprint(-[a-z0-9]+)*|timezone|accept-lang)=[^\s=][^\s]*")
+EXCLUDED_PERSONA_SWITCHES = frozenset({"--fingerprint-tls-profile"})
 
 
 @dataclass(frozen=True)
@@ -157,7 +149,7 @@ class WorkerSettings:
     ``executable`` runs another Chromium-family browser in place of
     Playwright's headless shell; its directory is bound read-only into the
     confinement. ``extra_arguments`` follow the worker's own Chromium
-    arguments and may not carry any switch in ``FORBIDDEN_ARGUMENT_PREFIXES``.
+    arguments and may carry only the persona switches ``PERSONA_SWITCH`` admits.
     """
 
     trust_anchors: tuple[Path, ...]
@@ -180,8 +172,8 @@ class WorkerSettings:
             raise ValueError(f"executable must be an absolute path, not {self.executable}")
         for argument in self.extra_arguments:
             name = argument.split("=", 1)[0]
-            if name.startswith(FORBIDDEN_ARGUMENT_PREFIXES):
-                raise ValueError(f"extra_arguments may not set {name}: the worker fixes it or it weakens confinement")
+            if PERSONA_SWITCH.fullmatch(argument) is None or name in EXCLUDED_PERSONA_SWITCHES:
+                raise ValueError(f"extra_arguments may carry only persona switches, not {name}")
 
     def browser_executable_name(self) -> str:
         """The file name of the browser process: the configured executable's, or Playwright's headless shell's."""

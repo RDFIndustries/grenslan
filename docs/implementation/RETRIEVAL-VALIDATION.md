@@ -3155,13 +3155,13 @@ Requirements exercised: AD-375 (approved alternative browsers, identity profiles
 |---|---|
 | Branch | `r01-4`, from `main` at `3cce420` |
 | Host | As §1.1: WSL2 x86-64, Docker Engine 29.8.2 |
-| Image | `grenslan:browser-alt` (`sha256:62ae6d1120a4…`), the browser test image built with `INSTALL_CLEARCOTE=1` and `INSTALL_BRAVE_ORIGIN=1` (`docker/README.md`, "Local browser image"); never published |
+| Image | `grenslan:browser-alt` (`sha256:5566cac2a0f5…`), the browser test image built with `INSTALL_CLEARCOTE=1` and `INSTALL_BRAVE_ORIGIN=1` (`docker/README.md`, "Local browser image"); never published |
 | Reference | Playwright 1.65.2 with Chrome Headless Shell 159.0.8154.6, as §5.2 |
 | Clearcote | Open build v0.1.0-pre.25, Chromium 151.0.7922.108, Linux x64. Archive `clearcote-151.0.7922.108-linux-x64.tar.xz`, SHA-256 `6c06f957…4c541cd`; executable `chrome`, SHA-256 `6261bae4…c546cc`. Both are listed in the release's `SHA256SUMS.txt`, whose GPG signature verified against the project's pinned key `CA96 F185 F96A 693A EDB3 AC1F CB00 D851 B7A8 6B0F`. v0.1.0-pre.26 republishes the same x64 bytes |
 | Brave Origin | `brave-origin` 1.101.63 (Chromium 159.0.8154.59) from Brave's apt repository. Keyring SHA-256 `c85e85aa…394788`; package SHA-256 `c4bafb42…f9f648` from the signed index; executable `/opt/brave.com/brave-origin/brave`, SHA-256 `bff6bde2…187f1c` |
-| Worker | The shipped confined worker (§7.5, §34) with the shipped `docker/seccomp.json`. Only the executable changes, through the worker's internal `executable` setting (`3cce420..9a52f06`); Clearcote's personas use its internal `extra_arguments`, which refuses any switch that would turn off the sandbox, replace the proxy or resolver switches, or open a debugging port |
+| Worker | The shipped confined worker (§7.5, §34) with the shipped `docker/seccomp.json`. Only the executable changes, through the worker's internal `executable` setting (`3cce420..9a52f06`); Clearcote's personas use its internal `extra_arguments`, which accepts only Clearcote's persona switches in the `--name=value` form (`--fingerprint`, `--fingerprint-<property>`, `--timezone`, `--accept-lang`) and refuses every other argument, including `--fingerprint-tls-profile`, which may change the key exchanges the browser offers |
 | Commands | `scripts/alternative-browsers.sh` (all tests marked `alternative`, then the fail-closed test under the `no-browser-sandbox` profile). Observations are written to `evidence/browser/alternatives/results.jsonl` |
-| Result | 22 passed, 3 skipped (fail-closed tests outside its variant), 2 expected failures; variant run 3 passed. Persona tests: 9 passed |
+| Result | 32 passed (23 in `test_alternative_browsers.py`, 9 in `test_clearcote_personas.py`), 3 skipped (fail-closed tests outside their variant), 2 expected failures; variant run 3 passed |
 
 ### 37.1 Results
 
@@ -3171,13 +3171,15 @@ Each check runs against the reference shell as a control and against each altern
 |---|---|---|---|
 | Starts with every renderer sandboxed: more seccomp filters and a deeper PID namespace than the browser process, no `--no-sandbox` | pass (2 renderers) | pass (5) | pass (4) |
 | Fails closed under the profile without the sandbox's rules, leaving no browser and no directory | pass ("No usable sandbox!") | pass (aborts at the SUID sandbox helper) | pass (aborts at the SUID sandbox helper) |
-| First run ends within a 20 s start-up deadline and stops clean | pass (1.2 s) | pass (1.5 s) | pass (1.5 s) |
+| First run starts within a 20 s start-up deadline and stops clean | pass (1.2 s) | pass (1.5 s) | pass (1.5 s) |
 | Playwright drives a page: navigate, run script, screenshot at the viewport size, type and click, download with the exact bytes | pass | pass | pass |
 | Every channel to a forbidden host (iframe, image, stylesheet, script, prefetch, `fetch`, XHR, `wss://`) refused by the proxy before any lookup; sentinel untouched | pass | pass | pass |
 | Startup and 60 s idle with no page: every request the browser makes on its own | none | none | none |
 | Install directory mounted read-only in the private root | pass | pass | pass |
 | The browser's own identity passes the profile checks (`user_agent_problem`, `identity_problem`) unchanged | pass | pass | **fail** |
 | A profile user agent `Chrome/<major>.0.0.0` passes both checks in a context using it | **fail** | pass | pass |
+
+A separate test replaces the browser with a stub that never becomes ready, as a browser waiting at a first-run prompt would: the worker fails at its start-up deadline and leaves no process or directory (`test_a_browser_that_never_becomes_ready_fails_at_the_startup_deadline`).
 
 Findings:
 - **Playwright compatibility.** Playwright 1.65.2, built for Chromium 159, drives Clearcote's Chromium 151 through every check here. This shows these operations, not the whole protocol: other browser tools were not run against Clearcote.
