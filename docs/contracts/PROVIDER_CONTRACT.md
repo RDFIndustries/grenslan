@@ -4,10 +4,10 @@
 |---|---|
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
-| Architecture baseline | v0.1, Revision 32, Checkpoint 031 |
+| Architecture baseline | v0.1, Revision 33, Checkpoint 032 |
 | Public Tool Contract | Revision 21, TC-001 through TC-063 accepted |
 | Public wire contract | 1.0 |
-| Provider Contract revision | 19 |
+| Provider Contract revision | 20 |
 | Review round | PC-5 |
 | Status | Adopted: PC-001 through PC-067 |
 | Date | 2026-12-14 (Pacific) |
@@ -197,9 +197,9 @@ Keep the browser controller and engine contracts separate. Playwright is the ref
 
 ## PC-026: Reference and alternative browser implementations
 
-**Status:** Accepted (amended by the maintainer, 2026-12-14, Revision 32). **Authority:** AD-375, AD-419, AD-422, AD-424.
+**Status:** Accepted (amended by the maintainer, 2026-12-14, Revisions 32 and 33). **Authority:** AD-375, AD-419, AD-422, AD-424.
 
-Chromium is the reference engine; Clearcote Open and Brave Origin are alternative integration targets subject to compatibility, licensing, redistribution, platform and security validation. Firefox is outside initial scope. Chromium must remain independent of alternatives. Do not automatically select a licensed Clearcote edition or require a proprietary licensing service. Report unavailable platform-specific capabilities. An operator selects an installed alternative executable for the reference browser implementation through its `adapter_settings` (`executable_path`, `executable_sha256` and `personas`); the executable runs only while its SHA-256 matches the pin, and every other launch option, sandbox check and network rule is unchanged.
+Chromium is the reference engine; Clearcote Open and Brave Origin are alternative integration targets subject to compatibility, licensing, redistribution, platform and security validation. Firefox is outside initial scope. Chromium must remain independent of alternatives. Do not automatically select a licensed Clearcote edition or require a proprietary licensing service. Report unavailable platform-specific capabilities. An operator selects an installed alternative executable for the reference browser implementation through its `adapter_settings` (`executable_path`, `executable_sha256`, `personas` and `interact`). The executable's SHA-256 is checked against the pin when the instance is created and before each launch; the launch then starts the executable by its path, so its installation SHALL NOT be writable by the service, and only the executable is pinned. While the check fails, the instance is unavailable and no launch starts. `interact: false` declares that the executable cannot act on pages: the instance then does not declare `browser.interact`, and the core refuses interaction in its sessions as unsupported. Every other launch option, sandbox check and network rule is unchanged.
 
 ## PC-027: Common typed BrowserProvider interface
 
@@ -605,3 +605,5 @@ Revision 27 (Checkpoint 026, Provider Contract revision 17), approved by the mai
 Revision 28 (Checkpoint 027, Provider Contract revision 18), approved by the maintainer on 2026-12-11 with Tool Contract revision 19 (TC-018, TC-062 and TC-063 amended), adds the operator settings of bounded traversal to the configuration schema: `retrieval.robots`, `retrieval.max_traverse_pages`, `retrieval.max_traverse_depth`, `retrieval.traverse_read_bytes`, `retrieval.traverse_text_chars`, `retrieval.max_traverse_documents` and `retrieval.max_traverse_links_per_page`. Traversal reads links in the core from the artifacts providers already publish, so no provider interface changes. No architecture decision or acceptance criterion is added or changed.
 
 Revision 32 (Checkpoint 031, Provider Contract revision 19), approved by the maintainer on 2026-12-14, amends PC-026 with an operator-selected browser executable pinned by SHA-256 in the reference implementation's `adapter_settings`, and PC-028, the browser profiles of the configuration schema and `BrowserProfile` in PROVIDER_INTERFACES.py with an optional engine-level `persona` (`BrowserPersona`: a seed and a platform), its configuration rules and its identity check, and adds acceptance criterion T-524. No architecture decision is added or changed, and the Tool Contract stays at revision 21.
+
+Revision 33 (Checkpoint 032, Provider Contract revision 20), approved by the maintainer on 2026-12-14, amends PC-026: it states that the executable pin is checked when the instance is created and before each launch, which starts the executable by its path, so the installation must not be writable by the service and the instance is unavailable while the check fails; and it adds `interact` to the reference implementation's `adapter_settings`, with which an operator declares that an executable cannot act on pages, so that its instance does not declare `browser.interact` and the core refuses interaction in its sessions. No decision or acceptance criterion is added or changed, and the Tool Contract stays at revision 21.
