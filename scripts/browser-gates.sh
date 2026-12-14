@@ -12,7 +12,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 docker build -f docker/Dockerfile -t grenslan:gate .
-docker build -f docker/Dockerfile.browser-test -t grenslan:browser-test .
+# The alternative browsers (Clearcote's open build and Brave Origin) are installed so that gate R-G23 runs them
+# through the registered provider; like the rest of this image they are for local validation only.
+docker build -f docker/Dockerfile.browser-test \
+    --build-arg INSTALL_CLEARCOTE=1 --build-arg INSTALL_BRAVE_ORIGIN=1 -t grenslan:browser-test .
 
 mkdir -p evidence/browser
 # The container user (10001) must be able to write the results; the directory holds only this run's output.
