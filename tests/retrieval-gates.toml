@@ -1464,9 +1464,11 @@ asserts = "a browser lost while the screenshot streams answers interrupted, rele
 test = "tests/integration/ingress/test_browser_sessions_http.py::test_rest_observe_with_dom_and_screenshot_then_artifact_get"
 asserts = "over HTTPS the observed DOM and screenshot are downloaded with their exact bytes after the session that captured them is closed"
 
-[[R-G22.unverified]]
-ref = "T-436"
-reason = "temporary resources' restart behavior is shown (owner-recorded directories removed by the next process, the confinement launcher stopped with the service); that persistent configuration survives container replacement is R10"
+[[R-G22.external]]
+name = "container replacement"
+command = ["docker/container-replacement-test.sh", "grenslan:gate"]
+precondition = "docker-image"
+timeout_seconds = 600
 
 [[R-G22.negative]]
 test = "tests/unit/service/test_artifacts.py::test_publish_over_the_application_share_is_refused_and_keeps_existing"

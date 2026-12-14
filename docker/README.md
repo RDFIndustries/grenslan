@@ -296,6 +296,14 @@ docker/certificate-restart-test.sh grenslan:dev
 
 The test starts the image with a throwaway certificate A mounted, replaces the mounted files with certificate B from the same CA, and restarts the container. From a probe container on a temporary internal network it checks that the service presents A, then B, both verified against the CA; that the same image served both; and that a client without the CA refuses the certificate.
 
+## Container replacement test
+
+```sh
+docker/container-replacement-test.sh grenslan:dev
+```
+
+The test shows that persistent configuration lives only in what the operator mounts (T-436). It starts container A as above, with a throwaway CA, certificate and credential, and its configuration and TLS material mounted read-only, and records the capabilities an authenticated probe sees. It then writes a marker into A's temporary space, removes A, and starts a new container B from the same image and the same mounts. From a probe container on a temporary internal network it checks that B authenticates the same credential, reports the same capabilities, still refuses an unknown credential, and has none of A's temporary state. It removes everything it creates.
+
 ## Source and notices
 
 Grenslan's license and every third-party notice are in `/usr/share/doc/grenslan/`. `NOTICE.md` there gives the layout. SearXNG's complete source is in `/opt/grenslan/searxng/src`.
