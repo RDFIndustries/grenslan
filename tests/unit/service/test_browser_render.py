@@ -1596,3 +1596,17 @@ async def test_a_render_carries_the_page_no_store_directive(tmp_path: Path) -> N
         r.fake.no_store = False
         answer = await r.render(wants=RenderWants(text_chars=100))
         assert answer.no_store is False
+
+
+@pytest.mark.gate("R-G20")
+async def test_a_render_does_not_reload_once_its_calls_retries_are_spent(tmp_path: Path) -> None:
+    """A reload is one of the retries every request of the call shares (AD-412): with none left, the 503 page is
+    the answer, though the provider's own max_retries would allow a reload."""
+    async with rig(tmp_path) as r:
+        r.fake.statuses = [503, 200]
+        r.fake.pages = [(ERROR_PAGE, "Try later"), (PAGE, "Made by script")]
+        budget = InvocationBudget(deadline=time.monotonic() + 30, download_bytes=ALLOWANCE, output_bytes=1, retries=0)
+        answer = await r.render(budget=budget)
+        assert [request.url for request, _ in r.fake.navigations] == [URL]
+        assert answer.conditions == ()
+        r.nothing_open()

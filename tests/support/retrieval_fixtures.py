@@ -57,9 +57,11 @@ def limits(**overrides: int) -> Limits:
 
 
 @contextmanager
-def budget(download_bytes: int = 1024 * MIB) -> Iterator[str]:
+def budget(download_bytes: int = 1024 * MIB, retries: int | None = None) -> Iterator[str]:
     handle = LEDGER.open(
-        InvocationBudget(deadline=time.monotonic() + 600, download_bytes=download_bytes, output_bytes=1)
+        InvocationBudget(
+            deadline=time.monotonic() + 600, download_bytes=download_bytes, output_bytes=1, retries=retries
+        )
     )
     try:
         yield handle

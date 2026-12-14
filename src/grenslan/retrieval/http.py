@@ -100,6 +100,7 @@ from grenslan.retrieval.status import (
     retried_condition,
     retry_delay_s,
 )
+from grenslan.service.execution import LEDGER
 
 __all__ = ["IMPLEMENTATION_ID", "DirectHttpProvider", "create", "implementation", "redact_url"]
 
@@ -412,9 +413,12 @@ class DirectHttpProvider:
             remaining = context.deadline_monotonic - started
             if remaining <= 0:
                 return _failed("timed_out", "timeout", _FAILURES["timeout"][1], retryable=True)
-            may_retry = retries < context.limits.max_retries
+            # A retry is reserved from the call's shared retries (AD-412) and given back if it is not used.
+            may_retry = retries < context.limits.max_retries and LEDGER.take_retry(context.budget_handle)
             answer = await self._once(request, context, remaining, attempt=retries, may_retry=may_retry)
             if not isinstance(answer, float):
+                if may_retry:
+                    LEDGER.return_retry(context.budget_handle)
                 return _with_conditions(answer, retries, waited=waited)
             pause = answer
             reserve = max(MIN_RETRY_RESERVE_S, time.monotonic() - started)

@@ -1281,3 +1281,34 @@ async def test_a_response_not_private_reports_so(tmp_path: Path, headers: list[t
         result, _, _ = await _retrieve(_plain(origin.port), f"http://origin.test:{origin.port}/doc", tmp_path)
     assert result.value is not None
     assert dict(result.value.safe_metadata)["private_response"] is False
+
+
+@pytest.mark.gate("R-G20")
+async def test_retries_come_from_the_calls_shared_retry_budget(tmp_path: Path) -> None:
+    """Two retrievals of one call share its retries (AD-412): the first takes the only one, the second gets none."""
+    with plain_fixture_server() as origin:
+        for path in ("/one", "/two"):
+            _in_turn(origin, path, [(503, [], b"busy"), (200, [("Content-Type", "text/plain")], b"the page")])
+        provider = _plain(origin.port)
+        results = []
+        async with RequestStaging(max_temp_bytes=128 * MIB, root=tmp_path) as staging:
+            with budget(retries=1) as handle:
+                for path in ("/one", "/two"):
+                    request = RetrievalRequest(url=f"http://origin.test:{origin.port}{path}", freshness="default")
+                    results.append(await provider.retrieve(request, context(staging, handle, max_retries=2)))
+    first, second = results
+    assert _retried(first) == ["retried:1"]
+    assert first.value is not None
+    assert first.value.http_status == 200
+    assert second.value is not None
+    assert second.value.http_status == 503
+    assert _retried(second) == []
+
+
+def test_a_budgets_retries_are_taken_once_and_given_back() -> None:
+    shared = InvocationBudget(deadline=time.monotonic() + 60, download_bytes=1, output_bytes=1, retries=1)
+    assert shared.take_retry() is True
+    assert shared.take_retry() is False
+    shared.return_retry()
+    assert shared.take_retry() is True
+    assert InvocationBudget(deadline=time.monotonic() + 60, download_bytes=1, output_bytes=1).take_retry() is True

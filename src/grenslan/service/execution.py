@@ -26,10 +26,13 @@ class BudgetExhausted(Exception):
 class InvocationBudget:
     """The deadline and byte allowances one invocation shares across all of its work."""
 
-    def __init__(self, *, deadline: float, download_bytes: int, output_bytes: int) -> None:
-        if download_bytes < 0 or output_bytes < 1:
+    def __init__(self, *, deadline: float, download_bytes: int, output_bytes: int, retries: int | None = None) -> None:
+        """``retries`` are the retries every request of the invocation shares (AD-412); None leaves each provider
+        call to its own ``max_retries``."""
+        if download_bytes < 0 or output_bytes < 1 or (retries is not None and retries < 0):
             raise ValueError("budget allowances must be positive")
         self.deadline = deadline
+        self._retries = retries
         self.download_bytes = download_bytes
         self.output_bytes = output_bytes
         self._downloaded = 0
@@ -43,6 +46,22 @@ class InvocationBudget:
                 self.download_refused = True
                 raise BudgetExhausted("the invocation's download allowance is exhausted")
             self._downloaded += n
+
+    def take_retry(self) -> bool:
+        """Take one of the shared retries; False when none is left."""
+        with self._lock:
+            if self._retries is None:
+                return True
+            if self._retries < 1:
+                return False
+            self._retries -= 1
+            return True
+
+    def return_retry(self) -> None:
+        """Give back a retry taken but not used."""
+        with self._lock:
+            if self._retries is not None:
+                self._retries += 1
 
     @property
     def remaining_download(self) -> int:
@@ -66,6 +85,18 @@ class BudgetLedger:
     def close(self, handle: str) -> None:
         with self._lock:
             self._budgets.pop(handle, None)
+
+    def take_retry(self, handle: str | None) -> bool:
+        """Take a retry from the budget ``handle`` names; True when there is no such budget."""
+        with self._lock:
+            budget = self._budgets.get(handle) if handle is not None else None
+        return True if budget is None else budget.take_retry()
+
+    def return_retry(self, handle: str | None) -> None:
+        with self._lock:
+            budget = self._budgets.get(handle) if handle is not None else None
+        if budget is not None:
+            budget.return_retry()
 
     def charge(self, handle: str, n: int) -> None:
         with self._lock:

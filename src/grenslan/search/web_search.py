@@ -441,6 +441,7 @@ class WebSearchHandler:
             deadline=self._clock() + timeout,
             download_bytes=self._requested("max_download_bytes", execution),
             output_bytes=self._requested("max_output_bytes", execution),
+            retries=int(self._limits["max_retries"]),
         )
         handle = LEDGER.open(shared)
 
