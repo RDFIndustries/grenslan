@@ -60,6 +60,7 @@ from grenslan.browser.profiles import (
     select_profile,
     user_agent_problem,
 )
+from grenslan.browser.remote import RemoteController
 from grenslan.config.secrets import SecretUnavailable
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
@@ -230,7 +231,7 @@ class BrowserProvider:
         settings: Mapping[str, Any],
         profiles: Mapping[str, BrowserProfile],
         engine: ChromiumEngine,
-        controller: PlaywrightController,
+        controller: RemoteController | PlaywrightController,
         private_ca: Callable[[], str] | None = None,
     ) -> None:
         self._settings = settings
@@ -550,6 +551,15 @@ class BrowserProvider:
         return identity_problem(profile.user_agent or observed.user_agent, observed)
 
 
+def _plain(value: Any) -> Any:
+    """``value`` with every mapping a dict and every sequence but a string a list, to send as JSON."""
+    if isinstance(value, Mapping):
+        return {str(key): _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, frozenset, set)):
+        return [_plain(item) for item in value]
+    return value
+
+
 def create(instance: InstanceSettings) -> BrowserProvider:
     if instance.secret is not None or "credential_ref" in instance.settings:
         raise ConfigurationProblem("/credential_ref", "the browser provider does not send credentials")
@@ -582,15 +592,19 @@ def create(instance: InstanceSettings) -> BrowserProvider:
     )
     policy = NetworkPolicy.from_scope(instance.network_scope, retrieval=True)
     engine = engine_class(worker_settings, policy, resolver=instance.resolver)
-    controller = PlaywrightController(
+    # The controller runs in each worker's controller host (AD-437); these are the settings it is built from there.
+    controller = RemoteController(
         engine,
-        policy=policy,
-        navigation_timeout_s=worker_settings.navigation_timeout_s,
-        screenshot_max=worker_settings.screenshot_max,
-        max_screenshot_pixels=int(settings["max_screenshot_pixels"]),
-        max_downloads_per_action=int(settings.get("max_downloads_per_action", DEFAULT_MAX_DOWNLOADS_PER_ACTION)),
-        max_action_bytes=worker_settings.max_bytes,
-        background_write_hosts=frozenset(settings.get("background_write_hosts", ())),
+        {
+            "network_scope": _plain(instance.network_scope),
+            "retrieval": True,
+            "navigation_timeout_s": worker_settings.navigation_timeout_s,
+            "screenshot_max": list(worker_settings.screenshot_max),
+            "max_screenshot_pixels": int(settings["max_screenshot_pixels"]),
+            "max_downloads_per_action": int(settings.get("max_downloads_per_action", DEFAULT_MAX_DOWNLOADS_PER_ACTION)),
+            "max_action_bytes": worker_settings.max_bytes,
+            "background_write_hosts": sorted(settings.get("background_write_hosts", ())),
+        },
     )
     return BrowserProvider(
         settings=settings,

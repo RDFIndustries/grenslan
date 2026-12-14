@@ -653,7 +653,7 @@ def test_downloads_from_new_tabs_are_captured() -> None:
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         lab_with_downloads(lab)
-        async with service(lab, navigable=True) as running:
+        async with service(lab, navigable=True, hosted=True) as running:
             session_id, page_state, ids = await opened(running)
             answers = {}
             fetched = {}
@@ -661,7 +661,7 @@ def test_downloads_from_new_tabs_are_captured() -> None:
                 answers[control] = await click(running, session_id, page_state, ids[control])
                 fetched[control] = [await fetch(running, item) for item in downloads_of(answers[control])]
                 page_state = answers[control]["result"]["page"]["page_state_id"]
-            pages = len(running.provider._controller.context(running.handle(session_id)).pages)
+            pages = len(running.hosted.context(running.handle(session_id)).pages)
             await running.close(APP_A, session_id)
             return {"answers": answers, "fetched": fetched, "pages": pages}
 

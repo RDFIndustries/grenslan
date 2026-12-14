@@ -25,7 +25,7 @@ import pytest
 from test_browser_navigation import CLOSED_POLICY, CLOSED_PORT
 from test_browser_provider import FIXED, ORIGIN, Lab, execution, in_lab, lifecycle, open_session
 
-from grenslan.browser.controller import LOGIN_DOM_MESSAGE, LOGIN_SCREENSHOT_MESSAGE, PlaywrightController
+from grenslan.browser.controller import LOGIN_DOM_MESSAGE, LOGIN_SCREENSHOT_MESSAGE
 from grenslan.contracts.envelope import IssueCode
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import (
@@ -47,7 +47,7 @@ from grenslan.providers.effects import Allowed, encode_effect_handle
 from grenslan.service.interaction_policy import COMMENT_DENIED, FORM_DENIED, PAYMENT_DENIED, Denied, classify
 from grenslan.service.logins import Login
 
-from browser_fixtures import CollectingResources
+from browser_fixtures import CollectingResources, HostedSide
 
 pytestmark = [pytest.mark.browser, pytest.mark.gate("R-G08")]
 
@@ -67,7 +67,7 @@ class Browsing:
     """One open session of the lab, with its controller and what the core keeps for it."""
 
     lab: Lab
-    controller: PlaywrightController
+    controller: HostedSide
     handle: str
     observation: Observation | None = None
     answers: list[object] = dataclasses.field(default_factory=list)
@@ -153,7 +153,9 @@ def browse(
     """Load ``body`` at ``path`` in a new session, observe it, and run ``scenario`` on it."""
 
     async def run(lab: Lab) -> Any:
-        provider, _, controller = lab.provider([FIXED]) if policy is None else lab.provider([FIXED], policy=policy)
+        provider, _, controller = (
+            lab.hosted_provider([FIXED]) if policy is None else lab.hosted_provider([FIXED], policy=policy)
+        )
         try:
             started = await provider.initialize(lifecycle())
             assert started.outcome == "completed", started.issues

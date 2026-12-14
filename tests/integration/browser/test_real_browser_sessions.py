@@ -64,6 +64,8 @@ from test_browser_provider import (
 from grenslan.browser.controller import CDP_CLEANUP_S
 from grenslan.browser.engine import ChromiumEngine
 from grenslan.browser.provider import BrowserProvider
+from grenslan.browser.remote import RemoteController
+from grenslan.browser.worker import WorkerSettings
 from grenslan.config.provider_config import ProviderConfig, validate_provider_config
 from grenslan.providers import contract as pc
 from grenslan.providers.builtin import builtin_registry
@@ -79,7 +81,7 @@ from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
 from grenslan.service.execution import CancelReason
 
-from browser_fixtures import live_browsers, png_size, refusal_log
+from browser_fixtures import HostedSide, hosted_worker, live_browsers, png_size, refusal_log
 
 # The one issue of an observation of a page without frames or an open shadow root, whose own parts all answered:
 # closed shadow roots cannot be located with bounded CDP replies, so whether the page has any is undetermined.
@@ -183,6 +185,13 @@ class Service:
     @property
     def engine(self) -> ChromiumEngine:
         return self.provider._engine
+
+    @property
+    def hosted(self) -> HostedSide:
+        """The page-side state of sessions started with ``service(..., hosted=True)``."""
+        controller = self.provider._controller
+        assert isinstance(controller, RemoteController)
+        return HostedSide(controller, self.engine)
 
     async def create(self, context: InvocationContext, principal: object = None) -> SessionAnswer:
         request = pc.BrowserSessionRequest(self.provider.profile_selection(None), LIFETIME_MS, transient=False)
@@ -344,8 +353,12 @@ async def service(
     fetchable: Callable[[InvocationContext], bool] = lambda _: True,
     may_authenticate: Callable[[InvocationContext], bool] | None = None,
     configure: Callable[[dict[str, Any]], None] | None = None,
+    hosted: bool = False,
 ) -> AsyncIterator[Service]:
     """The configured browser provider started by ``ProviderSet``, with a session store over it.
+
+    ``hosted`` runs the controller host of each session's worker in the test process (``HostedWorker``), so that
+    ``Service.hosted`` can read a session's page; the provider's own probe has run confined by then.
 
     The store publishes observed DOMs and screenshots into an artifact store of the configuration's ``cache``
     settings; ``fetchable`` says which contexts may ``artifact_get``, and ``may_authenticate`` which may supply and
@@ -391,6 +404,8 @@ async def service(
             navigated.append(request.url)
             return await navigate(request, context)
 
+        if hosted:
+            provider._engine._worker_factory = hosted_worker
         provider._engine.launch = counted  # type: ignore[method-assign]
         provider.navigate = recorded  # type: ignore[method-assign]
         settings_of_artifacts = ArtifactSettings.from_cache(config.data["cache"])
@@ -1149,6 +1164,7 @@ def test_observe_a_real_session_end_to_end() -> None:
                 for artifact in (observed["result"] or {}).get("artifacts", [])
             ]
             controller = running.provider._controller
+            assert isinstance(controller, RemoteController)
             return {
                 "session_id": session_id,
                 "handle": running.launched[0],
@@ -1156,8 +1172,8 @@ def test_observe_a_real_session_end_to_end() -> None:
                 "navigated": navigated,
                 "observed": observed,
                 "fetched": fetched,
-                "screenshot_max": controller._screenshot_max,
-                "max_pixels": controller._max_screenshot_pixels,
+                "screenshot_max": tuple(controller._settings["screenshot_max"]),
+                "max_pixels": controller._settings["max_screenshot_pixels"],
             }
 
     result = in_lab(scenario)
@@ -1216,11 +1232,11 @@ def test_hostile_page_text_stays_inert_and_bounded() -> None:
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         url = lab.page("/hostile", hostile_page())
-        async with service(lab, navigable=True) as running:
+        async with service(lab, navigable=True, hosted=True) as running:
             session_id = await running.open(APP_A)
             navigated = await running.navigate(APP_A, session_id, url, selector=None)
             assert navigated["status"] == "completed", navigated
-            page = running.provider._controller._pages[running.launched[0]]
+            page = running.hosted._pages[running.launched[0]]
             rendered = await page.evaluate("document.body.innerText.slice(0, 64)")
             observed = await running.observe(APP_A, session_id, max_chars=1000)
             return {
@@ -1267,10 +1283,10 @@ def test_lone_surrogates_in_a_page_are_answered_as_replacement_characters() -> N
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         url = lab.page("/surrogates", SURROGATE_PAGE)
-        async with service(lab, navigable=True) as running:
+        async with service(lab, navigable=True, hosted=True) as running:
             session_id = await running.open(APP_A)
             navigated = await running.navigate(APP_A, session_id, url, selector=None)
-            page = running.provider._controller._pages[running.launched[0]]
+            page = running.hosted._pages[running.launched[0]]
             raw_title = await page.evaluate("document.title")
             observed = await running.observe(APP_A, session_id)
             return {"navigated": navigated, "raw_title": raw_title, "observed": observed}
@@ -1306,12 +1322,12 @@ def test_a_new_observation_invalidates_earlier_element_ids_and_shows_a_mutation(
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         url = lab.page("/mutating", MUTATING_PAGE)
-        async with service(lab, navigable=True) as running:
+        async with service(lab, navigable=True, hosted=True) as running:
             session_id = await running.open(APP_A)
             navigated = await running.navigate(APP_A, session_id, url, selector=None)
             assert navigated["status"] == "completed", navigated
             first = await running.observe(APP_A, session_id)
-            await running.provider._controller._pages[running.launched[0]].evaluate(MUTATION)
+            await running.hosted._pages[running.launched[0]].evaluate(MUTATION)
             second = await running.observe(APP_A, session_id)
             first_state, second_state = (
                 first["result"]["page"]["page_state_id"],
@@ -1539,7 +1555,7 @@ def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
         small = lab.page("/small", OBSERVED_PAGE)
         async with service(lab, navigable=True) as running:
             deadline = min(
-                running.providers.timeout_seconds(PROVIDER), running.provider._controller._navigation_timeout_s
+                running.providers.timeout_seconds(PROVIDER), WorkerSettings(trust_anchors=()).navigation_timeout_s
             )
             probes = {"100000 nodes": await probe(running, wide, small)}
             probes["1000000 comments"] = await probe(running, comments, small)

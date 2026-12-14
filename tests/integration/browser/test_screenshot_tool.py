@@ -137,9 +137,9 @@ def test_a_screenshot_keeps_the_page_state_for_a_following_action() -> None:
 
 def test_a_page_that_moved_since_it_was_observed_keeps_no_screenshot() -> None:
     async def scenario(lab: Lab) -> dict[str, Any]:
-        async with service(lab, navigable=True) as running:
+        async with service(lab, navigable=True, hosted=True) as running:
             session_id, page_state, _ = await opened(lab, running)
-            page = running.provider._controller._pages[running.launched[0]]
+            page = running.hosted._pages[running.launched[0]]
             await page.evaluate("history.pushState(null, '', '/moved')")
             shot = await shoot(running, session_id, page_state, target="full_page")
             held = running.artifacts._budget.used

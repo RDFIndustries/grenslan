@@ -35,10 +35,12 @@ from test_browser_provider import (
 )
 
 from grenslan.browser.controller import ADDRESS_TOO_LONG_MESSAGE, TITLE_CHARS
+from grenslan.browser.remote import RemoteController
+from grenslan.browser.worker import WorkerSettings
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import Navigation
 
-from browser_fixtures import browser_connected, refusal_log, renderer_crashed
+from browser_fixtures import HostedSide, refusal_log
 
 pytestmark = pytest.mark.browser
 
@@ -72,9 +74,17 @@ async def navigate_once(
     selector: str | None = None,
     *,
     seconds: float | None = None,
+    hosted: bool = False,
 ) -> dict[str, Any]:
-    """Open a session, navigate it once and report the result, its duration and the pages left open."""
-    provider, _, controller = lab.provider([FIXED])
+    """Open a session, navigate it once and report the result and its duration.
+
+    ``hosted`` runs the worker's controller host in the test process, so the pages left open are reported too.
+    """
+    controller: RemoteController | HostedSide
+    if hosted:
+        provider, _, controller = lab.hosted_provider([FIXED])
+    else:
+        provider, _, controller = lab.provider([FIXED])
     try:
         started = await provider.initialize(lifecycle())
         assert started.outcome == "completed", started.issues
@@ -91,7 +101,7 @@ async def navigate_once(
             "messages": [issue.message for issue in result.issues],
             "page": result.value,
             "seconds": elapsed,
-            "pages": len(controller.context(session.handle).pages),
+            "pages": len(controller.context(session.handle).pages) if isinstance(controller, HostedSide) else None,
             "handle": session.handle,
         }
     finally:
@@ -259,7 +269,7 @@ def test_a_popup_is_closed_and_reported() -> None:
         # The page's load waits for this image, by which time the popup has been announced.
         lab.server.routes.slow["/later.png"] = (1.0, 0.0)
         body = b"<!doctype html><title>opener</title><script>window.open('/popup');</script><img src='/later.png'>"
-        return await navigate_once(lab, lab.page("/opener", body))
+        return await navigate_once(lab, lab.page("/opener", body), hosted=True)
 
     result = in_lab(scenario)
     assert result["pages"] == 1
@@ -339,8 +349,10 @@ NAVIGATED_PEAK_RSS_KIB = 32 * 1024
 
 async def navigate_measured(lab: Lab, url: str) -> dict[str, Any]:
     """Navigate a new session to ``url`` once; report the result, its duration, the deadline and the change in the
-    peak RSS of the service process. The session then navigates to a small page."""
-    provider, _, controller = lab.provider([FIXED])
+    peak RSS of the service process. The session then navigates to a small page. The worker's controller host runs
+    confined, as in production, so the service's memory holds only what crosses the protocol; whether the worker
+    is still connected afterwards is whether the engine still holds it unlost."""
+    provider, engine, controller = lab.provider([FIXED])
     try:
         started = await provider.initialize(lifecycle())
         assert started.outcome == "completed", started.issues
@@ -350,21 +362,18 @@ async def navigate_measured(lab: Lab, url: str) -> dict[str, Any]:
         result = await controller.navigate(Navigation(session.handle, url, "load"), execution())
         seconds = time.monotonic() - begun
         peak_after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        crashed_before = renderer_crashed(controller, session.handle)
         after = await controller.navigate(Navigation(session.handle, lab.page("/small", HELLO), "load"), execution())
         return {
             "outcome": result.outcome,
             "issues": [(issue.code, issue.message) for issue in result.issues],
             "page": result.value,
             "seconds": seconds,
-            "deadline": controller._navigation_timeout_s,
+            "deadline": WorkerSettings(trust_anchors=()).navigation_timeout_s,
             "peak_rss_kib_before": peak_before,
             "peak_rss_kib_change": peak_after - peak_before,
             "after": (after.outcome, after.value.title if after.value is not None else None),
             "after_issues": [(issue.code, issue.message) for issue in after.issues],
-            "crashed_before": crashed_before,
-            "crashed_after": renderer_crashed(controller, session.handle),
-            "connected_after": browser_connected(controller, session.handle),
+            "connected_after": not engine._sessions[session.handle].lost,
         }
     finally:
         await provider.shutdown(lifecycle())
@@ -399,17 +408,16 @@ def test_a_title_of_ten_mebi_characters_is_cut_in_the_page(script: str, expected
     assert result["seconds"] < result["deadline"] / 10, result["seconds"]
     assert result["peak_rss_kib_change"] < NAVIGATED_PEAK_RSS_KIB, result["peak_rss_kib_change"]
     assert result["after"] == ("completed", "hello")
-    assert (result["crashed_after"], result["connected_after"]) == (False, True)
+    assert result["connected_after"] is True
 
 
 @pytest.mark.gate("R-G06")
 def test_a_page_that_moves_to_an_address_of_sixty_four_mebi_characters_fails_its_navigation() -> None:
     """A page whose script pushes an address of 64 Mi characters while it loads is a failed retrieval: the address
     is longer than ``MAX_URL_CHARS``, so it is never passed on, and the message does not carry it. Navigating away
-    from that address either crashes the page's renderer, when the page reports its ``crash`` event and the next
-    navigation answers that the browser was lost, or hangs the renderer, when the next navigation times out at its
-    deadline; Chromium versions differ. Either way the browser stays connected. The duration, the crash event and the
-    browser's connection are printed for the record."""
+    from that address either crashes the page's renderer, when the next navigation answers that the browser was
+    lost, or hangs the renderer, when the next navigation times out at its deadline; Chromium versions differ.
+    Either way the worker stays connected. The duration and the next navigation are printed for the record."""
     body = f"<!doctype html><title>moving</title><script>{LONG_ADDRESS_SCRIPT};</script>".encode()
 
     async def scenario(lab: Lab) -> dict[str, Any]:
@@ -418,15 +426,14 @@ def test_a_page_that_moves_to_an_address_of_sixty_four_mebi_characters_fails_its
     result = in_lab(scenario)
     print(
         f"64 Mi-character pushState address: navigate {result['outcome']} in {result['seconds']:.3f} s; next "
-        f"navigation {result['after'][0]}, crash event before it {result['crashed_before']}, after it "
-        f"{result['crashed_after']}, browser connected after it {result['connected_after']}"
+        f"navigation {result['after'][0]}, worker connected after it {result['connected_after']}"
     )
     assert (result["outcome"], result["page"]) == ("failed", None)
     assert result["issues"] == [("retrieval_failed", ADDRESS_TOO_LONG_MESSAGE)]
     assert result["seconds"] < result["deadline"] / 3, result["seconds"]
-    assert (result["crashed_before"], result["connected_after"]) == (False, True)
-    if result["crashed_after"]:
-        # The loss is the renderer's crash, not a closed page or a disconnected browser.
+    assert result["connected_after"] is True
+    if result["after"][0] == "interrupted":
+        # The loss is the renderer's crash, not a lost worker.
         assert result["after"] == ("interrupted", None)
         assert result["after_issues"] == [("interrupted", "the browser session's browser was lost")]
     else:

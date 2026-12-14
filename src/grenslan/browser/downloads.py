@@ -33,7 +33,7 @@ import os
 import re
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable, Collection
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -225,7 +225,7 @@ class ActionDownloads:
     """The downloads of one browser session's actions, one action at a time."""
 
     def __init__(
-        self, *, max_files: int, watch_directory: Path, egress_spent: Callable[[], bool] = lambda: False
+        self, *, max_files: int, watch_directory: Path, egress_spent: Callable[[], Awaitable[bool]] | None = None
     ) -> None:
         """``watch_directory`` is where the session's browser writes downloads; it is never reported.
 
@@ -447,7 +447,7 @@ class ActionDownloads:
             failure = "unknown"
         if failure is not None:
             self._release_owned(entry, cancel=False)
-            if entry.over_limit or self._spent():
+            if entry.over_limit or await self._spent():
                 issues.append(Issue("resource_limit", LIMIT_MESSAGE))
             else:
                 issues.append(Issue("network_error", FAILED_MESSAGE))
@@ -508,9 +508,11 @@ class ActionDownloads:
                 return
             await asyncio.sleep(WATCH_INTERVAL_S)
 
-    def _spent(self) -> bool:
+    async def _spent(self) -> bool:
+        if self._egress_spent is None:
+            return False
         try:
-            return bool(self._egress_spent())
+            return bool(await self._egress_spent())
         except Exception:  # noqa: BLE001 - an allowance that cannot be read says nothing
             return False
 

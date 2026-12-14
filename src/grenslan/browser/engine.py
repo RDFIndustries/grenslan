@@ -7,8 +7,13 @@ caller's deadline, and the deadline and the caller's cancellation are also
 enforced around the start, so a start that hangs or is canceled is stopped
 before ``launch`` returns.
 
-Playwright and the worker module are imported only when a worker is
-created, so this module imports without the optional ``browser`` extra.
+Each worker's controller host speaks to the service over one connection
+(``WorkerConnection``, AD-437). ``lose`` is how the service's side of that
+connection reports a worker that broke the protocol, missed a deadline or
+ended: the worker is stopped at once and ``on_lost`` is called once.
+
+The worker module is imported only when a worker is created, so this module
+imports without the optional ``browser`` extra.
 """
 
 from __future__ import annotations
@@ -36,8 +41,7 @@ from grenslan.providers.contract import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from playwright.async_api import Browser
-
+    from grenslan.browser.protocol import WorkerConnection
     from grenslan.browser.worker import WorkerSettings
     from grenslan.network.backend import Resolver
     from grenslan.network.policy import NetworkPolicy
@@ -57,7 +61,7 @@ class WorkerLike(Protocol):
 
     @property
     def downloads_directory(self) -> Path: ...
-    async def start(self) -> Browser: ...
+    async def start(self) -> WorkerConnection: ...
     async def stop(self) -> None: ...
     def renew_egress(self, allowance: int) -> None: ...
     @property
@@ -93,6 +97,21 @@ async def _stop_shielded(worker: WorkerLike) -> None:
         raise asyncio.CancelledError
 
 
+async def _stopped(session: _Session) -> None:
+    """Stop the session's worker, or wait for the stop its loss started, even if this task is canceled meanwhile."""
+    if session.stopping is None:
+        await _stop_shielded(session.worker)
+        return
+    canceled = False
+    while not session.stopping.done():
+        try:
+            await asyncio.shield(session.stopping)
+        except asyncio.CancelledError:
+            canceled = True
+    if canceled:
+        raise asyncio.CancelledError
+
+
 @dataclass(eq=False)
 class _Launch:
     """A start in progress: ``terminate`` asks it to stop and waits until it has ended."""
@@ -104,16 +123,18 @@ class _Launch:
 @dataclass(eq=False)
 class _Session:
     worker: WorkerLike
-    browser: Browser
+    connection: WorkerConnection
     lost: bool = False
+    # The stop a loss started; terminating waits for it rather than stopping the worker again.
+    stopping: asyncio.Future[None] | None = None
 
 
 class ChromiumEngine:
     """Launches and terminates confined Chromium workers, one per engine handle.
 
-    ``on_lost`` is called once with the handle when a browser disconnects
-    without being terminated; the worker stays registered until the handle is
-    terminated, so its processes and directory are still cleaned up.
+    ``on_lost`` is called once with the handle when a worker is lost without
+    being terminated (``lose``); the worker is stopped then, and stays
+    registered until the handle is terminated.
     """
 
     def __init__(
@@ -206,7 +227,7 @@ class ChromiumEngine:
                 return _issue_result("cancelled", "cancelled", "the browser launch was canceled")
             return _issue_result("timed_out", "timeout", "the browser worker did not start before the deadline")
         try:
-            browser = starting.result()
+            connection = starting.result()
         except BrowserWorkerUnavailable as error:
             await _stop_shielded(worker)
             if time.monotonic() >= deadline:
@@ -216,20 +237,20 @@ class ChromiumEngine:
             await _stop_shielded(worker)
             return _issue_result("cancelled", "cancelled", "the browser launch was canceled")
 
-        session = _Session(worker, browser)
-        self._sessions[handle] = session
-        browser.on("disconnected", lambda _browser: self._disconnected(handle, session))
-        if not browser.is_connected():
-            del self._sessions[handle]
-            await _stop_shielded(worker)
-            return _issue_result("failed", "provider_unavailable", "the browser disconnected as it started")
+        self._sessions[handle] = _Session(worker, connection)
         return ProviderResult("completed", EngineHandle(handle))
 
-    def _disconnected(self, handle: str, session: _Session) -> None:
-        if self._sessions.get(handle) is not session or session.lost:
+    def lose(self, handle: str, kind: str) -> None:
+        """Stop the handle's worker, which ended or broke the protocol (``kind``), and call ``on_lost`` once.
+
+        An unknown, terminated or already lost handle is left as it is.
+        """
+        session = self._sessions.get(handle)
+        if session is None or session.lost:
             return
         session.lost = True
-        logger.warning("the browser of engine handle %s disconnected unexpectedly", handle)
+        logger.warning("the browser worker of engine handle %s was lost (%s)", handle, kind)
+        session.stopping = asyncio.ensure_future(_stop_shielded(session.worker))
         if self.on_lost is not None:
             self.on_lost(handle)
 
@@ -245,7 +266,7 @@ class ChromiumEngine:
             await starting.ended.wait()
         session = self._sessions.pop(handle.handle, None)
         if session is not None:
-            await _stop_shielded(session.worker)
+            await _stopped(session)
         return ProviderResult("completed", None)
 
     async def terminate_all(self) -> None:
@@ -257,9 +278,7 @@ class ChromiumEngine:
         sessions, self._sessions = self._sessions, {}
         # Every stop and every launch's end is started before anything is awaited, and the wait outlasts the
         # caller's cancellation, so a canceled terminate_all still stops every worker before it re-raises.
-        waits: list[asyncio.Future[Any]] = [
-            asyncio.ensure_future(_stop_shielded(session.worker)) for session in sessions.values()
-        ]
+        waits: list[asyncio.Future[Any]] = [asyncio.ensure_future(_stopped(session)) for session in sessions.values()]
         waits += [asyncio.ensure_future(starting.ended.wait()) for starting in launches]
         canceled = False
         while not all(wait.done() for wait in waits):
@@ -270,9 +289,9 @@ class ChromiumEngine:
         if canceled:
             raise asyncio.CancelledError
 
-    def browser(self, handle: str) -> Browser:
-        """The connected browser of a launched handle; ``KeyError`` for an unknown or terminated one."""
-        return self._sessions[handle].browser
+    def connection(self, handle: str) -> WorkerConnection:
+        """The connection to a launched handle's controller host; ``KeyError`` for an unknown or terminated one."""
+        return self._sessions[handle].connection
 
     def renew_egress(self, handle: str, allowance: int) -> None:
         """Make what is left of the handle's egress allowance exactly ``allowance``; ``KeyError`` for an unknown one."""
@@ -288,4 +307,4 @@ class ChromiumEngine:
 
     def version(self, handle: str) -> str:
         """The browser version reported by the handle's engine, such as ``141.0.7390.37``."""
-        return self.browser(handle).version
+        return self._sessions[handle].connection.browser_version

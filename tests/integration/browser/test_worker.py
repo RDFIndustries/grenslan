@@ -50,7 +50,7 @@ from grenslan.browser.worker import (
 )
 from grenslan.network.policy import NetworkPolicy
 
-from browser_fixtures import as_test_user, live_browsers
+from browser_fixtures import HostedWorker, as_test_user, live_browsers
 from tls_fixtures import TlsMaterial, make_tls_material
 
 pytestmark = pytest.mark.browser
@@ -80,9 +80,9 @@ class Lab:
     server: FixtureServer
     resolver: StaticResolver
 
-    def worker(self, **overrides: Any) -> BrowserWorker:
+    def worker(self, **overrides: Any) -> HostedWorker:
         settings = WorkerSettings(trust_anchors=(self.tls.ca_file,), **overrides)
-        return BrowserWorker(settings, POLICY, resolver=self.resolver)
+        return HostedWorker(settings, POLICY, resolver=self.resolver)
 
 
 def in_lab[T](scenario: Callable[[Lab], Coroutine[Any, Any, T]]) -> T:
@@ -352,7 +352,8 @@ def test_stop_after_browser_crash_is_clean(killed: str) -> None:
     async def scenario(lab: Lab) -> dict[str, Any]:
         baseline = scratch_entries()
         worker = lab.worker()
-        browser: Browser = await worker.start()
+        await worker.start()
+        browser = worker.browser
         launcher, group = worker_groups(worker)
         targets = {"browser": [group], "launcher": [launcher], "both": [launcher, group]}[killed]
         for target in targets:
@@ -469,7 +470,10 @@ def test_canceled_worker_still_cleans_up() -> None:
 
 @pytest.mark.gate("R-G15")
 def test_page_that_never_opens_fails_within_the_startup_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    """If the self-test's page never opens, start fails once the startup timeout passes and leaves nothing."""
+    """If the self-test's page never opens, start fails once the startup timeout passes and leaves nothing.
+
+    The page is opened by the controller host, here the one in the test process; the confined host's is bounded
+    the same way, by the wait for its ready line."""
 
     async def never(self: Browser, **_: Any) -> Any:
         await asyncio.sleep(3600)

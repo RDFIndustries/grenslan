@@ -43,12 +43,13 @@ import pytest
 from netns_fixtures import run_in_namespace
 from network_fixtures import Sentinel, sentinel
 from outbound_fixtures import FixtureServer, StaticResolver, fixture_server
-from playwright.async_api import Error, Page
+from playwright.async_api import Page
 from retrieval_fixtures import Cancel, limits
 
-from grenslan.browser.controller import PlaywrightController
+from grenslan.browser.controller import DEFAULT_MAX_DOWNLOADS_PER_ACTION
 from grenslan.browser.engine import ChromiumEngine
 from grenslan.browser.provider import BrowserProvider
+from grenslan.browser.remote import RemoteController
 from grenslan.browser.sandbox import read_processes, sandbox_problems
 from grenslan.browser.worker import BrowserWorker, WorkerSettings
 from grenslan.config.provider_config import validate_provider_config
@@ -60,10 +61,19 @@ from grenslan.providers.contract import (
     BrowserSession,
     BrowserSessionRequest,
     LifecycleContext,
+    Navigation,
     ProviderExecutionContext,
 )
 
-from browser_fixtures import as_test_user, live_browsers, refusal_log
+from browser_fixtures import (
+    HostedSide,
+    HostedWorker,
+    as_test_user,
+    hosted_worker,
+    live_browsers,
+    policy_scope,
+    refusal_log,
+)
 from config_fixtures import connected_config
 from tls_fixtures import TlsMaterial, make_tls_material
 
@@ -142,8 +152,13 @@ class Lab:
     resolver: StaticResolver
     watch: Sentinel
 
-    def engine(self, policy: NetworkPolicy = POLICY) -> ChromiumEngine:
-        return ChromiumEngine(WorkerSettings(trust_anchors=(self.tls.ca_file,)), policy, resolver=self.resolver)
+    def engine(self, policy: NetworkPolicy = POLICY, *, hosted: bool = False) -> ChromiumEngine:
+        return ChromiumEngine(
+            WorkerSettings(trust_anchors=(self.tls.ca_file,)),
+            policy,
+            resolver=self.resolver,
+            worker_factory=hosted_worker if hosted else None,
+        )
 
     def provider(
         self,
@@ -154,17 +169,53 @@ class Lab:
         policy: NetworkPolicy = POLICY,
         max_screenshot_pixels: int = 10_000_000,
         background_write_hosts: frozenset[str] = frozenset(),
-    ) -> tuple[BrowserProvider, ChromiumEngine, PlaywrightController]:
-        """A provider over ``profiles`` whose engine and controller both use ``policy``."""
-        engine = self.engine(policy)
+    ) -> tuple[BrowserProvider, ChromiumEngine, RemoteController]:
+        """A provider over ``profiles`` whose engine and workers' controllers both use ``policy``."""
+        return self._provider(
+            profiles, selection, max_sessions, policy, max_screenshot_pixels, background_write_hosts, hosted=False
+        )
+
+    def hosted_provider(
+        self,
+        profiles: list[BrowserProfile],
+        *,
+        selection: str = "default",
+        max_sessions: int = 2,
+        policy: NetworkPolicy = POLICY,
+        max_screenshot_pixels: int = 10_000_000,
+        background_write_hosts: frozenset[str] = frozenset(),
+    ) -> tuple[BrowserProvider, ChromiumEngine, HostedSide]:
+        """``provider``, its controller hosts in the test process, for tests that read a controller's page state."""
+        provider, engine, remote = self._provider(
+            profiles, selection, max_sessions, policy, max_screenshot_pixels, background_write_hosts, hosted=True
+        )
+        return provider, engine, HostedSide(remote, engine)
+
+    def _provider(
+        self,
+        profiles: list[BrowserProfile],
+        selection: str,
+        max_sessions: int,
+        policy: NetworkPolicy,
+        max_screenshot_pixels: int,
+        background_write_hosts: frozenset[str],
+        *,
+        hosted: bool,
+    ) -> tuple[BrowserProvider, ChromiumEngine, RemoteController]:
+        engine = self.engine(policy, hosted=hosted)
         worker_settings = WorkerSettings(trust_anchors=())
-        controller = PlaywrightController(
+        controller = RemoteController(
             engine,
-            policy=policy,
-            navigation_timeout_s=worker_settings.navigation_timeout_s,
-            screenshot_max=worker_settings.screenshot_max,
-            max_screenshot_pixels=max_screenshot_pixels,
-            background_write_hosts=background_write_hosts,
+            {
+                "network_scope": policy_scope(policy),
+                "retrieval": policy.retrieval,
+                "navigation_timeout_s": worker_settings.navigation_timeout_s,
+                "screenshot_max": list(worker_settings.screenshot_max),
+                "max_screenshot_pixels": max_screenshot_pixels,
+                "max_downloads_per_action": DEFAULT_MAX_DOWNLOADS_PER_ACTION,
+                "max_action_bytes": worker_settings.max_bytes,
+                "background_write_hosts": sorted(background_write_hosts),
+            },
         )
         provider = BrowserProvider(
             settings=browser_settings(
@@ -265,9 +316,9 @@ def worker_of(engine: ChromiumEngine, handle: str) -> BrowserWorker:
 
 
 async def engine_version(lab: Lab) -> str:
-    """The version of the pinned browser, read from a worker of its own."""
-    async with BrowserWorker(WorkerSettings(trust_anchors=()), POLICY, resolver=lab.resolver) as browser:
-        return browser.version
+    """The version of the pinned browser, as a worker of its own reports it in its host's hello."""
+    async with BrowserWorker(WorkerSettings(trust_anchors=()), POLICY, resolver=lab.resolver) as connection:
+        return connection.browser_version
 
 
 async def engine_major(lab: Lab) -> str:
@@ -435,7 +486,7 @@ def test_fixed_profile_identity_is_consistent_across_navigations(presented: str)
     async def scenario(lab: Lab) -> dict[str, Any]:
         version = await engine_version(lab)
         profile = FIXED if presented == "engine_user_agent" else chrome_profile(version.split(".", 1)[0])
-        provider, _, controller = lab.provider([profile])
+        provider, _, controller = lab.hosted_provider([profile])
         try:
             started = await provider.initialize(lifecycle())
             if started.outcome != "completed":
@@ -466,7 +517,7 @@ def test_randomized_profile_stays_the_one_selected_for_the_session_lifetime() ->
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         version = await engine_version(lab)
-        provider, _, controller = lab.provider([FIXED, OTHER], selection="randomized")
+        provider, _, controller = lab.hosted_provider([FIXED, OTHER], selection="randomized")
         try:
             started = await provider.initialize(lifecycle())
             assert started.outcome == "completed", started.issues
@@ -524,7 +575,7 @@ def test_independent_sessions_share_no_cookies_storage_or_cache() -> None:
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         lab.page("/cached", b"cached body", [("Content-Type", "text/plain"), ("Cache-Control", "max-age=3600")])
-        provider, engine, controller = lab.provider([FIXED])
+        provider, engine, controller = lab.hosted_provider([FIXED])
         try:
             started = await provider.initialize(lifecycle())
             assert started.outcome == "completed", started.issues
@@ -603,7 +654,7 @@ def test_probe_rejects_a_user_agent_that_chromium_does_not_present_consistently(
     async def scenario(lab: Lab) -> dict[str, Any]:
         major = await engine_major(lab)
         profile = chrome_profile(major)
-        async with BrowserWorker(
+        async with HostedWorker(
             WorkerSettings(trust_anchors=(lab.tls.ca_file,)), POLICY, resolver=lab.resolver
         ) as browser:
             context = await browser.new_context(user_agent=profile.user_agent, locale=profile.locale)
@@ -661,7 +712,7 @@ def test_close_ends_the_worker_s_pid_namespace() -> None:
     """Closing a session leaves no process in its worker's PID namespace or process groups, and no directory."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
-        provider, engine, controller = lab.provider([FIXED])
+        provider, engine, controller = lab.hosted_provider([FIXED])
         try:
             started = await provider.initialize(lifecycle())
             assert started.outcome == "completed", started.issues
@@ -812,9 +863,9 @@ def test_registered_provider_starts_sandboxed_chromium_via_registry() -> None:
             session = await open_session(provider, profile)
             worker = worker_of(provider._engine, session.handle)
             assert worker.browser_process_group is not None
-            # A renderer exists only while a page is open.
-            page = await provider._controller.context(session.handle).new_page()
-            await page.goto("about:blank")
+            # A renderer exists only while a page is open; the registry's scope refuses the lab page, but the
+            # navigation opens the session's page, which shows the browser's error page.
+            await provider.navigate(Navigation(session.handle, lab.page("/blank"), "load"), execution())
             problems = await sandbox_evidence(worker.browser_process_group)
             renderers = sum(p.kind == "renderer" for p in read_processes(worker.browser_process_group))
             return {
@@ -859,13 +910,10 @@ def test_registered_provider_session_cannot_reach_a_forbidden_destination() -> N
             session = await open_session(provider, profile)
             worker = worker_of(provider._engine, session.handle)
             with refusal_log() as log:
-                page = await provider._controller.context(session.handle).new_page()
-                error: str | None = None
-                try:
-                    await page.goto(f"https://{FORBIDDEN}:{port}/", timeout=15_000)
-                except Error as failure:
-                    error = str(failure).splitlines()[0]
-                await page.close()
+                navigated = await provider.navigate(
+                    Navigation(session.handle, f"https://{FORBIDDEN}:{port}/", "load"), execution()
+                )
+                error = None if navigated.outcome == "completed" else navigated.outcome
                 refusals = await log.wait_for(FORBIDDEN)
             return {
                 "error": error,
@@ -890,7 +938,7 @@ def test_measure_session_startup_and_memory(pytestconfig: pytest.Config) -> None
     """Records each of five sequential sessions' creation time and its worker's resident memory on about:blank."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
-        provider, engine, controller = lab.provider([FIXED], max_sessions=1)
+        provider, engine, controller = lab.hosted_provider([FIXED], max_sessions=1)
         sessions = []
         try:
             started = await provider.initialize(lifecycle())
@@ -975,14 +1023,13 @@ def test_a_registered_provider_trusts_its_private_ca() -> None:
                 started = await provider.initialize(lifecycle())
                 assert started.outcome == "completed", started.issues
                 session = await open_session(provider, profile)
-                page = await provider._controller.context(session.handle).new_page()
-                response = await page.goto(lab.page("/ca"))
-                return {"status": response.status if response else None, "seen": lab.count("/ca")}
+                loaded = await provider.navigate(Navigation(session.handle, lab.page("/ca"), "load"), execution())
+                return {"outcome": loaded.outcome, "seen": lab.count("/ca")}
             finally:
                 await provider.shutdown(lifecycle())
 
     result = in_lab(scenario)
-    assert result == {"status": 200, "seen": 1}
+    assert result == {"outcome": "completed", "seen": 1}
 
 
 @pytest.mark.gate("R-G06")
@@ -995,17 +1042,15 @@ def test_without_the_private_ca_the_lab_certificate_is_refused() -> None:
             started = await provider.initialize(lifecycle())
             assert started.outcome == "completed", started.issues
             session = await open_session(provider, profile)
-            page = await provider._controller.context(session.handle).new_page()
-            url = lab.page("/ca")
-            try:
-                await page.goto(url)
-            except Error as error:
-                refused = "ERR_CERT" in str(error)
-            else:
-                refused = False
-            return {"refused": refused, "seen": lab.count("/ca")}
+            loaded = await provider.navigate(Navigation(session.handle, lab.page("/ca"), "load"), execution())
+            return {
+                "outcome": loaded.outcome,
+                "codes": [issue.code for issue in loaded.issues],
+                "seen": lab.count("/ca"),
+            }
         finally:
             await provider.shutdown(lifecycle())
 
     result = in_lab(scenario)
-    assert result == {"refused": True, "seen": 0}
+    # The certificate error is a failed retrieval; the page's server never sees the request.
+    assert (result["outcome"], result["seen"]) == ("failed", 0), result["codes"]

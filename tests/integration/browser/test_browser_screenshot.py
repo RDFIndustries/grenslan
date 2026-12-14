@@ -18,7 +18,7 @@ import pytest
 from test_browser_interact import LOGIN, LOGIN_PAGE, Browsing, browse
 from test_browser_provider import FIXED, OTHER, Lab, execution, in_lab, lifecycle, open_session
 
-from grenslan.browser.controller import CUT_MESSAGE, LOGIN_SCREENSHOT_MESSAGE, PlaywrightController
+from grenslan.browser.controller import CUT_MESSAGE, LOGIN_SCREENSHOT_MESSAGE
 from grenslan.providers.contract import (
     BrowserProfile,
     Element,
@@ -32,7 +32,7 @@ from grenslan.providers.contract import (
     ScreenshotRequest,
 )
 
-from browser_fixtures import CollectingResources, png_size
+from browser_fixtures import CollectingResources, HostedSide, png_size
 
 pytestmark = [pytest.mark.browser, pytest.mark.gate("R-G09")]
 
@@ -69,7 +69,7 @@ TALL = b"<!doctype html><title>tall</title><style>body{margin:0}</style><body><d
 @dataclasses.dataclass
 class Shooting:
     lab: Lab
-    controller: PlaywrightController
+    controller: HostedSide
     handle: str
     observation: Observation
     page_state: str = ""
@@ -105,7 +105,7 @@ def shooting(body: bytes, scenario: Callable[[Shooting], Awaitable[Any]], profil
     """Load ``body`` in a new session with ``profile``, observe it, and run ``scenario`` on it."""
 
     async def run(lab: Lab) -> Any:
-        provider, _, controller = lab.provider([profile])
+        provider, _, controller = lab.hosted_provider([profile])
         try:
             started = await provider.initialize(lifecycle())
             assert started.outcome == "completed", started.issues

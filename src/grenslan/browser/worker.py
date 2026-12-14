@@ -1,7 +1,7 @@
-"""One confined headless browser, started, checked and stopped (RETRIEVAL-VALIDATION §5).
+"""One confined headless browser and its controller host, started, checked and stopped (RETRIEVAL-VALIDATION §5).
 
-A worker owns a private directory, an egress proxy and one Chromium browser
-server:
+A worker owns a private directory, an egress proxy, one Chromium browser
+server and the controller host that drives it (AD-437):
 
 - The directory (``grenslan-browser-<worker id>``, mode 0700) holds the
   egress and control sockets, a fresh NSS store under ``home/.pki/nssdb``
@@ -31,24 +31,31 @@ server:
   so each action can be given its own. It is the browser's only way out, and
   it serves only processes in the worker's PID namespace (the init's relay),
   so another process of the service's user cannot use it.
-- ``python -m grenslan.workers.confine`` runs Playwright's Node with
-  ``launch_server.js`` in new user, network, mount and PID namespaces with a
-  private, mostly read-only root whose ``/proc`` lists only the worker's own
-  processes. Inside, ``127.0.0.1:3128`` relays to the proxy; the launcher's
-  owner-only ``control.sock`` relays to the browser server's port inside, and
-  nothing else is accepted inbound.
-- The launch options travel on standard input, so the server's random
-  WebSocket path appears in no command line or environment. Playwright
-  connects to ``ws+unix://<control.sock>:<path>``; a client without the path
-  is refused. No TCP listener exists outside the namespaces.
+- ``python -m grenslan.workers.confine`` runs the controller host
+  (``python -m grenslan.browser.host``) in new user, network, mount and PID
+  namespaces with a private, mostly read-only root whose ``/proc`` lists
+  only the worker's own processes. The host starts Playwright's Node with
+  ``launch_server.js`` on a loopback port of its own, connects Playwright to
+  it, opens a self-test page, and listens on the control port. Inside,
+  ``127.0.0.1:3128`` relays to the proxy; the launcher's owner-only
+  ``control.sock`` relays to the host's control port, and nothing else is
+  accepted inbound.
+- The host's options travel on standard input, so the server's random
+  WebSocket path appears in no command line or environment. The service
+  connects to ``control.sock`` and exchanges only the bounded messages of
+  ``grenslan.browser.protocol`` with the host; no Playwright object and no
+  page value reaches the service unbounded. No TCP listener exists outside
+  the namespaces.
 
 Starting fails closed, and every step, from building the trust store to
-connecting Playwright, is bounded by the startup timeout. If the launcher
+the host's ``hello``, is bounded by the startup timeout. If the launcher
 cannot confine the process (status 70), the server reports a launch error,
 a step does not finish in time, or a sandboxed renderer cannot be seen in
 ``/proc`` within the startup timeout, the worker is stopped and
 ``BrowserWorkerUnavailable`` is raised; there is no unconfined or unsandboxed
-fallback. Stopping closes the connection, signals the launcher's process
+fallback, and none that runs the controller in the service. A host that
+answers ``hello`` with another protocol version fails the start. Stopping
+closes the connection, signals the launcher's process
 group while the launcher is still unreaped, and the browser's (Playwright
 starts Chromium in a group of its own) while a running member of it is in
 the worker's PID namespace, waits until no process is left in that
@@ -84,8 +91,9 @@ from types import TracebackType
 from typing import Any
 
 import anyio
-from playwright.async_api import Browser, Playwright, async_playwright
 
+import grenslan
+from grenslan.browser.protocol import PROTOCOL_VERSION, ProtocolViolation, WorkerConnection, read_frame
 from grenslan.browser.sandbox import browser_group, read_processes, sandbox_problems
 from grenslan.network.backend import Resolver
 from grenslan.network.browser_proxy import BrowserEgressProxy
@@ -101,6 +109,8 @@ RELAY_PORT = 3128
 CONTROL_PORT_RANGE = (20000, 60000)
 STOP_GRACE_SECONDS = 5.0
 CLOSE_SECONDS = 5.0
+# The longest browser version a host's hello may report.
+MAX_VERSION_CHARS = 64
 # Upper bound for a whole stop(): two closes, two grace periods and the task cleanup.
 STOP_SECONDS = 2 * CLOSE_SECONDS + 2 * STOP_GRACE_SECONDS + 10
 SANDBOX_POLL_SECONDS = 0.2
@@ -253,14 +263,17 @@ class BrowserWorker:
         )
         low, high = CONTROL_PORT_RANGE
         self._control_port = low + secrets.randbelow(high - low + 1)
+        while (server_port := low + secrets.randbelow(high - low + 1)) == self._control_port:
+            pass
+        self._server_port = server_port
         self._ws_path = "/" + secrets.token_urlsafe(32)
         self._created = False
         self._started = False
         self._process: asyncio.subprocess.Process | None = None
         self._tasks: list[asyncio.Task[None]] = []
         self._stderr = bytearray()
-        self._playwright: Playwright | None = None
-        self._browser: Browser | None = None
+        self._connection: WorkerConnection | None = None
+        self._stopping = asyncio.Lock()
 
     @property
     def downloads_directory(self) -> Path:
@@ -276,7 +289,7 @@ class BrowserWorker:
         """What is left of the egress proxy's byte allowance; at 0 the proxy refuses and closes every tunnel."""
         return self._proxy.bytes_remaining
 
-    async def __aenter__(self) -> Browser:
+    async def __aenter__(self) -> WorkerConnection:
         return await self.start()
 
     async def __aexit__(
@@ -295,7 +308,7 @@ class BrowserWorker:
         read_only.append(str(browsers))
         # The driver and this package usually lie in the environment already bound; an editable or
         # user-site installation needs its own bind.
-        for needed in (playwright_driver(), LAUNCH_SERVER.parent):
+        for needed in (playwright_driver(), Path(grenslan.__file__).parent):
             if not any(needed.is_relative_to(path) for path in read_only):
                 read_only.append(str(needed))
         arguments = [
@@ -340,8 +353,8 @@ class BrowserWorker:
             "LANG": os.environ.get("LANG", "C.UTF-8"),
         }
 
-    async def start(self) -> Browser:
-        """Start the confined browser, check its sandbox and return the connected ``Browser``."""
+    async def start(self) -> WorkerConnection:
+        """Start the confined browser and its host, check its sandbox, and return the connection after ``hello``."""
         if self._started:
             raise RuntimeError("a browser worker can be started only once")
         self._started = True
@@ -377,7 +390,7 @@ class BrowserWorker:
         self.downloads_directory.chmod(0o700)
         (self.directory / NSS_DATABASE).mkdir(mode=0o700, parents=True)
 
-    async def _start(self, deadline: float) -> Browser:
+    async def _start(self, deadline: float) -> WorkerConnection:
         driver = playwright_driver()
         browsers = _browsers_path()
         arguments = self.confinement_arguments()
@@ -390,8 +403,7 @@ class BrowserWorker:
             "grenslan.workers.confine",
             *arguments,
             "--",
-            str(driver / "node"),
-            str(LAUNCH_SERVER),
+            *self._confined_command(),
             env=self._environment(driver, browsers),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -406,7 +418,7 @@ class BrowserWorker:
         assert process.stderr is not None  # noqa: S101
         self._tasks.append(asyncio.create_task(self._collect(process.stderr, keep=True)))
         try:
-            process.stdin.write(json.dumps(self._launch_options(deadline)).encode())
+            process.stdin.write(json.dumps(self._host_options(deadline)).encode())
             await process.stdin.drain()
             process.stdin.close()
         except BrokenPipeError, ConnectionResetError:
@@ -421,12 +433,37 @@ class BrowserWorker:
         if self.browser_process_group is None:
             raise BrowserWorkerUnavailable("the browser server reported ready but no browser process was found")
         self._tasks.append(asyncio.create_task(self._collect(process.stdout, keep=False)))
-        playwright = await self._start_playwright(deadline)
-        endpoint = f"ws+unix://{self.directory / 'control.sock'}:{self._ws_path}"
-        browser = await playwright.chromium.connect(endpoint, timeout=self._remaining(deadline) * 1000)
-        self._browser = browser
-        await self._check_sandbox(browser, deadline)
-        return browser
+        connection = await self._connect(deadline)
+        await self._check_sandbox(deadline)
+        return connection
+
+    def _confined_command(self) -> list[str]:
+        """What the launcher runs inside the confinement: the controller host."""
+        return [sys.executable, "-I", "-B", "-m", "grenslan.browser.host"]
+
+    async def _connect(self, deadline: float) -> WorkerConnection:
+        """Connect to the host through ``control.sock`` and require its ``hello`` in this protocol's version."""
+        reader, writer = await self._before_deadline(
+            deadline,
+            asyncio.open_unix_connection(str(self.directory / "control.sock")),
+            "controller connection",
+        )
+        try:
+            hello = await read_frame(reader, deadline)
+        except ProtocolViolation as violation:
+            writer.close()
+            raise BrowserWorkerUnavailable(f"the controller host sent no valid hello ({violation.kind})") from None
+        version = hello.get("browser_version")
+        if (
+            hello.get("kind") != "hello"
+            or hello.get("version") != PROTOCOL_VERSION
+            or not isinstance(version, str)
+            or not 0 < len(version) <= MAX_VERSION_CHARS
+        ):
+            writer.close()
+            raise BrowserWorkerUnavailable("the controller host does not speak this protocol version")
+        self._connection = WorkerConnection(reader, writer, version)
+        return self._connection
 
     async def _before_deadline[T](self, deadline: float, step: Coroutine[Any, Any, T], name: str) -> T:
         """Run ``step`` within what is left of the startup timeout; on timeout it is canceled and start fails."""
@@ -437,17 +474,19 @@ class BrowserWorker:
                 f"the browser worker's {name} was not ready within {self._settings.startup_timeout_s} seconds"
             ) from None
 
-    async def _start_playwright(self, deadline: float) -> Playwright:
-        """Start Playwright's client within what is left of the startup timeout."""
-        self._playwright = await self._before_deadline(deadline, async_playwright().start(), "Playwright client")
-        return self._playwright
+    def _host_options(self, deadline: float) -> dict[str, object]:
+        return {
+            "launch": self._launch_options(deadline),
+            "control_port": self._control_port,
+            "downloads": str(self.downloads_directory),
+        }
 
     def _launch_options(self, deadline: float) -> dict[str, object]:
         return {
             "chromiumSandbox": True,
             "headless": True,
             "host": "127.0.0.1",
-            "port": self._control_port,
+            "port": self._server_port,
             "wsPath": self._ws_path,
             "args": self._chromium_arguments(),
             "downloadsPath": str(self.downloads_directory),
@@ -536,46 +575,40 @@ class BrowserWorker:
                 f"the browser server listens on port {reply['port']}, not {self._control_port}"
             )
 
-    async def _check_sandbox(self, browser: Browser, deadline: float) -> None:
-        """Open a blank page so a renderer exists, then require /proc to show it sandboxed (fail closed)."""
+    async def _check_sandbox(self, deadline: float) -> None:
+        """Require /proc to show the renderer of the host's self-test page sandboxed (fail closed).
+
+        The host opens the page before it reports ready and closes it once the
+        service has configured it, so a renderer exists throughout this check.
+        """
         group = self.browser_process_group
         assert group is not None  # noqa: S101 - set once the server reported ready
-        try:
-            page = await asyncio.wait_for(browser.new_page(), self._remaining(deadline))
-        except TimeoutError:
-            raise BrowserWorkerUnavailable(
-                f"the self-test page did not open within {self._settings.startup_timeout_s} seconds"
-            ) from None
-        try:
-            while True:
-                problems = sandbox_problems(read_processes(group))
-                if not problems:
-                    return
-                if time.monotonic() >= deadline:
-                    raise BrowserWorkerUnavailable(
-                        "the browser sandbox could not be confirmed within "
-                        f"{self._settings.startup_timeout_s} seconds: {'; '.join(problems)}"
-                    )
-                await asyncio.sleep(SANDBOX_POLL_SECONDS)
-        finally:
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(page.close(), CLOSE_SECONDS)
+        while True:
+            problems = sandbox_problems(read_processes(group))
+            if not problems:
+                return
+            if time.monotonic() >= deadline:
+                raise BrowserWorkerUnavailable(
+                    "the browser sandbox could not be confirmed within "
+                    f"{self._settings.startup_timeout_s} seconds: {'; '.join(problems)}"
+                )
+            await asyncio.sleep(SANDBOX_POLL_SECONDS)
 
     async def stop(self) -> None:
         """Close the connection, end every process of the worker, stop the proxy and remove the directory.
 
-        Safe to call more than once, and after the browser has died. The proxy
-        and the directory are cleaned up even if an earlier step fails.
+        Safe to call more than once, concurrently as well, and after the browser
+        or the host has died: a second call waits for the first. The proxy and
+        the directory are cleaned up even if an earlier step fails.
         """
+        async with self._stopping:
+            await self._stop()
+
+    async def _stop(self) -> None:
         try:
-            browser, self._browser = self._browser, None
-            if browser is not None:
-                with contextlib.suppress(Exception):
-                    await asyncio.wait_for(browser.close(), CLOSE_SECONDS)
-            playwright, self._playwright = self._playwright, None
-            if playwright is not None:
-                with contextlib.suppress(Exception):
-                    await asyncio.wait_for(playwright.stop(), CLOSE_SECONDS)
+            connection, self._connection = self._connection, None
+            if connection is not None:
+                connection.writer.close()
             process, self._process = self._process, None
             if process is not None:
                 await self._end_processes(process)

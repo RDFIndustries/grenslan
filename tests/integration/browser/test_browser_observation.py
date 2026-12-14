@@ -99,7 +99,7 @@ async def observe(
 ) -> dict[str, Any]:
     """Open a session, load ``body`` and observe it, a second time after ``again_after`` seconds if given;
     ``temp_bytes`` is the staging limit when given."""
-    provider, _, controller = lab.provider([profile], max_screenshot_pixels=max_screenshot_pixels)
+    provider, _, controller = lab.hosted_provider([profile], max_screenshot_pixels=max_screenshot_pixels)
     try:
         started = await provider.initialize(lifecycle())
         assert started.outcome == "completed", started.issues
@@ -321,7 +321,7 @@ def test_open_shadow_content_beyond_the_search_bound_is_reported_unread() -> Non
 async def page_inner_text(lab: Lab, body: bytes) -> tuple[dict[str, Any], str]:
     """``body`` observed, and the page's own ``document.body.innerText`` read from a second load of it."""
     observed = await observe(lab, body)
-    provider, _, controller = lab.provider([FIXED])
+    provider, _, controller = lab.hosted_provider([FIXED])
     try:
         await provider.initialize(lifecycle())
         session = await open_session(provider, FIXED)
@@ -438,7 +438,7 @@ def test_elements_with_megabyte_attributes_are_listed_promptly_without_transferr
     and the change in the peak RSS are printed for the record."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
-        provider, _, controller = lab.provider([FIXED])
+        provider, _, controller = lab.hosted_provider([FIXED])
         try:
             started = await provider.initialize(lifecycle())
             assert started.outcome == "completed", started.issues
@@ -513,7 +513,7 @@ def test_a_wrapper_from_a_destroyed_world_reaches_no_element() -> None:
     body = b'<!doctype html><title>leaving</title><body><a href="/gone">Gone</a></body>'
 
     async def scenario(lab: Lab) -> dict[str, Any]:
-        provider, _, controller = lab.provider([FIXED])
+        provider, _, controller = lab.hosted_provider([FIXED])
         try:
             started = await provider.initialize(lifecycle())
             assert started.outcome == "completed", started.issues
@@ -556,7 +556,7 @@ def test_a_page_whose_address_grew_to_sixty_four_mebi_characters_is_not_observed
     browser's connection are printed for the record."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
-        provider, _, controller = lab.provider([FIXED])
+        provider, _, controller = lab.hosted_provider([FIXED])
         try:
             started = await provider.initialize(lifecycle())
             assert started.outcome == "completed", started.issues

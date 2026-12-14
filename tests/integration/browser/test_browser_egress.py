@@ -48,11 +48,12 @@ from network_fixtures import Sentinel, sentinel
 from outbound_fixtures import FixtureServer, StaticResolver, add_redirect, fixture_server, plain_fixture_server
 from playwright.async_api import Error
 
-from grenslan.browser.worker import RELAY_PORT, BrowserWorker, WorkerSettings
+from grenslan.browser.worker import RELAY_PORT, WorkerSettings
 from grenslan.network.policy import NetworkPolicy
 
 from browser_fixtures import (
     ATTEMPT,
+    HostedWorker,
     RefusalLog,
     as_test_user,
     navigation_error,
@@ -125,9 +126,9 @@ class Lab:
     resolver: LabResolver
     log: RefusalLog
 
-    def worker(self, policy: NetworkPolicy = POLICY, **overrides: Any) -> BrowserWorker:
+    def worker(self, policy: NetworkPolicy = POLICY, **overrides: Any) -> HostedWorker:
         settings = WorkerSettings(trust_anchors=(self.tls.ca_file,), **overrides)
-        return BrowserWorker(settings, policy, resolver=self.resolver)
+        return HostedWorker(settings, policy, resolver=self.resolver)
 
     def forbidden(self, name: str, scheme: str = "https") -> str:
         """``scheme://<name>.forbidden.test:<sentinel TCP port>``."""

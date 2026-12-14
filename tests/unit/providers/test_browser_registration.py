@@ -18,10 +18,12 @@ import pytest
 
 from grenslan.browser import provider as browser_provider
 from grenslan.browser.provider import BrowserProvider
+from grenslan.browser.remote import RemoteController
 from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import validate_provider_config
 from grenslan.config.secrets import SecretStore, SecretUnavailable
 from grenslan.network.backend import system_resolver
+from grenslan.network.policy import NetworkPolicy
 from grenslan.providers import registry as registry_module
 from grenslan.providers.builtin import builtin_implementations, builtin_registry
 from grenslan.providers.contract import Provider
@@ -116,10 +118,15 @@ def test_builtin_registry_registers_the_browser_provider_from_config() -> None:
 
 @pytest.mark.usefixtures("pinned_files_left_out")
 def test_the_controller_classifies_with_the_instance_policy_and_navigation_timeout() -> None:
+    """Each worker's controller host is sent the instance's scope and the engine's navigation timeout."""
     provider, _ = create(with_browser())
     controller = provider._controller
-    assert controller._policy is provider._engine._policy
-    assert controller._navigation_timeout_s == provider._engine._settings.navigation_timeout_s
+    assert isinstance(controller, RemoteController)
+    settings = controller._settings
+    assert NetworkPolicy.from_scope(settings["network_scope"], retrieval=settings["retrieval"]) == (
+        provider._engine._policy
+    )
+    assert settings["navigation_timeout_s"] == provider._engine._settings.navigation_timeout_s
 
 
 @pytest.mark.usefixtures("pinned_files_left_out")
