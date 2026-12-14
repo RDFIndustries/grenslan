@@ -42,7 +42,7 @@ def test_the_independent_client_imports_nothing_from_grenslan() -> None:
         elif isinstance(node, ast.ImportFrom):
             assert node.level == 0
             imported.add((node.module or "").split(".")[0])
-    allowed = {"__future__", "collections", "contextlib", "json", "pathlib", "ssl", "typing", "httpx2", "mcp"}
+    allowed = {"__future__", "base64", "collections", "contextlib", "json", "pathlib", "ssl", "typing", "httpx2", "mcp"}
     assert imported <= allowed
     assert "grenslan" not in imported
 

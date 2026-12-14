@@ -10,6 +10,7 @@ CA only.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import ssl
@@ -20,6 +21,7 @@ from typing import Any
 import httpx2
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.types import BlobResourceContents
 
 MCP_PROTOCOL_VERSION = "2026-07-28"
 
@@ -78,6 +80,21 @@ class IndependentClient:
         if result.structured_content is None:
             raise AssertionError(f"{tool}: the MCP result has no structured content")
         return dict(result.structured_content)
+
+    async def read_resource(self, uri: str) -> bytes:
+        """MCP ``resources/read`` of ``uri``: the bytes of its one contents item."""
+        async with self._mcp() as client:
+            result = await client.read_resource(uri)
+        (contents,) = result.contents
+        if isinstance(contents, BlobResourceContents):
+            return base64.b64decode(contents.blob)
+        return contents.text.encode()
+
+    async def fetch_artifact(self, url: str) -> tuple[int, bytes]:
+        """HTTPS GET of an artifact URL with the bearer token: the HTTP status and the body."""
+        target = url if url.startswith("https://") else f"{self.base_url}{url}"
+        response = await self._client().get(target)
+        return response.status_code, response.content
 
     async def mcp_tools(self) -> list[str]:
         """The tool names the MCP server lists."""

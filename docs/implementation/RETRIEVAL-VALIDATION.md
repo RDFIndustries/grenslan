@@ -3095,3 +3095,54 @@ R-G22: `tests/unit/test_temp_directories.py` (dead and live owners, other namesp
 - **R-G20's "lightweight search progresses" is shown at admission level** and by the wiring tests of both admission paths, not by an end-to-end load test with real renders.
 - **Two choices differ from the design.** The reserve is `execution.reserved_light`, beside `max_concurrent`, not a per-application admission limit. Cleanup uses owner records beside each directory rather than file locks or a pid in the directory's name: the pid made the bundled SearXNG's socket path longer than `AF_UNIX` allows.
 - **T-436 stays partial**: configuration surviving container replacement is R10.
+
+## 36. Integration, regression and handoff (R10)
+
+Requirements exercised: every retrieval gate R-G01 to R-G25 (PRP-002 §7); T-436 by container replacement; T-385, T-386, T-450, T-481, T-482, T-484 and T-494–500 by independent consumers (R-G24). T-483, the SDK and CLI, belongs to PRP-006, as does T-385's SDK and CLI clause; ACCEPTANCE-STATUS.md records both. The handoff is [`RETRIEVAL-HANDOFF.md`](RETRIEVAL-HANDOFF.md).
+
+### 36.1 Gate holds
+
+Earlier gate runs left R-G06, R-G07, R-G11, R-G19, R-G22 and R-G24 NOT RUN through `[[R-Gnn.unverified]]` entries in `tests/retrieval-gates.toml`, written before the downloads, interactions, screenshots and `web_open` that later packages built. Each entry was checked against what is built now:
+
+| Gate | Criteria | Outcome |
+|---|---|---|
+| R-G06 | T-394, T-420, T-424 | Closed. The existing stale-handle, screenshot, download and request-staging tests now carry the gate; a new test shows another application cannot read a screenshot artifact |
+| R-G07 | T-394, T-420, T-421 | Closed. New tests: another session's element ID is stale to `browser_interact` and to `browser_screenshot` |
+| R-G11 | T-420, T-424, T-432 | Closed. The request-staging tests (owner-only, removed on exit, unknown handles refused) carry the gate; new test: a confined worker cannot see another worker's downloads, a request's staged original or the artifact store |
+| R-G19 | T-417, T-439–440, T-497–498 | Closed by the screenshot, download, `web_open` publication and delivery tests |
+| R-G22 | T-436 | Closed by `docker/container-replacement-test.sh` (36.2) |
+| R-G24 | T-385 (portion) and the rest | Closed by `tests/integration/browser/test_independent_retrieval.py` (36.3). T-483 and T-385's SDK and CLI clause belong to PRP-006 and are recorded in ACCEPTANCE-STATUS.md, not as holds, since a hold names only this milestone's scope |
+| R-G23 | T-454, T-462 | Kept: the alternative-browser evaluation (R01.4) is deferred |
+| R-G23 | T-460 | Kept: the browser redistribution review (G11) is open |
+
+The R-G24 assertion that `browser_navigate` is never listed was out of date: it is listed when the configured browser provider declares navigation.
+
+The first full run also found two stale pieces of evidence wiring, both fixed in `400e406`: three R-G06 negative tests had been renamed by the frames work (Revision 25), which the gate's holds had hidden, and the smoke test's socket check counted the owner records that restart cleanup (§35.1) writes beside SearXNG's runtime directory.
+
+### 36.2 Container replacement
+
+`docker/container-replacement-test.sh IMAGE` starts a container from the image with a throwaway CA, certificate and credential mounted read-only, a read-only root and the hardening of `docker/README.md`. It authenticates and records `capabilities_get`, writes a marker into the container's writable `/tmp`, then removes the container and starts a new one from the same image and mounts. The new container has a new ID and the same image, accepts the same credential, reports the same capabilities, refuses an unknown token with 401, and has no marker. A variant whose replacement configuration is invalid fails the script (4 checks fail), so the checks do not pass on a container that never started.
+
+### 36.3 Independent consumers
+
+`tests/integration/browser/test_independent_retrieval.py`, run in the browser image with the independent client (`tests/support/independent_client.py`, which imports only the standard library, httpx2 and the MCP SDK): an MCP and a REST consumer retrieve the same fixture page through `web_open` and receive the same evidence; the original is fetched with identical bytes over MCP `resources/read` and HTTPS, and another application gets not found on every path; a batch over `retrieval.max_batch_urls` is refused with nothing fetched; only implemented, configured and permitted tools are listed; a legacy-transport request and a client that does not trust the service's CA are refused with no request reaching the source; and ordinary research (search, then `web_open`) works with no browser provider.
+
+### 36.4 Commands and results
+
+2026-12-14 (UTC), host WSL2 (Linux 6.18.58.1, x86-64), Docker Engine 29.8.2, Python 3.15.2.
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow` | Exit 0: 4 927 passed, 290 skipped |
+| `docker/container-replacement-test.sh grenslan:dev` | All checks passed; the invalid-configuration variant exits 1 |
+| `scripts/browser-gates.sh` on `a437890` | Exit 1: R-G01 FAIL (the smoke test's socket check) and R-G06 FAIL (three renamed tests), every other gate PASS but R-G23. Fixed in `400e406` |
+| `scripts/browser-gates.sh` on `400e406`, tree clean, images rebuilt | Exit 1 only for R-G23: container 1 153 passed, 1 skipped, 1 881 s; no-browser-sandbox run 1 passed. Gate report [`RETRIEVAL-GATES-2026-12-14.md`](evidence/RETRIEVAL-GATES-2026-12-14.md): every gate PASS but R-G23, NOT RUN for T-454, T-460 and T-462; "Milestone gate demonstrated: no". R-G01's foundation run [`FOUNDATION-GATES-2026-12-14.md`](evidence/FOUNDATION-GATES-2026-12-14.md): all 20 gates PASS, demonstrated |
+| After the run, for the staging scope of T-424 and T-432: the request-staging unit tests marked R-G06 and R-G11, and the isolation probe extended with a staged original | `uv run --locked pytest tests/unit/retrieval/test_staging.py`: 14 passed; the extended probe in the browser image: 1 passed. The gate report predates this change; it records R-G06 and R-G11 without these tests |
+
+### 36.5 Findings and limitations
+
+- **The milestone gate is not demonstrated**, for R-G23 alone: R01.4 (Archon 39f0021d) and G11 are open by the maintainer's decision of 2026-12-13.
+- **The release image contains no browser** while G11 is open. Browser rendering and the browser session tools work only in the local browser image, which may not be published.
+- **Licensing:** the runtime packages of `uv export --no-dev` match DEPENDENCIES.md apart from two that install only on Emscripten and Windows; the release image build checks the committed notices. The browser image's records already mark it not for redistribution.
+- **Validated on one host:** WSL2, x86-64. arm64, rootless Docker and AppArmor hosts are untested.
+- Earlier limitations stand: render readiness, the engine's own user agent only, process-local origin holds, R-G20 at admission level (§35.4), live challenge markers for some vendors only (§26).

@@ -124,6 +124,7 @@ async def test_an_allowed_action_reaches_the_provider_with_its_effect_handle(pro
     assert (allowed.effect_class, allowed.method, allowed.action_url) == ("submit", "GET", f"{ORIGIN}/results")
 
 
+@pytest.mark.gate("R-G07")
 async def test_another_owner_s_session_answers_not_found(providers_and_fake: Any) -> None:
     h = login_harness(providers_and_fake)
     session_id, state, ids = await observed(h)
@@ -133,6 +134,7 @@ async def test_another_owner_s_session_answers_not_found(providers_and_fake: Any
     assert h.fake.interactions == []
 
 
+@pytest.mark.gate("R-G06", "R-G07")
 async def test_a_stale_page_state_answers_stale_handle(providers_and_fake: Any) -> None:
     h = login_harness(providers_and_fake)
     session_id, _, ids = await observed(h)
@@ -143,10 +145,22 @@ async def test_a_stale_page_state_answers_stale_handle(providers_and_fake: Any) 
     assert h.fake.interactions == []
 
 
+@pytest.mark.gate("R-G06", "R-G07")
 async def test_an_unknown_element_answers_stale_handle(providers_and_fake: Any) -> None:
     h = login_harness(providers_and_fake)
     session_id, state, _ = await observed(h)
     answer = await act(h, session_id, state, {"type": "click", "element_id": "el_unknown"})
+    assert (answer.outcome, codes(answer)) == ("failed", [IssueCode.STALE_HANDLE])
+    assert h.fake.interactions == []
+
+
+@pytest.mark.gate("R-G07")
+async def test_another_session_s_element_answers_stale_handle(providers_and_fake: Any) -> None:
+    """An element ID observed in another session of the same caller is not an element of this page state."""
+    h = login_harness(providers_and_fake)
+    session_id, state, _ = await observed(h)
+    _, _, foreign = await observed(h)
+    answer = await act(h, session_id, state, {"type": "click", "element_id": foreign["Search"]})
     assert (answer.outcome, codes(answer)) == ("failed", [IssueCode.STALE_HANDLE])
     assert h.fake.interactions == []
 
@@ -174,6 +188,7 @@ async def test_handles_stay_valid_while_the_page_state_is_kept(providers_and_fak
     assert clicked.outcome == "completed"
 
 
+@pytest.mark.gate("R-G06", "R-G07")
 async def test_old_handles_are_stale_after_a_new_page_state(providers_and_fake: Any) -> None:
     h = login_harness(providers_and_fake)
     session_id, state, ids = await observed(h)

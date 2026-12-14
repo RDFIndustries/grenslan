@@ -327,6 +327,7 @@ def sha256(data: bytes) -> str:
 # R-G03: direct HTTP, the browser route and the auto rule
 
 
+@pytest.mark.gate("R-G19")
 @pytest.mark.gate("R-G03", "R-G18")
 def test_a_static_page_over_http_is_the_served_bytes_over_rest_and_mcp() -> None:
     """``route: http`` publishes the served bytes as an ``original`` with an ``http`` capture; two live

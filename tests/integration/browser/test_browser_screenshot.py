@@ -130,6 +130,7 @@ def image_of(result: ProviderResult[Screenshot], staged: list[tuple[str, bytes]]
     return data
 
 
+@pytest.mark.gate("R-G06")
 def test_a_viewport_screenshot_is_the_viewport() -> None:
     async def scenario(s: Shooting) -> Any:
         size = await s.evaluate("[document.documentElement.clientWidth, document.documentElement.clientHeight]")
@@ -153,6 +154,7 @@ def test_a_full_page_screenshot_over_the_limits_is_clipped_and_partial() -> None
     assert png_size(image_of(result, staged)) == (width, min(16384, 10_000_000 // width))
 
 
+@pytest.mark.gate("R-G06")
 def test_a_region_in_each_coordinate_space_has_its_size() -> None:
     async def scenario(s: Shooting) -> Any:
         page = await s.evaluate("[document.documentElement.scrollWidth, document.documentElement.scrollHeight]")
@@ -181,6 +183,7 @@ def test_a_region_outside_the_page_is_invalid() -> None:
     assert staged == []
 
 
+@pytest.mark.gate("R-G06")
 def test_an_element_screenshot_is_the_elements_box() -> None:
     async def scenario(s: Shooting) -> Any:
         return await s.shoot("element", element=s.element("Shot").handle)
@@ -332,6 +335,7 @@ def test_a_pixels_region_is_captured_at_its_exact_size() -> None:
     assert png_size(image_of(result, staged)) == (201, 101)
 
 
+@pytest.mark.gate("R-G06")
 def test_an_older_page_state_and_a_removed_element_are_stale() -> None:
     async def scenario(s: Shooting) -> Any:
         button = s.element("Shot").handle

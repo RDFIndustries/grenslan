@@ -313,6 +313,7 @@ async def navigated_to(browser: Browser, url: str) -> tuple[str, str]:
         await page.close()
 
 
+@pytest.mark.gate("R-G11")
 def test_page_cannot_read_local_files() -> None:
     """A page's fetch, iframe and navigation to file:///etc/passwd and to the service's secret all fail.
 
@@ -370,6 +371,7 @@ def test_page_cannot_read_local_files() -> None:
     assert "net::ERR_FILE_NOT_FOUND" in result["secret_error"]
 
 
+@pytest.mark.gate("R-G11")
 def test_browser_process_view_has_no_secrets_or_foreign_sockets() -> None:
     """Under a worker's confinement, no service secret, foreign socket, Docker socket or host identity exists.
 
@@ -404,6 +406,44 @@ def test_browser_process_view_has_no_secrets_or_foreign_sockets() -> None:
     assert len(outside["sockets"]) == 4
     assert inside["paths"] == dict.fromkeys(result["paths"], "ENOENT")
     assert inside["sockets"] == [inside["own_control"]]
+
+
+@pytest.mark.gate("R-G11")
+def test_a_worker_cannot_see_another_workers_downloads_staged_originals_or_the_artifact_store() -> None:
+    """A confined worker finds no file another running worker downloaded, no staged original and no artifact file.
+
+    Another application's worker keeps a download in its directory, and the
+    service keeps a request's staged original and an artifact file beside the
+    workers' root; from outside the confinement the test reads all three, and
+    the probe finds none.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        other = lab.worker(runtime_parent=lab.decoys.workers)
+        store = SERVICE / "grenslan-artifacts"
+        store.mkdir(mode=0o700)
+        staging = SERVICE / "grenslan-staging-0123456789abcdef"
+        staging.mkdir(mode=0o700)
+        try:
+            async with other:
+                download = other.directory / "downloads" / "report.pdf"
+                download.parent.mkdir(exist_ok=True)
+                download.write_bytes(b"%PDF-1.7 another application's download")
+                artifact = store / "artifact.bin"
+                artifact.write_bytes(b"retained artifact bytes")
+                staged = staging / "original"
+                staged.write_bytes(b"<html>a request's staged original</html>")
+                paths = [download.parent, download, store, artifact, staging, staged]
+                outside = {str(path): path.exists() for path in paths}
+                inside = await confined_probe(lab, paths, [])
+        finally:
+            shutil.rmtree(store, ignore_errors=True)
+            shutil.rmtree(staging, ignore_errors=True)
+        return {"outside": outside, "inside": inside, "paths": [str(path) for path in paths]}
+
+    result = in_lab(scenario)
+    assert set(result["outside"].values()) == {True}
+    assert result["inside"]["paths"] == dict.fromkeys(result["paths"], "ENOENT")
 
 
 def test_internal_service_ports_are_unreachable_from_the_page_and_namespace() -> None:

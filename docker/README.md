@@ -15,6 +15,7 @@ The development and reference image runs Grenslan's service with bundled SearXNG
 | `NOTICE.md` | Installed as `/usr/share/doc/grenslan/NOTICE.md`, with all third-party notices. |
 | `smoke-test.sh` | Isolation smoke test for a built image. |
 | `certificate-restart-test.sh` | Replaces the mounted certificate and restarts the container, without rebuilding the image. |
+| `container-replacement-test.sh` | Replaces the container with a new one from the same image and mounted configuration, and checks that it serves the same credential and capabilities and keeps none of the old container's state. |
 | `offline-install-test.sh` | Installs both environments with no network, from a hash-verified wheelhouse and a local SearXNG mirror. |
 
 ## Build
@@ -46,6 +47,7 @@ Notes:
 - **User:** the image runs as uid and gid 10001. Mounted files must be readable by that user.
 - **Ports:** publish 8443 only where consumers should reach it. Nothing else listens: SearXNG and its egress proxy use owner-only Unix sockets in a private directory under `/tmp`.
 - **Docker socket:** do not mount it, or any other host control interface.
+- **Platforms:** the image and the seccomp profile target Linux x86-64 and arm64. Both are validated only on Docker Engine 29.8.2 on WSL2, x86-64; arm64, rootless Docker and AppArmor hosts are untested.
 - **Temporary space:** the artifact store and each browser session's downloads live under `/tmp`. The 64 MiB tmpfs above suits search and small retrievals only. With a browser provider that keeps downloads, mount `/tmp` on disk (a volume) or size the tmpfs for the downloads as well as for `cache.max_artifact_bytes`; a kept download is briefly held twice. See `docs/implementation/SERVICE-CONFIGURATION.md` §7c-1.
 
 ### Why the seccomp profile is needed
@@ -295,6 +297,14 @@ docker/certificate-restart-test.sh grenslan:dev
 ```
 
 The test starts the image with a throwaway certificate A mounted, replaces the mounted files with certificate B from the same CA, and restarts the container. From a probe container on a temporary internal network it checks that the service presents A, then B, both verified against the CA; that the same image served both; and that a client without the CA refuses the certificate.
+
+## Container replacement test
+
+```sh
+docker/container-replacement-test.sh grenslan:dev
+```
+
+The test shows that persistent configuration lives only in what the operator mounts (T-436). It starts container A as above, with a throwaway CA, certificate and credential, and its configuration and TLS material mounted read-only, and records the capabilities an authenticated probe sees. It then writes a marker into A's temporary space, removes A, and starts a new container B from the same image and the same mounts. From a probe container on a temporary internal network it checks that B authenticates the same credential, reports the same capabilities, still refuses an unknown credential, and has none of A's temporary state. It removes everything it creates.
 
 ## Source and notices
 

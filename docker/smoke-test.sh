@@ -171,7 +171,7 @@ assert not paths, paths  # the runtime directory itself is not even listable
 listing=$?
 docker exec --user 20000:20000 "$server" python -I -c '
 import os, socket, sys
-runtime = [name for name in os.listdir("/tmp") if name.startswith("grenslan-searxng-")]
+runtime = [name for name in os.listdir("/tmp") if name.startswith("grenslan-searxng-") and not name.endswith(".owner")]
 assert len(runtime) == 1
 for name in ("searxng.sock", "egress.sock"):
     client = socket.socket(socket.AF_UNIX)

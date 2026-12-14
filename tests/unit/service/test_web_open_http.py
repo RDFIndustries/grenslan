@@ -413,6 +413,7 @@ async def test_unknown_representation_is_rejected(opened: Opened) -> None:
         await opened.open(_serve(), representation="bogus")
 
 
+@pytest.mark.gate("R-G19")
 async def test_a_refused_publication_fails_the_item(tmp_path: Path) -> None:
     harness = _harness(tmp_path)
     budget = InvocationBudget(deadline=time.monotonic() + 60, download_bytes=10_000_000, output_bytes=1000)

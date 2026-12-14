@@ -94,10 +94,23 @@ async def test_an_old_page_state_is_stale_and_the_browser_is_not_called(tmp_path
     assert (answer.outcome, codes(answer)) == ("failed", ["stale_handle"])
 
 
+@pytest.mark.gate("R-G07")
 async def test_an_unknown_element_is_stale(tmp_path: Path) -> None:
     async with rig(tmp_path) as r:
         session_id, page_state, _ = await observed(r)
         answer = await shoot(r, session_id, ScreenshotOrder(page_state, "element", element_id="el_forged"))
+        assert r.fake.screenshots == []
+    assert (answer.outcome, codes(answer)) == ("failed", ["stale_handle"])
+
+
+@pytest.mark.gate("R-G07")
+async def test_another_session_s_element_is_stale(tmp_path: Path) -> None:
+    """An element ID observed in another session of the same caller is refused before the browser is called."""
+    async with rig(tmp_path) as r:
+        session_id, page_state, _ = await observed(r)
+        _, _, foreign = await observed(r)
+        (foreign_id, *_) = foreign.values()
+        answer = await shoot(r, session_id, ScreenshotOrder(page_state, "element", element_id=foreign_id))
         assert r.fake.screenshots == []
     assert (answer.outcome, codes(answer)) == ("failed", ["stale_handle"])
 
@@ -141,6 +154,7 @@ async def test_a_screenshot_while_another_action_runs_is_a_conflict(tmp_path: Pa
     assert done.outcome == "completed"
 
 
+@pytest.mark.gate("R-G07")
 async def test_another_contexts_session_is_not_found(tmp_path: Path) -> None:
     async with rig(tmp_path) as r:
         session_id, page_state, _ = await observed(r)

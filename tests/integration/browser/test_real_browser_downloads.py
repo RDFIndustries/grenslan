@@ -398,6 +398,7 @@ def test_a_redirect_to_a_refused_address_keeps_nothing() -> None:
     assert result["empty"] is True
 
 
+@pytest.mark.gate("R-G06", "R-G11", "R-G19")
 @pytest.mark.gate("R-G22")
 def test_a_download_over_the_limit_is_discarded() -> None:
     """A file larger than the request's ``max_download_bytes`` is discarded with ``resource_limit``: nothing is
@@ -423,6 +424,7 @@ def test_a_download_over_the_limit_is_discarded() -> None:
     assert result["empty"] is True
 
 
+@pytest.mark.gate("R-G19")
 def test_the_shared_budget_stops_the_second_file() -> None:
     """Two files that each fit ``max_download_bytes`` but not together: the first is kept, the second is
     discarded with ``resource_limit`` (T-440)."""
@@ -479,6 +481,7 @@ def test_a_slow_download_past_the_deadline_is_discarded() -> None:
     assert issues_of(clicked) == [("timeout", TIMEOUT_MESSAGE)], clicked
 
 
+@pytest.mark.gate("R-G06", "R-G11", "R-G19")
 @pytest.mark.gate("R-G22")
 def test_a_dropped_download_is_discarded() -> None:
     """A download whose server closes the connection mid-body is discarded, never kept in part (T-439)."""
@@ -503,6 +506,7 @@ def test_a_dropped_download_is_discarded() -> None:
     assert result["empty"] is True
 
 
+@pytest.mark.gate("R-G06", "R-G11")
 def test_a_canceled_call_releases_its_download() -> None:
     """A call canceled while its download arrives answers ``cancelled``, keeps nothing and leaves no file; the
     session then loads the next page (T-439)."""
@@ -782,6 +786,7 @@ def test_a_script_download_is_never_executed() -> None:
     assert item["artifact"]["media_type"] == "application/x-sh"
 
 
+@pytest.mark.gate("R-G06")
 @pytest.mark.gate("R-G11")
 @pytest.mark.gate("R-G22")
 def test_another_context_cannot_read_a_download() -> None:
