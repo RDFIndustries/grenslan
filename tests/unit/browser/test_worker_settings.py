@@ -9,12 +9,19 @@ These tests need no browser.
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
 from outbound_fixtures import StaticResolver
 
-from grenslan.browser.worker import BrowserWorker, WorkerSettings
+from grenslan.browser.sandbox import BROWSER_EXECUTABLE
+from grenslan.browser.worker import (
+    FORBIDDEN_ARGUMENT_PREFIXES,
+    BrowserWorker,
+    BrowserWorkerUnavailable,
+    WorkerSettings,
+)
 from grenslan.network.policy import NetworkPolicy
 
 pytestmark = pytest.mark.gate("R-G15")
@@ -94,3 +101,79 @@ def test_renew_egress_renews_the_proxy_s_allowance(tmp_path: Path, monkeypatch: 
     assert subject.egress_remaining == 12345
     with pytest.raises(ValueError, match="allowance"):
         subject.renew_egress(-1)
+
+
+FIXED_ARGUMENTS = [
+    "--proxy-server=http://127.0.0.1:3128",
+    "--proxy-bypass-list=<-loopback>",
+    "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+    "--js-flags=--max-old-space-size=512",
+]
+
+
+def alternative(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **settings: object) -> BrowserWorker:
+    browsers = tmp_path / "browsers"
+    browsers.mkdir(exist_ok=True)
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(browsers))
+    return BrowserWorker(
+        WorkerSettings(trust_anchors=(), runtime_parent=tmp_path, **settings),  # type: ignore[arg-type]
+        POLICY,
+        resolver=StaticResolver({}),
+    )
+
+
+def launch_options(subject: BrowserWorker) -> dict[str, object]:
+    return subject._launch_options(time.monotonic() + 30)
+
+
+def test_default_settings_launch_the_pinned_shell_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    options_ = launch_options(alternative(tmp_path, monkeypatch))
+    assert "executablePath" not in options_
+    assert options_["args"] == FIXED_ARGUMENTS
+
+
+def test_an_executable_is_passed_and_its_directory_bound_read_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executable = tmp_path / "alt" / "browser" / "brave"
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"")
+    subject = alternative(tmp_path, monkeypatch, executable=executable)
+    assert launch_options(subject)["executablePath"] == str(executable)
+    arguments = subject.confinement_arguments()
+    assert options(arguments, "--bind-ro").count(str(executable.parent)) == 1
+    assert str(executable.parent) not in options(arguments, "--bind-rw")
+
+
+def test_extra_arguments_follow_the_fixed_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    subject = alternative(tmp_path, monkeypatch, extra_arguments=("--fingerprint=7",))
+    assert launch_options(subject)["args"] == [*FIXED_ARGUMENTS, "--fingerprint=7"]
+
+
+@pytest.mark.parametrize("prefix", FORBIDDEN_ARGUMENT_PREFIXES)
+@pytest.mark.parametrize("suffix", ["", "=x"])
+def test_a_forbidden_extra_argument_is_refused(prefix: str, suffix: str) -> None:
+    with pytest.raises(ValueError, match="extra_arguments"):
+        WorkerSettings(trust_anchors=(), extra_arguments=("--fingerprint=7", prefix + suffix))
+
+
+def test_a_relative_executable_is_refused() -> None:
+    with pytest.raises(ValueError, match="executable"):
+        WorkerSettings(trust_anchors=(), executable=Path("bin/brave"))
+
+
+@pytest.mark.parametrize("kind", ["missing", "directory"])
+def test_a_missing_or_directory_executable_is_refused_before_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    executable = tmp_path / "alt" / "brave"
+    if kind == "directory":
+        executable.mkdir(parents=True)
+    subject = alternative(tmp_path, monkeypatch, executable=executable)
+    with pytest.raises(BrowserWorkerUnavailable, match="executable"):
+        subject.confinement_arguments()
+
+
+def test_the_browser_executable_name_follows_the_executable() -> None:
+    assert WorkerSettings(trust_anchors=()).browser_executable_name() == BROWSER_EXECUTABLE
+    assert WorkerSettings(trust_anchors=(), executable=Path("/opt/b/brave")).browser_executable_name() == "brave"

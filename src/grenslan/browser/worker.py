@@ -94,7 +94,7 @@ import anyio
 import grenslan
 from grenslan import temp_directories
 from grenslan.browser.protocol import PROTOCOL_VERSION, ProtocolViolation, WorkerConnection, read_frame
-from grenslan.browser.sandbox import browser_group, read_processes, sandbox_problems
+from grenslan.browser.sandbox import BROWSER_EXECUTABLE, browser_group, read_processes, sandbox_problems
 from grenslan.network.backend import Resolver
 from grenslan.network.browser_proxy import BrowserEgressProxy
 from grenslan.network.policy import NetworkPolicy
@@ -127,6 +127,23 @@ class BrowserWorkerUnavailable(Exception):
     """The browser worker could not be started confined and sandboxed; the reason is the message."""
 
 
+# Chromium switches extra launch arguments may not carry: the worker sets the proxy, resolver and profile
+# switches itself, and the rest would turn off the sandbox, the same-origin policy or open a debugging port.
+FORBIDDEN_ARGUMENT_PREFIXES = (
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--proxy-server",
+    "--proxy-bypass-list",
+    "--host-resolver-rules",
+    "--proxy-pac-url",
+    "--disable-web-security",
+    "--remote-debugging",
+    "--user-data-dir",
+    "--single-process",
+    "--no-zygote",
+)
+
+
 @dataclass(frozen=True)
 class WorkerSettings:
     """Limits and trust for one worker. ``runtime_parent`` defaults to the system temporary directory.
@@ -136,6 +153,11 @@ class WorkerSettings:
     (``local_data_sizes``), so what the browser and its pages store there is
     held in memory and never reaches the service's disk. ``max_bytes`` is
     the egress proxy's first allowance, in bytes both ways.
+
+    ``executable`` runs another Chromium-family browser in place of
+    Playwright's headless shell; its directory is bound read-only into the
+    confinement. ``extra_arguments`` follow the worker's own Chromium
+    arguments and may not carry any switch in ``FORBIDDEN_ARGUMENT_PREFIXES``.
     """
 
     trust_anchors: tuple[Path, ...]
@@ -150,6 +172,20 @@ class WorkerSettings:
     max_bytes: int = 256 * 1024**2
     local_data_bytes: int = 256 * 1024**2
     runtime_parent: Path | None = None
+    executable: Path | None = None
+    extra_arguments: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.executable is not None and not self.executable.is_absolute():
+            raise ValueError(f"executable must be an absolute path, not {self.executable}")
+        for argument in self.extra_arguments:
+            name = argument.split("=", 1)[0]
+            if name.startswith(FORBIDDEN_ARGUMENT_PREFIXES):
+                raise ValueError(f"extra_arguments may not set {name}: the worker fixes it or it weakens confinement")
+
+    def browser_executable_name(self) -> str:
+        """The file name of the browser process: the configured executable's, or Playwright's headless shell's."""
+        return BROWSER_EXECUTABLE if self.executable is None else self.executable.name
 
     def local_data_sizes(self) -> dict[str, int]:
         """Each in-memory directory's cap in bytes: half of ``local_data_bytes`` for ``tmp``, the rest for ``home``."""
@@ -306,6 +342,12 @@ class BrowserWorker:
         if not Path(sys.base_prefix).is_relative_to("/usr"):
             read_only.append(sys.base_prefix)
         read_only.append(str(browsers))
+        executable = self._settings.executable
+        if executable is not None:
+            if not executable.is_file():
+                raise BrowserWorkerUnavailable(f"the browser executable {executable} is not a file")
+            if not any(executable.parent.is_relative_to(path) for path in read_only):
+                read_only.append(str(executable.parent))
         # The driver and this package usually lie in the environment already bound; an editable or
         # user-site installation needs its own bind.
         for needed in (playwright_driver(), Path(grenslan.__file__).parent):
@@ -341,6 +383,7 @@ class BrowserWorker:
             "--proxy-bypass-list=<-loopback>",
             "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
             f"--js-flags=--max-old-space-size={self._settings.js_heap_mb}",
+            *self._settings.extra_arguments,
         ]
 
     def _environment(self, driver: Path, browsers: Path) -> dict[str, str]:
@@ -430,7 +473,9 @@ class BrowserWorker:
             raise BrowserWorkerUnavailable("the browser server reported ready but its PID namespace was not found")
         # The namespace's init relays the browser's connections, so the proxy now serves it and nothing else.
         self._proxy.admit_pid_namespace(self.pid_namespace)
-        self.browser_process_group = browser_group(process.pid)
+        self.browser_process_group = browser_group(
+            process.pid, executable_name=self._settings.browser_executable_name()
+        )
         if self.browser_process_group is None:
             raise BrowserWorkerUnavailable("the browser server reported ready but no browser process was found")
         self._tasks.append(asyncio.create_task(self._collect(process.stdout, keep=False)))
@@ -483,7 +528,7 @@ class BrowserWorker:
         }
 
     def _launch_options(self, deadline: float) -> dict[str, object]:
-        return {
+        options: dict[str, object] = {
             "chromiumSandbox": True,
             "headless": True,
             "host": "127.0.0.1",
@@ -496,6 +541,9 @@ class BrowserWorker:
             "handleSIGHUP": False,
             "timeout": int(self._remaining(deadline) * 1000),
         }
+        if self._settings.executable is not None:
+            options["executablePath"] = str(self._settings.executable)
+        return options
 
     async def _build_trust_store(self, database: Path) -> None:
         commands = [[*CERTUTIL, "-N", "--empty-password", "-d", f"sql:{database}"]]
@@ -585,7 +633,7 @@ class BrowserWorker:
         group = self.browser_process_group
         assert group is not None  # noqa: S101 - set once the server reported ready
         while True:
-            problems = sandbox_problems(read_processes(group))
+            problems = sandbox_problems(read_processes(group, executable_name=self._settings.browser_executable_name()))
             if not problems:
                 return
             if time.monotonic() >= deadline:
@@ -665,7 +713,9 @@ class BrowserWorker:
         """
         unreaped = process.returncode is None
         namespace = self.pid_namespace or (_children_pid_namespace(process.pid) if unreaped else None)
-        browser = self.browser_process_group or (browser_group(process.pid) if unreaped else None)
+        browser = self.browser_process_group or (
+            browser_group(process.pid, executable_name=self._settings.browser_executable_name()) if unreaped else None
+        )
 
         def owned() -> list[int]:
             groups = [process.pid] if process.returncode is None else []

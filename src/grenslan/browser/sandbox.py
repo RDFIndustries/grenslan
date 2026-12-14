@@ -37,11 +37,11 @@ def _arguments(raw: bytes) -> list[str]:
     return arguments
 
 
-def _kind(arguments: Sequence[str]) -> str | None:
+def _kind(arguments: Sequence[str], executable_name: str) -> str | None:
     for argument in arguments:
         if argument.startswith("--type="):
             return argument.removeprefix("--type=")
-    if arguments and Path(arguments[0]).name == BROWSER_EXECUTABLE:
+    if arguments and Path(arguments[0]).name == executable_name:
         return "browser"
     return None
 
@@ -50,8 +50,13 @@ def _fields(status: str) -> dict[str, str]:
     return dict(line.split(":", 1) for line in status.splitlines() if ":" in line)
 
 
-def read_processes(group: int, *, proc: Path = Path("/proc")) -> list[ProcessInfo]:
+def read_processes(
+    group: int, *, proc: Path = Path("/proc"), executable_name: str = BROWSER_EXECUTABLE
+) -> list[ProcessInfo]:
     """The Chromium processes in process group ``group``, by PID.
+
+    ``executable_name`` is the file name of the browser executable the worker
+    runs, which identifies the browser process itself.
 
     A process belongs to the group when the first ``NSpgid`` entry (its group
     as seen from ``proc``'s PID namespace) is ``group``. It is a Chromium
@@ -70,7 +75,7 @@ def read_processes(group: int, *, proc: Path = Path("/proc")) -> list[ProcessInf
             if not pgids or int(pgids[0]) != group:
                 continue
             arguments = _arguments(raw)
-            kind = _kind(arguments)
+            kind = _kind(arguments, executable_name)
             if kind is None:
                 continue
             found.append(
@@ -87,7 +92,9 @@ def read_processes(group: int, *, proc: Path = Path("/proc")) -> list[ProcessInf
     return sorted(found, key=lambda process: process.pid)
 
 
-def browser_group(launcher: int, *, proc: Path = Path("/proc")) -> int | None:
+def browser_group(
+    launcher: int, *, proc: Path = Path("/proc"), executable_name: str = BROWSER_EXECUTABLE
+) -> int | None:
     """The process group of the browser process descended from ``launcher``, or None if there is none.
 
     Playwright starts Chromium detached, in a process group of its own, so the
@@ -108,7 +115,7 @@ def browser_group(launcher: int, *, proc: Path = Path("/proc")) -> int | None:
             groups[pid] = int(fields["NSpgid"].split()[0])
         except OSError, KeyError, ValueError, IndexError:
             continue
-        if _kind(_arguments(raw)) == "browser":
+        if _kind(_arguments(raw), executable_name) == "browser":
             browsers.append(pid)
     for pid in sorted(browsers):
         current, seen = pid, set()

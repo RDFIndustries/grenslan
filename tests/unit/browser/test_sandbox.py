@@ -132,3 +132,16 @@ def test_browser_group_follows_the_launchers_descendants(tmp_path: Path) -> None
     assert browser_group(9, proc=proc) == 22
     assert browser_group(10, proc=proc) == 22
     assert browser_group(77, proc=proc) is None
+
+
+def test_a_browser_process_is_found_by_the_configured_executable_name(tmp_path: Path) -> None:
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    add_child(proc, 9, 1, ["/venv/bin/python", "-m", "grenslan.workers.confine"], group=9)
+    add_child(proc, 10, 9, ["/driver/node", "/pkg/launch_server.js"], group=9)
+    add_child(proc, 22, 10, ["/opt/brave.com/brave-origin/brave", "--headless"], group=22)
+    browser = ProcessInfo(pid=22, kind="browser", seccomp_filters=1, nspid_depth=1, no_sandbox=False)
+    assert read_processes(22, proc=proc, executable_name="brave") == [browser]
+    assert browser_group(9, proc=proc, executable_name="brave") == 22
+    assert read_processes(22, proc=proc) == []
+    assert browser_group(9, proc=proc) is None
