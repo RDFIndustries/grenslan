@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -114,3 +115,23 @@ def test_a_named_directory_already_taken_is_refused_not_renamed(tmp_path: Path) 
     with pytest.raises(FileExistsError):
         temp_directories.make("grenslan-browser", tmp_path, "0123456789abcdef")
     assert temp_directories.remove(made) is True
+
+
+async def test_an_async_sweep_runs_off_the_event_loop_and_make_does_not_sweep_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stale = owned(tmp_path / "grenslan-staging-0123abcd", dead_pid())
+    threads: list[int] = []
+    remove_stale = temp_directories._remove_stale
+
+    def recorded(parent: Path, prefix: str) -> None:
+        threads.append(threading.get_ident())
+        remove_stale(parent, prefix)
+
+    monkeypatch.setattr(temp_directories, "_remove_stale", recorded)
+    await temp_directories.sweep("grenslan-staging", tmp_path)
+    assert not stale.exists()
+    assert threads
+    assert threads[0] != threading.get_ident()
+    temp_directories.make("grenslan-staging", tmp_path)
+    assert len(threads) == 1

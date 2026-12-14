@@ -18,6 +18,7 @@ directories until it exits, which only delays their removal.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -46,11 +47,8 @@ def make(prefix: str, root: Path | None = None, suffix: str | None = None) -> Pa
         suffix = secrets.token_hex(4)
     if re.fullmatch(r"[0-9a-f]{8,16}", suffix) is None:
         raise ValueError("a directory suffix is 8 to 16 lowercase hex digits")
-    parent = Path(root if root is not None else tempfile.gettempdir())
-    with _lock:
-        sweep = (parent.resolve(), prefix) not in _swept
-        _swept.add((parent.resolve(), prefix))
-    if sweep:
+    parent = _parent(root)
+    if _claim(parent, prefix):
         _remove_stale(parent, prefix)
     while True:
         path = parent / f"{prefix}-{suffix}"
@@ -62,17 +60,42 @@ def make(prefix: str, root: Path | None = None, suffix: str | None = None) -> Pa
                 raise  # the caller named this directory: it is not renamed behind the caller's back
             suffix = secrets.token_hex(4)
             continue
-        with os.fdopen(descriptor, "w", encoding="ascii") as record:
-            record.write(f"{os.getpid()} {_namespace()} {_boot()}\n")
+        # Owned before its record names this process, so a sweep running in another thread keeps it.
+        with _lock:
+            _own.add(path)
         try:
+            with os.fdopen(descriptor, "w", encoding="ascii") as record:
+                record.write(f"{os.getpid()} {_namespace()} {_boot()}\n")
             path.mkdir(mode=0o700)
         except BaseException:
             _record(path).unlink(missing_ok=True)
+            with _lock:
+                _own.discard(path)
             raise
-        break
+        return path
+
+
+async def sweep(prefix: str, root: Path | None = None) -> None:
+    """Remove the stale directories of a kind under ``root`` in a worker thread, so a large tree a dead process
+    left does not hold up the event loop. Only the first sweep or :func:`make` of a kind under a root removes
+    anything; an async caller sweeps before it makes."""
+    parent = _parent(root)
+    if _claim(parent, prefix):
+        await asyncio.to_thread(_remove_stale, parent, prefix)
+
+
+def _parent(root: Path | None) -> Path:
+    return Path(root if root is not None else tempfile.gettempdir())
+
+
+def _claim(parent: Path, prefix: str) -> bool:
+    """True for the first caller of this process to sweep ``prefix`` under ``parent``."""
+    key = (parent.resolve(), prefix)
     with _lock:
-        _own.add(path)
-    return path
+        if key in _swept:
+            return False
+        _swept.add(key)
+        return True
 
 
 def remove(path: Path) -> bool:

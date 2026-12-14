@@ -1346,3 +1346,27 @@ async def test_an_attempt_in_flight_does_not_hold_the_calls_retry(tmp_path: Path
     assert _retried(flaky) == ["retried:1"]
     assert flaky.value is not None
     assert flaky.value.http_status == 200
+
+
+async def test_a_retry_that_never_runs_is_given_back_to_the_call(tmp_path: Path) -> None:
+    """A 503 takes the call's retry, then the origin is held past the deadline: no attempt uses the retry, so the
+    call's next request has it."""
+    gate = _Gate(HoldAdmission(True), HoldAdmission(False, retry_after_ms=60_000))
+    with plain_fixture_server() as origin:
+        _in_turn(origin, "/held", [(503, [], b"busy")])
+        _in_turn(origin, "/next", [(503, [], b"busy"), (200, [("Content-Type", "text/plain")], b"the page")])
+        provider = _plain(origin.port)
+        async with RequestStaging(max_temp_bytes=128 * MIB, root=tmp_path) as staging:
+            with budget(retries=1) as handle:
+                held = await provider.retrieve(
+                    RetrievalRequest(url=f"http://origin.test:{origin.port}/held", freshness="default"),
+                    context(staging, handle, origin_gate=gate, max_retries=2),
+                )
+                after = await provider.retrieve(
+                    RetrievalRequest(url=f"http://origin.test:{origin.port}/next", freshness="default"),
+                    context(staging, handle, max_retries=2),
+                )
+    assert [issue.code for issue in held.issues][:1] == ["rate_limited"]
+    assert after.value is not None
+    assert after.value.http_status == 200
+    assert _retried(after) == ["retried:1"]

@@ -392,8 +392,18 @@ class DirectHttpProvider:
         retries = 0
         waited = False
         reserve = MIN_RETRY_RESERVE_S
+        # A retry taken for a pause is given back when no attempt follows it: the call's other requests may use it.
+        unused = False
+
+        def give_back() -> None:
+            nonlocal unused
+            if unused:
+                LEDGER.return_retry(context.budget_handle)
+                unused = False
+
         while True:
             if context.deadline_monotonic - time.monotonic() <= 0:
+                give_back()
                 return _failed("timed_out", "timeout", _FAILURES["timeout"][1], retryable=True)
             if gate is not None:
                 admission = await gate.admit(
@@ -401,6 +411,7 @@ class DirectHttpProvider:
                 )
                 if not admission.admitted:
                     _logger.info("direct retrieval of %s: the origin is held", redact_url(request.url))
+                    give_back()
                     return _failed(
                         "failed",
                         "rate_limited",
@@ -412,7 +423,9 @@ class DirectHttpProvider:
             started = time.monotonic()
             remaining = context.deadline_monotonic - started
             if remaining <= 0:
+                give_back()
                 return _failed("timed_out", "timeout", _FAILURES["timeout"][1], retryable=True)
+            unused = False
             may_retry = retries < context.limits.max_retries
             answer = await self._once(request, context, remaining, attempt=retries, may_retry=may_retry)
             if not isinstance(answer, float):
@@ -421,6 +434,7 @@ class DirectHttpProvider:
             reserve = max(MIN_RETRY_RESERVE_S, time.monotonic() - started)
             _logger.debug("direct retrieval of %s: retry %d in %.3f s", redact_url(request.url), retries + 1, pause)
             retries += 1
+            unused = True
             with anyio.move_on_after(context.deadline_monotonic - time.monotonic()):
                 await anyio.sleep(pause)
 

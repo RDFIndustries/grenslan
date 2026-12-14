@@ -237,6 +237,43 @@ def test_standard_input_reaches_the_child(tmp_path: Path) -> None:
     assert in_a_command_line == "False"
 
 
+def test_a_launcher_started_from_a_thread_that_exits_keeps_running(tmp_path: Path) -> None:
+    """The kernel's parent-death signal follows the thread that started the launcher; its exit, while the
+    process that started the launcher lives on, does not stop the command."""
+    pids = tmp_path / "pids"
+    command = [sys.executable, "-m", "grenslan.workers.confine", "--relay-port", "3128"]
+    command += ["--egress-socket", str(tmp_path / "none"), "--", sys.executable, "-c", "import time; time.sleep(60)"]
+    parent_script = (
+        "import subprocess, threading, time\n"
+        "def start():\n"
+        f"    launcher = subprocess.Popen({command!r}, start_new_session=True)\n"
+        f"    open({str(pids)!r}, 'a').write(f'{{launcher.pid}}\\n')\n"
+        "    time.sleep(2)  # exits once the launcher has asked for its parent-death signal\n"
+        "thread = threading.Thread(target=start)\n"
+        "thread.start()\n"
+        "thread.join()\n"
+        "time.sleep(60)"
+    )
+    parent = subprocess.Popen([sys.executable, "-c", parent_script])  # noqa: S603
+    launcher = 0
+    try:
+        deadline = time.monotonic() + 10
+        while not pids.exists() or not pids.read_text().strip():
+            assert time.monotonic() < deadline, "the launcher never started"
+            time.sleep(0.05)
+        launcher = int(pids.read_text().split()[0])
+        time.sleep(3)  # past the thread's exit
+        assert _is_running(launcher), "the launcher stopped when the thread that started it exited"
+    finally:
+        parent.kill()
+        parent.wait(timeout=10)
+        deadline = time.monotonic() + 5
+        while launcher and _is_running(launcher) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if launcher and _is_running(launcher):
+            os.kill(launcher, signal.SIGKILL)
+
+
 @pytest.mark.gate("R-G22")
 def test_a_launcher_whose_parent_dies_stops_its_whole_group(tmp_path: Path) -> None:
     """When the process that started it dies without stopping it, the launcher kills its process group, even a
