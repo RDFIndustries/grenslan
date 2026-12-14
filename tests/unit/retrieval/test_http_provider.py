@@ -79,7 +79,7 @@ async def _retrieve(
         if result.value is not None and result.value.original is not None:
             with staging.open(result.value.original.handle) as stream:
                 content = stream.read()
-        held = sorted(path for path in tmp_path.rglob("*") if path.is_file())
+        held = sorted(path for path in tmp_path.rglob("*") if path.is_file() and path.suffix != ".owner")
     return result, content, held
 
 

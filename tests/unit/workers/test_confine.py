@@ -235,3 +235,45 @@ def test_standard_input_reaches_the_child(tmp_path: Path) -> None:
     echoed, in_a_command_line = result.stdout.splitlines()[:2]
     assert echoed == "secret-options", result.stderr
     assert in_a_command_line == "False"
+
+
+@pytest.mark.gate("R-G22")
+def test_a_launcher_whose_parent_dies_stops_its_whole_group(tmp_path: Path) -> None:
+    """When the process that started it dies without stopping it, the launcher kills its process group, even a
+    command and descendant that ignore SIGTERM, so nothing is left running (bundled SearXNG's runs, T-445)."""
+    pids = tmp_path / "pids"
+    child = (
+        "import signal, subprocess, sys, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "grandchild = subprocess.Popen([sys.executable, '-c', "
+        "'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])\n"
+        f"open({str(pids)!r}, 'a').write(f'{{grandchild.pid}}\\n')\n"
+        "time.sleep(60)"
+    )
+    command = [sys.executable, "-m", "grenslan.workers.confine", "--relay-port", "3128"]
+    command += ["--egress-socket", str(tmp_path / "none"), "--", sys.executable, "-c", child]
+    parent_script = (
+        "import subprocess, sys, time\n"
+        f"launcher = subprocess.Popen({command!r}, start_new_session=True)\n"
+        f"open({str(pids)!r}, 'a').write(f'{{launcher.pid}}\\n')\n"
+        "time.sleep(60)"
+    )
+    parent = subprocess.Popen([sys.executable, "-c", parent_script])  # noqa: S603
+    try:
+        deadline = time.monotonic() + 10
+        while not pids.exists() or len(pids.read_text().split()) < 2:
+            assert time.monotonic() < deadline, "the command never started"
+            time.sleep(0.05)
+        started = [int(pid) for pid in pids.read_text().split()]
+        parent.kill()
+        parent.wait(timeout=10)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and any(_is_running(pid) for pid in started):
+            time.sleep(0.1)
+        left = [pid for pid in started if _is_running(pid)]
+        for pid in left:
+            os.kill(pid, signal.SIGKILL)
+        assert left == [], "processes outlived the launcher's parent"
+    finally:
+        if parent.poll() is None:
+            parent.kill()

@@ -14,8 +14,6 @@ from __future__ import annotations
 import hashlib
 import os
 import secrets
-import shutil
-import tempfile
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +22,7 @@ from typing import BinaryIO
 
 import anyio
 
+from grenslan import temp_directories
 from grenslan.providers.contract import InputResource, StagedResource
 
 __all__ = ["RequestStaging", "StagingIntegrityError", "StagingLimit"]
@@ -63,8 +62,7 @@ class RequestStaging:
     async def __aenter__(self) -> RequestStaging:
         if self._directory is not None or self._closed:
             raise RuntimeError("a request staging is opened once")
-        directory = Path(tempfile.mkdtemp(prefix="grenslan-staging-", dir=self._root))
-        directory.chmod(0o700)
+        directory = temp_directories.make("grenslan-staging", self._root)
         self._directory = directory
         return self
 
@@ -75,7 +73,7 @@ class RequestStaging:
         self._closed = True
         self._entries.clear()
         if directory is not None:
-            shutil.rmtree(directory)
+            temp_directories.remove(directory)
 
     def read(self, resource: InputResource) -> AsyncIterator[bytes]:
         raise PermissionError("retrieval has no input resources")

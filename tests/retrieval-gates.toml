@@ -1392,9 +1392,41 @@ reason = "artifact delivery is shown with test-supplied bytes and bytes captured
 title = "Queue/global/provider/application/browser/byte/time/worker limits under concurrent retrieval; lightweight search progresses; nested subrequests and traversal cannot multiply allocation; bounded Retry-After/retry and cancellation"
 t_refs = ["T-398", "T-441", "T-442 (browser portion)", "T-443–444"]
 
+[[R-G20.negative]]
+test = "tests/unit/service/test_admission.py::test_heavy_work_leaves_the_reserved_slots_to_light_work"
+asserts = "with heavy calls at their cap, a light call behind a waiting heavy one starts at once, and the heavy one starts only when a heavy slot frees"
+
+[[R-G20.negative]]
+test = "tests/unit/service/test_admission.py::test_a_queued_heavy_operation_waits_for_a_heavy_slot"
+asserts = "a queued heavy operation does not take the reserved slot; a light operation behind it does"
+
+[[R-G20.negative]]
+test = "tests/unit/retrieval/test_http_provider.py::test_retries_come_from_the_calls_shared_retry_budget"
+asserts = "two retrievals of one call share its single retry: the second answers its 503 without retrying"
+
+[[R-G20.negative]]
+test = "tests/unit/service/test_browser_render.py::test_a_render_does_not_reload_once_its_calls_retries_are_spent"
+asserts = "a render whose call has no retry left does not reload its 503 page"
+
 [R-G21]
 title = "Explicit async web_open/traverse accepted then scoped status/results/cancel; preserve usable partial results; sync disconnect/timeout stops eligible work, revoked context blocked, unrelated session unaffected"
 t_refs = ["T-420", "T-422", "T-443–446"]
+
+[[R-G21.negative]]
+test = "tests/unit/service/test_async_retrieval.py::test_canceling_an_async_traversal_keeps_what_it_read"
+asserts = "operation_cancel on a running async web_traverse ends it cancelled with the page it read and the rest unvisited as cancelled, with no session left open"
+
+[[R-G21.negative]]
+test = "tests/unit/service/test_async_retrieval.py::test_another_caller_cannot_see_or_cancel_an_async_open"
+asserts = "another application, or another user of the same application, gets not_found from operation_status, operation_results and operation_cancel, and the operation completes"
+
+[[R-G21.negative]]
+test = "tests/unit/service/test_web_open_handler.py::test_cancel_mid_batch_closes_transient_sessions"
+asserts = "a cancel or a disconnect of a synchronous web_open stops every item as cancelled, closes its sessions and publishes nothing"
+
+[[R-G21.negative]]
+test = "tests/unit/service/test_web_open_handler.py::test_revoking_an_async_open_mid_render_ends_its_transient_session"
+asserts = "revoking another credential leaves the operation running; revoking its own ends its render session and publishes nothing"
 
 [R-G22]
 title = "Browser crash, worker failure, session expiry, service shutdown/restart, interrupted staging, storage quota and cleanup; no silently recreated session or automatic replay; no unverified bytes published; retained authorized artifacts independent of session closure; released bytes return to the artifact budget at once or when the last reader ends"
@@ -1519,6 +1551,14 @@ reason = "quota refusal and cleanup at startup and shutdown are shown with test-
 [[R-G22.unverified]]
 ref = "T-445"
 reason = "shutdown closes browser sessions, but reporting interrupted operations without replay of uncertain interactions needs interactions (R06/R07) and async browser work (R08/R09)"
+
+[[R-G22.negative]]
+test = "tests/unit/workers/test_confine.py::test_a_launcher_whose_parent_dies_stops_its_whole_group"
+asserts = "when the process that started the confinement launcher is killed, the launcher, its command and a descendant that ignore SIGTERM are all gone within 5 s"
+
+[[R-G22.negative]]
+test = "tests/unit/test_temp_directories.py::test_a_dead_process_directory_is_removed_and_a_live_one_kept"
+asserts = "a directory recorded for a dead process, or for this pid but not made by this process, is removed; a live process's, an unrecorded one and look-alike names are kept"
 
 [R-G23]
 title = "Actual configured reference Chromium/Playwright integration and approved alternative target evaluation via shared controller/engine contracts, observed platform/licensing/sandbox/egress results; unavailable alternatives disabled and blocked/unverified criteria recorded"

@@ -79,7 +79,6 @@ import json
 import logging
 import os
 import secrets
-import shutil
 import signal
 import sys
 import tempfile
@@ -93,6 +92,7 @@ from typing import Any
 import anyio
 
 import grenslan
+from grenslan import temp_directories
 from grenslan.browser.protocol import PROTOCOL_VERSION, ProtocolViolation, WorkerConnection, read_frame
 from grenslan.browser.sandbox import browser_group, read_processes, sandbox_problems
 from grenslan.network.backend import Resolver
@@ -381,7 +381,7 @@ class BrowserWorker:
 
     def create_directory(self) -> None:
         """Create the worker's private directory, its mount points, its downloads directory and an empty NSS store."""
-        self.directory.mkdir(mode=0o700)
+        temp_directories.make("grenslan-browser", self.directory.parent, self.worker_id)
         self._created = True
         for name in LOCAL_DATA:
             (self.directory / name).mkdir(mode=0o700)
@@ -624,7 +624,7 @@ class BrowserWorker:
                     await task
             if self._created:
                 self._created = False
-                shutil.rmtree(self.directory, ignore_errors=True)
+                temp_directories.remove(self.directory)
                 if self.directory.exists():
                     logger.warning("browser worker %s left its directory %s", self.worker_id, self.directory)
 
