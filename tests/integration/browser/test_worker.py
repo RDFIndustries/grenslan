@@ -378,9 +378,9 @@ def test_no_renderer_within_startup_timeout_fails_closed(monkeypatch: pytest.Mon
     """If no sandboxed renderer can be seen before the startup timeout, start fails and leaves nothing."""
     groups: list[int] = []
 
-    def browser_only(group: int) -> list[ProcessInfo]:
+    def browser_only(group: int, **options: Any) -> list[ProcessInfo]:
         groups.append(group)
-        return [process for process in read_processes(group) if process.kind == "browser"]
+        return [process for process in read_processes(group, **options) if process.kind == "browser"]
 
     monkeypatch.setattr(worker_module, "read_processes", browser_only)
 

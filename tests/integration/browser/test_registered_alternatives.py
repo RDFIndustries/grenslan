@@ -201,17 +201,11 @@ DRIVEN_PAGE = b"""<!doctype html><title>driven</title><body>
 PDF = b"%PDF-1.4\n% alternative browser download\n%%EOF\n"
 
 
-# Under the controller, a trusted click on Clearcote's open build stops its page's renderer in most runs: the page
-# then answers no script, screenshot or title and the session is lost (RETRIEVAL-VALIDATION §38).
-INTERACTION_HANGS = pytest.mark.skip(reason="Clearcote's renderer stops answering during a trusted click (§38)")
+# Clearcote's open build is not driven here: under the controller, a trusted click stops its page's renderer in
+# most runs, so its sessions cannot act on pages (RETRIEVAL-VALIDATION §38). The reference shell is the control.
 DRIVEN = [
     "reference",
-    *(
-        pytest.param(*browser.values, marks=[*browser.marks, INTERACTION_HANGS])
-        if browser.values == ("clearcote",)
-        else browser
-        for browser in BROWSERS
-    ),
+    *(browser for browser in BROWSERS if browser.values != ("clearcote",)),
 ]
 
 

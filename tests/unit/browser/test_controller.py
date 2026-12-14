@@ -456,7 +456,13 @@ async def test_identity_reads_the_client_hints_of_a_real_page_and_closes_it() ->
 
 
 async def test_identity_without_client_hints_reports_nothing_rather_than_inventing_values() -> None:
-    reading = {"ua": "Mozilla/5.0 test", "data": None, "navigator_platform": "", "languages": [], "time_zone": ""}
+    reading: dict[str, Any] = {
+        "ua": "Mozilla/5.0 test",
+        "data": None,
+        "navigator_platform": "",
+        "languages": [],
+        "time_zone": "",
+    }
     browser = FakeBrowser({**reading, "worker": None})
     controller = controller_for(h1=browser)
     await controller.attach(EngineHandle("h1"), request(), CONTEXT)

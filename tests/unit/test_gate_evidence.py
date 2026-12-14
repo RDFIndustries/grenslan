@@ -693,7 +693,7 @@ def test_a_malformed_unverified_entry_is_rejected(tmp_path: Path, entry: str) ->
         load_manifest(path, MILESTONES["retrieval"])
 
 
-def test_r_g23_records_its_deferred_criteria_as_unverified() -> None:
+def test_r_g23_holds_only_the_redistribution_criterion_unverified() -> None:
     manifest = load_manifest(gate_evidence.RETRIEVAL_MANIFEST, MILESTONES["retrieval"])
-    assert manifest["R-G23"].t_refs == ("T-393", "T-454", "T-460", "T-462")
-    assert [item.ref for item in manifest["R-G23"].unverified] == ["T-454", "T-460", "T-462"]
+    assert manifest["R-G23"].t_refs == ("T-393", "T-454", "T-460", "T-462", "T-524")
+    assert [item.ref for item in manifest["R-G23"].unverified] == ["T-460"]

@@ -102,6 +102,8 @@ Playwright is an optional extra until the redistribution review (G11) is resolve
 
 The test image also installs Debian `iproute2` (for the network-namespace tests), `libatomic1`, `libnss3-tools` and Chromium's runtime libraries; these are not in the release image.
 
+Alternative browsers are not dependencies. An operator may install one and select it with `adapter_settings` (SERVICE-CONFIGURATION §7c-1a); Grenslan neither downloads, bundles nor redistributes it. The local browser test image can install Clearcote's open build 151.0.7922.108 (BSD-3-Clause) and Brave Origin 1.101.63 (MPL-2.0, free on Linux under Brave's terms); RETRIEVAL-VALIDATION §37.3 records their licenses for the R-G23 tests (`docker/README.md`); that image is never published. Their evaluation is RETRIEVAL-VALIDATION §37 and §38.
+
 Playwright 1.65.2 depends only on greenlet; `pyee` is not required by this version and is not in `uv.lock`.
 
 Advisory review on 2026-11-30: each exact version was queried against OSV (`https://api.osv.dev/v1/query`, ecosystem PyPI) with `playwright` 1.65.2 and `greenlet` 3.5.6. Both queries returned no vulnerabilities. This reviews the Python packages only; advisories for the Chromium build and the Debian packages in the test image are not covered.

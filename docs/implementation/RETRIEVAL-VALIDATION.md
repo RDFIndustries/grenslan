@@ -3216,6 +3216,34 @@ Findings:
 
 ### 37.4 Verdict
 
-- **Clearcote's open build passes** every check, with and without personas. Its personas are internally consistent on every surface probed, stable per seed and leave the sandbox and egress unchanged.
+- **Clearcote's open build passes** every check here, with and without personas; driven through the provider's controller its pages cannot be acted on (§38). Its personas are internally consistent on every surface probed, stable per seed and leave the sandbox and egress unchanged.
 - **Brave Origin passes** every check except its own headless identity. It is usable only with a profile whose user agent is `Chrome/<major>.0.0.0`, which the existing checks already accept.
-- Personas cannot be configured through a browser profile today (Provider Contract PC-029 profiles have no persona field), and the identity checks reject any identity other than Linux x86-64 at the engine's version. Both need the maintainer's decision before an operator can use them.
+- When this evaluation was made, personas could not be configured through a browser profile (Provider Contract PC-028 profiles had no persona field), and the identity checks rejected any identity other than Linux x86-64 at the engine's version. The maintainer approved persona profiles on 2026-12-14 as Revision 32 (Provider Contract revision 19, T-524); §38 records them through the provider.
+
+## 38. Alternative browsers through the registered provider (R01.4)
+
+Revision 32 (Provider Contract revision 19, approved 2026-12-14) lets an operator select an installed Chromium-family executable for the `browser` implementation and declare that it applies personas. The settings are in SERVICE-CONFIGURATION §7c-1a.
+
+| Part | Behavior |
+|---|---|
+| `adapter_settings` | `executable_path` (absolute) and `executable_sha256` (64 lower-case hex), required together; `personas` (default false, needs `executable_path`). Any other key is refused at load. |
+| Pin | `grenslan.browser.executable.PinnedExecutable`: the path is resolved (a link pins its target), must be an executable regular file, and is hashed when the provider is created; a mismatch is a registration error at `/adapter_settings/executable_sha256` naming neither hash. Before each worker launch the file's device, inode, size, modification and change times are compared with the hashed file's, and the file is hashed again only when they changed; a changed file refuses the launch with `provider_unavailable`. Only the executable is pinned, not the rest of its installation. |
+| Personas | A profile's `persona` (seed 1–2147483647, platform `windows`, `macos` or `linux`) becomes the engine switches `--fingerprint`, `--fingerprint-platform`, and, from the profile's `timezone` and `locale`, `--timezone` and `--accept-lang`; the browser context then sets no locale or time zone. Each session launches its own worker with its profile's switches. A persona profile that sets `user_agent`, `screen` or `device_scale_factor`, or is allowed on a provider without `personas: true`, is refused at load. |
+| Probe | Profiles are checked in the default profile's worker when they launch like it, and each other persona in a worker of its own, stopped once checked. A persona profile passes when the user agent and client hints name its platform at the engine's major version without a headless brand, the first language and the time zone are the profile's, and a dedicated worker the identity page starts reports the same values as the page. |
+
+Tests through the built-in registry, in the lab of `test_browser_provider` (`tests/integration/browser/test_registered_alternatives.py`, gate R-G23):
+
+| Test | Clearcote 151 | Brave Origin 1.101.63 | Reference |
+|---|---|---|---|
+| `test_a_registered_alternative_starts_sandboxed`: probe ready; the session's browser process runs the configured executable; renderers sandboxed | pass | pass | (R-G23 reference test) |
+| `test_a_registered_alternative_cannot_reach_a_forbidden_destination` | pass | pass | (R-G23 reference test) |
+| `test_a_registered_alternative_drives_a_page`: navigate, observe, click, screenshot (1280×800 PNG), a download kept with its bytes | **not run: see below** | pass | pass |
+| `test_a_registered_clearcote_persona_presents_its_persona`: a Windows persona (seed 1001, `America/New_York`, `de-DE`) beside a plain profile; probe ready; the persona session's requests carry a Windows user agent and `de-DE`, the plain one's a Linux user agent and `en-US` | pass | — | — |
+| `test_a_registered_alternative_with_a_wrong_pin_is_not_created` | pass | pass | — |
+
+Brave Origin's profiles set `Chrome/<major>.0.0.0` as their user agent, the major read from a worker started for its executable (§37.1).
+
+**Finding: Clearcote's pages cannot be acted on through the controller.** In `browser_interact`'s path, a trusted click (`Input.dispatchMouseEvent` on the controller's CDP session, after the observation and the action's change probe are installed) left Clearcote's page renderer unresponsive in 14 of 15 diagnostic runs, with and without download staging: the event's acknowledgement never came, and the page then answered no `evaluate`, screenshot or title until the session was lost at the reply deadline. The page answered script immediately before the click. The same mouse events sent on a fresh CDP session, Playwright's own mouse and `page.click` in a plain worker never hung (13 of 13 runs), with and without the controller's request routing, WebSocket routing or shared-worker auto-attach; a larger data budget made no difference. The reference shell and Brave Origin never hung. The cause, in Clearcote or in its interaction with the controller's observation and probe, is not found. Until it is, Clearcote is usable for navigation, observation, screenshots and rendering, with personas, but not for `browser_interact`; it is left out of the drive test, and T-454 rests on Brave Origin.
+
+Commands: `scripts/alternative-browsers.sh -k registered` (9 passed with Clearcote left out of the drive test). `scripts/browser-gates.sh` on 2026-12-14 (`evidence/RETRIEVAL-GATES-2026-12-14-2.md`, `evidence/FOUNDATION-GATES-2026-12-14-2.md`): the container run 1,200 passed and 1 skipped, the fail-closed variant passed; R-G01 to R-G25 except R-G23 PASS, and R-G23's 14 tests pass with the gate NOT RUN on T-460 (G11) alone; F-G01 to F-G20 PASS.
+

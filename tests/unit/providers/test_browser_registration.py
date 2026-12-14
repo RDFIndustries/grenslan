@@ -276,21 +276,21 @@ def windows_persona(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def worker_settings(provider: BrowserProvider) -> Any:
-    return provider._engine._settings  # type: ignore[attr-defined]
+    return provider._engine._settings
 
 
 @pytest.mark.usefixtures("pinned_files_left_out")
 def test_without_adapter_settings_the_pinned_shell_is_launched() -> None:
     provider, _ = create(with_browser())
     assert worker_settings(provider).executable is None
-    assert provider._engine._executable is None  # type: ignore[attr-defined]
+    assert provider._engine._executable is None
 
 
 @pytest.mark.usefixtures("pinned_files_left_out")
 def test_a_configured_executable_is_pinned_and_launched(tmp_path: Path) -> None:
     provider, _ = create(with_executable(tmp_path))
     assert worker_settings(provider).executable == (tmp_path / "chrome").resolve()
-    assert provider._engine._executable.verify() is None  # type: ignore[attr-defined]
+    assert provider._engine._executable.verify() is None
 
 
 @pytest.mark.usefixtures("pinned_files_left_out")
