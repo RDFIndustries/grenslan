@@ -76,13 +76,14 @@ async def test_a_shutdown_ends_an_async_open_interrupted_with_what_it_had(tmp_pa
     and the rest stopped (AD-411, T-445); nothing is run again."""
     gate = asyncio.Event()
     held = "https://static.example/held"
-    async with rig(tmp_path) as r:
+    # One item at a time: the held page is requested only once the first item has finished.
+    async with rig(tmp_path, retrieval={"batch_concurrency": 1}) as r:
         r.site.pages[STATIC_URL] = Page(body=STATIC)
         r.site.pages[held] = Page(body=STATIC, gate=gate)
         async with operations(r) as dispatch:
             arguments = {"urls": [STATIC_URL, held], "execution": {"mode": "async"}}
             operation_id = await dispatch.start(arguments, OPERATOR)
-            while held not in r.site.requested or STATIC_URL not in r.site.requested:
+            while held not in r.site.requested:
                 await asyncio.sleep(0.005)
             dispatch.store.interrupt_all()
             output = await dispatch.ended(operation_id, OPERATOR)
