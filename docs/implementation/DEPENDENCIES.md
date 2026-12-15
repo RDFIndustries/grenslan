@@ -1,6 +1,6 @@
 # Grenslan dependency inventory
 
-Generated from the installed metadata of a `uv sync --locked` environment, first on 2026-11-26 at the commit that introduced `uv.lock`, and updated when a dependency changes. Last regenerated 2026-12-03 on Python 3.15.2, Linux x86_64; every version and declared license was unchanged from the Python 3.12.3 environment. Licenses are as declared in each package's metadata (`License-Expression`, else trove classifiers). Declared metadata is a starting point for license review, not a substitute for it.
+Generated from the installed metadata of a `uv sync --locked` environment, first on 2026-11-26 at the commit that introduced `uv.lock`, and updated when a dependency changes. Last regenerated 2026-12-03 on Python 3.15.2, Linux x86_64; every version and declared license was unchanged from the Python 3.12.3 environment. On 2026-12-15 the structured extraction dependencies were added (Trafilatura and its tree, lxml, defusedxml, markdown-it-py; see below). Licenses are as declared in each package's metadata (`License-Expression`, else trove classifiers). Declared metadata is a starting point for license review, not a substitute for it.
 
 Runtime packages are those `uv export --no-dev` includes. Dev packages are needed only for linting, type checking and tests and are not distributed with the service.
 
@@ -10,12 +10,18 @@ Runtime packages are those `uv export --no-dev` includes. Dev packages are neede
 | anyio | 4.16.0 | MIT | runtime | direct |
 | arrow | 1.4.0 | Apache Software License | runtime | transitive |
 | attrs | 26.1.0 | MIT | runtime | transitive |
+| certifi | 2026.11.20 | Mozilla Public License 2.0 (MPL 2.0) | runtime | transitive |
 | cffi | 2.1.1 | MIT-0 | runtime | transitive |
+| charset-normalizer | 3.5.3 | MIT | runtime | transitive |
 | click | 8.5.1 | BSD-3-Clause | runtime | transitive |
+| courlan | 1.5.0 | Apache-2.0 | runtime | transitive |
 | cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause | runtime | direct |
+| dateparser | 1.5.1 | BSD-3-Clause | runtime | transitive |
+| defusedxml | 0.7.1 | Python Software Foundation License | runtime | direct |
 | dnspython | 2.9.2 | ISC | runtime | direct |
 | fqdn | 1.6.0 | MPL-2.0 | runtime | transitive |
 | h11 | 0.16.0 | MIT License | runtime | transitive |
+| htmldate | 1.11.0 | Apache-2.0 | runtime | transitive |
 | httpcore2 | 2.16.2 | BSD-3-Clause | runtime | direct |
 | httpx2 | 2.16.2 | BSD-3-Clause | runtime | transitive |
 | idna | 3.20 | BSD-3-Clause | runtime | transitive |
@@ -24,8 +30,11 @@ Runtime packages are those `uv export --no-dev` includes. Dev packages are neede
 | jsonschema | 4.26.0 | MIT | runtime | direct |
 | jsonschema-specifications | 2025.9.1 | MIT | runtime | transitive |
 | lark | 1.3.1 | MIT License | runtime | transitive |
+| lxml | 6.1.3 | BSD-3-Clause | runtime | direct |
+| markdown-it-py | 4.3.0 | MIT License | runtime | direct |
 | mcp | 2.3.0 | MIT License | runtime | direct |
 | mcp-types | 2.3.0 | MIT License | runtime | direct |
+| mdurl | 0.1.2 | MIT License | runtime | transitive |
 | opentelemetry-api | 1.45.2 | Apache-2.0 | runtime | transitive |
 | pycparser | 3.12 | BSD-3-Clause | runtime | transitive |
 | pydantic | 2.14.4 | MIT | runtime | transitive |
@@ -33,8 +42,10 @@ Runtime packages are those `uv export --no-dev` includes. Dev packages are neede
 | pyjwt | 2.15.1 | MIT | runtime | direct |
 | python-dateutil | 4.0.0 | BSD-3-Clause | runtime | transitive |
 | python-multipart | 0.0.34 | Apache-2.0 | runtime | transitive |
+| pytz | 2026.6 | MIT License | runtime | transitive |
 | pyyaml | 6.0.4 | MIT | runtime | direct |
 | referencing | 0.37.0 | MIT | runtime | transitive |
+| regex | 2026.12.10 | Apache-2.0 AND CNRI-Python | runtime | transitive |
 | rfc3339-validator | 0.1.4 | MIT License | runtime | transitive |
 | rfc3986-validator | 0.1.1 | MIT License | runtime | transitive |
 | rfc3987-syntax | 1.1.0 | MIT | runtime | transitive |
@@ -42,11 +53,14 @@ Runtime packages are those `uv export --no-dev` includes. Dev packages are neede
 | six | 1.17.0 | MIT License | runtime | transitive |
 | sse-starlette | 3.7.1 | BSD-3-Clause | runtime | transitive |
 | starlette | 1.10.0 | BSD-3-Clause | runtime | direct |
+| trafilatura | 2.4.0 | Apache-2.0 | runtime | direct |
 | truststore | 0.10.5 | MIT | runtime | transitive |
 | typing-extensions | 4.16.0 | PSF-2.0 | runtime | transitive |
 | typing-inspection | 0.4.5 | MIT | runtime | transitive |
 | tzdata | 2026.6 | Apache-2.0 | runtime | transitive |
+| tzlocal | 5.4.5 | MIT | runtime | transitive |
 | uri-template | 1.3.0 | MIT License | runtime | transitive |
+| urllib3 | 2.8.1 | MIT | runtime | transitive |
 | uvicorn | 0.54.0 | BSD-3-Clause | runtime | direct |
 | webcolors | 25.10.0 | BSD License | runtime | transitive |
 | ast-serialize | 0.13.1 | MIT | dev | transitive |
@@ -75,6 +89,7 @@ Runtime packages are those `uv export --no-dev` includes. Dev packages are neede
 - `pyyaml` (added for the operator configuration loader, PC-059) has no dependencies and ships CPython 3.15 manylinux wheels for x86_64 and aarch64. Only its safe loader is used, behind `grenslan.config.yaml_loader`, which additionally rejects duplicate keys, every explicit tag, anchors, aliases and merge keys.
 - `pyjwt` (with its `crypto` extra, which uses `cryptography`) is a direct dependency for validating OAuth access tokens. It was already locked at the same version through `mcp`, so no package was added. Only the RS256 and ES256 verification paths are used, with keys supplied as configuration; PyJWT's key-set fetching client is not used.
 - SearXNG (AGPL-3.0) is not a Python dependency of this package. Its distribution and corresponding-source obligations are tracked separately in the validation record.
+- Structured extraction (PRP-003, 2026-12-15): `trafilatura` 2.4.0 (Apache-2.0) is the reference HTML extractor (AD-382, PC-054); its tree adds `courlan` and `htmldate` (Apache-2.0), `dateparser` (BSD-3-Clause), `regex` (Apache-2.0 AND CNRI-Python), `pytz`, `tzlocal`, `urllib3` and `charset-normalizer` (MIT) and `certifi` (MPL-2.0, unmodified CA bundle). `lxml` is pinned to 6.1.3, the version bundled SearXNG already uses, so its compiled libraries' notices and source are the ones already verified. `defusedxml` (PSF) restricts XML parsing and `markdown-it-py` with `mdurl` (MIT) reads Markdown structure. These packages run only inside the confined parser worker on captured bytes; Trafilatura is never given a URL, so its `urllib3` and `certifi` dependencies make no connection.
 - Not yet reviewed: license texts and notice files that must ship in the container, and security advisories for each pinned version.
 
 ## Compiled code in Grenslan's environment
@@ -88,8 +103,9 @@ Identified on 2026-11-27 from the runtime environment `uv export --no-dev` insta
 | rpds-py 2026.9.1 | 17 Rust crates, from its SBOM | Permissive |
 | pyyaml 6.0.4 | libyaml 0.2.6, built from its git tag by pyyaml's release workflow | MIT |
 | cffi 2.1.1 | libffi 3.4.6 | MIT |
+| lxml 6.1.3 | libxml2 2.14.6, libxslt 1.1.43, zlib 1.3.2, GNU libiconv 1.18 (the same wheel as bundled SearXNG's) | MIT (libxml2, libxslt), Zlib, LGPL-2.1-or-later (libiconv) |
 
-No LGPL or GPL code is compiled into Grenslan's environment.
+regex and charset-normalizer contain only their own compiled code. GNU libiconv, statically linked into lxml, is the only LGPL code compiled into Grenslan's environment; its obligations are the same as for SearXNG's copy of the same wheel ("Distribution obligations" below).
 
 ## Browser (Playwright and Debian's headless shell)
 

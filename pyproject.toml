@@ -35,6 +35,14 @@ dependencies = [
     # Drives the browser worker's Chromium (PC-026). Its driver bundles Node.js; the release image installs no
     # Playwright browser download but Debian's chromium-headless-shell (docs/implementation/DEPENDENCIES.md).
     "playwright==1.65.2",
+    # The reference HTML extractor (AD-382), run only inside the confined parser worker on captured bytes.
+    "trafilatura==2.4.0",
+    # The version bundled SearXNG already uses, whose compiled libraries' notices are verified (packaging/notices).
+    "lxml==6.1.3",
+    # Restricted XML parsing: no DTDs, entities or external references (PC-052).
+    "defusedxml==0.7.1",
+    # Markdown structure (headings, links, code) for the native text processor (PC-040).
+    "markdown-it-py==4.3.0",
 ]
 
 [project.scripts]
