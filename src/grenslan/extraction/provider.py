@@ -1,16 +1,23 @@
 """The ``native-text`` content provider: native text formats parsed in the confined parser worker (PC-039, PC-040).
 
-It implements ``InspectProcessor`` for HTML: the captured bytes are read
-through the request's resource access, bounded by ``max_input_bytes`` before
-any worker starts, and parsed by ``grenslan.extraction.worker``; nothing is
-parsed in the service process. At most the instance's ``max_concurrency``
-workers run at once; the rest wait, until a slot frees, the deadline
-passes or the request is cancelled. The provider makes
-no network connection and takes no endpoint, credential or network scope.
+It implements ``InspectProcessor``, ``ReadProcessor`` and ``FindProcessor``
+for HTML, XHTML, plain text, Markdown, JSON, XML, CSV and TSV. The captured
+bytes are read through the request's resource access, bounded by
+``max_input_bytes`` before any worker starts, and parsed by
+``grenslan.extraction.worker``, which detects the format by content; nothing
+is parsed in the service process. Selection, reading and literal finding
+run in the service over the worker's checked document
+(``grenslan.extraction.representation``). At most the instance's
+``max_concurrency`` workers run at once; the rest wait, until a slot frees,
+the deadline passes or the request is cancelled. The provider makes no
+network connection and takes no endpoint, credential or network scope.
 
 Every failure is a result, never an exception: the worker's own reports, a
 timeout, cancellation, a resource limit, a crash, a refused reply and a host
-that cannot confine the worker each map to one adopted issue code.
+that cannot confine the worker each map to one adopted issue code. A
+document the worker had to cut makes the result ``partial``; a read or find
+that stops at the caller's own ``max_chars`` or ``max_matches`` is complete
+as an operation, with incomplete coverage naming where the rest starts.
 """
 
 from __future__ import annotations
@@ -22,7 +29,10 @@ from pathlib import Path
 from typing import Any
 
 from grenslan import __version__
+from grenslan.extraction.detect import declared_format
+from grenslan.extraction.protocol import FORMATS
 from grenslan.extraction.replies import Document, HostFailure
+from grenslan.extraction.representation import Representation, Scope, SelectionError
 from grenslan.extraction.worker import (
     ExtractionFailed,
     ExtractionUnavailable,
@@ -31,9 +41,12 @@ from grenslan.extraction.worker import (
     run_extraction,
 )
 from grenslan.providers.contract import (
+    Capability,
     CapabilityDeclaration,
     ContentRequest,
     Coverage,
+    FindRequest,
+    FindResult,
     Heading,
     Health,
     Inspection,
@@ -41,12 +54,19 @@ from grenslan.providers.contract import (
     IssueCode,
     LifecycleContext,
     Limits,
+    Link,
     Locator,
+    Match,
     Metadata,
     Outcome,
+    Passage,
+    Processing,
     ProviderDescription,
     ProviderExecutionContext,
     ProviderResult,
+    Range,
+    ReadRequest,
+    ReadResult,
     StructureNode,
 )
 from grenslan.providers.registry import ConfigurationProblem, Implementation, InstanceSettings
@@ -54,13 +74,19 @@ from grenslan.providers.registry import ConfigurationProblem, Implementation, In
 IMPLEMENTATION_ID = "native-text"
 MANIFEST = Path(__file__).with_name("native_text.manifest.json")
 SUPPORTED_PLATFORMS = ("linux-x86_64", "linux-aarch64")
+CAPABILITIES: tuple[Capability, ...] = ("content.inspect", "content.read", "content.find")
 KNOWN_LIMITATIONS = (
-    "HTML only: the other native text formats are not yet processed.",
-    "Inspection reports the main content's headings and links as Trafilatura finds them; navigation, footers and "
-    "other boilerplate are left out.",
-    "Links are reported as written in the page; relative links are not resolved.",
+    "HTML and XHTML: only the main content is processed, as Trafilatura finds it; navigation, footers and other "
+    "boilerplate are left out.",
+    "Links are reported as written; relative links are not resolved.",
+    "Plain text, Markdown, CSV and TSV cannot be told apart by content; the declared media type chooses among them.",
+    "CSV and TSV: the first row is taken as the header.",
+    "XML: documents with a document type declaration are not processed, and paths use local names without namespaces.",
+    "Find matches literal text only; regular expressions are not supported.",
+    "Read returns the text representation only.",
 )
 SETTINGS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": False}
+PROCESSING = Processing(method="native", kind="deterministic", implementation_id=IMPLEMENTATION_ID)
 
 _HOST_FAILURES: dict[str, IssueCode] = {
     "malformed": "extraction_failed",
@@ -74,11 +100,10 @@ _WORKER_FAILURES: dict[str, tuple[Outcome, IssueCode]] = {
     "crashed": ("failed", "extraction_failed"),
     "protocol": ("failed", "extraction_failed"),
 }
-
-
-_TRUNCATED = (
-    "The page has more headings or links than max_items, or a value longer than its bound; the rest is not listed."
-)
+_TRUNCATED = "The content is larger than the output limit or holds a value longer than its bound; the rest is left out."
+_LISTING = "The content has more links, containers, columns or headings than max_items; the rest is not listed."
+_NOTHING = "The selection matches nothing in the content."
+_SAME_FORMAT = frozenset({"html", "xhtml"})
 
 
 def worker_limits(limits: Limits) -> WorkerLimits:
@@ -93,38 +118,118 @@ def worker_limits(limits: Limits) -> WorkerLimits:
     )
 
 
-def _failed(outcome: Outcome, code: IssueCode, message: str) -> ProviderResult[Inspection]:
+def _failed(outcome: Outcome, code: IssueCode, message: str) -> ProviderResult[Any]:
     return ProviderResult(outcome=outcome, value=None, issues=(Issue(code=code, message=message[:1000]),))
 
 
-def _inspection(document: Document) -> Inspection:
-    whole = Locator(type="whole")
-    contents = tuple(
-        Heading(title=block.text, locator=Locator(type="section", heading=block.text), level=block.level)
-        for block in document.blocks
-        if block.kind == "heading"
-    )
-    headings = tuple(
-        StructureNode(type="heading", locator=heading.locator, label=heading.title) for heading in contents
-    )
-    links = tuple(StructureNode(type="link", locator=whole, label=link.url) for link in document.links)
+def _mismatch(document: Document, media_type: str) -> str | None:
+    declared = declared_format(media_type)
+    if declared is None or declared == document.format or {declared, document.format} <= _SAME_FORMAT:
+        return None
+    essence = media_type.split(";")[0].strip().lower()
+    return f"The content is {document.format}, although it was declared as {essence}."
+
+
+def _description(*notes: str | None) -> str | None:
+    return " ".join(note for note in notes if note) or None
+
+
+def _finished(value: Any, document: Document) -> ProviderResult[Any]:
+    if document.truncated:
+        return ProviderResult(
+            outcome="partial", value=value, issues=(Issue(code="resource_limit", message=_TRUNCATED),)
+        )
+    return ProviderResult(outcome="completed", value=value)
+
+
+def _structure(representation: Representation) -> list[StructureNode]:
+    document = representation.document
+    nodes = [
+        StructureNode(type="heading", locator=_section_locator(section.id, section.heading), label=section.heading)
+        for section in representation.sections
+    ]
+    nodes += [
+        StructureNode(type="code", locator=representation.locator(index), label=block.text.split("\n")[0][:200])
+        for index, block in enumerate(representation.blocks)
+        if block.kind == "code"
+    ]
+    nodes += [
+        StructureNode(type="link", locator=representation.locator(link.block - 1), label=link.url)
+        for link in document.links
+    ]
+    nodes += [
+        StructureNode(
+            type="path",
+            locator=Locator(type="path", path=node.path) if node.path else Locator(type="whole"),
+            label=node.path,
+            count=node.count,
+            value_type=node.type,
+        )
+        for node in document.nodes
+    ]
+    if document.format in ("csv", "tsv"):
+        nodes += [StructureNode(type="column", locator=Locator(type="whole"), label=name) for name in document.columns]
+        records = sum(1 for block in representation.blocks if block.kind == "record")
+        nodes.append(StructureNode(type="record", locator=Locator(type="whole"), count=records))
+    if document.format == "text":
+        nodes.append(StructureNode(type="paragraph", locator=Locator(type="whole"), count=len(representation.blocks)))
+    return nodes
+
+
+def _section_locator(section: str, heading: str) -> Locator:
+    return Locator(type="section", section=section, heading=heading)
+
+
+def _inspection(representation: Representation, media_type: str, max_items: int) -> ProviderResult[Inspection]:
+    document = representation.document
+    structure = _structure(representation)
+    listing_cut = document.listing_truncated or len(structure) > max_items
     metadata = document.metadata
-    return Inspection(
-        detected_format="html",
+    inspection = Inspection(
+        detected_format=document.format,  # type: ignore[arg-type]
         metadata=Metadata(
             title=metadata.get("title"),
             authors=(metadata["author"],) if "author" in metadata else (),
             published_at=metadata.get("date"),
             language=metadata.get("language"),
             description=metadata.get("description"),
-            table_of_contents=contents,
+            table_of_contents=tuple(
+                Heading(
+                    title=section.heading, locator=_section_locator(section.id, section.heading), level=section.level
+                )
+                for section in representation.sections[:max_items]
+            ),
         ),
         coverage=Coverage(
-            complete=not document.truncated,
-            inspected=(whole,),
-            description=_TRUNCATED if document.truncated else None,
+            complete=not (document.truncated or listing_cut),
+            inspected=(Locator(type="whole"),),
+            description=_description(
+                _TRUNCATED if document.truncated else None,
+                _LISTING if listing_cut else None,
+                _mismatch(document, media_type),
+            ),
         ),
-        structure=headings + links,
+        structure=tuple(structure[:max_items]),
+    )
+    if document.truncated or listing_cut:
+        message = _TRUNCATED if document.truncated else _LISTING
+        return ProviderResult(
+            outcome="partial", value=inspection, issues=(Issue(code="resource_limit", message=message),)
+        )
+    return ProviderResult(outcome="completed", value=inspection)
+
+
+def _coverage(scope: Scope, following: int | None, document: Document, media_type: str) -> Coverage:
+    omitted = (Locator(type="offset", character_range=Range(following, scope.end)),) if following is not None else ()
+    return Coverage(
+        complete=following is None and not document.truncated,
+        inspected=(scope.locator,),
+        omitted=omitted,
+        description=_description(
+            _NOTHING if not scope.blocks else None,
+            _TRUNCATED if document.truncated else None,
+            _mismatch(document, media_type),
+        ),
     )
 
 
@@ -140,8 +245,9 @@ class NativeTextProvider:
             family="content",
             contract_version="1.0",
             implementation_version=__version__,
-            capabilities=(
-                CapabilityDeclaration(capability="content.inspect", formats=("html",), limitations=KNOWN_LIMITATIONS),
+            capabilities=tuple(
+                CapabilityDeclaration(capability=capability, formats=FORMATS, limitations=KNOWN_LIMITATIONS)  # type: ignore[arg-type]
+                for capability in CAPABILITIES
             ),
             supported_platforms=SUPPORTED_PLATFORMS,
             dependency_manifest_id=IMPLEMENTATION_ID,
@@ -153,7 +259,7 @@ class NativeTextProvider:
             self._health = Health(state="ready")
             return ProviderResult(outcome="completed", value=self._health)
         issue = Issue(code="provider_unavailable", message=problem)
-        self._health = Health(state="unavailable", unavailable_capabilities=("content.inspect",), issues=(issue,))
+        self._health = Health(state="unavailable", unavailable_capabilities=CAPABILITIES, issues=(issue,))
         return ProviderResult(outcome="failed", value=self._health, issues=(issue,))
 
     async def health(self, context: LifecycleContext) -> Health:
@@ -163,6 +269,95 @@ class NativeTextProvider:
         return ProviderResult(outcome="completed", value=None)
 
     async def inspect(self, request: ContentRequest, context: ProviderExecutionContext) -> ProviderResult[Inspection]:
+        parsed = await self._parse(request, context)
+        if isinstance(parsed, ProviderResult):
+            return parsed
+        return _inspection(Representation.of(parsed), request.resource.media_type, context.limits.max_items)
+
+    async def read(self, request: ReadRequest, context: ProviderExecutionContext) -> ProviderResult[ReadResult]:
+        if request.representation != "text":
+            return _failed("failed", "unsupported_capability", "this processor reads the text representation only")
+        if request.content.continuation is not None:
+            return _failed(
+                "failed", "unsupported_capability", "this processor resumes a read by character_range, not continuation"
+            )
+        if request.max_chars is not None and request.max_chars < 1:
+            return _failed("failed", "invalid_request", "max_chars must be at least 1")
+        parsed = await self._parse(request.content, context)
+        if isinstance(parsed, ProviderResult):
+            return parsed
+        representation = Representation.of(parsed)
+        try:
+            scope = representation.select(request.content.selection)
+        except SelectionError as error:
+            return _failed("failed", "invalid_request", str(error))
+        max_chars = request.max_chars or context.limits.max_output_bytes
+        pieces, following = representation.read(scope, max_chars)
+        read_blocks = {index for index, _, _ in pieces}
+        result = ReadResult(
+            passages=tuple(
+                Passage(
+                    locator=representation.locator(index, start, end),
+                    processing=PROCESSING,
+                    text=representation.text[start:end],
+                )
+                for index, start, end in pieces
+            ),
+            coverage=_coverage(scope, following, parsed, request.content.resource.media_type),
+            links=tuple(
+                Link(
+                    original_url=link.url,
+                    resolved_url=None,
+                    relation="unknown",
+                    anchor_text=link.text or None,
+                    locator=representation.locator(link.block - 1),
+                )
+                for link in parsed.links
+                if link.block - 1 in read_blocks
+            ),
+        )
+        return _finished(result, parsed)
+
+    async def find(self, request: FindRequest, context: ProviderExecutionContext) -> ProviderResult[FindResult]:
+        if request.match_mode != "literal":
+            return _failed("failed", "unsupported_capability", "this processor finds literal text only")
+        if request.content.continuation is not None:
+            return _failed(
+                "failed", "unsupported_capability", "this processor resumes a find by character_range, not continuation"
+            )
+        if not request.query:
+            return _failed("failed", "invalid_request", "the query is empty")
+        if request.max_matches < 1 or request.context_chars < 0:
+            return _failed("failed", "invalid_request", "max_matches must be at least 1 and context_chars at least 0")
+        parsed = await self._parse(request.content, context)
+        if isinstance(parsed, ProviderResult):
+            return parsed
+        representation = Representation.of(parsed)
+        try:
+            scope = representation.select(request.content.selection)
+        except SelectionError as error:
+            return _failed("failed", "invalid_request", str(error))
+        found, following = representation.find(
+            scope, request.query, request.case_sensitive, request.max_matches, request.context_chars
+        )
+        result = FindResult(
+            matches=tuple(
+                Match(
+                    text=representation.text[item.start : item.end],
+                    locator=representation.locator(item.block, item.start, item.end),
+                    context_before=item.before or None,
+                    context_after=item.after or None,
+                )
+                for item in found
+            ),
+            coverage=_coverage(scope, following, parsed, request.content.resource.media_type),
+        )
+        return _finished(result, parsed)
+
+    async def _parse(
+        self, request: ContentRequest, context: ProviderExecutionContext
+    ) -> Document | ProviderResult[Any]:
+        """The worker's document for the request's content, or the failed result that explains why there is none."""
         limits = worker_limits(context.limits)
         if request.resource.size_bytes > limits.input_bytes:
             return _failed("failed", "resource_limit", f"the content is larger than {limits.input_bytes} bytes")
@@ -180,7 +375,8 @@ class NativeTextProvider:
             await self._take_slot(context)
             try:
                 reply = await run_extraction(
-                    "html",
+                    request.resource.media_type,
+                    request.resource.format,
                     bytes(body),
                     limits=limits,
                     deadline_monotonic=context.deadline_monotonic,
@@ -195,11 +391,7 @@ class NativeTextProvider:
             return _failed(outcome, code, str(error))
         if isinstance(reply, HostFailure):
             return _failed("failed", _HOST_FAILURES[reply.code], reply.message)
-        if reply.truncated:
-            return ProviderResult(
-                outcome="partial", value=_inspection(reply), issues=(Issue(code="resource_limit", message=_TRUNCATED),)
-            )
-        return ProviderResult(outcome="completed", value=_inspection(reply))
+        return reply
 
     async def _take_slot(self, context: ProviderExecutionContext) -> None:
         """Wait for a worker slot, but no longer than the request's deadline or its cancellation."""

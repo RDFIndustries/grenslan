@@ -75,7 +75,8 @@ async def run(
     **header: object,
 ) -> Document | HostFailure:
     return await worker._run_extraction(
-        "html",
+        "text/html",
+        None,
         body,
         limits=limits,
         deadline_monotonic=time.monotonic() + seconds,
@@ -114,7 +115,8 @@ def outside() -> Iterator[Path]:
 
 async def test_golden_html_through_the_confined_worker() -> None:
     facts = await run_extraction(
-        "html",
+        "text/html",
+        None,
         (PAGES / "golden-article.html").read_bytes(),
         limits=LIMITS,
         deadline_monotonic=time.monotonic() + 30,
@@ -248,7 +250,7 @@ async def test_a_worker_that_cannot_start_is_unavailable(monkeypatch: pytest.Mon
     monkeypatch.setattr("grenslan.extraction.worker.asyncio.create_subprocess_exec", refuse)
     with pytest.raises(ExtractionUnavailable, match="could not start"):
         await run_extraction(
-            "html", b"<p>x</p>", limits=LIMITS, deadline_monotonic=time.monotonic() + 5, cancellation=Never()
+            "text/html", None, b"<p>x</p>", limits=LIMITS, deadline_monotonic=time.monotonic() + 5, cancellation=Never()
         )
 
 
