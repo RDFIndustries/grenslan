@@ -26,7 +26,7 @@ The work is on branch `r10`, not merged, pushed or released.
 | R01 | Foundation checkpoint (R-G01), controlled fixtures, the browser runtime and its records; R01.4, the alternative browsers (Clearcote's open build, Brave Origin) selected by `adapter_settings`, with engine-level personas (Revision 32) | RETRIEVAL-VALIDATION §1–5, §37, §38 |
 | R02 | Core acquisition and the direct HTTP(S) retrieval provider | §3, §6 |
 | R03 | The service-wide resolver (AD-434) and the confined browser worker: private root, PID namespace, loopback-only network, an egress relay enforcing the scope | §7 |
-| R04 | The reference browser provider (Playwright, Chrome Headless Shell), its profiles and private CA | §8 |
+| R04 | The reference browser provider (Playwright with Debian's `chromium-headless-shell`, §39), its profiles and private CA | §8 |
 | R05 | Browser sessions in the core; `browser_navigate` and `browser_observe` with core-issued page-state and element IDs | §9, §13, §15 |
 | R06 | `browser_interact` with the write guard and user logins over REST; `browser_screenshot`; browser downloads | §19–21 |
 | R07 | Capture provenance, the artifact store, `artifact_get` and `artifact_release` | §10, §12, §20 (TC-058), §22 |
@@ -48,7 +48,7 @@ Permissions beyond each tool's own: `browser_render` for `route: browser`, `rend
 Providers added:
 
 - `direct-http`: the direct HTTP(S) retrieval provider;
-- `browser`: the reference browser provider (Playwright 1.65.2 with Chrome Headless Shell), in a confined worker. It is available only in the local browser image (`docker/Dockerfile.browser-test`, stage `local`), never in the release image, until G11 is resolved.
+- `browser`: the reference browser provider (Playwright 1.65.2 with Debian's `chromium-headless-shell` 156), in a confined worker. The release image installs it (RETRIEVAL-VALIDATION §39).
 
 ## 4. Reproducing the build and the evidence
 
@@ -57,7 +57,7 @@ Providers added:
 | Everyday checks (lock, lint, format, types, tests) | `scripts/check.sh` |
 | With the slow tests | `scripts/check.sh --run-slow` |
 | Release image | `docker build -f docker/Dockerfile -t grenslan:dev .` |
-| Local browser image | `docker build -f docker/Dockerfile.browser-test --target local --build-arg BASE_IMAGE=grenslan:dev -t grenslan:local-browser .` |
+| Browser test image with alternative browsers | `docker build -f docker/Dockerfile.browser-test --target local --build-arg BASE_IMAGE=grenslan:dev --build-arg INSTALL_BRAVE_ORIGIN=1 -t grenslan:local-browser .` |
 | Every retrieval gate, with the browser runs and the foundation rerun, and a dated report | `scripts/browser-gates.sh` |
 | One host gate's tests | `uv run --locked pytest --gate R-G04 --run-slow` |
 | Container checks | `docker/smoke-test.sh IMAGE`, `docker/certificate-restart-test.sh IMAGE`, `docker/container-replacement-test.sh IMAGE`, `docker/offline-install-test.sh` |
@@ -80,7 +80,7 @@ Operator setup: [`SERVICE-CONFIGURATION.md`](SERVICE-CONFIGURATION.md) (§7c cov
 ## 6. Open risks and limitations
 
 - **Alternative browsers** are operator-installed and pinned by the executable's SHA-256 only, not their whole installation. Clearcote's open build cannot act on pages through `browser_interact` (RETRIEVAL-VALIDATION §38, cause not found); Brave Origin needs a Chrome user agent in its profiles.
-- **Browser redistribution** (G11): the browser image may not be published; operators build it locally.
+- **Browser updates** (G11, RETRIEVAL-VALIDATION §39): the browser and its 104 Debian packages are pinned to exact versions, so a rebuild fails once Debian publishes a security update, until the pins are updated. Whoever publishes a built image must offer the Debian packages' source (`packaging/debian/fetch-sources.sh`).
 - **AppArmor hosts** (Ubuntu 23.10 and later): bundled SearXNG and browser workers are expected to fail closed. The AppArmor profile compiles but has never been loaded on an AppArmor host.
 - **Untested hosts:** arm64, rootless Docker, and Windows and macOS Docker. Everything is validated on Docker Engine 29.8.2 on WSL2, x86-64.
 - **Render readiness:** content that arrives after the chosen readiness point is answered `partial` with `complete: false`.
@@ -92,7 +92,6 @@ Operator setup: [`SERVICE-CONFIGURATION.md`](SERVICE-CONFIGURATION.md) (§7c cov
 ## 7. Deferred work
 
 - Clearcote's interaction failure (RETRIEVAL-VALIDATION §38).
-- G11, the browser redistribution review, and with it T-460 and a browser in the release image.
 - Deferred review findings: Archon 57feeec9 and bff18576.
 - Parked by the maintainer: user-agent profiles beyond the engine's own (Archon 4b5a03bf), ad blocking (dffd5715), testing on an AppArmor host (f903475c).
 - Later milestones, per PRP-000: structured extraction, progressive access and supplied files (PRP-003); PDF, image, OCR, table and Office processing and parser workers (PRP-004); expiring references, independent verification and optional intelligence (PRP-005); packaging, SDK, CLI and conformance across platforms (PRP-006). ACCEPTANCE-STATUS.md names what each partial or unverified criterion still needs.

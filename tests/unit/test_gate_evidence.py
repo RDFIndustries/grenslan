@@ -401,15 +401,18 @@ def test_r_g01_runs_the_whole_foundation_gate_run() -> None:
     )
 
 
-def fake_run(monkeypatch: pytest.MonkeyPatch, portion_outcome: Callable[[str], Outcome]) -> None:
-    """Stub the test and portion runs: each gate's listed negative tests pass (none for a gate that lists none)."""
+def fake_run(
+    monkeypatch: pytest.MonkeyPatch, portion_outcome: Callable[[str], Outcome], failing: str | None = None
+) -> None:
+    """Stub the test and portion runs: each gate's listed negative tests pass (none for a gate that lists none),
+    except the test named ``failing``."""
     manifests = {
         **load_manifest(MANIFEST),
         **load_manifest(RETRIEVAL_MANIFEST, MILESTONES["retrieval"]),
     }
 
     def run_tests(gate_id: str, directory: Path) -> tuple[list[TestResult], str]:
-        tests = [result(PASS, item.test) for item in manifests[gate_id].negative]
+        tests = [result(FAIL if item.test == failing else PASS, item.test) for item in manifests[gate_id].negative]
         return tests, f"pytest --gate {gate_id}"
 
     def run_portion(part: ExternalPortion, docker: object, directory: Path) -> Portion:
@@ -429,10 +432,16 @@ def test_require_demonstrated_fails_on_blocked(tmp_path: Path, monkeypatch: pyte
     assert gate_evidence.main(["--output", str(tmp_path), "--require-demonstrated"]) == 0
 
 
-def test_require_demonstrated_fails_a_partial_retrieval_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Gates with no evidence yet are NOT RUN, so the retrieval milestone is not demonstrated."""
+def test_require_demonstrated_fails_a_retrieval_run_with_a_failing_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retrieval milestone is demonstrated when every gate passes, and not when one negative test fails."""
+    arguments = ["--milestone", "retrieval", "--output", str(tmp_path), "--require-demonstrated"]
     fake_run(monkeypatch, lambda name: PASS)
-    assert gate_evidence.main(["--milestone", "retrieval", "--output", str(tmp_path), "--require-demonstrated"]) == 1
+    assert gate_evidence.main(arguments) == 0
+    failing = "tests/unit/packaging/test_debian_locks.py::test_check_packages_names_a_missing_copyright_file"
+    fake_run(monkeypatch, lambda name: PASS, failing=failing)
+    assert gate_evidence.main(arguments) == 1
 
 
 @pytest.mark.parametrize(("milestone", "gate_id"), [("foundation", "R-G05"), ("retrieval", "F-G05")])
@@ -693,7 +702,12 @@ def test_a_malformed_unverified_entry_is_rejected(tmp_path: Path, entry: str) ->
         load_manifest(path, MILESTONES["retrieval"])
 
 
-def test_r_g23_holds_only_the_redistribution_criterion_unverified() -> None:
+def test_r_g23_holds_no_criterion_unverified() -> None:
     manifest = load_manifest(gate_evidence.RETRIEVAL_MANIFEST, MILESTONES["retrieval"])
     assert manifest["R-G23"].t_refs == ("T-393", "T-454", "T-460", "T-462", "T-524")
-    assert [item.ref for item in manifest["R-G23"].unverified] == ["T-460"]
+    assert manifest["R-G23"].unverified == ()
+    negatives = [item.test for item in manifest["R-G23"].negative]
+    assert (
+        "tests/unit/packaging/test_debian_locks.py::test_check_packages_names_a_package_whose_version_differs"
+        in negatives
+    )

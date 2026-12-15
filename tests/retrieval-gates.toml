@@ -1582,9 +1582,17 @@ asserts = "a session of the provider registered with an alternative executable (
 test = "tests/integration/browser/test_registered_alternatives.py::test_a_registered_alternative_with_a_wrong_pin_is_not_created"
 asserts = "an alternative executable whose SHA-256 differs from its configured pin is refused when the provider is created, naming /adapter_settings/executable_sha256"
 
-[[R-G23.unverified]]
-ref = "T-460"
-reason = "not demonstrated by this gate: browser distribution license and integrity records await the redistribution review (G11)"
+[[R-G23.negative]]
+test = "tests/unit/packaging/test_debian_locks.py::test_check_packages_names_a_package_whose_version_differs"
+asserts = "the release image's build fails when an installed Debian package's version differs from packages.lock, naming the package and version"
+
+[[R-G23.negative]]
+test = "tests/unit/packaging/test_debian_locks.py::test_check_packages_names_a_missing_copyright_file"
+asserts = "the release image's build fails when a Debian package the browser stage adds has no copyright file, naming the package"
+
+[[R-G23.negative]]
+test = "tests/unit/packaging/test_debian_locks.py::test_fetch_sources_removes_a_file_that_fails_its_hash"
+asserts = "a source file whose SHA-256 differs from sources.lock stops fetch-sources.sh non-zero, and no file is left behind"
 
 
 [R-G24]

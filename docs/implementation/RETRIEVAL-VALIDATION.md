@@ -508,7 +508,7 @@ PRP-002 §4 requires a pinned Playwright and a compatible Chromium to be proven 
 | Spikes | `docs/implementation/preflight/browser-runtime/`, driven by `run.sh b0`–`b5` (and `harness`, `b3-trace`, `b4-proxy`, `b5-control`) |
 | Images | Base built from `docker/Dockerfile` at the branch commit (`sha256:7a839ab6d623…`); spike image `Dockerfile.spike` on top (`sha256:6874587c41da…`). The spike layer is the only place Playwright, the browser and their Debian packages are installed |
 | Container flags (every run) | `--network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m --shm-size=256m --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 --security-opt seccomp=<profile under test>`; B5 adds `--memory=4g --memory-swap=4g` as a host safety net only |
-| Selected | Playwright for Python 1.65.2 and its headless Chromium shell, with Chromium's Debian runtime libraries: selected by the maintainer on 2026-11-29 (§5.9); bundling the browser binary waits on the redistribution review (G11) |
+| Selected | Playwright for Python 1.65.2 and its headless Chromium shell, with Chromium's Debian runtime libraries: selected by the maintainer on 2026-11-29 (§5.9). The redistribution review (G11) replaced the Chrome for Testing build with Debian's `chromium-headless-shell`, bundled in the release image (§39) |
 
 ### 5.1 Design as tested
 
@@ -519,6 +519,8 @@ The browser server is started with Playwright's documented Node API `chromium.la
 Each worker has its own directory under `/tmp`, holding the control socket, a home directory with its own NSS certificate store built at launch from the configured trust anchors, and a downloads directory. Stopping a worker signals the launcher's whole process group, because the launcher makes no PID namespace and Chromium's processes otherwise outlive it. "Clean", in every result below, means that after the stop no Chromium, launcher or browser-server process remains and nothing has appeared under `/tmp` or `/dev/shm` since the worker started. Playwright's own temporary profile and artifact directories are in `/tmp`, so they are included. B0 has a control: a worker that leaves a directory in `/tmp` is reported. Besides the check with a page open, every B2, B4 and B5 worker is sampled from `/proc` every 0.2 s for its whole life. Each renderer seen is judged by its last sample, so one that exits before the final check is still counted, and none was unsandboxed. A process counts as the browser's if it runs the browser executable or carries a Chromium `--type=` argument. `harness_check.py` (`run.sh harness`) tests these judgments, and the exact-name matching of fixture hosts in the proxy log, on constructed inputs. It also shows that a worker whose launch fails is still checked for leftovers.
 
 ### 5.2 B1: pin and integrity
+
+This section records the spike's pin, Chrome for Testing's headless shell. The redistribution review (G11) replaced it with Debian's `chromium-headless-shell` (§39).
 
 | Item | Value |
 |---|---|
@@ -620,8 +622,8 @@ In every case a sibling process kept running, the fixture server and the worker'
 |---|---|---|---|
 | G8. The shipped seccomp profile lacks the browser sandbox's five calls | B2, B3 | The browser cannot run in the shipped container | R04 |
 | G9. The shipped egress proxy accepts only `CONNECT`, checks every tunnel as https and has one scope per process | B4 | Plain-HTTP pages and `ws://` cannot be mediated; workers cannot have their own scopes | R03 |
-| G10. No browser runtime in the image (Playwright, headless shell, Debian libraries, `libatomic1`, `libnss3-tools`) and no notices for the Debian packages | B1 | No browser capability can be built or distributed | R04, after the redistribution review (G11) |
-| G11. The redistribution questions in §5.2 | B1 | The browser binary cannot be bundled until resolved | Maintainer review |
+| G10. No browser runtime in the image (Playwright, headless shell, Debian libraries, `libatomic1`, `libnss3-tools`) and no notices for the Debian packages | B1 | No browser capability can be built or distributed | R04, after the redistribution review (G11); closed by §39 |
+| G11. The redistribution questions in §5.2 | B1 | The browser binary cannot be bundled until resolved | Maintainer review; closed by §39 |
 | G12. No end-to-end WebSocket fixture | B4 | Admitted WebSocket tunnels are proven only at the proxy decision | R03 fixtures |
 | G13. No per-worker total memory budget (cgroup) in an unprivileged container | B5 | Several renderers can together exceed one worker's share; only per-process bounds hold | R09 (R-G20, R-G22) |
 | G14. Chromium's GPU and network-service processes are not in Chromium's sandbox (Linux design) | B2 | They rely on the confined namespace and Docker's filter only | R03 (record in the worker isolation design) |
@@ -634,6 +636,7 @@ Status on 2026-11-30, after the R03 browser worker (§7.5 to §7.9):
 - **G15 closed.** Playwright connects over `ws+unix://` on the owner-only control socket; there is no TCP listener outside the namespaces, and a client without the WebSocket path is refused (`test_control_channel_refuses_a_client_without_the_credential`).
 - **G14 recorded** (§7.9): residual risk accepted in the worker design, not removed.
 - G10 and G11 stay open: the browser exists only in the test image. G13 stays open.
+- **G10 and G11 closed on 2026-12-14** (§39): the release image installs Debian's `chromium-headless-shell` with its pinned packages, notices and source.
 
 ### 5.9 Proposals approved
 
@@ -3247,3 +3250,27 @@ Brave Origin's profiles set `Chrome/<major>.0.0.0` as their user agent, the majo
 
 Commands: `scripts/alternative-browsers.sh -k registered` (9 passed with Clearcote left out of the drive test). `scripts/browser-gates.sh` on 2026-12-14 (`evidence/RETRIEVAL-GATES-2026-12-14-2.md`, `evidence/FOUNDATION-GATES-2026-12-14-2.md`): the container run 1,200 passed and 1 skipped, the fail-closed variant passed; R-G01 to R-G25 except R-G23 PASS, and R-G23's 14 tests pass with the gate NOT RUN on T-460 (G11) alone; F-G01 to F-G20 PASS.
 
+
+## 39. Browser redistribution: Debian's headless shell in the release image (G11)
+
+The redistribution review (gaps G10 and G11, §5.2 and §5.8) is settled by bundling Debian's `chromium-headless-shell` in the release image recipe instead of Chrome for Testing. Maintainer decisions on 2026-12-14:
+- **Debian's build, not Chrome for Testing.** Google describes Chrome for Testing as "created purely for browser automation and testing purposes" and to be used only with trustworthy content, without auto-update, and publishes no license or redistribution terms for its binaries beyond the bundled license file. Debian's package is built from Chromium's source under Debian's free-software guidelines, security-supported, and comes with its source and copyright files.
+- **Codecs.** Debian's Chromium plays H.264 and AAC (as Chrome for Testing does). The codec patent exposure is accepted.
+- **Recipe, not image.** Grenslan distributes the recipe (`docker/Dockerfile`), not a built image. Whoever builds and publishes an image conveys the Debian packages and carries their source obligation, which `packaging/debian/` lets them meet. The browser test image stays local.
+
+No decision, contract or acceptance criterion changes: PC-026 and the browser manifest already name the executable by path and hash.
+
+| Part | Behavior |
+|---|---|
+| Browser | Debian trixie-security `chromium-headless-shell` 156.0.8078.149-1~deb13u1; the worker launches `/usr/lib/chromium/chromium-headless-shell` by path (the `/usr/bin` file is a shell wrapper). Its resources are beside it in `/usr/lib/chromium/`, inside the `/usr` the worker binds read-only |
+| Manifest | `src/grenslan/browser/browser.manifest.json` pins that path and SHA-256 `0439941c32889526ea77360a5c9bce63ab008bf13244aed5fb0c775d373b7ef4`; the registry refuses the provider on a mismatch, and `WorkerSettings` launches it when no alternative executable is configured (`test_browser_manifest.py`, `test_without_a_configured_executable_the_manifest_s_is_launched`) |
+| Packages | 104 Debian packages added to the base image (Chromium's runtime libraries, `libatomic1` for Playwright's Node.js and `libnss3-tools` for the worker's trust store), each at its exact version in `packaging/debian/packages.lock`; none of the base image's packages change |
+| Build checks | `check-packages.sh` fails the build when the installed set differs from the lock or a package lacks `/usr/share/doc/<package>/copyright`; the executable's SHA-256 is checked against the manifest; `notices.py check` covers Playwright, its bundled Node.js and greenlet |
+| Source | `packaging/debian/sources.lock` pins the 75 source packages' `.dsc` files and every file they list (250 files) at snapshot.debian.org; `fetch-sources.sh` downloaded and verified all of them on 2026-12-14 (1.2 GB) |
+| Not used | Chrome for Testing, Playwright's FFmpeg build and `playwright install`; Playwright's browsers directory is empty and read-only, and `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` is set |
+
+Tests (gate R-G23 unless noted): `tests/unit/packaging/test_debian_locks.py` (the lock pins the shell, every locked package's source is locked, the Dockerfile installs the locked version; refusals for a changed version, a missing copyright file and a source file failing its hash), `tests/unit/browser/test_browser_manifest.py`, and in F-G19 `test_an_elf_executable_makes_a_wheel_compiled` and `test_license_files_inside_a_wheel_s_package_are_copied`.
+
+**Chromium 156 compared with Chrome for Testing 159.** A spike (2026-12-14) ran the browser gates with Debian's executable in place of Chrome for Testing: 1,190 passed and 2 failed. One failure was the spike image's code predating Revision 33. The other was the shadow-root test's 2,000-level page, which Chromium 156 loads in 0.12 s and observes `partial` with the shadow-root check undetermined, as it does the shallower pages; Chrome for Testing 159 crashed or hung on it. `test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page` accepts the three outcomes, each bounded by the deadline. No other behavior differed, and the Playwright 1.65.2 pin is unchanged.
+
+**Updating.** Debian replaces a security archive's packages when it publishes an update, so a rebuild fails once the pinned version or any locked dependency is superseded. Updating means changing the version in `docker/Dockerfile` and the hash in the manifest, regenerating both locks with `packaging/debian/lock.py`, and rerunning the browser gates.

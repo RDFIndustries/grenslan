@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from grenslan.browser.provider import MANIFEST
 from grenslan.browser.worker import DEFAULT_EXECUTABLE
+
+pytestmark = pytest.mark.gate("R-G23")
 
 
 def test_the_manifest_pins_debian_s_headless_shell() -> None:

@@ -7,7 +7,7 @@
 #
 # Two stages:
 #   local  the release image, optionally with alternative Chromium-family
-#          browsers (docker/README.md, "Local browser image");
+#          browsers (docker/README.md, "Alternative browsers");
 #   test   local plus iproute2 and the locked test packages, with no
 #          entrypoint; used only by scripts/browser-gates.sh. It is the
 #          default target.
