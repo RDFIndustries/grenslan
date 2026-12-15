@@ -76,11 +76,13 @@ pythonpath = ["tests/support", "scripts", "examples/clients"]
 addopts = ["--strict-markers", "--strict-config", "-ra", "-p", "pytester"]
 markers = [
     "integration: starts a real local HTTPS server",
-    "gate(*ids): evidence for milestone gates (PRP-001 §8, PRP-002 §7); select with --gate",
+    "gate(*ids): evidence for milestone gates (PRP-001 §8, PRP-002 §7, PRP-003 §7); select with --gate",
     "slow: long-running; skipped unless --run-slow is given",
     "browser: needs the pinned headless browser; runs in the browser test image",
     "alternative: evaluates alternative browsers; runs only through scripts/alternative-browsers.sh",
 ]
+# Trafilatura imports urllib3's SOCKS module, which warns that PySocks is absent; Grenslan never fetches through it.
+filterwarnings = ["ignore:SOCKS support in urllib3:urllib3.exceptions.DependencyWarning"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 xfail_strict = true
@@ -107,3 +109,8 @@ known-local-folder = ["minimal_requests", "config_fixtures", "tls_fixtures", "in
 python_version = "3.15"
 strict = true
 files = ["src", "tests", "scripts", "examples"]
+
+# lxml ships no type information; only grenslan.extraction.html uses it, to read Trafilatura's own XML output.
+[[tool.mypy.overrides]]
+module = ["lxml", "lxml.*"]
+ignore_missing_imports = true

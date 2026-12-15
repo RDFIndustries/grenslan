@@ -1,0 +1,128 @@
+"""HTML extraction through Trafilatura, as the parser worker runs it (gate E-G03).
+
+These tests call the extraction code in the test process to check what it
+finds; the service itself only ever runs it inside the confined worker
+(``tests/integration/extraction/test_worker.py``).
+"""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from grenslan.extraction import host
+from grenslan.extraction.html import extract_html
+from grenslan.extraction.protocol import HtmlFacts, encode_request, parse_reply
+
+pytestmark = pytest.mark.gate("E-G03")
+
+PAGES = Path(__file__).with_name("pages")
+
+
+def golden() -> bytes:
+    return (PAGES / "golden-article.html").read_bytes()
+
+
+def test_golden_article_headings_links_metadata() -> None:
+    facts = parse_reply(json.dumps(extract_html(golden(), max_items=100)).encode(), max_items=100)
+    assert isinstance(facts, HtmlFacts)
+    assert facts.title == "Measuring River Flow"
+    assert facts.author == "Dana Okafor"
+    assert facts.date == "2026-03-14"
+    assert facts.language == "en"
+    assert facts.site_name == "Field Notes"
+    assert facts.description == "How field teams measure river discharge with current meters."
+    assert facts.headings == ((1, "Measuring River Flow"), (2, "The velocity-area method"), (2, "Worked example"))
+    assert facts.links == (
+        ("https://example.test/standards/iso-748", "ISO 748 standard"),
+        ("/notes/discharge-examples", "discharge examples"),
+    )
+    assert facts.text_chars > 500
+
+
+def test_navigation_and_footer_links_are_not_content() -> None:
+    facts = parse_reply(json.dumps(extract_html(golden(), max_items=100)).encode(), max_items=100)
+    assert isinstance(facts, HtmlFacts)
+    urls = [url for url, _ in facts.links]
+    assert "/privacy" not in urls
+    assert "/about" not in urls
+
+
+@pytest.mark.parametrize("page", [b"", b"<html><body></body></html>", b"\x00\x01\x02"])
+def test_empty_page_is_unsupported(page: bytes) -> None:
+    assert extract_html(page, max_items=100) == {
+        "protocol": 1,
+        "status": "error",
+        "code": "unsupported",
+        "message": "no extractable content",
+    }
+
+
+def test_latin1_page_without_charset_is_extracted() -> None:
+    text = "Café society met in the Straße every evening to discuss the measurement of rivers. " * 5
+    page = f"<html><body><article><h1>Résumé</h1><p>{text}</p></article></body></html>".encode("latin-1")
+    facts = parse_reply(json.dumps(extract_html(page, max_items=100)).encode(), max_items=100)
+    assert isinstance(facts, HtmlFacts)
+    assert facts.headings == ((1, "Résumé"),)
+
+
+def test_items_are_bounded() -> None:
+    links = "".join(
+        f'<p>Paragraph {n} cites <a href="https://e.test/{n}">source {n}</a> at length.</p>' for n in range(50)
+    )
+    page = f"<html><body><article><h1>Many</h1>{links}</article></body></html>".encode()
+    reply = extract_html(page, max_items=10)
+    assert len(reply["links"]) == 10  # type: ignore[arg-type]
+    assert parse_reply(json.dumps(reply).encode(), max_items=10)
+
+
+def test_overlong_strings_are_cut_to_the_protocol_bounds() -> None:
+    title = "T" * 5000
+    body = f"<article><h1>{'H' * 3000}</h1><p>{'word ' * 200}</p></article>"
+    page = f"<html><head><title>{title}</title></head><body>{body}</body></html>"
+    reply = extract_html(page.encode(), max_items=10)
+    assert isinstance(parse_reply(json.dumps(reply).encode(), max_items=10), HtmlFacts)
+
+
+def test_control_characters_never_reach_the_reply() -> None:
+    page = (
+        b"<html><body><article><h1>A\x01B</h1><p>"
+        + b"text \x0b with \x1f controls. " * 20
+        + b"</p></article></body></html>"
+    )
+    reply = extract_html(page, max_items=10)
+    assert isinstance(parse_reply(json.dumps(reply).encode(), max_items=10), HtmlFacts)
+
+
+@pytest.fixture
+def recursion_limits(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The recursion limits the host sets, recorded instead of applied to the test process."""
+    limits: list[int] = []
+    monkeypatch.setattr("sys.setrecursionlimit", limits.append)
+    return limits
+
+
+def test_host_main_round_trip(monkeypatch: pytest.MonkeyPatch, recursion_limits: list[int]) -> None:
+    header = {"format": "html", "max_items": 100, "max_recursion": 2000}
+    stdin = io.BytesIO(encode_request(header, golden()))
+    stdout = io.BytesIO()
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(stdin))
+    monkeypatch.setattr("sys.stdout", io.TextIOWrapper(stdout))
+    assert host.main(max_body=1 << 20) == 0
+    facts = parse_reply(stdout.getvalue(), max_items=100)
+    assert isinstance(facts, HtmlFacts)
+    assert facts.title == "Measuring River Flow"
+    assert recursion_limits == [2100]
+
+
+@pytest.mark.usefixtures("recursion_limits")
+def test_host_refuses_an_unknown_format(monkeypatch: pytest.MonkeyPatch) -> None:
+    stdin = io.BytesIO(encode_request({"format": "pdf", "max_items": 10, "max_recursion": 2000}, b"%PDF-1.7"))
+    stdout = io.BytesIO()
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(stdin))
+    monkeypatch.setattr("sys.stdout", io.TextIOWrapper(stdout))
+    assert host.main(max_body=1 << 20) == 0
+    assert json.loads(stdout.getvalue())["code"] == "unsupported"

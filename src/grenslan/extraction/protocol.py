@@ -120,6 +120,11 @@ _ERROR: dict[str, Any] = {
 _VALIDATOR = Draft202012Validator({"oneOf": [_OK, _ERROR]})
 
 
+def unsupported(message: str) -> dict[str, object]:
+    """The reply a worker sends for content it has no parser for, or none it could extract."""
+    return {"protocol": PROTOCOL_VERSION, "status": "error", "code": "unsupported", "message": message}
+
+
 def encode_request(header: Mapping[str, object], body: bytes) -> bytes:
     """A request frame: the header, with the body's size added, then the body."""
     encoded = json.dumps({**header, "size": len(body)}, separators=(",", ":")).encode()
