@@ -87,7 +87,9 @@ class Document:
     nodes: tuple[Node, ...]
     columns: tuple[str, ...]
     truncated: bool
-    """Whether the worker left something out: a value over its bound, items over the limit or the output limit."""
+    """Whether the worker left content out: a value over its bound, or blocks past the output limit."""
+    listing_truncated: bool = False
+    """Whether links, nodes or columns stopped at the item limit; the blocks are unaffected."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,8 +151,20 @@ _OK: dict[str, Any] = _closed(
         },
         "columns": {"type": "array", "items": _text(COLUMN_CHARS)},
         "truncated": {"type": "boolean"},
+        "listing_truncated": {"type": "boolean"},
     },
-    ["protocol", "status", "format", "metadata", "blocks", "links", "nodes", "columns", "truncated"],
+    [
+        "protocol",
+        "status",
+        "format",
+        "metadata",
+        "blocks",
+        "links",
+        "nodes",
+        "columns",
+        "truncated",
+        "listing_truncated",
+    ],
 )
 _ERROR: dict[str, Any] = {
     "type": "object",
@@ -267,4 +281,5 @@ def parse_reply(raw: bytes, *, max_items: int) -> Document | HostFailure:
         nodes=tuple(Node(item["path"], item["type"], item["count"]) for item in value["nodes"]),
         columns=tuple(value["columns"]),
         truncated=value["truncated"],
+        listing_truncated=value["listing_truncated"],
     )

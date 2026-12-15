@@ -71,7 +71,7 @@ def test_the_budget_stops_blocks_and_marks_truncated() -> None:
     assert parsed(built).truncated
 
 
-def test_links_nodes_and_columns_beyond_max_items_mark_truncated() -> None:
+def test_links_nodes_and_columns_beyond_max_items_mark_the_listing() -> None:
     for fill in (
         lambda b: [b.link(f"https://e.test/{n}", "") for n in range(4)],
         lambda b: [b.node(f"/{n}", "array", 0) for n in range(4)],
@@ -81,7 +81,8 @@ def test_links_nodes_and_columns_beyond_max_items_mark_truncated() -> None:
         built.add("paragraph", "p")
         fill(built)
         document = parsed(built, max_items=3)
-        assert document.truncated
+        assert document.listing_truncated
+        assert not document.truncated
         assert len(document.links) + len(document.nodes) + len(document.columns) == 3
 
 

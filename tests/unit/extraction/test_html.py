@@ -131,7 +131,8 @@ def test_links_are_bounded() -> None:
     found = document(page, max_items=10)
     assert len(found.links) == 10
     assert len(found.blocks) == 51
-    assert found.truncated
+    assert found.listing_truncated
+    assert not found.truncated
 
 
 def test_a_cut_heading_marks_the_reply_truncated() -> None:

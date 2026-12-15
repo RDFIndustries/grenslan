@@ -1,0 +1,11 @@
+{
+  "station": "USGS-01",
+  "measured": "2026-03-14",
+  "sections": [
+    {"width": 1.0, "depth": 0.4, "velocity": 0.30},
+    {"width": 1.0, "depth": 0.8, "velocity": 0.55}
+  ],
+  "a/b": true,
+  "m~n": null,
+  "notes": "Calm, clear water."
+}

@@ -4,7 +4,9 @@ Each parser fills a ``DocumentBuilder``. The builder replaces the characters
 the service refuses, cuts or leaves out what is over a bound, stops adding
 once the reply would pass the output limit, and records every such loss in
 the reply's ``truncated`` flag, so that a well-behaved worker never sends a
-reply the service would refuse and never hides that something was left out.
+reply the service would refuse and never hides that something was left out:
+``truncated`` when content was lost, ``listing_truncated`` when links,
+nodes or columns stopped at the item limit.
 Runs only inside the parser worker.
 """
 
@@ -71,6 +73,7 @@ class DocumentBuilder:
         self._nodes: list[dict[str, object]] = []
         self._columns: list[str] = []
         self.truncated = False
+        self.listing_truncated = False
         self._full = False
 
     def mark_truncated(self) -> None:
@@ -142,8 +145,11 @@ class DocumentBuilder:
         target = clean(url)
         if not self._blocks or not target:
             return
-        if len(target) > MAX_URL_CHARS or len(self._links) >= self._max_items:
+        if len(target) > MAX_URL_CHARS:
             self.truncated = True
+            return
+        if len(self._links) >= self._max_items:
+            self.listing_truncated = True
             return
         link = {"url": target, "text": self._cut(text, LINK_TEXT_CHARS), "block": len(self._blocks)}
         if self._spend(link):
@@ -151,8 +157,11 @@ class DocumentBuilder:
 
     def node(self, path: str, type: str, count: int) -> None:
         """A container in the document's hierarchy; the root's path is empty."""
-        if len(path) > PATH_CHARS or len(self._nodes) >= self._max_items:
+        if len(path) > PATH_CHARS:
             self.truncated = True
+            return
+        if len(self._nodes) >= self._max_items:
+            self.listing_truncated = True
             return
         node = {"path": CONTROL.sub(" ", path), "type": type, "count": count}
         if self._spend(node):
@@ -161,12 +170,17 @@ class DocumentBuilder:
     def columns(self, names: Iterable[str]) -> None:
         for name in names:
             if len(self._columns) >= self._max_items:
-                self.truncated = True
+                self.listing_truncated = True
                 return
             column = self._cut(name, COLUMN_CHARS)
             if not self._spend(column):
                 return
             self._columns.append(column)
+
+    @property
+    def budget(self) -> int:
+        """The bytes of reply still free for blocks, links, nodes and columns."""
+        return self._budget
 
     @property
     def block_count(self) -> int:
@@ -183,4 +197,5 @@ class DocumentBuilder:
             "nodes": self._nodes,
             "columns": self._columns,
             "truncated": self.truncated,
+            "listing_truncated": self.listing_truncated,
         }

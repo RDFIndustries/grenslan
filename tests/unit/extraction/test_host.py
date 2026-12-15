@@ -1,0 +1,105 @@
+"""The parser worker's dispatch: detected and requested formats, and explicit failures (gates E-G03, E-G08)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from grenslan.extraction.host import handle
+from grenslan.extraction.replies import Document, HostFailure, parse_reply
+
+pytestmark = pytest.mark.gate("E-G03")
+
+PAGES = Path(__file__).with_name("pages")
+
+
+def run(body: bytes, media_type: str, **header: object) -> Document | HostFailure:
+    reply = handle(
+        {"media_type": media_type, "max_items": 100, "max_recursion": 100, "max_output": 1 << 20, **header}, body
+    )
+    return parse_reply(json.dumps(reply).encode(), max_items=100)
+
+
+def document(body: bytes, media_type: str, **header: object) -> Document:
+    result = run(body, media_type, **header)
+    assert isinstance(result, Document), result
+    return result
+
+
+def failure(body: bytes, media_type: str, **header: object) -> HostFailure:
+    result = run(body, media_type, **header)
+    assert isinstance(result, HostFailure), result
+    return result
+
+
+@pytest.mark.parametrize(
+    ("name", "media_type", "expected"),
+    [
+        ("golden.txt", "text/plain", "text"),
+        ("golden.csv", "text/csv", "csv"),
+        ("golden.tsv", "text/tab-separated-values", "tsv"),
+        ("golden.json", "application/json", "json"),
+        ("golden.xml", "application/atom+xml", "xml"),
+        ("golden-article.html", "text/html", "html"),
+    ],
+)
+def test_each_golden_file_is_parsed_as_its_format(name: str, media_type: str, expected: str) -> None:
+    found = document((PAGES / name).read_bytes(), media_type)
+    assert found.format == expected
+    assert found.blocks
+
+
+def test_json_served_as_html_is_json() -> None:
+    assert document(b'{"a": 1}', "text/html").format == "json"
+
+
+def test_a_json_looking_text_that_is_not_json_is_text() -> None:
+    found = document(b"{not json, just braces}", "text/plain")
+    assert found.format == "text"
+    assert found.blocks[0].text == "{not json, just braces}"
+
+
+def test_declared_json_that_does_not_parse_is_malformed() -> None:
+    assert failure(b"{not json", "application/json").code == "malformed"
+
+
+@pytest.mark.parametrize(
+    ("body", "named"),
+    [
+        (b"%PDF-1.7\n%...", "pdf"),
+        (b"\x89PNG\r\n\x1a\n....", "png"),
+        (b"<svg xmlns='http://www.w3.org/2000/svg'/>", "svg"),
+    ],
+)
+def test_unsupported_content_is_named(body: bytes, named: str) -> None:
+    reported = failure(body, "text/html")
+    assert reported.code == "unsupported"
+    assert named in reported.message
+
+
+def test_a_requested_format_is_honored_when_the_content_is_valid_in_it() -> None:
+    assert document(b'{"a": 1}', "application/json", format="csv").format == "csv"
+
+
+def test_a_requested_format_the_content_is_not_valid_in_is_malformed() -> None:
+    assert failure(b"plain words", "text/plain", format="json").code == "malformed"
+
+
+def test_an_unknown_requested_format_is_unsupported() -> None:
+    assert failure(b"plain words", "text/plain", format="pdf").code == "unsupported"
+
+
+def test_undecodable_text_is_malformed() -> None:
+    reported = failure(b"caf\xe9 au lait", "text/plain")
+    assert reported.code == "malformed"
+    assert "character set" in reported.message
+
+
+def test_entity_expansion_is_unsupported() -> None:
+    assert failure((PAGES / "laughs.xml").read_bytes(), "application/xml").code == "unsupported"
+
+
+def test_deep_json_is_a_limit() -> None:
+    assert failure(b"[" * 500 + b"]" * 500, "application/json").code == "limit"

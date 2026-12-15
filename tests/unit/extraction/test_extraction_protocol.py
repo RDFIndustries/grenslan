@@ -36,6 +36,7 @@ def document(**overrides: object) -> dict[str, object]:
         "nodes": [],
         "columns": [],
         "truncated": False,
+        "listing_truncated": False,
     }
     value.update(overrides)
     return value

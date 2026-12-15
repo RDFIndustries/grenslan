@@ -1,0 +1,6 @@
+River gauging notes
+
+Discharge is the volume of water passing a cross-section per unit time.
+Field teams measure it with current meters.
+
+The velocity-area method divides the channel into sections.
