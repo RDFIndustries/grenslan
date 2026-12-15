@@ -12,7 +12,7 @@
 | Tool Contract | Revision 21; wire 1.0; TC-001 through TC-063 |
 | Provider Contract | Revision 20; internal 1.0; PC-001 through PC-067 |
 | Prerequisite | PRP-002 retrieval milestone demonstrated (`RETRIEVAL-GATES-2026-12-15.md`, 25 of 25 gates) and its handoff, `RETRIEVAL-HANDOFF.md` |
-| Status | Draft for maintainer review |
+| Status | Adopted by maintainer, 2026-12-15 |
 | Scope | Structured extraction of web captures in the native text formats, in a confined parser worker; derived representations with provenance; `web_read`, `web_find` and `web_links` |
 | Date | 2026-12-15 (Pacific) |
 
