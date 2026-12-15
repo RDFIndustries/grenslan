@@ -110,6 +110,6 @@ What PRP-003 can rely on:
 
 What PRP-003 must not assume:
 
-- A browser in the release image, or any browser other than the reference Chromium.
+- Any browser other than the reference Chromium, which the release image recipe installs (§3, RETRIEVAL-VALIDATION §39).
 - Extracted structure: today a page's text, headings and links come from the browser observation or a direct page's text only; there is no extraction pipeline, no format detection beyond the media type, and no parser workers.
 - Persistence: artifacts, the retrieval cache and origin holds are bounded and in memory or temporary storage, and do not survive a restart.
