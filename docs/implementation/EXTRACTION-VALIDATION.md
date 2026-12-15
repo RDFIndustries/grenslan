@@ -72,3 +72,14 @@ Command: `uv run --locked pytest tests/unit/workers tests/unit/extraction tests/
 - Relative links are reported as written; resolution against the capture's final URL comes with `web_links` (E04).
 - The provider reports itself ready without probing confinement at startup; on a host that cannot confine the worker every extraction answers `provider_unavailable`.
 - AppArmor hosts remain unverified, as for the browser worker.
+
+### 2.4 Results
+
+On the WSL2 x86-64 host (Python 3.15.2), 2026-12-15:
+
+- `uv run --locked pytest tests/unit/workers tests/unit/extraction tests/integration/extraction -q --run-slow`: all passed (132).
+- `scripts/check.sh --run-slow` on the final branch: ruff, mypy, the notices check and the suite pass: 5182 passed, 318 skipped. The skips are browser tests that need the release image's browser (`scripts/browser-gates.sh`) and hosts or tools absent here; none of them is an extraction test.
+- `tests/integration/gates/test_clean_environment.py --run-slow`: 2 passed, after the new locked wheels were in uv's cache. Before that the gate reported BLOCKED, because `regex` could not be installed offline.
+- A whole-branch review found no critical issues. Its seven fixed findings are covered by the tests in §2.2: replies with oversized integers or unsafe characters, truncation reported as partial, slot waits bounded by the deadline and cancellation, read and start failures as results, standard error drained, and 1 MiB temporary directories.
+
+E-G08 and the HTML part of E-G03 are exercised by these tests, but the gates are not yet demonstrated: PRP-003 §7 runs them at E05, over every format.
