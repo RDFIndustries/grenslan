@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from grenslan.browser import provider as browser
 from grenslan.discovery import arxiv, crossref, github, openalex, pubmed
+from grenslan.extraction import provider as native_text
 from grenslan.providers.registry import Implementation, ImplementationRegistry
 from grenslan.retrieval import http as direct_http
 from grenslan.searxng.provider import implementation as searxng
@@ -26,6 +27,7 @@ def builtin_implementations() -> list[Implementation]:
         github.implementation(),
         direct_http.implementation(),
         browser.implementation(),
+        native_text.implementation(),
     ]
 
 

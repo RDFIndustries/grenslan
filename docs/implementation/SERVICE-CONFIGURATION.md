@@ -410,6 +410,31 @@ Limitations:
 - An external instance's engines are not checked. Its operator decides which engines it loads, and a configured engine it does not serve can still be absent from results without an issue.
 - The check runs at startup and on an explicit health refresh, which the service does not schedule. An engine SearXNG stops loading after startup is reported only after Grenslan restarts; searches use the list read at startup.
 
+## 7e. Structured extraction: the `native-text` content provider
+
+The `native-text` implementation (family `content`) parses captured content in the native text formats (PRP-003, PC-039, PC-040). So far it inspects HTML: the metadata, headings and links of a page's main content, found by Trafilatura (AD-382). Nothing is parsed in the service process. Each extraction starts a new parser worker under the same confinement launcher as the browser worker, with no network at all (loopback only, no relay), a private read-only root that holds only the system libraries, the Python environment and Grenslan itself, and memory and CPU limits. The worker is killed at the request's deadline, on cancellation, or when its output passes the limit, and the service checks every reply against a closed shape before using it (EXTRACTION-VALIDATION.md §2).
+
+```yaml
+providers:
+  text:
+    family: content
+    implementation: native-text
+    enabled: true
+    limits:
+      max_input_bytes: 10485760   # captured bytes one extraction may read
+      max_output_bytes: 1048576   # bytes of the worker's reply the service reads
+      max_memory_bytes: 536870912 # the worker's data-segment limit
+      max_cpu_ms: 20000           # the worker's CPU time, rounded up to whole seconds
+      max_items: 1000             # headings and links reported per capture
+      max_concurrency: 4          # workers running at once; others wait within their deadline
+routing:
+  content: [text]
+```
+
+Limits not set on the instance are the global `limits`. `max_recursion` bounds the nesting of structured formats; it does not change the parser's own stack. The instance takes no `endpoint`, `credential_ref`, `network_scope` or `disclosure_scope`, and configuration that sets one fails with `the native text processor makes no network connection`. `adapter_settings` accepts no fields.
+
+A host that cannot create the worker's namespaces answers every extraction with `provider_unavailable` rather than parsing without confinement. Limitations: HTML only so far; relative links are reported as written; the worker's private `/tmp` and `/dev/shm` are the launcher's fixed in-memory sizes (512 MB and 256 MB), outside `max_memory_bytes`.
+
 ## 8. Commands
 
 **D6.**

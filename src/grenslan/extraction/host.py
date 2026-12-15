@@ -38,7 +38,6 @@ def _bounded_int(header: dict[str, object], name: str, default: int) -> int:
 def handle(header: dict[str, object], body: bytes) -> dict[str, object]:
     """Parse one request's body by its format and return the reply."""
     max_items = _bounded_int(header, "max_items", 1000)
-    sys.setrecursionlimit(_bounded_int(header, "max_recursion", 1000) + 100)
     if header.get("format") != "html":
         return unsupported("the format is not supported by this worker")
     from grenslan.extraction.html import extract_html
@@ -46,7 +45,7 @@ def handle(header: dict[str, object], body: bytes) -> dict[str, object]:
     try:
         return extract_html(body, max_items=max_items)
     except RecursionError:
-        return _failure("limit", "the content nests deeper than the recursion limit")
+        return _failure("limit", "the content nests deeper than the parser can follow")
     except MemoryError:
         return _failure("limit", "the content needs more memory than the limit")
     except Exception as error:  # noqa: BLE001 - every parser failure is reported, never raised

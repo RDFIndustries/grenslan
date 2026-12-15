@@ -97,15 +97,7 @@ def test_control_characters_never_reach_the_reply() -> None:
     assert isinstance(parse_reply(json.dumps(reply).encode(), max_items=10), HtmlFacts)
 
 
-@pytest.fixture
-def recursion_limits(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """The recursion limits the host sets, recorded instead of applied to the test process."""
-    limits: list[int] = []
-    monkeypatch.setattr("sys.setrecursionlimit", limits.append)
-    return limits
-
-
-def test_host_main_round_trip(monkeypatch: pytest.MonkeyPatch, recursion_limits: list[int]) -> None:
+def test_host_main_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
     header = {"format": "html", "max_items": 100, "max_recursion": 2000}
     stdin = io.BytesIO(encode_request(header, golden()))
     stdout = io.BytesIO()
@@ -115,10 +107,21 @@ def test_host_main_round_trip(monkeypatch: pytest.MonkeyPatch, recursion_limits:
     facts = parse_reply(stdout.getvalue(), max_items=100)
     assert isinstance(facts, HtmlFacts)
     assert facts.title == "Measuring River Flow"
-    assert recursion_limits == [2100]
 
 
-@pytest.mark.usefixtures("recursion_limits")
+def test_host_with_a_low_nesting_limit_still_extracts_html(monkeypatch: pytest.MonkeyPatch) -> None:
+    """max_recursion bounds content nesting for the structured formats; it is not Python's own stack limit."""
+    header = {"format": "html", "max_items": 100, "max_recursion": 16}
+    limits: list[int] = []
+    monkeypatch.setattr("sys.setrecursionlimit", limits.append)
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(encode_request(header, golden()))))
+    stdout = io.BytesIO()
+    monkeypatch.setattr("sys.stdout", io.TextIOWrapper(stdout))
+    assert host.main(max_body=1 << 20) == 0
+    assert isinstance(parse_reply(stdout.getvalue(), max_items=100), HtmlFacts)
+    assert limits == []
+
+
 def test_host_refuses_an_unknown_format(monkeypatch: pytest.MonkeyPatch) -> None:
     stdin = io.BytesIO(encode_request({"format": "pdf", "max_items": 10, "max_recursion": 2000}, b"%PDF-1.7"))
     stdout = io.BytesIO()
