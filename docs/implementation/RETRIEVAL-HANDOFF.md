@@ -1,23 +1,21 @@
 # Retrieval handoff (PRP-002)
 
-This is the handoff for the retrieval milestone (PRP-002 §9). It summarizes what was built, how each part was validated, what remains open and what the next milestone needs. The details are in [`RETRIEVAL-VALIDATION.md`](RETRIEVAL-VALIDATION.md); the executed gate evidence is in [`evidence/RETRIEVAL-GATES-2026-12-14.md`](evidence/RETRIEVAL-GATES-2026-12-14.md), with the foundation rerun in [`evidence/FOUNDATION-GATES-2026-12-14.md`](evidence/FOUNDATION-GATES-2026-12-14.md); the status of every architecture acceptance criterion is in [`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md).
+This is the handoff for the retrieval milestone (PRP-002 §9). It summarizes what was built, how each part was validated, what remains open and what the next milestone needs. The details are in [`RETRIEVAL-VALIDATION.md`](RETRIEVAL-VALIDATION.md); the executed gate evidence is in [`evidence/RETRIEVAL-GATES-2026-12-15.md`](evidence/RETRIEVAL-GATES-2026-12-15.md), with the foundation rerun in [`evidence/FOUNDATION-GATES-2026-12-15.md`](evidence/FOUNDATION-GATES-2026-12-15.md); the status of every architecture acceptance criterion is in [`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md).
 
 ## 1. Outcome
 
-One run of `scripts/browser-gates.sh` on 2026-12-14 (UTC), at commit `400e406` with a clean tree, on this WSL2 host (x86-64, Docker Engine 29.8.2, Python 3.15.2), ran every retrieval gate R-G01 to R-G25. 24 gates passed and R-G23 is NOT RUN. The browser gates ran in the browser test image with no network, a read-only root and Grenslan's seccomp profile (1 153 passed, 1 skipped), and the no-browser-sandbox variant failed closed as required (1 passed). R-G01 reran the foundation milestone, which is demonstrated again with all 20 gates passing, including the container smoke test, certificate replacement and the offline installation. R-G22 includes the new container replacement check.
+One run of `scripts/browser-gates.sh` on 2026-12-15 (UTC), at commit `1115318` with a clean tree, on this WSL2 host (x86-64, Python 3.15.2), ran every retrieval gate R-G01 to R-G25, and **all 25 passed. Milestone gate demonstrated: yes** (RETRIEVAL-VALIDATION §39). The browser gates ran in the browser test image with no network, a read-only root and Grenslan's seccomp profile (1 205 passed, 1 skipped), and the no-browser-sandbox variant failed closed as required (1 passed). R-G01 reran the foundation milestone, which is demonstrated again with all 20 gates passing, including the container smoke test, certificate replacement and the offline installation. R-G22 includes the container replacement check.
 
-A second run on 2026-12-14, with the alternative browsers (`evidence/RETRIEVAL-GATES-2026-12-14-2.md`, RETRIEVAL-VALIDATION §38), again passed 24 gates, with R-G23 NOT RUN on T-460 alone.
+R-G23 passes with nothing held unverified:
 
-**Milestone gate demonstrated: no.** The one reason is R-G23, which stays NOT RUN:
+- T-454, T-462 and T-524, the alternative browsers and personas, were evaluated on 2026-12-14 (R01.4, RETRIEVAL-VALIDATION §37 and §38): Brave Origin and Clearcote's open build run through the registered provider, sandboxed and egress-confined, and their R-G23 tests pass, except that Clearcote's pages cannot be acted on (§38).
+- T-460's browser half, the redistribution review (gap G11), was settled on 2026-12-14 by bundling Debian's `chromium-headless-shell` in the release image recipe, with its packages, notices and source pinned (§39).
 
-- T-454, T-462 and T-524, the alternative browsers and personas, were evaluated on 2026-12-14 (R01.4, RETRIEVAL-VALIDATION §37 and §38): Brave Origin and Clearcote's open build run through the registered provider, sandboxed and egress-confined, and their R-G23 tests pass, except that Clearcote's pages cannot be acted on (§38). R-G23 holds none of them.
-- T-460 needs the browser redistribution review, gap G11 (RETRIEVAL-VALIDATION §5, DEPENDENCIES.md), which the maintainer chose on 2026-12-13 to keep open. Until it is resolved, the release image contains neither Playwright nor a browser.
+The earlier runs of 2026-12-14 (`RETRIEVAL-GATES-2026-12-14.md` and `-2.md`) passed 24 gates each, with R-G23 NOT RUN on G11. The criteria in ACCEPTANCE-STATUS.md have not yet been rechecked against the demonstrated run.
 
-Every other gate's tests and container checks passed in the same run. The reference half of R-G23 (the reference browser against the common browser contract) passes; only its open criteria hold it at NOT RUN.
+Architecture acceptance: no retrieval criterion is marked verified yet. The earlier runs did not demonstrate the milestone, and the rows have not been rechecked against the run that does. ACCEPTANCE-STATUS.md records what each criterion's passing gates show and what remains.
 
-Architecture acceptance: no retrieval criterion is marked verified, because the milestone gate is not demonstrated. ACCEPTANCE-STATUS.md records what each criterion's passing gates show and what remains.
-
-The work is on branch `r10`, not merged, pushed or released.
+The work through Revision 33 is on `main`; the browser redistribution (§39) is on branch `g11`, for maintainer review. Nothing is released.
 
 ## 2. Changes by work package
 
@@ -100,8 +98,8 @@ Operator setup: [`SERVICE-CONFIGURATION.md`](SERVICE-CONFIGURATION.md) (§7c cov
 
 PRP-002 §9 says not to start PRP-003 implementation until the retrieval milestone gate is demonstrated and PRP-003 is reviewed. Before then:
 
-1. Maintainer review of this handoff, the gate report and ACCEPTANCE-STATUS.md, and of the branch `r10`.
-2. G11 resolved, or a maintainer decision on how R-G23 is closed without it; that is what stands between this run and a demonstrated milestone gate.
+1. Maintainer review of this handoff, the gate report and ACCEPTANCE-STATUS.md, and of the branch `g11`.
+2. A recheck of ACCEPTANCE-STATUS.md against the demonstrated run (`RETRIEVAL-GATES-2026-12-15.md`), marking verified each criterion whose full scope it now shows.
 3. A drafted and reviewed PRP-003.
 
 What PRP-003 can rely on:
