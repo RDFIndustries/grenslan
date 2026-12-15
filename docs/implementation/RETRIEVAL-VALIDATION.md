@@ -7,7 +7,7 @@
 | Architecture | v0.1, Revision 12, Checkpoint 011 during this preflight; Revision 13, Checkpoint 012 adds AD-434 (§3.8); Revision 14, Checkpoint 013 adds AD-435 (§11); Revision 15, Checkpoint 014 amends it (§12); Revision 16, Checkpoint 015 adds PC-036 and T-514, approved private CAs for a browser provider (§13); Revision 17, Checkpoint 016 amends AD-428 with T-515 to T-517, hybrid post-quantum key exchange on the endpoint (§14); Revision 18, Checkpoint 017 amends PC-013 with T-518 and T-519, the bundled SearXNG's operator contact value and engine availability (§14) |
 | PRP-002 | Adopted by the maintainer, 2026-11-28 (§10) |
 | Preflight status | In progress. Complete: foundation checkpoint (§1; evidence of record in §1.5), controlled fixtures (§2), direct HTTP(S) acquisition (§3; proposals in §3.8 approved) and browser runtime (§5; proposals in §5.9 approved). Deferred by the maintainer until the rest of PRP-002 is complete: alternative browser evaluation (PRP-002 §10). Adopted by the maintainer on 2026-12-02: the explicit artifact release contract amendment (§11), implemented in §11.9 |
-| Runtime acceptance | 16 verified, 85 partial, 35 unverified, of 136, after the browser observation gate runs on `4f9866d` (§15.6): T-394 becomes partial, and T-396, T-399, T-417, T-420, T-421, T-424, T-439 and T-440 stay partial with more of each shown; no criterion becomes verified, because every gate behind them is NOT RUN through its unverified entries, and none drops. The gate runs on Python 3.15 (§14.5) set the other rows ([`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md)). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
+| Runtime acceptance | 30 verified, 86 partial, 25 unverified, of 141, after the recheck against the demonstrated retrieval milestone (§40). Preflight evidence does not establish runtime T compliance (PRP-002 §7.1) |
 
 ## 1. Foundation checkpoint (R-G01)
 
@@ -3278,3 +3278,18 @@ Tests (gate R-G23 unless noted): `tests/unit/packaging/test_debian_locks.py` (th
 **Gate run.** `scripts/browser-gates.sh` on 2026-12-15 (UTC), at `1115318` with a clean tree: the browser gates in `grenslan:browser-test` (`sha256:c33edca9c128b193edd55a6dd88a2539932806b81f03f8049b81d47dfe4c195c`) with no network and the shipped seccomp profile, 1,205 passed and 1 skipped (the variant-only test); the no-browser-sandbox run, 1 passed. [`RETRIEVAL-GATES-2026-12-15.md`](evidence/RETRIEVAL-GATES-2026-12-15.md): all 25 retrieval gates PASS, R-G23 with 30 tests and no unverified entry, R-G22 with its container replacement check; **Milestone gate demonstrated: yes.** R-G01's foundation rerun, [`FOUNDATION-GATES-2026-12-15.md`](evidence/FOUNDATION-GATES-2026-12-15.md): all 20 foundation gates PASS, including the container smoke test, certificate replacement and offline installation. `scripts/check.sh -q -p no:randomly` on the same tree: 5,054 passed, 321 skipped.
 
 **Updating.** Debian replaces a security archive's packages when it publishes an update, so a rebuild fails once the pinned version or any locked dependency is superseded. Updating means changing the version in `docker/Dockerfile` and the hash in the manifest, regenerating both locks with `packaging/debian/lock.py`, and rerunning the browser gates.
+
+## 40. Acceptance recheck against the demonstrated milestone
+
+`RETRIEVAL-GATES-2026-12-15.md` (§39) is the first run that demonstrates the retrieval milestone, so every `ACCEPTANCE-STATUS.md` row was rechecked against it on 2026-12-15. Before it, 52 rows named the undemonstrated milestone as a remaining condition, and T-462 and T-524 waited on it as well. The rule applied, recorded in `ACCEPTANCE-STATUS.md`: a criterion PRP-000 §5 assigns to PRP-001 or PRP-002 is marked verified when the passing gates show its full scope; one assigned to a later milestone stays partial until that milestone shows its full scope. T-523 and T-524, added after the table, are gated only by PRP-002's gates.
+
+| Outcome | Criteria |
+|---|---|
+| Verified (14) | T-392, T-393, T-394, T-395, T-396, T-424, T-427, T-443, T-444, T-462, T-484, T-485, T-523, T-524 |
+| Partial, full evidence owned by a later milestone (19) | PRP-003: T-411. PRP-005: T-399, T-412, T-413, T-417, T-421, T-437, T-439, T-440, T-487, T-508 to T-513. PRP-006: T-420, T-436, T-445 |
+| Partial for gaps of their own (21) | T-386, T-397, T-398, T-423, T-425, T-426, T-438, T-446, T-450, T-472, T-481, T-482, T-494, T-495, T-497, T-498, T-499, T-500, T-514, T-521, T-522: the milestone clause is removed and each row's own remaining work stands |
+
+Three verified rows needed their evidence brought up to date. T-393 cites the Brave Origin session that keeps its configured profile while the egress proxy refuses a private address (R-G23); its note that alternative engines were deferred predated R01.4. T-427 cites `test_a_service_worker_cannot_register_even_past_the_page_s_own_register` (R-G08) for service workers, which its note said no test showed. T-394's shadow-root and frame suite, once run outside the gates, runs under R-G06. T-454 stays partial while Clearcote's pages cannot be acted on.
+
+Counts: 30 verified, 86 partial, 25 unverified, of 141 (from 16, 100 and 25).
+

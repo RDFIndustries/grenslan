@@ -11,11 +11,11 @@ R-G23 passes with nothing held unverified:
 - T-454, T-462 and T-524, the alternative browsers and personas, were evaluated on 2026-12-14 (R01.4, RETRIEVAL-VALIDATION §37 and §38): Brave Origin and Clearcote's open build run through the registered provider, sandboxed and egress-confined, and their R-G23 tests pass, except that Clearcote's pages cannot be acted on (§38).
 - T-460's browser half, the redistribution review (gap G11), was settled on 2026-12-14 by bundling Debian's `chromium-headless-shell` in the release image recipe, with its packages, notices and source pinned (§39).
 
-The earlier runs of 2026-12-14 (`RETRIEVAL-GATES-2026-12-14.md` and `-2.md`) passed 24 gates each, with R-G23 NOT RUN on G11. The criteria in ACCEPTANCE-STATUS.md have not yet been rechecked against the demonstrated run.
+The earlier runs of 2026-12-14 (`RETRIEVAL-GATES-2026-12-14.md` and `-2.md`) passed 24 gates each, with R-G23 NOT RUN on G11.
 
-Architecture acceptance: no retrieval criterion is marked verified yet. The earlier runs did not demonstrate the milestone, and the rows have not been rechecked against the run that does. ACCEPTANCE-STATUS.md records what each criterion's passing gates show and what remains.
+Architecture acceptance: rechecked against the demonstrated run (RETRIEVAL-VALIDATION §40), 30 criteria are verified, 86 partial and 25 unverified, of 141. Criteria PRP-000 §5 assigns to later milestones stay partial until those milestones show their full scope. ACCEPTANCE-STATUS.md records what each criterion's passing gates show and what remains.
 
-The work through Revision 33 is on `main`; the browser redistribution (§39) is on branch `g11`, for maintainer review. Nothing is released.
+The work, including the browser redistribution (§39), is on `main`. Nothing is released.
 
 ## 2. Changes by work package
 
@@ -98,8 +98,8 @@ Operator setup: [`SERVICE-CONFIGURATION.md`](SERVICE-CONFIGURATION.md) (§7c cov
 
 PRP-002 §9 says not to start PRP-003 implementation until the retrieval milestone gate is demonstrated and PRP-003 is reviewed. Before then:
 
-1. Maintainer review of this handoff, the gate report and ACCEPTANCE-STATUS.md, and of the branch `g11`.
-2. A recheck of ACCEPTANCE-STATUS.md against the demonstrated run (`RETRIEVAL-GATES-2026-12-15.md`), marking verified each criterion whose full scope it now shows.
+1. Maintainer review of this handoff, the gate report and ACCEPTANCE-STATUS.md.
+2. Maintainer review of the acceptance recheck (RETRIEVAL-VALIDATION §40).
 3. A drafted and reviewed PRP-003.
 
 What PRP-003 can rely on:
