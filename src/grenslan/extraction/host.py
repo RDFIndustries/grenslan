@@ -14,6 +14,7 @@ import logging
 import sys
 import warnings
 
+from grenslan.extraction.document import DocumentBuilder, LimitExceeded, Malformed, Unsupported
 from grenslan.extraction.protocol import (
     PROTOCOL_VERSION,
     FailureCode,
@@ -39,18 +40,27 @@ def _bounded_int(header: dict[str, object], name: str, default: int) -> int:
 def handle(header: dict[str, object], body: bytes) -> dict[str, object]:
     """Parse one request's body by its format and return the reply."""
     max_items = _bounded_int(header, "max_items", 1000)
-    if header.get("format") != "html":
+    max_output = _bounded_int(header, "max_output", 1 << 20)
+    if header.get("format") not in ("html", "xhtml"):
         return unsupported("the format is not supported by this worker")
     from grenslan.extraction.html import extract_html
 
+    builder = DocumentBuilder(str(header["format"]), output_bytes=max_output, max_items=max_items)
     try:
-        return extract_html(body, max_items=max_items)
+        extract_html(body, builder)
+    except Malformed as error:
+        return _failure("malformed", str(error))
+    except Unsupported as error:
+        return _failure("unsupported", str(error))
+    except LimitExceeded as error:
+        return _failure("limit", str(error))
     except RecursionError:
         return _failure("limit", "the content nests deeper than the parser can follow")
     except MemoryError:
         return _failure("limit", "the content needs more memory than the limit")
     except Exception as error:  # noqa: BLE001 - every parser failure is reported, never raised
         return _failure("malformed", f"the parser failed: {type(error).__name__}")
+    return builder.reply()
 
 
 def main(max_body: int = MAX_BODY_BYTES) -> int:

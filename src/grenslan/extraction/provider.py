@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from grenslan import __version__
-from grenslan.extraction.replies import HostFailure, HtmlFacts
+from grenslan.extraction.replies import Document, HostFailure
 from grenslan.extraction.worker import (
     ExtractionFailed,
     ExtractionUnavailable,
@@ -97,30 +97,32 @@ def _failed(outcome: Outcome, code: IssueCode, message: str) -> ProviderResult[I
     return ProviderResult(outcome=outcome, value=None, issues=(Issue(code=code, message=message[:1000]),))
 
 
-def _inspection(facts: HtmlFacts) -> Inspection:
+def _inspection(document: Document) -> Inspection:
     whole = Locator(type="whole")
     contents = tuple(
-        Heading(title=text, locator=Locator(type="section", heading=text), level=level)
-        for level, text in facts.headings
+        Heading(title=block.text, locator=Locator(type="section", heading=block.text), level=block.level)
+        for block in document.blocks
+        if block.kind == "heading"
     )
     headings = tuple(
         StructureNode(type="heading", locator=heading.locator, label=heading.title) for heading in contents
     )
-    links = tuple(StructureNode(type="link", locator=whole, label=url) for url, _ in facts.links)
+    links = tuple(StructureNode(type="link", locator=whole, label=link.url) for link in document.links)
+    metadata = document.metadata
     return Inspection(
         detected_format="html",
         metadata=Metadata(
-            title=facts.title,
-            authors=(facts.author,) if facts.author else (),
-            published_at=facts.date,
-            language=facts.language,
-            description=facts.description,
+            title=metadata.get("title"),
+            authors=(metadata["author"],) if "author" in metadata else (),
+            published_at=metadata.get("date"),
+            language=metadata.get("language"),
+            description=metadata.get("description"),
             table_of_contents=contents,
         ),
         coverage=Coverage(
-            complete=not facts.truncated,
+            complete=not document.truncated,
             inspected=(whole,),
-            description=_TRUNCATED if facts.truncated else None,
+            description=_TRUNCATED if document.truncated else None,
         ),
         structure=headings + links,
     )

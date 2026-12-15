@@ -16,7 +16,7 @@ from retrieval_fixtures import Cancel, limits
 from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import validate_provider_config
 from grenslan.extraction import provider as native_text
-from grenslan.extraction.replies import HostFailure, HtmlFacts
+from grenslan.extraction.replies import Block, Document, HostFailure
 from grenslan.extraction.worker import ExtractionFailed, ExtractionUnavailable, WorkerLimits
 from grenslan.network.backend import system_resolver
 from grenslan.providers.builtin import builtin_implementations, builtin_registry
@@ -137,7 +137,7 @@ async def test_inspect_golden_html() -> None:
 
 
 async def test_oversize_input_is_refused_without_a_worker(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def never(*args: object, **kwargs: object) -> HtmlFacts:
+    async def never(*args: object, **kwargs: object) -> Document:
         raise AssertionError("no worker may start")
 
     monkeypatch.setattr(native_text, "run_extraction", never)
@@ -153,7 +153,7 @@ async def test_concurrency_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     running = 0
     peak = 0
 
-    async def slow(*args: object, **kwargs: object) -> HtmlFacts:
+    async def slow(*args: object, **kwargs: object) -> Document:
         nonlocal running, peak
         running += 1
         peak = max(peak, running)
@@ -187,7 +187,7 @@ FAILURES: list[tuple[BaseException | HostFailure, str, str]] = [
 async def test_failure_maps_to_issue(
     monkeypatch: pytest.MonkeyPatch, failure: BaseException | HostFailure, outcome: str, code: str
 ) -> None:
-    async def fail(*args: object, **kwargs: object) -> HtmlFacts | HostFailure:
+    async def fail(*args: object, **kwargs: object) -> Document | HostFailure:
         if isinstance(failure, HostFailure):
             return failure
         raise failure
@@ -211,26 +211,23 @@ def test_worker_limits_come_from_the_execution_limits() -> None:
     )
 
 
-def facts(**overrides: object) -> HtmlFacts:
+def facts(**overrides: object) -> Document:
     values: dict[str, Any] = {
-        "title": None,
-        "author": None,
-        "date": None,
-        "language": None,
-        "site_name": None,
-        "description": None,
-        "headings": (),
+        "format": "html",
+        "metadata": {},
+        "blocks": (),
         "links": (),
-        "text_chars": 0,
+        "nodes": (),
+        "columns": (),
         "truncated": False,
     }
     values.update(overrides)
-    return HtmlFacts(**values)
+    return Document(**values)
 
 
 async def test_a_truncated_inspection_is_partial(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def truncated(*args: object, **kwargs: object) -> HtmlFacts:
-        return facts(headings=((1, "Only"),), truncated=True)
+    async def truncated(*args: object, **kwargs: object) -> Document:
+        return facts(blocks=(Block("heading", "Only", level=1),), truncated=True)
 
     monkeypatch.setattr(native_text, "run_extraction", truncated)
     result = await create().inspect(ContentRequest(resource(GOLDEN)), execution(Resources(GOLDEN)))
@@ -240,7 +237,7 @@ async def test_a_truncated_inspection_is_partial(monkeypatch: pytest.MonkeyPatch
     assert not result.value.coverage.complete
 
 
-async def busy(*args: object, **kwargs: object) -> HtmlFacts:
+async def busy(*args: object, **kwargs: object) -> Document:
     await asyncio.sleep(5)
     return facts()
 
