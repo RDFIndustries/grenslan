@@ -1,29 +1,21 @@
 # syntax=docker/dockerfile:1
 #
-# Browser images for LOCAL use only. They layer the optional "browser" extra
-# (Playwright for Python), Playwright's headless Chromium shell and Chromium's
-# Debian runtime libraries onto the image built from docker/Dockerfile. Neither
-# image may be published or distributed: the browser binary and its Debian
-# packages are not cleared for redistribution until the review in gap G11
-# (docs/implementation/RETRIEVAL-VALIDATION.md section 5) is resolved. No
-# other Dockerfile contains the browser.
+# Browser test images for LOCAL use only, built on the release image from
+# docker/Dockerfile, which already holds Playwright and Debian's Chromium
+# headless shell. Neither image is to be published: the alternative browsers
+# they may add are installed for evaluation on the operator's own machine.
 #
 # Two stages:
-#   local  the service (`grenslan serve`) with the browser, for running and
-#          testing on the operator's own machine (docker/README.md, "Local
-#          browser image");
-#   test   local plus the locked test packages, with no entrypoint; used only
-#          by scripts/browser-gates.sh. It is the default target.
+#   local  the release image, optionally with alternative Chromium-family
+#          browsers (docker/README.md, "Alternative browsers");
+#   test   local plus iproute2 and the locked test packages, with no
+#          entrypoint; used only by scripts/browser-gates.sh. It is the
+#          default target.
 #
-# Everything is downloaded at build time. The browsers directory is read-only
-# and runs never download. Build from the repository root:
+# Build from the repository root:
 #
 #   docker build -f docker/Dockerfile -t grenslan:gate .
 #   docker build -f docker/Dockerfile.browser-test -t grenslan:browser-test .
-#
-#   docker build -f docker/Dockerfile -t grenslan:dev .
-#   docker build -f docker/Dockerfile.browser-test --target local \
-#       --build-arg BASE_IMAGE=grenslan:dev -t grenslan:local-browser .
 
 ARG BASE_IMAGE=grenslan:gate
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f
@@ -31,29 +23,7 @@ ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b5
 FROM ${UV_IMAGE} AS uv
 
 FROM ${BASE_IMAGE} AS local
-# The Chromium headless shell revision pinned by Playwright 1.65.2, and the
-# SHA-256 of its executable that the build must reproduce.
-ARG CHROMIUM_EXECUTABLE=/opt/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell
-ARG CHROMIUM_SHA256=24eb0a14de64ab0c9c2e283a5512ca817db64af8fd853cdb4d818f19a8e23b9b
-USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
-COPY --from=uv /uv /usr/local/bin/uv
-COPY pyproject.toml uv.lock README.md LICENSE /tmp/lock/
-# Hash-locked packages of the "browser" extra.
-RUN cd /tmp/lock \
-    && uv export --locked --no-emit-project --extra browser --no-dev --format requirements-txt --output-file /tmp/browser.txt \
-    && uv pip install --python /opt/grenslan/venv/bin/python --require-hashes --no-deps -r /tmp/browser.txt \
-    && rm -rf /tmp/lock /tmp/browser.txt /usr/local/bin/uv
-# Playwright's bundled Node needs libatomic1, which the slim base lacks.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends libatomic1 \
-    && /opt/grenslan/venv/bin/playwright install --with-deps --only-shell chromium \
-    && apt-get install -y --no-install-recommends libnss3-tools iproute2 \
-    && rm -rf /var/lib/apt/lists/* \
-    && echo "${CHROMIUM_SHA256}  ${CHROMIUM_EXECUTABLE}" | sha256sum --check - \
-    && chmod -R a-w /opt/ms-playwright
-ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 # Alternative Chromium-family browsers, off by default and never in a
 # distributed image. Each is installed from its publisher at build time and
 # pinned: Clearcote's open build by the archive and executable SHA-256 in its
@@ -75,7 +45,9 @@ RUN if [ "${INSTALL_CLEARCOTE}${INSTALL_BRAVE_ORIGIN}" != 00 ]; then \
         apt-get update && apt-get install -y --no-install-recommends curl ca-certificates xz-utils; \
     fi \
     && if [ "${INSTALL_CLEARCOTE}" = 1 ]; then \
-        curl -fsSL -o /tmp/clearcote.tar.xz "${CLEARCOTE_URL}" \
+        # Libraries Clearcote's build links that Debian's headless shell does not pull in.
+        apt-get install -y --no-install-recommends libatk-bridge2.0-0t64 libcairo2 libcups2t64 libpango-1.0-0 \
+        && curl -fsSL -o /tmp/clearcote.tar.xz "${CLEARCOTE_URL}" \
         && echo "${CLEARCOTE_ARCHIVE_SHA256}  /tmp/clearcote.tar.xz" | sha256sum --check - \
         && mkdir -p /opt/alternative-browsers/clearcote \
         && tar -C /opt/alternative-browsers/clearcote -xJf /tmp/clearcote.tar.xz \
@@ -103,6 +75,10 @@ USER 10001:10001
 
 FROM local AS test
 USER root
+# The network-namespace fixtures (tests/support/netns_fixtures.py) need ip.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends iproute2 \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=uv /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock README.md LICENSE /tmp/lock/
 # Hash-locked test packages of the dev group.

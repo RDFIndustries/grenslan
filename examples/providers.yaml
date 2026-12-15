@@ -107,10 +107,10 @@ providers:
     # the secrets directory; credentials need a scope that allows them:
     # credential_ref: github_token
     # disclosure_scope: search_queries_with_credentials
-  # A browser provider: one confined Chromium worker per session. It needs the
-  # optional "browser" extra (Playwright) and the pinned Chrome Headless Shell
-  # binary listed in src/grenslan/browser/browser.manifest.json, which is not
-  # distributed with Grenslan (G11); without them, enabling it fails
+  # A browser provider: one confined Chromium worker per session. It needs
+  # Playwright and the pinned browser listed in
+  # src/grenslan/browser/browser.manifest.json (Debian's chromium-headless-shell,
+  # installed by docker/Dockerfile); without them, enabling it fails
   # registration. Its network scope admits the pages it may load, and its
   # profiles are defined under browser_profiles below.
   #

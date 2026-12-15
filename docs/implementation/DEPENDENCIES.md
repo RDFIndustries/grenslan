@@ -91,22 +91,30 @@ Identified on 2026-11-27 from the runtime environment `uv export --no-dev` insta
 
 No LGPL or GPL code is compiled into Grenslan's environment.
 
-## Optional extra: browser (Playwright)
+## Browser (Playwright and Debian's headless shell)
 
-Playwright is an optional extra until the redistribution review (G11) is resolved, then a base dependency with the browser stage in the release image. Until then `pip install grenslan[browser]` and `uv sync --extra browser` install it, `uv export --no-dev` without the extra does not, and the release image contains neither Playwright nor a browser. The browser binary and its Debian packages exist only in `docker/Dockerfile.browser-test`, whose images (`local`, for running the service on the operator's own machine, and `test`, for the browser gates) must not be published. Two build arguments of that file, off by default, add Clearcote's open build and Brave Origin for evaluation (RETRIEVAL-VALIDATION §37); neither is a dependency of Grenslan or part of any distributed image.
+The release image recipe (`docker/Dockerfile`) installs Playwright as a base dependency and Debian's `chromium-headless-shell` from Debian trixie's security archive, at version `156.0.8078.149-1~deb13u1`, with the Debian packages it needs (gap G11, decided by the maintainer on 2026-12-14; RETRIEVAL-VALIDATION §39). The browser worker launches `/usr/lib/chromium/chromium-headless-shell` by path, and the provider registry refuses to register the browser unless the file's SHA-256 is the one the browser manifest (`src/grenslan/browser/browser.manifest.json`) pins. Playwright downloads no browser: `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` is set and its browsers directory is empty and read-only. Chrome for Testing and Playwright's FFmpeg build are not used.
 
 | Package | Version | Declared license | Role |
 |---|---|---|---|
-| playwright | 1.65.2 | Apache-2.0 | direct, optional extra `browser`; its wheel bundles a Node.js driver |
+| playwright | 1.65.2 | Apache-2.0 | direct; its wheel bundles the Node.js 26.13.1 runtime and Playwright's JavaScript driver |
 | greenlet | 3.5.6 | MIT AND PSF-2.0 | transitive, via playwright; compiled C extension |
-
-The test image also installs Debian `iproute2` (for the network-namespace tests), `libatomic1`, `libnss3-tools` and Chromium's runtime libraries; these are not in the release image.
-
-Alternative browsers are not dependencies. An operator may install one and select it with `adapter_settings` (SERVICE-CONFIGURATION §7c-1a); Grenslan neither downloads, bundles nor redistributes it. The local browser test image can install Clearcote's open build 151.0.7922.108 (BSD-3-Clause) and Brave Origin 1.101.63 (MPL-2.0, free on Linux under Brave's terms); RETRIEVAL-VALIDATION §37.3 records their licenses for the R-G23 tests (`docker/README.md`); that image is never published. Their evaluation is RETRIEVAL-VALIDATION §37 and §38.
+| chromium-headless-shell (Debian) | 156.0.8078.149-1~deb13u1 | BSD-3-Clause and the licenses its copyright file lists | the browser the worker launches |
+| 103 further Debian packages | `packaging/debian/packages.lock` | each in `/usr/share/doc/<package>/copyright` | Chromium's runtime libraries, `libatomic1` (for Node.js) and `libnss3-tools` (`certutil`, for the worker's trust store) |
 
 Playwright 1.65.2 depends only on greenlet; `pyee` is not required by this version and is not in `uv.lock`.
 
-Advisory review on 2026-11-30: each exact version was queried against OSV (`https://api.osv.dev/v1/query`, ecosystem PyPI) with `playwright` 1.65.2 and `greenlet` 3.5.6. Both queries returned no vulnerabilities. This reviews the Python packages only; advisories for the Chromium build and the Debian packages in the test image are not covered.
+Debian's Chromium plays H.264 and AAC through its FFmpeg. The maintainer accepted the codec patent exposure that comes with it (2026-12-14).
+
+**Pinning.** `packaging/debian/packages.lock` lists every package the browser stage adds to the base image, at its exact version, with its source package. The build records the installed packages before the install and runs `packaging/debian/check-packages.sh` after it, which fails, naming each one, when a package was added or changed that the lock does not list at that version, when a locked package is missing, or when an added package has no copyright file. The build then checks the executable's SHA-256 against the manifest. Debian replaces a security archive's packages when it publishes an update, so a rebuild fails once Debian supersedes the pinned version or any of its dependencies. Updating the browser is then a deliberate change: the version in `docker/Dockerfile`, the hash in the manifest, and the two locks regenerated with `packaging/debian/lock.py` (its docstring gives the commands).
+
+**Notices.** The Debian packages carry their own copyright files. `packaging/notices/notices.py` counts a wheel as compiled when it installs a `.so` or any ELF file, which catches Playwright's Node.js binary; `native.lock` records Node.js's source archive, whose `LICENSE` covers the libraries compiled into Node.js, and `copy-python` copies the license and notice files Playwright bundles in its driver as well as those in its `dist-info`.
+
+**Advisories.** On 2026-11-30, `playwright` 1.65.2 and `greenlet` 3.5.6 were queried against OSV (`https://api.osv.dev/v1/query`, ecosystem PyPI): no vulnerabilities. The Debian packages are security-supported by Debian; the pinned version is the security archive's current one on 2026-12-14.
+
+The local browser test image (`docker/Dockerfile.browser-test`) is built on the release image and adds Debian `iproute2` for the network-namespace tests. Two of its build arguments, off by default, add Clearcote's open build and Brave Origin for evaluation (RETRIEVAL-VALIDATION §37). That image is never published.
+
+Alternative browsers are not dependencies. An operator may install one and select it with `adapter_settings` (SERVICE-CONFIGURATION §7c-1a); Grenslan neither downloads, bundles nor redistributes it. Clearcote's open build 151.0.7922.108 is BSD-3-Clause and Brave Origin 1.101.63 is MPL-2.0, free on Linux under Brave's terms; RETRIEVAL-VALIDATION §37.3 records their licenses for the R-G23 tests (`docker/README.md`). Their evaluation is RETRIEVAL-VALIDATION §37 and §38.
 
 ## Container security profiles
 
@@ -259,6 +267,8 @@ msgspec, markupsafe and setproctitle contain only their own code.
 
 ### Source for bundled components
 
+Decided by the maintainer on 2026-12-14: Grenslan distributes the recipe for its images (the Dockerfiles), not built images. Whoever publishes an image built from the recipe conveys the binaries in it and carries the source obligations below; the locks and fetch scripts in `packaging/` let them meet those obligations.
+
 Decided by the maintainer on 2026-11-27: each release publishes the source of every component in the bundled SearXNG as a release asset on the GitHub Releases page, next to the container image it belongs to. It stays available for as long as that image is offered. That meets the AGPL and LGPL obligations for SearXNG, libidn2, libunistring and libiconv, and it lets anyone audit, modify or rebuild any part.
 
 The source is not included in the container or committed to the repository. The basis:
@@ -291,6 +301,8 @@ Where each hash comes from:
 - The remaining native archives and the three git-sourced crates (`interprocess`, `pyo3-log`, `tls-listener`): computed from GitHub archives of their release tag or locked commit. GitHub does not guarantee that such archives stay byte-identical. If one ever changes, the fetch fails and its hash must be checked again.
 
 pip is not pinned. It comes with whichever Python creates the environment, and container packaging deals with it.
+
+The browser's Debian packages are pinned the same way, in `packaging/debian/`. `sources.lock` (generated by `lock.py sources` from `packages.lock`) pins, for each of the 75 source packages behind the 104 binary packages, its `.dsc` and every file the `.dsc` lists. Each file's SHA-256 comes from the `.dsc`'s `Checksums-Sha256`, and the `.dsc`'s own from the file served; each URL is the snapshot.debian.org address of that exact file, which keeps serving it after Debian's archive moves on. `fetch-sources.sh OUTDIR` downloads and verifies them. Verification on 2026-12-14: all 250 files (1.2 GB, most of it Chromium's source) downloaded and matched their hashes; a file whose hash differs stops the run with status 1 and is removed (`tests/unit/packaging/test_debian_locks.py`). The GPL and LGPL code among them (for example in GLib, ALSA, libmpg123 and LAME) is what makes offering this source an obligation for whoever publishes a built image.
 
 Verification on 2026-11-27:
 - All 238 archives downloaded into the three directories (102 MB native, 28 MB Python, 43 MB crates) and matched their hashes. `SHA256SUMS` rechecked clean.

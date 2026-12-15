@@ -4,14 +4,14 @@ The development and reference image runs Grenslan's service with bundled SearXNG
 
 | File | Purpose |
 |---|---|
-| `Dockerfile` | The image. The base and uv images are pinned by digest. Dependencies are installed from hash-verified locks. |
+| `Dockerfile` | The image recipe. The base and uv images are pinned by digest. Python dependencies are installed from hash-verified locks, and the browser's Debian packages at the versions `packaging/debian/packages.lock` pins. Grenslan distributes this recipe, not a built image (below, "Source and notices"). |
 | `seccomp.json` | Grenslan's seccomp profile: Docker's default, plus the namespace and mount rules that SearXNG's confinement, browser workers and their private roots need. |
 | `seccomp-docker-default.json` | Docker's default profile (moby/profiles `seccomp/v0.2.3`, Apache-2.0), which `seccomp.json` is derived from. |
 | `seccomp.py` | Regenerates `seccomp.json`. Run with `--check` to verify it is current, or with `--variant no-browser-sandbox --output PATH` to write the test-only variant. |
 | `grenslan.apparmor` | Grenslan's AppArmor profile, for hosts that enforce AppArmor. Shipped and **unverified** (below). |
 | `apparmor-template.go` | Docker's default AppArmor template (moby/profiles `apparmor/v0.2.2`, Apache-2.0), vendored unchanged; `grenslan.apparmor` is derived from it. |
 | `apparmor.py` | Regenerates `grenslan.apparmor`, refusing a template whose SHA-256 has changed. Run with `--check` to verify it is current (`scripts/check.sh` does). |
-| `Dockerfile.browser-test` | The browser images, for local use only: the `local` stage runs the service with Playwright and the headless browser (below, "Local browser image"); the default `test` stage adds the test packages for `scripts/browser-gates.sh`. Neither may be published (gap G11 in `docs/implementation/RETRIEVAL-VALIDATION.md`). |
+| `Dockerfile.browser-test` | Local images built on the release image: the `local` stage may add alternative browsers for evaluation (below, "Alternative browsers"); the default `test` stage adds the test packages for `scripts/browser-gates.sh`. Neither is to be published. |
 | `NOTICE.md` | Installed as `/usr/share/doc/grenslan/NOTICE.md`, with all third-party notices. |
 | `smoke-test.sh` | Isolation smoke test for a built image. |
 | `certificate-restart-test.sh` | Replaces the mounted certificate and restarts the container, without rebuilding the image. |
@@ -26,7 +26,9 @@ From the repository root:
 docker build -f docker/Dockerfile -t grenslan:dev .
 ```
 
-The build fetches SearXNG's pinned source and the hash-locked Python packages. It fails if the committed notices (`packaging/notices/`) no longer match the packages it installed. Compare its `notices.py check` step.
+The build fetches SearXNG's pinned source, the hash-locked Python packages and Debian's `chromium-headless-shell` with its runtime packages. It fails if the committed notices (`packaging/notices/`) no longer match the packages it installed (its `notices.py check` step), if the installed Debian packages differ from `packaging/debian/packages.lock` or lack their copyright files, or if the browser executable's SHA-256 is not the one `src/grenslan/browser/browser.manifest.json` pins.
+
+Debian replaces the pinned packages when it publishes a security update, and the build then fails until the pins are updated: the version in `docker/Dockerfile`, the hash in the browser manifest and the two locks, which `packaging/debian/lock.py` regenerates (`docs/implementation/DEPENDENCIES.md`, "Browser").
 
 ## Run
 
@@ -90,28 +92,28 @@ Until it is verified, these options remain on such hosts:
 
 Hosts with `user.max_user_namespaces=0` fail closed the same way.
 
-## Local browser image
+## Browser
 
-`grenslan:dev` has no browser, so `web_open` renders, `route: auto` escalations and the browser session tools are unavailable in it. To use them on your own machine, build the `local` stage of `Dockerfile.browser-test` on top of it:
+The image includes the browser the browser provider runs: Debian's `chromium-headless-shell`, driven by Playwright, in a confined worker per session. Without a `browser` provider enabled, `web_open` renders, `route: auto` escalations and the browser session tools are unavailable.
+
+### Alternative browsers
+
+The `local` stage of `Dockerfile.browser-test`, built on the release image, can install alternative Chromium-family browsers for evaluation, through two build arguments that are off by default:
 
 ```sh
 docker build -f docker/Dockerfile -t grenslan:dev .
 docker build -f docker/Dockerfile.browser-test --target local \
-  --build-arg BASE_IMAGE=grenslan:dev -t grenslan:local-browser .
+  --build-arg BASE_IMAGE=grenslan:dev --build-arg INSTALL_CLEARCOTE=1 -t grenslan:local-browser .
 ```
-
-It adds the `browser` extra (Playwright for Python) from the hash-verified lock and Playwright's pinned Chrome Headless Shell, whose SHA-256 the build checks, with Chromium's Debian runtime libraries. It runs `grenslan serve` like `grenslan:dev`.
-
-Two build arguments, off by default, also install alternative Chromium-family browsers for evaluation. The service does not use them yet.
 
 - `--build-arg INSTALL_CLEARCOTE=1`: Clearcote's open build (151.0.7922.108), downloaded from its GitHub release. The build checks the archive's and the `chrome` executable's SHA-256 against the release's GPG-signed `SHA256SUMS.txt`. It is installed under `/opt/alternative-browsers/clearcote`.
 - `--build-arg INSTALL_BRAVE_ORIGIN=1`: Brave Origin (`brave-origin` 1.101.63), from Brave's apt repository. The build checks the repository keyring's and the package's SHA-256. It is installed under `/opt/brave.com/brave-origin`. Brave Origin is free on Linux under Brave's terms, which the operator accepts by choosing to install it.
 
-The same never-publish rule applies to an image built with either argument.
+An operator selects one with the browser provider's `adapter_settings` (SERVICE-CONFIGURATION.md §7c-1a). **Do not publish or distribute an image built with either argument:** its notices do not cover the alternatives, and Grenslan does not redistribute them.
 
-**Never publish or distribute this image** (push it to a registry, export it for others, or base a distributed image on it). The browser binary and its Debian packages are not cleared for redistribution until the review in gap G11 (`docs/implementation/RETRIEVAL-VALIDATION.md` §5) is resolved, and the image's notices do not cover them.
+### Running with the browser
 
-Run it as above, with a larger `/tmp` and shared memory for the browser:
+Run the image as above, with a larger `/tmp` and shared memory for the browser:
 
 ```sh
 docker run -d --name grenslan \
@@ -121,7 +123,7 @@ docker run -d --name grenslan \
   -v /path/to/config:/etc/grenslan:ro \
   -v /path/to/tls:/run/secrets:ro \
   -p 127.0.0.1:8443:8443 \
-  grenslan:local-browser
+  grenslan:dev
 ```
 
 - **Seccomp profile:** required. Without it Chromium's sandbox cannot be built and the browser provider is unavailable; it never runs unsandboxed. The AppArmor caveats above apply to browser workers too.
@@ -317,4 +319,4 @@ The test shows that persistent configuration lives only in what the operator mou
 
 Grenslan's license and every third-party notice are in `/usr/share/doc/grenslan/`. `NOTICE.md` there gives the layout. SearXNG's complete source is in `/opt/grenslan/searxng/src`.
 
-This image is built locally from the repository. When a built image is distributed, its distributor must also make the source of the bundled components available (see the README's License section and `docs/implementation/DEPENDENCIES.md`). `packaging/searxng/fetch-sources.sh` assembles it.
+Grenslan distributes this recipe, not a built image. An image built from it may be published by whoever builds it, and whoever publishes it conveys every bundled component, the browser's Debian packages included, and must make their source available (see the README's License section and `docs/implementation/DEPENDENCIES.md`, "Source for bundled components"). `packaging/searxng/fetch-sources.sh` assembles SearXNG's, and `packaging/debian/fetch-sources.sh` the Debian packages', each verified against pinned hashes.

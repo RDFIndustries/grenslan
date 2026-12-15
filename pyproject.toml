@@ -32,11 +32,10 @@ dependencies = [
     "cryptography==50.0.2",
     # DNS messages for the AD-434 resolver; ISC, no dependencies. No extras: DoH runs over Grenslan's own client.
     "dnspython==2.9.2",
+    # Drives the browser worker's Chromium (PC-026). Its driver bundles Node.js; the release image installs no
+    # Playwright browser download but Debian's chromium-headless-shell (docs/implementation/DEPENDENCIES.md).
+    "playwright==1.65.2",
 ]
-
-[project.optional-dependencies]
-# Optional until the browser-binary redistribution review (G11) is resolved.
-browser = ["playwright==1.65.2"]
 
 [project.scripts]
 grenslan = "grenslan.cli:main"

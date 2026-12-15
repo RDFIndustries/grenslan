@@ -50,6 +50,10 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 HERE = Path(__file__).resolve().parent
 LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|COPYRIGHT|UNLICENSE)([-._].*)?$", re.IGNORECASE)
+# Notices a wheel carries inside its package for code it bundles, such as Playwright's Node.js runtime and
+# JavaScript bundles: license files, ``*.LICENSE`` files beside a bundle, and third-party notice files.
+BUNDLED_NOTICE = re.compile(r"(\.LICEN[CS]E$|^THIRD[-_]?PARTY[-_]?NOTICES(\.[a-z]+)?$)", re.IGNORECASE)
+ELF_MAGIC = b"\x7fELF"
 GIT_VCS = re.compile(r"^git\+https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?@([0-9a-f]{40})$")
 CRATES_HEADER = (
     "Notices for the Rust crates compiled into Python wheels in Grenslan's container.\n"
@@ -93,6 +97,7 @@ class Dist:
     version: str
     path: Path
     compiled: bool
+    record: list[str] = field(default_factory=list)
     crates: list[Crate] = field(default_factory=list)
 
     @property
@@ -176,10 +181,11 @@ def installed(site_packages: Path) -> list[Dist]:
     dists = []
     for dist_info in sorted(site_packages.glob("*.dist-info")):
         name, version = _metadata(dist_info)
-        record = (dist_info / "RECORD").read_text(encoding="utf-8")
-        paths = [line.split(",", 1)[0] for line in record.splitlines()]
-        compiled = any(re.search(r"\.so(\.[0-9.]+)?$", path) for path in paths)
-        dist = Dist(name, version, dist_info, compiled)
+        paths = _record(dist_info)
+        compiled = any(re.search(r"\.so(\.[0-9.]+)?$", path) for path in paths) or any(
+            _is_elf(site_packages / path) for path in paths
+        )
+        dist = Dist(name, version, dist_info, compiled, paths)
         for sbom in sorted((dist_info / "sboms").glob("*.json")):
             for component in json.loads(sbom.read_text(encoding="utf-8")).get("components", []):
                 if (crate := _crate(component)) is not None:
@@ -188,8 +194,33 @@ def installed(site_packages: Path) -> list[Dist]:
     return dists
 
 
+def _record(dist_info: Path) -> list[str]:
+    """The paths a wheel installed, relative to its site-packages, without those that lie outside it."""
+    record = (dist_info / "RECORD").read_text(encoding="utf-8")
+    paths = [line.split(",", 1)[0] for line in record.splitlines() if line.strip()]
+    return [path for path in paths if ".." not in PurePosixPath(path).parts]
+
+
+def _is_elf(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            return handle.read(4) == ELF_MAGIC
+    except FileNotFoundError, IsADirectoryError:
+        return False
+
+
 def license_files(dist: Dist) -> list[Path]:
-    return sorted(p for p in dist.path.rglob("*") if p.is_file() and LICENSE_FILE.match(p.name))
+    """The wheel's license files: all in its dist-info, and the notices it bundles in its package."""
+    in_dist_info = [p for p in dist.path.rglob("*") if p.is_file() and LICENSE_FILE.match(p.name)]
+    site_packages = dist.path.parent
+    bundled = [
+        site_packages / path
+        for path in dist.record
+        if not path.startswith(f"{dist.path.name}/")
+        and (LICENSE_FILE.match(PurePosixPath(path).name) or BUNDLED_NOTICE.search(PurePosixPath(path).name))
+        and (site_packages / path).is_file()
+    ]
+    return sorted(in_dist_info + bundled)
 
 
 # check
@@ -258,7 +289,8 @@ def copy_python(site_packages: Path, output: Path) -> int:
             raise NoticeError(f"{dist.pin}: no license file")
         target = output / f"{normalize(dist.name)}-{dist.version}"
         for file in files:
-            destination = target / file.relative_to(dist.path)
+            base = dist.path if file.is_relative_to(dist.path) else dist.path.parent
+            destination = target / file.relative_to(base)
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(file, destination)
         count += 1

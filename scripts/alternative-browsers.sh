@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Evaluates the alternative Chromium-family browsers (Clearcote's open build and
-# Brave Origin) in the confined browser worker, alongside Playwright's pinned
-# headless shell as the control (docs/implementation/RETRIEVAL-VALIDATION.md §37).
+# Brave Origin) in the confined browser worker, alongside Debian's headless
+# shell from the release image as the control (docs/implementation/RETRIEVAL-VALIDATION.md §37).
 #
 # Builds grenslan:gate and the browser test image with both alternatives
 # (grenslan:browser-alt, local use only; never publish it), then runs the

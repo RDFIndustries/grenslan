@@ -67,7 +67,7 @@ def test_every_problem_is_reported() -> None:
     ]
 
 
-SHELL = "/opt/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell"
+SHELL = "/usr/lib/chromium/chromium-headless-shell"
 
 
 def add_process(proc: Path, pid: int, arguments: list[str], *, group: int, nspid: str, filters: int) -> None:

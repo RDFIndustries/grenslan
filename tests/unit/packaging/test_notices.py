@@ -117,6 +117,44 @@ def test_compiled_code_not_listed_anywhere_is_reported(tmp_path: Path, site: Pat
     ]
 
 
+def test_an_elf_executable_makes_a_wheel_compiled(tmp_path: Path, site: Path) -> None:
+    info = dist(site, "driven", "1.0")
+    (site / "driven" / "driver").mkdir(parents=True)
+    (site / "driven" / "driver" / "node").write_bytes(b"\x7fELF\x02\x01\x01" + bytes(64))
+    (site / "driven" / "driver" / "cli.js").write_text("// script\n", encoding="utf-8")
+    with (info / "RECORD").open("a", encoding="utf-8") as record:
+        record.write("driven/driver/node,,\ndriven/driver/cli.js,,\n")
+    assert notices.check([site], notices_dir(tmp_path, "")) == [
+        "driven==1.0: compiled code not accounted for in native.lock or an SBOM"
+    ]
+
+
+def test_license_files_inside_a_wheel_s_package_are_copied(tmp_path: Path, site: Path) -> None:
+    info = dist(site, "driven", "1.0")
+    driver = site / "driven" / "driver"
+    (driver / "package" / "lib").mkdir(parents=True)
+    (driver / "LICENSE").write_text("node\n", encoding="utf-8")
+    (driver / "package" / "ThirdPartyNotices.txt").write_text("notices\n", encoding="utf-8")
+    (driver / "package" / "lib" / "bundle.js.LICENSE").write_text("bundle\n", encoding="utf-8")
+    (driver / "package" / "lib" / "bundle.js").write_text("// code\n", encoding="utf-8")
+    with (info / "RECORD").open("a", encoding="utf-8") as record:
+        for path in (
+            "LICENSE",
+            "package/ThirdPartyNotices.txt",
+            "package/lib/bundle.js.LICENSE",
+            "package/lib/bundle.js",
+        ):
+            record.write(f"driven/driver/{path},,\n")
+    notices.copy_python(site, tmp_path / "out")
+    copied = sorted(p.relative_to(tmp_path / "out").as_posix() for p in (tmp_path / "out").rglob("*") if p.is_file())
+    assert copied == [
+        "driven-1.0/driven/driver/LICENSE",
+        "driven-1.0/driven/driver/package/ThirdPartyNotices.txt",
+        "driven-1.0/driven/driver/package/lib/bundle.js.LICENSE",
+        "driven-1.0/licenses/LICENSE",
+    ]
+
+
 def test_a_version_change_of_an_embedding_wheel_is_reported(tmp_path: Path, site: Path) -> None:
     dist(site, "wrapz", "2.1", compiled=True)
     problems = notices.check([site], notices_dir(tmp_path, NATIVE, members={"libz-1.0.tar.gz": ["LICENSE"]}))

@@ -59,7 +59,7 @@ curl --cacert ca.pem https://grenslan.example:8443/api/v1/tools/web_search \
 
 MCP clients connect to `https://grenslan.example:8443/mcp` with the same bearer token.
 
-`grenslan:dev` has no browser. To render pages and use the browser tools on your own machine, build the local browser image that [`docker/README.md`](docker/README.md#local-browser-image) describes; it must not be published.
+The image includes Debian's Chromium headless shell for page rendering and the browser tools; enable a `browser` provider to use them ([`docker/README.md`](docker/README.md#browser)).
 
 ### Client requirements
 
@@ -134,9 +134,9 @@ The baseline defines 139 acceptance criteria. Conformance is established only th
 
 Original Grenslan code is licensed under the [Apache License, Version 2.0](LICENSE).
 
-Third-party components retain their respective licenses. The bundled SearXNG component is licensed under AGPL-3.0-or-later and runs as a separate, confined process through its service interface. The repository contains no third-party binaries: `packaging/searxng/install.sh` fetches SearXNG's pinned source and hash-locked dependencies at install time. The [dependency inventory](docs/implementation/DEPENDENCIES.md) lists every component and the libraries compiled into its wheels, with their licenses.
+Third-party components retain their respective licenses. The bundled SearXNG component is licensed under AGPL-3.0-or-later and runs as a separate, confined process through its service interface. The repository contains no third-party binaries: `packaging/searxng/install.sh` fetches SearXNG's pinned source and hash-locked dependencies at install time, and the image recipe installs the browser, Debian's `chromium-headless-shell`, with its Debian packages at pinned versions. The [dependency inventory](docs/implementation/DEPENDENCIES.md) lists every component and the libraries compiled into its wheels, with their licenses.
 
-Source for the bundled components is published with each release on the [GitHub Releases page](https://github.com/RDFIndustries/grenslan/releases), next to the container image it belongs to, and stays available for as long as that image is offered. It covers SearXNG, every Python package and Rust crate in its environment, and every native library compiled into them. SearXNG is AGPL-3.0, and some of those libraries are LGPL (libidn2, libunistring, GNU libiconv). The image also carries an unmodified copy of the ClearURLs tracking-parameter rules, which are LGPL-3.0; the dependency inventory records the commit and hash. Their licenses require that anyone who receives the binaries can obtain the corresponding source, and it also lets you audit, modify or rebuild any part. The container itself carries the license texts and notices, and says where this source is. To assemble the same source set yourself, run `packaging/searxng/fetch-sources.sh OUTDIR`.
+Grenslan distributes the container image's recipe (`docker/Dockerfile`), not a built image. Whoever publishes an image built from it conveys the bundled components and must offer their source with it: SearXNG, every Python package and Rust crate in its environment, every native library compiled into them, and the browser's Debian packages, several of them GPL or LGPL. SearXNG is AGPL-3.0, and some of those libraries are LGPL (libidn2, libunistring, GNU libiconv). The image also carries an unmodified copy of the ClearURLs tracking-parameter rules, which are LGPL-3.0; the dependency inventory records the commit and hash. Their licenses require that anyone who receives the binaries can obtain the corresponding source, and it also lets you audit, modify or rebuild any part. The container itself carries the license texts and notices, and says where this source is. To assemble it, run `packaging/searxng/fetch-sources.sh OUTDIR` and `packaging/debian/fetch-sources.sh OUTDIR`; both verify every file against a pinned SHA-256.
 
 ### Data provider notices
 

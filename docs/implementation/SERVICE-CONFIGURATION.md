@@ -261,7 +261,7 @@ The second rule means the artifact root must not be shared between service proce
 
 These settings are in a browser provider's `browser` block of the provider file, beside `limits.max_download_bytes`.
 
-A browser provider needs an image with Playwright and a browser. The release image (`docker/Dockerfile`) has neither, so there the browser provider is unavailable, and with it `browser_render`, `route: auto` escalation and the browser session tools. The local browser image (`docker/README.md`, "Local browser image") has both; it may be used only on the operator's own machine and never published, until the redistribution review of the browser (gap G11, `RETRIEVAL-VALIDATION.md` §5) is resolved.
+A browser provider needs Playwright and the browser the browser manifest pins. The release image (`docker/Dockerfile`) has both: Debian's `chromium-headless-shell`, launched as `/usr/lib/chromium/chromium-headless-shell`. Elsewhere, without that file at its pinned SHA-256, enabling the provider fails registration, and `browser_render`, `route: auto` escalation and the browser session tools are unavailable. An alternative executable is selected with `adapter_settings` (§7c-1a).
 
 | Setting | Default | Meaning |
 |---|---|---|

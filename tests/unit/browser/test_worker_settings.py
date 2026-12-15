@@ -15,8 +15,10 @@ from pathlib import Path
 import pytest
 from outbound_fixtures import StaticResolver
 
+from grenslan.browser import worker as worker_module
 from grenslan.browser.sandbox import BROWSER_EXECUTABLE
 from grenslan.browser.worker import (
+    DEFAULT_EXECUTABLE,
     BrowserWorker,
     BrowserWorkerUnavailable,
     WorkerSettings,
@@ -34,6 +36,10 @@ def worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local_data_bytes: in
     browsers = tmp_path / "browsers"
     browsers.mkdir(exist_ok=True)
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(browsers))
+    # A stand-in for the headless shell, which this host does not install.
+    shell = browsers / "chromium-headless-shell"
+    shell.write_bytes(b"")
+    monkeypatch.setattr(worker_module, "DEFAULT_EXECUTABLE", shell)
     return BrowserWorker(
         WorkerSettings(trust_anchors=(), runtime_parent=tmp_path, local_data_bytes=local_data_bytes),
         POLICY,
@@ -125,10 +131,16 @@ def launch_options(subject: BrowserWorker) -> dict[str, object]:
     return subject._launch_options(time.monotonic() + 30)
 
 
-def test_default_settings_launch_the_pinned_shell_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_default_settings_launch_the_manifest_s_headless_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     options_ = launch_options(alternative(tmp_path, monkeypatch))
-    assert "executablePath" not in options_
+    assert options_["executablePath"] == "/usr/lib/chromium/chromium-headless-shell"
     assert options_["args"] == FIXED_ARGUMENTS
+
+
+def test_without_a_configured_executable_the_manifest_s_is_launched() -> None:
+    settings = WorkerSettings(trust_anchors=())
+    assert settings.launch_executable() == DEFAULT_EXECUTABLE == Path("/usr/lib/chromium/chromium-headless-shell")
+    assert settings.browser_executable_name() == "chromium-headless-shell"
 
 
 def test_an_executable_is_passed_and_its_directory_bound_read_only(
