@@ -11,13 +11,18 @@ as a child. The command's only route off the host is therefore the proxy.
 The launcher exits with the child's status, and passes SIGTERM and SIGINT to
 it.
 
+Without ``--relay-port`` and ``--egress-socket`` (they go together) no relay
+runs: the command has loopback only and no route off the host at all, as a
+parser worker needs.
+
 Two options serve workers that need more than an outbound route.
 ``--control-socket`` with ``--control-port`` adds one inbound channel: an
 owner-only Unix socket, created in the caller's filesystem view (under
 ``--private-root``, after the pivot, at a bound path the caller also sees),
 each of whose connections is relayed to ``127.0.0.1:<control port>`` inside
-the namespaces and to nothing else. ``--rlimit-data`` sets the data-segment limit in the
-process that starts the command, so the command inherits it. The command
+the namespaces and to nothing else. ``--rlimit-data`` sets the data-segment
+limit, and ``--rlimit-cpu`` the CPU-time limit in seconds, in the process that
+starts the command, so the command inherits them. The command
 stays in the launcher's process group, so a caller that signals the
 launcher's group reaches every descendant that stays in it. Without
 ``--private-root``, a descendant that starts a process group of its own must
@@ -433,15 +438,23 @@ async def _start_control_server(path: str, port: int) -> asyncio.Server:
     return server
 
 
-async def _start_servers(relay_port: int, egress: str, control: tuple[str, int] | None) -> list[asyncio.Server]:
-    relay = await asyncio.start_server(lambda r, w: _relay_connection(egress, r, w), host="127.0.0.1", port=relay_port)
-    servers = [relay]
+# The egress relay's loopback port and the egress proxy's socket, or None for a command with no network at all.
+type Relay = tuple[int, str] | None
+
+
+async def _start_servers(relay: Relay, control: tuple[str, int] | None) -> list[asyncio.Server]:
+    servers: list[asyncio.Server] = []
+    if relay is not None:
+        port, egress = relay
+        servers.append(
+            await asyncio.start_server(lambda r, w: _relay_connection(egress, r, w), host="127.0.0.1", port=port)
+        )
     if control:
         servers.append(await _start_control_server(*control))
     return servers
 
 
-async def _run(command: Sequence[str], relay_port: int, egress: str, control: tuple[str, int] | None = None) -> int:
+async def _run(command: Sequence[str], relay: Relay, control: tuple[str, int] | None = None) -> int:
     """Serve the relays and run the command; return its status.
 
     SIGTERM and SIGINT are passed to the command. When the process that
@@ -454,7 +467,7 @@ async def _run(command: Sequence[str], relay_port: int, egress: str, control: tu
     exits, so the launcher acts on it only once its parent has changed.
     """
     parent = os.getppid()
-    servers = await _start_servers(relay_port, egress, control)
+    servers = await _start_servers(relay, control)
     child = await asyncio.create_subprocess_exec(*command)
     loop = asyncio.get_running_loop()
 
@@ -484,9 +497,7 @@ async def _run(command: Sequence[str], relay_port: int, egress: str, control: tu
             server.close()
 
 
-async def _run_as_init(
-    command: Sequence[str], relay_port: int, egress: str, control: tuple[str, int] | None = None
-) -> int:
+async def _run_as_init(command: Sequence[str], relay: Relay, control: tuple[str, int] | None = None) -> int:
     """Serve the relays and run the command as the PID namespace's init; return the command's status.
 
     Every orphan in the namespace becomes this process's child, so it reaps
@@ -496,7 +507,7 @@ async def _run_as_init(
     only the signals it handles, apart from SIGKILL and SIGSTOP sent from
     outside the namespace).
     """
-    servers = await _start_servers(relay_port, egress, control)
+    servers = await _start_servers(relay, control)
     loop = asyncio.get_running_loop()
     exited: asyncio.Future[int] = loop.create_future()
     child = 0
@@ -527,6 +538,25 @@ async def _run_as_init(
     finally:
         for server in servers:
             server.close()
+
+
+def positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
+
+
+def _relay(arguments: argparse.Namespace) -> Relay:
+    return None if arguments.relay_port is None else (arguments.relay_port, arguments.egress_socket)
+
+
+def _set_limits(arguments: argparse.Namespace) -> None:
+    """Apply the resource limits the command inherits; the process applying them runs nothing heavy itself."""
+    if arguments.rlimit_data is not None:
+        resource.setrlimit(resource.RLIMIT_DATA, (arguments.rlimit_data, arguments.rlimit_data))
+    if arguments.rlimit_cpu is not None:
+        resource.setrlimit(resource.RLIMIT_CPU, (arguments.rlimit_cpu, arguments.rlimit_cpu))
 
 
 def _exit_status(status: int) -> int:
@@ -565,12 +595,9 @@ def _namespace_init(arguments: argparse.Namespace, parent_alive: int) -> int:
         os.close(parent_alive)
     if arguments.probe:
         return 0
-    if arguments.rlimit_data is not None:
-        resource.setrlimit(resource.RLIMIT_DATA, (arguments.rlimit_data, arguments.rlimit_data))
+    _set_limits(arguments)
     control = (arguments.control_socket, arguments.control_port) if arguments.control_socket else None
-    return _exit_status(
-        asyncio.run(_run_as_init(arguments.command, arguments.relay_port, arguments.egress_socket, control))
-    )
+    return _exit_status(asyncio.run(_run_as_init(arguments.command, _relay(arguments), control)))
 
 
 def _wait_for_init(init: int) -> int:
@@ -621,11 +648,14 @@ def _run_private(arguments: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m grenslan.workers.confine")
-    parser.add_argument("--relay-port", type=int, required=True)
-    parser.add_argument("--egress-socket", required=True)
+    parser.add_argument(
+        "--relay-port", type=int, help="loopback port relayed to --egress-socket; omit both for no network"
+    )
+    parser.add_argument("--egress-socket", help="the egress proxy's Unix socket")
     parser.add_argument("--control-socket", help="owner-only Unix socket relayed to --control-port inside")
     parser.add_argument("--control-port", type=int, help="loopback port inside the namespaces for --control-socket")
     parser.add_argument("--rlimit-data", type=int, help="data-segment limit in bytes, inherited by the command")
+    parser.add_argument("--rlimit-cpu", type=positive_int, help="CPU-time limit in seconds, inherited by the command")
     parser.add_argument(
         "--private-root", action="store_true", help="run the command in a private filesystem view and PID namespace"
     )
@@ -650,6 +680,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--probe", action="store_true", help="check that confinement works, then exit")
     parser.add_argument("command", nargs="*")
     arguments = parser.parse_args(argv)
+    if (arguments.relay_port is None) != (arguments.egress_socket is None):
+        parser.error("--relay-port and --egress-socket go together")
     shapes_root = (arguments.bind_ro, arguments.bind_rw, arguments.bind_rw_noexec, arguments.etc, arguments.tmpfs)
     if not arguments.private_root and any(shapes_root):
         parser.error("--bind-ro, --bind-rw, --bind-rw-noexec, --tmpfs and --etc require --private-root")
@@ -672,10 +704,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("a command is required")
     if (arguments.control_socket is None) != (arguments.control_port is None):
         parser.error("--control-socket and --control-port go together")
-    if arguments.rlimit_data is not None:
-        resource.setrlimit(resource.RLIMIT_DATA, (arguments.rlimit_data, arguments.rlimit_data))
+    _set_limits(arguments)
     control = (arguments.control_socket, arguments.control_port) if arguments.control_socket else None
-    return _exit_status(asyncio.run(_run(arguments.command, arguments.relay_port, arguments.egress_socket, control)))
+    return _exit_status(asyncio.run(_run(arguments.command, _relay(arguments), control)))
 
 
 if __name__ == "__main__":

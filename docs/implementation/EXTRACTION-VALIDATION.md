@@ -1,0 +1,85 @@
+# Extraction validation (PRP-003)
+
+This is the validation record for the structured extraction milestone (PRP-003). Each section records what one work package established, the commands run and their results. Gate evidence is mapped to the extraction gates E-G01 to E-G08 (PRP-003 §7).
+
+## 1. Preflight: parsers and dependencies (E01)
+
+**Authority:** AD-382, AD-389, AD-403; PC-052, PC-054; PRP-003 §4.
+
+### 1.1 Selected parsers
+
+Resolved from PyPI on 2026-12-15 for Python 3.15 and locked in `uv.lock`.
+
+| Package | Version | License | Role |
+|---|---|---|---|
+| trafilatura | 2.4.0 | Apache-2.0 | Reference HTML extractor (AD-382): main content, headings, links, lists, tables, code and metadata |
+| lxml | 6.1.3 | BSD-3-Clause (compiled libraries: MIT, Zlib, LGPL-2.1-or-later for GNU libiconv) | DOM parsing for Trafilatura and structural HTML; pinned to the version bundled SearXNG uses |
+| courlan | 1.5.0 | Apache-2.0 | Trafilatura: URL normalization of extracted links |
+| htmldate | 1.11.0 | Apache-2.0 | Trafilatura: publication date metadata |
+| dateparser | 1.5.1 | BSD-3-Clause | htmldate: date parsing |
+| regex | 2026.12.10 | Apache-2.0 AND CNRI-Python | dateparser: regular expressions (compiled, own code) |
+| pytz, tzlocal | 2026.6, 5.4.5 | MIT | dateparser: time zones |
+| charset-normalizer | 3.5.3 | MIT | Trafilatura: encoding detection (compiled, own code) |
+| urllib3, certifi | 2.8.1, 2026.11.20 | MIT, MPL-2.0 | Trafilatura's fetching, which Grenslan never uses: the worker gives Trafilatura bytes and has no network |
+| defusedxml | 0.7.1 | PSF | Restricted XML parsing (E02) |
+| markdown-it-py, mdurl | 4.3.0, 0.1.2 | MIT | Markdown structure (E02) |
+
+jusText is no longer a dependency of Trafilatura 2.x and is not installed. The notices check (`packaging/notices/notices.py check`) passes for the runtime environment with `regex` and `charset-normalizer` recorded as wheels with only their own compiled code; `lxml`'s compiled libraries were already recorded for SearXNG's identical wheel. `DEPENDENCIES.md` records the packages and the LGPL obligation for GNU libiconv.
+
+### 1.2 Parser worker measurements
+
+Measured on 2026-12-15 on the WSL2 x86-64 host (16 CPUs, kernel 6.18.58.1-microsoft-standard-WSL2, Python 3.15.2), on an idle CPU (`vmstat` 95–97 % idle), 20 runs each through `grenslan.extraction.worker.run_extraction` with the golden article fixture (`tests/unit/extraction/pages/golden-article.html`, 2.9 KB):
+
+| Run | Median | p95 |
+|---|---|---|
+| Worker start and an immediate `unsupported` reply (confinement, interpreter and host import) | 0.119 s | 0.129 s |
+| HTML extraction through Trafilatura, end to end | 0.298 s | 0.328 s |
+
+The largest resident set of any worker process was 54 MiB. Confinement alone (the launcher running `/bin/true` in the same private root) takes about 0.1 s.
+
+A first measurement gave 1.07 s per start: the host imported `jsonschema` through the reply validator, and building its URI grammar alone took 0.9 s. The validator now lives in `grenslan.extraction.replies`, which only the service imports, and a test checks that the host never loads `jsonschema`.
+
+Defaults chosen from these figures, for the example in `SERVICE-CONFIGURATION.md` §7e: 512 MiB of data segment (about ten times the measured peak), 20 s of CPU and four concurrent workers. A worker runs once per capture; later reads use the stored result, so its start-up cost is not paid per read.
+
+## 2. The confined parser worker (E01)
+
+**Authority:** AD-382, AD-389, AD-402–403, AD-437; PC-009, PC-039, PC-052, PC-054–058, PC-060; TC-034. **Gates:** E-G08 (confinement and hostile input), E-G03 (HTML portion).
+
+### 2.1 What was built
+
+- **No-network confinement.** `grenslan.workers.confine` runs a command without `--relay-port` and `--egress-socket` (they now go together): loopback only, no relay, no route off the host. `--rlimit-cpu` sets a CPU-time limit the command inherits, as `--rlimit-data` sets the data segment.
+- **Parser worker.** `grenslan.extraction.worker.run_extraction` starts `python -I -m grenslan.extraction.host` for each extraction under that launcher, with a private read-only root (system libraries, the Python environment and Grenslan only; `ld.so.cache` and `localtime` from `/etc`), no network, and the data-segment and CPU limits from the request's effective limits. The capture goes in on standard input; one reply comes back on standard output, read up to `max_output_bytes`. At the deadline, on cancellation or on oversized output the launcher's process group is killed; the PID namespace dies with its init. Its standard error is read and discarded throughout, and its `/tmp` and `/dev/shm` are 1 MiB each, so neither a chatty parser nor its temporary files can stall it or hold memory outside its limit. A host that cannot be confined (status 70) raises `ExtractionUnavailable`; nothing is ever parsed in the service.
+- **Re-validation.** `grenslan.extraction.replies.parse_reply` accepts only a closed shape: every field known, every string and list bounded, nesting checked before parsing, no integer longer than Python converts, and no C0 or C1 controls, unpaired surrogates or bidirectional overrides. Anything else is a protocol failure of that request. The worker removes the same characters from what it extracts, so an ordinary page never produces a refused reply.
+- **HTML through Trafilatura.** `grenslan.extraction.html` gives Trafilatura the bytes, never a URL, and reads its XML output for metadata, headings (with levels) and links of the main content; boilerplate such as navigation and footers is left out. Values are cut to the protocol's bounds in the worker, and checked again in the service.
+- **Provider.** `native-text` (family `content`) implements `InspectProcessor` for HTML, registered in `providers/builtin.py` with its manifest. Input is bounded before a worker starts; `max_concurrency` workers run at once. A slot is waited for only until the deadline or cancellation. A reply cut at `max_items` or a value bound is `partial` with a `resource_limit` issue and incomplete coverage. A capture that cannot be read is `internal_error`; a worker that cannot be started (for example `EAGAIN`) is `provider_unavailable`. Each worker failure maps to one issue: worker reports `malformed` → `extraction_failed`, `unsupported` → `unsupported_capability`, `limit` → `resource_limit`; timeout → `timed_out`/`timeout`; cancellation → `cancelled`; oversized output and CPU limit → `resource_limit`; crash and refused reply → `extraction_failed`; unconfinable host → `provider_unavailable`.
+- **Contract types.** The adopted processor declarations (ContentRequest, Inspection, ReadRequest/Result, FindRequest/Result and their parts, and the Inspect, Read and Find processor protocols) are mirrored in `providers/contract.py`; the conformance test checks them against `PROVIDER_INTERFACES.py`. No contract was changed.
+
+### 2.2 Tests
+
+| Test file | Gate | What it shows |
+|---|---|---|
+| `tests/unit/workers/test_confine_isolated.py` | E-G08 | Without a relay only loopback exists and nothing listens; the relay options go together; the CPU limit stops a spinning command, with and without a private root |
+| `tests/unit/extraction/test_extraction_protocol.py` | E-G08 | Request framing and its bounds; replies with unknown keys, overlong fields, too many items, the wrong version, non-JSON, deep nesting, bad heading levels, control characters, unpaired surrogates, bidirectional overrides, a 5000-digit integer, negative counts or a missing truncation flag are refused |
+| `tests/unit/extraction/test_html.py` | E-G03 | The golden article's metadata, headings and links; boilerplate links left out; empty and binary input `unsupported`; Latin-1 without a declared charset extracted; items and strings bounded; control characters removed; the host round trip, an unknown format, the nesting limit not applied to Python's stack, no `jsonschema` in the worker, a reply cut at the item or length bound marked truncated, and bidirectional and C1 controls removed |
+| `tests/integration/extraction/test_parser_worker.py` | E-G08 | Through the real confinement: the golden page; no network (TCP refused or unreachable, a service socket absent); no service files, secrets, SSH keys, Docker socket or `/etc/shadow`; crash, hang, CPU spin, memory blow-up, output flood, partial output then hang, and a malformed reply each end one request with its code and leave no process; cancellation; a good extraction completes beside a hanging one; oversized input refused before start; an unconfinable host, or one that cannot start a process, raises `ExtractionUnavailable`; 1.2 MB on standard error does not stall a worker; `/tmp` and `/dev/shm` refuse an 8 MiB file |
+| `tests/unit/extraction/test_native_text_provider.py` | E-G08, E-G03 | Registration and declaration; network settings refused; the golden page inspected through the worker; oversized input refused without a worker; concurrency bounded, and a queued request ends at its deadline or on cancellation; a truncated reply is partial; an unreadable capture is a result; each failure mapped to its issue |
+
+Command: `uv run --locked pytest tests/unit/workers tests/unit/extraction tests/integration/extraction tests/unit/providers -q --run-slow`. Results of the full run are in §2.4.
+
+### 2.3 Limitations
+
+- Only HTML is processed; the other native formats are E02.
+- Relative links are reported as written; resolution against the capture's final URL comes with `web_links` (E04).
+- The provider reports itself ready without probing confinement at startup; on a host that cannot confine the worker every extraction answers `provider_unavailable`.
+- AppArmor hosts remain unverified, as for the browser worker.
+
+### 2.4 Results
+
+On the WSL2 x86-64 host (Python 3.15.2), 2026-12-15:
+
+- `uv run --locked pytest tests/unit/workers tests/unit/extraction tests/integration/extraction -q --run-slow`: all passed (132).
+- `scripts/check.sh --run-slow` on the final branch: ruff, mypy, the notices check and the suite pass: 5182 passed, 318 skipped. The skips are browser tests that need the release image's browser (`scripts/browser-gates.sh`) and hosts or tools absent here; none of them is an extraction test.
+- `tests/integration/gates/test_clean_environment.py --run-slow`: 2 passed, after the new locked wheels were in uv's cache. Before that the gate reported BLOCKED, because `regex` could not be installed offline.
+- A whole-branch review found no critical issues. Its seven fixed findings are covered by the tests in §2.2: replies with oversized integers or unsafe characters, truncation reported as partial, slot waits bounded by the deadline and cancellation, read and start failures as results, standard error drained, and 1 MiB temporary directories.
+
+E-G08 and the HTML part of E-G03 are exercised by these tests, but the gates are not yet demonstrated: PRP-003 §7 runs them at E05, over every format.

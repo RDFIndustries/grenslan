@@ -291,6 +291,22 @@ class Region:
 
 
 @dataclass(frozen=True, slots=True)
+class Selection:
+    pages: tuple[int, ...] = ()
+    section: str | None = None
+    heading: str | None = None
+    paragraphs: Range | None = None
+    sheet: str | None = None
+    cells: str | None = None
+    slides: tuple[int, ...] = ()
+    path: str | None = None
+    records: Range | None = None
+    region: Region | None = None
+    frames: tuple[int, ...] = ()
+    character_range: Range | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Locator:
     type: Literal[
         "page",
@@ -323,6 +339,14 @@ class Locator:
 
 
 @dataclass(frozen=True, slots=True)
+class Coverage:
+    complete: bool
+    inspected: tuple[Locator, ...] = ()
+    omitted: tuple[Locator, ...] = ()
+    description: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Heading:
     title: str
     locator: Locator
@@ -351,6 +375,27 @@ class Metadata:
     page_count: int | None = None
     sheet_count: int | None = None
     slide_count: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Processing:
+    method: str
+    kind: Literal["deterministic", "ocr", "generated", "source_supplied"]
+    implementation_id: Identifier
+    model: str | None = None
+    model_version: str | None = None
+    material_configuration: ScalarFields = ()
+    target_language: str | None = None
+    model_assisted: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Passage:
+    locator: Locator
+    processing: Processing
+    text: str | None = None
+    staged: StagedResource | None = None
+    token_estimate: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -861,3 +906,119 @@ class BrowserController(Protocol):
         self, request: ScreenshotRequest, context: ProviderExecutionContext
     ) -> ProviderResult[Screenshot]: ...
     async def detach(self, session: Identifier, context: ProviderExecutionContext) -> ProviderResult[None]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ContentRequest:
+    resource: InputResource
+    selection: Selection | None = None
+    method: Method = "auto"
+    continuation: Identifier | None = None
+    max_items: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StructureNode:
+    type: Literal[
+        "page",
+        "bookmark",
+        "section",
+        "heading",
+        "paragraph",
+        "table",
+        "sheet",
+        "named_range",
+        "slide",
+        "note",
+        "object",
+        "column",
+        "record",
+        "path",
+        "code",
+        "link",
+    ]
+    locator: Locator
+    label: str | None = None
+    count: int | None = None
+    value_type: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ImageInfo:
+    width: int | None = None
+    height: int | None = None
+    color_space: str | None = None
+    transparency: bool | None = None
+    orientation: str | None = None
+    dpi_x: float | None = None
+    dpi_y: float | None = None
+    frame_count: int | None = None
+    embedded_metadata: ScalarFields = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Inspection:
+    detected_format: Format | None
+    metadata: Metadata
+    coverage: Coverage
+    structure: tuple[StructureNode, ...] = ()
+    image: ImageInfo | None = None
+    continuation: Identifier | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReadRequest:
+    content: ContentRequest
+    representation: Literal["original", "text", "structured", "image", "html", "metadata"]
+    max_chars: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReadResult:
+    passages: tuple[Passage, ...]
+    coverage: Coverage
+    links: tuple[Link, ...] = ()
+    continuation: Identifier | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FindRequest:
+    content: ContentRequest
+    query: str
+    case_sensitive: bool
+    match_mode: Literal["literal", "regex"]
+    max_matches: int
+    context_chars: int
+
+
+@dataclass(frozen=True, slots=True)
+class Match:
+    text: str
+    locator: Locator
+    context_before: str | None = None
+    context_after: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FindResult:
+    matches: tuple[Match, ...]
+    coverage: Coverage
+    continuation: Identifier | None = None
+
+
+# Optional execution subprotocols: a provider implements only declared operations.
+class ContentProcessor(Provider, Protocol): ...
+
+
+class InspectProcessor(ContentProcessor, Protocol):
+    async def inspect(
+        self, request: ContentRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[Inspection]: ...
+
+
+class ReadProcessor(ContentProcessor, Protocol):
+    async def read(self, request: ReadRequest, context: ProviderExecutionContext) -> ProviderResult[ReadResult]: ...
+
+
+class FindProcessor(ContentProcessor, Protocol):
+    async def find(self, request: FindRequest, context: ProviderExecutionContext) -> ProviderResult[FindResult]: ...

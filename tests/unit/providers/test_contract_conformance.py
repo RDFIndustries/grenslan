@@ -23,11 +23,14 @@ RECORDS = [
     "RetrievalResult", "Link", "BrowserPersona", "BrowserProfile", "BrowserSessionRequest", "BrowserSession",
     "Navigation", "BrowserDownload", "BrowserPage", "ObservationRequest", "Element", "BrowserRepresentation",
     "Observation", "Scroll", "Click", "Fill", "Select", "Press", "InteractionRequest", "InteractionResult",
-    "ScreenshotRequest", "Screenshot", "EngineLaunch", "EngineHandle",
+    "ScreenshotRequest", "Screenshot", "EngineLaunch", "EngineHandle", "Selection", "Coverage", "Processing",
+    "Passage", "ContentRequest", "StructureNode", "ImageInfo", "Inspection", "ReadRequest", "ReadResult",
+    "FindRequest", "Match", "FindResult",
 ]  # fmt: skip
 PROTOCOLS = [
     "Cancellation", "ResourceAccess", "OriginGate", "Provider", "SearchProvider", "RetrievalProvider",
-    "BrowserProvider", "BrowserEngine", "BrowserController",
+    "BrowserProvider", "BrowserEngine", "BrowserController", "ContentProcessor", "InspectProcessor", "ReadProcessor",
+    "FindProcessor",
 ]  # fmt: skip
 ALIASES = [
     "Identifier", "Scalar", "ScalarFields", "Family", "ProviderState", "Outcome", "Format", "Category",

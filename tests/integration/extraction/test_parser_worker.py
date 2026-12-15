@@ -1,0 +1,254 @@
+"""The confined parser worker: what it can reach, and how each failure ends one request (gate E-G08).
+
+Every test starts the real launcher with no network and a private root. A host
+that refuses namespaces to an unprivileged user reports the tests as blocked.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import itertools
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+
+import pytest
+
+from grenslan.extraction import worker
+from grenslan.extraction.replies import HostFailure, HtmlFacts
+from grenslan.extraction.worker import ExtractionFailed, ExtractionUnavailable, WorkerLimits, run_extraction
+from grenslan.workers.confine import NAMESPACE_UNAVAILABLE
+
+pytestmark = pytest.mark.gate("E-G08")
+
+SUPPORT = Path(__file__).resolve().parents[2] / "support"
+PAGES = Path(__file__).resolve().parents[2] / "unit" / "extraction" / "pages"
+LIMITS = WorkerLimits(
+    memory_bytes=1 << 30, cpu_seconds=10, output_bytes=1 << 20, input_bytes=1 << 22, recursion=1000, items=1000
+)
+
+
+class Never:
+    """A cancellation that is never requested."""
+
+    def requested(self) -> bool:
+        return False
+
+    async def wait(self) -> None:
+        await asyncio.Event().wait()
+
+
+class After:
+    """A cancellation requested after a delay."""
+
+    def __init__(self, seconds: float) -> None:
+        self._event = asyncio.Event()
+        asyncio.get_running_loop().call_later(seconds, self._event.set)
+
+    def requested(self) -> bool:
+        return self._event.is_set()
+
+    async def wait(self) -> None:
+        await self._event.wait()
+
+
+@pytest.fixture(autouse=True)
+def namespaces_available() -> None:
+    probe = [sys.executable, "-m", "grenslan.workers.confine", "--private-root", "--probe"]
+    if subprocess.run(probe, capture_output=True, check=False).returncode == NAMESPACE_UNAVAILABLE:  # noqa: S603
+        pytest.skip("BLOCKED: mount and PID namespaces unavailable here")
+
+
+async def run(
+    probe: str | None,
+    body: bytes = b"<html></html>",
+    *,
+    limits: WorkerLimits = LIMITS,
+    seconds: float = 20,
+    cancellation: object | None = None,
+    **header: object,
+) -> HtmlFacts | HostFailure:
+    return await run_extraction(
+        "html",
+        body,
+        limits=limits,
+        deadline_monotonic=time.monotonic() + seconds,
+        cancellation=cancellation or Never(),  # type: ignore[arg-type]
+        host_module="extraction_hosts",
+        python_path=(str(SUPPORT),),
+        extra_header={"probe": probe, **header} if probe else header,
+    )
+
+
+def hosts_running() -> list[int]:
+    """PIDs of test hosts still running anywhere on this machine."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit():
+            try:
+                arguments = (entry / "cmdline").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if any(a == b"-m" and b == b"extraction_hosts" for a, b in itertools.pairwise(arguments)):
+                found.append(int(entry.name))
+    return found
+
+
+@pytest.fixture
+def outside() -> Iterator[Path]:
+    """A directory outside /tmp holding a secret file and a listening Unix socket."""
+    with tempfile.TemporaryDirectory(dir=Path.home(), prefix=".grenslan-parser-probe-") as directory:
+        root = Path(directory)
+        (root / "secret").write_text("secret")
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(root / "service.sock"))
+            listener.listen()
+            yield root
+
+
+async def test_golden_html_through_the_confined_worker() -> None:
+    facts = await run_extraction(
+        "html",
+        (PAGES / "golden-article.html").read_bytes(),
+        limits=LIMITS,
+        deadline_monotonic=time.monotonic() + 30,
+        cancellation=Never(),
+    )
+    assert isinstance(facts, HtmlFacts)
+    assert facts.title == "Measuring River Flow"
+    assert facts.headings[0] == (1, "Measuring River Flow")
+
+
+async def test_worker_has_no_network(outside: Path) -> None:
+    facts = await run("network", sockets=[str(outside / "service.sock")])
+    assert isinstance(facts, HtmlFacts)
+    assert facts.title == "ConnectionRefusedError OSError"
+    assert facts.description == "FileNotFoundError"
+
+
+async def test_worker_sees_no_service_files_or_sockets(outside: Path) -> None:
+    paths: Sequence[str] = [
+        str(outside / "secret"),
+        str(outside / "service.sock"),
+        str(Path(__file__).resolve().parents[3] / "pyproject.toml"),
+        "/var/run/docker.sock",
+        "/run/secrets",
+        "/etc/shadow",
+        str(Path.home() / ".ssh"),
+    ]
+    facts = await run("files", paths=list(paths))
+    assert isinstance(facts, HtmlFacts)
+    assert facts.title == "[]"
+
+
+async def test_crash_is_reported() -> None:
+    with pytest.raises(ExtractionFailed) as raised:
+        await run("crash")
+    assert raised.value.code == "crashed"
+
+
+async def test_hang_times_out() -> None:
+    started = time.monotonic()
+    with pytest.raises(ExtractionFailed) as raised:
+        await run("hang", seconds=2)
+    assert raised.value.code == "timeout"
+    assert time.monotonic() - started < 6
+    assert hosts_running() == []
+
+
+def _with(**changes: int) -> WorkerLimits:
+    return dataclasses.replace(LIMITS, **changes)
+
+
+@pytest.mark.slow
+async def test_spin_hits_the_cpu_limit() -> None:
+    with pytest.raises(ExtractionFailed) as raised:
+        await run("spin", limits=_with(cpu_seconds=1), seconds=20)
+    assert raised.value.code == "resource_limit"
+
+
+@pytest.mark.slow
+async def test_memory_blow_up_is_contained() -> None:
+    """The host allocates until the data-segment limit refuses it; the worker dies, the service does not."""
+    with pytest.raises(ExtractionFailed) as raised:
+        await run("oom", limits=_with(memory_bytes=256 << 20))
+    assert raised.value.code == "crashed"
+    assert hosts_running() == []
+
+
+async def test_flood_is_a_resource_limit() -> None:
+    with pytest.raises(ExtractionFailed) as raised:
+        await run("flood", limits=_with(output_bytes=4096), flood_bytes=1 << 20)
+    assert raised.value.code == "resource_limit"
+    assert hosts_running() == []
+
+
+async def test_output_then_hang_times_out() -> None:
+    with pytest.raises(ExtractionFailed) as raised:
+        await run("partial_hang", seconds=2)
+    assert raised.value.code == "timeout"
+
+
+async def test_malformed_reply_is_a_protocol_failure() -> None:
+    with pytest.raises(ExtractionFailed) as raised:
+        await run("garbage")
+    assert raised.value.code == "protocol"
+
+
+async def test_cancellation_leaves_no_process() -> None:
+    with pytest.raises(ExtractionFailed) as raised:
+        await run("hang", cancellation=After(1))
+    assert raised.value.code == "cancelled"
+    assert hosts_running() == []
+
+
+async def test_good_extraction_completes_beside_a_hanging_one() -> None:
+    golden = (PAGES / "golden-article.html").read_bytes()
+    hanging, good = await asyncio.gather(run("hang", seconds=4), run(None, golden), return_exceptions=True)
+    assert isinstance(hanging, ExtractionFailed)
+    assert isinstance(good, HtmlFacts)
+
+
+async def test_oversize_input_is_refused_before_starting() -> None:
+    with pytest.raises(ExtractionFailed) as raised:
+        await run(None, b"x" * 2048, limits=_with(input_bytes=1024))
+    assert raised.value.code == "resource_limit"
+
+
+async def test_confinement_refused_raises_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(worker, "LAUNCHER", "confine_refused")
+    with pytest.raises(ExtractionUnavailable):
+        await run(None)
+
+
+def test_no_host_left_behind() -> None:
+    assert hosts_running() == [], os.getpid()
+
+
+async def test_a_worker_that_cannot_start_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def refuse(*args: object, **kwargs: object) -> None:
+        raise BlockingIOError(11, "Resource temporarily unavailable")
+
+    monkeypatch.setattr("grenslan.extraction.worker.asyncio.create_subprocess_exec", refuse)
+    with pytest.raises(ExtractionUnavailable, match="could not start"):
+        await run_extraction(
+            "html", b"<p>x</p>", limits=LIMITS, deadline_monotonic=time.monotonic() + 5, cancellation=Never()
+        )
+
+
+async def test_a_worker_that_writes_much_to_stderr_still_completes() -> None:
+    result = await run("noisy", (PAGES / "golden-article.html").read_bytes())
+    assert isinstance(result, HtmlFacts)
+    assert result.title == "Measuring River Flow"
+
+
+async def test_the_worker_temporary_directories_are_small() -> None:
+    result = await run("fill_tmp")
+    assert isinstance(result, HtmlFacts)
+    assert result.title == "OSError OSError"
