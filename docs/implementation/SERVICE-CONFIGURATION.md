@@ -412,7 +412,7 @@ Limitations:
 
 ## 7e. Structured extraction: the `native-text` content provider
 
-The `native-text` implementation (family `content`) parses captured content in the native text formats (PRP-003, PC-039, PC-040). So far it inspects HTML: the metadata, headings and links of a page's main content, found by Trafilatura (AD-382). Nothing is parsed in the service process. Each extraction starts a new parser worker under the same confinement launcher as the browser worker, with no network at all (loopback only, no relay), a private read-only root that holds only the system libraries, the Python environment and Grenslan itself, and memory and CPU limits. The worker is killed at the request's deadline, on cancellation, or when its output passes the limit, and the service checks every reply against a closed shape before using it (EXTRACTION-VALIDATION.md §2).
+The `native-text` implementation (family `content`) parses captured content in the native text formats (PRP-003, PC-039, PC-040): it inspects, reads and finds in HTML, XHTML, plain text, Markdown, JSON, XML, CSV and TSV. The format is detected from the content: binary signatures, markup and a JSON start are recognized, and the declared media type chooses among plain text, Markdown, CSV and TSV, which content cannot tell apart. A detected format that differs from the declared one is reported in the result's coverage. Nothing is parsed in the service process. Each extraction starts a new parser worker under the same confinement launcher as the browser worker, with no network at all (loopback only, no relay), a private read-only root that holds only the system libraries, the Python environment and Grenslan itself, and memory and CPU limits. The worker is killed at the request's deadline, on cancellation, or when its output passes the limit, and the service checks every reply against a closed shape before using it. Selection, reading and literal finding then run in the service over that checked text (EXTRACTION-VALIDATION.md §2, §3).
 
 ```yaml
 providers:
@@ -425,7 +425,7 @@ providers:
       max_output_bytes: 1048576   # bytes of the worker's reply the service reads
       max_memory_bytes: 536870912 # the worker's data-segment limit
       max_cpu_ms: 20000           # the worker's CPU time, rounded up to whole seconds
-      max_items: 1000             # headings and links reported per capture
+      max_items: 1000             # links, containers, columns and structure entries listed per capture
       max_concurrency: 4          # workers running at once; others wait until the deadline or cancellation
 routing:
   content: [text]
@@ -433,7 +433,7 @@ routing:
 
 Limits not set on the instance are the global `limits`. `max_recursion` bounds the nesting of structured formats; it does not change the parser's own stack. The instance takes no `endpoint`, `credential_ref`, `network_scope` or `disclosure_scope`, and configuration that sets one fails with `the native text processor makes no network connection`. `adapter_settings` accepts no fields.
 
-A page with more headings or links than `max_items`, or a value longer than the protocol's bound, gives a `partial` inspection with a `resource_limit` issue and incomplete coverage, never a silently shortened one. At startup the provider checks that a worker can be confined here. On a host that cannot create the worker's namespaces it is `unavailable`, with a `provider_unavailable` issue naming the reason, and it never parses without confinement. The worker's private `/tmp` and `/dev/shm` hold 1 MiB each. Limitations: HTML only so far; relative links are reported as written.
+Content larger than `max_output_bytes` can carry, or a value longer than the protocol's bound, gives a `partial` result with a `resource_limit` issue and coverage that says so, never a silently shortened one. More links, containers, columns or structure entries than `max_items` gives an inspection that lists the first `max_items` and says the rest is not listed. JSON or XML nesting deeper than `max_recursion` is a `resource_limit` failure; Markdown nesting past `max_recursion` (at most 64 levels) is `partial`. XML with a document type declaration is refused as `unsupported_capability`, so no entity is ever expanded. Text that does not decode in its byte order mark's, declared or UTF-8 encoding is `extraction_failed`, never guessed. At startup the provider checks that a worker can be confined here. On a host that cannot create the worker's namespaces it is `unavailable`, with a `provider_unavailable` issue naming the reason, and it never parses without confinement. The worker's private `/tmp` and `/dev/shm` hold 1 MiB each. Limitations: HTML and XHTML yield their main content only; relative links are reported as written; the first CSV or TSV row is taken as the header; XML paths use local names; find matches literal text only; read returns the text representation only.
 
 ## 8. Commands
 

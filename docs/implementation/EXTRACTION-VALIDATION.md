@@ -92,3 +92,56 @@ Four findings the review graded minor were then fixed, each with tests in the fi
 - **Declared and actual charset disagree.** A page that declares UTF-8 but holds Latin-1 bytes, or invalid sequences, is extracted with its title and text. The tests already passed; they were missing.
 - **Test-only options.** `run_extraction` takes only the request. Tests reach `_run_extraction` and `_confinement_problem` for broken hosts, an import path and extra request fields.
 
+## 3. Formats (E02)
+
+Authority: PRP-003 §5 E02; PC-040, PC-041, PC-042, PC-062; TC-026–028, TC-034, TC-051; AD-437. Recorded 2026-12-15 on the WSL2 x86-64 evidence host, Python 3.15.2.
+
+### 3.1 What was built
+
+- **Detection** (`grenslan.extraction.detect`), in the worker, within the first 64 KiB: PDF, PNG, JPEG, GIF, WebP, TIFF and ZIP signatures and NUL bytes are reported as unsupported, naming what was found; `<!doctype html` or `<html` is HTML, or XHTML with the XHTML namespace; SVG is unsupported; other markup is XML when the content has an XML declaration or was declared XML; a `{` or `[` start is tried as JSON and falls back to text unless JSON was declared, which makes it malformed. Otherwise the declared media type chooses among plain text, Markdown, CSV and TSV, defaulting to plain text. A requested format is parsed as that format and is malformed if the content is not valid in it. Text is decoded by its byte order mark, then its declared charset, then UTF-8, all strict.
+- **Documents.** The worker replies with protocol version 2: metadata, an ordered list of blocks (heading, paragraph, list item, table row, code, quote, JSON value, XML element and attribute, CSV header and record), the links in each block, JSON and XML containers, CSV columns, and two flags: `truncated` when content was lost to a bound, `listing_truncated` when links, containers or columns stopped at `max_items`. The service checks the closed shape, the bounds and that each block carries exactly the fields its kind has (`grenslan.extraction.replies`).
+- **Parsers.** HTML and XHTML: Trafilatura's main content, walked into blocks. Markdown: markdown-it-py's CommonMark parser with tables. JSON: the standard library, walked without recursion; JSON Pointer paths. XML: defusedxml with DTDs forbidden; restricted paths of local names with one-based positions. CSV and TSV: the standard library's strict reader; the first row is the header.
+- **Representation** (`grenslan.extraction.representation`), in the service: the blocks joined by a blank line; zero-based half-open code-point offsets; one-based paragraph indices; sections numbered by heading in document order, each running to the next heading of the same or a higher level. Selection by one of section, heading, paragraphs, path or records, optionally narrowed by a character range; a selector the format does not have is `invalid_request`. Read returns whole blocks up to `max_chars` and names the offset where the rest starts. Find is literal, case-insensitive unless asked, within single blocks, with context from the same block.
+- **Provider.** `native-text` declares `content.inspect`, `content.read` and `content.find` for all eight formats. A document the worker cut makes any result `partial` with `resource_limit`; a read or find stopped by the caller's own `max_chars` or `max_matches` is `completed` with incomplete coverage and an omitted `offset` locator. Regular expressions, representations other than text and continuation identifiers are `unsupported_capability`.
+
+### 3.2 Fixtures and outcomes
+
+| Input | Outcome |
+|---|---|
+| Golden HTML, Markdown, text, CSV, TSV, JSON and XML (`tests/unit/extraction/pages/`) | Each format's structure; a found locator reads back to the same text through the confined worker (E-G03, E-G04) |
+| JSON served as `text/html` | Detected as JSON; coverage reports the mismatch |
+| `{not json` served as `text/plain` | Plain text |
+| `{broken` served as `application/json` | `extraction_failed` (malformed) |
+| PDF served as `text/html`; PNG; SVG | `unsupported_capability`, naming the format |
+| Undecodable text | `extraction_failed`: not valid text in its character set |
+| Billion laughs; external entity | `unsupported_capability`: DTDs and entities are not processed (E-G08) |
+| JSON and XML nested 5,000 deep | `resource_limit` (E-G08) |
+| Markdown nested 5,000 deep | `partial`: truncated, since the parser leaves deeper content out |
+| A 3 MB CSV field, text past the output limit | `partial`: cut at a block, within `max_output_bytes` |
+| A 200,000-character line | Consecutive blocks, nothing lost |
+
+### 3.3 Measurements
+
+Median and worst of five extractions of each golden file through the confined worker (start, parse, reply, checks):
+
+| File | Median (s) | Worst (s) |
+|---|---|---|
+| golden-article.html | 0.267 | 0.270 |
+| golden.md | 0.152 | 0.159 |
+| golden.txt | 0.138 | 0.169 |
+| golden.csv | 0.145 | 0.149 |
+| golden.tsv | 0.135 | 0.137 |
+| golden.json | 0.138 | 0.140 |
+| golden.xml | 0.138 | 0.145 |
+
+The formats other than HTML import no Trafilatura, so they cost little more than the worker's start (§1.2).
+
+### 3.4 Limitations
+
+- Each inspect, read and find starts its own worker; nothing is kept between calls.
+- Plain text, Markdown, CSV and TSV are chosen by the declared media type.
+- Links are reported as written; the capture's URL is not applied to relative links.
+- XML paths drop namespaces; two elements with the same local name in different namespaces count as siblings of one name.
+- A Markdown document that reaches the 64-level nesting limit is marked truncated even if nothing deeper was left out.
+- Regular-expression find is not offered: no engine was validated against pathological patterns.
+
