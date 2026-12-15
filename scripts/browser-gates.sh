@@ -4,8 +4,8 @@
 # into the gate evidence report. A second run repeats the fail-closed test of
 # gate R-G15 under the no-browser-sandbox seccomp variant (docker/seccomp.py),
 # which lacks Chromium's sandbox rules; the first run skips that test.
-# The test image contains the headless browser and is for local validation
-# only; it must not be published (gap G11). Needs Docker.
+# The test image adds test tools and the alternative browsers to the release image and is for local validation
+# only; it must not be published. Needs Docker.
 # Usage: scripts/browser-gates.sh [extra pytest arguments ...]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

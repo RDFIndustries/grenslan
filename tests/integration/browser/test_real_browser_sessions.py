@@ -1604,6 +1604,8 @@ def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
         assert deepest["observe"] == "partial", deepest
         assert deepest["shadow_check"] == "could not be determined", deepest
         assert deepest["same_session_then"] == ["completed", "partial"], deepest
+        assert deepest["navigate_seconds"] < result["deadline"] / 3, deepest
+        assert deepest["seconds"] < result["deadline"] / 10, deepest
     elif "interrupted" in (deepest["navigate"], deepest["observe"]):
         assert deepest["navigate_seconds"] < result["deadline"] / 3, deepest
         assert deepest["seconds"] < result["deadline"] / 10, deepest

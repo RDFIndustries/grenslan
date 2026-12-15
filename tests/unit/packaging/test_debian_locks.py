@@ -144,6 +144,15 @@ def test_check_packages_names_a_missing_copyright_file(installed: tuple[Path, di
     assert "copyright" in result.stderr
 
 
+def test_check_packages_names_a_base_package_the_install_removed(installed: tuple[Path, dict[str, str]]) -> None:
+    tmp_path, environment = installed
+    documented(tmp_path, "libnss3", "libnss3-tools")
+    (first, *rest) = BEFORE.splitlines(keepends=True)
+    result = check(tmp_path, environment, BEFORE, "".join(rest) + ADDED, ADDED)
+    assert result.returncode == 1
+    assert f"removed by the install: {first.split()[0]}" in result.stderr
+
+
 def test_fetch_sources_removes_a_file_that_fails_its_hash(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()

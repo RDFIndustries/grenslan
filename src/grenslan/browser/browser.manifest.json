@@ -19,7 +19,7 @@
     {
       "path": "/usr/lib/chromium/chromium-headless-shell",
       "sha256": "0439941c32889526ea77360a5c9bce63ab008bf13244aed5fb0c775d373b7ef4",
-      "license": "BSD-3-Clause AND others (/usr/share/doc/chromium-headless-shell/copyright)",
+      "license": "BSD-3-Clause AND LicenseRef-Debian-chromium-headless-shell-copyright",
       "role": "binary"
     }
   ],

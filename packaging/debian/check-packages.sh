@@ -3,8 +3,9 @@
 #
 # BEFORE is dpkg-query's list from before the install, in lock.py's format.
 # Fails, naming each one, when a package was added or changed that the lock
-# does not list at that exact version, when a locked package is missing, or
-# when an added package has no /usr/share/doc/<package>/copyright.
+# does not list at that exact version, when a locked package is missing, when
+# a package listed in BEFORE is no longer installed, or when an added package
+# has no /usr/share/doc/<package>/copyright.
 #
 # Usage: check-packages.sh BEFORE [LOCK]
 set -euo pipefail
@@ -32,6 +33,11 @@ while read -r line; do
     echo "in $(basename "$lock") but not installed: $line" >&2
     status=1
 done < <(comm -13 <(printf '%s\n' "$added") <(printf '%s\n' "$locked"))
+while read -r package; do
+    [[ -z "$package" ]] && continue
+    echo "removed by the install: $package" >&2
+    status=1
+done < <(comm -23 <(cut -d ' ' -f 1 "$before" | sed '/^$/d' | sort -u) <(printf '%s\n' "$now" | cut -d ' ' -f 1 | sort -u))
 while read -r package _; do
     [[ -z "$package" ]] && continue
     if [[ ! -f "$doc/$package/copyright" ]]; then
