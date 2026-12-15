@@ -159,3 +159,21 @@ def test_bidirectional_and_c1_controls_in_a_page_are_removed_not_refused() -> No
     facts = parse_reply(json.dumps(extract_html(page.encode(), max_items=10)).encode(), max_items=10)
     assert isinstance(facts, HtmlFacts)
     assert all(not ("⁦" <= char <= "⁩" or "‪" <= char <= "‮") for _, text in facts.headings for char in text)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Caf\xe9 cr\xe8me and na\xefve r\xe9sum\xe9s, described at length. ".encode("latin-1") * 20,
+        b"Broken \xff\xfe\xc3 sequences \xed\xa0\x80 in the middle of text. " * 20,
+    ],
+    ids=["latin-1 bytes", "invalid sequences"],
+)
+def test_a_page_whose_bytes_contradict_its_declared_charset_is_extracted(body: bytes) -> None:
+    page = b'<html><head><meta charset="utf-8"><title>Menu</title></head><body><article><h1>Menu</h1><p>'
+    page += body + b"</p></article></body></html>"
+    reply = extract_html(page, max_items=10)
+    facts = parse_reply(json.dumps(reply).encode(), max_items=10)
+    assert isinstance(facts, HtmlFacts)
+    assert facts.title == "Menu"
+    assert facts.text_chars > 100

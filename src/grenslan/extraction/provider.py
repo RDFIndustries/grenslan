@@ -23,7 +23,13 @@ from typing import Any
 
 from grenslan import __version__
 from grenslan.extraction.replies import HostFailure, HtmlFacts
-from grenslan.extraction.worker import ExtractionFailed, ExtractionUnavailable, WorkerLimits, run_extraction
+from grenslan.extraction.worker import (
+    ExtractionFailed,
+    ExtractionUnavailable,
+    WorkerLimits,
+    confinement_problem,
+    run_extraction,
+)
 from grenslan.providers.contract import (
     CapabilityDeclaration,
     ContentRequest,
@@ -121,8 +127,10 @@ def _inspection(facts: HtmlFacts) -> Inspection:
 
 
 class NativeTextProvider:
-    def __init__(self, max_concurrency: int) -> None:
+    def __init__(self, max_concurrency: int, probe_limits: WorkerLimits) -> None:
         self._slots = asyncio.Semaphore(max_concurrency)
+        self._probe_limits = probe_limits
+        self._health = Health(state="ready")
 
     def describe(self) -> ProviderDescription:
         return ProviderDescription(
@@ -138,10 +146,16 @@ class NativeTextProvider:
         )
 
     async def initialize(self, context: LifecycleContext) -> ProviderResult[Health]:
-        return ProviderResult(outcome="completed", value=Health(state="ready"))
+        problem = await confinement_problem(self._probe_limits, context.deadline_monotonic)
+        if problem is None:
+            self._health = Health(state="ready")
+            return ProviderResult(outcome="completed", value=self._health)
+        issue = Issue(code="provider_unavailable", message=problem)
+        self._health = Health(state="unavailable", unavailable_capabilities=("content.inspect",), issues=(issue,))
+        return ProviderResult(outcome="failed", value=self._health, issues=(issue,))
 
     async def health(self, context: LifecycleContext) -> Health:
-        return Health(state="ready")
+        return self._health
 
     async def shutdown(self, context: LifecycleContext) -> ProviderResult[None]:
         return ProviderResult(outcome="completed", value=None)
@@ -213,7 +227,16 @@ def create(instance: InstanceSettings) -> NativeTextProvider:
     for field in ("endpoint", "credential_ref", "network_scope", "disclosure_scope"):
         if field in instance.settings:
             raise ConfigurationProblem(f"/{field}", "the native text processor makes no network connection")
-    return NativeTextProvider(int(instance.limits["max_concurrency"]))
+    limits = instance.limits
+    probe_limits = WorkerLimits(
+        memory_bytes=int(limits["max_memory_bytes"]),
+        cpu_seconds=max(1, math.ceil(int(limits["max_cpu_ms"]) / 1000)),
+        output_bytes=int(limits["max_output_bytes"]),
+        input_bytes=int(limits["max_input_bytes"]),
+        recursion=int(limits["max_recursion"]),
+        items=int(limits["max_items"]),
+    )
+    return NativeTextProvider(int(limits["max_concurrency"]), probe_limits)
 
 
 def implementation() -> Implementation:

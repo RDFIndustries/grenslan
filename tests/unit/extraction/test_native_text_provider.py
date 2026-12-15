@@ -24,6 +24,7 @@ from grenslan.providers.contract import (
     ContentRequest,
     InputResource,
     Inspection,
+    LifecycleContext,
     ProviderExecutionContext,
     ProviderResult,
     StagedResource,
@@ -280,3 +281,31 @@ async def test_a_capture_that_cannot_be_read_is_a_result() -> None:
     resources = FailingResources(GOLDEN)
     result = await create().inspect(ContentRequest(resource(GOLDEN)), execution(resources))
     assert (result.outcome, [issue.code for issue in result.issues]) == ("failed", ["internal_error"])
+
+
+def lifecycle(seconds: float = 10) -> LifecycleContext:
+    return LifecycleContext(provider_id="text", deadline_monotonic=time.monotonic() + seconds, cancellation=Cancel())
+
+
+async def test_initialize_is_ready_when_the_worker_can_be_confined(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fine(*args: object, **kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(native_text, "confinement_problem", fine)
+    provider = create()
+    result = await provider.initialize(lifecycle())
+    assert result.outcome == "completed"
+    assert (await provider.health(lifecycle())).state == "ready"
+
+
+async def test_initialize_is_unavailable_when_the_worker_cannot_be_confined(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def refused(*args: object, **kwargs: object) -> str:
+        return "the parser worker could not be confined on this host"
+
+    monkeypatch.setattr(native_text, "confinement_problem", refused)
+    provider = create()
+    result = await provider.initialize(lifecycle())
+    assert result.outcome == "failed"
+    assert [issue.code for issue in result.issues] == ["provider_unavailable"]
+    health = await provider.health(lifecycle())
+    assert (health.state, health.unavailable_capabilities) == ("unavailable", ("content.inspect",))

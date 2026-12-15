@@ -433,7 +433,7 @@ routing:
 
 Limits not set on the instance are the global `limits`. `max_recursion` bounds the nesting of structured formats; it does not change the parser's own stack. The instance takes no `endpoint`, `credential_ref`, `network_scope` or `disclosure_scope`, and configuration that sets one fails with `the native text processor makes no network connection`. `adapter_settings` accepts no fields.
 
-A page with more headings or links than `max_items`, or a value longer than the protocol's bound, gives a `partial` inspection with a `resource_limit` issue and incomplete coverage, never a silently shortened one. A host that cannot create the worker's namespaces answers every extraction with `provider_unavailable` rather than parsing without confinement. The worker's private `/tmp` and `/dev/shm` hold 1 MiB each. Limitations: HTML only so far; relative links are reported as written.
+A page with more headings or links than `max_items`, or a value longer than the protocol's bound, gives a `partial` inspection with a `resource_limit` issue and incomplete coverage, never a silently shortened one. At startup the provider checks that a worker can be confined here. On a host that cannot create the worker's namespaces it is `unavailable`, with a `provider_unavailable` issue naming the reason, and it never parses without confinement. The worker's private `/tmp` and `/dev/shm` hold 1 MiB each. Limitations: HTML only so far; relative links are reported as written.
 
 ## 8. Commands
 
