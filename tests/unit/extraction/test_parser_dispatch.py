@@ -38,6 +38,7 @@ def failure(body: bytes, media_type: str, **header: object) -> HostFailure:
     ("name", "media_type", "expected"),
     [
         ("golden.txt", "text/plain", "text"),
+        ("golden.md", "text/markdown", "markdown"),
         ("golden.csv", "text/csv", "csv"),
         ("golden.tsv", "text/tab-separated-values", "tsv"),
         ("golden.json", "application/json", "json"),
