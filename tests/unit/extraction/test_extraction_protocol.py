@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import time
+from collections.abc import Callable
 
 import pytest
 
@@ -143,3 +145,50 @@ def test_a_reply_without_the_truncation_flag_is_refused() -> None:
     del value["truncated"]
     with pytest.raises(ProtocolViolation):
         parse_reply(json.dumps(value).encode(), max_items=10)
+
+
+def refusal_cost(raw: bytes, max_items: int) -> float:
+    """How many times longer refusing ``raw`` takes than decoding and freeing it, the least any check spends.
+
+    The best of three runs of each, so a garbage collection in either does not decide the result.
+    """
+
+    def decode() -> None:
+        json.loads(raw)
+
+    def refuse() -> None:
+        with pytest.raises(ProtocolViolation):
+            parse_reply(raw, max_items=max_items)
+
+    def best(run: Callable[[], None]) -> float:
+        times = []
+        for _ in range(3):
+            started = time.perf_counter()
+            run()
+            times.append(time.perf_counter() - started)
+        return min(times)
+
+    return best(refuse) / best(decode)
+
+
+def test_a_reply_with_many_items_is_refused_quickly() -> None:
+    """The service checks replies on its event loop, so a hostile one must not hold it."""
+    raw = reply(links=[{"url": "h", "text": ""}] * 45000)
+    with pytest.raises(ProtocolViolation, match="more items"):
+        parse_reply(raw, max_items=1000)
+    assert refusal_cost(raw, 1000) < 3
+
+
+def test_a_deep_reply_is_refused_quickly() -> None:
+    raw = reply(metadata={"title": "t"}).replace(
+        b'"headings": [', b'"headings": [' + b"[" * 200_000 + b"]" * 200_000 + b","
+    )
+    started = time.perf_counter()
+    with pytest.raises(ProtocolViolation):
+        parse_reply(raw, max_items=10)
+    assert time.perf_counter() - started < 0.5  # about 0.01 s; the bound only catches a scan of the whole reply
+
+
+def test_a_reply_with_many_values_outside_the_lists_is_refused_quickly() -> None:
+    raw = reply(metadata={"title": "PLACEHOLDER"}).replace(b'"PLACEHOLDER"', json.dumps([[0]] * 100_000).encode())
+    assert refusal_cost(raw, 10) < 3

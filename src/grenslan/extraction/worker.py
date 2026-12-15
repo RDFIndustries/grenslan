@@ -156,7 +156,65 @@ async def _feed(stdin: asyncio.StreamWriter, request: bytes) -> None:
         await stdin.wait_closed()
 
 
+async def confinement_problem(limits: WorkerLimits, deadline_monotonic: float) -> str | None:
+    """Why a parser worker cannot be confined on this host, or ``None`` if it can.
+
+    The launcher sets up the worker's private root, binds and limits as for an
+    extraction, then exits without running anything.
+    """
+    return await _confinement_problem(limits, deadline_monotonic)
+
+
+async def _confinement_problem(
+    limits: WorkerLimits, deadline_monotonic: float, python_path: Sequence[str] = ()
+) -> str | None:
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *_launcher(python_path),
+            *confinement_arguments(limits, python_path),
+            "--probe",
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=_environment(python_path),
+            cwd="/",
+            start_new_session=True,
+        )
+    except OSError as error:
+        return f"the parser worker could not start ({type(error).__name__})"
+    try:
+        status = await asyncio.wait_for(process.wait(), timeout=max(0.0, deadline_monotonic - time.monotonic()))
+    except TimeoutError:
+        return "the confinement probe did not finish before the deadline"
+    finally:
+        _kill(process)
+        await process.wait()
+    if status == NAMESPACE_UNAVAILABLE:
+        return "the parser worker could not be confined on this host"
+    if status != 0:
+        return f"the confinement probe failed with status {status}"
+    return None
+
+
+def _launcher(python_path: Sequence[str]) -> list[str]:
+    return [sys.executable, "-m", LAUNCHER] if python_path else [sys.executable, "-I", "-m", LAUNCHER]
+
+
 async def run_extraction(
+    format: str,
+    body: bytes,
+    *,
+    limits: WorkerLimits,
+    deadline_monotonic: float,
+    cancellation: Cancellation,
+) -> HtmlFacts | HostFailure:
+    """Extract ``body`` in a new confined worker; raises ``ExtractionFailed`` or ``ExtractionUnavailable``."""
+    return await _run_extraction(
+        format, body, limits=limits, deadline_monotonic=deadline_monotonic, cancellation=cancellation
+    )
+
+
+async def _run_extraction(
     format: str,
     body: bytes,
     *,
@@ -167,11 +225,8 @@ async def run_extraction(
     python_path: Sequence[str] = (),
     extra_header: Mapping[str, object] | None = None,
 ) -> HtmlFacts | HostFailure:
-    """Extract ``body`` in a new confined worker; raises ``ExtractionFailed`` or ``ExtractionUnavailable``.
-
-    ``host_module``, ``python_path`` and ``extra_header`` exist for tests that
-    run deliberately broken hosts through the same confinement.
-    """
+    """``run_extraction``, with the host module, import path and extra request fields that tests use to run
+    deliberately broken hosts through the same confinement."""
     if len(body) > limits.input_bytes:
         raise ExtractionFailed("resource_limit", f"the content is larger than {limits.input_bytes} bytes")
     if cancellation.requested():
@@ -182,8 +237,7 @@ async def run_extraction(
     interpreter = [sys.executable, "-m", host_module] if python_path else [sys.executable, "-I", "-m", host_module]
     try:
         process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            *(["-m", LAUNCHER] if python_path else ["-I", "-m", LAUNCHER]),
+            *_launcher(python_path),
             *confinement_arguments(limits, python_path),
             "--",
             *interpreter,

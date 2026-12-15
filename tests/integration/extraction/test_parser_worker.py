@@ -74,7 +74,7 @@ async def run(
     cancellation: object | None = None,
     **header: object,
 ) -> HtmlFacts | HostFailure:
-    return await run_extraction(
+    return await worker._run_extraction(
         "html",
         body,
         limits=limits,
@@ -225,6 +225,16 @@ async def test_confinement_refused_raises_unavailable(monkeypatch: pytest.Monkey
     monkeypatch.setattr(worker, "LAUNCHER", "confine_refused")
     with pytest.raises(ExtractionUnavailable):
         await run(None)
+
+
+async def test_the_probe_finds_working_confinement() -> None:
+    assert await worker.confinement_problem(LIMITS, time.monotonic() + 20) is None
+
+
+async def test_the_probe_reports_a_host_that_cannot_confine(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(worker, "LAUNCHER", "confine_refused")
+    problem = await worker._confinement_problem(LIMITS, time.monotonic() + 20, python_path=(str(SUPPORT),))
+    assert problem == "the parser worker could not be confined on this host"
 
 
 def test_no_host_left_behind() -> None:

@@ -116,27 +116,31 @@ _ERROR: dict[str, Any] = {
 _VALIDATOR = Draft202012Validator({"oneOf": [_OK, _ERROR]})
 
 
-def _depth_within(raw: str, limit: int) -> bool:
-    """Whether brackets outside strings nest no deeper than ``limit``, checked before parsing."""
-    depth = 0
-    in_string = escaped = False
-    for character in raw:
-        if in_string:
-            if escaped:
-                escaped = False
-            elif character == "\\":
-                escaped = True
-            elif character == '"':
-                in_string = False
-        elif character == '"':
-            in_string = True
-        elif character in "[{":
-            depth += 1
-            if depth > limit:
+def _shape_within(value: object, depth_limit: int, value_limit: int) -> bool:
+    """Whether ``value`` nests no deeper than ``depth_limit`` and holds at most ``value_limit`` values.
+
+    Walked without recursion, and stopped at the value limit, so a hostile
+    reply costs no more to refuse than a valid one costs to accept.
+    """
+    pending: list[tuple[object, int]] = [(value, 1)]
+    seen = 0
+    while pending:
+        item, depth = pending.pop()
+        seen += 1
+        if seen > value_limit:
+            return False
+        if isinstance(item, dict | list):
+            if depth > depth_limit:
                 return False
-        elif character in "]}":
-            depth -= 1
+            children = item.values() if isinstance(item, dict) else item
+            pending.extend((child, depth + 1) for child in children)
     return True
+
+
+def _too_many_items(value: object, max_items: int) -> bool:
+    if not isinstance(value, dict):
+        return False
+    return any(isinstance(value.get(name), list) and len(value[name]) > max_items for name in ("headings", "links"))
 
 
 def _strings(value: object) -> list[str]:
@@ -155,20 +159,25 @@ def parse_reply(raw: bytes, *, max_items: int) -> HtmlFacts | HostFailure:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as error:
         raise ProtocolViolation("the reply is not UTF-8") from error
-    if not _depth_within(text, MAX_DEPTH):
-        raise ProtocolViolation("the reply nests too deeply")
     try:
         value = json.loads(text)
     except ValueError as error:  # JSONDecodeError, and integers longer than Python converts
         raise ProtocolViolation("the reply is not JSON within the protocol's bounds") from error
+    except RecursionError as error:
+        raise ProtocolViolation("the reply nests too deeply") from error
+    # Before anything whose cost grows with every item.
+    if _too_many_items(value, max_items):
+        raise ProtocolViolation("the reply lists more items than the limit")
+    # A valid reply holds the top object, its metadata and up to six fields,
+    # two lists, and three values for each listed item.
+    if not _shape_within(value, MAX_DEPTH, 16 + 6 * max_items):
+        raise ProtocolViolation("the reply nests too deeply or holds values outside the protocol")
     if not _VALIDATOR.is_valid(value):
         raise ProtocolViolation("the reply does not have the protocol's shape")
     if any(_UNSAFE.search(item) for item in _strings(value)):
         raise ProtocolViolation("the reply contains control characters or unpaired surrogates")
     if value["status"] == "error":
         return HostFailure(cast(FailureCode, value["code"]), value["message"])
-    if len(value["headings"]) > max_items or len(value["links"]) > max_items:
-        raise ProtocolViolation("the reply lists more items than the limit")
     metadata = value["metadata"]
     return HtmlFacts(
         title=metadata.get("title"),
