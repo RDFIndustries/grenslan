@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from browser_fixtures import CHROMIUM_SHA256, browser_executable, browser_runtime_available
+import browser_fixtures
+from browser_fixtures import CHROMIUM_SHA256, browser_runtime_available
 
 CONFTEST = Path(__file__).resolve().parents[1] / "conftest.py"
 SKIP_REASON = "browser runtime not installed (run scripts/browser-gates.sh)"
@@ -32,9 +33,7 @@ def project(pytester: pytest.Pytester) -> pytest.Pytester:
 def test_browser_tests_skip_without_the_runtime(
     project: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    empty = tmp_path / "browsers"
-    empty.mkdir()
-    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(empty))
+    monkeypatch.setattr(browser_fixtures, "browser_executable", lambda: tmp_path / "missing")
     project.makepyfile(
         '''
         import pytest
@@ -59,16 +58,15 @@ def test_browser_tests_skip_without_the_runtime(
 def test_the_runtime_is_unavailable_when_the_executable_is_missing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+    monkeypatch.setattr(browser_fixtures, "browser_executable", lambda: tmp_path / "missing")
     assert not browser_runtime_available()
 
 
 def test_the_runtime_is_unavailable_when_the_executable_differs_from_the_pinned_build(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
-    executable = browser_executable()
-    executable.parent.mkdir(parents=True)
+    executable = tmp_path / "chromium-headless-shell"
     executable.write_bytes(b"not the pinned browser")
+    monkeypatch.setattr(browser_fixtures, "browser_executable", lambda: executable)
     assert len(CHROMIUM_SHA256) == 64
     assert not browser_runtime_available()

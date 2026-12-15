@@ -95,7 +95,7 @@ import anyio
 import grenslan
 from grenslan import temp_directories
 from grenslan.browser.protocol import PROTOCOL_VERSION, ProtocolViolation, WorkerConnection, read_frame
-from grenslan.browser.sandbox import BROWSER_EXECUTABLE, browser_group, read_processes, sandbox_problems
+from grenslan.browser.sandbox import browser_group, read_processes, sandbox_problems
 from grenslan.network.backend import Resolver
 from grenslan.network.browser_proxy import BrowserEgressProxy
 from grenslan.network.policy import NetworkPolicy
@@ -146,8 +146,9 @@ class WorkerSettings:
     held in memory and never reaches the service's disk. ``max_bytes`` is
     the egress proxy's first allowance, in bytes both ways.
 
-    ``executable`` runs another Chromium-family browser in place of
-    Playwright's headless shell; its directory is bound read-only into the
+    ``executable`` runs another Chromium-family browser in place of the
+    headless shell the browser manifest names (``DEFAULT_EXECUTABLE``); a
+    directory outside those already bound is bound read-only into the
     confinement. ``extra_arguments`` follow the worker's own Chromium
     arguments and may carry only the persona switches ``PERSONA_SWITCH`` admits.
     """
@@ -175,9 +176,13 @@ class WorkerSettings:
             if PERSONA_SWITCH.fullmatch(argument) is None or name in EXCLUDED_PERSONA_SWITCHES:
                 raise ValueError(f"extra_arguments may carry only persona switches, not {name}")
 
+    def launch_executable(self) -> Path:
+        """The browser executable the worker starts: the configured one, or the manifest's headless shell."""
+        return DEFAULT_EXECUTABLE if self.executable is None else self.executable
+
     def browser_executable_name(self) -> str:
-        """The file name of the browser process: the configured executable's, or Playwright's headless shell's."""
-        return BROWSER_EXECUTABLE if self.executable is None else self.executable.name
+        """The file name of the browser process."""
+        return self.launch_executable().name
 
     def local_data_sizes(self) -> dict[str, int]:
         """Each in-memory directory's cap in bytes: half of ``local_data_bytes`` for ``tmp``, the rest for ``home``."""
@@ -185,6 +190,16 @@ class WorkerSettings:
             raise ValueError(f"local_data_bytes must be at least {len(LOCAL_DATA)}")
         tmp = self.local_data_bytes // 2
         return {"tmp": tmp, "home": self.local_data_bytes - tmp}
+
+
+def _manifest_executable() -> Path:
+    """The browser manifest's binary: the headless shell the release image installs."""
+    manifest = json.loads(Path(__file__).with_name("browser.manifest.json").read_text(encoding="utf-8"))
+    (binary,) = [entry["path"] for entry in manifest["files"] if entry["role"] == "binary"]
+    return Path(binary)
+
+
+DEFAULT_EXECUTABLE = _manifest_executable()
 
 
 def playwright_driver() -> Path:
@@ -334,12 +349,11 @@ class BrowserWorker:
         if not Path(sys.base_prefix).is_relative_to("/usr"):
             read_only.append(sys.base_prefix)
         read_only.append(str(browsers))
-        executable = self._settings.executable
-        if executable is not None:
-            if not executable.is_file():
-                raise BrowserWorkerUnavailable(f"the browser executable {executable} is not a file")
-            if not any(executable.parent.is_relative_to(path) for path in read_only):
-                read_only.append(str(executable.parent))
+        executable = self._settings.launch_executable()
+        if not executable.is_file():
+            raise BrowserWorkerUnavailable(f"the browser executable {executable} is not a file")
+        if not any(executable.parent.is_relative_to(path) for path in read_only):
+            read_only.append(str(executable.parent))
         # The driver and this package usually lie in the environment already bound; an editable or
         # user-site installation needs its own bind.
         for needed in (playwright_driver(), Path(grenslan.__file__).parent):
@@ -533,8 +547,7 @@ class BrowserWorker:
             "handleSIGHUP": False,
             "timeout": int(self._remaining(deadline) * 1000),
         }
-        if self._settings.executable is not None:
-            options["executablePath"] = str(self._settings.executable)
+        options["executablePath"] = str(self._settings.launch_executable())
         return options
 
     async def _build_trust_store(self, database: Path) -> None:

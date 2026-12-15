@@ -1,9 +1,9 @@
 """Detection of the pinned headless browser used by ``browser``-marked tests.
 
-The browser exists only in the browser test image (``docker/Dockerfile.browser-test``,
-built by ``scripts/browser-gates.sh``). A test run is allowed to launch it only
-when Playwright is importable and the executable under ``PLAYWRIGHT_BROWSERS_PATH``
-is byte-for-byte the build the maintainer approved.
+The release image installs the browser, and the browser test image is built on it
+(``docker/Dockerfile``, ``docker/Dockerfile.browser-test``, ``scripts/browser-gates.sh``).
+A test run is allowed to launch it only when Playwright is importable and the executable
+the browser manifest names is byte-for-byte the build the manifest pins.
 
 ``as_test_user`` serves the tests that start a worker inside a namespace from
 ``netns_fixtures``: Chromium refuses a sandboxed launch as user 0, so the body
@@ -53,6 +53,7 @@ from grenslan.browser.controller import PlaywrightController
 from grenslan.browser.engine import ChromiumEngine
 from grenslan.browser.host import ControllerHost
 from grenslan.browser.protocol import WorkerConnection, read_frame
+from grenslan.browser.provider import MANIFEST
 from grenslan.browser.remote import RemoteController
 from grenslan.browser.sandbox import BROWSER_EXECUTABLE
 from grenslan.browser.worker import CLOSE_SECONDS, BrowserWorker, WorkerSettings, playwright_driver
@@ -60,18 +61,16 @@ from grenslan.network.backend import Resolver
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import InputResource, StagedResource
 
-# Playwright 1.65.2 pins Chromium revision 1255; the headless shell is the only
-# browser the image installs.
-CHROMIUM_REVISION = "1255"
-CHROMIUM_SHA256 = "24eb0a14de64ab0c9c2e283a5512ca817db64af8fd853cdb4d818f19a8e23b9b"
-DEFAULT_BROWSERS_PATH = "/opt/ms-playwright"
+# The headless shell the release image installs, as the browser manifest names it.
+_BINARY = next(
+    entry for entry in json.loads(MANIFEST.read_text(encoding="utf-8"))["files"] if entry["role"] == "binary"
+)
+CHROMIUM_SHA256: str = _BINARY["sha256"]
 
 
 def browser_executable() -> Path:
-    """The headless shell's expected path under ``PLAYWRIGHT_BROWSERS_PATH``."""
-    root = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH", DEFAULT_BROWSERS_PATH))
-    shell = root / f"chromium_headless_shell-{CHROMIUM_REVISION}" / "chrome-headless-shell-linux64"
-    return shell / "chrome-headless-shell"
+    """The headless shell's path, as the browser manifest names it."""
+    return Path(_BINARY["path"])
 
 
 def browser_runtime_available() -> bool:

@@ -1494,10 +1494,11 @@ def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
     check. All but the deepest answer partial, reporting that whether the page has content in shadow roots could not
     be determined, and the same session then navigates to a small page and observes it the same way; the comment,
     attribute, closed-root and date pages answer within a tenth of the deadline, with the peak RSS of the service
-    process grown by less than ``UNREAD_PEAK_RSS_KIB``. The 2 000-level page either crashes its renderer as it loads,
-    which loses the session (its navigation answers within a third of the deadline and its observation within a
-    tenth, one of them ``interrupted``), or stops the renderer answering, when its navigation times out by the
-    deadline plus the cleanup reserve and its observation does not complete; Chromium versions differ.
+    process grown by less than ``UNREAD_PEAK_RSS_KIB``. The 2 000-level page either loads and answers as
+    the shallower pages do, crashes its renderer as it loads, which loses the session (its navigation answers within
+    a third of the deadline and its observation within a tenth, one of them ``interrupted``), or stops the renderer
+    answering, when its navigation times out by the deadline plus the cleanup reserve and its observation does not
+    complete; Chromium versions differ.
 
     For each page the navigation and observe outcomes, whether the shadow-root check answered (or no observation was
     returned at all), the observe's duration, the change in the peak RSS of the Python process running the service
@@ -1595,10 +1596,15 @@ def test_the_shadow_root_check_on_a_very_large_and_a_very_deep_page() -> None:
         measured = result["probes"][page]
         assert measured["seconds"] < result["deadline"] / 10, (page, measured)
         assert measured["peak_rss_kib_change"] < UNREAD_PEAK_RSS_KIB, (page, measured)
-    # Past about 1 000 levels Chromium either crashes the renderer or stops answering until the deadline; versions
-    # differ. Either way the call ends by its deadline, nothing internal is disclosed, and the service goes on.
+    # Past about 1 000 levels Chromium may crash the renderer, stop answering until the deadline, or load the page
+    # and answer as for the shallower one; versions differ. Each way the call ends by its deadline, nothing internal
+    # is disclosed, and the service goes on.
     deepest = result["probes"]["2000 levels"]
-    if "interrupted" in (deepest["navigate"], deepest["observe"]):
+    if deepest["navigate"] == "completed" and deepest["observe"] != "interrupted":
+        assert deepest["observe"] == "partial", deepest
+        assert deepest["shadow_check"] == "could not be determined", deepest
+        assert deepest["same_session_then"] == ["completed", "partial"], deepest
+    elif "interrupted" in (deepest["navigate"], deepest["observe"]):
         assert deepest["navigate_seconds"] < result["deadline"] / 3, deepest
         assert deepest["seconds"] < result["deadline"] / 10, deepest
     else:
