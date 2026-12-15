@@ -1,8 +1,11 @@
 # syntax=docker/dockerfile:1
 #
-# Grenslan foundation development image: the service with bundled SearXNG as
-# a separately supervised, namespace-confined process (AD-423,
-# SEARXNG-EGRESS.md S1 to S4). Build from the repository root:
+# Grenslan release image recipe: the service with bundled SearXNG as a
+# separately supervised, namespace-confined process (AD-423, SEARXNG-EGRESS.md
+# S1 to S4), and the browser worker's Chromium from Debian (PC-026). Grenslan
+# distributes this recipe, not a built image; whoever publishes an image built
+# from it conveys its Debian packages and offers their source (docker/README.md,
+# packaging/debian/fetch-sources.sh). Build from the repository root:
 #
 #   docker build -f docker/Dockerfile -t grenslan:dev .
 #
@@ -56,6 +59,29 @@ RUN python3 -I packaging/notices/notices.py check --site-packages \
     && cp docker/NOTICE.md $doc/NOTICE.md
 
 FROM ${PYTHON_IMAGE}
+# Debian's Chromium headless shell for the browser worker, at the version packaging/debian/packages.lock pins with
+# every package it brings; updating it is a change to that lock and to this version. The build fails when Debian
+# no longer offers the version, when the installed packages differ from the lock or lack their copyright files, or
+# when the executable's SHA-256 is not the browser manifest's. Playwright's bundled Node.js needs libatomic1; the
+# worker builds its trust store with libnss3-tools' certutil.
+ARG CHROMIUM_HEADLESS_SHELL_VERSION=156.0.8078.149-1~deb13u1
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+COPY packaging/debian/packages.lock packaging/debian/check-packages.sh src/grenslan/browser/browser.manifest.json \
+    /tmp/browser/
+RUN dpkg-query -W -f '${Package} ${Version} ${source:Package} ${source:Version}\n' | sort -u > /tmp/browser/before \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 libnss3-tools \
+        "chromium-headless-shell=${CHROMIUM_HEADLESS_SHELL_VERSION}" \
+    && rm -rf /var/lib/apt/lists/* \
+    && bash /tmp/browser/check-packages.sh /tmp/browser/before /tmp/browser/packages.lock \
+    && python3 -I -c 'import json, sys; [binary] = [f for f in json.load(open(sys.argv[1]))["files"] if f["role"] == "binary"]; print(binary["sha256"] + "  " + binary["path"])' \
+        /tmp/browser/browser.manifest.json | sha256sum --check - \
+    && rm -rf /tmp/browser \
+    && install -d -m 0555 /opt/ms-playwright
+# Playwright never downloads a browser here: the worker launches the manifest's executable by path, and Playwright's
+# own browsers directory stays empty and read-only.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 # The runtime needs no package installer.
 RUN python -m pip uninstall --yes --quiet pip \
     && groupadd --gid 10001 grenslan \

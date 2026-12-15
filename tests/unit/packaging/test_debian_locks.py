@@ -166,3 +166,13 @@ def test_fetch_sources_removes_a_file_that_fails_its_hash(tmp_path: Path) -> Non
     assert "hash mismatch" in result.stderr
     assert list(out.iterdir()) == []
 
+
+def test_the_release_image_installs_the_locked_shell() -> None:
+    dockerfile = (ROOT / "docker" / "Dockerfile").read_text(encoding="utf-8")
+    (version,) = [
+        line.split("=", 1)[1]
+        for line in dockerfile.splitlines()
+        if line.startswith("ARG CHROMIUM_HEADLESS_SHELL_VERSION=")
+    ]
+    assert SHELL_ROW.split()[1] == version
+    assert "check-packages.sh /tmp/browser/before /tmp/browser/packages.lock" in dockerfile

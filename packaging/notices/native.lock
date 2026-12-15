@@ -43,3 +43,9 @@ native  libffi-3.4.6.tar.gz  9ac790464c1eb2f5ab5809e978a1683e9393131aede72d1b0a0
 own-code  markupsafe==3.0.4
 own-code  msgspec==0.22.0
 own-code  setproctitle==1.3.8
+
+# Playwright's driver bundles the official Node.js binary; its LICENSE covers the libraries compiled into it.
+# The hash is from nodejs.org's SHASUMS256.txt for the release.
+native  node-v26.13.1.tar.gz  60c6cdf11c3e9d5932fccd0eafae77f1152661584e129047684cb8646f228d3e  https://nodejs.org/dist/v26.13.1/node-v26.13.1.tar.gz  LICENSE  playwright==1.65.2
+
+own-code  greenlet==3.5.6

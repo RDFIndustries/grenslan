@@ -8,10 +8,10 @@ Grenslan's own code is licensed under the Apache License 2.0 (`LICENSE`). Everyt
 | `python/grenslan/` | The license files of every Python package in Grenslan's environment (`/opt/grenslan/venv`) |
 | `python/searxng/` | The license files of every Python package in SearXNG's environment (`/opt/grenslan/searxng/venv`) |
 | `searxng/` | SearXNG's license (AGPL-3.0-or-later) and `SOURCE`, which records the exact commit installed |
-| `native/` | The license files of the native libraries compiled into those packages (OpenSSL, curl and its libraries, BoringSSL, libxml2, libxslt, zlib, libidn2, GNU libiconv, libyaml, libffi, c-ares) |
+| `native/` | The license files of the native libraries compiled into those packages (OpenSSL, curl and its libraries, BoringSSL, libxml2, libxslt, zlib, libidn2, GNU libiconv, libyaml, libffi, c-ares), and Node.js's license, which covers the libraries compiled into the Node.js runtime bundled with Playwright |
 | `crates.txt` | The license texts of the Rust crates compiled into those packages |
 
-The base image (Debian and Python) carries its own notices: Debian packages in `/usr/share/doc/*/copyright`, and Python in `/usr/local/lib/python3.15/LICENSE.txt`.
+The base image (Debian and Python) carries its own notices: Debian packages in `/usr/share/doc/*/copyright`, and Python in `/usr/local/lib/python3.15/LICENSE.txt`. So do the Debian packages added for the browser (below).
 
 Some of these components are licensed under the GNU AGPL, GPL or LGPL. Their full license texts are included above:
 
@@ -24,9 +24,11 @@ Some of these components are licensed under the GNU AGPL, GPL or LGPL. Their ful
 | LGPL-2.1 | `native/libiconv-1.18.tar.gz/COPYING.LIB` |
 | MPL-2.0 | `python/searxng/certifi-*/` |
 
-## Browser test image
+## Browser
 
-`docker/Dockerfile.browser-test` builds a test-only image on top of this one, adding Playwright, its headless Chromium build and Chromium's Debian libraries. That image is never published, and this notice set does not cover what it adds. No published image contains a browser until its redistribution is reviewed (gap G11 in `docs/implementation/RETRIEVAL-VALIDATION.md`).
+The browser worker runs Debian's `chromium-headless-shell` (`/usr/lib/chromium/chromium-headless-shell`), installed with the Debian packages it needs; `packaging/debian/packages.lock` in Grenslan's source lists each one at its exact version. Each package's notices are in `/usr/share/doc/<package>/copyright`; Chromium's, for example, in `/usr/share/doc/chromium-headless-shell/copyright`. Playwright drives it; Playwright's license and the notices of the Node.js runtime and JavaScript it bundles are in `python/grenslan/playwright-*/`.
+
+`docker/Dockerfile.browser-test` builds a local test image on top of this one, which may add alternative browsers for evaluation. That image is not to be published, and this notice set does not cover what it adds.
 
 ## ClearURLs rules
 
@@ -44,8 +46,6 @@ These services supply data, not software included in the image.
 
 SearXNG's complete source, at the commit recorded in `searxng/SOURCE`, is installed in `/opt/grenslan/searxng/src`.
 
-When this image is distributed as a Grenslan release, the source of every component is published with that release on the project's GitHub Releases page (https://github.com/RDFIndustries/grenslan/releases), next to the image. That covers every Python package, every Rust crate and every native library compiled into them. This meets the source obligations of the AGPL and LGPL components and allows anyone to audit, modify or rebuild them.
+Grenslan distributes the recipe for this image (`docker/Dockerfile`), not a built image. Whoever distributes an image built from it offers, with that image, the source of every component: every Python package, every Rust crate and every native library compiled into them, and every Debian package the browser adds. This meets the source obligations of the AGPL, GPL and LGPL components and allows anyone to audit, modify or rebuild them.
 
-Grenslan's own source is at https://github.com/RDFIndustries/grenslan. Running `packaging/searxng/fetch-sources.sh OUTDIR` there assembles the same source set for SearXNG's environment.
-
-Anyone who distributes an image they built themselves takes on the same obligation for their copy.
+Grenslan's own source is at https://github.com/RDFIndustries/grenslan. There, `packaging/searxng/fetch-sources.sh OUTDIR` assembles the source set for SearXNG's environment, and `packaging/debian/fetch-sources.sh OUTDIR` the source of the browser's Debian packages, each verified against its pinned SHA-256.
