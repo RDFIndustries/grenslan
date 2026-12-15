@@ -46,7 +46,10 @@ LAUNCHER = "grenslan.workers.confine"
 HOST = "grenslan.extraction.host"
 # Status of a command the kernel stopped for exceeding its CPU-time limit (128 + SIGXCPU), or killed after it.
 _CPU_EXCEEDED = (128 + signal.SIGXCPU, 128 + signal.SIGKILL)
-_STDERR_BYTES = 4096
+# The worker's /tmp and /dev/shm replace the launcher's larger defaults: the
+# parser writes nothing there, and their memory is outside the data limit.
+TEMP_BYTES = 1 << 20
+_DRAIN_BYTES = 1 << 16
 _READ_BYTES = 65536
 
 type FailureCode = Literal["timeout", "cancelled", "resource_limit", "crashed", "protocol"]
@@ -97,10 +100,20 @@ def confinement_arguments(limits: WorkerLimits, python_path: Sequence[str] = ())
         "ld.so.cache",
         "--etc",
         "localtime",
+        "--tmpfs",
+        f"/tmp:{TEMP_BYTES}",  # noqa: S108 - the worker's private, size-bounded tmpfs
+        "--tmpfs",
+        f"/dev/shm:{TEMP_BYTES}",  # noqa: S108 - likewise
     ]
     for path in read_only:
         arguments += ["--bind-ro", path]
     return arguments
+
+
+async def _drain(stream: asyncio.StreamReader) -> None:
+    """Read and discard the worker's diagnostics, so a full pipe never stalls it."""
+    while await stream.read(_DRAIN_BYTES):
+        pass
 
 
 def _environment(python_path: Sequence[str]) -> dict[str, str]:
@@ -167,26 +180,29 @@ async def run_extraction(
         raise ExtractionFailed("timeout", "the deadline passed before extraction started")
     header = {**(extra_header or {}), "format": format, "max_items": limits.items, "max_recursion": limits.recursion}
     interpreter = [sys.executable, "-m", host_module] if python_path else [sys.executable, "-I", "-m", host_module]
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        *(["-m", LAUNCHER] if python_path else ["-I", "-m", LAUNCHER]),
-        *confinement_arguments(limits, python_path),
-        "--",
-        *interpreter,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env=_environment(python_path),
-        cwd="/",
-        start_new_session=True,
-    )
+    try:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            *(["-m", LAUNCHER] if python_path else ["-I", "-m", LAUNCHER]),
+            *confinement_arguments(limits, python_path),
+            "--",
+            *interpreter,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=_environment(python_path),
+            cwd="/",
+            start_new_session=True,
+        )
+    except OSError as error:
+        raise ExtractionUnavailable(f"the parser worker could not start ({type(error).__name__})") from error
     # Requested as pipes above.
     assert process.stdin is not None  # noqa: S101
     assert process.stdout is not None  # noqa: S101
     assert process.stderr is not None  # noqa: S101
     feeding = asyncio.create_task(_feed(process.stdin, encode_request(header, body)))
     reading = asyncio.create_task(_read_bounded(process.stdout, limits.output_bytes))
-    errors = asyncio.create_task(process.stderr.read(_STDERR_BYTES))
+    errors = asyncio.create_task(_drain(process.stderr))
     cancelled = asyncio.create_task(cancellation.wait())
     try:
         done, _ = await asyncio.wait(

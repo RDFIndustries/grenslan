@@ -22,6 +22,7 @@ def reply(**overrides: object) -> bytes:
         "headings": [{"level": 1, "text": "Golden"}, {"level": 2, "text": "Details"}],
         "links": [{"url": "https://example.test/a", "text": "A"}],
         "text_chars": 120,
+        "truncated": False,
     }
     value.update(overrides)
     return json.dumps(value).encode()
@@ -56,6 +57,7 @@ def test_valid_reply_becomes_html_facts() -> None:
         headings=((1, "Golden"), (2, "Details")),
         links=(("https://example.test/a", "A"),),
         text_chars=120,
+        truncated=False,
     )
 
 
@@ -68,7 +70,7 @@ def test_error_reply_becomes_host_failure() -> None:
     "raw",
     [
         reply(extra=1),
-        reply(metadata={"title": "t", "colour": "red"}),
+        reply(metadata={"title": "t", "color": "red"}),
         reply(headings=[{"level": 1, "text": "x", "id": 3}]),
     ],
 )
@@ -121,3 +123,23 @@ def test_control_characters_are_refused() -> None:
 def test_negative_text_length_is_refused() -> None:
     with pytest.raises(ProtocolViolation):
         parse_reply(reply(text_chars=-1), max_items=10)
+
+
+def test_a_huge_integer_is_refused() -> None:
+    raw = reply().replace(b'"text_chars": 120', b'"text_chars": ' + b"1" * 5000)
+    with pytest.raises(ProtocolViolation):
+        parse_reply(raw, max_items=10)
+
+
+@pytest.mark.parametrize("escaped", ["\\udc80", "\\ud800x", "\\u0085", "\\u009b", "\\u202e", "\\u2066"])
+def test_unpaired_surrogates_c1_controls_and_bidi_controls_are_refused(escaped: str) -> None:
+    raw = reply(metadata={"title": "PLACEHOLDER"}).replace(b"PLACEHOLDER", escaped.encode())
+    with pytest.raises(ProtocolViolation):
+        parse_reply(raw, max_items=10)
+
+
+def test_a_reply_without_the_truncation_flag_is_refused() -> None:
+    value = json.loads(reply())
+    del value["truncated"]
+    with pytest.raises(ProtocolViolation):
+        parse_reply(json.dumps(value).encode(), max_items=10)

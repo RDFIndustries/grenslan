@@ -229,3 +229,26 @@ async def test_confinement_refused_raises_unavailable(monkeypatch: pytest.Monkey
 
 def test_no_host_left_behind() -> None:
     assert hosts_running() == [], os.getpid()
+
+
+async def test_a_worker_that_cannot_start_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def refuse(*args: object, **kwargs: object) -> None:
+        raise BlockingIOError(11, "Resource temporarily unavailable")
+
+    monkeypatch.setattr("grenslan.extraction.worker.asyncio.create_subprocess_exec", refuse)
+    with pytest.raises(ExtractionUnavailable, match="could not start"):
+        await run_extraction(
+            "html", b"<p>x</p>", limits=LIMITS, deadline_monotonic=time.monotonic() + 5, cancellation=Never()
+        )
+
+
+async def test_a_worker_that_writes_much_to_stderr_still_completes() -> None:
+    result = await run("noisy", (PAGES / "golden-article.html").read_bytes())
+    assert isinstance(result, HtmlFacts)
+    assert result.title == "Measuring River Flow"
+
+
+async def test_the_worker_temporary_directories_are_small() -> None:
+    result = await run("fill_tmp")
+    assert isinstance(result, HtmlFacts)
+    assert result.title == "OSError OSError"

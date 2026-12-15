@@ -4,7 +4,8 @@ It implements ``InspectProcessor`` for HTML: the captured bytes are read
 through the request's resource access, bounded by ``max_input_bytes`` before
 any worker starts, and parsed by ``grenslan.extraction.worker``; nothing is
 parsed in the service process. At most the instance's ``max_concurrency``
-workers run at once; the rest wait within their deadline. The provider makes
+workers run at once; the rest wait, until a slot frees, the deadline
+passes or the request is cancelled. The provider makes
 no network connection and takes no endpoint, credential or network scope.
 
 Every failure is a result, never an exception: the worker's own reports, a
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +70,11 @@ _WORKER_FAILURES: dict[str, tuple[Outcome, IssueCode]] = {
 }
 
 
+_TRUNCATED = (
+    "The page has more headings or links than max_items, or a value longer than its bound; the rest is not listed."
+)
+
+
 def worker_limits(limits: Limits) -> WorkerLimits:
     """The bounds of one extraction from the request's effective limits."""
     return WorkerLimits(
@@ -104,7 +111,11 @@ def _inspection(facts: HtmlFacts) -> Inspection:
             description=facts.description,
             table_of_contents=contents,
         ),
-        coverage=Coverage(complete=True, inspected=(whole,)),
+        coverage=Coverage(
+            complete=not facts.truncated,
+            inspected=(whole,),
+            description=_TRUNCATED if facts.truncated else None,
+        ),
         structure=headings + links,
     )
 
@@ -140,12 +151,18 @@ class NativeTextProvider:
         if request.resource.size_bytes > limits.input_bytes:
             return _failed("failed", "resource_limit", f"the content is larger than {limits.input_bytes} bytes")
         body = bytearray()
-        async for chunk in context.resources.read(request.resource):
-            body += chunk
-            if len(body) > limits.input_bytes:
-                return _failed("failed", "resource_limit", f"the content is larger than {limits.input_bytes} bytes")
         try:
-            async with self._slots:
+            async for chunk in context.resources.read(request.resource):
+                body += chunk
+                if len(body) > limits.input_bytes:
+                    return _failed("failed", "resource_limit", f"the content is larger than {limits.input_bytes} bytes")
+        except Exception as error:  # noqa: BLE001 - any failure of the request's own resource access is a result
+            return _failed(
+                "failed", "internal_error", f"the captured content could not be read ({type(error).__name__})"
+            )
+        try:
+            await self._take_slot(context)
+            try:
                 reply = await run_extraction(
                     "html",
                     bytes(body),
@@ -153,6 +170,8 @@ class NativeTextProvider:
                     deadline_monotonic=context.deadline_monotonic,
                     cancellation=context.cancellation,
                 )
+            finally:
+                self._slots.release()
         except ExtractionUnavailable as error:
             return _failed("failed", "provider_unavailable", str(error))
         except ExtractionFailed as error:
@@ -160,7 +179,34 @@ class NativeTextProvider:
             return _failed(outcome, code, str(error))
         if isinstance(reply, HostFailure):
             return _failed("failed", _HOST_FAILURES[reply.code], reply.message)
+        if reply.truncated:
+            return ProviderResult(
+                outcome="partial", value=_inspection(reply), issues=(Issue(code="resource_limit", message=_TRUNCATED),)
+            )
         return ProviderResult(outcome="completed", value=_inspection(reply))
+
+    async def _take_slot(self, context: ProviderExecutionContext) -> None:
+        """Wait for a worker slot, but no longer than the request's deadline or its cancellation."""
+        acquiring = asyncio.ensure_future(self._slots.acquire())
+        cancelled = asyncio.ensure_future(context.cancellation.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {acquiring, cancelled},
+                timeout=max(0.0, context.deadline_monotonic - time.monotonic()),
+                return_when="FIRST_COMPLETED",
+            )
+        finally:
+            cancelled.cancel()
+            acquiring.cancel()
+            await asyncio.gather(acquiring, cancelled, return_exceptions=True)
+        took = not acquiring.cancelled() and acquiring.exception() is None
+        if took and cancelled not in done:
+            return
+        if took:
+            self._slots.release()
+        if cancelled in done:
+            raise ExtractionFailed("cancelled", "the request was cancelled while waiting for a parser worker")
+        raise ExtractionFailed("timeout", "no parser worker was free before the deadline")
 
 
 def create(instance: InstanceSettings) -> NativeTextProvider:

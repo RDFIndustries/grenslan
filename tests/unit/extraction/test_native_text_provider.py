@@ -158,7 +158,7 @@ async def test_concurrency_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
         peak = max(peak, running)
         await asyncio.sleep(0.05)
         running -= 1
-        return HtmlFacts(None, None, None, None, None, None, (), (), 0)
+        return facts()
 
     monkeypatch.setattr(native_text, "run_extraction", slow)
     provider = create(limits={"max_concurrency": 2})
@@ -208,3 +208,75 @@ def test_worker_limits_come_from_the_execution_limits() -> None:
         recursion=limits().max_recursion,
         items=limits().max_items,
     )
+
+
+def facts(**overrides: object) -> HtmlFacts:
+    values: dict[str, Any] = {
+        "title": None,
+        "author": None,
+        "date": None,
+        "language": None,
+        "site_name": None,
+        "description": None,
+        "headings": (),
+        "links": (),
+        "text_chars": 0,
+        "truncated": False,
+    }
+    values.update(overrides)
+    return HtmlFacts(**values)
+
+
+async def test_a_truncated_inspection_is_partial(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def truncated(*args: object, **kwargs: object) -> HtmlFacts:
+        return facts(headings=((1, "Only"),), truncated=True)
+
+    monkeypatch.setattr(native_text, "run_extraction", truncated)
+    result = await create().inspect(ContentRequest(resource(GOLDEN)), execution(Resources(GOLDEN)))
+    assert result.outcome == "partial"
+    assert [issue.code for issue in result.issues] == ["resource_limit"]
+    assert result.value is not None
+    assert not result.value.coverage.complete
+
+
+async def busy(*args: object, **kwargs: object) -> HtmlFacts:
+    await asyncio.sleep(5)
+    return facts()
+
+
+async def test_waiting_for_a_worker_slot_ends_at_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(native_text, "run_extraction", busy)
+    provider = create(limits={"max_concurrency": 1})
+    holder = asyncio.create_task(provider.inspect(ContentRequest(resource(GOLDEN)), execution(Resources(GOLDEN))))
+    await asyncio.sleep(0.05)
+    started = time.monotonic()
+    result = await provider.inspect(ContentRequest(resource(GOLDEN)), execution(Resources(GOLDEN), seconds=0.2))
+    assert time.monotonic() - started < 1
+    assert (result.outcome, [issue.code for issue in result.issues]) == ("timed_out", ["timeout"])
+    holder.cancel()
+
+
+async def test_waiting_for_a_worker_slot_ends_on_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(native_text, "run_extraction", busy)
+    provider = create(limits={"max_concurrency": 1})
+    holder = asyncio.create_task(provider.inspect(ContentRequest(resource(GOLDEN)), execution(Resources(GOLDEN))))
+    await asyncio.sleep(0.05)
+    waiting = execution(Resources(GOLDEN))
+    asyncio.get_running_loop().call_later(0.1, waiting.cancellation.cancel)  # type: ignore[attr-defined]
+    started = time.monotonic()
+    result = await provider.inspect(ContentRequest(resource(GOLDEN)), waiting)
+    assert time.monotonic() - started < 1
+    assert (result.outcome, [issue.code for issue in result.issues]) == ("cancelled", ["cancelled"])
+    holder.cancel()
+
+
+class FailingResources(Resources):
+    async def read(self, resource: InputResource) -> AsyncIterator[bytes]:
+        yield b"<html>"
+        raise OSError("the staged capture is gone")
+
+
+async def test_a_capture_that_cannot_be_read_is_a_result() -> None:
+    resources = FailingResources(GOLDEN)
+    result = await create().inspect(ContentRequest(resource(GOLDEN)), execution(resources))
+    assert (result.outcome, [issue.code for issue in result.issues]) == ("failed", ["internal_error"])

@@ -79,7 +79,19 @@ def test_items_are_bounded() -> None:
     page = f"<html><body><article><h1>Many</h1>{links}</article></body></html>".encode()
     reply = extract_html(page, max_items=10)
     assert len(reply["links"]) == 10  # type: ignore[arg-type]
-    assert parse_reply(json.dumps(reply).encode(), max_items=10)
+    facts = parse_reply(json.dumps(reply).encode(), max_items=10)
+    assert isinstance(facts, HtmlFacts)
+    assert facts.truncated
+
+
+def test_a_cut_heading_marks_the_reply_truncated() -> None:
+    page = f"<html><body><article><h1>{'Long ' * 400}</h1><p>{'Body text. ' * 40}</p></article></body></html>"
+    reply = extract_html(page.encode(), max_items=10)
+    assert reply["truncated"] is True
+
+
+def test_the_golden_article_is_not_truncated() -> None:
+    assert extract_html(golden(), max_items=100)["truncated"] is False
 
 
 def test_overlong_strings_are_cut_to_the_protocol_bounds() -> None:
@@ -139,3 +151,11 @@ def test_the_host_does_not_import_the_reply_validator() -> None:
     probe = "import sys, grenslan.extraction.host; print('jsonschema' in sys.modules)"
     result = subprocess.run([sys.executable, "-I", "-c", probe], capture_output=True, text=True, check=True)  # noqa: S603
     assert result.stdout.strip() == "False"
+
+
+def test_bidirectional_and_c1_controls_in_a_page_are_removed_not_refused() -> None:
+    heading = "Report ‮evil‬ \u0085 ⁦isolated⁩"
+    page = f"<html><body><article><h1>{heading}</h1><p>{'Body text. ' * 40}</p></article></body></html>"
+    facts = parse_reply(json.dumps(extract_html(page.encode(), max_items=10)).encode(), max_items=10)
+    assert isinstance(facts, HtmlFacts)
+    assert all(not ("⁦" <= char <= "⁩" or "‪" <= char <= "‮") for _, text in facts.headings for char in text)

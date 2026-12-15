@@ -10,6 +10,7 @@ no traceback, and no part of the content, reaches the service.
 from __future__ import annotations
 
 import json
+import logging
 import sys
 import warnings
 
@@ -54,6 +55,7 @@ def handle(header: dict[str, object], body: bytes) -> dict[str, object]:
 
 def main(max_body: int = MAX_BODY_BYTES) -> int:
     warnings.simplefilter("ignore")
+    logging.disable(logging.CRITICAL)
     try:
         header, body = decode_request(sys.stdin.buffer, MAX_HEADER_BYTES, max_body)
     except ProtocolViolation as error:

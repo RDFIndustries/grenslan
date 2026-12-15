@@ -426,14 +426,14 @@ providers:
       max_memory_bytes: 536870912 # the worker's data-segment limit
       max_cpu_ms: 20000           # the worker's CPU time, rounded up to whole seconds
       max_items: 1000             # headings and links reported per capture
-      max_concurrency: 4          # workers running at once; others wait within their deadline
+      max_concurrency: 4          # workers running at once; others wait until the deadline or cancellation
 routing:
   content: [text]
 ```
 
 Limits not set on the instance are the global `limits`. `max_recursion` bounds the nesting of structured formats; it does not change the parser's own stack. The instance takes no `endpoint`, `credential_ref`, `network_scope` or `disclosure_scope`, and configuration that sets one fails with `the native text processor makes no network connection`. `adapter_settings` accepts no fields.
 
-A host that cannot create the worker's namespaces answers every extraction with `provider_unavailable` rather than parsing without confinement. Limitations: HTML only so far; relative links are reported as written; the worker's private `/tmp` and `/dev/shm` are the launcher's fixed in-memory sizes (512 MB and 256 MB), outside `max_memory_bytes`.
+A page with more headings or links than `max_items`, or a value longer than the protocol's bound, gives a `partial` inspection with a `resource_limit` issue and incomplete coverage, never a silently shortened one. A host that cannot create the worker's namespaces answers every extraction with `provider_unavailable` rather than parsing without confinement. The worker's private `/tmp` and `/dev/shm` hold 1 MiB each. Limitations: HTML only so far; relative links are reported as written.
 
 ## 8. Commands
 

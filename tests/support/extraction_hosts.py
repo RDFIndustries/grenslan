@@ -3,7 +3,8 @@
 Run as ``python -m extraction_hosts``: the request's ``probe`` field selects
 the behavior. ``network`` and ``files`` report what the worker can reach, in
 the reply's metadata, so the test can assert on it; the others crash, hang,
-spin, exhaust memory or send replies the service must refuse.
+spin, exhaust memory, fill their temporary directories, write to
+standard error or send replies the service must refuse.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ def _ok(**metadata: str) -> dict[str, object]:
         "headings": [],
         "links": [],
         "text_chars": 0,
+        "truncated": False,
     }
 
 
@@ -36,6 +38,18 @@ def _connect(family: socket.AddressFamily, address: tuple[str, int] | str) -> st
             connection.settimeout(2)
             connection.connect(address)
         return "connected"
+    except OSError as error:
+        return type(error).__name__
+
+
+def _fill(directory: str) -> str:
+    """Try to write 8 MiB into ``directory``; the name of the error that stops it, or ``written``."""
+    try:
+        with open(os.path.join(directory, "fill"), "wb") as file:
+            for _ in range(8):
+                file.write(b"x" * (1 << 20))
+                file.flush()
+        return "written"
     except OSError as error:
         return type(error).__name__
 
@@ -71,6 +85,13 @@ def main() -> int:
     elif probe == "partial_hang":
         _write(json.dumps(_ok())[:20].encode())
         time.sleep(600)
+    elif probe == "noisy":
+        sys.stderr.write("diagnostic line from the parser\n" * 40000)
+        sys.stderr.flush()
+        _write(json.dumps(handle(header, body)).encode())
+    elif probe == "fill_tmp":
+        places = ("/tmp", "/dev/shm")  # noqa: S108 - inside the worker's private root
+        _write(json.dumps(_ok(title=" ".join(_fill(path) for path in places))).encode())
     elif probe == "garbage":
         _write(json.dumps({"protocol": PROTOCOL_VERSION, "status": "ok", "extra": 1}).encode())
     else:
