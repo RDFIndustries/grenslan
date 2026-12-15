@@ -7,15 +7,8 @@ import json
 
 import pytest
 
-from grenslan.extraction.protocol import (
-    PROTOCOL_VERSION,
-    HostFailure,
-    HtmlFacts,
-    ProtocolViolation,
-    decode_request,
-    encode_request,
-    parse_reply,
-)
+from grenslan.extraction.protocol import PROTOCOL_VERSION, ProtocolViolation, decode_request, encode_request
+from grenslan.extraction.replies import HostFailure, HtmlFacts, parse_reply
 
 pytestmark = pytest.mark.gate("E-G08")
 

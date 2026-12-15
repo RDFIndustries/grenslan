@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from grenslan import __version__
-from grenslan.extraction.protocol import HostFailure, HtmlFacts
+from grenslan.extraction.replies import HostFailure, HtmlFacts
 from grenslan.extraction.worker import ExtractionFailed, ExtractionUnavailable, WorkerLimits, run_extraction
 from grenslan.providers.contract import (
     CapabilityDeclaration,

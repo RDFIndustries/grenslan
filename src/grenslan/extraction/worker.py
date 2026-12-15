@@ -37,7 +37,8 @@ from pathlib import Path
 from typing import Literal
 
 import grenslan
-from grenslan.extraction.protocol import HostFailure, HtmlFacts, ProtocolViolation, encode_request, parse_reply
+from grenslan.extraction.protocol import ProtocolViolation, encode_request
+from grenslan.extraction.replies import HostFailure, HtmlFacts, parse_reply
 from grenslan.providers.contract import Cancellation
 from grenslan.workers.confine import NAMESPACE_UNAVAILABLE
 

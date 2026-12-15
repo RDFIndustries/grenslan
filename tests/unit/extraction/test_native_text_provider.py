@@ -16,7 +16,7 @@ from retrieval_fixtures import Cancel, limits
 from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import validate_provider_config
 from grenslan.extraction import provider as native_text
-from grenslan.extraction.protocol import HostFailure, HtmlFacts
+from grenslan.extraction.replies import HostFailure, HtmlFacts
 from grenslan.extraction.worker import ExtractionFailed, ExtractionUnavailable, WorkerLimits
 from grenslan.network.backend import system_resolver
 from grenslan.providers.builtin import builtin_implementations, builtin_registry

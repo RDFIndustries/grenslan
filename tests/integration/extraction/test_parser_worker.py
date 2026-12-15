@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from grenslan.extraction import worker
-from grenslan.extraction.protocol import HostFailure, HtmlFacts
+from grenslan.extraction.replies import HostFailure, HtmlFacts
 from grenslan.extraction.worker import ExtractionFailed, ExtractionUnavailable, WorkerLimits, run_extraction
 from grenslan.workers.confine import NAMESPACE_UNAVAILABLE
 

@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from grenslan.extraction import host
 from grenslan.extraction.html import extract_html
-from grenslan.extraction.protocol import HtmlFacts, encode_request, parse_reply
+from grenslan.extraction.protocol import encode_request
+from grenslan.extraction.replies import HtmlFacts, parse_reply
 
 pytestmark = pytest.mark.gate("E-G03")
 
@@ -129,3 +132,10 @@ def test_host_refuses_an_unknown_format(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr("sys.stdout", io.TextIOWrapper(stdout))
     assert host.main(max_body=1 << 20) == 0
     assert json.loads(stdout.getvalue())["code"] == "unsupported"
+
+
+def test_the_host_does_not_import_the_reply_validator() -> None:
+    """The worker starts for every extraction, so it must not pay for jsonschema, which only the service uses."""
+    probe = "import sys, grenslan.extraction.host; print('jsonschema' in sys.modules)"
+    result = subprocess.run([sys.executable, "-I", "-c", probe], capture_output=True, text=True, check=True)  # noqa: S603
+    assert result.stdout.strip() == "False"
