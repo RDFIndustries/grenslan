@@ -10,9 +10,10 @@
 //
 // On success it prints one line, {"port": N}, the port the server listens on.
 // On a launch failure it prints {"error": "..."} and exits 65; the error is
-// Playwright's first line followed by every FATAL line the browser wrote to
-// standard error (such as Chromium's "No usable sandbox!"). SIGTERM and SIGINT
-// close the server and exit.
+// Playwright's first line followed by the FATAL, then the ERROR, lines the
+// browser wrote to standard error. Chromium's "No usable sandbox!" is FATAL in
+// Chrome for Testing and ERROR in Debian's build. SIGTERM and SIGINT close the
+// server and exit.
 'use strict';
 
 const fs = require('fs');
@@ -22,18 +23,18 @@ function fail(status, message) {
   process.exit(status);
 }
 
-// At most this many of the browser's FATAL lines, each cut to this length, are reported.
-const FATAL_LINES = 4;
-const FATAL_LENGTH = 500;
+// At most this many of the browser's FATAL and ERROR lines, each cut to this length, are reported.
+const LOG_LINES = 4;
+const LOG_LENGTH = 500;
 
-// Playwright's first line, then the browser's own FATAL lines from the log Playwright appends.
+// Playwright's first line, then the browser's own FATAL and ERROR lines from the log Playwright appends.
 function launchError(error) {
   const lines = String(error.message).split('\n');
-  const fatal = lines
-    .filter((line) => line.includes(':FATAL:'))
-    .slice(0, FATAL_LINES)
-    .map((line) => line.replace(/^\[pid=\d+\]\[err\] /, '').slice(0, FATAL_LENGTH));
-  return [lines[0], ...fatal].join(' ');
+  const level = (name) => lines.filter((line) => line.includes(`:${name}:`));
+  const reported = [...level('FATAL'), ...level('ERROR')]
+    .slice(0, LOG_LINES)
+    .map((line) => line.replace(/^\[pid=\d+\]\[err\] /, '').slice(0, LOG_LENGTH));
+  return [lines[0], ...reported].join(' ');
 }
 
 let options;
