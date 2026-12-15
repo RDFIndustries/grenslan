@@ -167,6 +167,31 @@ def test_fetch_sources_removes_a_file_that_fails_its_hash(tmp_path: Path) -> Non
     assert list(out.iterdir()) == []
 
 
+def test_fetch_sources_leaves_nothing_unverified_when_a_refetch_fails(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    curl = bin_dir / "curl"
+    curl.write_text("#!/bin/sh\necho 'curl: (22) The requested URL returned error: 404' >&2\nexit 22\n")
+    curl.chmod(0o755)
+    locked = tmp_path / "sources.lock"
+    url = "https://snapshot.debian.org/file/0000000000000000000000000000000000000000"
+    locked.write_text(f"nss 2:3.110-1 nss_3.110.orig.tar.gz {'a' * 64} {url}\n")
+    out = tmp_path / "out"
+    out.mkdir()
+    # A file from an earlier run whose hash no longer matches, and that run's checksum list.
+    (out / "nss_3.110.orig.tar.gz").write_text("stale")
+    (out / "SHA256SUMS").write_text(f"{'a' * 64}  nss_3.110.orig.tar.gz\n")
+    result = subprocess.run(  # noqa: S603
+        [BASH, str(DEBIAN / "fetch-sources.sh"), str(out), str(locked)],
+        env=dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}"),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert list(out.iterdir()) == []
+
+
 def test_the_release_image_installs_the_locked_shell() -> None:
     dockerfile = (ROOT / "docker" / "Dockerfile").read_text(encoding="utf-8")
     (version,) = [

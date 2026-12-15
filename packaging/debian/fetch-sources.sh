@@ -6,8 +6,10 @@
 # components").
 #
 # Any mismatch or download failure stops the script with a non-zero status and
-# removes the file. A file already present is kept only if its hash matches. On
-# success, OUTDIR also holds SHA256SUMS and copies of both locks.
+# removes the file. A file already present is kept only if its hash matches;
+# otherwise it is removed before it is fetched again, and a download is moved
+# into place only once it matches. SHA256SUMS is removed at the start and
+# written only on success, alongside copies of both locks.
 #
 # Usage: fetch-sources.sh OUTDIR [SOURCES_LOCK]
 set -euo pipefail
@@ -21,11 +23,13 @@ out=$1
 lock=${2:-$here/sources.lock}
 mkdir -p "$out"
 
+# verify FILE SHA256: whether OUTDIR/FILE has that hash.
 verify() {
     echo "$2  $1" | (cd "$out" && sha256sum --check --quiet --status -)
 }
 
 trap 'rm -f "$out/SHA256SUMS.partial" "$out"/*.part' EXIT
+rm -f "$out/SHA256SUMS"
 : > "$out/SHA256SUMS.partial"
 count=0
 while read -r source version name sha url; do
@@ -45,15 +49,15 @@ while read -r source version name sha url; do
     if [[ -e "$out/$name" ]] && verify "$name" "$sha"; then
         :
     else
+        rm -f "$out/$name"
         echo "fetching $name ($source $version)"
         curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --tlsv1.2 \
             --output "$out/$name.part" "$url"
-        mv "$out/$name.part" "$out/$name"
-        if ! verify "$name" "$sha"; then
+        if ! verify "$name.part" "$sha"; then
             echo "hash mismatch for $name; removed" >&2
-            rm -f "$out/$name"
             exit 1
         fi
+        mv "$out/$name.part" "$out/$name"
     fi
     echo "$sha  $name" >> "$out/SHA256SUMS.partial"
     count=$((count + 1))

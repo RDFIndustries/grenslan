@@ -45,7 +45,9 @@ RUN if [ "${INSTALL_CLEARCOTE}${INSTALL_BRAVE_ORIGIN}" != 00 ]; then \
         apt-get update && apt-get install -y --no-install-recommends curl ca-certificates xz-utils; \
     fi \
     && if [ "${INSTALL_CLEARCOTE}" = 1 ]; then \
-        curl -fsSL -o /tmp/clearcote.tar.xz "${CLEARCOTE_URL}" \
+        # Libraries Clearcote's build links that Debian's headless shell does not pull in.
+        apt-get install -y --no-install-recommends libatk-bridge2.0-0t64 libcairo2 libcups2t64 libpango-1.0-0 \
+        && curl -fsSL -o /tmp/clearcote.tar.xz "${CLEARCOTE_URL}" \
         && echo "${CLEARCOTE_ARCHIVE_SHA256}  /tmp/clearcote.tar.xz" | sha256sum --check - \
         && mkdir -p /opt/alternative-browsers/clearcote \
         && tar -C /opt/alternative-browsers/clearcote -xJf /tmp/clearcote.tar.xz \
