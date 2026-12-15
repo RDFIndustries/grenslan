@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import itertools
 import os
 import socket
 import subprocess
@@ -91,10 +92,11 @@ def hosts_running() -> list[int]:
     for entry in Path("/proc").iterdir():
         if entry.name.isdigit():
             try:
-                if b"extraction_hosts" in (entry / "cmdline").read_bytes():
-                    found.append(int(entry.name))
+                arguments = (entry / "cmdline").read_bytes().split(b"\0")
             except OSError:
                 continue
+            if any(a == b"-m" and b == b"extraction_hosts" for a, b in itertools.pairwise(arguments)):
+                found.append(int(entry.name))
     return found
 
 
