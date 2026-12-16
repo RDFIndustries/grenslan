@@ -252,3 +252,7 @@ A 20,000-character read serializes to at most about 120 KiB even when every char
 - Continuation tokens do not survive a restart, like the artifacts they page through.
 - A `web_open` text derivation shares the call's deadline; a slow parse can leave the item with its original only.
 
+### 5.5 Gate runs
+
+The foundation and retrieval gates were rerun on the finished tools (`scripts/browser-gates.sh`, commit 7ac1707): [`evidence/RETRIEVAL-GATES-2026-12-16.md`](evidence/RETRIEVAL-GATES-2026-12-16.md) and [`evidence/FOUNDATION-GATES-2026-12-16.md`](evidence/FOUNDATION-GATES-2026-12-16.md). Every gate passed except F-G01, and R-G01 with it: four container smoke checks failed in that run. F-G01 alone on the same commit and image passed ([`evidence/FOUNDATION-GATES-2026-12-16-partial.md`](evidence/FOUNDATION-GATES-2026-12-16-partial.md)), as did `docker/smoke-test.sh grenslan:gate` alone, so the failure did not recur.
+

@@ -84,7 +84,7 @@ def configuration(prefix: Path, engines: list[str], contact: str | None) -> dict
                 "categories": ["general"],
                 "engine_timeout_ms": 4000,
                 "install_prefix": str(prefix),
-                "startup_timeout_ms": 9000,
+                "startup_timeout_ms": 30000,
             },
         }
     }

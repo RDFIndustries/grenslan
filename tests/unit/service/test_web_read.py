@@ -227,9 +227,12 @@ async def test_a_token_for_an_ended_representation_is_refused(harness: Harness, 
         if record.representation != "original":
             harness.store.release(APP_A, record.artifact_id)
     assert structured not in harness.store._live
+    parsed = len(worker.calls)
     outcome = await call(handler, "web_read", resource_uri=uri, continuation=token)
     assert codes(outcome) == ["invalid_request"]
     assert outcome.issues[0].message == REFUSED_MESSAGE
+    # Refused before anything is derived again.
+    assert len(worker.calls) == parsed
 
 
 async def test_an_expired_token_is_refused(harness: Harness, worker: Worker) -> None:
