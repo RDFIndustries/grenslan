@@ -11,11 +11,40 @@ label's extension chooses among them: ``.md`` and ``.markdown`` are Markdown,
 ``.csv`` is CSV, ``.tsv`` and ``.tab`` are TSV, and anything else is plain
 text. It never overrides what the content is: an HTML body named ``.csv`` is
 HTML.
+
+``Uploads.ingest`` stages the body in the artifact store, counting and
+hashing it as it arrives, then has a confined worker detect its format. Only
+one of the adopted formats is committed as an original artifact of a
+supplied capture; every other outcome, including cancellation, removes the
+staged file and keeps nothing. The service never examines the uploaded bytes
+itself: the worker is sent the first 64 KiB, or the whole file when it starts
+as a ZIP archive, whose Office type is read from its content types. Where
+the worker cannot be confined, uploads are refused before the body is read.
 """
 
 from __future__ import annotations
 
+import math
+import time
 import unicodedata
+from collections.abc import AsyncIterator, Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+import anyio
+
+from grenslan.contracts.envelope import Issue, IssueCode
+from grenslan.extraction.protocol import FORMATS
+from grenslan.extraction.replies import Detected, HostFailure
+from grenslan.extraction.worker import (
+    ExtractionFailed,
+    ExtractionUnavailable,
+    WorkerLimits,
+    confinement_problem,
+    run_extraction,
+)
+from grenslan.service.artifacts import ArtifactStore, Published, Staged
+from grenslan.service.dispatch import Invocation
 
 MAX_LABEL_CHARS = 255
 TEXT_MEDIA_TYPE = "text/plain"
@@ -44,3 +73,229 @@ def declared_media_type(label: str | None) -> tuple[str, bool]:
         if chosen is not None:
             return chosen, True
     return TEXT_MEDIA_TYPE, False
+
+
+FORMAT_FROM_LABEL = "format_from_label"
+"""The retrieval condition of a supplied capture whose text format its label's extension chose."""
+_PREFIX_BYTES = 65536
+_ZIP = b"PK\x03\x04"
+_MEDIA_TYPES = {
+    "html": "text/html",
+    "xhtml": "application/xhtml+xml",
+    "json": "application/json",
+    "xml": "application/xml",
+    "pdf": "application/pdf",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "png": "image/png",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+    "tiff": "image/tiff",
+    "gif": "image/gif",
+    "svg": "image/svg+xml",
+}
+_LABEL_FORMATS = frozenset({"text", "markdown", "csv", "tsv"})
+
+
+@dataclass(frozen=True, slots=True)
+class UploadSettings:
+    """The ``uploads`` section of the service configuration, with its defaults."""
+
+    max_bytes: int = 104_857_600
+    stall_ms: int = 30_000
+    detect_memory_bytes: int = 268_435_456
+    detect_timeout_ms: int = 10_000
+    max_concurrent_detections: int = 2
+
+    @classmethod
+    def from_service(cls, data: Mapping[str, Any]) -> UploadSettings:
+        """The settings from a validated service configuration's data; every field is optional."""
+        return cls(**{name: int(value) for name, value in data.get("uploads", {}).items()})
+
+    def detection_limits(self) -> WorkerLimits:
+        return WorkerLimits(
+            memory_bytes=self.detect_memory_bytes,
+            cpu_seconds=max(1, math.ceil(self.detect_timeout_ms / 1000)),
+            output_bytes=4096,
+            input_bytes=self.max_bytes,
+            recursion=64,
+            items=10_000,
+            expansion_bytes=1 << 20,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class UploadAnswer:
+    """The HTTP status and ``UploadResult`` body of one upload."""
+
+    status_code: int
+    body: dict[str, Any]
+    retry_after_ms: int | None = None
+
+
+class Detector(Protocol):
+    async def __call__(
+        self, data: bytes, media_type: str, *, deadline_monotonic: float, cancellation: Any
+    ) -> Detected | HostFailure: ...
+
+
+def detector(settings: UploadSettings) -> Detector:
+    """The confined worker's ``detect`` operation, bounded by ``settings``."""
+    limits = settings.detection_limits()
+
+    async def detect(
+        data: bytes, media_type: str, *, deadline_monotonic: float, cancellation: Any
+    ) -> Detected | HostFailure:
+        reply = await run_extraction(
+            media_type,
+            None,
+            data,
+            limits=limits,
+            deadline_monotonic=deadline_monotonic,
+            cancellation=cancellation,
+            operation="detect",
+        )
+        if not isinstance(reply, Detected | HostFailure):
+            raise ExtractionFailed("protocol", "the worker answered a detection with another operation's reply")
+        return reply
+
+    return detect
+
+
+def _issue(code: IssueCode, message: str, *, retryable: bool = False) -> Issue:
+    return Issue(code, message, retryable=retryable)
+
+
+_UNCONFINED = _issue(
+    IssueCode.PROVIDER_UNAVAILABLE,
+    "uploads are unavailable: the format detection worker cannot be confined on this host",
+)
+_TOO_LARGE = _issue(IssueCode.RESOURCE_LIMIT, "the upload is larger than the service accepts")
+_UNSUPPORTED = _issue(IssueCode.UNSUPPORTED_CAPABILITY, "the upload is not in a supported format")
+_UNDETECTED = _issue(IssueCode.RESOURCE_LIMIT, "the upload's format could not be detected within the detection limits")
+_STATUS = {
+    IssueCode.RESOURCE_LIMIT: 413,
+    IssueCode.UNSUPPORTED_CAPABILITY: 415,
+    IssueCode.ARTIFACT_UNAVAILABLE: 403,
+    IssueCode.PROVIDER_UNAVAILABLE: 503,
+}
+
+
+@dataclass(eq=False)
+class Uploads:
+    """Direct uploads into one artifact store, with the format detection worker's bounds."""
+
+    store: ArtifactStore
+    settings: UploadSettings
+    detect: Detector | None = None
+    wall: Callable[[], float] = time.time
+    problem: str | None = None
+    """Why the detection worker cannot be confined here, once ``initialize`` found it; None when it can."""
+    _detections: anyio.Semaphore = field(init=False)
+
+    def __post_init__(self) -> None:
+        if self.detect is None:
+            self.detect = detector(self.settings)
+        self._detections = anyio.Semaphore(self.settings.max_concurrent_detections)
+
+    async def initialize(self, deadline_monotonic: float) -> None:
+        """Probe once whether the detection worker can be confined; uploads are refused when it cannot."""
+        self.problem = await confinement_problem(self.settings.detection_limits(), deadline_monotonic)
+
+    async def ingest(
+        self,
+        invocation: Invocation,
+        chunks: AsyncIterator[bytes],
+        *,
+        raw_label: str | None,
+        content_length: int | None,
+    ) -> UploadAnswer:
+        """Stage, detect and commit one upload; every refusal keeps nothing.
+
+        An error raised by ``chunks``, such as a dropped connection, propagates after the staged bytes are
+        removed.
+        """
+        if self.problem is not None:
+            return self._failed(invocation, _UNCONFINED)
+        if content_length is not None and content_length > self.settings.max_bytes:
+            return self._failed(invocation, _TOO_LARGE)
+        label = sanitize_label(raw_label) if raw_label is not None else None
+        declared, chosen = declared_media_type(label)
+        staged = await self.store.stage(invocation, chunks, max_bytes=self.settings.max_bytes)
+        if isinstance(staged, Published):
+            assert staged.issue is not None  # noqa: S101 - a refusal carries its issue
+            return self._failed(invocation, staged.issue)
+        try:
+            captured_at = self.wall()
+            detected = await self._detect(staged, declared, invocation)
+            if isinstance(detected, Issue):
+                return self._failed(invocation, detected)
+            media_type = declared if detected in _LABEL_FORMATS else _MEDIA_TYPES[detected]
+            capture = self.store.open_supplied_capture(
+                invocation.context,
+                label=label,
+                captured_at=captured_at,
+                conditions=(FORMAT_FROM_LABEL,) if chosen else (),
+                declared_media_type=declared if chosen else None,
+            )
+            published = await staged.commit(capture, media_type=media_type)
+        finally:
+            staged.discard()
+        if published.artifact is None:
+            assert published.issue is not None  # noqa: S101 - a refusal carries its issue
+            return self._failed(invocation, published.issue)
+        artifact_id = published.artifact["artifact_id"]
+        wire = self.store.capture_of(invocation.context, artifact_id)
+        return UploadAnswer(
+            201,
+            {
+                "schema_version": "1.0",
+                "request_id": invocation.request_id,
+                "status": "completed",
+                "artifact": published.artifact,
+                "capture": wire,
+                "issues": [],
+            },
+        )
+
+    async def _detect(self, staged: Staged, declared: str, invocation: Invocation) -> str | Issue:
+        """The detected adopted format, or the issue that refuses the upload."""
+        data = await anyio.to_thread.run_sync(_detection_input, staged)
+        assert self.detect is not None  # noqa: S101 - set in __post_init__
+        try:
+            async with self._detections:
+                deadline = time.monotonic() + self.settings.detect_timeout_ms / 1000
+                reply = await self.detect(
+                    data, declared, deadline_monotonic=deadline, cancellation=invocation.cancellation
+                )
+        except ExtractionUnavailable:
+            return _UNCONFINED
+        except ExtractionFailed as error:
+            if error.code == "cancelled":
+                raise anyio.get_cancelled_exc_class() from error
+            return _UNDETECTED if error.code in ("timeout", "resource_limit") else _UNSUPPORTED
+        if isinstance(reply, HostFailure):
+            return _UNDETECTED if reply.code == "limit" else _UNSUPPORTED
+        if reply.format not in FORMATS and reply.format not in _MEDIA_TYPES:
+            return _UNSUPPORTED
+        return reply.format
+
+    def _failed(self, invocation: Invocation, issue: Issue) -> UploadAnswer:
+        status = 503 if issue.code is IssueCode.RESOURCE_LIMIT and issue.retryable else _STATUS.get(issue.code, 500)
+        body = {
+            "schema_version": "1.0",
+            "request_id": invocation.request_id,
+            "status": "failed",
+            "issues": [issue.to_wire()],
+        }
+        return UploadAnswer(status, body, issue.retry_after_ms)
+
+
+def _detection_input(staged: Staged) -> bytes:
+    """What the detection worker needs: the first 64 KiB, or a whole ZIP archive, for its central directory."""
+    with staged.path.open("rb") as stream:
+        prefix = stream.read(_PREFIX_BYTES)
+        if not prefix.startswith(_ZIP):
+            return prefix
+        return prefix + stream.read()

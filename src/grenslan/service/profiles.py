@@ -34,7 +34,10 @@ RENDER_PERMISSION = "browser_render"
 CHALLENGE_PERMISSION = "browser_challenge"
 """A permission that is not a tool: letting a browser render wait out a bot-detection check (TC-063)."""
 
-_PERMISSIONS = frozenset({AUTHENTICATE_PERMISSION, RENDER_PERMISSION, CHALLENGE_PERMISSION})
+UPLOAD_PERMISSION = "upload"
+"""A permission that is not a tool: uploading content directly over ``POST /api/v1/uploads`` (TC-024)."""
+
+_PERMISSIONS = frozenset({AUTHENTICATE_PERMISSION, RENDER_PERMISSION, CHALLENGE_PERMISSION, UPLOAD_PERMISSION})
 
 PERMISSION_NAMES = _PERMISSIONS
 """Permission names a credential, scope or profile may list besides tool names."""

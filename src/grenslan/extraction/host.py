@@ -138,6 +138,38 @@ def _inspection(header: dict[str, object], body: bytes) -> tuple[dict[str, objec
     return {"protocol": PROTOCOL_VERSION, "status": "ok", "operation": "inspect", "attachments": [], **facts}, []
 
 
+_DETECTED_BINARY = ("pdf", "png", "jpeg", "gif", "tiff", "webp", "svg")
+
+
+def _detection(header: dict[str, object], body: bytes) -> dict[str, object]:
+    """Which adopted format the body is, by its signature or start; an archive is Office only by its content types.
+
+    Text formats are told apart as parsing would tell them, from the declared media type where content cannot;
+    nothing is parsed, so content that starts like JSON is reported as JSON.
+    """
+    media_type = header.get("media_type")
+    detection = detect(body, media_type if isinstance(media_type, str) else "")
+    if detection.format is not None:
+        return _detected(detection.format)
+    if detection.binary in _DETECTED_BINARY:
+        return _detected(str(detection.binary))
+    if detection.binary == "zip":
+        from grenslan.extraction.ooxml import office_format
+
+        max_expansion = _bounded_int(header, "max_expansion", 64 << 20)
+        office = office_format(
+            body, max_entries=_bounded_int(header, "max_items", 1000), max_part_bytes=min(max_expansion, 1 << 20)
+        )
+        if office is not None:
+            return _detected(office)
+        return unsupported("the archive is not a DOCX, XLSX or PPTX file")
+    return unsupported(f"the content is {detection.binary or 'unknown'} data, which is no supported format")
+
+
+def _detected(format: str) -> dict[str, object]:
+    return {"protocol": PROTOCOL_VERSION, "status": "ok", "operation": "detect", "format": format}
+
+
 def handle(header: dict[str, object], body: bytes) -> tuple[dict[str, object], list[bytes]]:
     """Carry out the request's operation on the body: the reply object and its attachments, or why there are none."""
     operation = header.get("operation", "parse")
@@ -148,6 +180,8 @@ def handle(header: dict[str, object], body: bytes) -> tuple[dict[str, object], l
     try:
         if operation == "inspect":
             return _inspection(header, body)
+        if operation == "detect":
+            return _detection(header, body), []
         return _document(header, body), []
     except Malformed as error:
         return _failure("malformed", str(error)), []

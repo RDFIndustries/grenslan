@@ -12,6 +12,7 @@ from grenslan.service.profiles import (
     PERMISSION_NAMES,
     PROFILES,
     RENDER_PERMISSION,
+    UPLOAD_PERMISSION,
     UnknownProfileError,
     profile_tools,
 )
@@ -30,7 +31,7 @@ BROWSER = {
 }  # fmt: skip
 
 
-PERMISSIONS = {AUTHENTICATE_PERMISSION, RENDER_PERMISSION, CHALLENGE_PERMISSION}
+PERMISSIONS = {AUTHENTICATE_PERMISSION, RENDER_PERMISSION, CHALLENGE_PERMISSION, UPLOAD_PERMISSION}
 
 
 def test_render_and_challenge_permissions_in_advanced_and_full_only() -> None:

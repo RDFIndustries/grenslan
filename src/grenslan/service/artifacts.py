@@ -314,6 +314,8 @@ class CaptureFacts:
     origin: Literal["web", "supplied"] = "web"
     supplied_label: str | None = None
     """The name a caller gave supplied content, for display only."""
+    declared_media_type: str | None = None
+    """The media type a supplied capture's label declared, reported in place of the artifact's own."""
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -365,7 +367,7 @@ class CaptureRecord:
                 browser["page_state_id"] = self.facts.page_state_id
             wire["browser"] = browser
         if media_type is not None:
-            wire["media_type"] = media_type
+            wire["media_type"] = self.facts.declared_media_type or media_type
         return wire
 
 
@@ -681,8 +683,12 @@ class ArtifactStore:
         label: str | None,
         captured_at: float,
         conditions: tuple[str, ...] = (),
+        declared_media_type: str | None = None,
     ) -> CaptureRecord:
-        """A new capture of content the caller supplied: no URLs, and a source of its own every time."""
+        """A new capture of content the caller supplied: no URLs, and a source of its own every time.
+
+        ``declared_media_type``, when given, is the media type the capture reports instead of its artifact's.
+        """
         facts = CaptureFacts(
             method="upload",
             requested_url=None,
@@ -692,6 +698,7 @@ class ArtifactStore:
             cache_status="supplied",
             origin="supplied",
             supplied_label=label,
+            declared_media_type=declared_media_type,
         )
         return CaptureRecord(
             "cap_" + secrets.token_urlsafe(16), "src_" + secrets.token_urlsafe(16), owner_of(context), facts

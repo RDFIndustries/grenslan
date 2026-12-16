@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from grenslan.extraction import worker
-from grenslan.extraction.replies import Block, Document, HostFailure, Inspected
+from grenslan.extraction.replies import Block, Detected, Document, HostFailure, Inspected
 from grenslan.extraction.worker import ExtractionFailed, ExtractionUnavailable, WorkerLimits, run_extraction
 from grenslan.workers.confine import NAMESPACE_UNAVAILABLE
 
@@ -73,7 +73,7 @@ async def run(
     seconds: float = 20,
     cancellation: object | None = None,
     **header: object,
-) -> Document | Inspected | HostFailure:
+) -> Document | Inspected | Detected | HostFailure:
     return await worker._run_extraction(
         "text/html",
         None,

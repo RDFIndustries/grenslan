@@ -151,6 +151,18 @@
         "shutdown_grace_ms": { "$ref": "#/$defs/positive_integer" },
         "reserved_light": { "type": "integer", "minimum": 0 }
       }
+    },
+    "uploads": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Direct uploads over POST /api/v1/uploads and their format detection worker. Every field is optional.",
+      "properties": {
+        "max_bytes": { "$ref": "#/$defs/positive_integer", "default": 104857600 },
+        "stall_ms": { "$ref": "#/$defs/positive_integer", "default": 30000 },
+        "detect_memory_bytes": { "type": "integer", "minimum": 16777216, "default": 268435456 },
+        "detect_timeout_ms": { "$ref": "#/$defs/positive_integer", "default": 10000 },
+        "max_concurrent_detections": { "$ref": "#/$defs/positive_integer", "default": 2 }
+      }
     }
   },
   "$defs": {

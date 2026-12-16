@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from grenslan.extraction.replies import Document, HostFailure, Inspected
+from grenslan.extraction.replies import Detected, Document, HostFailure, Inspected
 from grenslan.extraction.representation import Representation
 from grenslan.extraction.worker import WorkerLimits, run_extraction
 from grenslan.providers.contract import Range, Selection
@@ -42,7 +42,9 @@ def namespaces_available() -> None:
         pytest.skip("BLOCKED: mount and PID namespaces unavailable here")
 
 
-async def extract(body: bytes, media_type: str, limits: WorkerLimits = LIMITS) -> Document | Inspected | HostFailure:
+async def extract(
+    body: bytes, media_type: str, limits: WorkerLimits = LIMITS
+) -> Document | Inspected | Detected | HostFailure:
     return await run_extraction(
         media_type, None, body, limits=limits, deadline_monotonic=time.monotonic() + 30, cancellation=Never()
     )

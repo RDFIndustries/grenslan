@@ -151,6 +151,13 @@ class Attachment:
 
 
 @dataclass(frozen=True, slots=True)
+class Detected:
+    """Which adopted format content is, by its bytes, without having parsed it."""
+
+    format: str
+
+
+@dataclass(frozen=True, slots=True)
 class Inspected:
     """What a worker found inspecting binary content, without extracting it."""
 
@@ -332,7 +339,16 @@ _ERROR: dict[str, Any] = {
     "required": ["protocol", "status", "code", "message"],
     "additionalProperties": False,
 }
-_VALIDATOR = Draft202012Validator({"oneOf": [_OK, _INSPECTED, _ERROR]})
+_DETECTED: dict[str, Any] = _closed(
+    {
+        "protocol": {"const": PROTOCOL_VERSION},
+        "status": {"const": "ok"},
+        "operation": {"const": "detect"},
+        "format": {"enum": [*FORMATS, *BINARY_FORMATS]},
+    },
+    ["protocol", "status", "operation", "format"],
+)
+_VALIDATOR = Draft202012Validator({"oneOf": [_OK, _INSPECTED, _DETECTED, _ERROR]})
 _SIGNATURES: dict[str, tuple[bytes, ...]] = {
     "image/png": (b"\x89PNG\r\n\x1a\n",),
     "image/jpeg": (b"\xff\xd8\xff",),
@@ -505,7 +521,7 @@ def _table_value(table: DocTable) -> dict[str, object]:
     return value
 
 
-def parse_frame(frame: bytes, *, max_items: int) -> Document | Inspected | HostFailure:
+def parse_frame(frame: bytes, *, max_items: int) -> Document | Inspected | Detected | HostFailure:
     """Check a worker's reply frame and build the service's values from it; raises ``ProtocolViolation``."""
     raw, rest = split_reply(frame)
     reply, value = _checked(raw, max_items)
@@ -528,7 +544,7 @@ def parse_frame(frame: bytes, *, max_items: int) -> Document | Inspected | HostF
     return replace(reply, attachments=tuple(attachments))
 
 
-def parse_reply(raw: bytes, *, max_items: int) -> Document | Inspected | HostFailure:
+def parse_reply(raw: bytes, *, max_items: int) -> Document | Inspected | Detected | HostFailure:
     """Check a worker's reply object and build the service's values from it; raises ``ProtocolViolation``.
 
     An inspection's attachments are left empty here: ``parse_frame`` reads them from the frame.
@@ -536,7 +552,7 @@ def parse_reply(raw: bytes, *, max_items: int) -> Document | Inspected | HostFai
     return _checked(raw, max_items)[0]
 
 
-def _checked(raw: bytes, max_items: int) -> tuple[Document | Inspected | HostFailure, Any]:
+def _checked(raw: bytes, max_items: int) -> tuple[Document | Inspected | Detected | HostFailure, Any]:
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -559,6 +575,8 @@ def _checked(raw: bytes, max_items: int) -> tuple[Document | Inspected | HostFai
         raise ProtocolViolation("the reply contains control characters or unpaired surrogates")
     if value["status"] == "error":
         return HostFailure(cast(FailureCode, value["code"]), value["message"]), value
+    if value.get("operation") == "detect":
+        return Detected(value["format"]), value
     if value.get("operation") == "inspect":
         inspected = Inspected(
             format=value["format"],
