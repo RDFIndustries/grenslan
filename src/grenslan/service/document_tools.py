@@ -25,7 +25,7 @@ from typing import Any
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.extraction.detect import declared_format
 from grenslan.extraction.protocol import FORMATS
-from grenslan.extraction.provider import MAX_QUERY_CHARS, structure
+from grenslan.extraction.provider import MAX_QUERY_CHARS, PROCESSING, structure
 from grenslan.extraction.representation import (
     FOREIGN,
     NOTHING,
@@ -38,6 +38,7 @@ from grenslan.extraction.representation import (
     SelectionError,
     mismatch,
 )
+from grenslan.extraction.tables import TABLE_FORMATS, tables_of
 from grenslan.providers import contract as pc
 from grenslan.service.artifacts import artifact_id_from_uri
 from grenslan.service.dispatch import Invocation, ToolOutcome
@@ -741,6 +742,114 @@ class DocumentFindHandler(_DocumentTool):
             result["continuation"] = self._core.token(invocation, opened, following, chain_start)
         if count < wanted and not opened.caller_bound and following is not None:
             issues.append(_lowered("max_matches", count, opened.limit))
+        if derived.document.truncated:
+            issues.append(TRUNCATED_ISSUE)
+        return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
+
+
+def _cell_wire(cell: pc.Cell) -> dict[str, Any]:
+    return {
+        "row": cell.row,
+        "column": cell.column,
+        "value": cell.value,
+        "value_type": cell.value_type,
+        "row_span": cell.row_span,
+        "column_span": cell.column_span,
+        "header": cell.header,
+        "uncertain": cell.uncertain,
+        "locator": locator_wire(cell.locator),
+    }
+
+
+def _table_wire(table: pc.Table, processing: Mapping[str, Any]) -> dict[str, Any]:
+    wire: dict[str, Any] = {"locator": locator_wire(table.locator)}
+    if table.title:
+        wire["title"] = table.title
+    if table.row_count is not None:
+        wire["row_count"] = table.row_count
+    if table.column_count is not None:
+        wire["column_count"] = table.column_count
+    wire["cells"] = [_cell_wire(cell) for cell in table.cells]
+    wire["processing"] = processing
+    return wire
+
+
+_INCOMPLETE_TABLE = Issue(
+    IssueCode.RESOURCE_LIMIT,
+    "a table has more cells than the parser could list; the rest of that table is not described",
+    retryable=False,
+)
+
+
+class DocumentTablesHandler(_DocumentTool):
+    """``document_tables``: the tables of a selection as typed cells, continued by cell (TC-029).
+
+    ``max_items`` bounds the cells of one page, never more than the processing item limit. A table is in a
+    selection when its first row is; a CSV or TSV selection of records keeps the header row. Only HTML, XHTML,
+    Markdown, CSV and TSV have tables; other formats are unsupported.
+    """
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        arguments = invocation.arguments
+        if (issue := self._method_issue(arguments)) is not None:
+            return failed(issue)
+        target = await self._target(invocation)
+        if isinstance(target, ToolOutcome):
+            return target
+        if target.binary is not None:
+            return failed(
+                _unsupported(f"no configured content processor extracts tables from {target.binary} content yet")
+            )
+        answer = await self._opened(invocation)
+        if isinstance(answer, ToolOutcome):
+            return answer
+        opened, scope = answer
+        derived = opened.derived
+        representation = derived.representation
+        if representation.format not in TABLE_FORMATS:
+            return failed(_unsupported(f"{representation.format} content has no tables"))
+        issues: list[Issue] = []
+        wanted = int(arguments.get("max_items", opened.max_items))
+        if wanted > opened.max_items:
+            wanted = opened.max_items
+            issues.append(_capped("max_items", wanted, "the processing item limit"))
+        start = opened.start(0)
+        processing = derived.structured["processing"]
+        selected = frozenset(scope.blocks)
+        incomplete = any(not table.complete and table.block - 1 in selected for table in representation.document.tables)
+
+        def build(count: int) -> dict[str, Any]:
+            listed, following = tables_of(representation, scope, PROCESSING, count, start)
+            coverage: dict[str, Any] = {
+                "complete": listed.coverage.complete,
+                "inspected": _inspected(scope, scope.start, scope.end, whole=True),
+                "omitted": [] if following is None else _inspected(scope, scope.start, scope.end, whole=True),
+            }
+            notes = (NOTHING if not scope.blocks else None, listed.coverage.description)
+            if description := " ".join(note for note in notes if note):
+                coverage["description"] = description
+            result: dict[str, Any] = {
+                "capture": derived.capture,
+                "tables": [_table_wire(table, processing) for table in listed.tables],
+                "coverage": coverage,
+            }
+            if following is not None:
+                result["omitted"] = True
+                result["continuation"] = TOKEN_SIZE
+                result["_following"] = following
+            return result
+
+        fitted_answer = fitted(build, wanted, opened.limit)
+        if fitted_answer is None:
+            return failed(NOTHING_FITS)
+        result, count = fitted_answer
+        following = result.pop("_following", None)
+        if following is not None:
+            result["continuation"] = self._core.token(invocation, opened, following, 0)
+        if count < wanted and not opened.caller_bound and following is not None:
+            issues.append(_lowered("max_items", count, opened.limit))
+        if incomplete:
+            issues.append(_INCOMPLETE_TABLE)
         if derived.document.truncated:
             issues.append(TRUNCATED_ISSUE)
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
