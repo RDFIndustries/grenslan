@@ -127,3 +127,10 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = ["defusedxml", "defusedxml.*"]
 ignore_missing_imports = true
+
+# PyMuPDF's annotations are partial and openpyxl ships none; both are used only by the parser worker's
+# inspection modules and the tests' fixtures, which treat them as untyped.
+[[tool.mypy.overrides]]
+module = ["pymupdf", "pymupdf.*", "openpyxl", "openpyxl.*"]
+follow_imports = "skip"
+ignore_missing_imports = true

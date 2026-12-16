@@ -112,7 +112,30 @@ def _document(header: dict[str, object], body: bytes) -> dict[str, object]:
 
 def _inspection(header: dict[str, object], body: bytes) -> tuple[dict[str, object], list[bytes]]:
     """What the binary content is, without extracting it; text content is parsed instead, not inspected."""
-    return unsupported("this worker does not inspect this content"), []
+    detection = detect(body, header.get("media_type") if isinstance(header.get("media_type"), str) else "")  # type: ignore[arg-type]
+    kind = detection.binary
+    max_items = _bounded_int(header, "max_items", 1000)
+    max_expansion = _bounded_int(header, "max_expansion", 64 << 20)
+    if kind == "pdf":
+        from grenslan.extraction.pdf import inspect_pdf
+
+        facts = inspect_pdf(body)
+    elif kind in ("png", "jpeg", "gif", "tiff", "webp"):
+        from grenslan.extraction.image import inspect_image
+
+        facts = inspect_image(body, _bounded_int(header, "max_pixels", 50_000_000))
+    elif kind == "zip":
+        from grenslan.extraction.office import check_archive, inspect_office
+        from grenslan.extraction.ooxml import office_format
+
+        office = office_format(body, max_entries=max_items, max_part_bytes=min(max_expansion, 1 << 20))
+        if office is None:
+            return unsupported("the archive is not a DOCX, XLSX or PPTX file"), []
+        check_archive(body, max_entries=max_items, max_expansion=max_expansion)
+        facts = inspect_office(body, office)
+    else:
+        return unsupported(f"this worker does not inspect {kind or 'text'} content"), []
+    return {"protocol": PROTOCOL_VERSION, "status": "ok", "operation": "inspect", "attachments": [], **facts}, []
 
 
 def handle(header: dict[str, object], body: bytes) -> tuple[dict[str, object], list[bytes]]:
