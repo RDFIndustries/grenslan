@@ -19,7 +19,7 @@ from grenslan.extraction import host
 from grenslan.extraction.document import DocumentBuilder, Unsupported
 from grenslan.extraction.html import extract_html
 from grenslan.extraction.protocol import MAX_BLOCK_CHARS, encode_request
-from grenslan.extraction.replies import Block, Document, parse_reply
+from grenslan.extraction.replies import Block, Document, HostFailure, parse_frame, parse_reply
 
 pytestmark = pytest.mark.gate("E-G03")
 
@@ -170,7 +170,7 @@ def test_host_main_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sys.stdin", io.TextIOWrapper(stdin))
     monkeypatch.setattr("sys.stdout", io.TextIOWrapper(stdout))
     assert host.main(max_body=1 << 20) == 0
-    found = parse_reply(stdout.getvalue(), max_items=100)
+    found = parse_frame(stdout.getvalue(), max_items=100)
     assert isinstance(found, Document)
     assert found.metadata["title"] == "Measuring River Flow"
 
@@ -184,7 +184,7 @@ def test_host_with_a_low_nesting_limit_still_extracts_html(monkeypatch: pytest.M
     stdout = io.BytesIO()
     monkeypatch.setattr("sys.stdout", io.TextIOWrapper(stdout))
     assert host.main(max_body=1 << 20) == 0
-    assert isinstance(parse_reply(stdout.getvalue(), max_items=100), Document)
+    assert isinstance(parse_frame(stdout.getvalue(), max_items=100), Document)
     assert limits == []
 
 
@@ -194,7 +194,9 @@ def test_host_refuses_an_unknown_format(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr("sys.stdin", io.TextIOWrapper(stdin))
     monkeypatch.setattr("sys.stdout", io.TextIOWrapper(stdout))
     assert host.main(max_body=1 << 20) == 0
-    assert json.loads(stdout.getvalue())["code"] == "unsupported"
+    found = parse_frame(stdout.getvalue(), max_items=10)
+    assert isinstance(found, HostFailure)
+    assert found.code == "unsupported"
 
 
 def test_the_host_does_not_import_the_reply_validator() -> None:

@@ -6,33 +6,45 @@ with a bound on every string and list, nesting no deeper than the shape
 needs, no control characters other than tab and newline, no unpaired
 surrogates and no bidirectional overrides, and only then
 builds the service's own values. Anything else raises ``ProtocolViolation``.
+
+``parse_frame`` takes a worker's whole reply frame: its JSON object goes
+through ``parse_reply``, and the bytes after it must be exactly the
+attachments an inspection declares, each of a listed image media type and
+starting with that type's signature. ``parse_reply`` alone checks a JSON
+object, as a stored document is checked.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from jsonschema import Draft202012Validator
 
 from grenslan.extraction.protocol import (
+    ATTACHMENT_MEDIA_TYPES,
+    BINARY_FORMATS,
     BLOCK_KINDS,
     COLUMN_CHARS,
+    COUNTS,
     FAILURE_CODES,
     FORMATS,
     LINK_TEXT_CHARS,
+    MAX_ATTACHMENTS,
     MAX_BLOCK_CHARS,
     MAX_BLOCKS,
     MESSAGE_CHARS,
     METADATA_CHARS,
     METADATA_FIELDS,
+    NAME_CHARS,
     NODE_TYPES,
     PATH_CHARS,
     PROTOCOL_VERSION,
     FailureCode,
     ProtocolViolation,
+    split_reply,
 )
 from grenslan.search.urls import MAX_URL_CHARS
 
@@ -90,6 +102,27 @@ class Document:
     """Whether the worker left content out: a value over its bound, or blocks past the output limit."""
     listing_truncated: bool = False
     """Whether links, nodes or columns stopped at the item limit; the blocks are unaffected."""
+
+
+@dataclass(frozen=True, slots=True)
+class Attachment:
+    """Binary output a worker returned with its reply, checked against its declared media type."""
+
+    name: str
+    media_type: str
+    data: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class Inspected:
+    """What a worker found inspecting binary content, without extracting it."""
+
+    format: str
+    metadata: dict[str, str]
+    counts: dict[str, int]
+    image: dict[str, object] | None
+    encrypted: bool
+    attachments: tuple[Attachment, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +199,45 @@ _OK: dict[str, Any] = _closed(
         "listing_truncated",
     ],
 )
+_INSPECTED: dict[str, Any] = _closed(
+    {
+        "protocol": {"const": PROTOCOL_VERSION},
+        "status": {"const": "ok"},
+        "operation": {"const": "inspect"},
+        "format": {"enum": list(BINARY_FORMATS)},
+        "metadata": _closed({name: _text(METADATA_CHARS) for name in METADATA_FIELDS}, []),
+        "counts": _closed({name: {"type": "integer", "minimum": 0, "maximum": 1 << 31} for name in COUNTS}, []),
+        "image": {
+            "oneOf": [
+                {"type": "null"},
+                _closed(
+                    {
+                        "width": {"type": "integer", "minimum": 1, "maximum": 1 << 31},
+                        "height": {"type": "integer", "minimum": 1, "maximum": 1 << 31},
+                        "mode": {**_text(32), "minLength": 1},
+                        "dpi_x": {"type": "number", "exclusiveMinimum": 0, "maximum": 1 << 20},
+                        "dpi_y": {"type": "number", "exclusiveMinimum": 0, "maximum": 1 << 20},
+                    },
+                    ["width", "height", "mode"],
+                ),
+            ]
+        },
+        "encrypted": {"type": "boolean"},
+        "attachments": {
+            "type": "array",
+            "maxItems": MAX_ATTACHMENTS,
+            "items": _closed(
+                {
+                    "name": {**_text(NAME_CHARS), "minLength": 1},
+                    "media_type": {"enum": list(ATTACHMENT_MEDIA_TYPES)},
+                    "size": {"type": "integer", "minimum": 1},
+                },
+                ["name", "media_type", "size"],
+            ),
+        },
+    },
+    ["protocol", "status", "operation", "format", "metadata", "counts", "image", "encrypted", "attachments"],
+)
 _ERROR: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -177,7 +249,19 @@ _ERROR: dict[str, Any] = {
     "required": ["protocol", "status", "code", "message"],
     "additionalProperties": False,
 }
-_VALIDATOR = Draft202012Validator({"oneOf": [_OK, _ERROR]})
+_VALIDATOR = Draft202012Validator({"oneOf": [_OK, _INSPECTED, _ERROR]})
+_SIGNATURES: dict[str, tuple[bytes, ...]] = {
+    "image/png": (b"\x89PNG\r\n\x1a\n",),
+    "image/jpeg": (b"\xff\xd8\xff",),
+    "image/tiff": (b"II*\x00", b"MM\x00*"),
+    "image/gif": (b"GIF87a", b"GIF89a"),
+}
+
+
+def _signed(media_type: str, data: bytes) -> bool:
+    if media_type == "image/webp":
+        return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    return data.startswith(_SIGNATURES[media_type])
 
 
 def _shape_within(value: object, depth_limit: int, value_limit: int) -> bool:
@@ -275,8 +359,38 @@ def document_bytes(document: Document) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def parse_reply(raw: bytes, *, max_items: int) -> Document | HostFailure:
-    """Check a worker's reply and build the service's values from it; raises ``ProtocolViolation``."""
+def parse_frame(frame: bytes, *, max_items: int) -> Document | Inspected | HostFailure:
+    """Check a worker's reply frame and build the service's values from it; raises ``ProtocolViolation``."""
+    raw, rest = split_reply(frame)
+    reply, value = _checked(raw, max_items)
+    if not isinstance(reply, Inspected):
+        if rest:
+            raise ProtocolViolation("the reply has bytes after its object that it does not declare")
+        return reply
+    attachments: list[Attachment] = []
+    offset = 0
+    for item in value["attachments"]:
+        data = rest[offset : offset + item["size"]]
+        if len(data) != item["size"]:
+            raise ProtocolViolation("the reply's attachments are shorter than declared")
+        if not _signed(item["media_type"], data):
+            raise ProtocolViolation(f"the attachment {item['name']!r} is not {item['media_type']}")
+        attachments.append(Attachment(item["name"], item["media_type"], data))
+        offset += item["size"]
+    if offset != len(rest):
+        raise ProtocolViolation("the reply has bytes after its attachments")
+    return replace(reply, attachments=tuple(attachments))
+
+
+def parse_reply(raw: bytes, *, max_items: int) -> Document | Inspected | HostFailure:
+    """Check a worker's reply object and build the service's values from it; raises ``ProtocolViolation``.
+
+    An inspection's attachments are left empty here: ``parse_frame`` reads them from the frame.
+    """
+    return _checked(raw, max_items)[0]
+
+
+def _checked(raw: bytes, max_items: int) -> tuple[Document | Inspected | HostFailure, Any]:
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -298,10 +412,19 @@ def parse_reply(raw: bytes, *, max_items: int) -> Document | HostFailure:
     if any(_UNSAFE.search(item) for item in _strings(value)):
         raise ProtocolViolation("the reply contains control characters or unpaired surrogates")
     if value["status"] == "error":
-        return HostFailure(cast(FailureCode, value["code"]), value["message"])
+        return HostFailure(cast(FailureCode, value["code"]), value["message"]), value
+    if value.get("operation") == "inspect":
+        inspected = Inspected(
+            format=value["format"],
+            metadata=dict(value["metadata"]),
+            counts=dict(value["counts"]),
+            image=dict(value["image"]) if value["image"] is not None else None,
+            encrypted=value["encrypted"],
+        )
+        return inspected, value
     if problem := _block_problem(value["blocks"], value["links"]):
         raise ProtocolViolation(f"the reply's blocks are inconsistent: {problem}")
-    return Document(
+    document = Document(
         format=value["format"],
         metadata=dict(value["metadata"]),
         blocks=tuple(
@@ -314,3 +437,4 @@ def parse_reply(raw: bytes, *, max_items: int) -> Document | HostFailure:
         truncated=value["truncated"],
         listing_truncated=value["listing_truncated"],
     )
+    return document, value

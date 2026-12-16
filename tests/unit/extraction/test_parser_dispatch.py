@@ -2,24 +2,24 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
 
 from grenslan.extraction.host import handle
-from grenslan.extraction.replies import Document, HostFailure, parse_reply
+from grenslan.extraction.protocol import encode_reply
+from grenslan.extraction.replies import Document, HostFailure, Inspected, parse_frame
 
 pytestmark = pytest.mark.gate("E-G03")
 
 PAGES = Path(__file__).with_name("pages")
 
 
-def run(body: bytes, media_type: str, **header: object) -> Document | HostFailure:
-    reply = handle(
+def run(body: bytes, media_type: str, **header: object) -> Document | Inspected | HostFailure:
+    reply, attachments = handle(
         {"media_type": media_type, "max_items": 100, "max_recursion": 100, "max_output": 1 << 20, **header}, body
     )
-    return parse_reply(json.dumps(reply).encode(), max_items=100)
+    return parse_frame(encode_reply(reply, attachments), max_items=100)
 
 
 def document(body: bytes, media_type: str, **header: object) -> Document:
@@ -130,3 +130,15 @@ def test_declared_json_deeper_than_the_parser_follows_is_a_limit_that_says_so() 
     reported = failure(b"[" * 200_000 + b"]" * 200_000, "application/json", max_recursion=1_000_000)
     assert reported.code == "limit"
     assert "deeper than the parser can follow" in reported.message
+
+
+def test_an_unknown_operation_is_malformed() -> None:
+    found = run(b"hello", "text/plain", operation="execute")
+    assert isinstance(found, HostFailure)
+    assert found.code == "malformed"
+
+
+def test_text_content_is_not_inspected() -> None:
+    found = run(b"hello", "text/plain", operation="inspect")
+    assert isinstance(found, HostFailure)
+    assert found.code == "unsupported"

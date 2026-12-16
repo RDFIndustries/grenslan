@@ -38,7 +38,7 @@ from typing import Literal
 
 import grenslan
 from grenslan.extraction.protocol import ProtocolViolation, encode_request
-from grenslan.extraction.replies import Document, HostFailure, parse_reply
+from grenslan.extraction.replies import Document, HostFailure, Inspected, parse_frame
 from grenslan.providers.contract import Cancellation
 from grenslan.workers.confine import NAMESPACE_UNAVAILABLE
 
@@ -53,6 +53,7 @@ _DRAIN_BYTES = 1 << 16
 _READ_BYTES = 65536
 
 type FailureCode = Literal["timeout", "cancelled", "resource_limit", "crashed", "protocol"]
+type Operation = Literal["parse", "inspect"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,14 +209,26 @@ async def run_extraction(
     limits: WorkerLimits,
     deadline_monotonic: float,
     cancellation: Cancellation,
-) -> Document | HostFailure:
-    """Parse ``body`` in a new confined worker; raises ``ExtractionFailed`` or ``ExtractionUnavailable``.
+    operation: Operation = "parse",
+    selection: Mapping[str, object] | None = None,
+) -> Document | Inspected | HostFailure:
+    """Process ``body`` in a new confined worker; raises ``ExtractionFailed`` or ``ExtractionUnavailable``.
 
     The worker detects the format from the content and the declared ``media_type``; a ``format`` is parsed as
-    that format if the content is valid in it.
+    that format if the content is valid in it. ``parse`` returns the document, ``inspect`` what the worker
+    found without extracting; ``selection`` limits the work to pages, a region, a sheet, a slide or a frame.
     """
+    extra: dict[str, object] = {"operation": operation}
+    if selection is not None:
+        extra["selection"] = dict(selection)
     return await _run_extraction(
-        media_type, format, body, limits=limits, deadline_monotonic=deadline_monotonic, cancellation=cancellation
+        media_type,
+        format,
+        body,
+        limits=limits,
+        deadline_monotonic=deadline_monotonic,
+        cancellation=cancellation,
+        extra_header=extra,
     )
 
 
@@ -230,7 +243,7 @@ async def _run_extraction(
     host_module: str = HOST,
     python_path: Sequence[str] = (),
     extra_header: Mapping[str, object] | None = None,
-) -> Document | HostFailure:
+) -> Document | Inspected | HostFailure:
     """``run_extraction``, with the host module, import path and extra request fields that tests use to run
     deliberately broken hosts through the same confinement."""
     if len(body) > limits.input_bytes:
@@ -301,6 +314,6 @@ async def _run_extraction(
     if status != 0:
         raise ExtractionFailed("crashed", f"the parser exited with status {status}")
     try:
-        return parse_reply(output, max_items=limits.items)
+        return parse_frame(output, max_items=limits.items)
     except ProtocolViolation as error:
         raise ExtractionFailed("protocol", f"the parser's reply was refused: {error}") from error

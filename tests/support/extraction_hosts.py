@@ -16,7 +16,7 @@ import sys
 import time
 
 from grenslan.extraction.host import MAX_HEADER_BYTES, handle
-from grenslan.extraction.protocol import PROTOCOL_VERSION, decode_request
+from grenslan.extraction.protocol import PROTOCOL_VERSION, decode_request, encode_reply
 
 
 def _ok(**metadata: str) -> dict[str, object]:
@@ -67,10 +67,10 @@ def main() -> int:
     if probe == "network":
         tcp = [_connect(socket.AF_INET, address) for address in (("127.0.0.1", 3128), ("1.1.1.1", 443))]
         unix = [_connect(socket.AF_UNIX, str(path)) for path in header.get("sockets", [])]  # type: ignore[attr-defined]
-        _write(json.dumps(_ok(title=" ".join(tcp), description=" ".join(unix))).encode())
+        _write(encode_reply(_ok(title=" ".join(tcp), description=" ".join(unix)), []))
     elif probe == "files":
         found = [str(path) for path in header.get("paths", []) if os.path.exists(str(path))]  # type: ignore[attr-defined]
-        _write(json.dumps(_ok(title=json.dumps(found))).encode())
+        _write(encode_reply(_ok(title=json.dumps(found)), []))
     elif probe == "crash":
         os.abort()
     elif probe == "hang":
@@ -85,19 +85,19 @@ def main() -> int:
     elif probe == "flood":
         _write(b" " * int(header["flood_bytes"]))  # type: ignore[call-overload]
     elif probe == "partial_hang":
-        _write(json.dumps(_ok())[:20].encode())
+        _write(encode_reply(_ok(), [])[:20])
         time.sleep(600)
     elif probe == "noisy":
         sys.stderr.write("diagnostic line from the parser\n" * 40000)
         sys.stderr.flush()
-        _write(json.dumps(handle(header, body)).encode())
+        _write(encode_reply(*handle(header, body)))
     elif probe == "fill_tmp":
         places = ("/tmp", "/dev/shm")  # noqa: S108 - inside the worker's private root
-        _write(json.dumps(_ok(title=" ".join(_fill(path) for path in places))).encode())
+        _write(encode_reply(_ok(title=" ".join(_fill(path) for path in places)), []))
     elif probe == "garbage":
-        _write(json.dumps({"protocol": PROTOCOL_VERSION, "status": "ok", "extra": 1}).encode())
+        _write(encode_reply({"protocol": PROTOCOL_VERSION, "status": "ok", "extra": 1}, []))
     else:
-        _write(json.dumps(handle(header, body)).encode())
+        _write(encode_reply(*handle(header, body)))
     return 0
 
 

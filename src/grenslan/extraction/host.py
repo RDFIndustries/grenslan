@@ -9,7 +9,6 @@ no traceback, and no part of the content, reaches the service.
 
 from __future__ import annotations
 
-import json
 import logging
 import sys
 import warnings
@@ -18,10 +17,12 @@ from grenslan.extraction.detect import declared_format, decode, detect
 from grenslan.extraction.document import DocumentBuilder, LimitExceeded, Malformed, Unsupported
 from grenslan.extraction.protocol import (
     FORMATS,
+    OPERATIONS,
     PROTOCOL_VERSION,
     FailureCode,
     ProtocolViolation,
     decode_request,
+    encode_reply,
     unsupported,
 )
 
@@ -102,34 +103,45 @@ def _document(header: dict[str, object], body: bytes) -> dict[str, object]:
     return parsed(format)
 
 
-def handle(header: dict[str, object], body: bytes) -> dict[str, object]:
-    """Detect the body's format, parse it and return the reply: the document, or why there is none."""
+def _inspection(header: dict[str, object], body: bytes) -> tuple[dict[str, object], list[bytes]]:
+    """What the binary content is, without extracting it; text content is parsed instead, not inspected."""
+    return unsupported("this worker does not inspect this content"), []
+
+
+def handle(header: dict[str, object], body: bytes) -> tuple[dict[str, object], list[bytes]]:
+    """Carry out the request's operation on the body: the reply object and its attachments, or why there are none."""
+    operation = header.get("operation", "parse")
+    if operation not in OPERATIONS:
+        return _failure("malformed", "the request names an operation this worker does not perform"), []
     try:
-        return _document(header, body)
+        if operation == "inspect":
+            return _inspection(header, body)
+        return _document(header, body), []
     except Malformed as error:
-        return _failure("malformed", str(error))
+        return _failure("malformed", str(error)), []
     except Unsupported as error:
-        return _failure("unsupported", str(error))
+        return _failure("unsupported", str(error)), []
     except LimitExceeded as error:
-        return _failure("limit", str(error))
+        return _failure("limit", str(error)), []
     except RecursionError:
-        return _failure("limit", "the content nests deeper than the parser can follow")
+        return _failure("limit", "the content nests deeper than the parser can follow"), []
     except MemoryError:
-        return _failure("limit", "the content needs more memory than the limit")
+        return _failure("limit", "the content needs more memory than the limit"), []
     except Exception as error:  # noqa: BLE001 - every parser failure is reported, never raised
-        return _failure("malformed", f"the parser failed: {type(error).__name__}")
+        return _failure("malformed", f"the parser failed: {type(error).__name__}"), []
 
 
 def main(max_body: int = MAX_BODY_BYTES) -> int:
     warnings.simplefilter("ignore")
     logging.disable(logging.CRITICAL)
+    attachments: list[bytes]
     try:
         header, body = decode_request(sys.stdin.buffer, MAX_HEADER_BYTES, max_body)
     except ProtocolViolation as error:
-        reply = _failure("malformed", f"the request is invalid: {error}")
+        reply, attachments = _failure("malformed", f"the request is invalid: {error}"), []
     else:
-        reply = handle(header, body)
-    sys.stdout.buffer.write(json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode())
+        reply, attachments = handle(header, body)
+    sys.stdout.buffer.write(encode_reply(reply, attachments))
     sys.stdout.flush()
     return 0
 

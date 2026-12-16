@@ -14,9 +14,20 @@ from grenslan.extraction.protocol import (
     PROTOCOL_VERSION,
     ProtocolViolation,
     decode_request,
+    encode_reply,
     encode_request,
 )
-from grenslan.extraction.replies import Block, DocLink, Document, HostFailure, Node, parse_reply
+from grenslan.extraction.replies import (
+    Attachment,
+    Block,
+    DocLink,
+    Document,
+    HostFailure,
+    Inspected,
+    Node,
+    parse_frame,
+    parse_reply,
+)
 
 pytestmark = pytest.mark.gate("E-G08")
 
@@ -265,3 +276,93 @@ def test_more_blocks_than_the_protocol_allows_are_refused_quickly() -> None:
     with pytest.raises(ProtocolViolation, match="more items"):
         parse_reply(raw, max_items=10)
     assert refusal_cost(raw, 10) < 3
+
+
+def inspected(**overrides: object) -> dict[str, object]:
+    value: dict[str, object] = {
+        "protocol": PROTOCOL_VERSION,
+        "status": "ok",
+        "operation": "inspect",
+        "format": "pdf",
+        "metadata": {"title": "Report"},
+        "counts": {"pages": 3},
+        "image": None,
+        "encrypted": False,
+        "attachments": [],
+    }
+    value.update(overrides)
+    return value
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 24
+
+
+def test_inspect_reply_round_trip() -> None:
+    frame = encode_reply(inspected(attachments=[{"name": "thumb", "media_type": "image/png", "size": len(PNG)}]), [PNG])
+    result = parse_frame(frame, max_items=100)
+    assert isinstance(result, Inspected)
+    assert (result.format, result.metadata, result.counts, result.encrypted) == (
+        "pdf",
+        {"title": "Report"},
+        {"pages": 3},
+        False,
+    )
+    assert result.attachments == (Attachment("thumb", "image/png", PNG),)
+
+
+def test_a_document_reply_round_trips_in_a_frame() -> None:
+    assert isinstance(parse_frame(encode_reply(document(), []), max_items=100), Document)
+
+
+def test_an_image_inspection_is_accepted() -> None:
+    image = {"width": 640, "height": 480, "mode": "RGB", "dpi_x": 72.0, "dpi_y": 72.0}
+    result = parse_frame(encode_reply(inspected(format="png", counts={"frames": 1}, image=image), []), max_items=100)
+    assert isinstance(result, Inspected)
+    assert result.image == image
+
+
+def test_unknown_operation_is_refused() -> None:
+    with pytest.raises(ProtocolViolation):
+        parse_frame(encode_reply(inspected(operation="execute"), []), max_items=100)
+
+
+def test_unknown_count_is_refused() -> None:
+    with pytest.raises(ProtocolViolation):
+        parse_frame(encode_reply(inspected(counts={"bytes": 3}), []), max_items=100)
+
+
+def test_attachment_sizes_must_sum_to_the_rest_of_the_frame() -> None:
+    declared = [{"name": "thumb", "media_type": "image/png", "size": len(PNG)}]
+    with pytest.raises(ProtocolViolation):
+        parse_frame(encode_reply(inspected(attachments=declared), [PNG + b"extra"]), max_items=100)
+    with pytest.raises(ProtocolViolation):
+        parse_frame(encode_reply(inspected(attachments=declared), [PNG[:-1]]), max_items=100)
+
+
+def test_bytes_after_a_document_reply_are_refused() -> None:
+    with pytest.raises(ProtocolViolation):
+        parse_frame(encode_reply(document(), [PNG]), max_items=100)
+
+
+def test_attachment_media_type_outside_the_list_is_refused() -> None:
+    declared = [{"name": "page", "media_type": "application/pdf", "size": 8}]
+    with pytest.raises(ProtocolViolation):
+        parse_frame(encode_reply(inspected(attachments=declared), [b"%PDF-1.7"]), max_items=100)
+
+
+def test_attachment_signature_mismatch_is_refused() -> None:
+    declared = [{"name": "thumb", "media_type": "image/png", "size": len(JPEG)}]
+    with pytest.raises(ProtocolViolation):
+        parse_frame(encode_reply(inspected(attachments=declared), [JPEG]), max_items=100)
+
+
+def test_a_frame_shorter_than_its_header_is_refused() -> None:
+    with pytest.raises(ProtocolViolation):
+        parse_frame(b"\x00\x00\x10\x00{}", max_items=100)
+
+
+def test_a_request_carries_its_operation_and_selection() -> None:
+    frame = encode_request({"operation": "inspect", "selection": {"pages": [1, 2]}}, b"%PDF-")
+    header, body = decode_request(io.BytesIO(frame), 4096, 1024)
+    assert (header["operation"], header["selection"], body) == ("inspect", {"pages": [1, 2]}, b"%PDF-")

@@ -43,7 +43,7 @@ import anyio
 
 from grenslan.contracts.envelope import Issue, IssueCode
 from grenslan.extraction.protocol import ProtocolViolation
-from grenslan.extraction.replies import Document, HostFailure, parse_reply
+from grenslan.extraction.replies import Document, parse_reply
 from grenslan.extraction.representation import Representation
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
@@ -379,7 +379,7 @@ class Derivations:
             parsed = parse_reply(raw, max_items=int(self._providers.limits(provider_id)["max_items"]))
         except ProtocolViolation:
             return None
-        return None if isinstance(parsed, HostFailure) else parsed
+        return parsed if isinstance(parsed, Document) else None
 
     def _derived(
         self,

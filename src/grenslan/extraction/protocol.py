@@ -2,9 +2,13 @@
 
 A request is a 4-byte big-endian header length, a UTF-8 JSON header object
 that states the body's ``size``, then exactly that many body bytes: the
-captured content to parse. The worker answers with one UTF-8 JSON object on
-standard output and exits: either a failure, or the whole document as an
-ordered list of blocks with its links, structure nodes and columns.
+captured content. The header names the ``operation`` (``parse`` by default)
+and may carry a ``selection`` of pages, a region, a sheet, a slide or a frame.
+The worker answers on standard output with one reply frame and exits: a
+4-byte big-endian length, a UTF-8 JSON object, then the bytes of the binary
+attachments the object declares, in order. The object is a failure, the
+whole document of a ``parse`` as an ordered list of blocks with its links,
+structure nodes and columns, or the facts of an ``inspect``.
 ``grenslan.extraction.replies`` holds the
 service's checks on that reply; this module stays small because the worker
 imports it on every start.
@@ -14,10 +18,10 @@ from __future__ import annotations
 
 import json
 import struct
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import BinaryIO, Literal
 
-PROTOCOL_VERSION = 3
+PROTOCOL_VERSION = 4
 METADATA_CHARS = 2048
 COLUMN_CHARS = 1024
 LINK_TEXT_CHARS = 1024
@@ -28,6 +32,12 @@ PATH_CHARS = 4096
 METADATA_FIELDS = ("title", "author", "date", "language", "site_name", "description", "canonical_url")
 FAILURE_CODES = ("malformed", "unsupported", "limit")
 FORMATS = ("html", "xhtml", "text", "markdown", "json", "xml", "csv", "tsv")
+BINARY_FORMATS = ("pdf", "docx", "xlsx", "pptx", "png", "jpeg", "webp", "tiff", "gif", "svg")
+OPERATIONS = ("parse", "inspect")
+COUNTS = ("pages", "sheets", "slides", "frames")
+ATTACHMENT_MEDIA_TYPES = ("image/png", "image/jpeg", "image/webp", "image/tiff", "image/gif")
+MAX_ATTACHMENTS = 64
+NAME_CHARS = 128
 BLOCK_KINDS = (
     "heading",
     "paragraph",
@@ -61,6 +71,23 @@ def encode_request(header: Mapping[str, object], body: bytes) -> bytes:
     """A request frame: the header, with the body's size added, then the body."""
     encoded = json.dumps({**header, "size": len(body)}, separators=(",", ":")).encode()
     return _HEADER.pack(len(encoded)) + encoded + body
+
+
+def encode_reply(reply: Mapping[str, object], attachments: Sequence[bytes]) -> bytes:
+    """A reply frame: the JSON object's length, the object, then each attachment's bytes in order."""
+    encoded = json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode()
+    return _HEADER.pack(len(encoded)) + encoded + b"".join(attachments)
+
+
+def split_reply(frame: bytes) -> tuple[bytes, bytes]:
+    """A reply frame's JSON object and the attachment bytes after it; raises ``ProtocolViolation``."""
+    if len(frame) < _HEADER.size:
+        raise ProtocolViolation("the reply ended before its length")
+    (length,) = _HEADER.unpack_from(frame)
+    end = _HEADER.size + length
+    if end > len(frame):
+        raise ProtocolViolation("the reply ended before its object")
+    return frame[_HEADER.size : end], frame[end:]
 
 
 def _read_exactly(stream: BinaryIO, size: int) -> bytes:

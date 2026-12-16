@@ -455,6 +455,8 @@ class NativeTextProvider:
             return _failed(outcome, code, str(error))
         if isinstance(reply, HostFailure):
             return _failed("failed", _HOST_FAILURES[reply.code], reply.message)
+        if not isinstance(reply, Document):
+            return _failed("failed", "extraction_failed", "the parser answered a parse with an inspection")
         return reply
 
     async def _take_slot(self, context: ProviderExecutionContext) -> None:
