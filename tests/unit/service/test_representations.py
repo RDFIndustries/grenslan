@@ -1,0 +1,299 @@
+"""Derived representations of captured originals: made once through the content provider, then reused."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import hashlib
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from artifact_support import APP_A, OTHER_USER, Harness, chunks, facts, invocation, make_harness
+
+from grenslan.config.loader import read_config_data
+from grenslan.config.provider_config import validate_provider_config
+from grenslan.contracts.envelope import IssueCode
+from grenslan.extraction import provider as native_text
+from grenslan.extraction.replies import Block, Document, HostFailure, document_bytes
+from grenslan.extraction.representation import Representation
+from grenslan.network.backend import system_resolver
+from grenslan.providers.builtin import builtin_registry
+from grenslan.providers.contract import InputResource
+from grenslan.providers.runtime import ProviderSet
+from grenslan.retrieval.staging import RequestStaging
+from grenslan.service import representations
+from grenslan.service.representations import Derivations, Derived
+
+SAMPLE = Path(__file__).parents[3] / "examples" / "providers.yaml"
+PAGE = b"<html><body><h1>Flow</h1><p>Water runs downhill.</p></body></html>"
+DOCUMENT = Document(
+    "html",
+    {"title": "Flow"},
+    (Block("heading", "Flow", level=1), Block("paragraph", "Water runs downhill.")),
+    (),
+    (),
+    (),
+    False,
+)
+
+
+class Worker:
+    """A stand-in for the confined worker: one document, every call recorded, an optional pause or side effect."""
+
+    def __init__(self, document: Document | HostFailure = DOCUMENT) -> None:
+        self.document = document
+        self.calls: list[dict[str, Any]] = []
+        self.pause = 0.0
+        self.during: Any = None
+
+    async def __call__(self, media_type: str, format: str | None, body: bytes, **kwargs: Any) -> Document | HostFailure:
+        self.calls.append({"media_type": media_type, "body": body, **kwargs})
+        if self.pause:
+            await asyncio.sleep(self.pause)
+        if self.during is not None:
+            self.during()
+        return self.document
+
+
+def with_native_text(**overrides: Any) -> dict[str, Any]:
+    data = copy.deepcopy(read_config_data(SAMPLE))
+    provider: dict[str, Any] = {"family": "content", "implementation": "native-text", "enabled": True, "limits": {}}
+    provider.update(overrides)
+    data["providers"]["text"] = provider
+    data["routing"]["content"] = ["text"]
+    return data
+
+
+@pytest.fixture
+async def harness(tmp_path: Path) -> AsyncIterator[Harness]:
+    h = make_harness(tmp_path)
+    yield h
+    await h.store.shutdown(drain_seconds=0)
+
+
+@pytest.fixture
+def worker(monkeypatch: pytest.MonkeyPatch) -> Worker:
+    fake = Worker()
+
+    async def confined(*args: object) -> None:
+        return None
+
+    monkeypatch.setattr(native_text, "confinement_problem", confined)
+    monkeypatch.setattr(native_text, "run_extraction", fake)
+    return fake
+
+
+async def providers(**limits: int) -> ProviderSet:
+    registry = builtin_registry()
+    config = validate_provider_config(with_native_text(limits=limits), registry.specs())
+    return await ProviderSet.start(config, registry, resolver=system_resolver)
+
+
+async def derivations(h: Harness, **limits: int) -> Derivations:
+    return Derivations(h.store, await providers(**limits))
+
+
+async def original(h: Harness, data: bytes = PAGE, context: Any = APP_A) -> dict[str, Any]:
+    capture = h.store.open_capture(context, facts())
+    published = await h.store.publish(invocation(context), capture, chunks([data]), media_type="text/html")
+    assert published.artifact is not None
+    return published.artifact
+
+
+async def derived(service: Derivations, artifact_id: str, context: Any = APP_A) -> Derived:
+    answer = await service.representation(invocation(context), artifact_id, timeout=30)
+    assert isinstance(answer, Derived), answer
+    return answer
+
+
+async def content_of(h: Harness, artifact_id: str) -> bytes:
+    async with h.store.deliver(APP_A, artifact_id) as delivery:
+        return await delivery.read_all()
+
+
+async def test_first_use_publishes_structured_and_text(harness: Harness, worker: Worker) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    answer = await derived(service, page["artifact_id"])
+    assert answer.document == DOCUMENT
+    for descriptor, representation, media_type in (
+        (answer.structured, "structured", "application/json"),
+        (answer.text, "text", "text/plain"),
+    ):
+        assert descriptor["representation"] == representation
+        assert descriptor["media_type"] == media_type
+        assert descriptor["parent_artifact_ids"] == [page["artifact_id"]]
+        assert descriptor["capture_id"] == page["capture_id"]
+        assert descriptor["processing"]["provider"] == "text"
+        assert descriptor["processing"]["kind"] == "deterministic"
+    assert answer.text["processing"] == answer.structured["processing"]
+    assert await content_of(harness, answer.text["artifact_id"]) == Representation.of(DOCUMENT).text.encode()
+    assert answer.representation.text == "Flow\n\nWater runs downhill."
+    assert answer.capture == harness.store.capture_of(APP_A, page["artifact_id"])
+    assert worker.calls[0]["body"] == PAGE
+
+
+async def test_later_use_reuses_without_calling_the_provider(harness: Harness, worker: Worker) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    first = await derived(service, page["artifact_id"])
+    second = await derived(service, page["artifact_id"])
+    assert len(worker.calls) == 1
+    assert (second.structured["artifact_id"], second.text["artifact_id"]) == (
+        first.structured["artifact_id"],
+        first.text["artifact_id"],
+    )
+    assert second.document == first.document
+
+
+async def test_a_released_text_artifact_is_published_again_from_the_stored_document(
+    harness: Harness, worker: Worker
+) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    first = await derived(service, page["artifact_id"])
+    harness.store.release(APP_A, first.text["artifact_id"])
+    second = await derived(service, page["artifact_id"])
+    assert len(worker.calls) == 1
+    assert second.structured["artifact_id"] == first.structured["artifact_id"]
+    assert second.text["artifact_id"] != first.text["artifact_id"]
+    assert second.text["sha256"] == first.text["sha256"]
+
+
+async def test_a_derived_id_resolves_to_its_original(harness: Harness, worker: Worker) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    first = await derived(service, page["artifact_id"])
+    via_text = await derived(service, first.text["artifact_id"])
+    assert via_text.structured["artifact_id"] == first.structured["artifact_id"]
+    assert len(worker.calls) == 1
+
+
+async def test_concurrent_first_uses_publish_once(harness: Harness, worker: Worker) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    worker.pause = 0.05
+    one, two = await asyncio.gather(derived(service, page["artifact_id"]), derived(service, page["artifact_id"]))
+    assert len(worker.calls) == 1
+    assert one.structured["artifact_id"] == two.structured["artifact_id"]
+    assert one.text["artifact_id"] == two.text["artifact_id"]
+    assert service._locks == {}
+
+
+async def test_changed_stored_bytes_are_an_integrity_error_not_a_reparse(harness: Harness, worker: Worker) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    first = await derived(service, page["artifact_id"])
+    path = harness.store._live[first.structured["artifact_id"]].blob.path
+    path.chmod(0o600)
+    path.write_bytes(b"{}")
+    answer = await service.representation(invocation(), page["artifact_id"], timeout=30)
+    assert not isinstance(answer, Derived)
+    assert answer.code is IssueCode.INTEGRITY_ERROR
+    assert len(worker.calls) == 1
+
+
+async def test_a_provider_failure_is_answered_and_nothing_is_published(harness: Harness, worker: Worker) -> None:
+    worker.document = HostFailure("malformed", "the content is not valid HTML")
+    service = await derivations(harness)
+    page = await original(harness)
+    live = len(harness.store._live)
+    answer = await service.representation(invocation(), page["artifact_id"], timeout=30)
+    assert not isinstance(answer, Derived)
+    assert answer.code is IssueCode.EXTRACTION_FAILED
+    assert answer.provider == "text"
+    assert len(harness.store._live) == live
+
+
+async def test_a_full_store_is_a_retryable_resource_limit_and_the_original_stays(
+    tmp_path: Path, worker: Worker
+) -> None:
+    h = make_harness(tmp_path, total_bytes=len(PAGE) + 40)
+    try:
+        service = await derivations(h)
+        page = await original(h)
+        answer = await service.representation(invocation(), page["artifact_id"], timeout=30)
+        assert not isinstance(answer, Derived)
+        assert (answer.code, answer.retryable) == (IssueCode.RESOURCE_LIMIT, True)
+        assert [record.representation for record in h.store._live.values()] == ["original"]
+        assert h.store.describe(APP_A, page["artifact_id"]).artifact["availability"] == "available"  # type: ignore[index]
+    finally:
+        await h.store.shutdown(drain_seconds=0)
+
+
+async def test_a_text_publish_refused_releases_the_structured_one(tmp_path: Path, worker: Worker) -> None:
+    structured_size = len(document_bytes(DOCUMENT))
+    h = make_harness(tmp_path, total_bytes=len(PAGE) + structured_size + 5)
+    try:
+        service = await derivations(h)
+        page = await original(h)
+        answer = await service.representation(invocation(), page["artifact_id"], timeout=30)
+        assert not isinstance(answer, Derived)
+        assert answer.code is IssueCode.RESOURCE_LIMIT
+        assert [record.representation for record in h.store._live.values()] == ["original"]
+    finally:
+        await h.store.shutdown(drain_seconds=0)
+
+
+async def test_staged_bytes_that_fail_validation_are_refused(
+    harness: Harness, worker: Worker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(native_text, "document_bytes", lambda document: b'{"protocol":3}')
+    service = await derivations(harness)
+    page = await original(harness)
+    answer = await service.representation(invocation(), page["artifact_id"], timeout=30)
+    assert not isinstance(answer, Derived)
+    assert answer.code is IssueCode.INTERNAL_ERROR
+    assert [record.representation for record in harness.store._live.values()] == ["original"]
+
+
+async def test_a_parent_released_during_derivation_publishes_nothing(harness: Harness, worker: Worker) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    worker.during = lambda: harness.store.release(APP_A, page["artifact_id"])
+    answer = await service.representation(invocation(), page["artifact_id"], timeout=30)
+    assert not isinstance(answer, Derived)
+    assert answer.code is IssueCode.NOT_FOUND
+    assert harness.store._live == {}
+
+
+async def test_another_owner_is_not_found(harness: Harness, worker: Worker) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    answer = await service.representation(invocation(OTHER_USER), page["artifact_id"], timeout=30)
+    assert not isinstance(answer, Derived)
+    assert answer.code is IssueCode.NOT_FOUND
+    assert worker.calls == []
+
+
+async def test_the_provider_gets_the_operators_limits(harness: Harness, worker: Worker) -> None:
+    service = await derivations(harness, max_items=7, max_output_bytes=300_000)
+    page = await original(harness)
+    await derived(service, page["artifact_id"])
+    limits = worker.calls[0]["limits"]
+    assert (limits.items, limits.output_bytes) == (7, 300_000)
+
+
+async def test_the_provider_cannot_read_any_other_resource(harness: Harness, tmp_path: Path) -> None:
+    page = await original(harness)
+    own = InputResource("original", "text/html", len(PAGE), hashlib.sha256(PAGE).hexdigest())
+    async with RequestStaging(max_temp_bytes=1000, root=tmp_path) as staging:
+        resources = representations._Resources(harness.store, APP_A, page["artifact_id"], own, staging)
+        assert b"".join([chunk async for chunk in resources.read(own)]) == PAGE
+        other = InputResource("other", "text/html", len(PAGE), hashlib.sha256(PAGE).hexdigest())
+        with pytest.raises(PermissionError):
+            async for _ in resources.read(other):
+                pass
+
+
+async def test_no_content_provider_is_provider_unavailable(harness: Harness) -> None:
+    registry = builtin_registry()
+    data = with_native_text(enabled=False)
+    config = validate_provider_config(data, registry.specs())
+    service = Derivations(harness.store, await ProviderSet.start(config, registry, resolver=system_resolver))
+    page = await original(harness)
+    answer = await service.representation(invocation(), page["artifact_id"], timeout=30)
+    assert not isinstance(answer, Derived)
+    assert answer.code is IssueCode.PROVIDER_UNAVAILABLE
