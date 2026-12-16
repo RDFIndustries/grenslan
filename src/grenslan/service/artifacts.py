@@ -9,8 +9,7 @@ Publishing. The store writes the producer's bytes to a new owner-only file
 named by a random internal handle, hashing them as they arrive, and makes the
 file read-only once complete. The size and SHA-256 are always computed here.
 The public ``artifact_id`` is an unrelated random token, and the URI is
-``grenslan://artifacts/<artifact_id>``. Only originals are published. A
-publish is refused, in this order, when the store is shutting down, when the
+``grenslan://artifacts/<artifact_id>``. A publish is refused, in this order, when the store is shutting down, when the
 caller's context may not fetch artifacts (it could never resolve the URI),
 and when the record bound, the application's share or the total byte budget
 would be exceeded. The total budget (``cache.max_artifact_bytes``) belongs to
@@ -36,6 +35,18 @@ own. A blob's file is deleted and its bytes released from the total budget
 once no record holds it, live or still being read, and the blob end listeners
 hear of a blob as soon as its last live record ends. Bytes a delivery finds
 corrupt or missing end every live record of them.
+
+Derived representations. ``publish_derived`` keeps a representation made
+from one of the caller's own live originals, ``text`` or ``structured``, with
+its parent's ID and the public ``Processing`` that made it (TC-035). It shares
+its parent's capture and expiry, and ends when its parent does: released or
+expired as the parent was, unavailable when the parent's bytes were found
+corrupt or missing, removed with it on revocation, and shortened with it after
+delivery. ``derived_of`` finds the live record for a representation and
+processing, ``performed_at`` aside, so a new processor version makes a new
+record and never changes an old one. Identical bytes of derived records of one
+application are kept once while both live; an original's bytes are never
+shared with a derived record.
 
 Scope. An artifact is visible only to its exact owner (application, user,
 agent and instance, as in ``owner_of``), and only while that context may
@@ -93,6 +104,7 @@ import contextlib
 import copy
 import errno
 import hashlib
+import json
 import logging
 import os
 import re
@@ -132,6 +144,7 @@ __all__ = [
     "Delivery",
     "Published",
     "artifact_id_from_uri",
+    "processing_key",
     "refusal_issue",
 ]
 
@@ -165,6 +178,7 @@ _OWN_DIRECTORIES: set[str] = set()
 """Names of the directories the stores of this process created and have not yet removed."""
 
 Availability = Literal["available", "expired", "corrupt", "unavailable", "released"]
+type Representation = Literal["original", "text", "structured"]
 _AVAILABILITIES: dict[str, Availability] = {value: value for value in get_args(Availability)}
 
 _NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no artifact with this URI is available to this context", retryable=False)
@@ -241,6 +255,16 @@ def _storage_failed(error: OSError) -> Published:
 def _frozen(metadata: Mapping[str, Any]) -> Mapping[str, Any]:
     """A read-only deep copy of ``metadata``, so neither its giver nor anyone it is shown to can change it."""
     return MappingProxyType(copy.deepcopy(dict(metadata)))
+
+
+def processing_key(processing: Mapping[str, Any]) -> str:
+    """A processing record without when it was performed, as canonical JSON: what makes two derivations the same."""
+    kept = {name: value for name, value in processing.items() if name != "performed_at"}
+    return json.dumps(kept, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+async def _once(data: bytes) -> AsyncIterator[bytes]:
+    yield data
 
 
 def _timestamp(seconds: float) -> str:
@@ -366,6 +390,8 @@ class _Blob:
     """Records of these bytes in the live index."""
     holders: set[_Artifact] = field(default_factory=set)
     """Live records, and ended records still read by a delivery: the file stays while there is one."""
+    derived: bool = False
+    """Whether a derived publish wrote these bytes; only such bytes are shared with other derived records."""
 
 
 @dataclass(eq=False)
@@ -390,6 +416,15 @@ class _Artifact:
     timer: asyncio.TimerHandle | None = field(default=None, repr=False)
     readers: int = 0
     """Deliveries holding this artifact's file open."""
+    representation: Representation = "original"
+    parent: _Artifact | None = None
+    """The original a derived record was made from; None for an original."""
+    children: set[_Artifact] = field(default_factory=set)
+    """Live derived records made from this original."""
+    processing: Mapping[str, Any] | None = None
+    """A read-only deep copy of a derived record's public ``Processing``."""
+    key: str | None = None
+    """A derived record's processing, without when it was performed, as canonical JSON."""
 
     def descriptor(self) -> dict[str, Any]:
         wire: dict[str, Any] = {
@@ -397,7 +432,7 @@ class _Artifact:
             "uri": URI_PREFIX + self.artifact_id,
             "source_id": self.capture.source_id,
             "capture_id": self.capture.capture_id,
-            "representation": "original",
+            "representation": self.representation,
             "media_type": self.media_type,
             "size_bytes": self.size,
             "sha256": self.sha256,
@@ -407,6 +442,9 @@ class _Artifact:
         }
         if self.metadata is not None:
             wire["metadata"] = copy.deepcopy(dict(self.metadata))
+        if self.parent is not None:
+            wire["parent_artifact_ids"] = [self.parent.artifact_id]
+            wire["processing"] = copy.deepcopy(dict(self.processing or {}))
         return wire
 
 
@@ -562,6 +600,8 @@ class ArtifactStore:
         self._blob_listeners: list[Callable[[str], None]] = []
         """Called with a blob's handle when its last live record ends."""
         self._sources: OrderedDict[tuple[Owner, str], str] = OrderedDict()
+        self._derived_blobs: dict[tuple[str, str, int], _Blob] = {}
+        """The latest bytes a derived publish wrote, by application, SHA-256 and size."""
         self._application_bytes: Counter[str] = Counter()
         """Bytes held or being written, per application."""
         self._publishing = 0
@@ -652,7 +692,46 @@ class ArtifactStore:
 
         # The record slot is reserved here, before the first await.
         self._publishing += 1
-        application = owner[0]
+        try:
+            written = await self._write(owner[0], chunks)
+        finally:
+            self._publishing -= 1
+        if isinstance(written, Published):
+            return written
+        path, size, sha256 = written
+        now, wall = self._clock(), self._wall()
+        blob = _Blob(
+            handle=secrets.token_hex(16),
+            path=path,
+            size=size,
+            sha256=sha256,
+            expires_at=now + self._settings.lifetime_seconds,
+            expires_wall=wall + self._settings.lifetime_seconds,
+        )
+        record = _Artifact(
+            artifact_id="art_" + secrets.token_urlsafe(32),
+            owner=owner,
+            principal=invocation.principal,
+            capture=capture,
+            media_type=media_type,
+            metadata=None if metadata is None else _frozen(metadata),
+            size=blob.size,
+            sha256=blob.sha256,
+            blob=blob,
+            created_wall=wall,
+            expires_at=blob.expires_at,
+            expires_wall=blob.expires_wall,
+        )
+        blob.origin = record
+        self._blobs[blob.handle] = blob
+        self._enter(record)
+        return Published(record.descriptor(), None)
+
+    async def _write(self, application: str, chunks: AsyncIterator[bytes]) -> tuple[Path, int, str] | Published:
+        """Write ``chunks`` to a new owner-only file, reserving their bytes as they arrive, and make it read-only.
+
+        Answers the file, its size and SHA-256, or the refusal; a refused or failed write keeps nothing.
+        """
         path = self._directory / secrets.token_hex(16)
         reserved = 0
         digest = hashlib.sha256()
@@ -693,39 +772,129 @@ class ArtifactStore:
                     stream.close()
             if self._closed:
                 return Published(None, _STOPPING)
-            now, wall = self._clock(), self._wall()
-            blob = _Blob(
-                handle=secrets.token_hex(16),
-                path=path,
-                size=reserved,
-                sha256=digest.hexdigest(),
-                expires_at=now + self._settings.lifetime_seconds,
-                expires_wall=wall + self._settings.lifetime_seconds,
-            )
-            record = _Artifact(
-                artifact_id="art_" + secrets.token_urlsafe(32),
-                owner=owner,
-                principal=invocation.principal,
-                capture=capture,
-                media_type=media_type,
-                metadata=None if metadata is None else _frozen(metadata),
-                size=blob.size,
-                sha256=blob.sha256,
-                blob=blob,
-                created_wall=wall,
-                expires_at=blob.expires_at,
-                expires_wall=blob.expires_wall,
-            )
-            blob.origin = record
-            self._blobs[blob.handle] = blob
             kept = True
-            self._enter(record)
-            return Published(record.descriptor(), None)
+            return path, reserved, digest.hexdigest()
         finally:
-            self._publishing -= 1
             if not kept:
                 path.unlink(missing_ok=True)
                 self._release(application, reserved)
+
+    # Derived representations
+
+    async def publish_derived(
+        self,
+        invocation: Invocation,
+        parent_artifact_id: str,
+        data: bytes,
+        *,
+        representation: Literal["text", "structured"],
+        media_type: str,
+        processing: Mapping[str, Any],
+    ) -> Published:
+        """Retain ``data`` as a derived representation of the caller's own live original ``parent_artifact_id``.
+
+        The record shares its parent's capture and expiry and ends when its parent does. It is refused as a
+        publish is, and an original that is not the caller's, not live or itself derived is not found. Bytes
+        identical to those of a live derived record of the same application, kept at least as long as the new
+        record lives, are shared rather than written again: the total budget counts them once and each record's
+        application share counts them in full.
+        """
+        context = invocation.context
+        owner = owner_of(context)
+        if invocation.principal is None:
+            raise ValueError("an artifact is published only for an invocation with its principal")
+        if representation not in ("text", "structured"):
+            raise ValueError("a derived representation is text or structured")
+        if _MEDIA_TYPE.fullmatch(media_type) is None:
+            raise ValueError("an artifact needs a type/subtype media type")
+        if self._closed:
+            return Published(None, _STOPPING)
+        if not self._fetchable(context):
+            return Published(None, _NOT_FETCHABLE)
+        self.expire()
+        parent = self._live.get(parent_artifact_id)
+        if parent is None or parent.owner != owner or parent.parent is not None:
+            return Published(None, _NOT_FOUND)
+        if len(self._live) + self._publishing >= MAX_ARTIFACTS:
+            return Published(None, _FULL)
+        application = owner[0]
+        sha256 = hashlib.sha256(data).hexdigest()
+        blob = self._derived_blobs.get((application, sha256, len(data)))
+        if blob is not None and blob.live and blob.expires_at >= parent.expires_at:
+            if not self._fits_share(application, blob.size):
+                return Published(None, _FULL)
+            self._application_bytes[application] += blob.size
+        else:
+            self._publishing += 1
+            try:
+                written = await self._write(application, _once(data))
+            finally:
+                self._publishing -= 1
+            if isinstance(written, Published):
+                return written
+            path, size, digest = written
+            if self._live.get(parent_artifact_id) is not parent:
+                # The parent ended while the bytes were written: a child is never left without it.
+                path.unlink(missing_ok=True)
+                self._release(application, size)
+                return Published(None, _NOT_FOUND)
+            blob = _Blob(
+                handle=secrets.token_hex(16),
+                path=path,
+                size=size,
+                sha256=digest,
+                expires_at=parent.expires_at,
+                expires_wall=parent.expires_wall,
+                derived=True,
+            )
+            self._blobs[blob.handle] = blob
+            self._derived_blobs[(application, digest, size)] = blob
+        record = _Artifact(
+            artifact_id="art_" + secrets.token_urlsafe(32),
+            owner=owner,
+            principal=invocation.principal,
+            capture=parent.capture,
+            media_type=media_type,
+            metadata=None,
+            size=blob.size,
+            sha256=blob.sha256,
+            blob=blob,
+            created_wall=self._wall(),
+            expires_at=parent.expires_at,
+            expires_wall=parent.expires_wall,
+            representation=representation,
+            parent=parent,
+            processing=_frozen(processing),
+            key=processing_key(processing),
+        )
+        if blob.origin is None:
+            blob.origin = record
+        parent.children.add(record)
+        self._enter(record)
+        return Published(record.descriptor(), None)
+
+    def derived_of(
+        self, context: InvocationContext, parent_artifact_id: str, representation: str, processing: Mapping[str, Any]
+    ) -> dict[str, Any] | None:
+        """The descriptor of ``context``'s live derived record of its original ``parent_artifact_id`` with this
+        representation and processing (``performed_at`` aside); None when there is none."""
+        self.expire()
+        parent = self._live.get(parent_artifact_id)
+        if parent is None or parent.owner != owner_of(context) or not self._fetchable(context):
+            return None
+        key = processing_key(processing)
+        for child in parent.children:
+            if child.representation == representation and child.key == key and self._live.get(child.artifact_id):
+                return child.descriptor()
+        return None
+
+    def original_of(self, context: InvocationContext, artifact_id: str) -> str | None:
+        """The ID of the original ``context``'s artifact was made from: its own for an original, its parent's for a
+        derived record; None when the artifact is not one ``context`` may access."""
+        record = self._access(context, artifact_id)
+        if record is None:
+            return None
+        return record.artifact_id if record.parent is None else record.parent.artifact_id
 
     def _reserve(self, application: str, size: int) -> bool:
         """Reserve ``size`` new bytes: from the application's share and from the total budget."""
@@ -861,7 +1030,9 @@ class ArtifactStore:
         record = self._owned(context, artifact_id)
         if record is None:
             return None
-        return record.capture.to_wire(media_type=record.media_type)
+        # A derived record's capture observed its original, so it reports the original's media type.
+        source = record if record.parent is None else record.parent
+        return record.capture.to_wire(media_type=source.media_type)
 
     def _access(self, context: InvocationContext, artifact_id: str) -> _Artifact | None:
         """The shared access check: the exact owner's unreleased record, when that context may fetch artifacts."""
@@ -992,11 +1163,15 @@ class ArtifactStore:
         cut = record.expires_at - (self._clock() + grace)
         if cut <= 0:
             return
-        record.expires_at -= cut
-        record.expires_wall -= cut
-        if record.timer is not None:
-            record.timer.cancel()
-        self._schedule(record)
+        end, end_wall = record.expires_at - cut, record.expires_wall - cut
+        # Derived records never outlive their original, so they are shortened with it.
+        for shortened in (record, *record.children):
+            if shortened.expires_at <= end:
+                continue
+            shortened.expires_at, shortened.expires_wall = end, end_wall
+            if shortened.timer is not None:
+                shortened.timer.cancel()
+            self._schedule(shortened)
 
     def _damaged(self, blob: _Blob, availability: Availability) -> None:
         """End every live record of bytes found corrupt or unavailable, remembered as ``availability``."""
@@ -1014,6 +1189,11 @@ class ArtifactStore:
         self._expired[record.artifact_id] = record
         while len(self._expired) > EXPIRED_KEPT:
             self._expired.popitem(last=False)
+        # Derived records end with their original: released or expired as it was, otherwise unavailable.
+        for child in list(record.children):
+            if availability == "released":
+                child.released_from = "available"
+            self._end(child, availability if availability in ("released", "expired") else "unavailable")
 
     # Expiry
 
@@ -1037,6 +1217,8 @@ class ArtifactStore:
             record.timer.cancel()
             record.timer = None
         del self._live[record.artifact_id]
+        if record.parent is not None:
+            record.parent.children.discard(record)
         blob = record.blob
         blob.live.discard(record)
         self._retiring.add(record)
@@ -1062,6 +1244,9 @@ class ArtifactStore:
         blob.holders.discard(record)
         if not blob.holders and self._blobs.get(blob.handle) is blob:
             del self._blobs[blob.handle]
+            index = (record.owner[0], blob.sha256, blob.size)
+            if self._derived_blobs.get(index) is blob:
+                del self._derived_blobs[index]
             blob.path.unlink(missing_ok=True)
             self._budget.release(blob.size)
 
@@ -1084,8 +1269,14 @@ class ArtifactStore:
         """Delete every artifact, live or remembered, whose publishing principal no longer reaches its owner."""
         if self._reach is None:
             return
+        reach = self._reach
+
+        def reaches(record: _Artifact) -> bool:
+            return reach.still_reaches(record.principal, record.owner, ARTIFACT_TOOL)
+
         for record in [*self._live.values(), *self._expired.values()]:
-            if self._reach.still_reaches(record.principal, record.owner, ARTIFACT_TOOL):
+            # A derived record goes with an original whose publishing principal no longer reaches its owner.
+            if reaches(record) and (record.parent is None or reaches(record.parent)):
                 continue
             if self._live.get(record.artifact_id) is record:
                 self._discard(record)
