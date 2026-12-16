@@ -6,7 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from gate_ids import EXTRACTION_GATE_IDS, FOUNDATION_GATE_IDS, GATE_IDS, MILESTONE_GATE_IDS, RETRIEVAL_GATE_IDS
+from gate_ids import (
+    DOCUMENTS_GATE_IDS,
+    EXTRACTION_GATE_IDS,
+    FOUNDATION_GATE_IDS,
+    GATE_IDS,
+    MILESTONE_GATE_IDS,
+    RETRIEVAL_GATE_IDS,
+)
 
 CONFTEST = Path(__file__).resolve().parents[1] / "conftest.py"
 
@@ -122,11 +129,13 @@ def test_gate_ids_cover_every_milestone() -> None:
     assert len(FOUNDATION_GATE_IDS) == 20
     assert tuple(f"R-G{n:02d}" for n in range(1, 26)) == RETRIEVAL_GATE_IDS
     assert tuple(f"E-G{n:02d}" for n in range(1, 9)) == EXTRACTION_GATE_IDS
-    assert GATE_IDS == FOUNDATION_GATE_IDS + RETRIEVAL_GATE_IDS + EXTRACTION_GATE_IDS
+    assert tuple(f"D-G{n:02d}" for n in range(1, 9)) == DOCUMENTS_GATE_IDS
+    assert GATE_IDS == FOUNDATION_GATE_IDS + RETRIEVAL_GATE_IDS + EXTRACTION_GATE_IDS + DOCUMENTS_GATE_IDS
     assert MILESTONE_GATE_IDS == {
         "foundation": FOUNDATION_GATE_IDS,
         "retrieval": RETRIEVAL_GATE_IDS,
         "extraction": EXTRACTION_GATE_IDS,
+        "documents": DOCUMENTS_GATE_IDS,
     }
 
 
