@@ -27,7 +27,7 @@ from gate_evidence import (
     render_report,
     report_path,
 )
-from gate_ids import FOUNDATION_GATE_IDS, RETRIEVAL_GATE_IDS
+from gate_ids import EXTRACTION_GATE_IDS, FOUNDATION_GATE_IDS, RETRIEVAL_GATE_IDS
 
 MANIFEST = Path(__file__).resolve().parents[1] / "gates.toml"
 CONFTEST = Path(__file__).resolve().parents[1] / "conftest.py"
@@ -401,6 +401,31 @@ def test_r_g01_runs_the_whole_foundation_gate_run() -> None:
     )
 
 
+EXTRACTION_MANIFEST = Path(__file__).resolve().parents[1] / "extraction-gates.toml"
+
+
+def test_extraction_manifest_lists_exactly_the_eight_gates() -> None:
+    manifest = load_manifest(EXTRACTION_MANIFEST, MILESTONES["extraction"])
+    assert list(manifest) == list(EXTRACTION_GATE_IDS)
+    assert all(spec.title and spec.t_refs for spec in manifest.values())
+    assert [gate_id for gate_id, spec in manifest.items() if not spec.negative] == ["E-G01"]
+
+
+def test_e_g01_runs_the_whole_retrieval_gate_run() -> None:
+    spec = load_manifest(EXTRACTION_MANIFEST, MILESTONES["extraction"])["E-G01"]
+    assert spec.external == (
+        ExternalPortion("retrieval gate run", ("scripts/browser-gates.sh",), "none", timeout_seconds=14400.0),
+    )
+
+
+def test_extraction_report_names_its_milestone() -> None:
+    spec = GateSpec("E-G03", "Golden HTML", ("T-401",))
+    text = render_report({}, [GateReport(spec, [], [], "c", require_tests=False)], MILESTONES["extraction"])
+    assert text.startswith("# Extraction milestone gate evidence")
+    assert "PRP-003 §7" in text
+    assert "PRP-002" not in text
+
+
 def fake_run(
     monkeypatch: pytest.MonkeyPatch, portion_outcome: Callable[[str], Outcome], failing: str | None = None
 ) -> None:
@@ -409,6 +434,7 @@ def fake_run(
     manifests = {
         **load_manifest(MANIFEST),
         **load_manifest(RETRIEVAL_MANIFEST, MILESTONES["retrieval"]),
+        **load_manifest(EXTRACTION_MANIFEST, MILESTONES["extraction"]),
     }
 
     def run_tests(gate_id: str, directory: Path) -> tuple[list[TestResult], str]:
@@ -444,7 +470,9 @@ def test_require_demonstrated_fails_a_retrieval_run_with_a_failing_gate(
     assert gate_evidence.main(arguments) == 1
 
 
-@pytest.mark.parametrize(("milestone", "gate_id"), [("foundation", "R-G05"), ("retrieval", "F-G05")])
+@pytest.mark.parametrize(
+    ("milestone", "gate_id"), [("foundation", "R-G05"), ("retrieval", "F-G05"), ("extraction", "R-G05")]
+)
 def test_gate_from_another_milestone_is_rejected(
     milestone: str, gate_id: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

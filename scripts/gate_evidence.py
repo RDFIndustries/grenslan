@@ -1,11 +1,12 @@
 """Run a milestone's gate evidence and write a dated report.
 
 The foundation milestone's gates (PRP-001 §8) are listed in
-``tests/gates.toml`` and the retrieval milestone's (PRP-002 §7) in
-``tests/retrieval-gates.toml``. Each gate is run as its own pytest selection
+``tests/gates.toml``, the retrieval milestone's (PRP-002 §7) in
+``tests/retrieval-gates.toml`` and the extraction milestone's (PRP-003 §7) in
+``tests/extraction-gates.toml``. Each gate is run as its own pytest selection
 (``--gate ID``), and its non-pytest portions are run when their precondition
 holds. The report in ``docs/implementation/evidence/`` follows the
-milestone's evidence format (PRP-001 §8.1 or PRP-002 §7.1) and is
+milestone's evidence format (PRP-001 §8.1, PRP-002 §7.1 or PRP-003 §7.1) and is
 regenerated, never edited by hand. An existing report is never overwritten:
 a later run on the same date gets a ``-2``, ``-3``, ... suffix.
 
@@ -14,11 +15,12 @@ Outcomes:
 - PASS: every selected test and every portion passed (a cited portion counts
   as passed and is labeled with its source).
 - FAIL: a test or portion failed or errored, or a foundation gate has no
-  tests at all, or a retrieval gate has tests but lists no negative assertion.
+  tests at all, or a retrieval or extraction gate has tests but lists no
+  negative assertion.
 - BLOCKED: the environment prevented a portion, such as an image that does
   not build.
 - NOT RUN: a test or portion was deliberately not executed, such as a skip,
-  or a retrieval gate has no evidence yet, or the gate lists a criterion it
+  or a retrieval or extraction gate has no evidence yet, or the gate lists a criterion it
   cannot verify yet (an ``unverified`` entry with its reference and reason).
   Such an entry is reported as a NOT RUN part beside the gate's own tests,
   which still run and keep their results; a failing test still fails the gate.
@@ -55,10 +57,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "tests" / "support") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests" / "support"))
 
-from gate_ids import FOUNDATION_GATE_IDS, RETRIEVAL_GATE_IDS  # noqa: E402 - needs the path above
+from gate_ids import EXTRACTION_GATE_IDS, FOUNDATION_GATE_IDS, RETRIEVAL_GATE_IDS  # noqa: E402 - needs the path above
 
 MANIFEST = ROOT / "tests" / "gates.toml"
 RETRIEVAL_MANIFEST = ROOT / "tests" / "retrieval-gates.toml"
+EXTRACTION_MANIFEST = ROOT / "tests" / "extraction-gates.toml"
 EVIDENCE = ROOT / "docs" / "implementation" / "evidence"
 IMAGE = "grenslan:gate"
 BUILD = ("docker", "build", "-f", "docker/Dockerfile", "-t", IMAGE, ".")
@@ -114,6 +117,16 @@ MILESTONES: dict[str, Milestone] = {
         "RETRIEVAL-GATES",
         "Retrieval milestone gate evidence",
         "PRP-002 §7",
+        frozenset(),
+        require_tests=False,
+    ),
+    "extraction": Milestone(
+        "extraction",
+        EXTRACTION_GATE_IDS,
+        EXTRACTION_MANIFEST,
+        "EXTRACTION-GATES",
+        "Extraction milestone gate evidence",
+        "PRP-003 §7",
         frozenset(),
         require_tests=False,
     ),
