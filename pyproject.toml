@@ -43,6 +43,14 @@ dependencies = [
     "defusedxml==0.7.1",
     # Markdown structure (headings, links, code) for the native text processor (PC-040).
     "markdown-it-py==4.3.0",
+    # PDF inspection, rendering and exact characters (PC-043). AGPL-3.0: users build the image themselves.
+    "pymupdf==1.28.2",
+    # Image inspection and transformations (PC-046), with its decompression-bomb pixel limit.
+    "pillow==13.0.0",
+    # Office processing (PC-045): XLSX cells, formulas and cached values; DOCX structure; PPTX slides.
+    "openpyxl==3.1.5",
+    "python-docx==1.2.0",
+    "python-pptx==1.0.2",
 ]
 
 [project.scripts]

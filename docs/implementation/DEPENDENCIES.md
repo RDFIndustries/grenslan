@@ -1,6 +1,6 @@
 # Grenslan dependency inventory
 
-Generated from the installed metadata of a `uv sync --locked` environment, first on 2026-11-26 at the commit that introduced `uv.lock`, and updated when a dependency changes. Last regenerated 2026-12-03 on Python 3.15.2, Linux x86_64; every version and declared license was unchanged from the Python 3.12.3 environment. On 2026-12-15 the structured extraction dependencies were added (Trafilatura and its tree, lxml, defusedxml, markdown-it-py; see below). Licenses are as declared in each package's metadata (`License-Expression`, else trove classifiers). Declared metadata is a starting point for license review, not a substitute for it.
+Generated from the installed metadata of a `uv sync --locked` environment, first on 2026-11-26 at the commit that introduced `uv.lock`, and updated when a dependency changes. Last regenerated 2026-12-03 on Python 3.15.2, Linux x86_64; every version and declared license was unchanged from the Python 3.12.3 environment. On 2026-12-15 the structured extraction dependencies were added (Trafilatura and its tree, lxml, defusedxml, markdown-it-py; see below), and on 2026-12-16 the document processing dependencies (PyMuPDF, Pillow, openpyxl, python-docx, python-pptx). Licenses are as declared in each package's metadata (`License-Expression`, else trove classifiers). Declared metadata is a starting point for license review, not a substitute for it.
 
 Runtime packages are those `uv export --no-dev` includes. Dev packages are needed only for linting, type checking and tests and are not distributed with the service.
 
@@ -9,6 +9,7 @@ Runtime packages are those `uv export --no-dev` includes. Dev packages are neede
 | annotated-types | 0.8.0 | MIT | runtime | transitive |
 | anyio | 4.16.0 | MIT | runtime | direct |
 | arrow | 1.4.0 | Apache Software License | runtime | transitive |
+| ast-serialize | 0.13.1 | MIT | dev | transitive |
 | attrs | 26.1.0 | MIT | runtime | transitive |
 | certifi | 2026.11.20 | Mozilla Public License 2.0 (MPL 2.0) | runtime | transitive |
 | cffi | 2.1.1 | MIT-0 | runtime | transitive |
@@ -19,29 +20,45 @@ Runtime packages are those `uv export --no-dev` includes. Dev packages are neede
 | dateparser | 1.5.1 | BSD-3-Clause | runtime | transitive |
 | defusedxml | 0.7.1 | Python Software Foundation License | runtime | direct |
 | dnspython | 2.9.2 | ISC | runtime | direct |
+| et-xmlfile | 2.0.0 | MIT | runtime | transitive |
 | fqdn | 1.6.0 | MPL-2.0 | runtime | transitive |
 | h11 | 0.16.0 | MIT License | runtime | transitive |
 | htmldate | 1.11.0 | Apache-2.0 | runtime | transitive |
 | httpcore2 | 2.16.2 | BSD-3-Clause | runtime | direct |
 | httpx2 | 2.16.2 | BSD-3-Clause | runtime | transitive |
 | idna | 3.20 | BSD-3-Clause | runtime | transitive |
+| iniconfig | 2.3.1 | MIT | dev | transitive |
 | isoduration | 20.11.0 | ISC License (ISCL) | runtime | transitive |
 | jsonpointer | 3.12 | BSD-3-Clause | runtime | transitive |
 | jsonschema | 4.26.0 | MIT | runtime | direct |
 | jsonschema-specifications | 2025.9.1 | MIT | runtime | transitive |
 | lark | 1.3.1 | MIT License | runtime | transitive |
+| librt | 0.17.0 | MIT | dev | transitive |
 | lxml | 6.1.3 | BSD-3-Clause | runtime | direct |
 | markdown-it-py | 4.3.0 | MIT License | runtime | direct |
 | mcp | 2.3.0 | MIT License | runtime | direct |
 | mcp-types | 2.3.0 | MIT License | runtime | direct |
 | mdurl | 0.1.2 | MIT License | runtime | transitive |
+| mypy | 2.4.1 | MIT | dev | direct |
+| mypy-extensions | 1.2.0 | MIT | dev | transitive |
+| openpyxl | 3.1.5 | MIT | runtime | direct |
 | opentelemetry-api | 1.45.2 | Apache-2.0 | runtime | transitive |
+| packaging | 26.4 | Apache-2.0 OR BSD-2-Clause | dev | transitive |
+| pathspec | 1.1.1 | Mozilla Public License 2.0 (MPL 2.0) | dev | transitive |
+| pillow | 13.0.0 | MIT-CMU | runtime | direct |
+| pluggy | 1.7.0 | MIT License | dev | transitive |
 | pycparser | 3.12 | BSD-3-Clause | runtime | transitive |
 | pydantic | 2.14.4 | MIT | runtime | transitive |
 | pydantic-core | 2.50.5 | MIT | runtime | transitive |
+| pygments | 2.21.0 | BSD-2-Clause | dev | transitive |
 | pyjwt | 2.15.1 | MIT | runtime | direct |
+| pymupdf | 1.28.2 | AGPL-3.0 (or Artifex commercial) | runtime | direct |
+| pytest | 9.2.0 | MIT | dev | direct |
+| pytest-asyncio | 1.5.0 | Apache-2.0 | dev | direct |
 | python-dateutil | 4.0.0 | BSD-3-Clause | runtime | transitive |
+| python-docx | 1.2.0 | MIT | runtime | direct |
 | python-multipart | 0.0.34 | Apache-2.0 | runtime | transitive |
+| python-pptx | 1.0.2 | MIT | runtime | direct |
 | pytz | 2026.6 | MIT License | runtime | transitive |
 | pyyaml | 6.0.4 | MIT | runtime | direct |
 | referencing | 0.37.0 | MIT | runtime | transitive |
@@ -50,11 +67,14 @@ Runtime packages are those `uv export --no-dev` includes. Dev packages are neede
 | rfc3986-validator | 0.1.1 | MIT License | runtime | transitive |
 | rfc3987-syntax | 1.1.0 | MIT | runtime | transitive |
 | rpds-py | 2026.9.1 | MIT | runtime | transitive |
+| ruff | 0.17.6 | MIT | dev | direct |
 | six | 1.17.0 | MIT License | runtime | transitive |
 | sse-starlette | 3.7.1 | BSD-3-Clause | runtime | transitive |
 | starlette | 1.10.0 | BSD-3-Clause | runtime | direct |
 | trafilatura | 2.4.0 | Apache-2.0 | runtime | direct |
 | truststore | 0.10.5 | MIT | runtime | transitive |
+| types-jsonschema | 4.26.0.20261006 | Apache-2.0 | dev | direct |
+| types-pyyaml | 6.0.12.20261122 | Apache-2.0 | dev | direct |
 | typing-extensions | 4.16.0 | PSF-2.0 | runtime | transitive |
 | typing-inspection | 0.4.5 | MIT | runtime | transitive |
 | tzdata | 2026.6 | Apache-2.0 | runtime | transitive |
@@ -63,24 +83,11 @@ Runtime packages are those `uv export --no-dev` includes. Dev packages are neede
 | urllib3 | 2.8.1 | MIT | runtime | transitive |
 | uvicorn | 0.54.0 | BSD-3-Clause | runtime | direct |
 | webcolors | 25.10.0 | BSD License | runtime | transitive |
-| ast-serialize | 0.13.1 | MIT | dev | transitive |
-| iniconfig | 2.3.1 | MIT | dev | transitive |
-| librt | 0.17.0 | MIT | dev | transitive |
-| mypy | 2.4.1 | MIT | dev | direct |
-| mypy-extensions | 1.2.0 | MIT | dev | transitive |
-| packaging | 26.4 | Apache-2.0 OR BSD-2-Clause | dev | transitive |
-| pathspec | 1.1.1 | Mozilla Public License 2.0 (MPL 2.0) | dev | transitive |
-| pluggy | 1.7.0 | MIT License | dev | transitive |
-| pygments | 2.21.0 | BSD-2-Clause | dev | transitive |
-| pytest | 9.2.0 | MIT | dev | direct |
-| pytest-asyncio | 1.5.0 | Apache-2.0 | dev | direct |
-| ruff | 0.17.6 | MIT | dev | direct |
-| types-jsonschema | 4.26.0.20261006 | Apache-2.0 | dev | direct |
-| types-pyyaml | 6.0.12.20261122 | Apache-2.0 | dev | direct |
+| xlsxwriter | 3.3.6 | BSD-2-Clause | runtime | transitive |
 
 ## License review notes
 
-- No GPL, LGPL or AGPL licensed package is present. The ClearURLs rules data (LGPL-3.0, below) is bundled as a data file, not a package. `jsonschema` is installed with the `format-nongpl` extra because the `format` extra depends on `rfc3987`, which is GPL-3.0-or-later.
+- No GPL or LGPL licensed package is present. PyMuPDF is AGPL-3.0 (see the document processing note below). The ClearURLs rules data (LGPL-3.0, below) is bundled as a data file, not a package. `jsonschema` is installed with the `format-nongpl` extra because the `format` extra depends on `rfc3987`, which is GPL-3.0-or-later.
 - `fqdn` (runtime, via `jsonschema[format-nongpl]`) and `pathspec` (dev only, via `mypy`) are MPL-2.0, a file-level copyleft license. Distributing unmodified MPL-2.0 files alongside Apache-2.0 code is permitted; modified MPL-2.0 files must remain available under MPL-2.0. Neither file is modified.
 - `cryptography` is dual-licensed Apache-2.0 OR BSD-3-Clause, and `packaging` Apache-2.0 OR BSD-2-Clause.
 - `typing_extensions` is PSF-2.0.
@@ -90,6 +97,8 @@ Runtime packages are those `uv export --no-dev` includes. Dev packages are neede
 - `pyjwt` (with its `crypto` extra, which uses `cryptography`) is a direct dependency for validating OAuth access tokens. It was already locked at the same version through `mcp`, so no package was added. Only the RS256 and ES256 verification paths are used, with keys supplied as configuration; PyJWT's key-set fetching client is not used.
 - SearXNG (AGPL-3.0) is not a Python dependency of this package. Its distribution and corresponding-source obligations are tracked separately in the validation record.
 - Structured extraction (PRP-003, 2026-12-15): `trafilatura` 2.4.0 (Apache-2.0) is the reference HTML extractor (AD-382, PC-054); its tree adds `courlan` and `htmldate` (Apache-2.0), `dateparser` (BSD-3-Clause), `regex` (Apache-2.0 AND CNRI-Python), `pytz`, `tzlocal`, `urllib3` and `charset-normalizer` (MIT) and `certifi` (MPL-2.0, unmodified CA bundle). `lxml` is pinned to 6.1.3, the version bundled SearXNG already uses, so its compiled libraries' notices and source are the ones already verified. `defusedxml` (PSF) restricts XML parsing and `markdown-it-py` with `mdurl` (MIT) reads Markdown structure. These packages run only inside the confined parser worker on captured bytes; Trafilatura is never given a URL, so its `urllib3` and `certifi` dependencies make no connection.
+- Document processing (PRP-004, 2026-12-16): `pymupdf` 1.28.2 is AGPL-3.0 or Artifex's commercial license. The maintainer ruled on 2026-12-16 that AGPL processors are not excluded because Grenslan supplies no pre-built image: users build it, and whoever distributes a built image carries AGPL-3.0's obligations for MuPDF, including corresponding source (`https://mupdf.com/downloads/archive/mupdf-1.28.2-source.tar.gz`). Grenslan's own source is public, which meets AGPL §13 for Grenslan's code in a modified network deployment. `pillow` 13.0.0 (MIT-CMU) inspects and transforms images; `openpyxl` (MIT, with `et-xmlfile`), `python-docx` and `python-pptx` (MIT, `python-pptx` adds `xlsxwriter`, BSD-2-Clause) read Office files. All of them run only inside the confined parser worker.
+- Tesseract OCR (Apache-2.0) and its language data come from Debian packages, installed in the image by the package that adds the OCR provider, with their versions pinned in `packaging/debian/packages.lock`.
 - Not yet reviewed: license texts and notice files that must ship in the container, and security advisories for each pinned version.
 
 ## Compiled code in Grenslan's environment
@@ -104,6 +113,8 @@ Identified on 2026-11-27 from the runtime environment `uv export --no-dev` insta
 | pyyaml 6.0.4 | libyaml 0.2.6, built from its git tag by pyyaml's release workflow | MIT |
 | cffi 2.1.1 | libffi 3.4.6 | MIT |
 | lxml 6.1.3 | libxml2 2.14.6, libxslt 1.1.43, zlib 1.3.2, GNU libiconv 1.18 (the same wheel as bundled SearXNG's) | MIT (libxml2, libxslt), Zlib, LGPL-2.1-or-later (libiconv) |
+| pillow 13.0.0 | From its CycloneDX SBOM and `pillow.libs`: FreeType 2.14.3, HarfBuzz 14.5.0, libjpeg-turbo 3.2.0, libpng 1.6.58, libtiff 4.7.2, libwebp 1.6.0 (with sharpyuv), libavif 1.4.2, Little CMS 2.19.1, OpenJPEG 2.5.4, xz (liblzma) 5.8.4, zstd 1.5.7, Brotli 1.2.0, libxcb 1.17.0, libXau 1.0.9, zlib-ng 2.3.3; notices from the Pillow 13.0.0 source's `wheels/dependency_licenses` | FTL, MIT, BSD, IJG, libtiff, X11, Zlib |
+| pymupdf 1.28.2 | MuPDF 1.28.2 with its third-party code: FreeType, HarfBuzz, libjpeg (IJG), OpenJPEG, jbig2dec, Little CMS (lcms2mt), zlib, Brotli, gumbo-parser, extract, MuJS, cmark-gfm, Tesseract, Leptonica, zint and zxing-cpp (not curl or freeglut); notices from the MuPDF 1.28.2 source archive | AGPL-3.0 (MuPDF, extract, jbig2dec), Apache-2.0 (Tesseract, zxing-cpp, gumbo-parser), ISC (MuJS), BSD (Leptonica, zint, cmark-gfm, OpenJPEG), MIT (HarfBuzz, Little CMS, Brotli), FTL, IJG, Zlib |
 
 regex and charset-normalizer contain only their own compiled code. GNU libiconv, statically linked into lxml, is the only LGPL code compiled into Grenslan's environment; its obligations are the same as for SearXNG's copy of the same wheel ("Distribution obligations" below).
 
