@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from grenslan.extraction import worker
-from grenslan.extraction.replies import HostFailure, HtmlFacts
+from grenslan.extraction.replies import Block, Document, HostFailure
 from grenslan.extraction.worker import ExtractionFailed, ExtractionUnavailable, WorkerLimits, run_extraction
 from grenslan.workers.confine import NAMESPACE_UNAVAILABLE
 
@@ -73,9 +73,10 @@ async def run(
     seconds: float = 20,
     cancellation: object | None = None,
     **header: object,
-) -> HtmlFacts | HostFailure:
+) -> Document | HostFailure:
     return await worker._run_extraction(
-        "html",
+        "text/html",
+        None,
         body,
         limits=limits,
         deadline_monotonic=time.monotonic() + seconds,
@@ -114,22 +115,23 @@ def outside() -> Iterator[Path]:
 
 async def test_golden_html_through_the_confined_worker() -> None:
     facts = await run_extraction(
-        "html",
+        "text/html",
+        None,
         (PAGES / "golden-article.html").read_bytes(),
         limits=LIMITS,
         deadline_monotonic=time.monotonic() + 30,
         cancellation=Never(),
     )
-    assert isinstance(facts, HtmlFacts)
-    assert facts.title == "Measuring River Flow"
-    assert facts.headings[0] == (1, "Measuring River Flow")
+    assert isinstance(facts, Document)
+    assert facts.metadata["title"] == "Measuring River Flow"
+    assert facts.blocks[0] == Block("heading", "Measuring River Flow", level=1)
 
 
 async def test_worker_has_no_network(outside: Path) -> None:
     facts = await run("network", sockets=[str(outside / "service.sock")])
-    assert isinstance(facts, HtmlFacts)
-    assert facts.title == "ConnectionRefusedError OSError"
-    assert facts.description == "FileNotFoundError"
+    assert isinstance(facts, Document)
+    assert facts.metadata["title"] == "ConnectionRefusedError OSError"
+    assert facts.metadata["description"] == "FileNotFoundError"
 
 
 async def test_worker_sees_no_service_files_or_sockets(outside: Path) -> None:
@@ -143,8 +145,8 @@ async def test_worker_sees_no_service_files_or_sockets(outside: Path) -> None:
         str(Path.home() / ".ssh"),
     ]
     facts = await run("files", paths=list(paths))
-    assert isinstance(facts, HtmlFacts)
-    assert facts.title == "[]"
+    assert isinstance(facts, Document)
+    assert facts.metadata["title"] == "[]"
 
 
 async def test_crash_is_reported() -> None:
@@ -212,7 +214,7 @@ async def test_good_extraction_completes_beside_a_hanging_one() -> None:
     golden = (PAGES / "golden-article.html").read_bytes()
     hanging, good = await asyncio.gather(run("hang", seconds=4), run(None, golden), return_exceptions=True)
     assert isinstance(hanging, ExtractionFailed)
-    assert isinstance(good, HtmlFacts)
+    assert isinstance(good, Document)
 
 
 async def test_oversize_input_is_refused_before_starting() -> None:
@@ -248,17 +250,17 @@ async def test_a_worker_that_cannot_start_is_unavailable(monkeypatch: pytest.Mon
     monkeypatch.setattr("grenslan.extraction.worker.asyncio.create_subprocess_exec", refuse)
     with pytest.raises(ExtractionUnavailable, match="could not start"):
         await run_extraction(
-            "html", b"<p>x</p>", limits=LIMITS, deadline_monotonic=time.monotonic() + 5, cancellation=Never()
+            "text/html", None, b"<p>x</p>", limits=LIMITS, deadline_monotonic=time.monotonic() + 5, cancellation=Never()
         )
 
 
 async def test_a_worker_that_writes_much_to_stderr_still_completes() -> None:
     result = await run("noisy", (PAGES / "golden-article.html").read_bytes())
-    assert isinstance(result, HtmlFacts)
-    assert result.title == "Measuring River Flow"
+    assert isinstance(result, Document)
+    assert result.metadata["title"] == "Measuring River Flow"
 
 
 async def test_the_worker_temporary_directories_are_small() -> None:
     result = await run("fill_tmp")
-    assert isinstance(result, HtmlFacts)
-    assert result.title == "OSError OSError"
+    assert isinstance(result, Document)
+    assert result.metadata["title"] == "OSError OSError"

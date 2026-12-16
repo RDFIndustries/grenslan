@@ -14,7 +14,10 @@ import logging
 import sys
 import warnings
 
+from grenslan.extraction.detect import declared_format, decode, detect
+from grenslan.extraction.document import DocumentBuilder, LimitExceeded, Malformed, Unsupported
 from grenslan.extraction.protocol import (
+    FORMATS,
     PROTOCOL_VERSION,
     FailureCode,
     ProtocolViolation,
@@ -36,15 +39,79 @@ def _bounded_int(header: dict[str, object], name: str, default: int) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else default
 
 
-def handle(header: dict[str, object], body: bytes) -> dict[str, object]:
-    """Parse one request's body by its format and return the reply."""
-    max_items = _bounded_int(header, "max_items", 1000)
-    if header.get("format") != "html":
-        return unsupported("the format is not supported by this worker")
-    from grenslan.extraction.html import extract_html
+def _parse(format: str, body: bytes, media_type: str, builder: DocumentBuilder, max_depth: int) -> None:
+    """Fill ``builder`` with ``body`` parsed as ``format``; raises a ``ParseProblem`` subclass."""
+    if format in ("html", "xhtml"):
+        from grenslan.extraction.html import extract_html
 
+        extract_html(body, builder)
+        return
+    if format == "xml":
+        from grenslan.extraction.structured import extract_xml
+
+        extract_xml(body, builder, max_depth)
+        return
     try:
-        return extract_html(body, max_items=max_items)
+        text = decode(body, media_type)
+    except (UnicodeDecodeError, LookupError) as error:
+        raise Malformed("the content is not valid text in its character set") from error
+    if format == "json":
+        from grenslan.extraction.structured import extract_json
+
+        extract_json(text, builder, max_depth)
+    elif format == "markdown":
+        from grenslan.extraction.markdown import extract_markdown
+
+        extract_markdown(text, builder, max_depth)
+    elif format in ("csv", "tsv"):
+        from grenslan.extraction.plain import extract_delimited
+
+        extract_delimited(text, builder, "," if format == "csv" else "\t")
+    else:
+        from grenslan.extraction.plain import extract_text
+
+        extract_text(text, builder)
+
+
+def _document(header: dict[str, object], body: bytes) -> dict[str, object]:
+    media_type = header.get("media_type")
+    media_type = media_type if isinstance(media_type, str) else ""
+    max_items = _bounded_int(header, "max_items", 1000)
+    max_depth = _bounded_int(header, "max_recursion", 1000)
+    max_output = _bounded_int(header, "max_output", 1 << 20)
+    requested = header.get("format")
+    if requested is not None and requested not in FORMATS:
+        return unsupported("the requested format is not one this worker processes")
+    detection = detect(body, media_type)
+    if detection.format is None:
+        return unsupported(f"the content is {detection.binary} data, which this worker does not process")
+    format = str(requested or detection.format)
+
+    def parsed(format: str) -> dict[str, object]:
+        builder = DocumentBuilder(format, output_bytes=max_output, max_items=max_items)
+        _parse(format, body, media_type, builder, max_depth)
+        return builder.reply()
+
+    if format == "json" and requested is None and declared_format(media_type) != "json":
+        # A JSON start is only a candidate: content that does not parse, or nests too deeply to, is text.
+        try:
+            return parsed("json")
+        except Malformed, LimitExceeded:
+            declared = declared_format(media_type)
+            return parsed(declared if declared in ("markdown", "csv", "tsv") else "text")
+    return parsed(format)
+
+
+def handle(header: dict[str, object], body: bytes) -> dict[str, object]:
+    """Detect the body's format, parse it and return the reply: the document, or why there is none."""
+    try:
+        return _document(header, body)
+    except Malformed as error:
+        return _failure("malformed", str(error))
+    except Unsupported as error:
+        return _failure("unsupported", str(error))
+    except LimitExceeded as error:
+        return _failure("limit", str(error))
     except RecursionError:
         return _failure("limit", "the content nests deeper than the parser can follow")
     except MemoryError:

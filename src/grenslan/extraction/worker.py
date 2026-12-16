@@ -38,7 +38,7 @@ from typing import Literal
 
 import grenslan
 from grenslan.extraction.protocol import ProtocolViolation, encode_request
-from grenslan.extraction.replies import HostFailure, HtmlFacts, parse_reply
+from grenslan.extraction.replies import Document, HostFailure, parse_reply
 from grenslan.providers.contract import Cancellation
 from grenslan.workers.confine import NAMESPACE_UNAVAILABLE
 
@@ -201,21 +201,27 @@ def _launcher(python_path: Sequence[str]) -> list[str]:
 
 
 async def run_extraction(
-    format: str,
+    media_type: str,
+    format: str | None,
     body: bytes,
     *,
     limits: WorkerLimits,
     deadline_monotonic: float,
     cancellation: Cancellation,
-) -> HtmlFacts | HostFailure:
-    """Extract ``body`` in a new confined worker; raises ``ExtractionFailed`` or ``ExtractionUnavailable``."""
+) -> Document | HostFailure:
+    """Parse ``body`` in a new confined worker; raises ``ExtractionFailed`` or ``ExtractionUnavailable``.
+
+    The worker detects the format from the content and the declared ``media_type``; a ``format`` is parsed as
+    that format if the content is valid in it.
+    """
     return await _run_extraction(
-        format, body, limits=limits, deadline_monotonic=deadline_monotonic, cancellation=cancellation
+        media_type, format, body, limits=limits, deadline_monotonic=deadline_monotonic, cancellation=cancellation
     )
 
 
 async def _run_extraction(
-    format: str,
+    media_type: str,
+    format: str | None,
     body: bytes,
     *,
     limits: WorkerLimits,
@@ -224,7 +230,7 @@ async def _run_extraction(
     host_module: str = HOST,
     python_path: Sequence[str] = (),
     extra_header: Mapping[str, object] | None = None,
-) -> HtmlFacts | HostFailure:
+) -> Document | HostFailure:
     """``run_extraction``, with the host module, import path and extra request fields that tests use to run
     deliberately broken hosts through the same confinement."""
     if len(body) > limits.input_bytes:
@@ -233,7 +239,15 @@ async def _run_extraction(
         raise ExtractionFailed("cancelled", "the request was cancelled")
     if deadline_monotonic <= time.monotonic():
         raise ExtractionFailed("timeout", "the deadline passed before extraction started")
-    header = {**(extra_header or {}), "format": format, "max_items": limits.items, "max_recursion": limits.recursion}
+    header: dict[str, object] = {
+        **(extra_header or {}),
+        "media_type": media_type,
+        "max_items": limits.items,
+        "max_recursion": limits.recursion,
+        "max_output": limits.output_bytes,
+    }
+    if format is not None:
+        header["format"] = format
     interpreter = [sys.executable, "-m", host_module] if python_path else [sys.executable, "-I", "-m", host_module]
     try:
         process = await asyncio.create_subprocess_exec(

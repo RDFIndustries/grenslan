@@ -9,25 +9,41 @@ from collections.abc import Callable
 
 import pytest
 
-from grenslan.extraction.protocol import PROTOCOL_VERSION, ProtocolViolation, decode_request, encode_request
-from grenslan.extraction.replies import HostFailure, HtmlFacts, parse_reply
+from grenslan.extraction.protocol import (
+    MAX_BLOCKS,
+    PROTOCOL_VERSION,
+    ProtocolViolation,
+    decode_request,
+    encode_request,
+)
+from grenslan.extraction.replies import Block, DocLink, Document, HostFailure, Node, parse_reply
 
 pytestmark = pytest.mark.gate("E-G08")
 
 
-def reply(**overrides: object) -> bytes:
+def document(**overrides: object) -> dict[str, object]:
     value: dict[str, object] = {
         "protocol": PROTOCOL_VERSION,
         "status": "ok",
         "format": "html",
         "metadata": {"title": "Golden", "author": "A. Writer", "language": "en"},
-        "headings": [{"level": 1, "text": "Golden"}, {"level": 2, "text": "Details"}],
-        "links": [{"url": "https://example.test/a", "text": "A"}],
-        "text_chars": 120,
+        "blocks": [
+            {"kind": "heading", "text": "Golden", "level": 1},
+            {"kind": "paragraph", "text": "See A."},
+            {"kind": "heading", "text": "Details", "level": 2},
+        ],
+        "links": [{"url": "https://example.test/a", "text": "A", "block": 2}],
+        "nodes": [],
+        "columns": [],
         "truncated": False,
+        "listing_truncated": False,
     }
     value.update(overrides)
-    return json.dumps(value).encode()
+    return value
+
+
+def reply(**overrides: object) -> bytes:
+    return json.dumps(document(**overrides)).encode()
 
 
 def test_round_trip_request() -> None:
@@ -47,24 +63,40 @@ def test_truncated_request_is_refused() -> None:
         decode_request(io.BytesIO(encode_request({"format": "html"}, b"abcdef")[:-2]), 4096, 1024)
 
 
-def test_valid_reply_becomes_html_facts() -> None:
-    facts = parse_reply(reply(), max_items=10)
-    assert facts == HtmlFacts(
-        title="Golden",
-        author="A. Writer",
-        date=None,
-        language="en",
-        site_name=None,
-        description=None,
-        headings=((1, "Golden"), (2, "Details")),
-        links=(("https://example.test/a", "A"),),
-        text_chars=120,
+def test_a_document_reply_is_accepted() -> None:
+    parsed = parse_reply(reply(), max_items=10)
+    assert parsed == Document(
+        format="html",
+        metadata={"title": "Golden", "author": "A. Writer", "language": "en"},
+        blocks=(
+            Block("heading", "Golden", level=1),
+            Block("paragraph", "See A."),
+            Block("heading", "Details", level=2),
+        ),
+        links=(DocLink("https://example.test/a", "A", 2),),
+        nodes=(),
+        columns=(),
         truncated=False,
     )
 
 
+def test_a_structured_reply_is_accepted() -> None:
+    raw = reply(
+        format="json",
+        blocks=[{"kind": "value", "text": "1", "path": "/a"}],
+        links=[],
+        nodes=[{"path": "", "type": "object", "count": 1}],
+    )
+    parsed = parse_reply(raw, max_items=10)
+    assert isinstance(parsed, Document)
+    assert parsed.nodes == (Node("", "object", 1),)
+    assert parsed.blocks == (Block("value", "1", path="/a"),)
+
+
 def test_error_reply_becomes_host_failure() -> None:
-    raw = json.dumps({"protocol": 1, "status": "error", "code": "malformed", "message": "bad markup"}).encode()
+    raw = json.dumps(
+        {"protocol": PROTOCOL_VERSION, "status": "error", "code": "malformed", "message": "bad markup"}
+    ).encode()
     assert parse_reply(raw, max_items=10) == HostFailure("malformed", "bad markup")
 
 
@@ -73,7 +105,7 @@ def test_error_reply_becomes_host_failure() -> None:
     [
         reply(extra=1),
         reply(metadata={"title": "t", "color": "red"}),
-        reply(headings=[{"level": 1, "text": "x", "id": 3}]),
+        reply(blocks=[{"kind": "paragraph", "text": "x", "id": 3}]),
     ],
 )
 def test_unknown_key_is_refused(raw: bytes) -> None:
@@ -85,9 +117,10 @@ def test_unknown_key_is_refused(raw: bytes) -> None:
     "raw",
     [
         reply(metadata={"title": "t" * 2049}),
-        reply(headings=[{"level": 1, "text": "h" * 1025}]),
+        reply(blocks=[{"kind": "paragraph", "text": "h" * 65537}]),
+        reply(blocks=[{"kind": "value", "text": "1", "path": "/" + "p" * 4096}]),
         reply(links=[{"url": "https://e.test/" + "a" * 8192, "text": "x"}]),
-        json.dumps({"protocol": 1, "status": "error", "code": "limit", "message": "m" * 513}).encode(),
+        json.dumps({"protocol": PROTOCOL_VERSION, "status": "error", "code": "limit", "message": "m" * 513}).encode(),
     ],
 )
 def test_an_overlong_field_is_refused(raw: bytes) -> None:
@@ -97,12 +130,14 @@ def test_an_overlong_field_is_refused(raw: bytes) -> None:
 
 def test_too_many_links_is_refused() -> None:
     with pytest.raises(ProtocolViolation):
-        parse_reply(reply(links=[{"url": f"https://e.test/{n}", "text": ""} for n in range(11)]), max_items=10)
+        parse_reply(
+            reply(links=[{"url": f"https://e.test/{n}", "text": "", "block": 1} for n in range(11)]), max_items=10
+        )
 
 
 def test_wrong_protocol_version_is_refused() -> None:
     with pytest.raises(ProtocolViolation):
-        parse_reply(reply(protocol=2), max_items=10)
+        parse_reply(reply(protocol=1), max_items=10)
 
 
 @pytest.mark.parametrize("raw", [b"", b"not json", b"[]", b"\xff\xfe", b"[" * 100 + b"]" * 100])
@@ -114,7 +149,7 @@ def test_not_json_is_refused(raw: bytes) -> None:
 @pytest.mark.parametrize("level", [0, 7, "1", True])
 def test_heading_level_out_of_range_is_refused(level: object) -> None:
     with pytest.raises(ProtocolViolation):
-        parse_reply(reply(headings=[{"level": level, "text": "x"}]), max_items=10)
+        parse_reply(reply(blocks=[{"kind": "heading", "level": level, "text": "x"}]), max_items=10)
 
 
 def test_control_characters_are_refused() -> None:
@@ -122,15 +157,48 @@ def test_control_characters_are_refused() -> None:
         parse_reply(reply(metadata={"title": "a\x00b"}), max_items=10)
 
 
-def test_negative_text_length_is_refused() -> None:
+def test_a_negative_record_is_refused() -> None:
     with pytest.raises(ProtocolViolation):
-        parse_reply(reply(text_chars=-1), max_items=10)
+        parse_reply(reply(format="csv", blocks=[{"kind": "record", "text": "x", "record": -1}], links=[]), max_items=10)
 
 
 def test_a_huge_integer_is_refused() -> None:
-    raw = reply().replace(b'"text_chars": 120', b'"text_chars": ' + b"1" * 5000)
+    raw = reply(format="csv", blocks=[{"kind": "record", "text": "x", "record": 7}], links=[])
+    raw = raw.replace(b'"record": 7', b'"record": ' + b"1" * 5000)
     with pytest.raises(ProtocolViolation):
         parse_reply(raw, max_items=10)
+
+
+@pytest.mark.parametrize(
+    "blocks",
+    [
+        [{"kind": "heading", "text": "no level"}],
+        [{"kind": "paragraph", "text": "a level", "level": 2}],
+        [{"kind": "element", "text": "no path"}],
+        [{"kind": "paragraph", "text": "a path", "path": "/a"}],
+        [{"kind": "value", "text": "1"}, {"kind": "value", "text": "2", "path": "/1"}],
+        [{"kind": "record", "text": "no record"}],
+        [{"kind": "paragraph", "text": "a record", "record": 1}],
+        [{"kind": "record", "text": "a", "record": 2}, {"kind": "record", "text": "b", "record": 2}],
+        [{"kind": "value", "text": "1", "path": ""}],
+        [{"kind": "sidebar", "text": "unknown kind"}],
+    ],
+)
+def test_a_block_with_fields_its_kind_does_not_have_is_refused(blocks: list[object]) -> None:
+    with pytest.raises(ProtocolViolation):
+        parse_reply(reply(blocks=blocks, links=[]), max_items=10)
+
+
+def test_a_bare_scalar_is_a_value_block_without_a_path() -> None:
+    parsed = parse_reply(reply(format="json", blocks=[{"kind": "value", "text": "42"}], links=[]), max_items=10)
+    assert isinstance(parsed, Document)
+    assert parsed.blocks == (Block("value", "42"),)
+
+
+@pytest.mark.parametrize("block", [0, 4])
+def test_a_link_to_a_missing_block_is_refused(block: int) -> None:
+    with pytest.raises(ProtocolViolation):
+        parse_reply(reply(links=[{"url": "https://e.test/", "text": "", "block": block}]), max_items=10)
 
 
 @pytest.mark.parametrize("escaped", ["\\udc80", "\\ud800x", "\\u0085", "\\u009b", "\\u202e", "\\u2066"])
@@ -173,16 +241,14 @@ def refusal_cost(raw: bytes, max_items: int) -> float:
 
 def test_a_reply_with_many_items_is_refused_quickly() -> None:
     """The service checks replies on its event loop, so a hostile one must not hold it."""
-    raw = reply(links=[{"url": "h", "text": ""}] * 45000)
+    raw = reply(links=[{"url": "h", "text": "", "block": 1}] * 45000)
     with pytest.raises(ProtocolViolation, match="more items"):
         parse_reply(raw, max_items=1000)
     assert refusal_cost(raw, 1000) < 3
 
 
 def test_a_deep_reply_is_refused_quickly() -> None:
-    raw = reply(metadata={"title": "t"}).replace(
-        b'"headings": [', b'"headings": [' + b"[" * 200_000 + b"]" * 200_000 + b","
-    )
+    raw = reply(metadata={"title": "t"}).replace(b'"nodes": [', b'"nodes": [' + b"[" * 200_000 + b"]" * 200_000)
     started = time.perf_counter()
     with pytest.raises(ProtocolViolation):
         parse_reply(raw, max_items=10)
@@ -191,4 +257,11 @@ def test_a_deep_reply_is_refused_quickly() -> None:
 
 def test_a_reply_with_many_values_outside_the_lists_is_refused_quickly() -> None:
     raw = reply(metadata={"title": "PLACEHOLDER"}).replace(b'"PLACEHOLDER"', json.dumps([[0]] * 100_000).encode())
+    assert refusal_cost(raw, 10) < 3
+
+
+def test_more_blocks_than_the_protocol_allows_are_refused_quickly() -> None:
+    raw = reply(blocks=[{"kind": "paragraph", "text": ""}] * (MAX_BLOCKS + 1), links=[])
+    with pytest.raises(ProtocolViolation, match="more items"):
+        parse_reply(raw, max_items=10)
     assert refusal_cost(raw, 10) < 3

@@ -16,9 +16,10 @@ from pathlib import Path
 import pytest
 
 from grenslan.extraction import host
+from grenslan.extraction.document import DocumentBuilder, Unsupported
 from grenslan.extraction.html import extract_html
-from grenslan.extraction.protocol import encode_request
-from grenslan.extraction.replies import HtmlFacts, parse_reply
+from grenslan.extraction.protocol import MAX_BLOCK_CHARS, encode_request
+from grenslan.extraction.replies import Block, Document, parse_reply
 
 pytestmark = pytest.mark.gate("E-G03")
 
@@ -29,77 +30,128 @@ def golden() -> bytes:
     return (PAGES / "golden-article.html").read_bytes()
 
 
-def test_golden_article_headings_links_metadata() -> None:
-    facts = parse_reply(json.dumps(extract_html(golden(), max_items=100)).encode(), max_items=100)
-    assert isinstance(facts, HtmlFacts)
-    assert facts.title == "Measuring River Flow"
-    assert facts.author == "Dana Okafor"
-    assert facts.date == "2026-03-14"
-    assert facts.language == "en"
-    assert facts.site_name == "Field Notes"
-    assert facts.description == "How field teams measure river discharge with current meters."
-    assert facts.headings == ((1, "Measuring River Flow"), (2, "The velocity-area method"), (2, "Worked example"))
-    assert facts.links == (
-        ("https://example.test/standards/iso-748", "ISO 748 standard"),
-        ("/notes/discharge-examples", "discharge examples"),
-    )
-    assert facts.text_chars > 500
+def built(page: bytes, max_items: int = 100) -> DocumentBuilder:
+    builder = DocumentBuilder("html", output_bytes=1 << 20, max_items=max_items)
+    extract_html(page, builder)
+    return builder
+
+
+def document(page: bytes, max_items: int = 100) -> Document:
+    parsed = parse_reply(json.dumps(built(page, max_items).reply()).encode(), max_items=max_items)
+    assert isinstance(parsed, Document)
+    return parsed
+
+
+def test_golden_article_metadata() -> None:
+    found = document(golden())
+    assert found.metadata == {
+        "title": "Measuring River Flow",
+        "author": "Dana Okafor",
+        "date": "2026-03-14",
+        "language": "en",
+        "site_name": "Field Notes",
+        "description": "How field teams measure river discharge with current meters.",
+    }
+
+
+def test_golden_article_blocks_in_document_order() -> None:
+    blocks = document(golden()).blocks
+    assert [block.kind for block in blocks] == [
+        "heading",
+        "paragraph",
+        "heading",
+        "paragraph",
+        "list_item",
+        "list_item",
+        "list_item",
+        "heading",
+        "paragraph",
+        "table_row",
+        "table_row",
+        "table_row",
+        "table_row",
+        "table_row",
+        "paragraph",
+        "code",
+        "paragraph",
+    ]
+    assert blocks[0] == Block("heading", "Measuring River Flow", level=1)
+    assert blocks[2] == Block("heading", "The velocity-area method", level=2)
+    assert blocks[4].text == "Measure the width of each section."
+    assert blocks[9].text == "Section\tDepth (m)\tVelocity (m/s)"
+    assert blocks[10].text == "1\t0.4\t0.30"
+    assert blocks[15].text == "q = sum(width * depth * velocity for width, depth, velocity in sections)"
+
+
+def test_golden_article_links_name_their_blocks() -> None:
+    found = document(golden())
+    assert [(link.url, link.text, link.block) for link in found.links] == [
+        ("https://example.test/standards/iso-748", "ISO 748 standard", 4),
+        ("/notes/discharge-examples", "discharge examples", 17),
+    ]
+    assert "ISO 748 standard" in found.blocks[3].text
 
 
 def test_navigation_and_footer_links_are_not_content() -> None:
-    facts = parse_reply(json.dumps(extract_html(golden(), max_items=100)).encode(), max_items=100)
-    assert isinstance(facts, HtmlFacts)
-    urls = [url for url, _ in facts.links]
+    urls = [link.url for link in document(golden()).links]
     assert "/privacy" not in urls
     assert "/about" not in urls
 
 
+def test_nested_list_items_are_their_own_blocks() -> None:
+    page = (
+        b"<html><body><article><h1>Steps</h1><p>" + b"Some words of introduction. " * 10 + b"</p>"
+        b"<ul><li>First<ul><li>Inner <a href='https://e.test/i'>link</a></li></ul></li><li>Second</li></ul>"
+        b"</article></body></html>"
+    )
+    found = document(page)
+    items = [block.text for block in found.blocks if block.kind == "list_item"]
+    assert items == ["First", "Inner link", "Second"]
+    inner = next(index for index, block in enumerate(found.blocks, 1) if block.text == "Inner link")
+    assert [(link.url, link.block) for link in found.links] == [("https://e.test/i", inner)]
+
+
 @pytest.mark.parametrize("page", [b"", b"<html><body></body></html>", b"\x00\x01\x02"])
 def test_empty_page_is_unsupported(page: bytes) -> None:
-    assert extract_html(page, max_items=100) == {
-        "protocol": 1,
-        "status": "error",
-        "code": "unsupported",
-        "message": "no extractable content",
-    }
+    with pytest.raises(Unsupported, match="no extractable content"):
+        built(page)
 
 
 def test_latin1_page_without_charset_is_extracted() -> None:
     text = "Café society met in the Straße every evening to discuss the measurement of rivers. " * 5
     page = f"<html><body><article><h1>Résumé</h1><p>{text}</p></article></body></html>".encode("latin-1")
-    facts = parse_reply(json.dumps(extract_html(page, max_items=100)).encode(), max_items=100)
-    assert isinstance(facts, HtmlFacts)
-    assert facts.headings == ((1, "Résumé"),)
+    assert document(page).blocks[0] == Block("heading", "Résumé", level=1)
 
 
-def test_items_are_bounded() -> None:
+def test_links_are_bounded() -> None:
     links = "".join(
         f'<p>Paragraph {n} cites <a href="https://e.test/{n}">source {n}</a> at length.</p>' for n in range(50)
     )
     page = f"<html><body><article><h1>Many</h1>{links}</article></body></html>".encode()
-    reply = extract_html(page, max_items=10)
-    assert len(reply["links"]) == 10  # type: ignore[arg-type]
-    facts = parse_reply(json.dumps(reply).encode(), max_items=10)
-    assert isinstance(facts, HtmlFacts)
-    assert facts.truncated
+    found = document(page, max_items=10)
+    assert len(found.links) == 10
+    assert len(found.blocks) == 51
+    assert found.listing_truncated
+    assert not found.truncated
 
 
 def test_a_cut_heading_marks_the_reply_truncated() -> None:
-    page = f"<html><body><article><h1>{'Long ' * 400}</h1><p>{'Body text. ' * 40}</p></article></body></html>"
-    reply = extract_html(page.encode(), max_items=10)
-    assert reply["truncated"] is True
+    heading = "Long " * (MAX_BLOCK_CHARS // 4)
+    page = f"<html><body><article><h1>{heading}</h1><p>{'Body text. ' * 40}</p></article></body></html>"
+    assert built(page.encode()).truncated is True
 
 
 def test_the_golden_article_is_not_truncated() -> None:
-    assert extract_html(golden(), max_items=100)["truncated"] is False
+    assert document(golden()).truncated is False
 
 
-def test_overlong_strings_are_cut_to_the_protocol_bounds() -> None:
+def test_overlong_metadata_is_cut_to_the_protocol_bounds() -> None:
     title = "T" * 5000
     body = f"<article><h1>{'H' * 3000}</h1><p>{'word ' * 200}</p></article>"
     page = f"<html><head><title>{title}</title></head><body>{body}</body></html>"
-    reply = extract_html(page.encode(), max_items=10)
-    assert isinstance(parse_reply(json.dumps(reply).encode(), max_items=10), HtmlFacts)
+    found = document(page.encode())
+    assert found.truncated
+    assert len(found.metadata["title"]) == 2048
 
 
 def test_control_characters_never_reach_the_reply() -> None:
@@ -108,20 +160,19 @@ def test_control_characters_never_reach_the_reply() -> None:
         + b"text \x0b with \x1f controls. " * 20
         + b"</p></article></body></html>"
     )
-    reply = extract_html(page, max_items=10)
-    assert isinstance(parse_reply(json.dumps(reply).encode(), max_items=10), HtmlFacts)
+    assert document(page).blocks
 
 
 def test_host_main_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
-    header = {"format": "html", "max_items": 100, "max_recursion": 2000}
+    header = {"format": "html", "max_items": 100, "max_recursion": 2000, "max_output": 1 << 20}
     stdin = io.BytesIO(encode_request(header, golden()))
     stdout = io.BytesIO()
     monkeypatch.setattr("sys.stdin", io.TextIOWrapper(stdin))
     monkeypatch.setattr("sys.stdout", io.TextIOWrapper(stdout))
     assert host.main(max_body=1 << 20) == 0
-    facts = parse_reply(stdout.getvalue(), max_items=100)
-    assert isinstance(facts, HtmlFacts)
-    assert facts.title == "Measuring River Flow"
+    found = parse_reply(stdout.getvalue(), max_items=100)
+    assert isinstance(found, Document)
+    assert found.metadata["title"] == "Measuring River Flow"
 
 
 def test_host_with_a_low_nesting_limit_still_extracts_html(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -133,7 +184,7 @@ def test_host_with_a_low_nesting_limit_still_extracts_html(monkeypatch: pytest.M
     stdout = io.BytesIO()
     monkeypatch.setattr("sys.stdout", io.TextIOWrapper(stdout))
     assert host.main(max_body=1 << 20) == 0
-    assert isinstance(parse_reply(stdout.getvalue(), max_items=100), HtmlFacts)
+    assert isinstance(parse_reply(stdout.getvalue(), max_items=100), Document)
     assert limits == []
 
 
@@ -156,9 +207,8 @@ def test_the_host_does_not_import_the_reply_validator() -> None:
 def test_bidirectional_and_c1_controls_in_a_page_are_removed_not_refused() -> None:
     heading = "Report ‮evil‬ \u0085 ⁦isolated⁩"
     page = f"<html><body><article><h1>{heading}</h1><p>{'Body text. ' * 40}</p></article></body></html>"
-    facts = parse_reply(json.dumps(extract_html(page.encode(), max_items=10)).encode(), max_items=10)
-    assert isinstance(facts, HtmlFacts)
-    assert all(not ("⁦" <= char <= "⁩" or "‪" <= char <= "‮") for _, text in facts.headings for char in text)
+    found = document(page.encode())
+    assert all(not ("⁦" <= char <= "⁩" or "‪" <= char <= "‮") for block in found.blocks for char in block.text)
 
 
 @pytest.mark.parametrize(
@@ -172,8 +222,6 @@ def test_bidirectional_and_c1_controls_in_a_page_are_removed_not_refused() -> No
 def test_a_page_whose_bytes_contradict_its_declared_charset_is_extracted(body: bytes) -> None:
     page = b'<html><head><meta charset="utf-8"><title>Menu</title></head><body><article><h1>Menu</h1><p>'
     page += body + b"</p></article></body></html>"
-    reply = extract_html(page, max_items=10)
-    facts = parse_reply(json.dumps(reply).encode(), max_items=10)
-    assert isinstance(facts, HtmlFacts)
-    assert facts.title == "Menu"
-    assert facts.text_chars > 100
+    found = document(page)
+    assert found.metadata["title"] == "Menu"
+    assert sum(len(block.text) for block in found.blocks if block.kind == "paragraph") > 100

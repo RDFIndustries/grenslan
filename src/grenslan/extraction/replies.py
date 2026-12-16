@@ -18,41 +18,78 @@ from typing import Any, cast
 from jsonschema import Draft202012Validator
 
 from grenslan.extraction.protocol import (
+    BLOCK_KINDS,
+    COLUMN_CHARS,
     FAILURE_CODES,
-    HEADING_CHARS,
+    FORMATS,
     LINK_TEXT_CHARS,
+    MAX_BLOCK_CHARS,
+    MAX_BLOCKS,
     MESSAGE_CHARS,
     METADATA_CHARS,
     METADATA_FIELDS,
+    NODE_TYPES,
+    PATH_CHARS,
     PROTOCOL_VERSION,
     FailureCode,
     ProtocolViolation,
 )
 from grenslan.search.urls import MAX_URL_CHARS
 
-# The deepest a valid reply nests: object, list, object, string.
-MAX_DEPTH = 4
+# The deepest a valid reply nests its containers: the reply, a list, a list's object.
+MAX_DEPTH = 3
 # C0 and C1 controls other than tab and newline, unpaired surrogates (which
 # cannot be encoded again), and the bidirectional overrides and isolates that
 # can make displayed text differ from its content.
 _UNSAFE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff\u202a-\u202e\u2066-\u2069]")
+_PATH_KINDS = frozenset({"value", "element", "attribute"})
 
 
 @dataclass(frozen=True, slots=True)
-class HtmlFacts:
-    """What the worker found in an HTML capture: metadata, headings in order, links in order."""
+class Block:
+    """One unit of a document's text, in document order, with the fields its kind has."""
 
-    title: str | None
-    author: str | None
-    date: str | None
-    language: str | None
-    site_name: str | None
-    description: str | None
-    headings: tuple[tuple[int, str], ...]
-    links: tuple[tuple[str, str], ...]
-    text_chars: int
+    kind: str
+    text: str
+    level: int | None = None
+    """A heading's level, 1 to 6."""
+    path: str | None = None
+    """A JSON Pointer or restricted XML path; absent only for a JSON document that is a bare scalar."""
+    record: int | None = None
+    """A CSV or TSV record's one-based number, the header row not counted."""
+
+
+@dataclass(frozen=True, slots=True)
+class DocLink:
+    url: str
+    text: str
+    block: int
+    """The one-based index of the block the link is in."""
+
+
+@dataclass(frozen=True, slots=True)
+class Node:
+    """A container in a JSON or XML hierarchy; the root's path is empty."""
+
+    path: str
+    type: str
+    count: int
+
+
+@dataclass(frozen=True, slots=True)
+class Document:
+    """What the worker found in a capture: its format, metadata, blocks in order, links, nodes and columns."""
+
+    format: str
+    metadata: dict[str, str]
+    blocks: tuple[Block, ...]
+    links: tuple[DocLink, ...]
+    nodes: tuple[Node, ...]
+    columns: tuple[str, ...]
     truncated: bool
-    """Whether the worker stopped at the item limit or cut a value to its bound."""
+    """Whether the worker left content out: a value over its bound, or blocks past the output limit."""
+    listing_truncated: bool = False
+    """Whether links, nodes or columns stopped at the item limit; the blocks are unaffected."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,41 +104,68 @@ def _text(max_chars: int) -> dict[str, Any]:
     return {"type": "string", "maxLength": max_chars}
 
 
-_OK: dict[str, Any] = {
-    "type": "object",
-    "properties": {
+def _closed(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
+
+
+_OK: dict[str, Any] = _closed(
+    {
         "protocol": {"const": PROTOCOL_VERSION},
         "status": {"const": "ok"},
-        "format": {"const": "html"},
-        "metadata": {
-            "type": "object",
-            "properties": {name: _text(METADATA_CHARS) for name in METADATA_FIELDS},
-            "additionalProperties": False,
-        },
-        "headings": {
+        "format": {"enum": list(FORMATS)},
+        "metadata": _closed({name: _text(METADATA_CHARS) for name in METADATA_FIELDS}, []),
+        "blocks": {
             "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {"level": {"type": "integer", "minimum": 1, "maximum": 6}, "text": _text(HEADING_CHARS)},
-                "required": ["level", "text"],
-                "additionalProperties": False,
-            },
+            "items": _closed(
+                {
+                    "kind": {"enum": list(BLOCK_KINDS)},
+                    "text": _text(MAX_BLOCK_CHARS),
+                    "level": {"type": "integer", "minimum": 1, "maximum": 6},
+                    "path": {**_text(PATH_CHARS), "minLength": 1},
+                    "record": {"type": "integer", "minimum": 1},
+                },
+                ["kind", "text"],
+            ),
         },
         "links": {
             "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {"url": {**_text(MAX_URL_CHARS), "minLength": 1}, "text": _text(LINK_TEXT_CHARS)},
-                "required": ["url", "text"],
-                "additionalProperties": False,
-            },
+            "items": _closed(
+                {
+                    "url": {**_text(MAX_URL_CHARS), "minLength": 1},
+                    "text": _text(LINK_TEXT_CHARS),
+                    "block": {"type": "integer", "minimum": 1},
+                },
+                ["url", "text", "block"],
+            ),
         },
-        "text_chars": {"type": "integer", "minimum": 0},
+        "nodes": {
+            "type": "array",
+            "items": _closed(
+                {
+                    "path": _text(PATH_CHARS),
+                    "type": {"enum": list(NODE_TYPES)},
+                    "count": {"type": "integer", "minimum": 0},
+                },
+                ["path", "type", "count"],
+            ),
+        },
+        "columns": {"type": "array", "items": _text(COLUMN_CHARS)},
         "truncated": {"type": "boolean"},
+        "listing_truncated": {"type": "boolean"},
     },
-    "required": ["protocol", "status", "format", "metadata", "headings", "links", "text_chars", "truncated"],
-    "additionalProperties": False,
-}
+    [
+        "protocol",
+        "status",
+        "format",
+        "metadata",
+        "blocks",
+        "links",
+        "nodes",
+        "columns",
+        "truncated",
+        "listing_truncated",
+    ],
+)
 _ERROR: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -140,7 +204,34 @@ def _shape_within(value: object, depth_limit: int, value_limit: int) -> bool:
 def _too_many_items(value: object, max_items: int) -> bool:
     if not isinstance(value, dict):
         return False
-    return any(isinstance(value.get(name), list) and len(value[name]) > max_items for name in ("headings", "links"))
+    blocks = value.get("blocks")
+    if isinstance(blocks, list) and len(blocks) > MAX_BLOCKS:
+        return True
+    return any(
+        isinstance(value.get(name), list) and len(value[name]) > max_items for name in ("links", "nodes", "columns")
+    )
+
+
+def _block_problem(blocks: list[dict[str, Any]], links: list[dict[str, Any]]) -> str | None:
+    """Why the blocks and links are inconsistent, if they are: fields a kind does not have, or a missing block."""
+    last_record = 0
+    for item in blocks:
+        kind = item["kind"]
+        if ("level" in item) != (kind == "heading"):
+            return "a heading level is missing or on a block that is not a heading"
+        if "path" in item and kind not in _PATH_KINDS:
+            return "a path is on a block that has none"
+        if "path" not in item and kind in _PATH_KINDS and not (kind == "value" and len(blocks) == 1):
+            return "a value, element or attribute block has no path"
+        if ("record" in item) != (kind == "record"):
+            return "a record number is missing or on a block that is not a record"
+        if kind == "record":
+            if item["record"] <= last_record:
+                return "record numbers do not increase"
+            last_record = item["record"]
+    if any(link["block"] > len(blocks) for link in links):
+        return "a link names a block the reply does not have"
+    return None
 
 
 def _strings(value: object) -> list[str]:
@@ -153,7 +244,7 @@ def _strings(value: object) -> list[str]:
     return []
 
 
-def parse_reply(raw: bytes, *, max_items: int) -> HtmlFacts | HostFailure:
+def parse_reply(raw: bytes, *, max_items: int) -> Document | HostFailure:
     """Check a worker's reply and build the service's values from it; raises ``ProtocolViolation``."""
     try:
         text = raw.decode("utf-8")
@@ -168,9 +259,8 @@ def parse_reply(raw: bytes, *, max_items: int) -> HtmlFacts | HostFailure:
     # Before anything whose cost grows with every item.
     if _too_many_items(value, max_items):
         raise ProtocolViolation("the reply lists more items than the limit")
-    # A valid reply holds the top object, its metadata and up to six fields,
-    # two lists, and three values for each listed item.
-    if not _shape_within(value, MAX_DEPTH, 16 + 6 * max_items):
+    # Every JSON value takes at least one byte of the reply.
+    if not _shape_within(value, MAX_DEPTH, len(raw) + 16):
         raise ProtocolViolation("the reply nests too deeply or holds values outside the protocol")
     if not _VALIDATOR.is_valid(value):
         raise ProtocolViolation("the reply does not have the protocol's shape")
@@ -178,16 +268,18 @@ def parse_reply(raw: bytes, *, max_items: int) -> HtmlFacts | HostFailure:
         raise ProtocolViolation("the reply contains control characters or unpaired surrogates")
     if value["status"] == "error":
         return HostFailure(cast(FailureCode, value["code"]), value["message"])
-    metadata = value["metadata"]
-    return HtmlFacts(
-        title=metadata.get("title"),
-        author=metadata.get("author"),
-        date=metadata.get("date"),
-        language=metadata.get("language"),
-        site_name=metadata.get("site_name"),
-        description=metadata.get("description"),
-        headings=tuple((item["level"], item["text"]) for item in value["headings"]),
-        links=tuple((item["url"], item["text"]) for item in value["links"]),
-        text_chars=value["text_chars"],
+    if problem := _block_problem(value["blocks"], value["links"]):
+        raise ProtocolViolation(f"the reply's blocks are inconsistent: {problem}")
+    return Document(
+        format=value["format"],
+        metadata=dict(value["metadata"]),
+        blocks=tuple(
+            Block(item["kind"], item["text"], item.get("level"), item.get("path"), item.get("record"))
+            for item in value["blocks"]
+        ),
+        links=tuple(DocLink(item["url"], item["text"], item["block"]) for item in value["links"]),
+        nodes=tuple(Node(item["path"], item["type"], item["count"]) for item in value["nodes"]),
+        columns=tuple(value["columns"]),
         truncated=value["truncated"],
+        listing_truncated=value["listing_truncated"],
     )

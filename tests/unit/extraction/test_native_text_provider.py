@@ -16,17 +16,23 @@ from retrieval_fixtures import Cancel, limits
 from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import validate_provider_config
 from grenslan.extraction import provider as native_text
-from grenslan.extraction.replies import HostFailure, HtmlFacts
+from grenslan.extraction.replies import Block, DocLink, Document, HostFailure, Node
 from grenslan.extraction.worker import ExtractionFailed, ExtractionUnavailable, WorkerLimits
 from grenslan.network.backend import system_resolver
 from grenslan.providers.builtin import builtin_implementations, builtin_registry
 from grenslan.providers.contract import (
     ContentRequest,
+    FindRequest,
     InputResource,
     Inspection,
     LifecycleContext,
+    Locator,
+    Processing,
     ProviderExecutionContext,
     ProviderResult,
+    Range,
+    ReadRequest,
+    Selection,
     StagedResource,
 )
 from grenslan.providers.registry import ProviderRegistrationError
@@ -95,11 +101,18 @@ def test_registry_lists_native_text() -> None:
     assert listed["native-text"].family == "content"
 
 
-def test_the_provider_declares_content_inspect_for_html() -> None:
+NATIVE_FORMATS = ("html", "xhtml", "text", "markdown", "json", "xml", "csv", "tsv")
+
+
+def test_the_provider_declares_inspect_read_and_find_for_every_native_format() -> None:
     registry = builtin_registry()
     config = validate_provider_config(with_native_text(), registry.specs())
     _, description = registry.create("text", config, resolver=system_resolver)
-    assert [(item.capability, item.formats) for item in description.capabilities] == [("content.inspect", ("html",))]
+    assert [(item.capability, item.formats) for item in description.capabilities] == [
+        ("content.inspect", NATIVE_FORMATS),
+        ("content.read", NATIVE_FORMATS),
+        ("content.find", NATIVE_FORMATS),
+    ]
 
 
 SCOPES = {"network_scope": "arxiv_api", "disclosure_scope": "search_queries"}
@@ -137,7 +150,7 @@ async def test_inspect_golden_html() -> None:
 
 
 async def test_oversize_input_is_refused_without_a_worker(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def never(*args: object, **kwargs: object) -> HtmlFacts:
+    async def never(*args: object, **kwargs: object) -> Document:
         raise AssertionError("no worker may start")
 
     monkeypatch.setattr(native_text, "run_extraction", never)
@@ -153,7 +166,7 @@ async def test_concurrency_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     running = 0
     peak = 0
 
-    async def slow(*args: object, **kwargs: object) -> HtmlFacts:
+    async def slow(*args: object, **kwargs: object) -> Document:
         nonlocal running, peak
         running += 1
         peak = max(peak, running)
@@ -187,7 +200,7 @@ FAILURES: list[tuple[BaseException | HostFailure, str, str]] = [
 async def test_failure_maps_to_issue(
     monkeypatch: pytest.MonkeyPatch, failure: BaseException | HostFailure, outcome: str, code: str
 ) -> None:
-    async def fail(*args: object, **kwargs: object) -> HtmlFacts | HostFailure:
+    async def fail(*args: object, **kwargs: object) -> Document | HostFailure:
         if isinstance(failure, HostFailure):
             return failure
         raise failure
@@ -211,26 +224,23 @@ def test_worker_limits_come_from_the_execution_limits() -> None:
     )
 
 
-def facts(**overrides: object) -> HtmlFacts:
+def facts(**overrides: object) -> Document:
     values: dict[str, Any] = {
-        "title": None,
-        "author": None,
-        "date": None,
-        "language": None,
-        "site_name": None,
-        "description": None,
-        "headings": (),
+        "format": "html",
+        "metadata": {},
+        "blocks": (),
         "links": (),
-        "text_chars": 0,
+        "nodes": (),
+        "columns": (),
         "truncated": False,
     }
     values.update(overrides)
-    return HtmlFacts(**values)
+    return Document(**values)
 
 
 async def test_a_truncated_inspection_is_partial(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def truncated(*args: object, **kwargs: object) -> HtmlFacts:
-        return facts(headings=((1, "Only"),), truncated=True)
+    async def truncated(*args: object, **kwargs: object) -> Document:
+        return facts(blocks=(Block("heading", "Only", level=1),), truncated=True)
 
     monkeypatch.setattr(native_text, "run_extraction", truncated)
     result = await create().inspect(ContentRequest(resource(GOLDEN)), execution(Resources(GOLDEN)))
@@ -240,7 +250,7 @@ async def test_a_truncated_inspection_is_partial(monkeypatch: pytest.MonkeyPatch
     assert not result.value.coverage.complete
 
 
-async def busy(*args: object, **kwargs: object) -> HtmlFacts:
+async def busy(*args: object, **kwargs: object) -> Document:
     await asyncio.sleep(5)
     return facts()
 
@@ -308,4 +318,333 @@ async def test_initialize_is_unavailable_when_the_worker_cannot_be_confined(monk
     assert result.outcome == "failed"
     assert [issue.code for issue in result.issues] == ["provider_unavailable"]
     health = await provider.health(lifecycle())
-    assert (health.state, health.unavailable_capabilities) == ("unavailable", ("content.inspect",))
+    assert (health.state, health.unavailable_capabilities) == (
+        "unavailable",
+        ("content.inspect", "content.read", "content.find"),
+    )
+
+
+MARKDOWN = Document(
+    format="markdown",
+    metadata={"title": "Flow"},
+    blocks=(
+        Block("heading", "Flow", level=1),
+        Block("paragraph", "See the standard for flow."),
+        Block("code", "q = 1"),
+        Block("heading", "Method", level=2),
+        Block("list_item", "Measure the flow width."),
+    ),
+    links=(DocLink("https://example.test/std", "the standard", 2),),
+    nodes=(),
+    columns=(),
+    truncated=False,
+)
+
+
+class Worker:
+    """A stand-in for the confined worker that returns one document and records what it was asked."""
+
+    def __init__(self, document: Document) -> None:
+        self.document = document
+        self.calls: list[tuple[str, str | None, bytes]] = []
+
+    async def __call__(self, media_type: str, format: str | None, body: bytes, **kwargs: object) -> Document:
+        self.calls.append((media_type, format, body))
+        return self.document
+
+
+def given(monkeypatch: pytest.MonkeyPatch, document: Document) -> Worker:
+    worker = Worker(document)
+    monkeypatch.setattr(native_text, "run_extraction", worker)
+    return worker
+
+
+def content(data: bytes = b"# Flow", media_type: str = "text/markdown", **request: Any) -> ContentRequest:
+    staged = InputResource("res_1", media_type, len(data), hashlib.sha256(data).hexdigest())
+    return ContentRequest(staged, **request)
+
+
+def run_read(data: bytes = b"# Flow", **request: Any) -> ReadRequest:
+    representation = request.pop("representation", "text")
+    max_chars = request.pop("max_chars", None)
+    return ReadRequest(content(data, **request), representation, max_chars)
+
+
+def run_find(query: str, *, case_sensitive: bool = False, match_mode: str = "literal", **request: Any) -> FindRequest:
+    max_matches = request.pop("max_matches", 10)
+    context_chars = request.pop("context_chars", 5)
+    return FindRequest(content(**request), query, case_sensitive, match_mode, max_matches, context_chars)  # type: ignore[arg-type]
+
+
+async def test_the_worker_gets_the_declared_media_type_and_any_requested_format(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    worker = given(monkeypatch, MARKDOWN)
+    staged = InputResource("res_1", "text/plain", 6, hashlib.sha256(b"# Flow").hexdigest(), "markdown")
+    await create().inspect(ContentRequest(staged), execution(Resources(b"# Flow")))
+    assert worker.calls == [("text/plain", "markdown", b"# Flow")]
+
+
+async def test_inspect_lists_sections_code_and_links(monkeypatch: pytest.MonkeyPatch) -> None:
+    given(monkeypatch, MARKDOWN)
+    result = await create().inspect(content(), execution(Resources(b"# Flow")))
+    assert result.outcome == "completed"
+    inspection = result.value
+    assert inspection is not None
+    assert inspection.detected_format == "markdown"
+    assert [(heading.title, heading.level, heading.locator) for heading in inspection.metadata.table_of_contents] == [
+        ("Flow", 1, Locator(type="section", section="1", heading="Flow")),
+        ("Method", 2, Locator(type="section", section="2", heading="Method")),
+    ]
+    assert [(node.type, node.label) for node in inspection.structure] == [
+        ("heading", "Flow"),
+        ("heading", "Method"),
+        ("code", "q = 1"),
+        ("link", "https://example.test/std"),
+    ]
+    link = inspection.structure[-1]
+    assert link.locator.paragraph == 2
+    assert link.locator.section == "1"
+    assert inspection.coverage.complete
+    assert inspection.coverage.description is None
+
+
+async def test_inspect_lists_json_containers(monkeypatch: pytest.MonkeyPatch) -> None:
+    document = Document(
+        "json",
+        {},
+        (Block("value", "1", path="/a/0"),),
+        (),
+        (Node("", "object", 1), Node("/a", "array", 1)),
+        (),
+        False,
+    )
+    given(monkeypatch, document)
+    result = await create().inspect(content(b"{}", "application/json"), execution(Resources(b"{}")))
+    assert result.value is not None
+    assert [(n.type, n.locator, n.label, n.count, n.value_type) for n in result.value.structure] == [
+        ("path", Locator(type="whole"), "", 1, "object"),
+        ("path", Locator(type="path", path="/a"), "/a", 1, "array"),
+    ]
+
+
+async def test_inspect_lists_columns_and_counts_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    document = Document(
+        "csv",
+        {},
+        (Block("header", "a\tb"), Block("record", "1\t2", record=1), Block("record", "3\t4", record=2)),
+        (),
+        (),
+        ("a", "b"),
+        False,
+    )
+    given(monkeypatch, document)
+    result = await create().inspect(content(b"a,b", "text/csv"), execution(Resources(b"a,b")))
+    assert result.value is not None
+    assert [(n.type, n.label, n.count) for n in result.value.structure] == [
+        ("column", "a", None),
+        ("column", "b", None),
+        ("record", None, 2),
+    ]
+
+
+async def test_inspect_counts_paragraphs_of_plain_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    document = Document("text", {}, (Block("paragraph", "a"), Block("paragraph", "b")), (), (), (), False)
+    given(monkeypatch, document)
+    result = await create().inspect(content(b"a", "text/plain"), execution(Resources(b"a")))
+    assert result.value is not None
+    assert [(n.type, n.count) for n in result.value.structure] == [("paragraph", 2)]
+
+
+async def test_a_format_other_than_the_declared_one_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    given(monkeypatch, Document("json", {}, (Block("value", "1"),), (), (), (), False))
+    result = await create().inspect(content(b"1", "text/html; charset=utf-8"), execution(Resources(b"1")))
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert result.value.detected_format == "json"
+    assert result.value.coverage.description == "The content is json, although it was declared as text/html."
+
+
+async def test_html_declared_and_xhtml_detected_is_not_a_mismatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    given(monkeypatch, Document("xhtml", {}, (Block("paragraph", "x"),), (), (), (), False))
+    result = await create().inspect(content(b"x", "text/html"), execution(Resources(b"x")))
+    assert result.value is not None
+    assert result.value.coverage.description is None
+
+
+async def test_read_returns_passages_with_locators_and_links(monkeypatch: pytest.MonkeyPatch) -> None:
+    given(monkeypatch, MARKDOWN)
+    result = await create().read(run_read(selection=Selection(section="1")), execution(Resources(b"# Flow")))
+    assert result.outcome == "completed"
+    read = result.value
+    assert read is not None
+    assert [passage.text for passage in read.passages] == [
+        "Flow",
+        "See the standard for flow.",
+        "q = 1",
+        "Method",
+        "Measure the flow width.",
+    ]
+    second = read.passages[1]
+    assert second.locator == Locator(
+        type="paragraph", paragraph=2, section="1", heading="Flow", character_range=Range(6, 32)
+    )
+    assert second.processing == Processing(method="native", kind="deterministic", implementation_id="native-text")
+    assert [(link.original_url, link.anchor_text, link.relation, link.resolved_url) for link in read.links] == [
+        ("https://example.test/std", "the standard", "unknown", None)
+    ]
+    assert read.coverage.complete
+
+
+async def test_a_read_cut_at_max_chars_names_where_the_rest_starts(monkeypatch: pytest.MonkeyPatch) -> None:
+    given(monkeypatch, MARKDOWN)
+    result = await create().read(run_read(max_chars=10), execution(Resources(b"# Flow")))
+    assert result.outcome == "completed"
+    read = result.value
+    assert read is not None
+    assert [passage.text for passage in read.passages] == ["Flow", "See th"]
+    assert not read.coverage.complete
+    assert read.coverage.omitted == (Locator(type="offset", character_range=Range(12, 72)),)
+
+
+async def test_a_selection_that_matches_nothing_is_an_empty_complete_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    given(monkeypatch, MARKDOWN)
+    result = await create().read(run_read(selection=Selection(heading="Absent")), execution(Resources(b"# Flow")))
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert result.value.passages == ()
+    assert result.value.coverage.complete
+    assert result.value.coverage.description == "The selection matches nothing in the content."
+
+
+async def test_an_incompatible_selection_is_an_invalid_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    given(monkeypatch, MARKDOWN)
+    result = await create().read(run_read(selection=Selection(path="/a")), execution(Resources(b"# Flow")))
+    assert (result.outcome, [issue.code for issue in result.issues]) == ("failed", ["invalid_request"])
+
+
+@pytest.mark.parametrize(
+    "request_",
+    [
+        run_read(representation="html"),
+        run_read(continuation="opaque"),
+        run_find("x", match_mode="regex"),
+    ],
+    ids=["html representation", "continuation", "regex"],
+)
+async def test_unsupported_requests_start_no_worker(
+    monkeypatch: pytest.MonkeyPatch, request_: ReadRequest | FindRequest
+) -> None:
+    worker = given(monkeypatch, MARKDOWN)
+    provider = create()
+    resources = Resources(b"# Flow")
+    if isinstance(request_, ReadRequest):
+        result: ProviderResult[Any] = await provider.read(request_, execution(resources))
+    else:
+        result = await provider.find(request_, execution(resources))
+    assert (result.outcome, [issue.code for issue in result.issues]) == ("failed", ["unsupported_capability"])
+    assert worker.calls == []
+
+
+@pytest.mark.parametrize(
+    "request_",
+    [run_read(max_chars=0), run_find(""), run_find("x", max_matches=0), run_find("x", context_chars=-1)],
+    ids=["no characters", "empty query", "no matches", "negative context"],
+)
+async def test_out_of_range_requests_are_invalid(
+    monkeypatch: pytest.MonkeyPatch, request_: ReadRequest | FindRequest
+) -> None:
+    worker = given(monkeypatch, MARKDOWN)
+    provider = create()
+    if isinstance(request_, ReadRequest):
+        result: ProviderResult[Any] = await provider.read(request_, execution(Resources(b"# Flow")))
+    else:
+        result = await provider.find(request_, execution(Resources(b"# Flow")))
+    assert (result.outcome, [issue.code for issue in result.issues]) == ("failed", ["invalid_request"])
+    assert worker.calls == []
+
+
+async def test_find_returns_matches_with_context_and_locators(monkeypatch: pytest.MonkeyPatch) -> None:
+    given(monkeypatch, MARKDOWN)
+    result = await create().find(run_find("FLOW"), execution(Resources(b"# Flow")))
+    assert result.outcome == "completed"
+    found = result.value
+    assert found is not None
+    assert [(m.text, m.context_before, m.context_after, m.locator.paragraph) for m in found.matches] == [
+        ("Flow", None, None, 1),
+        ("flow", " for ", ".", 2),
+        ("flow", " the ", " widt", 5),
+    ]
+    assert found.matches[1].locator.character_range == Range(27, 31)
+    assert found.coverage.complete
+
+
+async def test_find_stopped_at_max_matches_is_incomplete(monkeypatch: pytest.MonkeyPatch) -> None:
+    given(monkeypatch, MARKDOWN)
+    result = await create().find(run_find("flow", max_matches=1), execution(Resources(b"# Flow")))
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert not result.value.coverage.complete
+    assert result.value.coverage.omitted == (Locator(type="offset", character_range=Range(27, 72)),)
+
+
+async def test_no_match_over_the_whole_content_is_complete(monkeypatch: pytest.MonkeyPatch) -> None:
+    given(monkeypatch, MARKDOWN)
+    result = await create().find(run_find("absent"), execution(Resources(b"# Flow")))
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert result.value.matches == ()
+    assert result.value.coverage.complete
+
+
+async def test_a_truncated_document_makes_every_operation_partial(monkeypatch: pytest.MonkeyPatch) -> None:
+    given(monkeypatch, Document("text", {}, (Block("paragraph", "cut"),), (), (), (), True))
+    provider = create()
+    for result in (
+        await provider.inspect(content(b"c", "text/plain"), execution(Resources(b"c"))),
+        await provider.read(run_read(b"c"), execution(Resources(b"c"))),
+        await provider.find(run_find("cut"), execution(Resources(b"c"))),
+    ):
+        assert result.outcome == "partial"
+        assert [issue.code for issue in result.issues] == ["resource_limit"]
+        assert result.value is not None
+        assert not result.value.coverage.complete
+
+
+async def test_a_query_longer_than_the_bound_is_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = given(monkeypatch, MARKDOWN)
+    result = await create().find(run_find("a" * (native_text.MAX_QUERY_CHARS + 1)), execution(Resources(b"# Flow")))
+    assert (result.outcome, [issue.code for issue in result.issues]) == ("failed", ["invalid_request"])
+    assert worker.calls == []
+
+
+async def test_a_long_media_type_is_cut_to_its_type_and_charset(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = given(monkeypatch, MARKDOWN)
+    media_type = "text/markdown; charset=utf-8; " + "; ".join(f"p{n}=v" for n in range(2000))
+    await create().inspect(content(media_type=media_type), execution(Resources(b"# Flow")))
+    assert [call[0] for call in worker.calls] == ["text/markdown; charset=utf-8"]
+
+
+async def test_an_overlong_media_type_is_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = given(monkeypatch, MARKDOWN)
+    result = await create().inspect(content(media_type="text/" + "x" * 2000), execution(Resources(b"# Flow")))
+    assert (result.outcome, [issue.code for issue in result.issues]) == ("failed", ["invalid_request"])
+    assert worker.calls == []
+
+
+async def test_a_csv_with_max_items_columns_is_listed_completely(monkeypatch: pytest.MonkeyPatch) -> None:
+    names = tuple(f"c{n}" for n in range(3))
+    document = Document(
+        "csv", {}, (Block("header", "\t".join(names)), Block("record", "1\t2\t3", record=1)), (), (), names, False
+    )
+    given(monkeypatch, document)
+    result = await create().inspect(content(b"c", "text/csv"), execution(Resources(b"c"), max_items=3))
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert [(n.type, n.label, n.count) for n in result.value.structure] == [
+        ("column", "c0", None),
+        ("column", "c1", None),
+        ("column", "c2", None),
+        ("record", None, 1),
+    ]
+    assert result.value.coverage.complete

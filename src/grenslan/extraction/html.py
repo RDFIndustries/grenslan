@@ -1,11 +1,12 @@
-"""HTML extraction with Trafilatura, the reference extractor (AD-382). Runs only inside the parser worker.
+"""HTML and XHTML extraction with Trafilatura, the reference extractor (AD-382). Runs only inside the parser worker.
 
 Trafilatura is given the captured bytes, never a URL, so it fetches nothing;
-it detects the encoding itself. Its XML output is read back for the main
-content's headings (``head`` with ``rend="hN"``), links (``ref``) and
-metadata. Every value is cut to the protocol's bounds and stripped of control
-characters here, so that a well-behaved worker never sends a reply the
-service would refuse; the service checks again regardless.
+it detects the encoding itself. Its XML output for the page's main content is
+walked in document order into blocks: headings (``head`` with
+``rend="hN"``), paragraphs, list items, table rows with their cells
+tab-separated, code and quotes, each with the links (``ref``) inside it.
+Navigation, footers and other boilerplate are not main content and are left
+out.
 """
 
 from __future__ import annotations
@@ -15,14 +16,7 @@ import re
 import trafilatura
 from lxml import etree
 
-from grenslan.extraction.protocol import (
-    HEADING_CHARS,
-    LINK_TEXT_CHARS,
-    METADATA_CHARS,
-    PROTOCOL_VERSION,
-    unsupported,
-)
-from grenslan.search.urls import MAX_URL_CHARS
+from grenslan.extraction.document import DocumentBuilder, Unsupported, clean
 
 # Trafilatura's metadata attributes and the protocol's names for them. Its "filedate" is the time of extraction,
 # not a fact about the page, so it is left out.
@@ -34,30 +28,75 @@ _METADATA = {
     "sitename": "site_name",
     "description": "description",
 }
-# The characters the service refuses in a reply (grenslan.extraction.replies), replaced here instead.
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff\u202a-\u202e\u2066-\u2069]+")
-_SPACE = re.compile(r"\s+")
 _PARSER = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
+_KINDS = {"p": "paragraph", "quote": "quote", "code": "code"}
 
 
-def _clean(text: str | None, max_chars: int) -> str:
-    return _SPACE.sub(" ", _CONTROL.sub(" ", text or "")).strip()[:max_chars]
+def _text(element: etree._Element, *, skip: str | None = None) -> str:
+    """The element's text, without the text of descendants named ``skip``."""
+    if skip is None:
+        return "".join(element.itertext())
+    parts = [element.text or ""]
+    for child in element:
+        if child.tag != skip:
+            parts.append(_text(child, skip=skip))
+        parts.append(child.tail or "")
+    return "".join(parts)
 
 
-class _Cutter:
-    """Cleans values to their bounds and remembers whether any value was cut."""
-
-    def __init__(self) -> None:
-        self.cut = False
-
-    def __call__(self, text: str | None, max_chars: int) -> str:
-        whole = _clean(text, len(text or ""))
-        self.cut = self.cut or len(whole) > max_chars
-        return whole[:max_chars]
+def _refs(element: etree._Element, *, skip: str | None = None) -> list[etree._Element]:
+    if skip is None:
+        return list(element.iter("ref"))
+    found = [element] if element.tag == "ref" else []
+    for child in element:
+        if child.tag != skip:
+            found.extend(_refs(child, skip=skip))
+    return found
 
 
-def extract_html(data: bytes, *, max_items: int) -> dict[str, object]:
-    """The protocol reply for one HTML capture: metadata, headings and links of its main content."""
+def _add(builder: DocumentBuilder, kind: str, text: str, element: etree._Element, *, skip: str | None = None) -> bool:
+    added = builder.add(kind, text, split=kind == "paragraph")
+    if added:
+        for ref in _refs(element, skip=skip):
+            builder.link(ref.get("target"), "".join(ref.itertext()))
+    return added
+
+
+def _list(builder: DocumentBuilder, element: etree._Element) -> bool:
+    for item in element.iterchildren("item"):
+        if not _add(builder, "list_item", clean(_text(item, skip="list")), item, skip="list"):
+            return False
+        for nested in item.iterchildren("list"):
+            if not _list(builder, nested):
+                return False
+    return True
+
+
+def _walk(builder: DocumentBuilder, main: etree._Element) -> None:
+    for element in main:
+        tag = element.tag
+        if tag == "head":
+            rend = element.get("rend") or ""
+            level = int(rend[1]) if re.fullmatch(r"h[1-6]", rend) else 2
+            added = builder.add("heading", clean(_text(element)), level=level)
+        elif tag == "list":
+            added = _list(builder, element)
+        elif tag == "table":
+            added = True
+            for row in element.iter("row"):
+                cells = "\t".join(clean(_text(cell)) for cell in row.iterchildren("cell"))
+                if not (added := _add(builder, "table_row", cells, row)):
+                    break
+        elif tag == "code":
+            added = _add(builder, "code", _text(element).strip("\n"), element)
+        else:
+            added = _add(builder, _KINDS.get(tag, "paragraph"), clean(_text(element)), element)
+        if not added:
+            return
+
+
+def extract_html(data: bytes, builder: DocumentBuilder) -> None:
+    """Fill ``builder`` with one HTML or XHTML capture's metadata and main content; ``Unsupported`` if it has none."""
     output = trafilatura.extract(
         data,
         output_format="xml",
@@ -68,43 +107,9 @@ def extract_html(data: bytes, *, max_items: int) -> dict[str, object]:
         favor_recall=True,
     )
     if not output:
-        return unsupported("no extractable content")
+        raise Unsupported("no extractable content")
     document = etree.fromstring(output.encode(), _PARSER)
-    clean = _Cutter()
-    metadata = {
-        name: value
-        for attribute, name in _METADATA.items()
-        if (value := clean(document.get(attribute), METADATA_CHARS))
-    }
-    headings: list[dict[str, object]] = []
-    links: list[dict[str, object]] = []
-    over_limit = False
-    for element in document.iter("head", "ref"):
-        if element.tag == "head":
-            rend = element.get("rend") or ""
-            level = int(rend[1]) if re.fullmatch(r"h[1-6]", rend) else 2
-            text = "".join(element.itertext())
-            if _clean(text, 1):
-                if len(headings) < max_items:
-                    headings.append({"level": level, "text": clean(text, HEADING_CHARS)})
-                else:
-                    over_limit = True
-        elif element.tag == "ref":
-            url = _clean(element.get("target"), MAX_URL_CHARS + 1)
-            if url and len(url) <= MAX_URL_CHARS:
-                if len(links) < max_items:
-                    links.append({"url": url, "text": clean("".join(element.itertext()), LINK_TEXT_CHARS)})
-                else:
-                    over_limit = True
+    builder.metadata(**{name: document.get(attribute) for attribute, name in _METADATA.items()})
     main = document.find("main")
-    text_chars = len(_SPACE.sub(" ", "".join(main.itertext())).strip()) if main is not None else 0
-    return {
-        "protocol": PROTOCOL_VERSION,
-        "status": "ok",
-        "format": "html",
-        "metadata": metadata,
-        "headings": headings,
-        "links": links,
-        "text_chars": text_chars,
-        "truncated": over_limit or clean.cut,
-    }
+    if main is not None:
+        _walk(builder, main)

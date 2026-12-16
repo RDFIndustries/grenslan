@@ -114,3 +114,8 @@ files = ["src", "tests", "scripts", "examples"]
 [[tool.mypy.overrides]]
 module = ["lxml", "lxml.*"]
 ignore_missing_imports = true
+
+# defusedxml ships no type information; only grenslan.extraction.structured uses it, to parse XML captures.
+[[tool.mypy.overrides]]
+module = ["defusedxml", "defusedxml.*"]
+ignore_missing_imports = true

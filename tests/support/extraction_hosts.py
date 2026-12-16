@@ -25,10 +25,12 @@ def _ok(**metadata: str) -> dict[str, object]:
         "status": "ok",
         "format": "html",
         "metadata": metadata,
-        "headings": [],
+        "blocks": [],
         "links": [],
-        "text_chars": 0,
+        "nodes": [],
+        "columns": [],
         "truncated": False,
+        "listing_truncated": False,
     }
 
 

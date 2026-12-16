@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:geo="http://www.w3.org/2003/01/geo/wgs84_pos#">
+  <title>Gauging stations</title>
+  <entry id="s1">
+    <title>USGS-01</title>
+    <geo:lat>45.52</geo:lat>
+    <summary>Discharge <b>1.395</b> cubic meters per second.</summary>
+  </entry>
+  <entry id="s2">
+    <title>USGS-02</title>
+    <link href="https://example.test/usgs-02"/>
+  </entry>
+</feed>

@@ -3,7 +3,9 @@
 A request is a 4-byte big-endian header length, a UTF-8 JSON header object
 that states the body's ``size``, then exactly that many body bytes: the
 captured content to parse. The worker answers with one UTF-8 JSON object on
-standard output and exits. ``grenslan.extraction.replies`` holds the
+standard output and exits: either a failure, or the whole document as an
+ordered list of blocks with its links, structure nodes and columns.
+``grenslan.extraction.replies`` holds the
 service's checks on that reply; this module stays small because the worker
 imports it on every start.
 """
@@ -15,13 +17,31 @@ import struct
 from collections.abc import Mapping
 from typing import BinaryIO, Literal
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 METADATA_CHARS = 2048
-HEADING_CHARS = 1024
+COLUMN_CHARS = 1024
 LINK_TEXT_CHARS = 1024
 MESSAGE_CHARS = 512
+MAX_BLOCK_CHARS = 65536
+MAX_BLOCKS = 1 << 18
+PATH_CHARS = 4096
 METADATA_FIELDS = ("title", "author", "date", "language", "site_name", "description")
 FAILURE_CODES = ("malformed", "unsupported", "limit")
+FORMATS = ("html", "xhtml", "text", "markdown", "json", "xml", "csv", "tsv")
+BLOCK_KINDS = (
+    "heading",
+    "paragraph",
+    "list_item",
+    "table_row",
+    "code",
+    "quote",
+    "value",
+    "element",
+    "attribute",
+    "header",
+    "record",
+)
+NODE_TYPES = ("object", "array", "element")
 
 _HEADER = struct.Struct(">I")
 
