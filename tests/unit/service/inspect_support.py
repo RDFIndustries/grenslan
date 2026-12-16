@@ -99,7 +99,8 @@ def invocation_for(context: Any = APP_A, tool: str = "web_open", **arguments: An
     )
 
 
-async def call(handler: Any, tool: str, context: Any = APP_A, **arguments: Any) -> ToolOutcome:
+async def call(handler: Any, tool: str, context: Any = APP_A, **arguments: Any) -> Any:
+    """The tool's outcome, its result checked against the public schema; typed loosely for the tests' indexing."""
     assert not handler.semantic_issues(arguments)
     outcome: ToolOutcome = await handler(invocation_for(context, tool, **arguments))
     if outcome.result is not None:

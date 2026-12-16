@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import secrets
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -133,10 +133,10 @@ async def opened(handler: WebOpenHandler, context: Any = APP_A, **arguments: Any
     assert outcome.result is not None
     (item,) = outcome.result["items"]
     assert_valid(ITEM_SCHEMA, item)
-    return item
+    return dict(item)
 
 
-def representations(item: dict[str, Any]) -> list[str]:
+def representations(item: Mapping[str, Any]) -> list[str]:
     return [artifact.get("representation", "original") for artifact in item["retrieval"]["artifacts"]]
 
 

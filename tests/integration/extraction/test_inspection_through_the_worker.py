@@ -40,8 +40,8 @@ class Tools:
         self.links = WebLinksHandler(inspection)
 
     async def call(self, tool: str, **arguments: Any) -> ToolOutcome:
-        handler = {"web_read": self.read, "web_find": self.find, "web_links": self.links}[tool]
-        return await handler(
+        handler: Any = {"web_read": self.read, "web_find": self.find, "web_links": self.links}[tool]
+        outcome: ToolOutcome = await handler(
             Invocation(
                 request_id="req_" + secrets.token_hex(8),
                 tool=tool,
@@ -50,6 +50,7 @@ class Tools:
                 principal="p",
             )
         )
+        return outcome
 
 
 @pytest.fixture
