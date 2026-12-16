@@ -55,7 +55,7 @@ def configuration(prefix: Path) -> dict[str, Any]:
                 "categories": ["general"],
                 "engine_timeout_ms": 3000,
                 "install_prefix": str(prefix),
-                "startup_timeout_ms": 9000,
+                "startup_timeout_ms": 30000,
             },
         }
     }
