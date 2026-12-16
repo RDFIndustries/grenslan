@@ -5,6 +5,7 @@ it detects the encoding itself. Its XML output for the page's main content is
 walked in document order into blocks: headings (``head`` with
 ``rend="hN"``), paragraphs, list items, table rows with their cells
 tab-separated, code and quotes, each with the links (``ref``) inside it.
+Each table is also kept as cells (``html_tables``).
 Navigation, footers and other boilerplate are not main content and are left
 out.
 """
@@ -17,6 +18,7 @@ import trafilatura
 from lxml import etree
 
 from grenslan.extraction.document import DocumentBuilder, Unsupported, clean
+from grenslan.extraction.html_tables import ExtractedTable, SourceTables
 
 # Trafilatura's metadata attributes and the protocol's names for them. Its "filedate" is the time of extraction,
 # not a fact about the page, so it is left out.
@@ -74,7 +76,7 @@ def _list(builder: DocumentBuilder, element: etree._Element) -> bool:
     return True
 
 
-def _walk(builder: DocumentBuilder, main: etree._Element) -> None:
+def _walk(builder: DocumentBuilder, main: etree._Element, sources: SourceTables) -> None:
     for element in main:
         tag = element.tag
         if tag == "head":
@@ -85,10 +87,16 @@ def _walk(builder: DocumentBuilder, main: etree._Element) -> None:
             added = _list(builder, element)
         elif tag == "table":
             added = True
+            table = ExtractedTable()
             for row in element.iter("row"):
-                cells = "\t".join(clean(_text(cell)) for cell in row.iterchildren("cell"))
-                if not (added := _add(builder, "table_row", cells, row)):
+                texts = [clean(_text(cell)) for cell in row.iterchildren("cell")]
+                before = builder.block_count
+                if not (added := _add(builder, "table_row", "\t".join(texts), row)):
                     break
+                table.rows.append(texts)
+                table.blocks.append(before + 1 if builder.block_count > before else None)
+            if added:
+                sources.add(builder, table)
         elif tag == "code":
             added = _add(builder, "code", _text(element).strip("\n"), element)
         else:
@@ -114,4 +122,6 @@ def extract_html(data: bytes, builder: DocumentBuilder) -> None:
     builder.metadata(**{name: document.get(attribute) for attribute, name in _METADATA.items()})
     main = document.find("main")
     if main is not None:
-        _walk(builder, main)
+        # The source is parsed again only for the spans of the tables the main content keeps.
+        sources = SourceTables(data) if main.find(".//table") is not None else SourceTables(b"")
+        _walk(builder, main, sources)

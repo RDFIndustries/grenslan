@@ -21,7 +21,7 @@ import struct
 from collections.abc import Mapping, Sequence
 from typing import BinaryIO, Literal
 
-PROTOCOL_VERSION = 4
+PROTOCOL_VERSION = 5
 METADATA_CHARS = 2048
 COLUMN_CHARS = 1024
 LINK_TEXT_CHARS = 1024
@@ -38,6 +38,10 @@ COUNTS = ("pages", "sheets", "slides", "frames")
 ATTACHMENT_MEDIA_TYPES = ("image/png", "image/jpeg", "image/webp", "image/tiff", "image/gif")
 MAX_ATTACHMENTS = 64
 NAME_CHARS = 128
+MAX_SPAN = 65534
+"""The largest row or column span a cell may report: HTML's own bound on ``rowspan``."""
+MAX_TABLE_EXTENT = 1 << 20
+"""The most rows or columns a table may report."""
 BLOCK_KINDS = (
     "heading",
     "paragraph",

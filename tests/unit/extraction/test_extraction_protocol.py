@@ -46,6 +46,7 @@ def document(**overrides: object) -> dict[str, object]:
         "links": [{"url": "https://example.test/a", "text": "A", "block": 2}],
         "nodes": [],
         "columns": [],
+        "tables": [],
         "truncated": False,
         "listing_truncated": False,
     }

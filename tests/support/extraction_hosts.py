@@ -32,6 +32,7 @@ def _ok(**metadata: str) -> dict[str, object]:
         "links": [],
         "nodes": [],
         "columns": [],
+        "tables": [],
         "truncated": False,
         "listing_truncated": False,
     }

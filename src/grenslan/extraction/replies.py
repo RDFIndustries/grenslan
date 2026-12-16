@@ -35,6 +35,8 @@ from grenslan.extraction.protocol import (
     MAX_ATTACHMENTS,
     MAX_BLOCK_CHARS,
     MAX_BLOCKS,
+    MAX_SPAN,
+    MAX_TABLE_EXTENT,
     MESSAGE_CHARS,
     METADATA_CHARS,
     METADATA_FIELDS,
@@ -48,7 +50,8 @@ from grenslan.extraction.protocol import (
 )
 from grenslan.search.urls import MAX_URL_CHARS
 
-# The deepest a valid reply nests its containers: the reply, a list, a list's object.
+# The deepest a valid reply nests its containers: the reply, a list, a list's object; its tables two deeper, for
+# a table's cells and each cell (``_shape_within``).
 MAX_DEPTH = 3
 # C0 and C1 controls other than tab and newline, unpaired surrogates (which
 # cannot be encoded again), and the bidirectional overrides and isolates that
@@ -89,6 +92,39 @@ class Node:
 
 
 @dataclass(frozen=True, slots=True)
+class TableCell:
+    """One cell of a table: its one-based position, its text and how far it spans."""
+
+    row: int
+    column: int
+    text: str
+    header: bool = False
+    row_span: int = 1
+    column_span: int = 1
+    uncertain: bool = False
+    """Whether the cell's position is not known to be its position in the source table."""
+
+
+@dataclass(frozen=True, slots=True)
+class DocTable:
+    """A table: its first row is block ``block`` (one-based), and its cells cover ``rows`` by ``columns``.
+
+    A ``records`` table, a CSV or TSV document's, lists no cells: its rows are the header and record blocks,
+    whose cells are their text split at tabs, and ``uncertain_rows`` names the rows where a cell holds a tab.
+    """
+
+    block: int
+    rows: int
+    columns: int
+    cells: tuple[TableCell, ...] = ()
+    title: str | None = None
+    records: bool = False
+    uncertain_rows: tuple[int, ...] = ()
+    complete: bool = True
+    """False when cells or uncertain rows stopped at the item limit; nothing after the last listed is described."""
+
+
+@dataclass(frozen=True, slots=True)
 class Document:
     """What the worker found in a capture: its format, metadata, blocks in order, links, nodes and columns."""
 
@@ -101,7 +137,8 @@ class Document:
     truncated: bool
     """Whether the worker left content out: a value over its bound, or blocks past the output limit."""
     listing_truncated: bool = False
-    """Whether links, nodes or columns stopped at the item limit; the blocks are unaffected."""
+    """Whether links, nodes, columns or table cells stopped at the item limit; the blocks are unaffected."""
+    tables: tuple[DocTable, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +222,36 @@ _OK: dict[str, Any] = _closed(
             ),
         },
         "columns": {"type": "array", "items": _text(COLUMN_CHARS)},
+        "tables": {
+            "type": "array",
+            "items": _closed(
+                {
+                    "block": {"type": "integer", "minimum": 1},
+                    "rows": {"type": "integer", "minimum": 1, "maximum": MAX_TABLE_EXTENT},
+                    "columns": {"type": "integer", "minimum": 1, "maximum": MAX_TABLE_EXTENT},
+                    "title": _text(METADATA_CHARS),
+                    "complete": {"type": "boolean"},
+                    "records": {"type": "boolean"},
+                    "uncertain_rows": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+                    "cells": {
+                        "type": "array",
+                        "items": _closed(
+                            {
+                                "row": {"type": "integer", "minimum": 1},
+                                "column": {"type": "integer", "minimum": 1},
+                                "text": _text(MAX_BLOCK_CHARS),
+                                "header": {"type": "boolean"},
+                                "row_span": {"type": "integer", "minimum": 1, "maximum": MAX_SPAN},
+                                "column_span": {"type": "integer", "minimum": 1, "maximum": MAX_SPAN},
+                                "uncertain": {"type": "boolean"},
+                            },
+                            ["row", "column", "text", "header", "row_span", "column_span", "uncertain"],
+                        ),
+                    },
+                },
+                ["block", "rows", "columns", "complete", "records", "uncertain_rows", "cells"],
+            ),
+        },
         "truncated": {"type": "boolean"},
         "listing_truncated": {"type": "boolean"},
     },
@@ -197,6 +264,7 @@ _OK: dict[str, Any] = _closed(
         "links",
         "nodes",
         "columns",
+        "tables",
         "truncated",
         "listing_truncated",
     ],
@@ -282,21 +350,24 @@ def _signed(media_type: str, data: bytes) -> bool:
 def _shape_within(value: object, depth_limit: int, value_limit: int) -> bool:
     """Whether ``value`` nests no deeper than ``depth_limit`` and holds at most ``value_limit`` values.
 
-    Walked without recursion, and stopped at the value limit, so a hostile
-    reply costs no more to refuse than a valid one costs to accept.
+    A reply's ``tables`` may nest two levels deeper. Walked without recursion, and stopped at the value limit,
+    so a hostile reply costs no more to refuse than a valid one costs to accept.
     """
-    pending: list[tuple[object, int]] = [(value, 1)]
+    pending: list[tuple[object, int, int]] = [(value, 1, depth_limit)]
     seen = 0
     while pending:
-        item, depth = pending.pop()
+        item, depth, limit = pending.pop()
         seen += 1
         if seen > value_limit:
             return False
         if isinstance(item, dict | list):
-            if depth > depth_limit:
+            if depth > limit:
                 return False
+            if depth == 1 and isinstance(item, dict):
+                pending.extend((child, 2, limit + 2 if key == "tables" else limit) for key, child in item.items())
+                continue
             children = item.values() if isinstance(item, dict) else item
-            pending.extend((child, depth + 1) for child in children)
+            pending.extend((child, depth + 1, limit) for child in children)
     return True
 
 
@@ -306,9 +377,42 @@ def _too_many_items(value: object, max_items: int) -> bool:
     blocks = value.get("blocks")
     if isinstance(blocks, list) and len(blocks) > MAX_BLOCKS:
         return True
-    return any(
+    if any(
         isinstance(value.get(name), list) and len(value[name]) > max_items for name in ("links", "nodes", "columns")
-    )
+    ):
+        return True
+    tables = value.get("tables")
+    if not isinstance(tables, list):
+        return False
+    if len(tables) > max_items:
+        return True
+    cells = 0
+    for table in tables:
+        if isinstance(table, dict):
+            for name in ("cells", "uncertain_rows"):
+                listed = table.get(name)
+                if isinstance(listed, list):
+                    if name == "cells":
+                        cells += len(listed)
+                    elif len(listed) > max_items:
+                        return True
+    return cells > max_items
+
+
+def _table_problem(tables: list[dict[str, Any]], blocks: int) -> str | None:
+    """Why a table is inconsistent, if one is: a missing first block, or a cell or row outside its extent."""
+    for table in tables:
+        rows, columns = table["rows"], table["columns"]
+        if table["block"] > blocks:
+            return "a table names a block the reply does not have"
+        if table["records"] and table["cells"]:
+            return "a records table lists cells"
+        if any(row > rows for row in table["uncertain_rows"]):
+            return "an uncertain row is outside its table"
+        for cell in table["cells"]:
+            if cell["row"] + cell["row_span"] - 1 > rows or cell["column"] + cell["column_span"] - 1 > columns:
+                return "a cell is outside its table"
+    return None
 
 
 def _block_problem(blocks: list[dict[str, Any]], links: list[dict[str, Any]]) -> str | None:
@@ -368,10 +472,37 @@ def document_bytes(document: Document) -> bytes:
         "links": [{"url": link.url, "text": link.text, "block": link.block} for link in document.links],
         "nodes": [{"path": node.path, "type": node.type, "count": node.count} for node in document.nodes],
         "columns": list(document.columns),
+        "tables": [_table_value(table) for table in document.tables],
         "truncated": document.truncated,
         "listing_truncated": document.listing_truncated,
     }
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _table_value(table: DocTable) -> dict[str, object]:
+    value: dict[str, object] = {
+        "block": table.block,
+        "rows": table.rows,
+        "columns": table.columns,
+        "complete": table.complete,
+        "records": table.records,
+        "uncertain_rows": list(table.uncertain_rows),
+        "cells": [
+            {
+                "row": cell.row,
+                "column": cell.column,
+                "text": cell.text,
+                "header": cell.header,
+                "row_span": cell.row_span,
+                "column_span": cell.column_span,
+                "uncertain": cell.uncertain,
+            }
+            for cell in table.cells
+        ],
+    }
+    if table.title is not None:
+        value["title"] = table.title
+    return value
 
 
 def parse_frame(frame: bytes, *, max_items: int) -> Document | Inspected | HostFailure:
@@ -440,6 +571,8 @@ def _checked(raw: bytes, max_items: int) -> tuple[Document | Inspected | HostFai
         return inspected, value
     if problem := _block_problem(value["blocks"], value["links"]):
         raise ProtocolViolation(f"the reply's blocks are inconsistent: {problem}")
+    if problem := _table_problem(value["tables"], len(value["blocks"])):
+        raise ProtocolViolation(f"the reply's tables are inconsistent: {problem}")
     document = Document(
         format=value["format"],
         metadata=dict(value["metadata"]),
@@ -452,5 +585,18 @@ def _checked(raw: bytes, max_items: int) -> tuple[Document | Inspected | HostFai
         columns=tuple(value["columns"]),
         truncated=value["truncated"],
         listing_truncated=value["listing_truncated"],
+        tables=tuple(
+            DocTable(
+                block=item["block"],
+                rows=item["rows"],
+                columns=item["columns"],
+                cells=tuple(TableCell(**cell) for cell in item["cells"]),
+                title=item.get("title"),
+                records=item["records"],
+                uncertain_rows=tuple(item["uncertain_rows"]),
+                complete=item["complete"],
+            )
+            for item in value["tables"]
+        ),
     )
     return document, value

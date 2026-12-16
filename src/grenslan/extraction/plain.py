@@ -5,7 +5,8 @@ block holds continues in the next block. CSV and TSV are read with the
 standard library's ``csv`` in strict mode, TSV without quoting: the first
 row that is not blank is the header and gives the columns, each later row
 that is not blank is a record numbered from one, and cells are joined with
-tabs. Rows of different lengths are kept as they are.
+tabs. Rows of different lengths are kept as they are. The header and records
+are also the document's one table, whose rows are those blocks.
 """
 
 from __future__ import annotations
@@ -39,15 +40,16 @@ def extract_delimited(text: str, builder: DocumentBuilder, delimiter: str) -> No
     else:
         rows = csv.reader(source, delimiter=delimiter, strict=True, quoting=csv.QUOTE_NONE)
     record = 0
+    table = _RecordTable(builder)
     try:
         for row in rows:
             if not row:
                 continue
             if record == 0:
                 builder.columns(row)
-                added = builder.add("header", "\t".join(row))
+                added = table.add(row, "header")
             else:
-                added = builder.add("record", "\t".join(row), record=record)
+                added = table.add(row, "record", record)
             record += 1
             if not added:
                 return
@@ -56,3 +58,40 @@ def extract_delimited(text: str, builder: DocumentBuilder, delimiter: str) -> No
             builder.mark_truncated()
             return
         raise Malformed(f"the content is not valid {'CSV' if delimiter == ',' else 'TSV'}: {error}") from error
+    finally:
+        table.finish()
+
+
+class _RecordTable:
+    """The table a CSV or TSV document is: its header and record blocks, in order, as rows."""
+
+    def __init__(self, builder: DocumentBuilder) -> None:
+        self._builder = builder
+        self._first: int | None = None
+        self._rows = 0
+        self._columns = 0
+        self._uncertain: list[int] = []
+
+    def add(self, row: list[str], kind: str, record: int | None = None) -> bool:
+        """Add ``row``'s block; a row that adds no block, being only whitespace, is not a row."""
+        before = self._builder.block_count
+        added = self._builder.add(kind, "\t".join(row), record=record)
+        if self._builder.block_count > before:
+            self._first = self._first or before + 1
+            self._rows += 1
+            self._columns = max(self._columns, len(row))
+            if any("\t" in cell for cell in row):
+                self._uncertain.append(self._rows)
+        return added
+
+    def finish(self) -> None:
+        if self._first is not None:
+            self._builder.table(
+                self._first,
+                None,
+                self._rows,
+                self._columns,
+                [],
+                records=True,
+                uncertain_rows=tuple(self._uncertain),
+            )

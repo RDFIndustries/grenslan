@@ -22,6 +22,7 @@ from grenslan.extraction.protocol import (
     LINK_TEXT_CHARS,
     MAX_BLOCK_CHARS,
     MAX_BLOCKS,
+    MAX_TABLE_EXTENT,
     METADATA_CHARS,
     PATH_CHARS,
     PROTOCOL_VERSION,
@@ -72,6 +73,8 @@ class DocumentBuilder:
         self._links: list[dict[str, object]] = []
         self._nodes: list[dict[str, object]] = []
         self._columns: list[str] = []
+        self._tables: list[dict[str, object]] = []
+        self._cells = 0
         self.truncated = False
         self.listing_truncated = False
         self._full = False
@@ -174,6 +177,100 @@ class DocumentBuilder:
                 return
             self._columns.append(column)
 
+    def table(
+        self,
+        block: int,
+        title: str | None,
+        rows: int,
+        columns: int,
+        cells: list[dict[str, object]],
+        *,
+        records: bool = False,
+        uncertain_rows: tuple[int, ...] = (),
+    ) -> None:
+        """A table whose first row is block ``block`` (one-based). Cells past ``max_items`` in all are left out.
+
+        A ``records`` table has no cells of its own: its rows are the CSV or TSV header and record blocks, and
+        ``uncertain_rows`` names the rows whose cells cannot be told apart in those blocks. Past ``max_items``
+        cells or uncertain rows the table is incomplete: what follows its last listed cell or row is not described.
+        """
+        if not 0 < block <= len(self._blocks) or rows < 1 or columns < 1:
+            return
+        if rows > MAX_TABLE_EXTENT or columns > MAX_TABLE_EXTENT:
+            self.truncated = True
+            return
+        complete = True
+        room = max(0, self._max_items - self._cells)
+        if len(cells) > room:
+            cells = cells[:room]
+            complete = False
+            self.listing_truncated = True
+        if len(uncertain_rows) > self._max_items:
+            uncertain_rows = uncertain_rows[: self._max_items]
+            complete = False
+            self.listing_truncated = True
+        table: dict[str, object] = {
+            "block": block,
+            "rows": rows,
+            "columns": columns,
+            "complete": complete,
+            "records": records,
+            "uncertain_rows": list(uncertain_rows),
+            "cells": cells,
+        }
+        if title := self._cut(title, METADATA_CHARS):
+            table["title"] = title
+        if self._spend(table):
+            self._tables.append(table)
+            self._cells += len(cells)
+
+    def table_from_rows(
+        self,
+        block: int,
+        title: str | None,
+        rows: list[list[str]],
+        *,
+        header_rows: int = 0,
+        uncertain: bool = True,
+    ) -> None:
+        """A table from rows of cell texts, one cell per position and no spans.
+
+        ``uncertain`` marks every cell, for rows whose spans are not known, such as an extractor's grid that
+        could not be matched to the source table.
+        """
+        cells = [
+            self.cell(number, column, text, header=number <= header_rows, uncertain=uncertain)
+            for number, row in enumerate(rows, start=1)
+            for column, text in enumerate(row, start=1)
+        ]
+        self.table(block, title, len(rows), max((len(row) for row in rows), default=0), cells)
+
+    def cell(
+        self,
+        row: int,
+        column: int,
+        text: str,
+        *,
+        header: bool = False,
+        row_span: int = 1,
+        column_span: int = 1,
+        uncertain: bool = False,
+    ) -> dict[str, object]:
+        return {
+            "row": row,
+            "column": column,
+            "text": self._cut(text, MAX_BLOCK_CHARS),
+            "header": header,
+            "row_span": row_span,
+            "column_span": column_span,
+            "uncertain": uncertain,
+        }
+
+    @property
+    def cell_room(self) -> int:
+        """The table cells the reply can still list."""
+        return max(0, self._max_items - self._cells)
+
     @property
     def budget(self) -> int:
         """The bytes of reply still free for blocks, links, nodes and columns."""
@@ -193,6 +290,7 @@ class DocumentBuilder:
             "links": self._links,
             "nodes": self._nodes,
             "columns": self._columns,
+            "tables": self._tables,
             "truncated": self.truncated,
             "listing_truncated": self.listing_truncated,
         }
