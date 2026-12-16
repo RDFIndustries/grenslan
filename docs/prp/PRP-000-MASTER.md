@@ -232,8 +232,9 @@ This PRP is a coordination document for the adopted baseline named in its header
 | Provider Contract | Adopted, revision 20, PC-001 through PC-067 |
 | PRP-001 | Adopted by maintainer, 2026-11-26 |
 | PRP-002 | Adopted by maintainer, 2026-11-28; milestone gate demonstrated 2026-12-15 (`RETRIEVAL-GATES-2026-12-15.md`) |
-| PRP-003 | Adopted by maintainer, 2026-12-15 |
-| PRP-004 through PRP-006 | Drafts, pending |
-| Runtime conformance | 30 verified, 86 partial, 25 unverified, of 141 (`ACCEPTANCE-STATUS.md`) |
+| PRP-003 | Adopted by maintainer, 2026-12-15; milestone gate demonstrated 2026-12-16 (`EXTRACTION-GATES-2026-12-16.md`) |
+| PRP-004 | Adopted by maintainer, 2026-12-16 |
+| PRP-005 and PRP-006 | Drafts, pending |
+| Runtime conformance | 36 verified, 85 partial, 20 unverified, of 141 (`ACCEPTANCE-STATUS.md`) |
 
-**Next:** Implement PRP-003-EXTRACTION, starting with E01. Preserve all adopted contracts and acceptance criteria.
+**Next:** Implement PRP-004-DOCUMENTS, starting with D01. Preserve all adopted contracts and acceptance criteria.
