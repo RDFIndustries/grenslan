@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from artifact_support import APP_A, OTHER_USER, Harness, chunks, facts, invocation, make_harness
+from artifact_support import APP_A, LIFETIME_SECONDS, OTHER_USER, Harness, chunks, facts, invocation, make_harness
 
 from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import validate_provider_config
@@ -24,6 +24,7 @@ from grenslan.providers.contract import InputResource
 from grenslan.providers.runtime import ProviderSet
 from grenslan.retrieval.staging import RequestStaging
 from grenslan.service import representations
+from grenslan.service.artifacts import ArtifactRefused
 from grenslan.service.representations import Derivations, Derived
 
 SAMPLE = Path(__file__).parents[3] / "examples" / "providers.yaml"
@@ -297,3 +298,26 @@ async def test_no_content_provider_is_provider_unavailable(harness: Harness) -> 
     answer = await service.representation(invocation(), page["artifact_id"], timeout=30)
     assert not isinstance(answer, Derived)
     assert answer.code is IssueCode.PROVIDER_UNAVAILABLE
+
+
+@pytest.mark.parametrize(
+    ("ending", "code"), [("expired", IssueCode.ARTIFACT_EXPIRED), ("corrupt", IssueCode.INTEGRITY_ERROR)]
+)
+async def test_an_original_that_ended_is_answered_as_it_ended(
+    harness: Harness, worker: Worker, ending: str, code: IssueCode
+) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    if ending == "expired":
+        harness.clock.advance(LIFETIME_SECONDS)
+    else:
+        path = harness.store._live[page["artifact_id"]].blob.path
+        path.chmod(0o600)
+        path.write_bytes(b"TAMPERED")
+        with pytest.raises(ArtifactRefused):
+            async with harness.store.deliver(APP_A, page["artifact_id"]):
+                pass
+    answer = await service.representation(invocation(), page["artifact_id"], timeout=30)
+    assert not isinstance(answer, Derived)
+    assert answer.code is code
+    assert worker.calls == []

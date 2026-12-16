@@ -49,7 +49,7 @@ from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
 from grenslan.retrieval.staging import RequestStaging, StagingIntegrityError
 from grenslan.search.cursors import Owner, owner_of
-from grenslan.service.artifacts import ArtifactRefused, ArtifactStore, Published
+from grenslan.service.artifacts import ArtifactRefused, ArtifactStore, Published, refusal_issue
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
 
@@ -232,9 +232,13 @@ class Derivations:
         self, invocation: Invocation, original_id: str, provider_id: str, timeout: float
     ) -> Derived | Issue:
         context = invocation.context
-        found = self._store.describe(context, original_id).artifact
-        if found is None or found["availability"] != "available":
-            return self._store.describe(context, original_id).issue or _issue(
+        described = self._store.describe(context, original_id)
+        found = described.artifact
+        if found is None:
+            return described.issue or _issue("not_found", "no artifact with this URI is available to this context")
+        if found["availability"] != "available":
+            # An original that expired or was found damaged is answered as it ended.
+            return refusal_issue(found["availability"]) or _issue(
                 "artifact_unavailable", "the original is no longer available"
             )
         limits = self._providers.limits(provider_id)
