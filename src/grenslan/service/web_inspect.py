@@ -36,6 +36,7 @@ from grenslan.extraction.representation import TRUNCATED, Scope, SelectionError
 from grenslan.network.policy import DestinationDenied, normalize_host
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
+from grenslan.retrieval.page_reader import as_uri
 from grenslan.search.cursors import owner_of
 from grenslan.service.artifacts import ArtifactStore, artifact_id_from_uri
 from grenslan.service.continuations import ContinuationState, ContinuationStore, fingerprint
@@ -122,17 +123,30 @@ def coverage_wire(coverage: pc.Coverage) -> dict[str, Any]:
 def fitted(build: Callable[[int], dict[str, Any]], wanted: int, limit: int) -> tuple[dict[str, Any], int] | None:
     """The result ``build`` makes for the largest count up to ``wanted`` that fits ``limit`` bytes, and that count.
 
-    None when not even a count of one fits.
+    The count shrinks in proportion to the overrun until a result fits, then a binary search between that count and
+    the smallest one known not to fit finds the largest that does. None when not even a count of one fits.
     """
     count = wanted
+    too_large: int | None = None
     while True:
         result = build(count)
         size = _size(result)
         if size <= limit:
-            return result, count
+            break
+        too_large = count
         if count <= 1:
             return None
-        count = max(1, min(count - 1, int(count * limit / size * 0.9)))
+        count = max(1, min(count - 1, count * limit * 9 // (size * 10)))
+    best = (result, count)
+    low, high = count, too_large
+    while high is not None and high - low > 1:
+        middle = (low + high) // 2
+        candidate = build(middle)
+        if _size(candidate) <= limit:
+            best, low = (candidate, middle), middle
+        else:
+            high = middle
+    return best
 
 
 @dataclass(frozen=True, slots=True)
@@ -294,6 +308,8 @@ class WebReadHandler:
             return result
 
         wanted = int(arguments.get("max_chars", DEFAULT_READ_CHARS))
+        # More than the scope holds reads the same as all of it, and keeps the fitting below small.
+        wanted = max(1, min(wanted, scope.end - scope.start))
         answer = fitted(build, wanted, opened.limit)
         if answer is None:
             return _failed(_NOTHING_FITS)
@@ -441,8 +457,12 @@ def resolve_link(final_url: str, written: str) -> tuple[str | None, Relation]:
         port = f":{parts.port}" if parts.port is not None else ""
         netloc = (userinfo + "@" if userinfo else "") + host + port
         joined = urlunsplit(parts._replace(netloc=netloc))
+    # Characters a URI cannot hold are percent-encoded as a browser sends them; what still is not a URI is not given.
+    encoded = as_uri(joined)
+    if encoded is None:
+        return None, "unknown"
     page = _host(final_url)
-    return joined, "internal" if page is not None and page == host else "external"
+    return encoded, "internal" if page is not None and page == host else "external"
 
 
 def _extension(url: str) -> str:

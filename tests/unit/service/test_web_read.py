@@ -241,3 +241,17 @@ async def test_an_expired_token_is_refused(harness: Harness, worker: Worker) -> 
     outcome = await call(handler, "web_read", resource_uri=uri, continuation=token)
     assert codes(outcome) == ["invalid_request"]
     assert outcome.issues[0].message == REFUSED_MESSAGE
+
+
+@pytest.mark.parametrize("max_chars", [10**3000, 10**300])
+async def test_a_huge_max_chars_reads_what_there_is(harness: Harness, worker: Worker, max_chars: int) -> None:
+    worker.document = long_document(60, 1000)
+    uri = await original(harness, b"plain", media_type="text/plain")
+    outcome = await call(
+        await reader(harness, limits={"max_output_bytes": 50_000}), "web_read", resource_uri=uri, max_chars=max_chars
+    )
+    assert outcome.status is Status.PARTIAL
+    assert codes(outcome) == ["resource_limit"]
+    size = len(json.dumps(outcome.result, ensure_ascii=False).encode())
+    # The largest page that fits: within one more block piece of the limit.
+    assert 50_000 - 1_600 < size <= 50_000
