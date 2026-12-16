@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from grenslan.contracts.envelope import Issue, IssueCode, Status
+from grenslan.extraction.provider import MAX_QUERY_CHARS
 from grenslan.extraction.representation import TRUNCATED, Scope, SelectionError
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
@@ -37,9 +38,13 @@ from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.representations import Derivations, Derived
 
 __all__ = [
+    "DEFAULT_CONTEXT_CHARS",
+    "DEFAULT_MAX_MATCHES",
     "DEFAULT_READ_CHARS",
+    "MAX_CONTEXT_CHARS",
     "Inspection",
     "Opened",
+    "WebFindHandler",
     "WebReadHandler",
     "coverage_wire",
     "locator_wire",
@@ -47,6 +52,11 @@ __all__ = [
 
 DEFAULT_READ_CHARS = 20_000
 """Characters ``web_read`` returns when the caller names no ``max_chars``."""
+DEFAULT_MAX_MATCHES = 20
+"""Matches ``web_find`` returns when the caller names no ``max_matches``; never more than ``max_items``."""
+DEFAULT_CONTEXT_CHARS = 100
+MAX_CONTEXT_CHARS = 1_000
+"""The most surrounding text ``web_find`` returns on each side of a match."""
 
 _NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no artifact with this URI is available to this context", retryable=False)
 _NOT_RECEIVED = Issue(
@@ -223,6 +233,14 @@ def _lowered(name: str, count: int, limit: int) -> Issue:
     )
 
 
+def _capped(name: str, value: int, bound: str) -> Issue:
+    return Issue(IssueCode.RESOURCE_LIMIT, f"{name} was lowered to {value}, {bound}", retryable=False)
+
+
+def _offset(start: int, end: int) -> dict[str, Any]:
+    return {"type": "offset", "character_range": {"start": start, "end": end}}
+
+
 class WebReadHandler:
     """``web_read``: the text of a selection of a capture, in bounded pages."""
 
@@ -279,5 +297,86 @@ class WebReadHandler:
         if count < wanted and not opened.caller_bound:
             issues.append(_lowered("max_chars", count, opened.limit))
         if derived.document.truncated:
+            issues.append(_TRUNCATED)
+        return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
+
+
+class WebFindHandler:
+    """``web_find``: literal matches in a capture's text, with the coverage of the whole search."""
+
+    def __init__(self, inspection: Inspection) -> None:
+        self.inspection = inspection
+
+    def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
+        if len(arguments.get("query", "")) > MAX_QUERY_CHARS:
+            message = f"the query must be at most {MAX_QUERY_CHARS} characters"
+            return (Issue(IssueCode.INVALID_REQUEST, message, retryable=False),)
+        return ()
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        arguments = invocation.arguments
+        if arguments.get("match_mode", "literal") != "literal":
+            message = "regular expressions are not supported; find matches literal text only"
+            return _failed(Issue(IssueCode.UNSUPPORTED_CAPABILITY, message, retryable=False))
+        opened = await self.inspection.open(invocation)
+        if isinstance(opened, ToolOutcome):
+            return opened
+        derived = opened.derived
+        representation = derived.representation
+        whole = representation.select(None)
+        scope: Scope = dataclasses.replace(whole, start=opened.start(whole.start))
+        chain_start = opened.chain_start(whole.start)
+        issues: list[Issue] = []
+        wanted = int(arguments.get("max_matches", DEFAULT_MAX_MATCHES))
+        if wanted > opened.max_items:
+            wanted = opened.max_items
+            issues.append(_capped("max_matches", wanted, "the processing item limit"))
+        context_chars = int(arguments.get("context_chars", DEFAULT_CONTEXT_CHARS))
+        if context_chars > MAX_CONTEXT_CHARS:
+            context_chars = MAX_CONTEXT_CHARS
+            issues.append(_capped("context_chars", context_chars, "the most this service returns"))
+        query = str(arguments["query"])
+        case_sensitive = bool(arguments.get("case_sensitive", False))
+        truncated = derived.document.truncated
+
+        def build(count: int) -> dict[str, Any]:
+            found, following = representation.find(scope, query, case_sensitive, count, context_chars)
+            matches = []
+            for item in found:
+                match: dict[str, Any] = {
+                    "text": representation.text[item.start : item.end],
+                    "locator": locator_wire(representation.locator(item.block, item.start, item.end)),
+                }
+                if item.before:
+                    match["context_before"] = item.before
+                if item.after:
+                    match["context_after"] = item.after
+                matches.append(match)
+            end = whole.end if following is None else following
+            whole_chain = chain_start == whole.start and following is None
+            coverage: dict[str, Any] = {
+                "complete": following is None and not truncated,
+                "inspected": [locator_wire(whole.locator) if whole_chain else _offset(chain_start, end)],
+                "omitted": [] if following is None else [_offset(following, whole.end)],
+            }
+            if truncated:
+                coverage["description"] = TRUNCATED
+            result: dict[str, Any] = {"capture": derived.capture, "matches": matches, "coverage": coverage}
+            if following is not None:
+                result["omitted"] = True
+                result["continuation"] = _TOKEN_SIZE
+                result["_following"] = following
+            return result
+
+        answer = fitted(build, wanted, opened.limit)
+        if answer is None:
+            return _failed(_NOTHING_FITS)
+        result, count = answer
+        following = result.pop("_following", None)
+        if following is not None:
+            result["continuation"] = self.inspection.token(invocation, opened, following, chain_start)
+        if count < wanted and not opened.caller_bound:
+            issues.append(_lowered("max_matches", count, opened.limit))
+        if truncated:
             issues.append(_TRUNCATED)
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
