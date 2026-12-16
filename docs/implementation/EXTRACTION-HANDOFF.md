@@ -24,7 +24,7 @@ Merges to `main`, latest first: E05 (branch `e05-integration-handoff`), `8685106
 
 ## 3. Enabled tools and providers
 
-Tools enabled where the configuration and the credential permit them (PRP-003 §6), 19 in all: the 16 of PRP-002 (RETRIEVAL-HANDOFF §3) and `web_read`, `web_find` and `web_links`. The three new tools need an enabled content instance that declares `content.read`, and their callers need `artifact_get`; `capabilities_get` reports them unavailable otherwise. `web_open` adds the `text` and `structured` representations of a direct HTTP page. Uploads and the `document_*` tools are PRP-004's (PRP-003 §3.3); the other adopted tools are not listed by MCP and give an explicit `unsupported` outcome.
+Tools enabled where the configuration and the credential permit them (PRP-003 §6), 19 in all: the 16 of PRP-002 (RETRIEVAL-HANDOFF §3) and `web_read`, `web_find` and `web_links`. The three new tools need an enabled content instance that declares `content.read`, and their callers need `artifact_get`; Otherwise `capabilities_get` reports them disabled, or unavailable while a declared instance is not serving. `web_open` adds the `text` and `structured` representations of a direct HTTP page. Uploads and the `document_*` tools are PRP-004's (PRP-003 §3.3); the other adopted tools are not listed by MCP and give an explicit `unsupported` outcome.
 
 Provider added: `native-text` (family `content`), which inspects, reads and finds in the eight native text formats in a confined parser worker. Configuration: SERVICE-CONFIGURATION §7e. What each format exposes: EXTRACTION-VALIDATION §6.1.
 
