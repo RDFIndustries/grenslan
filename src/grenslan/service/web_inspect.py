@@ -460,13 +460,13 @@ class WebLinksHandler:
     def _matching(self, links: Sequence[DocLink], final_url: str, arguments: Mapping[str, Any]) -> list[dict[str, Any]]:
         relation = arguments.get("relation", "all")
         domains: list[str] = []
-        for entry in arguments.get("domains", ()):
+        for name in arguments.get("domains", ()):
             try:
-                domains.append(normalize_host(entry))
+                domains.append(normalize_host(name))
             except DestinationDenied:
                 continue
         wants_domains = "domains" in arguments
-        file_types = {entry.lower().lstrip(".") for entry in arguments.get("file_types", ())}
+        file_types = {name.lower().lstrip(".") for name in arguments.get("file_types", ())}
         anchor = arguments.get("anchor_text")
         kept: list[dict[str, Any]] = []
         for link in links:
