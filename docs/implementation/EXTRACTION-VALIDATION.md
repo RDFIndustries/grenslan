@@ -208,10 +208,47 @@ The golden fixtures, through the real worker on the WSL2 evidence host, median o
 
 ### 4.4 Limitations
 
-- Representations are derived on first use only; `web_open` does not derive them.
+- Representations are derived on first use only. `web_open` derives them only for a direct HTTP page asked for `text` or `structured` (§5); traversal and search retrieval keep their own page reader.
 - A declared canonical URL is reported only in the structured artifact; the public metadata has no field for it.
 - Same text in different bytes is visible only by comparing `text` digests; no similarity or near-duplicate analysis is done.
 - Reuse is found by the processing record the provider last reported in this process; artifacts do not survive a restart.
 - Identical derived bytes are shared within one application, so stored bytes found corrupt end every record of them in that application, other users' included. Each affected user's next use derives again.
 - A stored representation is reused while its content provider is unavailable; a first use then answers `provider_unavailable`.
+
+## 5. Public tools (E04)
+
+### 5.1 What was built
+
+- **`web_read`, `web_find`, `web_links`** (`service/web_inspect.py`, TC-017, TC-049, TC-051, AD-382–384, AD-392). They take an artifact URI the caller may access, an original or a representation derived from it, and answer from the original's stored representations through `Derivations` (§4). Nothing is acquired again: an unknown, another caller's or a released artifact is `not_found` (TC-058, AD-435), and an expired or damaged one is answered as it ended. A context that may not fetch artifacts is refused first with `access_restricted`, as `web_open` does. All three run synchronously or as an operation.
+- **Provenance.** Every page carries the original's capture. The first `content` item of each `web_read` page also carries the `text` artifact's descriptor, which names its parent original and processing. `Match` and `Link` have no artifact field; their provenance is the capture together with the caller's `resource_uri`.
+- **`web_read`** selects by `section`, `heading` and `character_range` (a selector the format lacks is `invalid_request`) and returns one `content` item per block piece, located by section, paragraph and character offsets.
+- **`web_find`** matches literal text, case-insensitive unless asked; regex is `unsupported_capability`. Matches never span blocks. Coverage describes the whole search a continuation chain belongs to, so the last page of a chain that finds nothing still reports `complete: true` over the whole text. Coverage is never complete over a document the worker truncated.
+- **`web_links`** lists `Document.links`, which for HTML are the links in the main content. `resolved_url` is the link resolved against the capture's final URL, given only for an absolute `http`/`https` URL with a valid host, in ASCII (IDNA) form. `relation` compares hosts after normalization. The `relation`, `domains` (subdomains match), `file_types` and `anchor_text` filters combine with AND. A link grants no retrieval authority.
+- **Bounds.** Defaults are `max_chars` 20,000, `max_matches` 20, `context_chars` 100 (at most 1,000) and `max_results` 100; matches and links never exceed the content instance's `max_items`. Output is bounded by the lower of the caller's `execution.max_output_bytes` and the operator's output limits. When only the caller's limit shortens a page, the page is `completed` with `omitted` and a continuation. When the operator's limits do, it is `partial` with a `resource_limit` issue naming the effective value.
+- **Continuation** (`service/continuations.py`). A token is a random handle to in-memory state: owner, tool, a fingerprint of the request without `continuation` and `execution`, the original, the structured artifact and the position. It lives for `cache.cursor_lifetime_ms`, at most 1,024 are held, and the oldest is dropped first. An unknown, expired, another caller's or another tool's token, one presented with other arguments, and one whose representation has since ended all get the same `invalid_request`.
+- **`web_open`** (PRP-003 §3.2, decision A). A direct HTTP page asked for `text` or `structured` is derived from its original. `text` adds the `text` artifact and the text inline within `web_open`'s text allowance (located as an offset range and `omitted` when cut). `structured` adds the `structured` artifact. When the content layer cannot derive it, the item keeps its original and the issue that the representation is not produced, with the layer's issue added. The retrieval cache keeps the item as acquired, without the derived records; a hit derives for its own caller. `web_traverse` and `web_search.retrieve` keep the PRP-002 page reader.
+
+### 5.2 Fixtures and outcomes
+
+| What | Assertion | Where |
+|---|---|---|
+| E-G04 | A literal match's locator reads back the same text through `web_read`, on HTML, Markdown, CSV and JSON goldens through the worker | `tests/integration/extraction/test_inspection_through_the_worker.py` |
+| E-G05 | `web_read`, `web_find` and `web_links` results carry a valid capture with requested and final URL, method, capture time, media type and cache status | same |
+| E-G06 | A 120-character capped read of a multi-section golden page resumes to the end; every page carries the capture; the pages join to the whole text | same |
+| E-G07 (tool paths) | Access refused for a context without artifact fetch; unknown, foreign and released are `not_found`; expired answered as expired; forged, foreign, other-tool, changed-argument, expired and ended-representation tokens refused alike | `tests/unit/service/test_web_read.py`, `test_web_find.py` |
+| Bounds | Defaults, caller and operator output limits, escaped and multi-byte text under a small limit, item and context caps | `test_web_read.py`, `test_web_find.py`, `test_web_links.py` |
+| Links | Resolution of relative, query, fragment, scheme-relative, IDNA, port, `mailto:`, `javascript:` and malformed links; every filter | `test_web_links.py` |
+| `web_open` | Text and structured over HTTP, a long text cut, unprocessable content, the original unchanged, a cache hit by another user, a traversal reading its own text | `tests/unit/service/test_web_open_representations.py` |
+| Service | The tools are listed as enabled with their notes; `web_read` and `web_links` synchronously and `web_find` as an operation through the running service | `tests/integration/service/test_inspection_service.py` |
+
+### 5.3 Measurements
+
+A 20,000-character read serializes to at most about 120 KiB even when every character needs a six-byte JSON escape, well under the default 1 MiB output limit, so the default length is never lowered by the default limit.
+
+### 5.4 Limitations
+
+- `web_links` lists main-content links only for HTML; navigation and boilerplate links are absent. A page's `<base href>` and declared canonical URL are not used for resolution.
+- `web_read` and `web_find` report truncation but not a mismatch between the detected and declared format; the provider's own inspection reports it.
+- Continuation tokens do not survive a restart, like the artifacts they page through.
+- A `web_open` text derivation shares the call's deadline; a slow parse can leave the item with its original only.
 
