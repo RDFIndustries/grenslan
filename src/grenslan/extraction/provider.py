@@ -46,6 +46,7 @@ from grenslan.extraction.running import (
     take_slot,
     worker_limits,
 )
+from grenslan.extraction.tables import TABLE_FORMATS, tables_of
 from grenslan.extraction.worker import (
     ExtractionFailed,
     ExtractionUnavailable,
@@ -77,13 +78,14 @@ from grenslan.providers.contract import (
     ReadRequest,
     ReadResult,
     StructureNode,
+    TableResult,
 )
 from grenslan.providers.registry import Implementation, InstanceSettings
 
 IMPLEMENTATION_ID = "native-text"
 MANIFEST = Path(__file__).with_name("native_text.manifest.json")
 SUPPORTED_PLATFORMS = ("linux-x86_64", "linux-aarch64")
-CAPABILITIES: tuple[Capability, ...] = ("content.inspect", "content.read", "content.find")
+CAPABILITIES: tuple[Capability, ...] = ("content.inspect", "content.read", "content.find", "content.tables")
 KNOWN_LIMITATIONS = (
     "HTML and XHTML: only the main content is processed, as Trafilatura finds it; navigation, footers and other "
     "boilerplate are left out.",
@@ -94,6 +96,9 @@ KNOWN_LIMITATIONS = (
     "Find matches literal text only, with a query of at most 1,000 characters; regular expressions are not supported.",
     "Read returns the text representation, or the whole structured document as one staged JSON resource.",
     "A page's declared canonical URL is reported only in the structured representation, as the page's claim.",
+    "Tables: HTML, XHTML, Markdown, CSV and TSV only. A cell is a number only when its text is a plain decimal that "
+    "converts exactly; otherwise it is text as written. An HTML table's spans come from the source table it is "
+    "matched to by text; a table that cannot be matched has every cell marked uncertain.",
 )
 SETTINGS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": False}
 # The parsing libraries whose versions decide what a capture's representation holds.
@@ -121,6 +126,8 @@ PROCESSING = processing_record()
 STRUCTURED_MEDIA_TYPE = "application/json"
 
 _LISTING = "The content has more links, containers, columns or headings than max_items; the rest is not listed."
+_MORE_CELLS = "The tables have more cells than max_items; the rest are not listed."
+_NO_TABLES = "this processor reads tables from HTML, XHTML, Markdown, CSV and TSV only"
 # Case-insensitive matching costs time in proportion to the query's length at every position, so the query is bounded.
 MAX_QUERY_CHARS = 1000
 
@@ -233,7 +240,11 @@ class NativeTextProvider:
             contract_version="1.0",
             implementation_version=__version__,
             capabilities=tuple(
-                CapabilityDeclaration(capability=capability, formats=FORMATS, limitations=KNOWN_LIMITATIONS)  # type: ignore[arg-type]
+                CapabilityDeclaration(
+                    capability=capability,
+                    formats=TABLE_FORMATS if capability == "content.tables" else FORMATS,  # type: ignore[arg-type]
+                    limitations=KNOWN_LIMITATIONS,
+                )
                 for capability in CAPABILITIES
             ),
             supported_platforms=SUPPORTED_PLATFORMS,
@@ -344,6 +355,32 @@ class NativeTextProvider:
             coverage=_coverage(scope, following, parsed, request.content.resource.media_type),
         )
         return _finished(result, parsed)
+
+    async def extract_tables(
+        self, request: ContentRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[TableResult]:
+        if request.continuation is not None:
+            return failed(
+                "failed", "unsupported_capability", "this processor resumes tables by selection, not continuation"
+            )
+        if request.resource.format is not None and request.resource.format not in TABLE_FORMATS:
+            return failed("failed", "unsupported_capability", _NO_TABLES)
+        parsed = await self._parse(request, context)
+        if isinstance(parsed, ProviderResult):
+            return parsed
+        if parsed.format not in TABLE_FORMATS:
+            return failed("failed", "unsupported_capability", _NO_TABLES)
+        representation = Representation.of(parsed)
+        try:
+            scope = representation.select(request.selection)
+        except SelectionError as error:
+            return failed("failed", "invalid_request", str(error))
+        result, _ = tables_of(representation, scope, PROCESSING, context.limits.max_items)
+        finished = _finished(result, parsed)
+        if finished.outcome == "completed" and not result.coverage.complete:
+            issue = Issue(code="resource_limit", message=result.coverage.description or _MORE_CELLS)
+            return ProviderResult(outcome="partial", value=result, issues=(issue,))
+        return finished
 
     async def _structured(self, request: ReadRequest, context: ProviderExecutionContext) -> ProviderResult[ReadResult]:
         """The whole validated document, staged as canonical JSON: the structured representation."""

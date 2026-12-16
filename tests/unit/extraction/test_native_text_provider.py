@@ -21,7 +21,7 @@ from grenslan.config.provider_config import validate_provider_config
 from grenslan.extraction import provider as native_text
 from grenslan.extraction import running
 from grenslan.extraction.protocol import MAX_BLOCKS, PROTOCOL_VERSION
-from grenslan.extraction.replies import Block, DocLink, Document, HostFailure, Node, parse_reply
+from grenslan.extraction.replies import Block, DocLink, DocTable, Document, HostFailure, Node, TableCell, parse_reply
 from grenslan.extraction.worker import ExtractionFailed, ExtractionUnavailable, WorkerLimits
 from grenslan.network.backend import system_resolver
 from grenslan.providers.builtin import builtin_implementations, builtin_registry
@@ -112,11 +112,19 @@ def test_the_provider_declares_inspect_read_and_find_for_every_native_format() -
     registry = builtin_registry()
     config = validate_provider_config(with_native_text(), registry.specs())
     _, description = registry.create("text", config, resolver=system_resolver)
-    assert [(item.capability, item.formats) for item in description.capabilities] == [
+    assert [(item.capability, item.formats) for item in description.capabilities][:3] == [
         ("content.inspect", NATIVE_FORMATS),
         ("content.read", NATIVE_FORMATS),
         ("content.find", NATIVE_FORMATS),
     ]
+
+
+def test_the_provider_declares_tables_for_csv_tsv_html_xhtml_markdown() -> None:
+    registry = builtin_registry()
+    config = validate_provider_config(with_native_text(), registry.specs())
+    _, description = registry.create("text", config, resolver=system_resolver)
+    (tables,) = [item for item in description.capabilities if item.capability == "content.tables"]
+    assert tables.formats == ("html", "xhtml", "markdown", "csv", "tsv")
 
 
 SCOPES = {"network_scope": "arxiv_api", "disclosure_scope": "search_queries"}
@@ -326,7 +334,7 @@ async def test_initialize_is_unavailable_when_the_worker_cannot_be_confined(monk
     health = await provider.health(lifecycle())
     assert (health.state, health.unavailable_capabilities) == (
         "unavailable",
-        ("content.inspect", "content.read", "content.find"),
+        ("content.inspect", "content.read", "content.find", "content.tables"),
     )
 
 
@@ -723,3 +731,97 @@ def test_processing_names_the_parser_versions() -> None:
     assert named["protocol"] == PROTOCOL_VERSION
     for distribution in ("trafilatura", "lxml", "markdown-it-py", "defusedxml"):
         assert named[distribution] == importlib.metadata.version(distribution)
+
+
+CSV_TABLE = Document(
+    "csv",
+    {},
+    (
+        Block("header", "river\tflow"),
+        Block("record", "Rhine\t2300", record=1),
+        Block("record", "Elbe\t12.50", record=2),
+        Block("record", "Oder\t\t", record=3),
+    ),
+    (),
+    (),
+    ("river", "flow"),
+    False,
+    tables=(DocTable(block=1, rows=4, columns=2, records=True, uncertain_rows=(4,)),),
+)
+
+MARKDOWN_TABLE = Document(
+    "markdown",
+    {},
+    (Block("heading", "Rivers", level=1), Block("table_row", "River\tFlow"), Block("table_row", "Rhine\t2300")),
+    (),
+    (),
+    (),
+    False,
+    tables=(
+        DocTable(
+            block=2,
+            rows=2,
+            columns=2,
+            cells=(
+                TableCell(1, 1, "River", header=True),
+                TableCell(1, 2, "Flow", header=True),
+                TableCell(2, 1, "Rhine"),
+                TableCell(2, 2, "2300"),
+            ),
+        ),
+    ),
+)
+
+
+async def test_tables_from_csv_records_are_typed_cells(monkeypatch: pytest.MonkeyPatch) -> None:
+    given(monkeypatch, CSV_TABLE)
+    result = await create().extract_tables(content(b"x", "text/csv"), execution(Resources(b"x")))
+    assert result.outcome == "completed"
+    assert result.value is not None
+    (table,) = result.value.tables
+    cells = {(cell.row, cell.column): cell for cell in table.cells}
+    assert (table.row_count, table.column_count) == (4, 2)
+    assert cells[(1, 1)].header
+    assert (cells[(1, 1)].value, cells[(1, 1)].value_type) == ("river", "text")
+    assert (cells[(2, 2)].value, cells[(2, 2)].value_type) == (2300, "number")
+    assert (cells[(3, 2)].value, cells[(3, 2)].value_type) == ("12.50", "text")
+    assert all(cell.uncertain for cell in table.cells if cell.row == 4)
+    assert not any(cell.uncertain for cell in table.cells if cell.row < 4)
+    assert cells[(2, 2)].locator == Locator(type="record", record=1, paragraph=2, cells="B2")
+    assert result.value.coverage.complete
+
+
+async def test_tables_of_bounds_cells_and_reports_coverage(monkeypatch: pytest.MonkeyPatch) -> None:
+    given(monkeypatch, MARKDOWN_TABLE)
+    result = await create().extract_tables(content(), execution(Resources(b"# Flow"), max_items=3))
+    assert result.outcome == "partial"
+    assert result.value is not None
+    (table,) = result.value.tables
+    assert len(table.cells) == 3
+    assert table.locator.heading == "Rivers"
+    assert not result.value.coverage.complete
+
+
+async def test_tables_follow_a_records_selection_with_the_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    given(monkeypatch, CSV_TABLE)
+    request = content(b"x", "text/csv", selection=Selection(records=Range(2, 3)))
+    result = await create().extract_tables(request, execution(Resources(b"x")))
+    assert result.value is not None
+    (table,) = result.value.tables
+    assert sorted({cell.row for cell in table.cells}) == [1, 3]
+
+
+async def test_tables_are_unsupported_for_formats_without_tables(monkeypatch: pytest.MonkeyPatch) -> None:
+    json_document = Document("json", {}, (Block("value", "1"),), (), (), (), False)
+    given(monkeypatch, json_document)
+    result = await create().extract_tables(content(b"1", "application/json"), execution(Resources(b"1")))
+    assert result.outcome == "failed"
+    assert [issue.code for issue in result.issues] == ["unsupported_capability"]
+
+
+async def test_a_declared_format_without_tables_starts_no_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = given(monkeypatch, MARKDOWN)
+    staged = InputResource("res_1", "application/json", 2, hashlib.sha256(b"{}").hexdigest(), "json")
+    result = await create().extract_tables(ContentRequest(staged), execution(Resources(b"{}")))
+    assert [issue.code for issue in result.issues] == ["unsupported_capability"]
+    assert worker.calls == []

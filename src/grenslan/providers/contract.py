@@ -1006,6 +1006,40 @@ class FindResult:
     continuation: Identifier | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class Cell:
+    row: int
+    column: int
+    locator: Locator
+    value: Scalar = None
+    value_type: Literal["text", "number", "boolean", "date", "error", "blank", "unknown"] = "unknown"
+    formula: str | None = None
+    cached_value: Scalar = None
+    has_cached_value: bool = False
+    unit: str | None = None
+    row_span: int = 1
+    column_span: int = 1
+    header: bool = False
+    uncertain: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Table:
+    locator: Locator
+    cells: tuple[Cell, ...]
+    processing: Processing
+    title: str | None = None
+    row_count: int | None = None
+    column_count: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TableResult:
+    tables: tuple[Table, ...]
+    coverage: Coverage
+    continuation: Identifier | None = None
+
+
 # Optional execution subprotocols: a provider implements only declared operations.
 class ContentProcessor(Provider, Protocol): ...
 
@@ -1022,3 +1056,9 @@ class ReadProcessor(ContentProcessor, Protocol):
 
 class FindProcessor(ContentProcessor, Protocol):
     async def find(self, request: FindRequest, context: ProviderExecutionContext) -> ProviderResult[FindResult]: ...
+
+
+class TableProcessor(ContentProcessor, Protocol):
+    async def extract_tables(
+        self, request: ContentRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[TableResult]: ...

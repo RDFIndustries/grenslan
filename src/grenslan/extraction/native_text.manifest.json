@@ -47,6 +47,7 @@
     "Find matches literal text only; regular expressions are not supported.",
     "Read returns the text representation, or the whole structured document as one staged JSON resource.",
     "A page's declared canonical URL is reported only in the structured representation, as the page's claim.",
+    "Tables: HTML, XHTML, Markdown, CSV and TSV only. A cell is a number only when its text is a plain decimal that converts exactly; otherwise it is text as written. An HTML table's spans come from the source table it is matched to by text; a table that cannot be matched has every cell marked uncertain.",
     "Identical stored representations are kept once within an application and shared by its users' records; they are never shared across applications."
   ]
 }
