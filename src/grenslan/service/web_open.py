@@ -326,7 +326,7 @@ async def open_http(
             answer.outcome = "failed"
     complete = answer.outcome == "completed" and result.complete
     if (original is not None or complete) and representation not in _SATISFIED_BY_ORIGINAL:
-        issues.append(_unsupported(f"the {representation} representation is not produced; the original is returned"))
+        issues.append(_unsupported(_not_produced_message(representation)))
     conditions = tuple(dict.fromkeys(((REDIRECTED,) if final_url != url else ()) + result.retrieval_conditions))
     return HttpItem(
         answer,
@@ -1402,7 +1402,8 @@ class WebOpenHandler:
         ):
             return item
         originals = [artifact for artifact in retrieval["artifacts"] if "parent_artifact_ids" not in artifact]
-        not_produced = [issue for issue in item["issues"] if _NOT_PRODUCED_MARK in issue.get("message", "")]
+        mark = _not_produced_message(representation)
+        not_produced = [issue for issue in item["issues"] if issue.get("message") == mark]
         if len(originals) != 1 or not not_produced:
             return item
         remaining = max(0.0, call.budget[1].deadline - time.monotonic())
@@ -1622,7 +1623,14 @@ class WebOpenHandler:
 
 _PAGE_REPRESENTATIONS = ("original", "html")
 _DERIVED = frozenset({"text", "structured"})
-_NOT_PRODUCED_MARK = "representation is not produced; the original is returned"
+
+
+def _not_produced_message(representation: str) -> str:
+    """The issue a direct HTTP item carries when its route does not produce ``representation``; the content layer
+    recognizes the item by it, and removes it once it derives the representation."""
+    return f"the {representation} representation is not produced; the original is returned"
+
+
 # robots.txt is read up to this many bytes (RFC 9309 asks for at least 500 KiB).
 PLAIN_FETCH_BYTES = 512 * 1024
 
