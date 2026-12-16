@@ -20,11 +20,8 @@ position (``continuations``).
 from __future__ import annotations
 
 import dataclasses
-import json
 import re
-import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any, Literal
 from urllib.parse import urljoin, urlsplit, urlunsplit
@@ -35,13 +32,19 @@ from grenslan.extraction.replies import DocLink
 from grenslan.extraction.representation import TRUNCATED, Scope, SelectionError
 from grenslan.network.policy import DestinationDenied, normalize_host
 from grenslan.providers import contract as pc
-from grenslan.providers.runtime import ProviderSet
 from grenslan.retrieval.page_reader import as_uri
-from grenslan.search.cursors import owner_of
-from grenslan.service.artifacts import ArtifactStore, artifact_id_from_uri
-from grenslan.service.continuations import ContinuationState, ContinuationStore, fingerprint
 from grenslan.service.dispatch import Invocation, ToolOutcome
-from grenslan.service.representations import Derivations, Derived
+from grenslan.service.documents import (
+    NOTHING_FITS,
+    TOKEN_SIZE,
+    TRUNCATED_ISSUE,
+    Inspection,
+    Opened,
+    coverage_wire,
+    failed,
+    fitted,
+    locator_wire,
+)
 
 __all__ = [
     "DEFAULT_CONTEXT_CHARS",
@@ -68,183 +71,6 @@ DEFAULT_MAX_LINKS = 100
 DEFAULT_CONTEXT_CHARS = 100
 MAX_CONTEXT_CHARS = 1_000
 """The most surrounding text ``web_find`` returns on each side of a match."""
-
-_NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no artifact with this URI is available to this context", retryable=False)
-_NOT_RECEIVED = Issue(
-    IssueCode.ACCESS_RESTRICTED,
-    "this context may not fetch artifacts (artifact_get), so it cannot read captured content; nothing was read",
-    retryable=False,
-)
-_TOKEN_REFUSED = Issue(
-    IssueCode.INVALID_REQUEST, "the continuation is unknown, expired or does not match this request", retryable=False
-)
-_NOTHING_FITS = Issue(
-    IssueCode.RESOURCE_LIMIT, "the output limit is too small for any of the content; raise it", retryable=False
-)
-_TRUNCATED = Issue(IssueCode.RESOURCE_LIMIT, TRUNCATED + " The original remains available.", retryable=False)
-_TOKEN_SIZE = "cnt_" + "x" * 32
-"""A stand-in as long as a real token, for sizing a page before its token is issued."""
-
-
-def _failed(issue: Issue) -> ToolOutcome:
-    return ToolOutcome(Status.FAILED, issues=(issue,))
-
-
-def _size(result: Mapping[str, Any]) -> int:
-    return len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
-
-
-def locator_wire(locator: pc.Locator) -> dict[str, Any]:
-    """The public ``Locator`` for a provider-contract locator."""
-    wire: dict[str, Any] = {}
-    for item in dataclasses.fields(locator):
-        value = getattr(locator, item.name)
-        if value is None:
-            continue
-        if isinstance(value, pc.Range):
-            value = {"start": value.start, "end": value.end}
-        elif dataclasses.is_dataclass(value):
-            value = dataclasses.asdict(value)  # type: ignore[arg-type]
-        wire[item.name] = value
-    return wire
-
-
-def coverage_wire(coverage: pc.Coverage) -> dict[str, Any]:
-    wire: dict[str, Any] = {
-        "complete": coverage.complete,
-        "inspected": [locator_wire(item) for item in coverage.inspected],
-        "omitted": [locator_wire(item) for item in coverage.omitted],
-    }
-    if coverage.description is not None:
-        wire["description"] = coverage.description
-    return wire
-
-
-def fitted(build: Callable[[int], dict[str, Any]], wanted: int, limit: int) -> tuple[dict[str, Any], int] | None:
-    """The result ``build`` makes for the largest count up to ``wanted`` that fits ``limit`` bytes, and that count.
-
-    The count shrinks in proportion to the overrun until a result fits, then a binary search between that count and
-    the smallest one known not to fit finds the largest that does. None when not even a count of one fits.
-    """
-    count = wanted
-    too_large: int | None = None
-    while True:
-        result = build(count)
-        size = _size(result)
-        if size <= limit:
-            break
-        too_large = count
-        if count <= 1:
-            return None
-        count = max(1, min(count - 1, count * limit * 9 // (size * 10)))
-    best = (result, count)
-    low, high = count, too_large
-    while high is not None and high - low > 1:
-        middle = (low + high) // 2
-        candidate = build(middle)
-        if _size(candidate) <= limit:
-            best, low = (candidate, middle), middle
-        else:
-            high = middle
-    return best
-
-
-@dataclass(frozen=True, slots=True)
-class Opened:
-    """What a call inspects: the original's representations, the token it continues and its bounds."""
-
-    derived: Derived
-    original_id: str
-    state: ContinuationState | None
-    limit: int
-    """The call's output limit in bytes."""
-    caller_bound: bool
-    """Whether the caller's own ``execution.max_output_bytes`` is what sets ``limit``."""
-    max_items: int
-    """The content instance's item limit, which bounds matches and links."""
-
-    def start(self, default: int) -> int:
-        return default if self.state is None else self.state.position
-
-    def chain_start(self, default: int) -> int:
-        return default if self.state is None else self.state.chain_start
-
-
-class Inspection:
-    """What the three tools share: access, derivation, continuation and output bounds."""
-
-    def __init__(
-        self,
-        store: ArtifactStore,
-        derivations: Derivations,
-        continuations: ContinuationStore,
-        providers: ProviderSet,
-        limits: Mapping[str, Any],
-    ) -> None:
-        """``limits`` is the operator's global provider limits."""
-        self.store = store
-        self._derivations = derivations
-        self._continuations = continuations
-        self._providers = providers
-        self._max_output_bytes = int(limits["max_output_bytes"])
-        self._timeout_seconds = int(limits["timeout_ms"]) / 1000
-
-    def _timeout(self, invocation: Invocation) -> float:
-        if invocation.deadline is None:
-            return self._timeout_seconds
-        return max(0.0, invocation.deadline - time.monotonic())
-
-    async def open(self, invocation: Invocation) -> Opened | ToolOutcome:
-        context = invocation.context
-        arguments = invocation.arguments
-        if not self.store.fetchable(context):
-            return _failed(_NOT_RECEIVED)
-        artifact_id = artifact_id_from_uri(arguments["resource_uri"])
-        if artifact_id is None:
-            return _failed(_NOT_FOUND)
-        state: ContinuationState | None = None
-        token = arguments.get("continuation")
-        if token is not None:
-            state = self._continuations.resolve(token, owner_of(context), invocation.tool, fingerprint(arguments))
-            # A token belongs to one original and to the structured record it paged through; once that record has
-            # ended, the token is refused before a new one is derived.
-            if (
-                state is None
-                or state.original_id != self.store.original_of(context, artifact_id)
-                or state.original_id != self.store.original_of(context, state.structured_id)
-            ):
-                return _failed(_TOKEN_REFUSED)
-        derived = await self._derivations.representation(invocation, artifact_id, timeout=self._timeout(invocation))
-        if isinstance(derived, Issue):
-            return _failed(derived)
-        if state is not None and state.structured_id != derived.structured["artifact_id"]:
-            return _failed(_TOKEN_REFUSED)
-        original_id = str(derived.structured["parent_artifact_ids"][0])
-        instance = self._providers.limits(str(derived.structured["processing"]["provider"]))
-        operator = min(self._max_output_bytes, int(instance["max_output_bytes"]))
-        requested = arguments.get("execution", {}).get("max_output_bytes")
-        limit = operator if requested is None else min(int(requested), operator)
-        return Opened(
-            derived,
-            original_id,
-            state,
-            limit,
-            caller_bound=requested is not None and int(requested) < operator,
-            max_items=int(instance["max_items"]),
-        )
-
-    def token(self, invocation: Invocation, opened: Opened, position: int, chain_start: int) -> str:
-        return self._continuations.issue(
-            ContinuationState(
-                owner=owner_of(invocation.context),
-                tool=invocation.tool,
-                fingerprint=fingerprint(invocation.arguments),
-                original_id=opened.original_id,
-                structured_id=str(opened.derived.structured["artifact_id"]),
-                position=position,
-                chain_start=chain_start,
-            )
-        )
 
 
 def _selection(arguments: Mapping[str, Any]) -> pc.Selection | None:
@@ -290,7 +116,7 @@ class WebReadHandler:
         try:
             selected = representation.select(_selection(arguments))
         except SelectionError as error:
-            return _failed(Issue(IssueCode.INVALID_REQUEST, str(error), retryable=False))
+            return failed(Issue(IssueCode.INVALID_REQUEST, str(error), retryable=False))
         scope: Scope = dataclasses.replace(selected, start=max(selected.start, opened.start(selected.start)))
         processing = derived.text["processing"]
 
@@ -309,7 +135,7 @@ class WebReadHandler:
             result: dict[str, Any] = {"capture": derived.capture, "content": content}
             if following is not None:
                 result["omitted"] = True
-                result["continuation"] = _TOKEN_SIZE
+                result["continuation"] = TOKEN_SIZE
                 result["_following"] = following
             return result
 
@@ -318,7 +144,7 @@ class WebReadHandler:
         wanted = max(1, min(wanted, scope.end - scope.start))
         answer = fitted(build, wanted, opened.limit)
         if answer is None:
-            return _failed(_NOTHING_FITS)
+            return failed(NOTHING_FITS)
         result, count = answer
         issues: list[Issue] = []
         following = result.pop("_following", None)
@@ -329,7 +155,7 @@ class WebReadHandler:
         if count < wanted and not opened.caller_bound:
             issues.append(_lowered("max_chars", count, opened.limit))
         if derived.document.truncated:
-            issues.append(_TRUNCATED)
+            issues.append(TRUNCATED_ISSUE)
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
 
 
@@ -349,7 +175,7 @@ class WebFindHandler:
         arguments = invocation.arguments
         if arguments.get("match_mode", "literal") != "literal":
             message = "regular expressions are not supported; find matches literal text only"
-            return _failed(Issue(IssueCode.UNSUPPORTED_CAPABILITY, message, retryable=False))
+            return failed(Issue(IssueCode.UNSUPPORTED_CAPABILITY, message, retryable=False))
         opened = await self.inspection.open(invocation)
         if isinstance(opened, ToolOutcome):
             return opened
@@ -396,13 +222,13 @@ class WebFindHandler:
             result: dict[str, Any] = {"capture": derived.capture, "matches": matches, "coverage": coverage}
             if following is not None:
                 result["omitted"] = True
-                result["continuation"] = _TOKEN_SIZE
+                result["continuation"] = TOKEN_SIZE
                 result["_following"] = following
             return result
 
         answer = fitted(build, wanted, opened.limit)
         if answer is None:
-            return _failed(_NOTHING_FITS)
+            return failed(NOTHING_FITS)
         result, count = answer
         following = result.pop("_following", None)
         if following is not None:
@@ -410,7 +236,7 @@ class WebFindHandler:
         if count < wanted and not opened.caller_bound:
             issues.append(_lowered("max_matches", count, opened.limit))
         if truncated:
-            issues.append(_TRUNCATED)
+            issues.append(TRUNCATED_ISSUE)
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
 
 
@@ -541,12 +367,12 @@ class WebLinksHandler:
             result: dict[str, Any] = {"capture": derived.capture, "links": page}
             if start + count < len(matching):
                 result["omitted"] = True
-                result["continuation"] = _TOKEN_SIZE
+                result["continuation"] = TOKEN_SIZE
             return result
 
         answer = fitted(build, wanted, opened.limit)
         if answer is None:
-            return _failed(_NOTHING_FITS)
+            return failed(NOTHING_FITS)
         result, count = answer
         if "continuation" in result:
             result["continuation"] = self.inspection.token(invocation, opened, start + count, 0)
