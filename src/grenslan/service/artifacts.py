@@ -191,6 +191,7 @@ _NOT_FETCHABLE = Issue(
     retryable=False,
 )
 _FULL = Issue(IssueCode.RESOURCE_LIMIT, "the artifact storage limit is reached; retry later", retryable=True)
+_TOO_LARGE = Issue(IssueCode.RESOURCE_LIMIT, "the upload is larger than the service accepts", retryable=False)
 _NO_SPACE = Issue(
     IssueCode.RESOURCE_LIMIT,
     "the artifact could not be written: storage space for artifacts is exhausted or failing; retry later",
@@ -295,11 +296,11 @@ class ArtifactSettings:
 
 @dataclass(frozen=True, slots=True)
 class CaptureFacts:
-    """What a producer observed. The origin is always ``web``."""
+    """What a producer observed: a web capture's URLs, or a supplied capture's label and none."""
 
-    method: Literal["http", "browser"]
-    requested_url: str
-    final_url: str
+    method: Literal["http", "browser", "upload"]
+    requested_url: str | None
+    final_url: str | None
     captured_at: float
     """Wall-clock seconds."""
     retrieval_conditions: tuple[str, ...] = ()
@@ -308,8 +309,11 @@ class CaptureFacts:
     """The public ID of the browser session a browser capture came from."""
     page_state_id: str | None = None
     """The public ID of the page state the bytes came from, when there was one (TC-061)."""
-    cache_status: Literal["live", "hit", "revalidated", "offline"] = "live"
+    cache_status: Literal["live", "hit", "revalidated", "offline", "supplied"] = "live"
     """How the bytes were obtained when the capture was made."""
+    origin: Literal["web", "supplied"] = "web"
+    supplied_label: str | None = None
+    """The name a caller gave supplied content, for display only."""
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -342,13 +346,17 @@ class CaptureRecord:
         wire: dict[str, Any] = {
             "source_id": self.source_id,
             "capture_id": self.capture_id,
-            "origin": "web",
-            "requested_url": self.facts.requested_url,
-            "final_url": self.facts.final_url,
+            "origin": self.facts.origin,
             "captured_at": _timestamp(self.facts.captured_at),
             "method": self.facts.method,
             "cache_status": self.facts.cache_status if cache_status is None else cache_status,
         }
+        if self.facts.requested_url is not None:
+            wire["requested_url"] = self.facts.requested_url
+        if self.facts.final_url is not None:
+            wire["final_url"] = self.facts.final_url
+        if self.facts.supplied_label is not None:
+            wire["supplied_label"] = self.facts.supplied_label
         if self.facts.retrieval_conditions:
             wire["retrieval_conditions"] = list(self.facts.retrieval_conditions)
         if self.facts.method == "browser" and self.facts.browser_session_id is not None:
@@ -359,6 +367,36 @@ class CaptureRecord:
         if media_type is not None:
             wire["media_type"] = media_type
         return wire
+
+
+@dataclass(eq=False)
+class Staged:
+    """An upload written to the store but not yet an artifact: its file, size and SHA-256.
+
+    It ends exactly once, committed as an artifact or discarded; until then its bytes stay reserved. The file
+    is read-only and owner-only, and is read in place to detect its format.
+    """
+
+    store: ArtifactStore
+    invocation: Invocation
+    owner: Owner
+    path: Path
+    size: int
+    sha256: str
+    _ended: bool = False
+
+    async def commit(self, capture: CaptureRecord, *, media_type: str) -> Published:
+        """The staged file as an original artifact of ``capture``; a store that is stopping keeps nothing."""
+        if self._ended:
+            raise ValueError("the staged upload was already committed or discarded")
+        self._ended = True
+        return self.store._commit(self, capture, media_type)
+
+    def discard(self) -> None:
+        """Remove the file and release its bytes; a second call, or one after a commit, does nothing."""
+        if not self._ended:
+            self._ended = True
+            self.store._abandon(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -624,14 +662,40 @@ class ArtifactStore:
 
     def open_capture(self, context: InvocationContext, facts: CaptureFacts) -> CaptureRecord:
         """A new capture of one observation for ``context``'s owner."""
-        if facts.method not in ("http", "browser"):
+        if facts.method not in ("http", "browser") or facts.origin != "web":
             raise ValueError("a web capture is made by http or browser")
-        if not facts.requested_url.startswith(("http://", "https://")) or not facts.final_url.startswith(
-            ("http://", "https://")
+        if (
+            facts.requested_url is None
+            or facts.final_url is None
+            or not facts.requested_url.startswith(("http://", "https://"))
+            or not facts.final_url.startswith(("http://", "https://"))
         ):
             raise ValueError("a web capture has http or https URLs")
         owner = owner_of(context)
         return CaptureRecord("cap_" + secrets.token_urlsafe(16), self._source_id(owner, facts.final_url), owner, facts)
+
+    def open_supplied_capture(
+        self,
+        context: InvocationContext,
+        *,
+        label: str | None,
+        captured_at: float,
+        conditions: tuple[str, ...] = (),
+    ) -> CaptureRecord:
+        """A new capture of content the caller supplied: no URLs, and a source of its own every time."""
+        facts = CaptureFacts(
+            method="upload",
+            requested_url=None,
+            final_url=None,
+            captured_at=captured_at,
+            retrieval_conditions=conditions,
+            cache_status="supplied",
+            origin="supplied",
+            supplied_label=label,
+        )
+        return CaptureRecord(
+            "cap_" + secrets.token_urlsafe(16), "src_" + secrets.token_urlsafe(16), owner_of(context), facts
+        )
 
     def _source_id(self, owner: Owner, final_url: str) -> str:
         """The ``source_id`` of ``final_url`` for ``owner``, stable while it is remembered."""
@@ -702,6 +766,21 @@ class ArtifactStore:
         if isinstance(written, Published):
             return written
         path, size, sha256 = written
+        return self._record(invocation, owner, capture, path, size, sha256, media_type=media_type, metadata=metadata)
+
+    def _record(
+        self,
+        invocation: Invocation,
+        owner: Owner,
+        capture: CaptureRecord,
+        path: Path,
+        size: int,
+        sha256: str,
+        *,
+        media_type: str,
+        metadata: Mapping[str, Any] | None,
+    ) -> Published:
+        """Enter a written file as an original artifact of ``capture``; its bytes are already reserved."""
         now, wall = self._clock(), self._wall()
         blob = _Blob(
             handle=secrets.token_hex(16),
@@ -730,10 +809,80 @@ class ArtifactStore:
         self._enter(record)
         return Published(record.descriptor(), None)
 
-    async def _write(self, application: str, chunks: AsyncIterator[bytes]) -> tuple[Path, int, str] | Published:
+    # Staged uploads
+
+    async def stage(
+        self, invocation: Invocation, chunks: AsyncIterator[bytes], *, max_bytes: int
+    ) -> Staged | Published:
+        """Write ``chunks`` to a staged file for ``invocation``'s owner: kept, but no artifact until committed.
+
+        The bytes are reserved as they arrive and the record slot is held until the staged file is committed
+        or discarded. More than ``max_bytes`` is refused; a refused, failed or interrupted write keeps nothing.
+        The store closes ``chunks`` (when it has ``aclose``) before returning.
+        """
+        try:
+            context = invocation.context
+            if invocation.principal is None:
+                raise ValueError("an upload is staged only for an invocation with its principal")
+            if self._closed:
+                return Published(None, _STOPPING)
+            if not self._fetchable(context):
+                return Published(None, _NOT_FETCHABLE)
+            self.expire()
+            if len(self._live) + self._publishing >= MAX_ARTIFACTS:
+                return Published(None, _FULL)
+            owner = owner_of(context)
+            self._publishing += 1
+            try:
+                written = await self._write(owner[0], chunks, max_bytes=max_bytes)
+            except BaseException:
+                self._publishing -= 1
+                raise
+            if isinstance(written, Published):
+                self._publishing -= 1
+                return written
+            path, size, sha256 = written
+            return Staged(self, invocation, owner, path, size, sha256)
+        finally:
+            aclose = getattr(chunks, "aclose", None)
+            if aclose is not None:
+                await aclose()
+
+    def _commit(self, staged: Staged, capture: CaptureRecord, media_type: str) -> Published:
+        if capture.owner != staged.owner:
+            raise ValueError("a capture is published into only by its own owner")
+        if _MEDIA_TYPE.fullmatch(media_type) is None:
+            raise ValueError("an artifact needs a type/subtype media type")
+        self._publishing -= 1
+        if self._closed:
+            self._discard_file(staged.path, staged.owner[0], staged.size)
+            return Published(None, _STOPPING)
+        return self._record(
+            staged.invocation,
+            staged.owner,
+            capture,
+            staged.path,
+            staged.size,
+            staged.sha256,
+            media_type=media_type,
+            metadata=None,
+        )
+
+    def _abandon(self, staged: Staged) -> None:
+        self._publishing -= 1
+        self._discard_file(staged.path, staged.owner[0], staged.size)
+
+    def _discard_file(self, path: Path, application: str, size: int) -> None:
+        path.unlink(missing_ok=True)
+        self._release(application, size)
+
+    async def _write(
+        self, application: str, chunks: AsyncIterator[bytes], *, max_bytes: int | None = None
+    ) -> tuple[Path, int, str] | Published:
         """Write ``chunks`` to a new owner-only file, reserving their bytes as they arrive, and make it read-only.
 
-        Answers the file, its size and SHA-256, or the refusal; a refused or failed write keeps nothing.
+        Answers the file, its size and SHA-256, or the refusal; a refused or failed write keeps nothing. More
+        than ``max_bytes``, when given, is refused.
         """
         path = self._directory / secrets.token_hex(16)
         reserved = 0
@@ -755,6 +904,8 @@ class ArtifactStore:
                 async for chunk in chunks:
                     if self._closed:
                         return Published(None, _STOPPING)
+                    if max_bytes is not None and reserved + len(chunk) > max_bytes:
+                        return Published(None, _TOO_LARGE)
                     if not self._reserve(application, len(chunk)):
                         return Published(None, _FULL)
                     reserved += len(chunk)
@@ -990,7 +1141,11 @@ class ArtifactStore:
         # observation was answered, so they are shared as they are.
         capture = CaptureRecord(
             origin.capture.capture_id,
-            self._source_id(owner, origin.capture.facts.final_url),
+            (
+                origin.capture.source_id
+                if origin.capture.facts.final_url is None
+                else self._source_id(owner, origin.capture.facts.final_url)
+            ),
             owner,
             origin.capture.facts,
         )
