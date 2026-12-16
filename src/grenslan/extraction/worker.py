@@ -68,6 +68,10 @@ class WorkerLimits:
     items: int
     temp_bytes: int = TEMP_BYTES
     """The size of the worker's private ``/tmp`` and ``/dev/shm``, each."""
+    pixels: int | None = None
+    """The most pixels an image may claim before it is refused undecoded."""
+    expansion_bytes: int | None = None
+    """The most bytes an archive may expand to."""
 
 
 class ExtractionUnavailable(Exception):
@@ -261,6 +265,10 @@ async def _run_extraction(
         "max_recursion": limits.recursion,
         "max_output": limits.output_bytes,
     }
+    if limits.pixels is not None:
+        header["max_pixels"] = limits.pixels
+    if limits.expansion_bytes is not None:
+        header["max_expansion"] = limits.expansion_bytes
     if format is not None:
         header["format"] = format
     interpreter = [sys.executable, "-m", host_module] if python_path else [sys.executable, "-I", "-m", host_module]

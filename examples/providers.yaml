@@ -141,6 +141,31 @@ providers:
   #     background_write_hosts:
   #       - a1.api.bbc.com   # BBC analytics
   # (and add it to routing.browser)
+  # Content processors: native text, then PDF, image and Office inspection. Each
+  # runs its content in a confined parser worker with no network; its limits are
+  # that worker's bounds (docs/implementation/SERVICE-CONFIGURATION.md §7e, §7f).
+  #
+  # text:
+  #   family: content
+  #   implementation: native-text
+  #   enabled: true
+  #   limits: {max_concurrency: 4}
+  # pdf:
+  #   family: content
+  #   implementation: pdf
+  #   enabled: true
+  #   limits: {max_input_bytes: 104857600, max_memory_bytes: 1073741824, max_concurrency: 2}
+  # image:
+  #   family: content
+  #   implementation: image
+  #   enabled: true
+  #   limits: {max_pixels: 100000000, max_concurrency: 4}
+  # office:
+  #   family: content
+  #   implementation: office
+  #   enabled: true
+  #   limits: {max_items: 10000, max_expansion_bytes: 268435456, max_concurrency: 2}
+  # (and add them to routing.content: [text, pdf, image, office])
 routing:
   search: [searxng_bundled, arxiv, crossref, pubmed, openalex, github]
   retrieval: []

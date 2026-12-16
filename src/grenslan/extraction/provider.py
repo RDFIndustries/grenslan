@@ -25,8 +25,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import importlib.metadata
-import math
-import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -38,6 +36,16 @@ from grenslan.extraction.representation import TRUNCATED as _TRUNCATED
 from grenslan.extraction.representation import Representation, SelectionError
 from grenslan.extraction.representation import coverage as _coverage
 from grenslan.extraction.representation import mismatch as _mismatch
+from grenslan.extraction.running import (
+    HOST_FAILURES,
+    WORKER_FAILURES,
+    failed,
+    probe_limits,
+    read_content,
+    refuse_network_settings,
+    take_slot,
+    worker_limits,
+)
 from grenslan.extraction.worker import (
     ExtractionFailed,
     ExtractionUnavailable,
@@ -56,14 +64,11 @@ from grenslan.providers.contract import (
     Health,
     Inspection,
     Issue,
-    IssueCode,
     LifecycleContext,
-    Limits,
     Link,
     Locator,
     Match,
     Metadata,
-    Outcome,
     Passage,
     Processing,
     ProviderDescription,
@@ -73,7 +78,7 @@ from grenslan.providers.contract import (
     ReadResult,
     StructureNode,
 )
-from grenslan.providers.registry import ConfigurationProblem, Implementation, InstanceSettings
+from grenslan.providers.registry import Implementation, InstanceSettings
 
 IMPLEMENTATION_ID = "native-text"
 MANIFEST = Path(__file__).with_name("native_text.manifest.json")
@@ -115,18 +120,6 @@ def processing_record() -> Processing:
 PROCESSING = processing_record()
 STRUCTURED_MEDIA_TYPE = "application/json"
 
-_HOST_FAILURES: dict[str, IssueCode] = {
-    "malformed": "extraction_failed",
-    "unsupported": "unsupported_capability",
-    "limit": "resource_limit",
-}
-_WORKER_FAILURES: dict[str, tuple[Outcome, IssueCode]] = {
-    "timeout": ("timed_out", "timeout"),
-    "cancelled": ("cancelled", "cancelled"),
-    "resource_limit": ("failed", "resource_limit"),
-    "crashed": ("failed", "extraction_failed"),
-    "protocol": ("failed", "extraction_failed"),
-}
 _LISTING = "The content has more links, containers, columns or headings than max_items; the rest is not listed."
 # Case-insensitive matching costs time in proportion to the query's length at every position, so the query is bounded.
 MAX_QUERY_CHARS = 1000
@@ -134,39 +127,6 @@ MAX_QUERY_CHARS = 1000
 
 async def _once(data: bytes) -> AsyncIterator[bytes]:
     yield data
-
-
-def worker_limits(limits: Limits) -> WorkerLimits:
-    """The bounds of one extraction from the request's effective limits."""
-    return WorkerLimits(
-        memory_bytes=limits.max_memory_bytes,
-        cpu_seconds=max(1, math.ceil(limits.max_cpu_ms / 1000)),
-        output_bytes=limits.max_output_bytes,
-        input_bytes=limits.max_input_bytes,
-        recursion=limits.max_recursion,
-        items=limits.max_items,
-    )
-
-
-def _failed(outcome: Outcome, code: IssueCode, message: str) -> ProviderResult[Any]:
-    return ProviderResult(outcome=outcome, value=None, issues=(Issue(code=code, message=message[:1000]),))
-
-
-# The longest media type passed to the worker, as its type, subtype and charset.
-MAX_MEDIA_TYPE_CHARS = 255
-
-
-def _worker_media_type(media_type: str) -> str | None:
-    """The media type's essence and charset, the only parts detection uses; None if longer than the bound."""
-    essence, *parameters = media_type.split(";")
-    kept = [essence.strip().lower()]
-    for parameter in parameters:
-        name, _, value = parameter.partition("=")
-        if name.strip().lower() == "charset":
-            kept.append(f"charset={value.strip()}")
-            break
-    reduced = "; ".join(kept)
-    return reduced if len(reduced) <= MAX_MEDIA_TYPE_CHARS else None
 
 
 def _description(*notes: str | None) -> str | None:
@@ -305,15 +265,15 @@ class NativeTextProvider:
         if request.representation == "structured":
             return await self._structured(request, context)
         if request.representation != "text":
-            return _failed(
+            return failed(
                 "failed", "unsupported_capability", "this processor reads the text and structured representations only"
             )
         if request.content.continuation is not None:
-            return _failed(
+            return failed(
                 "failed", "unsupported_capability", "this processor resumes a read by character_range, not continuation"
             )
         if request.max_chars is not None and request.max_chars < 1:
-            return _failed("failed", "invalid_request", "max_chars must be at least 1")
+            return failed("failed", "invalid_request", "max_chars must be at least 1")
         parsed = await self._parse(request.content, context)
         if isinstance(parsed, ProviderResult):
             return parsed
@@ -321,7 +281,7 @@ class NativeTextProvider:
         try:
             scope = representation.select(request.content.selection)
         except SelectionError as error:
-            return _failed("failed", "invalid_request", str(error))
+            return failed("failed", "invalid_request", str(error))
         max_chars = request.max_chars or context.limits.max_output_bytes
         pieces, following = representation.read(scope, max_chars)
         read_blocks = {index for index, _, _ in pieces}
@@ -351,15 +311,15 @@ class NativeTextProvider:
 
     async def find(self, request: FindRequest, context: ProviderExecutionContext) -> ProviderResult[FindResult]:
         if request.match_mode != "literal":
-            return _failed("failed", "unsupported_capability", "this processor finds literal text only")
+            return failed("failed", "unsupported_capability", "this processor finds literal text only")
         if request.content.continuation is not None:
-            return _failed(
+            return failed(
                 "failed", "unsupported_capability", "this processor resumes a find by character_range, not continuation"
             )
         if not 0 < len(request.query) <= MAX_QUERY_CHARS:
-            return _failed("failed", "invalid_request", f"the query must be 1 to {MAX_QUERY_CHARS} characters")
+            return failed("failed", "invalid_request", f"the query must be 1 to {MAX_QUERY_CHARS} characters")
         if request.max_matches < 1 or request.context_chars < 0:
-            return _failed("failed", "invalid_request", "max_matches must be at least 1 and context_chars at least 0")
+            return failed("failed", "invalid_request", "max_matches must be at least 1 and context_chars at least 0")
         parsed = await self._parse(request.content, context)
         if isinstance(parsed, ProviderResult):
             return parsed
@@ -367,7 +327,7 @@ class NativeTextProvider:
         try:
             scope = representation.select(request.content.selection)
         except SelectionError as error:
-            return _failed("failed", "invalid_request", str(error))
+            return failed("failed", "invalid_request", str(error))
         found, following = representation.find(
             scope, request.query, request.case_sensitive, request.max_matches, request.context_chars
         )
@@ -389,7 +349,7 @@ class NativeTextProvider:
         """The whole validated document, staged as canonical JSON: the structured representation."""
         content = request.content
         if content.selection is not None or content.continuation is not None or request.max_chars is not None:
-            return _failed(
+            return failed(
                 "failed", "invalid_request", "the structured representation is read whole, without a selection or bound"
             )
         parsed = await self._parse(content, context)
@@ -398,7 +358,7 @@ class NativeTextProvider:
         try:
             staged = await context.resources.stage(_once(document_bytes(parsed)), STRUCTURED_MEDIA_TYPE)
         except Exception as error:  # noqa: BLE001 - any failure of the request's own staging is a result
-            return _failed(
+            return failed(
                 "failed",
                 "resource_limit",
                 f"the structured representation could not be staged ({type(error).__name__})",
@@ -418,30 +378,17 @@ class NativeTextProvider:
     ) -> Document | ProviderResult[Any]:
         """The worker's document for the request's content, or the failed result that explains why there is none."""
         limits = worker_limits(context.limits)
-        if request.resource.size_bytes > limits.input_bytes:
-            return _failed("failed", "resource_limit", f"the content is larger than {limits.input_bytes} bytes")
-        body = bytearray()
+        content = await read_content(request, context, limits.input_bytes)
+        if isinstance(content, ProviderResult):
+            return content
+        body, media_type = content
         try:
-            async for chunk in context.resources.read(request.resource):
-                body += chunk
-                if len(body) > limits.input_bytes:
-                    return _failed("failed", "resource_limit", f"the content is larger than {limits.input_bytes} bytes")
-        except Exception as error:  # noqa: BLE001 - any failure of the request's own resource access is a result
-            return _failed(
-                "failed", "internal_error", f"the captured content could not be read ({type(error).__name__})"
-            )
-        media_type = _worker_media_type(request.resource.media_type)
-        if media_type is None:
-            return _failed(
-                "failed", "invalid_request", f"the declared media type is longer than {MAX_MEDIA_TYPE_CHARS} characters"
-            )
-        try:
-            await self._take_slot(context)
+            await take_slot(self._slots, context)
             try:
                 reply = await run_extraction(
                     media_type,
                     request.resource.format,
-                    bytes(body),
+                    body,
                     limits=limits,
                     deadline_monotonic=context.deadline_monotonic,
                     cancellation=context.cancellation,
@@ -449,54 +396,20 @@ class NativeTextProvider:
             finally:
                 self._slots.release()
         except ExtractionUnavailable as error:
-            return _failed("failed", "provider_unavailable", str(error))
+            return failed("failed", "provider_unavailable", str(error))
         except ExtractionFailed as error:
-            outcome, code = _WORKER_FAILURES[error.code]
-            return _failed(outcome, code, str(error))
+            outcome, code = WORKER_FAILURES[error.code]
+            return failed(outcome, code, str(error))
         if isinstance(reply, HostFailure):
-            return _failed("failed", _HOST_FAILURES[reply.code], reply.message)
+            return failed("failed", HOST_FAILURES[reply.code], reply.message)
         if not isinstance(reply, Document):
-            return _failed("failed", "extraction_failed", "the parser answered a parse with an inspection")
+            return failed("failed", "extraction_failed", "the parser answered a parse with an inspection")
         return reply
-
-    async def _take_slot(self, context: ProviderExecutionContext) -> None:
-        """Wait for a worker slot, but no longer than the request's deadline or its cancellation."""
-        acquiring = asyncio.ensure_future(self._slots.acquire())
-        cancelled = asyncio.ensure_future(context.cancellation.wait())
-        try:
-            done, _ = await asyncio.wait(
-                {acquiring, cancelled},
-                timeout=max(0.0, context.deadline_monotonic - time.monotonic()),
-                return_when="FIRST_COMPLETED",
-            )
-        finally:
-            cancelled.cancel()
-            acquiring.cancel()
-            await asyncio.gather(acquiring, cancelled, return_exceptions=True)
-        took = not acquiring.cancelled() and acquiring.exception() is None
-        if took and cancelled not in done:
-            return
-        if took:
-            self._slots.release()
-        if cancelled in done:
-            raise ExtractionFailed("cancelled", "the request was cancelled while waiting for a parser worker")
-        raise ExtractionFailed("timeout", "no parser worker was free before the deadline")
 
 
 def create(instance: InstanceSettings) -> NativeTextProvider:
-    for field in ("endpoint", "credential_ref", "network_scope", "disclosure_scope"):
-        if field in instance.settings:
-            raise ConfigurationProblem(f"/{field}", "the native text processor makes no network connection")
-    limits = instance.limits
-    probe_limits = WorkerLimits(
-        memory_bytes=int(limits["max_memory_bytes"]),
-        cpu_seconds=max(1, math.ceil(int(limits["max_cpu_ms"]) / 1000)),
-        output_bytes=int(limits["max_output_bytes"]),
-        input_bytes=int(limits["max_input_bytes"]),
-        recursion=int(limits["max_recursion"]),
-        items=int(limits["max_items"]),
-    )
-    return NativeTextProvider(int(limits["max_concurrency"]), probe_limits)
+    refuse_network_settings(instance, "native text processor")
+    return NativeTextProvider(int(instance.limits["max_concurrency"]), probe_limits(instance))
 
 
 def implementation() -> Implementation:

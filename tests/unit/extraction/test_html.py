@@ -23,6 +23,19 @@ from grenslan.extraction.replies import Block, Document, HostFailure, parse_fram
 
 pytestmark = pytest.mark.gate("E-G03")
 
+
+@pytest.fixture(autouse=True)
+def undumpable_calls(monkeypatch: pytest.MonkeyPatch) -> list[None]:
+    """Record the host's non-dumpable call instead of making the test process itself non-dumpable.
+
+    A non-dumpable process's ``/proc/self`` files belong to root, which would break later tests that write its
+    ``uid_map`` to enter namespaces.
+    """
+    calls: list[None] = []
+    monkeypatch.setattr(host, "make_undumpable", lambda: calls.append(None))
+    return calls
+
+
 PAGES = Path(__file__).with_name("pages")
 
 
@@ -163,7 +176,7 @@ def test_control_characters_never_reach_the_reply() -> None:
     assert document(page).blocks
 
 
-def test_host_main_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_host_main_round_trip(monkeypatch: pytest.MonkeyPatch, undumpable_calls: list[None]) -> None:
     header = {"format": "html", "max_items": 100, "max_recursion": 2000, "max_output": 1 << 20}
     stdin = io.BytesIO(encode_request(header, golden()))
     stdout = io.BytesIO()
@@ -173,6 +186,7 @@ def test_host_main_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
     found = parse_frame(stdout.getvalue(), max_items=100)
     assert isinstance(found, Document)
     assert found.metadata["title"] == "Measuring River Flow"
+    assert undumpable_calls == [None]
 
 
 def test_host_with_a_low_nesting_limit_still_extracts_html(monkeypatch: pytest.MonkeyPatch) -> None:

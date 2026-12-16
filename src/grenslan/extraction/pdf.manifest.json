@@ -1,0 +1,27 @@
+{
+  "manifest_version": "1.0",
+  "manifest_id": "pdf",
+  "implementation_id": "pdf",
+  "implementation_version": "0.1.0.dev0",
+  "family": "content",
+  "contract_version": "1.0",
+  "supported_platforms": [
+    "linux-x86_64",
+    "linux-aarch64"
+  ],
+  "distributions": [
+    {
+      "name": "pymupdf",
+      "version": "1.28.2",
+      "license": "AGPL-3.0"
+    }
+  ],
+  "files": [],
+  "license_notices": [],
+  "known_limitations": [
+    "Only inspection is offered: the content's text, tables and images are not read or found.",
+    "A PDF that needs a password is not processed.",
+    "A damaged PDF is reported as far as MuPDF can repair it as it opens.",
+    "Title, author and language are the document's own claims, as its metadata states them."
+  ]
+}

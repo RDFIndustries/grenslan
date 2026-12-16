@@ -19,6 +19,7 @@ from grenslan import __version__
 from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import validate_provider_config
 from grenslan.extraction import provider as native_text
+from grenslan.extraction import running
 from grenslan.extraction.protocol import MAX_BLOCKS, PROTOCOL_VERSION
 from grenslan.extraction.replies import Block, DocLink, Document, HostFailure, Node, parse_reply
 from grenslan.extraction.worker import ExtractionFailed, ExtractionUnavailable, WorkerLimits
@@ -217,13 +218,15 @@ async def test_failure_maps_to_issue(
 
 
 def test_worker_limits_come_from_the_execution_limits() -> None:
-    assert native_text.worker_limits(limits(max_memory_bytes=1 << 28, max_cpu_ms=2500)) == WorkerLimits(
+    assert running.worker_limits(limits(max_memory_bytes=1 << 28, max_cpu_ms=2500)) == WorkerLimits(
         memory_bytes=1 << 28,
         cpu_seconds=3,
         output_bytes=limits().max_output_bytes,
         input_bytes=limits().max_input_bytes,
         recursion=limits().max_recursion,
         items=limits().max_items,
+        pixels=limits().max_pixels,
+        expansion_bytes=limits().max_expansion_bytes,
     )
 
 
