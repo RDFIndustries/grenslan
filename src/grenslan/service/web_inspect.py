@@ -53,6 +53,7 @@ __all__ = [
     "WebLinksHandler",
     "WebReadHandler",
     "coverage_wire",
+    "inspection_note",
     "locator_wire",
     "resolve_link",
 ]
@@ -528,3 +529,35 @@ class WebLinksHandler:
         if derived.document.listing_truncated:
             issues.append(_LISTING)
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
+
+
+_NOTES = {
+    "web_read": (
+        f"reads captures in the native text formats only; returns {DEFAULT_READ_CHARS} characters unless max_chars is"
+        " given"
+    ),
+    "web_find": (
+        f"matches literal text only (regular expressions are not supported), case-insensitive unless case_sensitive"
+        f" is true; returns {DEFAULT_MAX_MATCHES} matches unless max_matches is given, never more than the processing"
+        f" item limit; at most {MAX_CONTEXT_CHARS} characters of context on each side"
+    ),
+    "web_links": (
+        "for HTML, lists the links in the main content only; navigation and boilerplate links are left out;"
+        f" returns {DEFAULT_MAX_LINKS} links unless max_results is given, never more than the processing item limit;"
+        " a listed link grants no retrieval authority"
+    ),
+}
+_COMMON_NOTE = (
+    "; reads only content already captured, never acquiring it again; needs artifact_get, since it takes artifact"
+    " URIs; continuation tokens expire with the cursor lifetime or the representation they page through"
+)
+
+
+def inspection_note(tool: str) -> Callable[[], str]:
+    """A capabilities note for ``web_read``, ``web_find`` or ``web_links``."""
+    text = _NOTES[tool] + _COMMON_NOTE
+
+    def note() -> str:
+        return text
+
+    return note

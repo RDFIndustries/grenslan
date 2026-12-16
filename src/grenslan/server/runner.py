@@ -84,11 +84,20 @@ from grenslan.service.browser_tools import (
 from grenslan.service.budget import ByteBudget
 from grenslan.service.capabilities import CapabilitiesHandler, public_limits
 from grenslan.service.context import InvocationContext
+from grenslan.service.continuations import ContinuationStore
 from grenslan.service.dispatch import ToolDispatcher, ToolHandler
 from grenslan.service.operation_tools import OperationCancelHandler, OperationResultsHandler, OperationStatusHandler
 from grenslan.service.operations import OperationStore
 from grenslan.service.profiles import AUTHENTICATE_PERMISSION
+from grenslan.service.representations import Derivations
 from grenslan.service.retrieval_cache import build_retrieval_cache
+from grenslan.service.web_inspect import (
+    Inspection,
+    WebFindHandler,
+    WebLinksHandler,
+    WebReadHandler,
+    inspection_note,
+)
 from grenslan.service.web_open import WebOpenHandler
 from grenslan.service.web_traverse import WebTraverseHandler
 
@@ -101,6 +110,9 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "image_search": ("search.query#images",),
     "web_open": ("retrieval.http",),
     "web_traverse": ("retrieval.http",),
+    "web_read": ("content.read",),
+    "web_find": ("content.read",),
+    "web_links": ("content.read",),
     "operation_status": (),
     "operation_results": (),
     "operation_cancel": (),
@@ -113,7 +125,7 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "artifact_get": (),
     "artifact_release": (),
 }
-ASYNC_TOOLS = frozenset({"web_search", "image_search", "web_open"})
+ASYNC_TOOLS = frozenset({"web_search", "image_search", "web_open", "web_read", "web_find", "web_links"})
 # Synchronous tools that still take an admission slot, a deadline and drain tracking.
 ADMITTED_SYNC_TOOLS = frozenset({
     "browser_session_create", "browser_session_close", "browser_navigate", "browser_observe", "browser_interact",
@@ -285,6 +297,9 @@ async def run_service(
                     "browser_screenshot": screenshot_note,
                     "artifact_get": artifact_note,
                     "artifact_release": release_note,
+                    "web_read": inspection_note("web_read"),
+                    "web_find": inspection_note("web_find"),
+                    "web_links": inspection_note("web_links"),
                 },
                 asynchronous=ASYNC_TOOLS,
                 retrieval=retrieval_settings(validated.providers),
@@ -321,6 +336,13 @@ async def run_service(
                 holds=origin_holds(retrieval_settings(validated.providers)),
                 cache=build_retrieval_cache(validated.providers, artifacts),
             )
+            inspection = Inspection(
+                artifacts,
+                Derivations(artifacts, providers),
+                ContinuationStore(lifetime_seconds=int(validated.providers.data["cache"]["cursor_lifetime_ms"]) / 1000),
+                providers,
+                limits,
+            )
             web_search = WebSearchHandler(**search_settings, retriever=search_retriever(providers, web_open))
             handlers: dict[str, ToolHandler] = {
                 "capabilities_get": capabilities,
@@ -328,6 +350,9 @@ async def run_service(
                 "image_search": image_search,
                 "web_open": web_open,
                 "web_traverse": WebTraverseHandler(web_open),
+                "web_read": WebReadHandler(inspection),
+                "web_find": WebFindHandler(inspection),
+                "web_links": WebLinksHandler(inspection),
                 "operation_status": OperationStatusHandler(operations),
                 "operation_results": OperationResultsHandler(operations),
                 "operation_cancel": OperationCancelHandler(operations),
