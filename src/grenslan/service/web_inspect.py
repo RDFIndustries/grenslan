@@ -1,0 +1,283 @@
+"""``web_read``, ``web_find`` and ``web_links``: bounded inspection of content already captured (TC-017, TC-051).
+
+Each tool names an artifact the caller may access, an original or a
+representation derived from it, and is answered from the original's stored
+representations, derived on first use and reused after (``Derivations``).
+Nothing is ever acquired again: an unknown, another caller's or a released
+artifact is not found, and an expired or damaged one is answered as it ended.
+A context that may not fetch artifacts could never resolve the URIs these tools
+take, so it is refused before anything is read.
+
+Every page carries the capture that observed the original. Output is bounded by
+the lower of the caller's ``execution.max_output_bytes`` and the operator's
+output limits. When only the caller's limit shortens a page, that is the
+caller's bound, like ``max_chars``; when the operator's does, the page is
+``partial`` and says so. A page that leaves material out returns a continuation
+token, scoped to the caller, the tool, the request, the representation and the
+position (``continuations``).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from grenslan.contracts.envelope import Issue, IssueCode, Status
+from grenslan.extraction.representation import TRUNCATED, Scope, SelectionError
+from grenslan.providers import contract as pc
+from grenslan.providers.runtime import ProviderSet
+from grenslan.search.cursors import owner_of
+from grenslan.service.artifacts import ArtifactStore, artifact_id_from_uri
+from grenslan.service.continuations import ContinuationState, ContinuationStore, fingerprint
+from grenslan.service.dispatch import Invocation, ToolOutcome
+from grenslan.service.representations import Derivations, Derived
+
+__all__ = [
+    "DEFAULT_READ_CHARS",
+    "Inspection",
+    "Opened",
+    "WebReadHandler",
+    "coverage_wire",
+    "locator_wire",
+]
+
+DEFAULT_READ_CHARS = 20_000
+"""Characters ``web_read`` returns when the caller names no ``max_chars``."""
+
+_NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no artifact with this URI is available to this context", retryable=False)
+_NOT_RECEIVED = Issue(
+    IssueCode.ACCESS_RESTRICTED,
+    "this context may not fetch artifacts (artifact_get), so it cannot read captured content; nothing was read",
+    retryable=False,
+)
+_TOKEN_REFUSED = Issue(
+    IssueCode.INVALID_REQUEST, "the continuation is unknown, expired or does not match this request", retryable=False
+)
+_NOTHING_FITS = Issue(
+    IssueCode.RESOURCE_LIMIT, "the output limit is too small for any of the content; raise it", retryable=False
+)
+_TRUNCATED = Issue(IssueCode.RESOURCE_LIMIT, TRUNCATED + " The original remains available.", retryable=False)
+_TOKEN_SIZE = "cnt_" + "x" * 32
+"""A stand-in as long as a real token, for sizing a page before its token is issued."""
+
+
+def _failed(issue: Issue) -> ToolOutcome:
+    return ToolOutcome(Status.FAILED, issues=(issue,))
+
+
+def _size(result: Mapping[str, Any]) -> int:
+    return len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+
+
+def locator_wire(locator: pc.Locator) -> dict[str, Any]:
+    """The public ``Locator`` for a provider-contract locator."""
+    wire: dict[str, Any] = {}
+    for item in dataclasses.fields(locator):
+        value = getattr(locator, item.name)
+        if value is None:
+            continue
+        if isinstance(value, pc.Range):
+            value = {"start": value.start, "end": value.end}
+        elif dataclasses.is_dataclass(value):
+            value = dataclasses.asdict(value)  # type: ignore[arg-type]
+        wire[item.name] = value
+    return wire
+
+
+def coverage_wire(coverage: pc.Coverage) -> dict[str, Any]:
+    wire: dict[str, Any] = {
+        "complete": coverage.complete,
+        "inspected": [locator_wire(item) for item in coverage.inspected],
+        "omitted": [locator_wire(item) for item in coverage.omitted],
+    }
+    if coverage.description is not None:
+        wire["description"] = coverage.description
+    return wire
+
+
+def fitted(build: Callable[[int], dict[str, Any]], wanted: int, limit: int) -> tuple[dict[str, Any], int] | None:
+    """The result ``build`` makes for the largest count up to ``wanted`` that fits ``limit`` bytes, and that count.
+
+    None when not even a count of one fits.
+    """
+    count = wanted
+    while True:
+        result = build(count)
+        size = _size(result)
+        if size <= limit:
+            return result, count
+        if count <= 1:
+            return None
+        count = max(1, min(count - 1, int(count * limit / size * 0.9)))
+
+
+@dataclass(frozen=True, slots=True)
+class Opened:
+    """What a call inspects: the original's representations, the token it continues and its bounds."""
+
+    derived: Derived
+    original_id: str
+    state: ContinuationState | None
+    limit: int
+    """The call's output limit in bytes."""
+    caller_bound: bool
+    """Whether the caller's own ``execution.max_output_bytes`` is what sets ``limit``."""
+    max_items: int
+    """The content instance's item limit, which bounds matches and links."""
+
+    def start(self, default: int) -> int:
+        return default if self.state is None else self.state.position
+
+    def chain_start(self, default: int) -> int:
+        return default if self.state is None else self.state.chain_start
+
+
+class Inspection:
+    """What the three tools share: access, derivation, continuation and output bounds."""
+
+    def __init__(
+        self,
+        store: ArtifactStore,
+        derivations: Derivations,
+        continuations: ContinuationStore,
+        providers: ProviderSet,
+        limits: Mapping[str, Any],
+    ) -> None:
+        """``limits`` is the operator's global provider limits."""
+        self.store = store
+        self._derivations = derivations
+        self._continuations = continuations
+        self._providers = providers
+        self._max_output_bytes = int(limits["max_output_bytes"])
+        self._timeout_seconds = int(limits["timeout_ms"]) / 1000
+
+    def _timeout(self, invocation: Invocation) -> float:
+        if invocation.deadline is None:
+            return self._timeout_seconds
+        return max(0.0, invocation.deadline - time.monotonic())
+
+    async def open(self, invocation: Invocation) -> Opened | ToolOutcome:
+        context = invocation.context
+        arguments = invocation.arguments
+        if not self.store.fetchable(context):
+            return _failed(_NOT_RECEIVED)
+        artifact_id = artifact_id_from_uri(arguments["resource_uri"])
+        if artifact_id is None:
+            return _failed(_NOT_FOUND)
+        state: ContinuationState | None = None
+        token = arguments.get("continuation")
+        if token is not None:
+            state = self._continuations.resolve(token, owner_of(context), invocation.tool, fingerprint(arguments))
+            if state is None or state.original_id != self.store.original_of(context, artifact_id):
+                return _failed(_TOKEN_REFUSED)
+        derived = await self._derivations.representation(invocation, artifact_id, timeout=self._timeout(invocation))
+        if isinstance(derived, Issue):
+            return _failed(derived)
+        if state is not None and state.structured_id != derived.structured["artifact_id"]:
+            return _failed(_TOKEN_REFUSED)
+        original_id = str(derived.structured["parent_artifact_ids"][0])
+        instance = self._providers.limits(str(derived.structured["processing"]["provider"]))
+        operator = min(self._max_output_bytes, int(instance["max_output_bytes"]))
+        requested = arguments.get("execution", {}).get("max_output_bytes")
+        limit = operator if requested is None else min(int(requested), operator)
+        return Opened(
+            derived,
+            original_id,
+            state,
+            limit,
+            caller_bound=requested is not None and int(requested) < operator,
+            max_items=int(instance["max_items"]),
+        )
+
+    def token(self, invocation: Invocation, opened: Opened, position: int, chain_start: int) -> str:
+        return self._continuations.issue(
+            ContinuationState(
+                owner=owner_of(invocation.context),
+                tool=invocation.tool,
+                fingerprint=fingerprint(invocation.arguments),
+                original_id=opened.original_id,
+                structured_id=str(opened.derived.structured["artifact_id"]),
+                position=position,
+                chain_start=chain_start,
+            )
+        )
+
+
+def _selection(arguments: Mapping[str, Any]) -> pc.Selection | None:
+    selected = {name: arguments[name] for name in ("section", "heading") if name in arguments}
+    if "character_range" in arguments:
+        found = arguments["character_range"]
+        selected["character_range"] = pc.Range(int(found["start"]), int(found["end"]))
+    return pc.Selection(**selected) if selected else None
+
+
+def _lowered(name: str, count: int, limit: int) -> Issue:
+    return Issue(
+        IssueCode.RESOURCE_LIMIT,
+        f"{name} was lowered to {count} to fit the output limit of {limit} bytes",
+        retryable=False,
+    )
+
+
+class WebReadHandler:
+    """``web_read``: the text of a selection of a capture, in bounded pages."""
+
+    def __init__(self, inspection: Inspection) -> None:
+        self.inspection = inspection
+
+    def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
+        return ()
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        opened = await self.inspection.open(invocation)
+        if isinstance(opened, ToolOutcome):
+            return opened
+        arguments = invocation.arguments
+        derived = opened.derived
+        representation = derived.representation
+        try:
+            selected = representation.select(_selection(arguments))
+        except SelectionError as error:
+            return _failed(Issue(IssueCode.INVALID_REQUEST, str(error), retryable=False))
+        scope: Scope = dataclasses.replace(selected, start=max(selected.start, opened.start(selected.start)))
+        processing = derived.text["processing"]
+
+        def build(count: int) -> dict[str, Any]:
+            pieces, following = representation.read(scope, count)
+            content: list[dict[str, Any]] = [
+                {
+                    "text": representation.text[start:end],
+                    "locator": locator_wire(representation.locator(index, start, end)),
+                    "processing": processing,
+                }
+                for index, start, end in pieces
+            ]
+            if content:
+                content[0]["artifact"] = derived.text
+            result: dict[str, Any] = {"capture": derived.capture, "content": content}
+            if following is not None:
+                result["omitted"] = True
+                result["continuation"] = _TOKEN_SIZE
+                result["_following"] = following
+            return result
+
+        wanted = int(arguments.get("max_chars", DEFAULT_READ_CHARS))
+        answer = fitted(build, wanted, opened.limit)
+        if answer is None:
+            return _failed(_NOTHING_FITS)
+        result, count = answer
+        issues: list[Issue] = []
+        following = result.pop("_following", None)
+        if following is not None:
+            result["continuation"] = self.inspection.token(
+                invocation, opened, following, opened.chain_start(selected.start)
+            )
+        if count < wanted and not opened.caller_bound:
+            issues.append(_lowered("max_chars", count, opened.limit))
+        if derived.document.truncated:
+            issues.append(_TRUNCATED)
+        return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
