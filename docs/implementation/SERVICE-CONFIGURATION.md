@@ -439,6 +439,40 @@ A capture's representations are derived once, on first use, under the instance's
 
 `web_read`, `web_find` and `web_links` read these representations (EXTRACTION-VALIDATION.md §5). They take no configuration of their own. Their defaults are fixed: `max_chars` 20,000, `max_matches` 20, `context_chars` 100 and `max_results` 100. Larger requests are lowered to the bounds, with a `resource_limit` issue: matches and links at most this instance's `max_items`, context at most 1,000 characters, and every answer within the lower of the global `limits.max_output_bytes`, this instance's `max_output_bytes` and the caller's `execution.max_output_bytes`. Their continuation tokens live for `cache.cursor_lifetime_ms`, like search cursors. The tools are available when an enabled content instance declares `content.read`, and their callers need `artifact_get`.
 
+
+## 7f. Document inspection: the `pdf`, `image` and `office` content providers
+
+The `pdf`, `image` and `office` implementations (family `content`) inspect binary content in the same confined parser worker as `native-text` (PRP-004, PC-043, PC-045, PC-046). Each declares only `content.inspect`, for its own formats: `pdf`; `png`, `jpeg`, `webp`, `tiff` and `gif` (SVG is not inspected); and `docx`, `xlsx` and `pptx`, including their macro-enabled forms. Inspection reports the detected format, the document's own title, author and language where it states them, the page, sheet or slide count, and an image's width, height, mode, resolution and frame count. Text, tables and images inside the content are not read yet. The worker detects the format from the content, and content outside the provider's formats is `unsupported_capability`. A PDF that needs a password is `unsupported_capability`. An image claiming more than `max_pixels` pixels is refused before it is decoded. An Office archive with more than `max_items` entries, or expanding past `max_expansion_bytes`, is refused before any library opens it. External links, macros and formulas are never followed, run or evaluated.
+
+These providers use the same limits as `native-text`, plus `max_pixels` (images) and `max_expansion_bytes` (Office archives). Each instance's `max_concurrency` bounds its own workers, and each worker may use up to its `max_memory_bytes`: keep the sum of `max_concurrency × max_memory_bytes` over every content instance within the container's memory, or a busy service is killed by the host rather than refused by its own limits. The worker's private `/tmp` and `/dev/shm` stay 1 MiB each; `max_temp_bytes` does not enlarge them. The worker is made non-dumpable before it reads a request, so no other process of the same user can read its memory or trace it; a host where that cannot be set reports the provider unavailable. The PDF provider uses PyMuPDF, which is AGPL-3.0: an operator who distributes an image containing it takes on that license's obligations (DEPENDENCIES.md).
+
+```yaml
+providers:
+  pdf:
+    family: content
+    implementation: pdf
+    enabled: true
+    limits:
+      max_input_bytes: 104857600    # captured bytes one inspection may read
+      max_memory_bytes: 1073741824  # the worker's data-segment limit
+      max_concurrency: 2
+  image:
+    family: content
+    implementation: image
+    enabled: true
+    limits:
+      max_pixels: 100000000         # the most pixels an image may claim before it is refused undecoded
+  office:
+    family: content
+    implementation: office
+    enabled: true
+    limits:
+      max_items: 10000              # the most archive entries
+      max_expansion_bytes: 268435456  # the most bytes the archive may expand to
+routing:
+  content: [text, pdf, image, office]
+```
+
 ## 8. Commands
 
 **D6.**
