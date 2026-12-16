@@ -24,6 +24,7 @@ the worker cannot be confined, uploads are refused before the body is read.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import time
 import unicodedata
@@ -43,7 +44,7 @@ from grenslan.extraction.worker import (
     confinement_problem,
     run_extraction,
 )
-from grenslan.service.artifacts import ArtifactStore, Published, Staged
+from grenslan.service.artifacts import ArtifactRefused, ArtifactStore, Delivery, Published, Staged
 from grenslan.service.dispatch import Invocation
 
 MAX_LABEL_CHARS = 255
@@ -79,7 +80,7 @@ FORMAT_FROM_LABEL = "format_from_label"
 """The retrieval condition of a supplied capture whose text format its label's extension chose."""
 _PREFIX_BYTES = 65536
 _ZIP = b"PK\x03\x04"
-_MEDIA_TYPES = {
+MEDIA_TYPES = {
     "html": "text/html",
     "xhtml": "application/xhtml+xml",
     "json": "application/json",
@@ -235,7 +236,7 @@ class Uploads:
                 return self._failed(invocation, detected)
             if invocation.cancellation.requested():
                 return self._failed(invocation, _CANCELLED)
-            media_type = declared if detected in _LABEL_FORMATS else _MEDIA_TYPES[detected]
+            media_type = declared if detected in _LABEL_FORMATS else MEDIA_TYPES[detected]
             capture = self.store.open_supplied_capture(
                 invocation.context,
                 label=label,
@@ -266,6 +267,9 @@ class Uploads:
     async def _detect(self, staged: Staged, declared: str, invocation: Invocation) -> str | Issue:
         """The detected adopted format, or the issue that refuses the upload."""
         data = await anyio.to_thread.run_sync(_detection_input, staged)
+        return await self._detected(data, declared, invocation)
+
+    async def _detected(self, data: bytes, declared: str, invocation: Invocation) -> str | Issue:
         assert self.detect is not None  # noqa: S101 - set in __post_init__
         try:
             async with self._detections:
@@ -281,9 +285,23 @@ class Uploads:
             return _UNDETECTED if error.code in ("timeout", "resource_limit") else _UNSUPPORTED
         if isinstance(reply, HostFailure):
             return _UNDETECTED if reply.code == "limit" else _UNSUPPORTED
-        if reply.format not in FORMATS and reply.format not in _MEDIA_TYPES:
+        if reply.format not in FORMATS and reply.format not in MEDIA_TYPES:
             return _UNSUPPORTED
         return reply.format
+
+    async def detect_artifact(self, invocation: Invocation, artifact_id: str, media_type: str) -> str | Issue:
+        """The adopted format of a stored artifact's bytes, by the same confined detection as an upload's.
+
+        ``media_type`` is the declared type that tells the text formats apart. Reading the bytes is not a delivery.
+        """
+        if self.problem is not None:
+            return _UNCONFINED
+        try:
+            async with self.store.deliver(invocation.context, artifact_id) as delivery:
+                data = await _delivered_input(delivery, self.settings.max_bytes)
+        except ArtifactRefused as refused:
+            return refused.issue
+        return await self._detected(data, media_type, invocation)
 
     def _failed(self, invocation: Invocation, issue: Issue) -> UploadAnswer:
         status = 503 if issue.code is IssueCode.RESOURCE_LIMIT and issue.retryable else _STATUS.get(issue.code, 500)
@@ -294,6 +312,19 @@ class Uploads:
             "issues": [issue.to_wire()],
         }
         return UploadAnswer(status, body, issue.retry_after_ms)
+
+
+async def _delivered_input(delivery: Delivery, max_bytes: int) -> bytes:
+    """``_detection_input`` from a delivery's chunks: the prefix, or a ZIP archive up to ``max_bytes``."""
+    data = bytearray()
+    async with contextlib.aclosing(delivery.chunks()) as chunks:
+        async for chunk in chunks:
+            data += chunk
+            if len(data) >= _PREFIX_BYTES and not data.startswith(_ZIP):
+                return bytes(data[:_PREFIX_BYTES])
+            if len(data) > max_bytes:
+                return bytes(data[:max_bytes])
+    return bytes(data)
 
 
 def _detection_input(staged: Staged) -> bytes:

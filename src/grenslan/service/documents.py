@@ -152,7 +152,8 @@ class Inspection:
         self._max_output_bytes = int(limits["max_output_bytes"])
         self._timeout_seconds = int(limits["timeout_ms"]) / 1000
 
-    def _timeout(self, invocation: Invocation) -> float:
+    def timeout(self, invocation: Invocation) -> float:
+        """The seconds left for ``invocation``: its own deadline, or the operator's timeout."""
         if invocation.deadline is None:
             return self._timeout_seconds
         return max(0.0, invocation.deadline - time.monotonic())
@@ -177,7 +178,7 @@ class Inspection:
                 or state.original_id != self.store.original_of(context, state.structured_id)
             ):
                 return failed(TOKEN_REFUSED)
-        derived = await self._derivations.representation(invocation, artifact_id, timeout=self._timeout(invocation))
+        derived = await self._derivations.representation(invocation, artifact_id, timeout=self.timeout(invocation))
         if isinstance(derived, Issue):
             return failed(derived)
         if state is not None and state.structured_id != derived.structured["artifact_id"]:

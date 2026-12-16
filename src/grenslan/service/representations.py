@@ -311,19 +311,7 @@ class Derivations:
         limits = self._providers.limits(provider_id)
         seconds = min(timeout, self._providers.timeout_seconds(provider_id))
         cancellation = _Cancellation()
-        execution = pc.ProviderExecutionContext(
-            request_id=invocation.request_id,
-            operation_id=None,
-            provider_id=provider_id,
-            deadline_monotonic=self._clock() + seconds,
-            limits=pc.Limits(**{item.name: int(limits[item.name]) for item in fields(pc.Limits)}),
-            budget_handle=invocation.request_id,
-            resource_scope=(resource,),
-            resources=_Resources(self._store, invocation.context, original_id, resource, staging),
-            cancellation=cancellation,
-            network_scope_id=provider_id,
-            disclosure_scope_id=provider_id,
-        )
+        execution = self._execution(invocation, original_id, provider_id, resource, staging, seconds, cancellation)
         request = pc.ReadRequest(content=pc.ContentRequest(resource=resource), representation="structured")
         result: object = None
         with anyio.move_on_after(seconds) as scope:
@@ -339,6 +327,104 @@ class Derivations:
             cancellation.cancel()
             return _issue("timeout", "the content processor did not answer in time", provider_id, retryable=True)
         return self._accepted(result, provider_id, staging, int(limits["max_output_bytes"]))
+
+    def _execution(
+        self,
+        invocation: Invocation,
+        original_id: str,
+        provider_id: str,
+        resource: pc.InputResource,
+        staging: RequestStaging,
+        seconds: float,
+        cancellation: _Cancellation,
+    ) -> pc.ProviderExecutionContext:
+        limits = self._providers.limits(provider_id)
+        return pc.ProviderExecutionContext(
+            request_id=invocation.request_id,
+            operation_id=None,
+            provider_id=provider_id,
+            deadline_monotonic=self._clock() + seconds,
+            limits=pc.Limits(**{item.name: int(limits[item.name]) for item in fields(pc.Limits)}),
+            budget_handle=invocation.request_id,
+            resource_scope=(resource,),
+            resources=_Resources(self._store, invocation.context, original_id, resource, staging),
+            cancellation=cancellation,
+            network_scope_id=provider_id,
+            disclosure_scope_id=provider_id,
+        )
+
+    def serving(self, capability: str, format: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """The content processors that declare ``capability`` for ``format``: those eligible now, then all."""
+        declaring = tuple(
+            provider_id
+            for provider_id in self._providers.declaring("content", capability)
+            if self._declares_format(provider_id, capability, format)
+        )
+        eligible = tuple(
+            provider_id for provider_id in self._providers.eligible("content", capability) if provider_id in declaring
+        )
+        return eligible, declaring
+
+    def _declares_format(self, provider_id: str, capability: str, format: str) -> bool:
+        description = self._providers.description(provider_id)
+        return description is not None and any(
+            item.capability == capability and format in item.formats for item in description.capabilities
+        )
+
+    async def inspect(
+        self, invocation: Invocation, original_id: str, format: str, *, timeout: float
+    ) -> pc.Inspection | Issue:
+        """What the first eligible processor that inspects ``format`` finds in the original, without extracting it.
+
+        Nothing is stored: an inspection is answered as it is made.
+        """
+        eligible, declaring = self.serving("content.inspect", format)
+        if not eligible:
+            if declaring:
+                return _issue(
+                    "provider_unavailable", "no content processor for this format is available", retryable=True
+                )
+            return _issue("unsupported_capability", f"no configured content processor inspects {format} content")
+        provider_id = eligible[0]
+        described = self._store.describe(invocation.context, original_id)
+        found = described.artifact
+        if found is None:
+            return described.issue or _issue("not_found", "no artifact with this URI is available to this context")
+        resource = pc.InputResource(
+            handle="original_" + secrets.token_urlsafe(8),
+            media_type=found["media_type"],
+            size_bytes=found["size_bytes"],
+            sha256=found["sha256"],
+            format=format,  # type: ignore[arg-type]
+        )
+        try:
+            provider = self._providers.provider(provider_id)
+        except LookupError:
+            return _issue("provider_unavailable", "the content processor is not available", provider_id, retryable=True)
+        seconds = min(timeout, self._providers.timeout_seconds(provider_id))
+        cancellation = _Cancellation()
+        limits = self._providers.limits(provider_id)
+        async with RequestStaging(max_temp_bytes=int(limits["max_temp_bytes"])) as staging:
+            execution = self._execution(invocation, original_id, provider_id, resource, staging, seconds, cancellation)
+            result: object = None
+            with anyio.move_on_after(seconds) as scope:
+                try:
+                    result = await provider.inspect(pc.ContentRequest(resource=resource), execution)
+                except anyio.get_cancelled_exc_class():
+                    cancellation.cancel()
+                    raise
+                except Exception as error:  # noqa: BLE001 - provider failures are contained, never surfaced raw
+                    _LOGGER.warning("provider %s: an inspection failed (%s)", provider_id, type(error).__name__)
+                    return _issue("internal_error", "the content processor failed", provider_id)
+            if scope.cancelled_caught:
+                cancellation.cancel()
+                return _issue("timeout", "the content processor did not answer in time", provider_id, retryable=True)
+        if not isinstance(result, pc.ProviderResult) or not isinstance(result.value, pc.Inspection):
+            if isinstance(result, pc.ProviderResult) and result.issues:
+                first = result.issues[0]
+                return _issue(first.code, first.message, provider_id, retryable=bool(first.retryable))
+            return _issue("internal_error", "the content processor returned an invalid result", provider_id)
+        return result.value
 
     def _accepted(
         self, result: object, provider_id: str, staging: RequestStaging, max_output_bytes: int
