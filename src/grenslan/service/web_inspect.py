@@ -21,14 +21,19 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from pathlib import PurePosixPath
+from typing import Any, Literal
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.extraction.provider import MAX_QUERY_CHARS
+from grenslan.extraction.replies import DocLink
 from grenslan.extraction.representation import TRUNCATED, Scope, SelectionError
+from grenslan.network.policy import DestinationDenied, normalize_host
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
 from grenslan.search.cursors import owner_of
@@ -45,15 +50,19 @@ __all__ = [
     "Inspection",
     "Opened",
     "WebFindHandler",
+    "WebLinksHandler",
     "WebReadHandler",
     "coverage_wire",
     "locator_wire",
+    "resolve_link",
 ]
 
 DEFAULT_READ_CHARS = 20_000
 """Characters ``web_read`` returns when the caller names no ``max_chars``."""
 DEFAULT_MAX_MATCHES = 20
 """Matches ``web_find`` returns when the caller names no ``max_matches``; never more than ``max_items``."""
+DEFAULT_MAX_LINKS = 100
+"""Links ``web_links`` returns when the caller names no ``max_results``; never more than ``max_items``."""
 DEFAULT_CONTEXT_CHARS = 100
 MAX_CONTEXT_CHARS = 1_000
 """The most surrounding text ``web_find`` returns on each side of a match."""
@@ -379,4 +388,143 @@ class WebFindHandler:
             issues.append(_lowered("max_matches", count, opened.limit))
         if truncated:
             issues.append(_TRUNCATED)
+        return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
+
+
+Relation = Literal["internal", "external", "unknown"]
+_UNSAFE = re.compile(r"[\x00-\x20\x7f]")
+_HOST = re.compile(r"[a-z0-9._-]+|[0-9a-f:.]+")
+_LISTING = Issue(
+    IssueCode.RESOURCE_LIMIT,
+    "the content has more links than the processing item limit; the rest are not listed",
+    retryable=False,
+)
+
+
+def _host(url: str) -> str | None:
+    """The normalized host of an absolute HTTP(S) URL; None when it has none or it is not a valid host."""
+    try:
+        parts = urlsplit(url)
+        hostname = parts.hostname
+        parts.port  # noqa: B018 - a port that does not parse makes the URL unusable
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not hostname:
+        return None
+    try:
+        host = normalize_host(hostname)
+    except DestinationDenied:
+        return None
+    return host if _HOST.fullmatch(host) else None
+
+
+def resolve_link(final_url: str, written: str) -> tuple[str | None, Relation]:
+    """A link as written, resolved against the URL the page was served from, and whether it stays on that host.
+
+    The resolved URL is given only for an absolute ``http`` or ``https`` URL with a valid host, which is put in its
+    ASCII form. A page's ``<base>`` element and its declared canonical URL are not used.
+    """
+    try:
+        joined = urljoin(final_url, written.strip())
+    except ValueError:
+        return None, "unknown"
+    if _UNSAFE.search(joined):
+        return None, "unknown"
+    host = _host(joined)
+    if host is None:
+        return None, "unknown"
+    parts = urlsplit(joined)
+    hostname = parts.hostname or ""
+    if not hostname.isascii():
+        userinfo, _, _ = parts.netloc.rpartition("@")
+        port = f":{parts.port}" if parts.port is not None else ""
+        netloc = (userinfo + "@" if userinfo else "") + host + port
+        joined = urlunsplit(parts._replace(netloc=netloc))
+    page = _host(final_url)
+    return joined, "internal" if page is not None and page == host else "external"
+
+
+def _extension(url: str) -> str:
+    return PurePosixPath(urlsplit(url).path).suffix.lower().lstrip(".")
+
+
+class WebLinksHandler:
+    """``web_links``: the links in a capture, as written and resolved, filtered and in bounded pages."""
+
+    def __init__(self, inspection: Inspection) -> None:
+        self.inspection = inspection
+
+    def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
+        return ()
+
+    def _matching(self, links: Sequence[DocLink], final_url: str, arguments: Mapping[str, Any]) -> list[dict[str, Any]]:
+        relation = arguments.get("relation", "all")
+        domains: list[str] = []
+        for entry in arguments.get("domains", ()):
+            try:
+                domains.append(normalize_host(entry))
+            except DestinationDenied:
+                continue
+        wants_domains = "domains" in arguments
+        file_types = {entry.lower().lstrip(".") for entry in arguments.get("file_types", ())}
+        anchor = arguments.get("anchor_text")
+        kept: list[dict[str, Any]] = []
+        for link in links:
+            resolved, found = resolve_link(final_url, link.url)
+            if relation != "all" and found != relation:
+                continue
+            if wants_domains:
+                host = _host(resolved) if resolved is not None else None
+                if host is None or not any(host == domain or host.endswith("." + domain) for domain in domains):
+                    continue
+            if file_types and (resolved is None or _extension(resolved) not in file_types):
+                continue
+            if anchor is not None and anchor.casefold() not in link.text.casefold():
+                continue
+            entry: dict[str, Any] = {"original_url": link.url}
+            if resolved is not None:
+                entry["resolved_url"] = resolved
+            if link.text:
+                entry["anchor_text"] = link.text
+            entry["relation"] = found
+            entry["block"] = link.block - 1
+            kept.append(entry)
+        return kept
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        opened = await self.inspection.open(invocation)
+        if isinstance(opened, ToolOutcome):
+            return opened
+        arguments = invocation.arguments
+        derived = opened.derived
+        representation = derived.representation
+        final_url = str(derived.capture.get("final_url") or derived.capture.get("requested_url") or "")
+        matching = self._matching(derived.document.links, final_url, arguments)
+        for entry in matching:
+            entry["locator"] = locator_wire(representation.locator(entry.pop("block")))
+        start = opened.start(0)
+        issues: list[Issue] = []
+        wanted = int(arguments.get("max_results", DEFAULT_MAX_LINKS))
+        if wanted > opened.max_items:
+            wanted = opened.max_items
+            issues.append(_capped("max_results", wanted, "the processing item limit"))
+
+        def build(count: int) -> dict[str, Any]:
+            page = matching[start : start + count]
+            result: dict[str, Any] = {"capture": derived.capture, "links": page}
+            if start + count < len(matching):
+                result["omitted"] = True
+                result["continuation"] = _TOKEN_SIZE
+            return result
+
+        answer = fitted(build, wanted, opened.limit)
+        if answer is None:
+            return _failed(_NOTHING_FITS)
+        result, count = answer
+        if "continuation" in result:
+            result["continuation"] = self.inspection.token(invocation, opened, start + count, 0)
+        if count < wanted and not opened.caller_bound and start + count < len(matching):
+            issues.append(_lowered("max_results", count, opened.limit))
+        if derived.document.listing_truncated:
+            issues.append(_LISTING)
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
