@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from artifact_support import APP_A, LIFETIME_SECONDS, NO_FETCH, OTHER_USER, Harness, make_harness
+from artifact_support import APP_A, APP_B, LIFETIME_SECONDS, NO_FETCH, OTHER_USER, Harness, make_harness
 from inspect_support import DETAILS, DOCUMENT, INTRO, Worker, call, codes, inspection, original
 
 from grenslan.contracts.envelope import Status
@@ -128,6 +128,7 @@ async def test_a_caller_output_limit_is_the_callers_bound(harness: Harness, work
     assert 0 < len(joined(outcome)) < DEFAULT_READ_CHARS
 
 
+@pytest.mark.gate("E-G06")
 async def test_an_operator_output_limit_is_disclosed(harness: Harness, worker: Worker) -> None:
     worker.document = long_document()
     uri = await original(harness, b"plain", media_type="text/plain")
@@ -145,6 +146,7 @@ async def test_escaped_text_fits_the_output_limit(harness: Harness, worker: Work
     assert joined(outcome)
 
 
+@pytest.mark.gate("E-G06")
 async def test_a_truncated_document_is_partial(harness: Harness, worker: Worker) -> None:
     worker.document = Document("text", {}, (Block("paragraph", "kept"),), (), (), (), True)
     uri = await original(harness, b"plain", media_type="text/plain")
@@ -163,6 +165,7 @@ async def test_a_range_past_the_end_is_an_empty_read(harness: Harness, worker: W
     assert outcome.result["content"] == []
 
 
+@pytest.mark.gate("E-G07")
 async def test_a_context_that_may_not_fetch_artifacts_is_refused_first(harness: Harness, worker: Worker) -> None:
     uri = await original(harness)
     outcome = await call(await reader(harness), "web_read", NO_FETCH, resource_uri=uri)
@@ -171,6 +174,7 @@ async def test_a_context_that_may_not_fetch_artifacts_is_refused_first(harness: 
     assert worker.calls == []
 
 
+@pytest.mark.gate("E-G07")
 async def test_unknown_foreign_and_released_artifacts_are_not_found(harness: Harness, worker: Worker) -> None:
     uri = await original(harness)
     handler = await reader(harness)
@@ -184,6 +188,21 @@ async def test_unknown_foreign_and_released_artifacts_are_not_found(harness: Har
     assert worker.calls == []
 
 
+@pytest.mark.gate("E-G07")
+async def test_another_applications_capture_and_token_are_refused(harness: Harness, worker: Worker) -> None:
+    handler, uri, token = await token_for(harness, worker)
+    parsed = len(worker.calls)
+    capture = await call(handler, "web_read", APP_B, resource_uri=uri)
+    continued = await call(handler, "web_read", APP_B, resource_uri=uri, continuation=token)
+    assert capture.status is Status.FAILED
+    assert codes(capture) == ["not_found"]
+    assert continued.status is Status.FAILED
+    assert codes(continued) == ["invalid_request"]
+    assert continued.issues[0].message == REFUSED_MESSAGE
+    assert len(worker.calls) == parsed
+
+
+@pytest.mark.gate("E-G07")
 async def test_an_expired_capture_is_reported_and_never_reacquired(harness: Harness, worker: Worker) -> None:
     uri = await original(harness)
     harness.clock.advance(LIFETIME_SECONDS)
@@ -200,6 +219,7 @@ async def token_for(harness: Harness, worker: Worker) -> tuple[WebReadHandler, s
     return handler, uri, first.result["continuation"]
 
 
+@pytest.mark.gate("E-G07")
 @pytest.mark.parametrize(
     ("context", "arguments"),
     [
@@ -218,6 +238,7 @@ async def test_tokens_outside_their_scope_are_refused_alike(
     assert outcome.issues[0].message == REFUSED_MESSAGE
 
 
+@pytest.mark.gate("E-G07")
 async def test_a_token_for_an_ended_representation_is_refused(harness: Harness, worker: Worker) -> None:
     handler, uri, token = await token_for(harness, worker)
     first = await call(handler, "web_read", resource_uri=uri, max_chars=5)
@@ -235,6 +256,7 @@ async def test_a_token_for_an_ended_representation_is_refused(harness: Harness, 
     assert len(worker.calls) == parsed
 
 
+@pytest.mark.gate("E-G07")
 async def test_an_expired_token_is_refused(harness: Harness, worker: Worker) -> None:
     worker.document = long_document()
     uri = await original(harness, b"plain", media_type="text/plain")

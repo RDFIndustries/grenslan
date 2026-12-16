@@ -43,6 +43,7 @@ def test_a_token_resolves_for_its_owner_tool_and_request() -> None:
     assert store.resolve(token, OWNER, "web_read", fingerprint(ARGS)) == state()
 
 
+@pytest.mark.gate("E-G07")
 @pytest.mark.parametrize(
     ("owner", "tool", "arguments"),
     [
@@ -57,6 +58,7 @@ def test_a_token_is_refused_outside_its_scope(owner: tuple[str, ...], tool: str,
     assert store.resolve(token, owner, tool, fingerprint(arguments)) is None  # type: ignore[arg-type]
 
 
+@pytest.mark.gate("E-G07")
 def test_unknown_and_expired_tokens_are_refused() -> None:
     clock = Clock()
     store = ContinuationStore(lifetime_seconds=60, clock=clock)

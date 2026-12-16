@@ -184,6 +184,7 @@ async def test_concurrent_first_uses_publish_once(harness: Harness, worker: Work
     assert service._locks == {}
 
 
+@pytest.mark.gate("E-G07")
 async def test_changed_stored_bytes_are_an_integrity_error_not_a_reparse(harness: Harness, worker: Worker) -> None:
     service = await derivations(harness)
     page = await original(harness)
@@ -336,6 +337,7 @@ async def test_stored_representations_are_reused_while_the_provider_is_unavailab
     assert len(worker.calls) == 1
 
 
+@pytest.mark.gate("E-G07")
 async def test_an_unavailable_provider_with_nothing_stored_is_provider_unavailable(
     harness: Harness, worker: Worker, monkeypatch: pytest.MonkeyPatch
 ) -> None:

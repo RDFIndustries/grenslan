@@ -721,3 +721,28 @@ def test_search_retrieves_whenever_direct_http_is_declared() -> None:
     web_open = object()
     assert search_retriever(_Retrieving(("direct",)), web_open) is web_open  # type: ignore[arg-type]
     assert search_retriever(_Retrieving(()), web_open) is None  # type: ignore[arg-type]
+
+
+INSPECTION_TOOLS = ("web_read", "web_find", "web_links")
+
+
+def test_at_most_nineteen_public_tools_are_implemented() -> None:
+    assert len(TOOL_REQUIREMENTS) <= 19
+    assert {tool: TOOL_REQUIREMENTS[tool] for tool in INSPECTION_TOOLS} == dict.fromkeys(
+        INSPECTION_TOOLS, ("content.read",)
+    )
+
+
+async def test_inspection_tools_are_not_advertised_without_a_content_provider() -> None:
+    providers, config = await providers_for(FixtureSet(), "primary")
+    handler = CapabilitiesHandler(
+        registry=REGISTRY,
+        providers=providers,
+        requirements=TOOL_REQUIREMENTS,
+        profile_name="full",
+        profile=profile_tools("full"),
+        limits=public_limits(config),
+    )
+    assert handler.advertised("web_search")
+    assert [tool for tool in INSPECTION_TOOLS if handler.advertised(tool)] == []
+    await providers.shutdown()

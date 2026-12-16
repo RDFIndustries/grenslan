@@ -164,6 +164,25 @@ async def test_hang_times_out() -> None:
     assert hosts_running() == []
 
 
+async def test_a_crash_or_hang_ends_only_its_own_request() -> None:
+    golden = (PAGES / "golden-article.html").read_bytes()
+    crash, hang, normal = await asyncio.gather(
+        run("crash"),
+        run("hang", seconds=2),
+        run_extraction(
+            "text/html", None, golden, limits=LIMITS, deadline_monotonic=time.monotonic() + 30, cancellation=Never()
+        ),
+        return_exceptions=True,
+    )
+    assert isinstance(crash, ExtractionFailed)
+    assert crash.code == "crashed"
+    assert isinstance(hang, ExtractionFailed)
+    assert hang.code == "timeout"
+    assert isinstance(normal, Document)
+    assert normal.metadata["title"] == "Measuring River Flow"
+    assert hosts_running() == []
+
+
 def _with(**changes: int) -> WorkerLimits:
     return dataclasses.replace(LIMITS, **changes)
 

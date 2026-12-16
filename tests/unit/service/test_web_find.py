@@ -119,6 +119,7 @@ async def test_a_last_page_with_no_match_still_proves_absence(harness: Harness, 
     assert last.result["coverage"]["complete"] is True
 
 
+@pytest.mark.gate("E-G04")
 async def test_a_truncated_document_never_proves_absence(harness: Harness, worker: Worker) -> None:
     worker.document = paragraphs("kept", truncated=True)
     uri = await original(harness, b"plain", media_type="text/plain")
@@ -146,6 +147,7 @@ async def test_requests_over_the_bounds_are_lowered_and_disclosed(harness: Harne
     assert "context_chars" in messages
 
 
+@pytest.mark.gate("E-G04")
 async def test_regex_is_unsupported_and_reads_nothing(harness: Harness, worker: Worker) -> None:
     uri = await original(harness)
     found = await call(await finder(harness), "web_find", resource_uri=uri, query="w.*r", match_mode="regex")
@@ -159,6 +161,7 @@ async def test_a_long_query_is_an_invalid_request(harness: Harness, worker: Work
     assert [issue.code.value for issue in issues] == ["invalid_request"]
 
 
+@pytest.mark.gate("E-G07")
 async def test_a_read_token_is_refused_by_find(harness: Harness, worker: Worker) -> None:
     worker.document = paragraphs(*["x" * 1000] * 30)
     uri = await original(harness, b"plain", media_type="text/plain")
