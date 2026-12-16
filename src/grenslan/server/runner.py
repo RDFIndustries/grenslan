@@ -327,6 +327,8 @@ async def run_service(
                 max_output_bytes=int(limits["max_output_bytes"]),
                 reach=validated.authenticator,
             )
+            # One derivation store for the inspection tools and web_open, so each derives an original once.
+            derivations = Derivations(artifacts, providers)
             web_open = WebOpenHandler(
                 providers=providers,
                 sessions=sessions,
@@ -335,10 +337,11 @@ async def run_service(
                 profile=profile,
                 holds=origin_holds(retrieval_settings(validated.providers)),
                 cache=build_retrieval_cache(validated.providers, artifacts),
+                derivations=derivations,
             )
             inspection = Inspection(
                 artifacts,
-                Derivations(artifacts, providers),
+                derivations,
                 ContinuationStore(lifetime_seconds=int(validated.providers.data["cache"]["cursor_lifetime_ms"]) / 1000),
                 providers,
                 limits,
