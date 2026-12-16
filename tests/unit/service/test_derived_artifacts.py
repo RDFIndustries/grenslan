@@ -278,3 +278,14 @@ async def test_original_of_resolves_a_derived_record_to_its_parent(harness: Harn
     assert harness.store.original_of(APP_A, child["artifact_id"]) == parent["artifact_id"]
     assert harness.store.original_of(OTHER_USER, child["artifact_id"]) is None
     assert harness.store.original_of(APP_A, "art_unknown") is None
+
+
+async def test_attach_refuses_the_bytes_of_a_derived_record(harness: Harness) -> None:
+    page = await original(harness)
+    text = artifact_of(await derive(harness, page["artifact_id"]))
+    handle = harness.store._live[text["artifact_id"]].blob.handle
+    published, created = harness.store.attach(invocation(OTHER_USER, "principal-b"), handle)
+    assert published.artifact is None
+    assert published.issue is not None
+    assert published.issue.code is IssueCode.NOT_FOUND
+    assert not created

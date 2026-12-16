@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import hashlib
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -20,7 +21,7 @@ from grenslan.extraction.replies import Block, Document, HostFailure, document_b
 from grenslan.extraction.representation import Representation
 from grenslan.network.backend import system_resolver
 from grenslan.providers.builtin import builtin_registry
-from grenslan.providers.contract import InputResource
+from grenslan.providers.contract import InputResource, Locator
 from grenslan.providers.runtime import ProviderSet
 from grenslan.retrieval.staging import RequestStaging
 from grenslan.service import representations
@@ -321,3 +322,48 @@ async def test_an_original_that_ended_is_answered_as_it_ended(
     assert not isinstance(answer, Derived)
     assert answer.code is code
     assert worker.calls == []
+
+
+async def test_stored_representations_are_reused_while_the_provider_is_unavailable(
+    harness: Harness, worker: Worker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    first = await derived(service, page["artifact_id"])
+    monkeypatch.setattr(service._providers, "eligible", lambda family, capability: ())
+    second = await derived(service, page["artifact_id"])
+    assert second.structured["artifact_id"] == first.structured["artifact_id"]
+    assert len(worker.calls) == 1
+
+
+async def test_an_unavailable_provider_with_nothing_stored_is_provider_unavailable(
+    harness: Harness, worker: Worker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    monkeypatch.setattr(service._providers, "eligible", lambda family, capability: ())
+    answer = await service.representation(invocation(), page["artifact_id"], timeout=30)
+    assert not isinstance(answer, Derived)
+    assert answer.code is IssueCode.PROVIDER_UNAVAILABLE
+    assert worker.calls == []
+
+
+async def test_a_structured_read_not_of_the_whole_document_is_refused(
+    harness: Harness, worker: Worker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = await derivations(harness)
+    real = service._providers.provider("text")
+
+    class Partial:
+        async def read(self, request: Any, execution: Any) -> Any:
+            result = await real.read(request, execution)
+            (passage,) = result.value.passages
+            moved = dataclasses.replace(passage, locator=Locator(type="section", section="s1"))
+            return dataclasses.replace(result, value=dataclasses.replace(result.value, passages=(moved,)))
+
+    monkeypatch.setattr(service._providers, "provider", lambda provider_id: Partial())
+    page = await original(harness)
+    answer = await service.representation(invocation(), page["artifact_id"], timeout=30)
+    assert not isinstance(answer, Derived)
+    assert answer.code is IssueCode.INTERNAL_ERROR
+    assert [record.representation for record in harness.store._live.values()] == ["original"]

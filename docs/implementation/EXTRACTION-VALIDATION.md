@@ -189,8 +189,8 @@ The formats other than HTML import no Trafilatura, so they cost little more than
 | Capture facts on results | http (`live`, `hit`, `revalidated`) and browser captures: requested and final URL, time, method, the original's media type and cache status, valid against `Capture` | same |
 | Search snippets | A discovery result carries its snippet and no capture; a retrieved item carries its capture and no snippet | `tests/unit/service/test_search_retrieval.py::test_a_search_snippet_is_not_a_capture` |
 | Stable locators | A found locator resolves to the same text after a later use, on HTML, Markdown, CSV and JSON goldens; the stored text equals the representation's text | `tests/integration/extraction/test_derived_through_the_worker.py` |
-| Store lifecycle | Lineage, shared capture and expiry, ending with the parent each way, shared bytes, refusals | `tests/unit/service/test_derived_artifacts.py` (17) |
-| Derivation | First use, reuse, concurrency, integrity, provider failure, full store, invalid staged bytes, parent released mid-derivation, other owner, operator limits, the resource guard | `tests/unit/service/test_representations.py` (15) |
+| Store lifecycle | Lineage, shared capture and expiry, ending with the parent each way, shared bytes, refusals, derived bytes never attached | `tests/unit/service/test_derived_artifacts.py` (18) |
+| Derivation | First use, reuse, concurrency, integrity, provider failure, full store, invalid staged bytes, parent released mid-derivation, other owner, operator limits, the resource guard, reuse while the provider is unavailable, a read not of the whole document | `tests/unit/service/test_representations.py` (19) |
 
 ### 4.3 Measurements
 
@@ -212,4 +212,6 @@ The golden fixtures, through the real worker on the WSL2 evidence host, median o
 - A declared canonical URL is reported only in the structured artifact; the public metadata has no field for it.
 - Same text in different bytes is visible only by comparing `text` digests; no similarity or near-duplicate analysis is done.
 - Reuse is found by the processing record the provider last reported in this process; artifacts do not survive a restart.
+- Identical derived bytes are shared within one application, so stored bytes found corrupt end every record of them in that application, other users' included. Each affected user's next use derives again.
+- A stored representation is reused while its content provider is unavailable; a first use then answers `provider_unavailable`.
 
