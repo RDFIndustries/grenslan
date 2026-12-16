@@ -28,7 +28,7 @@ from grenslan.extraction.protocol import (
 from grenslan.search.urls import MAX_URL_CHARS
 
 # The characters the service refuses in a reply (grenslan.extraction.replies), replaced here instead.
-CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff‪-‮⁦-⁩]")
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff\u202a-\u202e\u2066-\u2069]")
 _SPACE = re.compile(r"\s+")
 # Room left for the reply's fixed fields and its metadata: six values of up to 2,048 characters of up to four
 # bytes each, with their names.

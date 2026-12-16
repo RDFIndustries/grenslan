@@ -82,7 +82,7 @@ KNOWN_LIMITATIONS = (
     "Plain text, Markdown, CSV and TSV cannot be told apart by content; the declared media type chooses among them.",
     "CSV and TSV: the first row is taken as the header.",
     "XML: documents with a document type declaration are not processed, and paths use local names without namespaces.",
-    "Find matches literal text only; regular expressions are not supported.",
+    "Find matches literal text only, with a query of at most 1,000 characters; regular expressions are not supported.",
     "Read returns the text representation only.",
 )
 SETTINGS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": False}
@@ -104,6 +104,8 @@ _TRUNCATED = "The content is larger than the output limit or holds a value longe
 _LISTING = "The content has more links, containers, columns or headings than max_items; the rest is not listed."
 _NOTHING = "The selection matches nothing in the content."
 _SAME_FORMAT = frozenset({"html", "xhtml"})
+# Case-insensitive matching costs time in proportion to the query's length at every position, so the query is bounded.
+MAX_QUERY_CHARS = 1000
 
 
 def worker_limits(limits: Limits) -> WorkerLimits:
@@ -325,8 +327,8 @@ class NativeTextProvider:
             return _failed(
                 "failed", "unsupported_capability", "this processor resumes a find by character_range, not continuation"
             )
-        if not request.query:
-            return _failed("failed", "invalid_request", "the query is empty")
+        if not 0 < len(request.query) <= MAX_QUERY_CHARS:
+            return _failed("failed", "invalid_request", f"the query must be 1 to {MAX_QUERY_CHARS} characters")
         if request.max_matches < 1 or request.context_chars < 0:
             return _failed("failed", "invalid_request", "max_matches must be at least 1 and context_chars at least 0")
         parsed = await self._parse(request.content, context)

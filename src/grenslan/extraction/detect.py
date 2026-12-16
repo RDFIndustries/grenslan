@@ -3,9 +3,12 @@
 ``detect`` looks only at the first ``PREFIX_BYTES``: binary signatures and
 NUL bytes, then markup and a JSON start. Content cannot tell plain text,
 Markdown, CSV and TSV apart reliably, so among those the declared media type
-decides. A JSON start is only a candidate: the parser decides whether the
-content is JSON. ``declared_format`` is shared with the service, which
-compares the declared and detected formats to report a mismatch.
+decides. Markup declared as HTML or XHTML is parsed as declared, and content
+declared as JSON or XML is parsed as that format, so that content invalid in
+it is malformed rather than quietly read as text. An undeclared JSON start
+is only a candidate: the parser decides whether the content is JSON.
+``declared_format`` is shared with the service, which compares the declared
+and detected formats to report a mismatch.
 """
 
 from __future__ import annotations
@@ -103,11 +106,15 @@ def detect(data: bytes, media_type: str) -> Detection:
         return Detection("xhtml" if _XHTML_NAMESPACE in start else "html")
     if start.startswith(("<svg", "<!doctype svg")):
         return Detection(None, "svg")
+    if start.startswith("<") and declared in ("html", "xhtml"):
+        return Detection(declared)
     has_declaration = text.lstrip().startswith("<?xml")
     if start.startswith("<") and (has_declaration or declared in ("xml", "xhtml")):
         return Detection("xml")
-    if text.lstrip().startswith(("{", "[")):
+    if text.lstrip().startswith(("{", "[")) or declared == "json":
         return Detection("json")
+    if declared == "xml":
+        return Detection("xml")
     return Detection(declared if declared in _TEXT_FORMATS else "text")
 
 

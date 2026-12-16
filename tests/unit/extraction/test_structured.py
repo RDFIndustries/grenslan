@@ -150,3 +150,15 @@ def test_xml_nesting_beyond_the_limit_is_a_limit() -> None:
 def test_invalid_xml_is_malformed(data: bytes) -> None:
     with pytest.raises(Malformed):
         xml_document(data)
+
+
+def test_duplicate_json_keys_are_all_kept() -> None:
+    document = json_document('{"a": 1, "a": 2, "b": {"c": 3, "c": 4}}')
+    assert [(block.path, block.text) for block in document.blocks] == [
+        ("/a", "1"),
+        ("/a", "2"),
+        ("/b/c", "3"),
+        ("/b/c", "4"),
+    ]
+    assert document.nodes == (Node("", "object", 3), Node("/b", "object", 2))
+    assert not document.truncated

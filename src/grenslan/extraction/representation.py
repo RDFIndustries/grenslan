@@ -62,13 +62,24 @@ class Found:
 
 
 def _sections(blocks: tuple[Block, ...]) -> tuple[Section, ...]:
-    headings = [(index, block) for index, block in enumerate(blocks) if block.kind == "heading"]
-    sections = []
-    for number, (index, block) in enumerate(headings, 1):
+    """The sections in one pass: a heading closes every open section of its level or deeper."""
+    opened: list[tuple[int, Block]] = []
+    ends: dict[int, int] = {}
+    open_stack: list[tuple[int, int]] = []  # (heading's block index, level)
+    for index, block in enumerate(blocks):
+        if block.kind != "heading":
+            continue
         level = block.level or 1
-        end = next((later for later, other in headings if later > index and (other.level or 1) <= level), len(blocks))
-        sections.append(Section(str(number), block.text, level, index, end))
-    return tuple(sections)
+        while open_stack and open_stack[-1][1] >= level:
+            ends[open_stack.pop()[0]] = index
+        open_stack.append((index, level))
+        opened.append((index, block))
+    for index, _ in open_stack:
+        ends[index] = len(blocks)
+    return tuple(
+        Section(str(number), block.text, block.level or 1, index, ends[index])
+        for number, (index, block) in enumerate(opened, 1)
+    )
 
 
 def _check_range(name: str, value: Range, lowest: int) -> None:

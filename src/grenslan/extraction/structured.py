@@ -3,7 +3,8 @@
 JSON is parsed by the standard library. Each scalar becomes a ``value``
 block, its text the scalar's JSON encoding and its path a JSON Pointer
 (RFC 6901); each object and array becomes a node with its number of members.
-A document that is one scalar has a single block without a path.
+A name repeated in one object keeps every value, each a block with the same
+path. A document that is one scalar has a single block without a path.
 
 XML is parsed by defusedxml with document type declarations forbidden, so no
 DTD is loaded and no entity, internal or external, is ever expanded. Each
@@ -37,24 +38,29 @@ def _too_deep(max_depth: int) -> LimitExceeded:
     return LimitExceeded(f"the content nests deeper than {max_depth} levels")
 
 
+class _Members(list[tuple[str, Any]]):
+    """An object's members in order, duplicate names included."""
+
+
 def extract_json(text: str, builder: DocumentBuilder, max_depth: int) -> None:
     try:
-        value = json.loads(text)
+        value = json.loads(text, object_pairs_hook=_Members)
     except RecursionError as error:
         raise _too_deep(max_depth) from error
     except ValueError as error:
         raise Malformed("the content is not valid JSON") from error
-    if not isinstance(value, dict | list):
+    if not isinstance(value, list):
         builder.add("value", json.dumps(value, ensure_ascii=False))
         return
     pending: list[tuple[str, Any, int]] = [("", value, 1)]
     while pending:
         path, item, depth = pending.pop()
-        if isinstance(item, dict | list):
+        if isinstance(item, list):
             if depth > max_depth:
                 raise _too_deep(max_depth)
-            members = list(item.items()) if isinstance(item, dict) else list(enumerate(item))
-            builder.node(path, "object" if isinstance(item, dict) else "array", len(members))
+            is_object = isinstance(item, _Members)
+            members: list[tuple[str | int, Any]] = list(item) if is_object else list(enumerate(item))
+            builder.node(path, "object" if is_object else "array", len(members))
             pending.extend((_pointer(path, key), child, depth + 1) for key, child in reversed(members))
         elif not builder.add("value", json.dumps(item, ensure_ascii=False), path=path):
             return

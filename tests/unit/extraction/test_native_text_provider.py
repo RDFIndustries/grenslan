@@ -609,3 +609,10 @@ async def test_a_truncated_document_makes_every_operation_partial(monkeypatch: p
         assert [issue.code for issue in result.issues] == ["resource_limit"]
         assert result.value is not None
         assert not result.value.coverage.complete
+
+
+async def test_a_query_longer_than_the_bound_is_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = given(monkeypatch, MARKDOWN)
+    result = await create().find(run_find("a" * (native_text.MAX_QUERY_CHARS + 1)), execution(Resources(b"# Flow")))
+    assert (result.outcome, [issue.code for issue in result.issues]) == ("failed", ["invalid_request"])
+    assert worker.calls == []

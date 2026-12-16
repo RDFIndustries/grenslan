@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from grenslan.extraction.replies import Block, Document
@@ -213,3 +215,12 @@ def test_max_matches_names_the_next_match() -> None:
 def test_find_stays_in_the_selection() -> None:
     found, _ = ARTICLE.find(ARTICLE.select(Selection(section="4")), "e", True, 100, 0)
     assert {f.block for f in found} == {7, 8}
+
+
+def test_sections_of_many_headings_are_computed_in_linear_time() -> None:
+    blocks = tuple(Block("heading", "h", level=1 + n % 3) for n in range(40_000))
+    started = time.perf_counter()
+    representation = doc("markdown", *blocks)
+    assert time.perf_counter() - started < 1  # quadratic took minutes at this size
+    assert len(representation.sections) == 40_000
+    assert representation.sections[0].end == 3

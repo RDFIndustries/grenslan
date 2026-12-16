@@ -127,3 +127,20 @@ def test_utf8_is_the_default() -> None:
 def test_undecodable_text_raises(data: bytes, media_type: str) -> None:
     with pytest.raises((UnicodeDecodeError, LookupError)):
         decode(data, media_type)
+
+
+@pytest.mark.parametrize(
+    "page", [b"<head><title>x</title></head><body><p>y</p></body>", b"  <p>Hello</p>", b"<!-- c --><div/>"]
+)
+def test_declared_html_that_starts_with_markup_is_html(page: bytes) -> None:
+    assert detect(page, "text/html") == Detection("html")
+    assert detect(page, "application/xhtml+xml") == Detection("xhtml")
+
+
+@pytest.mark.parametrize("data", [b"42", b'"ok"', b"true", b"null", b"hello"])
+def test_declared_json_is_parsed_as_json_whatever_it_starts_with(data: bytes) -> None:
+    assert detect(data, "application/json") == Detection("json")
+
+
+def test_declared_xml_is_parsed_as_xml_whatever_it_starts_with() -> None:
+    assert detect(b"not markup", "application/xml") == Detection("xml")

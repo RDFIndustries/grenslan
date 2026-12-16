@@ -104,3 +104,17 @@ def test_entity_expansion_is_unsupported() -> None:
 
 def test_deep_json_is_a_limit() -> None:
     assert failure(b"[" * 500 + b"]" * 500, "application/json").code == "limit"
+
+
+def test_a_bare_scalar_declared_as_json_is_json() -> None:
+    found = document(b"42", "application/json")
+    assert (found.format, [block.text for block in found.blocks]) == ("json", ["42"])
+
+
+def test_text_declared_as_json_is_malformed() -> None:
+    assert failure(b"hello", "application/json").code == "malformed"
+
+
+def test_an_html_fragment_declared_as_html_is_html() -> None:
+    page = b"<head><title>Notes</title></head><body><article><h1>Notes</h1><p>" + b"Words of text. " * 30
+    assert document(page + b"</p></article></body>", "text/html").format == "html"
