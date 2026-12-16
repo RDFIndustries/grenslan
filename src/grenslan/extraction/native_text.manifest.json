@@ -45,6 +45,6 @@
     "CSV and TSV: the first row is taken as the header.",
     "XML: documents with a document type declaration are not processed, and paths use local names without namespaces.",
     "Find matches literal text only; regular expressions are not supported.",
-    "Read returns the text representation only."
+    "Read returns the text representation, or the whole structured document as one staged JSON resource."
   ]
 }

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import hashlib
+import importlib.metadata
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -13,10 +15,12 @@ from typing import Any
 import pytest
 from retrieval_fixtures import Cancel, limits
 
+from grenslan import __version__
 from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import validate_provider_config
 from grenslan.extraction import provider as native_text
-from grenslan.extraction.replies import Block, DocLink, Document, HostFailure, Node
+from grenslan.extraction.protocol import MAX_BLOCKS, PROTOCOL_VERSION
+from grenslan.extraction.replies import Block, DocLink, Document, HostFailure, Node, parse_reply
 from grenslan.extraction.worker import ExtractionFailed, ExtractionUnavailable, WorkerLimits
 from grenslan.network.backend import system_resolver
 from grenslan.providers.builtin import builtin_implementations, builtin_registry
@@ -27,7 +31,6 @@ from grenslan.providers.contract import (
     Inspection,
     LifecycleContext,
     Locator,
-    Processing,
     ProviderExecutionContext,
     ProviderResult,
     Range,
@@ -489,7 +492,7 @@ async def test_read_returns_passages_with_locators_and_links(monkeypatch: pytest
     assert second.locator == Locator(
         type="paragraph", paragraph=2, section="1", heading="Flow", character_range=Range(6, 32)
     )
-    assert second.processing == Processing(method="native", kind="deterministic", implementation_id="native-text")
+    assert second.processing == native_text.processing_record()
     assert [(link.original_url, link.anchor_text, link.relation, link.resolved_url) for link in read.links] == [
         ("https://example.test/std", "the standard", "unknown", None)
     ]
@@ -648,3 +651,72 @@ async def test_a_csv_with_max_items_columns_is_listed_completely(monkeypatch: py
         ("record", None, 1),
     ]
     assert result.value.coverage.complete
+
+
+class Staging(Resources):
+    """Request-local bytes that also keeps what the provider stages."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__(data)
+        self.staged: list[tuple[bytes, str]] = []
+
+    async def stage(self, chunks: AsyncIterator[bytes], media_type: str) -> StagedResource:
+        data = b"".join([chunk async for chunk in chunks])
+        self.staged.append((data, media_type))
+        return StagedResource(f"staged_{len(self.staged)}", media_type, len(data), hashlib.sha256(data).hexdigest())
+
+
+async def test_structured_read_stages_the_document(monkeypatch: pytest.MonkeyPatch) -> None:
+    given(monkeypatch, MARKDOWN)
+    staging = Staging(b"# Flow")
+    result = await create().read(run_read(representation="structured"), execution(staging))
+    assert result.outcome == "completed"
+    assert result.value is not None
+    (passage,) = result.value.passages
+    assert passage.locator == Locator(type="whole")
+    assert passage.processing == native_text.processing_record()
+    assert passage.text is None
+    ((data, media_type),) = staging.staged
+    assert media_type == "application/json"
+    assert passage.staged == StagedResource("staged_1", "application/json", len(data), hashlib.sha256(data).hexdigest())
+    assert parse_reply(data, max_items=MAX_BLOCKS) == MARKDOWN
+    assert result.value.coverage.complete
+
+
+async def test_structured_read_of_a_truncated_document_is_partial(monkeypatch: pytest.MonkeyPatch) -> None:
+    given(monkeypatch, dataclasses.replace(MARKDOWN, truncated=True))
+    staging = Staging(b"# Flow")
+    result = await create().read(run_read(representation="structured"), execution(staging))
+    assert result.outcome == "partial"
+    assert [issue.code for issue in result.issues] == ["resource_limit"]
+    assert result.value is not None
+    assert len(staging.staged) == 1
+
+
+@pytest.mark.parametrize(
+    "request_fields",
+    [
+        {"selection": Selection(heading="Flow")},
+        {"continuation": "cont_1"},
+        {"max_chars": 10},
+    ],
+)
+async def test_structured_read_refuses_a_selection(
+    monkeypatch: pytest.MonkeyPatch, request_fields: dict[str, Any]
+) -> None:
+    worker = given(monkeypatch, MARKDOWN)
+    staging = Staging(b"# Flow")
+    result = await create().read(run_read(representation="structured", **request_fields), execution(staging))
+    assert (result.outcome, [issue.code for issue in result.issues]) == ("failed", ["invalid_request"])
+    assert worker.calls == []
+    assert staging.staged == []
+
+
+def test_processing_names_the_parser_versions() -> None:
+    record = native_text.processing_record()
+    assert (record.method, record.kind, record.implementation_id) == ("native", "deterministic", "native-text")
+    named = dict(record.material_configuration)
+    assert named["implementation_version"] == __version__
+    assert named["protocol"] == PROTOCOL_VERSION
+    for distribution in ("trafilatura", "lxml", "markdown-it-py", "defusedxml"):
+        assert named[distribution] == importlib.metadata.version(distribution)

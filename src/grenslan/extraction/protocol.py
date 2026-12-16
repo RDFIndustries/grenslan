@@ -17,7 +17,7 @@ import struct
 from collections.abc import Mapping
 from typing import BinaryIO, Literal
 
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 METADATA_CHARS = 2048
 COLUMN_CHARS = 1024
 LINK_TEXT_CHARS = 1024
@@ -25,7 +25,7 @@ MESSAGE_CHARS = 512
 MAX_BLOCK_CHARS = 65536
 MAX_BLOCKS = 1 << 18
 PATH_CHARS = 4096
-METADATA_FIELDS = ("title", "author", "date", "language", "site_name", "description")
+METADATA_FIELDS = ("title", "author", "date", "language", "site_name", "description", "canonical_url")
 FAILURE_CODES = ("malformed", "unsupported", "limit")
 FORMATS = ("html", "xhtml", "text", "markdown", "json", "xml", "csv", "tsv")
 BLOCK_KINDS = (

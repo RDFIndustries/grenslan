@@ -23,15 +23,18 @@ as an operation, with incomplete coverage naming where the rest starts.
 from __future__ import annotations
 
 import asyncio
+import functools
+import importlib.metadata
 import math
 import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 from grenslan import __version__
 from grenslan.extraction.detect import declared_format
-from grenslan.extraction.protocol import FORMATS
-from grenslan.extraction.replies import Document, HostFailure
+from grenslan.extraction.protocol import FORMATS, PROTOCOL_VERSION
+from grenslan.extraction.replies import Document, HostFailure, document_bytes
 from grenslan.extraction.representation import Representation, Scope, SelectionError
 from grenslan.extraction.worker import (
     ExtractionFailed,
@@ -83,10 +86,32 @@ KNOWN_LIMITATIONS = (
     "CSV and TSV: the first row is taken as the header.",
     "XML: documents with a document type declaration are not processed, and paths use local names without namespaces.",
     "Find matches literal text only, with a query of at most 1,000 characters; regular expressions are not supported.",
-    "Read returns the text representation only.",
+    "Read returns the text representation, or the whole structured document as one staged JSON resource.",
 )
 SETTINGS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": False}
-PROCESSING = Processing(method="native", kind="deterministic", implementation_id=IMPLEMENTATION_ID)
+# The parsing libraries whose versions decide what a capture's representation holds.
+_PARSERS = ("trafilatura", "lxml", "markdown-it-py", "defusedxml")
+
+
+@functools.cache
+def processing_record() -> Processing:
+    """How this processor makes representations: its own version, its protocol's and its parsers'.
+
+    The worker runs from the same installation as the service, so these are the versions it parses with. A
+    representation made under any other record is a different representation.
+    """
+    versions: tuple[tuple[str, str | int], ...] = (
+        ("implementation_version", __version__),
+        ("protocol", PROTOCOL_VERSION),
+        *((name, importlib.metadata.version(name)) for name in _PARSERS),
+    )
+    return Processing(
+        method="native", kind="deterministic", implementation_id=IMPLEMENTATION_ID, material_configuration=versions
+    )
+
+
+PROCESSING = processing_record()
+STRUCTURED_MEDIA_TYPE = "application/json"
 
 _HOST_FAILURES: dict[str, IssueCode] = {
     "malformed": "extraction_failed",
@@ -106,6 +131,10 @@ _NOTHING = "The selection matches nothing in the content."
 _SAME_FORMAT = frozenset({"html", "xhtml"})
 # Case-insensitive matching costs time in proportion to the query's length at every position, so the query is bounded.
 MAX_QUERY_CHARS = 1000
+
+
+async def _once(data: bytes) -> AsyncIterator[bytes]:
+    yield data
 
 
 def worker_limits(limits: Limits) -> WorkerLimits:
@@ -296,8 +325,12 @@ class NativeTextProvider:
         return _inspection(Representation.of(parsed), request.resource.media_type, context.limits.max_items)
 
     async def read(self, request: ReadRequest, context: ProviderExecutionContext) -> ProviderResult[ReadResult]:
+        if request.representation == "structured":
+            return await self._structured(request, context)
         if request.representation != "text":
-            return _failed("failed", "unsupported_capability", "this processor reads the text representation only")
+            return _failed(
+                "failed", "unsupported_capability", "this processor reads the text and structured representations only"
+            )
         if request.content.continuation is not None:
             return _failed(
                 "failed", "unsupported_capability", "this processor resumes a read by character_range, not continuation"
@@ -372,6 +405,34 @@ class NativeTextProvider:
                 for item in found
             ),
             coverage=_coverage(scope, following, parsed, request.content.resource.media_type),
+        )
+        return _finished(result, parsed)
+
+    async def _structured(self, request: ReadRequest, context: ProviderExecutionContext) -> ProviderResult[ReadResult]:
+        """The whole validated document, staged as canonical JSON: the structured representation."""
+        content = request.content
+        if content.selection is not None or content.continuation is not None or request.max_chars is not None:
+            return _failed(
+                "failed", "invalid_request", "the structured representation is read whole, without a selection or bound"
+            )
+        parsed = await self._parse(content, context)
+        if isinstance(parsed, ProviderResult):
+            return parsed
+        try:
+            staged = await context.resources.stage(_once(document_bytes(parsed)), STRUCTURED_MEDIA_TYPE)
+        except Exception as error:  # noqa: BLE001 - any failure of the request's own staging is a result
+            return _failed(
+                "failed",
+                "resource_limit",
+                f"the structured representation could not be staged ({type(error).__name__})",
+            )
+        result = ReadResult(
+            passages=(Passage(locator=Locator(type="whole"), processing=PROCESSING, staged=staged),),
+            coverage=Coverage(
+                complete=not parsed.truncated,
+                inspected=(Locator(type="whole"),),
+                description=_description(_TRUNCATED if parsed.truncated else None),
+            ),
         )
         return _finished(result, parsed)
 

@@ -27,6 +27,8 @@ _METADATA = {
     "language": "language",
     "sitename": "site_name",
     "description": "description",
+    # The page's own <link rel="canonical"> or og:url: a claim the page makes, never resolved or followed.
+    "url": "canonical_url",
 }
 _PARSER = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
 _KINDS = {"p": "paragraph", "quote": "quote", "code": "code"}
