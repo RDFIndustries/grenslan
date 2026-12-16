@@ -225,3 +225,11 @@ def test_a_page_whose_bytes_contradict_its_declared_charset_is_extracted(body: b
     found = document(page)
     assert found.metadata["title"] == "Menu"
     assert sum(len(block.text) for block in found.blocks if block.kind == "paragraph") > 100
+
+
+def test_canonical_url_is_reported() -> None:
+    page = (
+        b'<html><head><title>T</title><link rel="canonical" href="https://origin.example/story"></head>'
+        b"<body><article><p>" + b"Words of the story. " * 20 + b"</p></article></body></html>"
+    )
+    assert document(page).metadata["canonical_url"] == "https://origin.example/story"

@@ -244,6 +244,37 @@ def _strings(value: object) -> list[str]:
     return []
 
 
+def document_bytes(document: Document) -> bytes:
+    """``document`` as a worker's reply would carry it, in canonical JSON: sorted keys, no spaces, UTF-8.
+
+    ``parse_reply`` accepts these bytes and gives back an equal document, so a stored document is checked by
+    the same validator as a worker's reply.
+    """
+    blocks: list[dict[str, object]] = []
+    for block in document.blocks:
+        item: dict[str, object] = {"kind": block.kind, "text": block.text}
+        if block.level is not None:
+            item["level"] = block.level
+        if block.path is not None:
+            item["path"] = block.path
+        if block.record is not None:
+            item["record"] = block.record
+        blocks.append(item)
+    value = {
+        "protocol": PROTOCOL_VERSION,
+        "status": "ok",
+        "format": document.format,
+        "metadata": dict(document.metadata),
+        "blocks": blocks,
+        "links": [{"url": link.url, "text": link.text, "block": link.block} for link in document.links],
+        "nodes": [{"path": node.path, "type": node.type, "count": node.count} for node in document.nodes],
+        "columns": list(document.columns),
+        "truncated": document.truncated,
+        "listing_truncated": document.listing_truncated,
+    }
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
 def parse_reply(raw: bytes, *, max_items: int) -> Document | HostFailure:
     """Check a worker's reply and build the service's values from it; raises ``ProtocolViolation``."""
     try:
