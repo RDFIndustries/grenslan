@@ -87,6 +87,7 @@ KNOWN_LIMITATIONS = (
     "XML: documents with a document type declaration are not processed, and paths use local names without namespaces.",
     "Find matches literal text only, with a query of at most 1,000 characters; regular expressions are not supported.",
     "Read returns the text representation, or the whole structured document as one staged JSON resource.",
+    "A page's declared canonical URL is reported only in the structured representation, as the page's claim.",
 )
 SETTINGS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": False}
 # The parsing libraries whose versions decide what a capture's representation holds.

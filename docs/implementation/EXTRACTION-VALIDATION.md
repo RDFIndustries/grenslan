@@ -148,3 +148,68 @@ The formats other than HTML import no Trafilatura, so they cost little more than
 - A Markdown document that reaches the 64-level nesting limit is marked truncated even if nothing deeper was left out.
 - Regular-expression find is not offered: no engine was validated against pathological patterns.
 
+## 4. Derived representations and provenance (E03)
+
+### 4.1 What was built
+
+- **Derived records in the artifact store** (`service/artifacts.py`, TC-035, TC-051, AD-391). `publish_derived` keeps a `text` or `structured` representation of one of the caller's own live originals. The record has:
+  - `parent_artifact_ids` naming the original;
+  - the public `processing` record;
+  - the original's `source_id`, `capture_id` and expiry.
+
+  It ends when its original ends:
+  - released or expired as the original was;
+  - unavailable when the original's bytes were found corrupt or missing;
+  - removed with it on revocation;
+  - shortened with it after delivery.
+
+  Identical bytes of derived records within one application are stored once. An original's bytes are never shared with a derived record, and nothing is shared across applications.
+- **The structured representation from the provider.** `native-text` answers `read(representation="structured")` by staging the whole validated document as canonical JSON (`replies.document_bytes`): sorted keys, no spaces, UTF-8. The worker-reply validator accepts these bytes unchanged.
+- **The processing record** names the method (`native`), kind (`deterministic`), provider instance and time. Its `material_configuration` names the Grenslan version, the worker protocol version (now 3) and the Trafilatura, lxml, markdown-it-py and defusedxml versions.
+- **Derivations** (`service/representations.py`).
+  - **First use:** the first use of an original asks the first eligible `content.read` provider for the structured representation. The provider runs under the instance's own limits, not the caller's, so every caller gets the same representation; the caller's deadline and cancellation still apply. The service validates the result, then publishes `structured` (`application/json`) and `text` (`text/plain`, UTF-8).
+  - **Later uses:** these deliver the stored structured artifact, digest-checked, validate it again and rebuild the representation without parsing. A mismatch is `integrity_error`, never a re-parse. A text artifact released on its own is published again from the stored document.
+  - **What the provider can touch:** only the original being derived, and request-local staging.
+  - **Failure cases:**
+    - Concurrent first uses of one original derive once.
+    - A full store is a retryable `resource_limit`, and the original stays deliverable.
+    - A stored representation is never given to a provider as input.
+- **Canonical URL.** The worker reports a page's declared canonical URL (`<link rel="canonical">` or `og:url`) as `canonical_url` in the structured document's metadata: the page's own claim, never resolved or followed. The public `Metadata` schema is closed, so it appears only there.
+
+### 4.2 Fixtures and outcomes
+
+| Case | Outcome | Test |
+|---|---|---|
+| Same URL observed twice | One `source_id`, two `capture_id`s and two sets of derived artifacts | `tests/integration/extraction/test_provenance_through_the_worker.py` |
+| Identical bytes at two URLs | Same `sha256`; distinct `source_id`, `capture_id` and `artifact_id`, for the originals and their text | same |
+| Same text in different bytes | Original digests differ, `text` digests match, identities distinct | same |
+| Redirect | `requested_url` and `final_url` both in the capture; the source follows the final URL | same |
+| Declared canonical URL | Kept in the structured document only, as the page's claim | same |
+| Agreement | No key in any descriptor, capture or document names corroboration, agreement or confirmation | same |
+| Capture facts on results | http (`live`, `hit`, `revalidated`) and browser captures: requested and final URL, time, method, the original's media type and cache status, valid against `Capture` | same |
+| Search snippets | A discovery result carries its snippet and no capture; a retrieved item carries its capture and no snippet | `tests/unit/service/test_search_retrieval.py::test_a_search_snippet_is_not_a_capture` |
+| Stable locators | A found locator resolves to the same text after a later use, on HTML, Markdown, CSV and JSON goldens; the stored text equals the representation's text | `tests/integration/extraction/test_derived_through_the_worker.py` |
+| Store lifecycle | Lineage, shared capture and expiry, ending with the parent each way, shared bytes, refusals | `tests/unit/service/test_derived_artifacts.py` (17) |
+| Derivation | First use, reuse, concurrency, integrity, provider failure, full store, invalid staged bytes, parent released mid-derivation, other owner, operator limits, the resource guard | `tests/unit/service/test_representations.py` (15) |
+
+### 4.3 Measurements
+
+The golden fixtures, through the real worker on the WSL2 evidence host, median of 5 runs. "First use" includes the worker, validation and both publishes; "reuse" includes the digest-checked read, validation and rebuild.
+
+| Fixture | First use | Reuse |
+|---|---|---|
+| golden-article.html | 0.304 s | 1.3 ms |
+| golden.md | 0.162 s | 1.0 ms |
+| golden.txt | 0.139 s | 0.7 ms |
+| golden.csv | 0.142 s | 0.9 ms |
+| golden.tsv | 0.142 s | 0.7 ms |
+| golden.json | 0.138 s | 1.0 ms |
+| golden.xml | 0.141 s | 1.2 ms |
+
+### 4.4 Limitations
+
+- Representations are derived on first use only; `web_open` does not derive them.
+- A declared canonical URL is reported only in the structured artifact; the public metadata has no field for it.
+- Same text in different bytes is visible only by comparing `text` digests; no similarity or near-duplicate analysis is done.
+- Reuse is found by the processing record the provider last reported in this process; artifacts do not survive a restart.
+
