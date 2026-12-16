@@ -162,3 +162,12 @@ def test_duplicate_json_keys_are_all_kept() -> None:
     ]
     assert document.nodes == (Node("", "object", 3), Node("/b", "object", 2))
     assert not document.truncated
+
+
+def test_attributes_of_one_local_name_get_positions() -> None:
+    document = xml_document(b'<r xmlns:a="urn:a" xmlns:b="urn:b"><x a:id="1" b:id="2" k="3"/></r>')
+    assert [(block.path, block.text) for block in document.blocks] == [
+        ("/r[1]/x[1]/@id[1]", "1"),
+        ("/r[1]/x[1]/@id[2]", "2"),
+        ("/r[1]/x[1]/@k", "3"),
+    ]

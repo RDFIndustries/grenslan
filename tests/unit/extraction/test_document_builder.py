@@ -86,13 +86,11 @@ def test_links_nodes_and_columns_beyond_max_items_mark_the_listing() -> None:
         assert len(document.links) + len(document.nodes) + len(document.columns) == 3
 
 
-def test_an_overlong_url_or_path_is_left_out_and_marked() -> None:
+def test_an_overlong_path_is_left_out_and_marked() -> None:
     built = builder()
     built.add("paragraph", "p")
-    built.link("https://e.test/" + "a" * 9000, "long")
     built.add("value", "1", path="/" + "k" * 5000)
     document = parsed(built)
-    assert document.links == ()
     assert len(document.blocks) == 1
     assert document.truncated
 
@@ -124,3 +122,31 @@ def test_a_builder_reply_always_parses() -> None:
             if generator.random() < 0.3:
                 built.link("https://e.test/" + text.strip()[:5], text)
         parsed(built, max_items=5)
+
+
+def test_a_small_output_limit_still_carries_blocks() -> None:
+    built = builder(output_bytes=16_384)
+    built.metadata(title="T" * 2048)
+    assert built.add("paragraph", "p" * 1000)
+    raw = json.dumps(built.reply(), ensure_ascii=False).encode()
+    assert len(raw) <= 16_384
+    assert parsed(built).blocks
+
+
+def test_metadata_counts_against_the_output_limit() -> None:
+    built = builder(output_bytes=4096)
+    built.metadata(title="é" * 2048, description="漢" * 2048)
+    while built.add("paragraph", "x" * 100):
+        pass
+    assert len(json.dumps(built.reply(), ensure_ascii=False).encode()) <= 4096
+    assert parsed(built).truncated
+
+
+def test_an_overlong_url_is_a_listing_cut_not_lost_content() -> None:
+    built = builder()
+    built.add("paragraph", "p")
+    built.link("https://e.test/" + "a" * 9000, "long")
+    document = parsed(built)
+    assert document.links == ()
+    assert document.listing_truncated
+    assert not document.truncated

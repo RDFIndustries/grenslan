@@ -93,10 +93,10 @@ def _document(header: dict[str, object], body: bytes) -> dict[str, object]:
         return builder.reply()
 
     if format == "json" and requested is None and declared_format(media_type) != "json":
-        # A JSON start is only a candidate: content that does not parse is text.
+        # A JSON start is only a candidate: content that does not parse, or nests too deeply to, is text.
         try:
             return parsed("json")
-        except Malformed:
+        except Malformed, LimitExceeded:
             declared = declared_format(media_type)
             return parsed(declared if declared in ("markdown", "csv", "tsv") else "text")
     return parsed(format)

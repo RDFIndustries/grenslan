@@ -6,7 +6,8 @@ once the reply would pass the output limit, and records every such loss in
 the reply's ``truncated`` flag, so that a well-behaved worker never sends a
 reply the service would refuse and never hides that something was left out:
 ``truncated`` when content was lost, ``listing_truncated`` when links,
-nodes or columns stopped at the item limit.
+nodes or columns stopped at the item limit or a link's URL was too long to
+list.
 Runs only inside the parser worker.
 """
 
@@ -30,9 +31,8 @@ from grenslan.search.urls import MAX_URL_CHARS
 # The characters the service refuses in a reply (grenslan.extraction.replies), replaced here instead.
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff\u202a-\u202e\u2066-\u2069]")
 _SPACE = re.compile(r"\s+")
-# Room left for the reply's fixed fields and its metadata: six values of up to 2,048 characters of up to four
-# bytes each, with their names.
-_RESERVED_BYTES = 65536
+# Room left for the reply's fixed fields; metadata, blocks, links, nodes and columns are charged as they are added.
+_RESERVED_BYTES = 512
 
 
 class ParseProblem(Exception):
@@ -96,7 +96,7 @@ class DocumentBuilder:
 
     def metadata(self, **fields: str | None) -> None:
         for name, value in fields.items():
-            if text := self._cut(value, METADATA_CHARS):
+            if (text := self._cut(value, METADATA_CHARS)) and self._spend({name: text}):
                 self._metadata[name] = text
 
     def add(
@@ -145,10 +145,7 @@ class DocumentBuilder:
         target = clean(url)
         if not self._blocks or not target:
             return
-        if len(target) > MAX_URL_CHARS:
-            self.truncated = True
-            return
-        if len(self._links) >= self._max_items:
+        if len(target) > MAX_URL_CHARS or len(self._links) >= self._max_items:
             self.listing_truncated = True
             return
         link = {"url": target, "text": self._cut(text, LINK_TEXT_CHARS), "block": len(self._blocks)}

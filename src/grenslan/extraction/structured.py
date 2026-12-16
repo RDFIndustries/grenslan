@@ -12,7 +12,8 @@ element's attributes, then its own text (its text and its children's tails),
 become blocks; paths are restricted element paths of local names with
 one-based positions among same-named siblings, such as
 ``/feed[1]/entry[2]/@id``. Namespace URIs and prefixes are not part of a
-path.
+path; attributes of one element that share a local name get one-based
+positions too (``@id[2]``).
 
 In both formats nesting deeper than the request's ``max_recursion`` is a
 limit, not a parse.
@@ -46,7 +47,7 @@ def extract_json(text: str, builder: DocumentBuilder, max_depth: int) -> None:
     try:
         value = json.loads(text, object_pairs_hook=_Members)
     except RecursionError as error:
-        raise _too_deep(max_depth) from error
+        raise LimitExceeded("the content nests deeper than the parser can follow") from error
     except ValueError as error:
         raise Malformed("the content is not valid JSON") from error
     if not isinstance(value, list):
@@ -82,8 +83,12 @@ def extract_xml(data: bytes, builder: DocumentBuilder, max_depth: int) -> None:
         path, element, depth = pending.pop()
         if depth > max_depth:
             raise _too_deep(max_depth)
-        for name, value in element.attrib.items():
-            if not builder.add("attribute", value, path=f"{path}/@{_local(name)}"):
+        locals_ = [_local(name) for name in element.attrib]
+        seen: dict[str, int] = {}
+        for local, value in zip(locals_, element.attrib.values(), strict=True):
+            seen[local] = seen.get(local, 0) + 1
+            position = f"[{seen[local]}]" if locals_.count(local) > 1 else ""
+            if not builder.add("attribute", value, path=f"{path}/@{local}{position}"):
                 return
         own = clean("".join([element.text or "", *(child.tail or "" for child in element)]))
         if not builder.add("element", own, path=path):

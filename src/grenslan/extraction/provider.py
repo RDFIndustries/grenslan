@@ -124,6 +124,23 @@ def _failed(outcome: Outcome, code: IssueCode, message: str) -> ProviderResult[A
     return ProviderResult(outcome=outcome, value=None, issues=(Issue(code=code, message=message[:1000]),))
 
 
+# The longest media type passed to the worker, as its type, subtype and charset.
+MAX_MEDIA_TYPE_CHARS = 255
+
+
+def _worker_media_type(media_type: str) -> str | None:
+    """The media type's essence and charset, the only parts detection uses; None if longer than the bound."""
+    essence, *parameters = media_type.split(";")
+    kept = [essence.strip().lower()]
+    for parameter in parameters:
+        name, _, value = parameter.partition("=")
+        if name.strip().lower() == "charset":
+            kept.append(f"charset={value.strip()}")
+            break
+    reduced = "; ".join(kept)
+    return reduced if len(reduced) <= MAX_MEDIA_TYPE_CHARS else None
+
+
 def _mismatch(document: Document, media_type: str) -> str | None:
     declared = declared_format(media_type)
     if declared is None or declared == document.format or {declared, document.format} <= _SAME_FORMAT:
@@ -144,7 +161,8 @@ def _finished(value: Any, document: Document) -> ProviderResult[Any]:
     return ProviderResult(outcome="completed", value=value)
 
 
-def _structure(representation: Representation) -> list[StructureNode]:
+def _structure(representation: Representation) -> tuple[list[StructureNode], tuple[StructureNode, ...]]:
+    """The listed structure, bounded by max_items, and the counts that summarize it, which are always given."""
     document = representation.document
     nodes = [
         StructureNode(type="heading", locator=_section_locator(section.id, section.heading), label=section.heading)
@@ -172,10 +190,11 @@ def _structure(representation: Representation) -> list[StructureNode]:
     if document.format in ("csv", "tsv"):
         nodes += [StructureNode(type="column", locator=Locator(type="whole"), label=name) for name in document.columns]
         records = sum(1 for block in representation.blocks if block.kind == "record")
-        nodes.append(StructureNode(type="record", locator=Locator(type="whole"), count=records))
+        return nodes, (StructureNode(type="record", locator=Locator(type="whole"), count=records),)
     if document.format == "text":
-        nodes.append(StructureNode(type="paragraph", locator=Locator(type="whole"), count=len(representation.blocks)))
-    return nodes
+        count = len(representation.blocks)
+        return nodes, (StructureNode(type="paragraph", locator=Locator(type="whole"), count=count),)
+    return nodes, ()
 
 
 def _section_locator(section: str, heading: str) -> Locator:
@@ -184,7 +203,7 @@ def _section_locator(section: str, heading: str) -> Locator:
 
 def _inspection(representation: Representation, media_type: str, max_items: int) -> ProviderResult[Inspection]:
     document = representation.document
-    structure = _structure(representation)
+    structure, summary = _structure(representation)
     listing_cut = document.listing_truncated or len(structure) > max_items
     metadata = document.metadata
     inspection = Inspection(
@@ -211,7 +230,7 @@ def _inspection(representation: Representation, media_type: str, max_items: int)
                 _mismatch(document, media_type),
             ),
         ),
-        structure=tuple(structure[:max_items]),
+        structure=tuple(structure[:max_items]) + summary,
     )
     if document.truncated or listing_cut:
         message = _TRUNCATED if document.truncated else _LISTING
@@ -373,11 +392,16 @@ class NativeTextProvider:
             return _failed(
                 "failed", "internal_error", f"the captured content could not be read ({type(error).__name__})"
             )
+        media_type = _worker_media_type(request.resource.media_type)
+        if media_type is None:
+            return _failed(
+                "failed", "invalid_request", f"the declared media type is longer than {MAX_MEDIA_TYPE_CHARS} characters"
+            )
         try:
             await self._take_slot(context)
             try:
                 reply = await run_extraction(
-                    request.resource.media_type,
+                    media_type,
                     request.resource.format,
                     bytes(body),
                     limits=limits,

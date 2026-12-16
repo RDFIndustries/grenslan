@@ -118,3 +118,15 @@ def test_text_declared_as_json_is_malformed() -> None:
 def test_an_html_fragment_declared_as_html_is_html() -> None:
     page = b"<head><title>Notes</title></head><body><article><h1>Notes</h1><p>" + b"Words of text. " * 30
     assert document(page + b"</p></article></body>", "text/html").format == "html"
+
+
+def test_json_looking_text_deeper_than_the_parser_follows_is_text() -> None:
+    body = b"[" * 200_000 + b" a run of brackets"
+    found = document(body, "text/plain")
+    assert found.format == "text"
+
+
+def test_declared_json_deeper_than_the_parser_follows_is_a_limit_that_says_so() -> None:
+    reported = failure(b"[" * 200_000 + b"]" * 200_000, "application/json", max_recursion=1_000_000)
+    assert reported.code == "limit"
+    assert "deeper than the parser can follow" in reported.message

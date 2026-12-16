@@ -2,9 +2,10 @@
 
 Plain text is split into paragraphs at blank lines; a paragraph longer than a
 block holds continues in the next block. CSV and TSV are read with the
-standard library's ``csv`` in strict mode: the first row is the header and
-gives the columns, each later row is a record numbered from one, and cells
-are joined with tabs. Rows of different lengths are kept as they are.
+standard library's ``csv`` in strict mode, TSV without quoting: the first
+row that is not blank is the header and gives the columns, each later row
+that is not blank is a record numbered from one, and cells are joined with
+tabs. Rows of different lengths are kept as they are.
 """
 
 from __future__ import annotations
@@ -31,16 +32,23 @@ def extract_text(text: str, builder: DocumentBuilder) -> None:
 def extract_delimited(text: str, builder: DocumentBuilder, delimiter: str) -> None:
     # A field longer than the whole reply could hold is cut by the reader, not read into memory first.
     csv.field_size_limit(max(1, builder.budget))
-    rows = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+    # TSV has no quoting: a quotation mark is part of its cell.
+    source = io.StringIO(text, newline="")
+    if delimiter == ",":
+        rows = csv.reader(source, delimiter=delimiter, strict=True)
+    else:
+        rows = csv.reader(source, delimiter=delimiter, strict=True, quoting=csv.QUOTE_NONE)
+    record = 0
     try:
-        for number, row in enumerate(rows):
-            if number == 0:
+        for row in rows:
+            if not row:
+                continue
+            if record == 0:
                 builder.columns(row)
                 added = builder.add("header", "\t".join(row))
-            elif row:
-                added = builder.add("record", "\t".join(row), record=number)
             else:
-                continue
+                added = builder.add("record", "\t".join(row), record=record)
+            record += 1
             if not added:
                 return
     except csv.Error as error:

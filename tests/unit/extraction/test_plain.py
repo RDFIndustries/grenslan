@@ -92,9 +92,9 @@ def test_quoted_newlines_and_ragged_rows_are_records() -> None:
     )
 
 
-def test_blank_rows_are_skipped_but_counted() -> None:
+def test_blank_rows_are_skipped() -> None:
     document = delimited("a\n1\n\n3\n")
-    assert [(block.text, block.record) for block in document.blocks[1:]] == [("1", 1), ("3", 3)]
+    assert [(block.text, block.record) for block in document.blocks[1:]] == [("1", 1), ("3", 2)]
 
 
 @pytest.mark.parametrize("text", ['a,b\n1,"unterminated\n', 'a,b\n1,"quoted"trailing\n'])
@@ -113,3 +113,18 @@ def test_an_empty_file_has_no_blocks() -> None:
     document = delimited("")
     assert document.blocks == ()
     assert document.columns == ()
+
+
+def test_records_are_numbered_without_blank_lines() -> None:
+    document = delimited("\nh1,h2\n\na,b\n\n\nc,d\n")
+    assert document.columns == ("h1", "h2")
+    assert [(block.kind, block.record) for block in document.blocks] == [
+        ("header", None),
+        ("record", 1),
+        ("record", 2),
+    ]
+
+
+def test_tsv_has_no_quoting() -> None:
+    document = delimited('h1\th2\n"quoted start\tb\nc\t"d"\n', "\t")
+    assert [block.text for block in document.blocks[1:]] == ['"quoted start\tb', 'c\t"d"']

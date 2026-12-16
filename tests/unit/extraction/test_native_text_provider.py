@@ -616,3 +616,35 @@ async def test_a_query_longer_than_the_bound_is_invalid(monkeypatch: pytest.Monk
     result = await create().find(run_find("a" * (native_text.MAX_QUERY_CHARS + 1)), execution(Resources(b"# Flow")))
     assert (result.outcome, [issue.code for issue in result.issues]) == ("failed", ["invalid_request"])
     assert worker.calls == []
+
+
+async def test_a_long_media_type_is_cut_to_its_type_and_charset(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = given(monkeypatch, MARKDOWN)
+    media_type = "text/markdown; charset=utf-8; " + "; ".join(f"p{n}=v" for n in range(2000))
+    await create().inspect(content(media_type=media_type), execution(Resources(b"# Flow")))
+    assert [call[0] for call in worker.calls] == ["text/markdown; charset=utf-8"]
+
+
+async def test_an_overlong_media_type_is_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = given(monkeypatch, MARKDOWN)
+    result = await create().inspect(content(media_type="text/" + "x" * 2000), execution(Resources(b"# Flow")))
+    assert (result.outcome, [issue.code for issue in result.issues]) == ("failed", ["invalid_request"])
+    assert worker.calls == []
+
+
+async def test_a_csv_with_max_items_columns_is_listed_completely(monkeypatch: pytest.MonkeyPatch) -> None:
+    names = tuple(f"c{n}" for n in range(3))
+    document = Document(
+        "csv", {}, (Block("header", "\t".join(names)), Block("record", "1\t2\t3", record=1)), (), (), names, False
+    )
+    given(monkeypatch, document)
+    result = await create().inspect(content(b"c", "text/csv"), execution(Resources(b"c"), max_items=3))
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert [(n.type, n.label, n.count) for n in result.value.structure] == [
+        ("column", "c0", None),
+        ("column", "c1", None),
+        ("column", "c2", None),
+        ("record", None, 1),
+    ]
+    assert result.value.coverage.complete
