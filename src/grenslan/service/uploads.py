@@ -174,7 +174,9 @@ _UNCONFINED = _issue(
 _TOO_LARGE = _issue(IssueCode.RESOURCE_LIMIT, "the upload is larger than the service accepts")
 _UNSUPPORTED = _issue(IssueCode.UNSUPPORTED_CAPABILITY, "the upload is not in a supported format")
 _UNDETECTED = _issue(IssueCode.RESOURCE_LIMIT, "the upload's format could not be detected within the detection limits")
+_CANCELLED = _issue(IssueCode.CANCELED, "the upload was cancelled before it was kept")
 _STATUS = {
+    IssueCode.CANCELED: 503,
     IssueCode.RESOURCE_LIMIT: 413,
     IssueCode.UNSUPPORTED_CAPABILITY: 415,
     IssueCode.ARTIFACT_UNAVAILABLE: 403,
@@ -231,6 +233,8 @@ class Uploads:
             detected = await self._detect(staged, declared, invocation)
             if isinstance(detected, Issue):
                 return self._failed(invocation, detected)
+            if invocation.cancellation.requested():
+                return self._failed(invocation, _CANCELLED)
             media_type = declared if detected in _LABEL_FORMATS else _MEDIA_TYPES[detected]
             capture = self.store.open_supplied_capture(
                 invocation.context,
@@ -273,7 +277,7 @@ class Uploads:
             return _UNCONFINED
         except ExtractionFailed as error:
             if error.code == "cancelled":
-                raise anyio.get_cancelled_exc_class() from error
+                return _CANCELLED
             return _UNDETECTED if error.code in ("timeout", "resource_limit") else _UNSUPPORTED
         if isinstance(reply, HostFailure):
             return _UNDETECTED if reply.code == "limit" else _UNSUPPORTED

@@ -20,6 +20,7 @@ import math
 import os
 import signal
 import ssl
+import time
 from collections.abc import Callable, Coroutine, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -88,9 +89,10 @@ from grenslan.service.continuations import ContinuationStore
 from grenslan.service.dispatch import ToolDispatcher, ToolHandler
 from grenslan.service.operation_tools import OperationCancelHandler, OperationResultsHandler, OperationStatusHandler
 from grenslan.service.operations import OperationStore
-from grenslan.service.profiles import AUTHENTICATE_PERMISSION
+from grenslan.service.profiles import AUTHENTICATE_PERMISSION, UPLOAD_PERMISSION
 from grenslan.service.representations import Derivations
 from grenslan.service.retrieval_cache import build_retrieval_cache
+from grenslan.service.uploads import Uploads, UploadSettings
 from grenslan.service.web_inspect import (
     Inspection,
     WebFindHandler,
@@ -102,6 +104,8 @@ from grenslan.service.web_open import WebOpenHandler
 from grenslan.service.web_traverse import WebTraverseHandler
 
 DEFAULT_SERVICE_CONFIG = Path("/etc/grenslan/service.yaml")
+_PROBE_SECONDS = 30.0
+"""How long the upload detection worker's confinement probe may take at startup."""
 DEFAULT_PROVIDER_CONFIG = Path("/etc/grenslan/providers.yaml")
 # Every implemented tool and the provider capabilities it needs; capabilities_get reports from this.
 TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
@@ -267,6 +271,8 @@ async def run_service(
             )
             if on_artifacts is not None:
                 on_artifacts(artifacts)
+            uploads = Uploads(artifacts, UploadSettings.from_service(service.data))
+            await uploads.initialize(time.monotonic() + _PROBE_SECONDS)
             session_limits = browser_limits(validated.providers)
             sessions = BrowserSessionStore(
                 providers,
@@ -397,6 +403,8 @@ async def run_service(
                 mcp_read_bytes=int(limits["max_output_bytes"]),
                 mcp_read_deadline_seconds=int(limits["timeout_ms"]) / 1000,
                 sessions=sessions,
+                uploads=uploads,
+                may_upload=lambda c: policy.permits(c, UPLOAD_PERMISSION) and UPLOAD_PERMISSION in profile,
             )
             loop = asyncio.get_running_loop()
             server = _DrainingServer(

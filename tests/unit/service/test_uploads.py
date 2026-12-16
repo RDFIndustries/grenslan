@@ -245,3 +245,17 @@ def test_upload_is_a_permission_not_a_tool() -> None:
     assert UPLOAD_PERMISSION in PROFILES["advanced"]
     assert UPLOAD_PERMISSION in PROFILES["full"]
     assert UPLOAD_PERMISSION not in PROFILES["technical"]
+
+
+async def test_an_upload_cancelled_before_it_is_kept_leaves_nothing(harness: Harness) -> None:
+    from grenslan.service.execution import CancelReason
+
+    class Cancelling(Detector):
+        async def __call__(self, data: bytes, media_type: str, **kwargs: Any) -> Detected | HostFailure:
+            kwargs["cancellation"].cancel(CancelReason.DISCONNECTED)
+            return Detected("csv")
+
+    answer = await ingest(uploads(harness, Cancelling(Detected("csv"))))
+    assert issue_codes(answer) == ["cancelled"]
+    assert stored(harness) == []
+    assert harness.budget.used == 0

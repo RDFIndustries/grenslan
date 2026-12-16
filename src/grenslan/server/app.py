@@ -9,9 +9,9 @@ the common dispatcher. If the credential is revoked or changed while its work
 runs, the work is canceled.
 
 ``GET /api/v1/artifacts/{artifact_id}`` streams a retained artifact's exact
-bytes; it is registered only when the service runs an artifact store. Routes
-not yet provided by an implemented milestone (uploads) are not registered, so
-they return 404 instead of a placeholder.
+bytes, and ``POST /api/v1/uploads`` accepts a direct upload into the store
+(``uploads_route``); each is registered only when the service runs what it
+needs.
 """
 
 from __future__ import annotations
@@ -56,6 +56,7 @@ from grenslan.server.authenticator import Authenticator, Principal
 from grenslan.server.mcp_endpoint import build_mcp_app
 from grenslan.server.oauth import AccessTokenValidator
 from grenslan.server.security_events import SecurityEvent, SecurityLog
+from grenslan.server.uploads_route import UPLOAD_PATH, UploadRoute
 from grenslan.service.artifact_tools import DOWNLOAD_PATH
 from grenslan.service.artifacts import ARTIFACT_TOOL, ArtifactRefused, ArtifactStore, Delivery
 from grenslan.service.browser_sessions import BrowserSessionStore
@@ -70,6 +71,7 @@ from grenslan.service.dispatch import (
 )
 from grenslan.service.execution import CancelReason, InvocationCancellation
 from grenslan.service.operations import OperationStore
+from grenslan.service.uploads import Uploads
 
 __all__ = ["IngressSettings", "create_app"]
 
@@ -543,6 +545,8 @@ def create_app(
     mcp_read_bytes: int | None = None,
     mcp_read_deadline_seconds: float | None = None,
     sessions: BrowserSessionStore | None = None,
+    uploads: Uploads | None = None,
+    may_upload: Callable[[InvocationContext], bool] | None = None,
 ) -> ASGIApp:
     """``operations``, when given, runs for the application's lifetime and hosts asynchronous work.
 
@@ -553,6 +557,8 @@ def create_app(
     The download has no total deadline: a large file over a slow link is legitimate.
 
     ``sessions``, when given, serves the browser login route (TC-059).
+
+    ``uploads``, when given with ``may_upload``, the test of the ``upload`` permission, serves the upload route.
     """
     if artifacts is not None and (
         transfer_stall_seconds is None or mcp_read_bytes is None or mcp_read_deadline_seconds is None
@@ -586,6 +592,9 @@ def create_app(
     if artifacts is not None and transfer_stall_seconds is not None:
         download = _ArtifactDownload(dispatcher, authenticator, artifacts, security, transfer_stall_seconds)
         routes.append(Route(DOWNLOAD_PATH + "{artifact_id}", download, methods=["GET"]))
+    if uploads is not None and may_upload is not None:
+        upload = UploadRoute(dispatcher, authenticator, uploads, may_upload, security)
+        routes.append(Route(UPLOAD_PATH, upload, methods=["POST", "GET", "PUT", "DELETE", "PATCH"]))
     if sessions is not None:
         routes.append(Route(LOGIN_PATH, _login_endpoint(sessions, authenticator, security), methods=["POST"]))
     if authenticator.tokens is not None:

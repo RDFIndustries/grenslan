@@ -301,9 +301,10 @@ class ToolDispatcher:
 
     @contextlib.asynccontextmanager
     async def transfer(
-        self, tool: str, context: InvocationContext, cancellation: InvocationCancellation
+        self, tool: str, context: InvocationContext, cancellation: InvocationCancellation, *, heavy: bool = False
     ) -> AsyncIterator[None]:
-        """Hold ``tool``'s admission for a transfer made on its behalf, until the block exits.
+        """Hold ``tool``'s admission for a transfer made on its behalf, until the block exits; ``heavy`` admits it as
+        heavy work.
 
         The transfer is refused (``TransferRefused``) when the tool is unknown
         or not permitted to ``context``, when it is not implemented or not in
@@ -320,7 +321,7 @@ class ToolDispatcher:
         with self._tracked(cancellation):
             async with contextlib.AsyncExitStack() as stack:
                 if self._admission is not None:
-                    slot = self._admission.slot(context.application_id, wait_seconds=self._max_wait)
+                    slot = self._admission.slot(context.application_id, wait_seconds=self._max_wait, heavy=heavy)
                     try:
                         await stack.enter_async_context(slot)
                     except AdmissionRefused as refused:
