@@ -256,3 +256,43 @@ A 20,000-character read serializes to at most about 120 KiB even when every char
 
 The foundation and retrieval gates were rerun on the finished tools (`scripts/browser-gates.sh`, commit 7ac1707): [`evidence/RETRIEVAL-GATES-2026-12-16.md`](evidence/RETRIEVAL-GATES-2026-12-16.md) and [`evidence/FOUNDATION-GATES-2026-12-16.md`](evidence/FOUNDATION-GATES-2026-12-16.md). Every gate passed except F-G01, and R-G01 with it: four container smoke checks failed in that run. F-G01 alone on the same commit and image passed ([`evidence/FOUNDATION-GATES-2026-12-16-partial.md`](evidence/FOUNDATION-GATES-2026-12-16-partial.md)), as did `docker/smoke-test.sh grenslan:gate` alone, so the failure did not recur.
 
+
+## 6. Milestone exit (E05)
+
+Authority: PRP-003 §5 E05, §6, §7, §9. Recorded 2026-12-16 on the WSL2 x86-64 evidence host, Python 3.15.2.
+
+### 6.1 What each format exposes
+
+Every format gives ordered blocks joined into one text, with character ranges for every locator. The other structure depends on the format:
+
+| Format | Blocks | Selection besides a character range | Locators | Links | Hierarchy or columns |
+|---|---|---|---|---|---|
+| HTML, XHTML | Heading, paragraph, list item, table row, code, quote, from the main content | `section`, `heading`, `paragraphs` | `paragraph`, with section and heading | Links in the main content | None |
+| Markdown | Heading, paragraph, list item, table row, code, quote | `section`, `heading`, `paragraphs` | `paragraph`, with section and heading | Inline links | None |
+| Plain text | Paragraph | `paragraphs` | `paragraph` | None | None |
+| JSON | One per scalar value or empty container | `path` (JSON Pointer) | `path` | None | Objects and arrays, with their sizes |
+| XML | Element text and attributes | `path` (restricted XML path of local names) | `path` | None | Elements, with their child counts |
+| CSV, TSV | Header and one per record | `records` | `record` | None | Columns from the header |
+
+A selector the format does not have is `invalid_request`. This includes the selectors of formats this layer does not process (`pages`, `sheet`, `cells`, `slides`, `region`, `frames`).
+
+### 6.2 Configuration and limits
+
+The `native-text` provider, its worker limits and its output bounds are configured as SERVICE-CONFIGURATION §7e describes. The tool defaults and bounds are in §5.1. No setting was added in E05.
+
+### 6.3 Evidence added in E05
+
+- `scripts/gate-evidence.sh --milestone extraction` reports E-G01 to E-G08 in the PRP-003 §7.1 format, from `tests/extraction-gates.toml`. E-G01 is the whole retrieval gate run, `scripts/browser-gates.sh`, which itself reruns the foundation gates.
+- Each gate's negative assertions name marked tests, and `tests/unit/test_gate_coverage.py` fails if one of them loses its gate mark. E-G07 covers unknown, foreign, released and expired artifacts; another application's capture and token; tokens outside their scope; changed stored bytes; and an unavailable provider with nothing stored. E-G08 covers worker network, files and sockets, memory, crash and hang, and entity declarations.
+- `test_another_applications_capture_and_token_are_refused`: another application gets `not_found` for the capture and `invalid_request` for its token, and nothing is parsed.
+- `test_a_crash_or_hang_ends_only_its_own_request`: a crashing and a hanging worker run beside a real extraction, and the real extraction still completes. No worker is left running.
+- `test_at_most_nineteen_public_tools_are_implemented` and `test_inspection_tools_are_not_advertised_without_a_content_provider` cover PRP-003 §6. At most 19 tools are implemented. With no content provider, `capabilities_get` advertises `web_search` but none of `web_read`, `web_find` or `web_links`.
+
+### 6.4 Results
+
+| Check | Command | Result |
+|---|---|---|
+| Everyday checks with slow tests, commit 942a031 | `scripts/check.sh --run-slow` | 5,596 passed, 318 skipped (the browser tests, which run in the browser image under E-G01), 0 failed; 16 min 24 s |
+| Extraction gates, commit 942a031, clean tree | `scripts/gate-evidence.sh --milestone extraction --require-demonstrated` | E-G01 to E-G08 PASS; milestone gate demonstrated |
+
+Reports: [`evidence/EXTRACTION-GATES-2026-12-16.md`](evidence/EXTRACTION-GATES-2026-12-16.md). They also include the nested retrieval run [`evidence/RETRIEVAL-GATES-2026-12-16-2.md`](evidence/RETRIEVAL-GATES-2026-12-16-2.md), where R-G01 to R-G11 passed, and the foundation run [`evidence/FOUNDATION-GATES-2026-12-16-2.md`](evidence/FOUNDATION-GATES-2026-12-16-2.md), where every gate passed. In this run the container smoke checks that failed once in §5.5 passed.
