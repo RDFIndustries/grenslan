@@ -354,6 +354,21 @@ async def test_search_and_retrieve_completes_with_three_pages(tmp_path: Path) ->
         assert text_of(item)
 
 
+@pytest.mark.gate("E-G05")
+async def test_a_search_snippet_is_not_a_capture(tmp_path: Path) -> None:
+    async with rig(tmp_path) as r:
+        serve(r, {name: page() for name in ("a", "b", "c")})
+        envelope = await searched(r, discovered("a", "b", "c"))
+    for result in envelope["result"]["results"]:
+        assert result["snippet"].startswith("snippet ")
+        assert "capture" not in result
+        assert "captured_at" not in json.dumps(result)
+    for item in envelope["result"]["retrieved"]:
+        capture = item["retrieval"]["capture"]
+        assert {"requested_url", "final_url", "captured_at", "method", "media_type", "cache_status"} <= set(capture)
+        assert "snippet" not in json.dumps(item)
+
+
 async def test_fewer_readable_pages_is_partial_with_one_reason(tmp_path: Path) -> None:
     async with rig(tmp_path) as r:
         serve(r, {"a": page(), "b": Page(body=page("Gone."), status=404)})

@@ -110,3 +110,16 @@ async def bench(root: Path) -> AsyncIterator[Bench]:
     finally:
         await providers.shutdown()
         await store.shutdown(drain_seconds=0)
+
+
+def capture_schema() -> Any:
+    """A validator for the public ``Capture`` object."""
+    import json
+
+    from jsonschema import Draft202012Validator, FormatChecker
+
+    from grenslan.contracts.registry import PACKAGED_REGISTRY
+
+    document: dict[str, Any] = json.loads(PACKAGED_REGISTRY.read_text(encoding="utf-8"))
+    schema = {"$schema": document["$schema"], "$defs": document["$defs"], **document["$defs"]["Capture"]}
+    return Draft202012Validator(schema, format_checker=FormatChecker())
