@@ -238,6 +238,9 @@ def _as_uri(url: str) -> str | None:
     return encoded if _URI.conforms(encoded, "uri") else None
 
 
+as_uri = _as_uri
+
+
 def _http_url(raw: str, base: str) -> str | None:
     """The absolute ``http``/``https`` URL ``raw`` names against ``base``, or None."""
     cleaned = _URL_TAB_NEWLINE.sub("", raw).strip(

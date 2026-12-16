@@ -16,8 +16,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from grenslan.extraction.detect import declared_format
 from grenslan.extraction.replies import Block, Document
-from grenslan.providers.contract import Locator, Range, Selection
+from grenslan.providers.contract import Coverage, Locator, Range, Selection
 
 SEPARATOR = "\n\n"
 _SECTIONED = frozenset({"html", "xhtml", "markdown"})
@@ -243,3 +244,33 @@ class Representation:
                     )
                 )
         return found, None
+
+
+TRUNCATED = "The content is larger than the output limit or holds a value longer than its bound; the rest is left out."
+NOTHING = "The selection matches nothing in the content."
+_SAME_FORMAT = frozenset({"html", "xhtml"})
+
+
+def mismatch(document: Document, media_type: str) -> str | None:
+    """A note when the content's detected format differs materially from its declared media type."""
+    declared = declared_format(media_type)
+    if declared is None or declared == document.format or {declared, document.format} <= _SAME_FORMAT:
+        return None
+    essence = media_type.split(";")[0].strip().lower()
+    return f"The content is {document.format}, although it was declared as {essence}."
+
+
+def coverage(scope: Scope, following: int | None, document: Document, media_type: str) -> Coverage:
+    """What a read or find of ``scope`` inspected: complete only when nothing follows and nothing was cut."""
+    omitted = (Locator(type="offset", character_range=Range(following, scope.end)),) if following is not None else ()
+    notes = (
+        NOTHING if not scope.blocks else None,
+        TRUNCATED if document.truncated else None,
+        mismatch(document, media_type),
+    )
+    return Coverage(
+        complete=following is None and not document.truncated,
+        inspected=(scope.locator,),
+        omitted=omitted,
+        description=" ".join(note for note in notes if note) or None,
+    )

@@ -49,6 +49,7 @@ def invocation(context: InvocationContext = CONTEXT) -> Invocation:
 class Bench:
     store: ArtifactStore
     service: Derivations
+    providers: ProviderSet
 
     async def capture(
         self,
@@ -106,7 +107,7 @@ async def bench(root: Path) -> AsyncIterator[Bench]:
         validate_provider_config(data, registry.specs()), registry, resolver=system_resolver
     )
     try:
-        yield Bench(store, Derivations(store, providers))
+        yield Bench(store, Derivations(store, providers), providers)
     finally:
         await providers.shutdown()
         await store.shutdown(drain_seconds=0)

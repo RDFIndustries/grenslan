@@ -83,6 +83,7 @@ from grenslan.service.browser_tools import BrowserScopes
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.execution import LEDGER, InvocationBudget, cancellation_outcome
 from grenslan.service.profiles import CHALLENGE_PERMISSION, RENDER_PERMISSION
+from grenslan.service.representations import Derivations
 from grenslan.service.retrieval_cache import CacheEntry, CacheKey, Flight, RetrievalCache, sharing_scope
 from grenslan.service.web_open_route import (
     CHALLENGE_STATUS_ISSUES,
@@ -541,6 +542,8 @@ class _Call:
     flights: dict[int, tuple[CacheKey, Flight]] = field(default_factory=dict)
     # Artifact records that hits of this call created for its owner from another owner's kept answers.
     attached: set[str] = field(default_factory=set)
+    # Each item as acquired, before the content layer added representations to it: what the cache keeps.
+    underived: dict[int, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -740,12 +743,14 @@ class WebOpenHandler:
         staging_root: Path | None = None,
         holds: OriginHolds | None = None,
         cache: RetrievalCache | None = None,
+        derivations: Derivations | None = None,
     ) -> None:
         """``profile`` is the exposure profile, which must allow ``browser_render`` and ``browser_challenge`` as
         well as the caller holding them. ``staging_root`` is where each call's temporary originals are staged.
         ``holds`` are the service's origin holds (TC-062), shared with every other call; without them, no origin
         is held. ``cache`` is the service's retrieval cache (TC-062 Freshness); without it, ``cache_only`` and
-        ``revalidate`` fail ``unsupported_capability`` and nothing is reused."""
+        ``revalidate`` fail ``unsupported_capability`` and nothing is reused. ``derivations`` makes the text and
+        structured representations of a direct page; without them, such a page is answered with its original."""
         self._providers = providers
         self._sessions = sessions
         self._artifacts = artifacts
@@ -756,6 +761,7 @@ class WebOpenHandler:
         self._staging_root = staging_root
         self._origin_holds = holds
         self._cache = cache
+        self._derivations = derivations
         self._network_scopes = {
             provider_id: config.data["network_scopes"][provider["network_scope"]]
             for provider_id, provider in config.data["providers"].items()
@@ -844,7 +850,7 @@ class WebOpenHandler:
 
             async def one(index: int, url: str) -> None:
                 try:
-                    answers[index] = await pages.open(index, url)
+                    answers[index] = await pages.represented(index, await pages.open(index, url))
                 finally:
                     slots.release()
                 progressed()
@@ -1287,7 +1293,12 @@ class WebOpenHandler:
         return item
 
     def _entry(self, call: _Call, index: int, item: Mapping[str, Any] | None) -> CacheEntry | None:
-        """The entry a live item makes, when it may be kept (TC-062 Freshness, What is kept)."""
+        """The entry a live item makes, when it may be kept (TC-062 Freshness, What is kept).
+
+        Representations the content layer added are not kept: they are the caller's own derived records, which a
+        cache hit derives again for its own caller from the original it attaches.
+        """
+        item = call.underived.get(index, item)
         live = call.live.get(index)
         if live is None or item is None or not _storable(item, length_cut=live.length_cut):
             return None
@@ -1366,6 +1377,57 @@ class WebOpenHandler:
         for index, (key, flight) in call.flights.items():
             entry = kept.get(index)
             cache.finish(key, flight, entry if entry is not None and not entry.no_store else None)
+
+    # Representations made by the content layer
+
+    async def _represented(self, call: _Call, index: int, item: dict[str, Any]) -> dict[str, Any]:
+        """A direct page's ``text`` or ``structured`` representation, derived from its original (PRP-003 §6).
+
+        Only an answered item acquired over direct HTTP, holding its original and the issue that the route does not
+        produce the representation, is changed. On success that issue goes, the derived artifact joins the
+        original and, for ``text``, the text is returned inline within the call's text allowance, located as an
+        offset range and marked ``omitted`` when cut. When the content layer cannot derive it, the item stays as
+        it was, with the layer's issue added.
+        """
+        derivations = self._derivations
+        representation = call.representation
+        retrieval = item.get("retrieval")
+        if (
+            derivations is None
+            or call.text_by_caller
+            or representation not in _DERIVED
+            or item["status"] not in _ANSWERED
+            or not retrieval
+            or retrieval["capture"].get("method") != "http"
+        ):
+            return item
+        originals = [artifact for artifact in retrieval["artifacts"] if "parent_artifact_ids" not in artifact]
+        not_produced = [issue for issue in item["issues"] if _NOT_PRODUCED_MARK in issue.get("message", "")]
+        if len(originals) != 1 or not not_produced:
+            return item
+        remaining = max(0.0, call.budget[1].deadline - time.monotonic())
+        derived = await derivations.representation(call.invocation, str(originals[0]["artifact_id"]), timeout=remaining)
+        call.underived[index] = copy.deepcopy(item)
+        answer = copy.deepcopy(item)
+        if isinstance(derived, Issue):
+            answer["issues"] = [*answer["issues"], *_wire_issues((derived,))]
+            answer["status"] = "partial"
+            return answer
+        answer["issues"] = [issue for issue in answer["issues"] if issue not in not_produced]
+        if answer["status"] == "partial" and not answer["issues"]:
+            answer["status"] = "completed"
+        kept = answer["retrieval"]
+        if representation == "structured":
+            kept["artifacts"] = [*kept["artifacts"], derived.structured]
+            return answer
+        kept["artifacts"] = [*kept["artifacts"], derived.text]
+        text = derived.representation.text
+        shown = text[: call.text_chars]
+        locator = {"type": "whole"} if len(shown) == len(text) else _offset(shown)
+        kept["content"] = [{"text": shown, "locator": locator, "processing": derived.text["processing"]}]
+        if len(shown) < len(text):
+            kept["omitted"] = True
+        return answer
 
     # Live acquisition
 
@@ -1559,6 +1621,8 @@ class WebOpenHandler:
 
 
 _PAGE_REPRESENTATIONS = ("original", "html")
+_DERIVED = frozenset({"text", "structured"})
+_NOT_PRODUCED_MARK = "representation is not produced; the original is returned"
 # robots.txt is read up to this many bytes (RFC 9309 asks for at least 500 KiB).
 PLAIN_FETCH_BYTES = 512 * 1024
 
@@ -1584,6 +1648,10 @@ class PageSession:
         answer = await self._handler._item(self._call, index, url)
         self._handler._share_in_call(self._call, index, answer)
         return answer
+
+    async def represented(self, index: int, item: dict[str, Any]) -> dict[str, Any]:
+        """``item`` with the text or structured representation the call asked for, made by the content layer."""
+        return await self._handler._represented(self._call, index, item)
 
     async def page_bytes(self, item: Mapping[str, Any], limit: int) -> tuple[bytes, str | None, bool] | None:
         """At most ``limit`` bytes of the page ``item`` answered, with its media type and whether it was cut.

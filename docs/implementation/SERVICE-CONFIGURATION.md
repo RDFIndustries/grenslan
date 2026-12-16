@@ -437,6 +437,8 @@ Content larger than `max_output_bytes` can carry, or a value longer than the pro
 
 A capture's representations are derived once, on first use, under the instance's own limits above, never a caller's, so every caller gets the same representation. They are kept as `structured` and `text` artifacts of the capture and reused afterwards (EXTRACTION-VALIDATION.md §4). These derived artifacts count against the artifact limits in `cache` (`max_artifact_bytes`, `max_artifact_bytes_per_application`, the record bound) like any other, and end with the original they were made from. When the store has no room for them, a read is refused as a retryable `resource_limit` and the original stays deliverable. Staging for one derivation is bounded by the instance's `max_temp_bytes`.
 
+`web_read`, `web_find` and `web_links` read these representations (EXTRACTION-VALIDATION.md §5). They take no configuration of their own. Their defaults are fixed: `max_chars` 20,000, `max_matches` 20, `context_chars` 100 and `max_results` 100. Larger requests are lowered to the bounds, with a `resource_limit` issue: matches and links at most this instance's `max_items`, context at most 1,000 characters, and every answer within the lower of the global `limits.max_output_bytes`, this instance's `max_output_bytes` and the caller's `execution.max_output_bytes`. Their continuation tokens live for `cache.cursor_lifetime_ms`, like search cursors. The tools are available when an enabled content instance declares `content.read`, and their callers need `artifact_get`.
+
 ## 8. Commands
 
 **D6.**

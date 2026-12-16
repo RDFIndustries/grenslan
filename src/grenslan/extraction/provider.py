@@ -32,10 +32,12 @@ from pathlib import Path
 from typing import Any
 
 from grenslan import __version__
-from grenslan.extraction.detect import declared_format
 from grenslan.extraction.protocol import FORMATS, PROTOCOL_VERSION
 from grenslan.extraction.replies import Document, HostFailure, document_bytes
-from grenslan.extraction.representation import Representation, Scope, SelectionError
+from grenslan.extraction.representation import TRUNCATED as _TRUNCATED
+from grenslan.extraction.representation import Representation, SelectionError
+from grenslan.extraction.representation import coverage as _coverage
+from grenslan.extraction.representation import mismatch as _mismatch
 from grenslan.extraction.worker import (
     ExtractionFailed,
     ExtractionUnavailable,
@@ -67,7 +69,6 @@ from grenslan.providers.contract import (
     ProviderDescription,
     ProviderExecutionContext,
     ProviderResult,
-    Range,
     ReadRequest,
     ReadResult,
     StructureNode,
@@ -126,10 +127,7 @@ _WORKER_FAILURES: dict[str, tuple[Outcome, IssueCode]] = {
     "crashed": ("failed", "extraction_failed"),
     "protocol": ("failed", "extraction_failed"),
 }
-_TRUNCATED = "The content is larger than the output limit or holds a value longer than its bound; the rest is left out."
 _LISTING = "The content has more links, containers, columns or headings than max_items; the rest is not listed."
-_NOTHING = "The selection matches nothing in the content."
-_SAME_FORMAT = frozenset({"html", "xhtml"})
 # Case-insensitive matching costs time in proportion to the query's length at every position, so the query is bounded.
 MAX_QUERY_CHARS = 1000
 
@@ -169,14 +167,6 @@ def _worker_media_type(media_type: str) -> str | None:
             break
     reduced = "; ".join(kept)
     return reduced if len(reduced) <= MAX_MEDIA_TYPE_CHARS else None
-
-
-def _mismatch(document: Document, media_type: str) -> str | None:
-    declared = declared_format(media_type)
-    if declared is None or declared == document.format or {declared, document.format} <= _SAME_FORMAT:
-        return None
-    essence = media_type.split(";")[0].strip().lower()
-    return f"The content is {document.format}, although it was declared as {essence}."
 
 
 def _description(*notes: str | None) -> str | None:
@@ -268,20 +258,6 @@ def _inspection(representation: Representation, media_type: str, max_items: int)
             outcome="partial", value=inspection, issues=(Issue(code="resource_limit", message=message),)
         )
     return ProviderResult(outcome="completed", value=inspection)
-
-
-def _coverage(scope: Scope, following: int | None, document: Document, media_type: str) -> Coverage:
-    omitted = (Locator(type="offset", character_range=Range(following, scope.end)),) if following is not None else ()
-    return Coverage(
-        complete=following is None and not document.truncated,
-        inspected=(scope.locator,),
-        omitted=omitted,
-        description=_description(
-            _NOTHING if not scope.blocks else None,
-            _TRUNCATED if document.truncated else None,
-            _mismatch(document, media_type),
-        ),
-    )
 
 
 class NativeTextProvider:
