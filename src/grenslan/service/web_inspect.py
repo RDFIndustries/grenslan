@@ -206,7 +206,13 @@ class Inspection:
         token = arguments.get("continuation")
         if token is not None:
             state = self._continuations.resolve(token, owner_of(context), invocation.tool, fingerprint(arguments))
-            if state is None or state.original_id != self.store.original_of(context, artifact_id):
+            # A token belongs to one original and to the structured record it paged through; once that record has
+            # ended, the token is refused before a new one is derived.
+            if (
+                state is None
+                or state.original_id != self.store.original_of(context, artifact_id)
+                or state.original_id != self.store.original_of(context, state.structured_id)
+            ):
                 return _failed(_TOKEN_REFUSED)
         derived = await self._derivations.representation(invocation, artifact_id, timeout=self._timeout(invocation))
         if isinstance(derived, Issue):
