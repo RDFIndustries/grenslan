@@ -2,7 +2,9 @@
 
 Run as ``python -m grenslan.extraction.host`` inside ``grenslan.workers.confine``
 with no network, a private read-only root and CPU and memory limits
-(``grenslan.extraction.worker``). It opens no file or socket of its own. A
+(``grenslan.extraction.worker``). It makes itself non-dumpable before reading
+the request, and exits with the launcher's confinement-unavailable status if it
+cannot. It opens no file or socket of its own. A
 parser exception is answered as ``malformed`` with the exception's type only:
 no traceback, and no part of the content, reaches the service.
 """
@@ -10,6 +12,7 @@ no traceback, and no part of the content, reaches the service.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import warnings
 
@@ -27,6 +30,10 @@ from grenslan.extraction.protocol import (
 )
 
 MAX_HEADER_BYTES = 4096
+_PR_SET_DUMPABLE = 4
+# The launcher's status for a worker that cannot be confined (``grenslan.workers.confine.NAMESPACE_UNAVAILABLE``),
+# kept here so that the worker does not import the launcher.
+CONFINEMENT_UNAVAILABLE = 70
 # The largest body the host reads; the service sends at most the provider's max_input_bytes.
 MAX_BODY_BYTES = 1 << 30
 
@@ -131,7 +138,26 @@ def handle(header: dict[str, object], body: bytes) -> tuple[dict[str, object], l
         return _failure("malformed", f"the parser failed: {type(error).__name__}"), []
 
 
+def make_undumpable() -> None:
+    """Close this process's memory to every other process of its user (``PR_SET_DUMPABLE`` 0).
+
+    Workers of one user share the user's identity; a non-dumpable worker cannot be traced and its
+    ``/proc/<pid>/mem`` cannot be opened by them, whatever the host's Yama setting. Children inherit the flag.
+    Raises ``OSError`` if the kernel refuses.
+    """
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
 def main(max_body: int = MAX_BODY_BYTES) -> int:
+    try:
+        make_undumpable()
+    except OSError:
+        return CONFINEMENT_UNAVAILABLE
     warnings.simplefilter("ignore")
     logging.disable(logging.CRITICAL)
     attachments: list[bytes]

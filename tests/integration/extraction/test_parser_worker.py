@@ -283,3 +283,39 @@ async def test_the_worker_temporary_directories_are_small() -> None:
     result = await run("fill_tmp")
     assert isinstance(result, Document)
     assert result.metadata["title"] == "OSError OSError"
+
+
+@pytest.mark.gate("D-G08")
+async def test_a_worker_cannot_read_another_workers_memory() -> None:
+    """A non-dumpable worker's memory is closed to every process of its own user, whatever the host's Yama setting."""
+    guarded = await run("sibling", undumpable=True)
+    assert isinstance(guarded, Document)
+    assert guarded.metadata["title"] == "PermissionError"
+    # The same probe without the guard can read, so the refusal above is the guard's doing.
+    exposed = await run("sibling", undumpable=False)
+    assert isinstance(exposed, Document)
+    assert exposed.metadata["title"] == "readable"
+
+
+@pytest.mark.gate("D-G08")
+async def test_the_parser_host_runs_non_dumpable() -> None:
+    result = await run("dumpable")
+    assert isinstance(result, Document)
+    assert result.metadata["title"] == "0"
+
+
+@pytest.mark.gate("D-G08")
+@pytest.mark.skipif(not Path("/usr/bin/tesseract").exists(), reason="Tesseract is not installed on this host")
+async def test_tesseract_in_the_worker_has_no_network() -> None:
+    result = await run("tesseract")
+    assert isinstance(result, Document)
+    languages, network = result.metadata["title"], result.metadata["description"]
+    assert "eng" in languages.split()
+    assert network == "OSError"
+
+
+@pytest.mark.gate("D-G08")
+async def test_temp_bytes_bounds_the_worker_tmpfs() -> None:
+    result = await run("tmp_size", limits=dataclasses.replace(LIMITS, temp_bytes=4 << 20))
+    assert isinstance(result, Document)
+    assert result.metadata["title"] == str(4 << 20)

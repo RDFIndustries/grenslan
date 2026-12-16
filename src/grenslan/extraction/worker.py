@@ -66,6 +66,8 @@ class WorkerLimits:
     input_bytes: int
     recursion: int
     items: int
+    temp_bytes: int = TEMP_BYTES
+    """The size of the worker's private ``/tmp`` and ``/dev/shm``, each."""
 
 
 class ExtractionUnavailable(Exception):
@@ -102,9 +104,9 @@ def confinement_arguments(limits: WorkerLimits, python_path: Sequence[str] = ())
         "--etc",
         "localtime",
         "--tmpfs",
-        f"/tmp:{TEMP_BYTES}",  # noqa: S108 - the worker's private, size-bounded tmpfs
+        f"/tmp:{limits.temp_bytes}",  # noqa: S108 - the worker's private, size-bounded tmpfs
         "--tmpfs",
-        f"/dev/shm:{TEMP_BYTES}",  # noqa: S108 - likewise
+        f"/dev/shm:{limits.temp_bytes}",  # noqa: S108 - likewise
     ]
     for path in read_only:
         arguments += ["--bind-ro", path]

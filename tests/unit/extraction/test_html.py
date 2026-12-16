@@ -235,3 +235,18 @@ def test_canonical_url_is_reported() -> None:
         b"<body><article><p>" + b"Words of the story. " * 20 + b"</p></article></body></html>"
     )
     assert document(page).metadata["canonical_url"] == "https://origin.example/story"
+
+
+def test_the_host_reports_unconfinable_with_the_launchers_status() -> None:
+    from grenslan.workers.confine import NAMESPACE_UNAVAILABLE
+
+    assert host.CONFINEMENT_UNAVAILABLE == NAMESPACE_UNAVAILABLE
+
+
+def test_the_host_makes_itself_undumpable_before_reading(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse() -> None:
+        raise OSError(1, "refused")
+
+    monkeypatch.setattr(host, "make_undumpable", refuse)
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"")))
+    assert host.main(max_body=1 << 20) == host.CONFINEMENT_UNAVAILABLE
