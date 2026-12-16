@@ -186,16 +186,20 @@ class Derivations:
 
     async def _representation(self, invocation: Invocation, original_id: str, timeout: float) -> Derived | Issue:
         candidates = self._providers.eligible("content", _CAPABILITY)
-        if not candidates:
-            return _issue("provider_unavailable", "no content processor is available", retryable=True)
-        provider_id = candidates[0]
+        # Reuse never calls the provider, so a stored representation is answered while its instance is
+        # unavailable; with none eligible, any enabled instance that declares the capability may have made one.
+        reusable = candidates[:1] or self._providers.declaring("content", _CAPABILITY)
         context = invocation.context
-        record = self._records.get(provider_id)
-        if record is not None:
+        for provider_id in reusable:
+            record = self._records.get(provider_id)
+            if record is None:
+                continue
             structured = self._store.derived_of(context, original_id, "structured", record)
             if structured is not None:
                 return await self._reuse(invocation, original_id, structured, provider_id)
-        return await self._derive(invocation, original_id, provider_id, timeout)
+        if not candidates:
+            return _issue("provider_unavailable", "no content processor is available", retryable=True)
+        return await self._derive(invocation, original_id, candidates[0], timeout)
 
     async def _reuse(
         self, invocation: Invocation, original_id: str, structured: dict[str, Any], provider_id: str
@@ -354,6 +358,7 @@ class Derivations:
         staged = passage.staged
         if (
             staged is None
+            or passage.locator.type != "whole"
             or staged.media_type != STRUCTURED_MEDIA_TYPE
             or staged.size_bytes > max_output_bytes
             or passage.processing.kind != "deterministic"

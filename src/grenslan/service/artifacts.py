@@ -383,7 +383,10 @@ class _Blob:
     sha256: str
     expires_at: float
     expires_wall: float
-    """When the publish that wrote the bytes ends: no record of them lives longer."""
+    """When the publish that wrote the bytes ends: no record of them lives longer.
+
+    It is an upper bound, not the end of the latest record: a delivery that shortens records leaves it as it
+    is. The file itself is kept while any record holds it."""
     origin: _Artifact | None = None
     """The record the bytes were published as, whose media type, metadata and capture later records copy."""
     live: set[_Artifact] = field(default_factory=set)
@@ -795,9 +798,9 @@ class ArtifactStore:
 
         The record shares its parent's capture and expiry and ends when its parent does. It is refused as a
         publish is, and an original that is not the caller's, not live or itself derived is not found. Bytes
-        identical to those of a live derived record of the same application, kept at least as long as the new
-        record lives, are shared rather than written again: the total budget counts them once and each record's
-        application share counts them in full.
+        identical to those of a live derived record of the same application, whose publish ends no earlier than
+        the new record, are shared rather than written again, and the new record holds them as long as it lives.
+        The total budget counts shared bytes once and each record's application share counts them in full.
         """
         context = invocation.context
         owner = owner_of(context)
@@ -970,7 +973,8 @@ class ArtifactStore:
             return Published(None, _NOT_FETCHABLE), False
         self.expire()
         blob = self._blobs.get(handle)
-        if blob is None or not blob.live or blob.origin is None:
+        # Derived bytes are never attached: a derived record exists only beside its owner's original.
+        if blob is None or not blob.live or blob.origin is None or blob.derived:
             return Published(None, _NOT_FOUND), False
         for held in blob.live:
             if held.owner == owner:
