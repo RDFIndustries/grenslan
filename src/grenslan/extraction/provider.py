@@ -23,6 +23,7 @@ as an operation, with incomplete coverage naming where the rest starts.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import functools
 import importlib.metadata
 from collections.abc import AsyncIterator
@@ -148,21 +149,45 @@ def _finished(value: Any, document: Document) -> ProviderResult[Any]:
     return ProviderResult(outcome="completed", value=value)
 
 
-def _structure(representation: Representation) -> tuple[list[StructureNode], tuple[StructureNode, ...]]:
-    """The listed structure, bounded by max_items, and the counts that summarize it, which are always given."""
+def structure(
+    representation: Representation, within: frozenset[int] | None = None
+) -> tuple[list[StructureNode], tuple[StructureNode, ...]]:
+    """The listed structure and the counts that summarize it, which are always given.
+
+    With ``within``, only what lies in those (zero-based) blocks: a section by its first block, a table by its
+    first row, a path by the blocks under it, and the counts of what those blocks hold.
+    """
     document = representation.document
+    blocks = representation.blocks
+
+    def kept(index: int) -> bool:
+        return within is None or index in within
+
+    def under(path: str | None) -> bool:
+        if within is None:
+            return True
+        if path is None:
+            return bool(within)
+        prefix = f"{path}/"
+        return any(
+            (found := blocks[index].path) is not None and (found == path or found.startswith(prefix))
+            for index in within
+        )
+
     nodes = [
         StructureNode(type="heading", locator=_section_locator(section.id, section.heading), label=section.heading)
         for section in representation.sections
+        if kept(section.first)
     ]
     nodes += [
         StructureNode(type="code", locator=representation.locator(index), label=block.text.split("\n")[0][:200])
-        for index, block in enumerate(representation.blocks)
-        if block.kind == "code"
+        for index, block in enumerate(blocks)
+        if block.kind == "code" and kept(index)
     ]
     nodes += [
         StructureNode(type="link", locator=representation.locator(link.block - 1), label=link.url)
         for link in document.links
+        if kept(link.block - 1)
     ]
     nodes += [
         StructureNode(
@@ -173,14 +198,25 @@ def _structure(representation: Representation) -> tuple[list[StructureNode], tup
             value_type=node.type,
         )
         for node in document.nodes
+        if under(node.path)
     ]
+    nodes += [
+        StructureNode(
+            type="table",
+            locator=dataclasses.replace(representation.locator(table.block - 1), character_range=None),
+            label=table.title,
+            count=table.rows,
+        )
+        for table in document.tables
+        if table.block - 1 < len(blocks) and kept(table.block - 1)
+    ]
+    selected = range(len(blocks)) if within is None else sorted(within)
     if document.format in ("csv", "tsv"):
         nodes += [StructureNode(type="column", locator=Locator(type="whole"), label=name) for name in document.columns]
-        records = sum(1 for block in representation.blocks if block.kind == "record")
+        records = sum(1 for index in selected if blocks[index].kind == "record")
         return nodes, (StructureNode(type="record", locator=Locator(type="whole"), count=records),)
     if document.format == "text":
-        count = len(representation.blocks)
-        return nodes, (StructureNode(type="paragraph", locator=Locator(type="whole"), count=count),)
+        return nodes, (StructureNode(type="paragraph", locator=Locator(type="whole"), count=len(selected)),)
     return nodes, ()
 
 
@@ -190,8 +226,8 @@ def _section_locator(section: str, heading: str) -> Locator:
 
 def _inspection(representation: Representation, media_type: str, max_items: int) -> ProviderResult[Inspection]:
     document = representation.document
-    structure, summary = _structure(representation)
-    listing_cut = document.listing_truncated or len(structure) > max_items
+    listed, summary = structure(representation)
+    listing_cut = document.listing_truncated or len(listed) > max_items
     metadata = document.metadata
     inspection = Inspection(
         detected_format=document.format,  # type: ignore[arg-type]
@@ -217,7 +253,7 @@ def _inspection(representation: Representation, media_type: str, max_items: int)
                 _mismatch(document, media_type),
             ),
         ),
-        structure=tuple(structure[:max_items]) + summary,
+        structure=tuple(listed[:max_items]) + summary,
     )
     if document.truncated or listing_cut:
         message = _TRUNCATED if document.truncated else _LISTING

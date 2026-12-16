@@ -34,6 +34,7 @@ import asyncio
 import logging
 import secrets
 import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
@@ -60,6 +61,9 @@ _LOGGER = logging.getLogger(__name__)
 STRUCTURED_MEDIA_TYPE = "application/json"
 TEXT_MEDIA_TYPE = "text/plain"
 _CAPABILITY = "content.read"
+_PARSED_KEPT = 8
+_PARSED_BYTES = 64 << 20
+"""How many validated documents, and how many of their stored bytes in all, are kept for reuse."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,6 +165,9 @@ class Derivations:
         self._wall = wall
         self._locks: dict[tuple[Owner, str], tuple[asyncio.Lock, list[int]]] = {}
         self._records: dict[str, dict[str, Any]] = {}
+        self._parsed: OrderedDict[tuple[str, str], tuple[Document, Representation, int]] = OrderedDict()
+        """Recently used validated documents by instance and digest: a reuse reads and verifies the stored bytes,
+        but does not validate and index them again."""
         """The processing record each provider instance last reported, by instance: what a reuse looks up.
 
         Artifacts do not outlive the process, and neither do the parser versions a process loaded, so a record
@@ -212,12 +219,14 @@ class Derivations:
                 raw = await delivery.read_all()
         except ArtifactRefused as refused:
             return refused.issue
-        document = self._validated(raw, provider_id)
-        if document is None:
+        # Delivery verified the bytes against the recorded digest, so a document parsed from that digest before
+        # is this one.
+        parsed = self._parsed_of(raw, provider_id, str(structured["sha256"]))
+        if parsed is None:
             return _issue("integrity_error", "the stored structured representation no longer validates")
+        document, representation = parsed
         text = self._store.derived_of(context, original_id, "text", structured["processing"])
         if text is None:
-            representation = Representation.of(document)
             published = await self._store.publish_derived(
                 invocation,
                 original_id,
@@ -230,7 +239,7 @@ class Derivations:
             if isinstance(republished, Issue):
                 return republished
             return self._derived(context, original_id, structured, republished, document, representation)
-        return self._derived(context, original_id, structured, text, document, Representation.of(document))
+        return self._derived(context, original_id, structured, text, document, representation)
 
     async def _derive(
         self, invocation: Invocation, original_id: str, provider_id: str, timeout: float
@@ -275,6 +284,7 @@ class Derivations:
         if isinstance(structured, Issue):
             return structured
         representation = Representation.of(document)
+        self._keep((provider_id, str(structured["sha256"])), (document, representation), len(raw))
         text: dict[str, Any] | Issue | None = self._store.derived_of(context, original_id, "text", processing)
         if text is None:
             published = await self._store.publish_derived(
@@ -458,6 +468,27 @@ class Derivations:
         with staging.open(staged.handle) as stream:
             raw = stream.read(max_output_bytes + 1)
         return raw, passage.processing
+
+    def _parsed_of(self, raw: bytes, provider_id: str, sha256: str) -> tuple[Document, Representation] | None:
+        """The validated document ``raw`` holds and its representation, from the recently used ones when present."""
+        key = (provider_id, sha256)
+        kept = self._parsed.get(key)
+        if kept is not None:
+            self._parsed.move_to_end(key)
+            return kept[0], kept[1]
+        document = self._validated(raw, provider_id)
+        if document is None:
+            return None
+        parsed = (document, Representation.of(document))
+        self._keep(key, parsed, len(raw))
+        return parsed
+
+    def _keep(self, key: tuple[str, str], parsed: tuple[Document, Representation], size: int) -> None:
+        if size > _PARSED_BYTES:
+            return
+        self._parsed[key] = (*parsed, size)
+        while len(self._parsed) > _PARSED_KEPT or sum(item[2] for item in self._parsed.values()) > _PARSED_BYTES:
+            self._parsed.popitem(last=False)
 
     def _validated(self, raw: bytes, provider_id: str) -> Document | None:
         """The document ``raw`` holds when it passes the closed reply validator, under the instance's item limit."""

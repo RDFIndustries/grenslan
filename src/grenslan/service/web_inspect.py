@@ -56,9 +56,11 @@ __all__ = [
     "WebFindHandler",
     "WebLinksHandler",
     "WebReadHandler",
+    "capped",
     "coverage_wire",
     "inspection_note",
     "locator_wire",
+    "lowered",
     "resolve_link",
 ]
 
@@ -81,7 +83,7 @@ def _selection(arguments: Mapping[str, Any]) -> pc.Selection | None:
     return pc.Selection(**selected) if selected else None
 
 
-def _lowered(name: str, count: int, limit: int) -> Issue:
+def lowered(name: str, count: int, limit: int) -> Issue:
     return Issue(
         IssueCode.RESOURCE_LIMIT,
         f"{name} was lowered to {count} to fit the output limit of {limit} bytes",
@@ -89,7 +91,7 @@ def _lowered(name: str, count: int, limit: int) -> Issue:
     )
 
 
-def _capped(name: str, value: int, bound: str) -> Issue:
+def capped(name: str, value: int, bound: str) -> Issue:
     return Issue(IssueCode.RESOURCE_LIMIT, f"{name} was lowered to {value}, {bound}", retryable=False)
 
 
@@ -153,7 +155,7 @@ class WebReadHandler:
                 invocation, opened, following, opened.chain_start(selected.start)
             )
         if count < wanted and not opened.caller_bound:
-            issues.append(_lowered("max_chars", count, opened.limit))
+            issues.append(lowered("max_chars", count, opened.limit))
         if derived.document.truncated:
             issues.append(TRUNCATED_ISSUE)
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
@@ -188,11 +190,11 @@ class WebFindHandler:
         wanted = int(arguments.get("max_matches", DEFAULT_MAX_MATCHES))
         if wanted > opened.max_items:
             wanted = opened.max_items
-            issues.append(_capped("max_matches", wanted, "the processing item limit"))
+            issues.append(capped("max_matches", wanted, "the processing item limit"))
         context_chars = int(arguments.get("context_chars", DEFAULT_CONTEXT_CHARS))
         if context_chars > MAX_CONTEXT_CHARS:
             context_chars = MAX_CONTEXT_CHARS
-            issues.append(_capped("context_chars", context_chars, "the most this service returns"))
+            issues.append(capped("context_chars", context_chars, "the most this service returns"))
         query = str(arguments["query"])
         case_sensitive = bool(arguments.get("case_sensitive", False))
         truncated = derived.document.truncated
@@ -234,7 +236,7 @@ class WebFindHandler:
         if following is not None:
             result["continuation"] = self.inspection.token(invocation, opened, following, chain_start)
         if count < wanted and not opened.caller_bound:
-            issues.append(_lowered("max_matches", count, opened.limit))
+            issues.append(lowered("max_matches", count, opened.limit))
         if truncated:
             issues.append(TRUNCATED_ISSUE)
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
@@ -360,7 +362,7 @@ class WebLinksHandler:
         wanted = int(arguments.get("max_results", DEFAULT_MAX_LINKS))
         if wanted > opened.max_items:
             wanted = opened.max_items
-            issues.append(_capped("max_results", wanted, "the processing item limit"))
+            issues.append(capped("max_results", wanted, "the processing item limit"))
 
         def build(count: int) -> dict[str, Any]:
             page = matching[start : start + count]
@@ -377,7 +379,7 @@ class WebLinksHandler:
         if "continuation" in result:
             result["continuation"] = self.inspection.token(invocation, opened, start + count, 0)
         if count < wanted and not opened.caller_bound and start + count < len(matching):
-            issues.append(_lowered("max_results", count, opened.limit))
+            issues.append(lowered("max_results", count, opened.limit))
         if derived.document.listing_truncated:
             issues.append(_LISTING)
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)

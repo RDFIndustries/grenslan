@@ -17,6 +17,7 @@ from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import validate_provider_config
 from grenslan.contracts.envelope import IssueCode
 from grenslan.extraction import provider as native_text
+from grenslan.extraction import replies
 from grenslan.extraction.replies import Block, Document, HostFailure, document_bytes
 from grenslan.extraction.representation import Representation
 from grenslan.network.backend import system_resolver
@@ -185,6 +186,42 @@ async def test_concurrent_first_uses_publish_once(harness: Harness, worker: Work
 
 
 @pytest.mark.gate("E-G07")
+async def test_a_reuse_does_not_validate_the_stored_document_again(
+    harness: Harness, worker: Worker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    validated: list[int] = []
+    parse = replies.parse_reply
+
+    def counted(raw: bytes, **kwargs: Any) -> Any:
+        validated.append(len(raw))
+        return parse(raw, **kwargs)
+
+    monkeypatch.setattr(representations, "parse_reply", counted)
+    service = await derivations(harness)
+    page = await original(harness)
+    first = await derived(service, page["artifact_id"])
+    for _ in range(3):
+        again = await derived(service, page["artifact_id"])
+        assert again.document == first.document
+        assert again.representation is first.representation
+    assert len(validated) == 1
+
+
+async def test_a_reuse_after_the_stored_bytes_changed_is_still_an_integrity_error(
+    harness: Harness, worker: Worker
+) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    first = await derived(service, page["artifact_id"])
+    await derived(service, page["artifact_id"])
+    path = harness.store._live[first.structured["artifact_id"]].blob.path
+    path.chmod(0o600)
+    path.write_bytes(b"{}")
+    answer = await service.representation(invocation(), page["artifact_id"], timeout=30)
+    assert not isinstance(answer, Derived)
+    assert answer.code is IssueCode.INTEGRITY_ERROR
+
+
 async def test_changed_stored_bytes_are_an_integrity_error_not_a_reparse(harness: Harness, worker: Worker) -> None:
     service = await derivations(harness)
     page = await original(harness)

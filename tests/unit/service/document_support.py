@@ -55,9 +55,12 @@ class PdfWorker:
         return self.inspected
 
 
-def provider_data(*, pdf: bool) -> dict[str, Any]:
+def provider_data(*, pdf: bool, **limits: int) -> dict[str, Any]:
     data = copy.deepcopy(read_config_data(SAMPLE))
-    data["providers"]["text"] = {"family": "content", "implementation": "native-text", "enabled": True, "limits": {}}
+    text = {"family": "content", "implementation": "native-text", "enabled": True, "limits": limits}
+    data["providers"]["text"] = text
+    for name, value in limits.items():
+        data["limits"][name] = max(int(data["limits"].get(name, 0)), value)
     routing = ["text"]
     if pdf:
         data["providers"]["pdf"] = {"family": "content", "implementation": "pdf", "enabled": True, "limits": {}}
@@ -66,9 +69,10 @@ def provider_data(*, pdf: bool) -> dict[str, Any]:
     return data
 
 
-async def providers(*, pdf: bool = False) -> ProviderSet:
+async def providers(*, pdf: bool = False, **limits: int) -> ProviderSet:
+    """Native text, with ``limits`` on its instance, and with ``pdf`` the PDF processor after it."""
     registry = builtin_registry()
-    config = validate_provider_config(provider_data(pdf=pdf), registry.specs())
+    config = validate_provider_config(provider_data(pdf=pdf, **limits), registry.specs())
     return await ProviderSet.start(config, registry, resolver=system_resolver)
 
 

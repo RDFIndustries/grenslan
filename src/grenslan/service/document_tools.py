@@ -15,19 +15,61 @@ that inspects it.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
+import json
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.extraction.detect import declared_format
 from grenslan.extraction.protocol import FORMATS
+from grenslan.extraction.provider import MAX_QUERY_CHARS, structure
+from grenslan.extraction.representation import (
+    FOREIGN,
+    NOTHING,
+    PATHED,
+    RECORDED,
+    SECTIONED,
+    TRUNCATED,
+    Representation,
+    Scope,
+    SelectionError,
+    mismatch,
+)
 from grenslan.providers import contract as pc
 from grenslan.service.artifacts import artifact_id_from_uri
 from grenslan.service.dispatch import Invocation, ToolOutcome
-from grenslan.service.documents import NOT_FOUND, NOT_RECEIVED, Inspection, failed
+from grenslan.service.documents import (
+    NOT_FOUND,
+    NOT_RECEIVED,
+    NOTHING_FITS,
+    TOKEN_REFUSED,
+    TOKEN_SIZE,
+    TRUNCATED_ISSUE,
+    Inspection,
+    Opened,
+    coverage_wire,
+    failed,
+    fitted,
+    locator_wire,
+    output_size,
+)
 from grenslan.service.representations import Derivations
 from grenslan.service.uploads import MEDIA_TYPES, Uploads
+from grenslan.service.web_inspect import (
+    DEFAULT_CONTEXT_CHARS,
+    DEFAULT_MAX_MATCHES,
+    DEFAULT_READ_CHARS,
+    MAX_CONTEXT_CHARS,
+)
+from grenslan.service.web_inspect import (
+    capped as _capped,
+)
+from grenslan.service.web_inspect import (
+    lowered as _lowered,
+)
 from grenslan.service.web_open import WebOpenHandler
 
 DOCUMENT_TOOLS: Mapping[str, str | None] = {
@@ -240,4 +282,465 @@ class DocumentOpenHandler:
         if metadata:
             result["metadata"] = metadata
         result["capabilities"] = sub_capabilities(self._derivations, detected)
+        return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
+
+
+def _unsupported(message: str) -> Issue:
+    return Issue(IssueCode.UNSUPPORTED_CAPABILITY, message, retryable=False)
+
+
+def _invalid(message: str) -> Issue:
+    return Issue(IssueCode.INVALID_REQUEST, message, retryable=False)
+
+
+def _range(value: Mapping[str, Any]) -> pc.Range:
+    return pc.Range(int(value["start"]), int(value["end"]))
+
+
+def scope_of(selection: Mapping[str, Any], detected_format: str) -> pc.Selection | Issue:
+    """The provider-contract selection for a public ``Selection`` of content in ``detected_format``.
+
+    A selector the format has nothing for is refused with ``invalid_request`` naming it: page, slide, frame,
+    region, sheet and cell selectors on any text format, ``section`` and ``heading`` outside HTML, XHTML and
+    Markdown, ``path`` outside JSON and XML, and ``records`` outside CSV and TSV.
+    """
+    if detected_format in FORMATS:
+        refused = [name for name in FOREIGN if name in selection]
+        refused += [name for name in ("section", "heading") if name in selection and detected_format not in SECTIONED]
+        refused += ["path"] if "path" in selection and detected_format not in PATHED else []
+        refused += ["records"] if "records" in selection and detected_format not in RECORDED else []
+        if refused:
+            return _invalid(f"{detected_format} content cannot be selected by {', '.join(refused)}")
+    return pc.Selection(
+        pages=tuple(selection.get("pages", ())),
+        section=selection.get("section"),
+        heading=selection.get("heading"),
+        paragraphs=_range(selection["paragraphs"]) if "paragraphs" in selection else None,
+        sheet=selection.get("sheet"),
+        cells=selection.get("cells"),
+        slides=tuple(selection.get("slides", ())),
+        path=selection.get("path"),
+        records=_range(selection["records"]) if "records" in selection else None,
+        frames=tuple(selection.get("frames", ())),
+        character_range=_range(selection["character_range"]) if "character_range" in selection else None,
+    )
+
+
+def _offset(start: int, end: int) -> dict[str, Any]:
+    return {"type": "offset", "character_range": {"start": start, "end": end}}
+
+
+def _coverage(
+    representation: Representation, scope: Scope, chain_start: int, following: int | None, media_type: str
+) -> dict[str, Any]:
+    """What a read or find of ``scope`` has inspected over its chain of pages, and what it left out."""
+    document = representation.document
+    end = scope.end if following is None else following
+    whole = chain_start <= scope.start and following is None
+    wire: dict[str, Any] = {
+        "complete": following is None and not document.truncated,
+        "inspected": _inspected(scope, chain_start, end, whole=whole),
+        "omitted": [] if following is None else [_offset(following, scope.end)],
+    }
+    notes = (
+        NOTHING if not scope.blocks else None,
+        TRUNCATED if document.truncated else None,
+        mismatch(document, media_type),
+    )
+    if description := " ".join(note for note in notes if note):
+        wire["description"] = description
+    return wire
+
+
+def _inspected(scope: Scope, start: int, end: int, *, whole: bool) -> list[dict[str, Any]]:
+    """What a page chain inspected; nothing for a selection that matches no content."""
+    if not scope.blocks:
+        return []
+    return [locator_wire(scope.locator) if whole else _offset(start, end)]
+
+
+def _node(node: pc.StructureNode) -> dict[str, Any]:
+    wire: dict[str, Any] = {"type": node.type, "locator": locator_wire(node.locator)}
+    if node.label:
+        wire["label"] = node.label
+    if node.count is not None:
+        wire["count"] = node.count
+    if node.value_type:
+        wire["value_type"] = node.value_type
+    return wire
+
+
+@dataclass(frozen=True, slots=True)
+class _Target:
+    """The original a call names, as stored: its artifact, its capture, and its format when that is binary."""
+
+    original_id: str
+    original: dict[str, Any]
+    capture: dict[str, Any]
+    binary: str | None
+
+
+_METHODS = frozenset({"auto", "native"})
+_LISTING_CONTINUES = "The structure listing continues on the next page."
+_LISTING_CUT = "The content has more structure than the processing item limit; the rest is not listed."
+
+
+class _DocumentTool:
+    """What the document tools share: the original a call names, and which source answers for its format."""
+
+    def __init__(self, core: Inspection, derivations: Derivations, uploads: Uploads) -> None:
+        self._core = core
+        self._derivations = derivations
+        self._uploads = uploads
+
+    def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
+        return ()
+
+    @staticmethod
+    def _method_issue(arguments: Mapping[str, Any]) -> Issue | None:
+        method = arguments.get("method", "auto")
+        if method not in _METHODS:
+            return _unsupported(f"the {method} method is not available; auto and native read the content as stored")
+        return None
+
+    async def _target(self, invocation: Invocation, *, detect: bool = True) -> _Target | ToolOutcome:
+        """The named original; with ``detect``, a format its media type does not name as text is detected."""
+        store = self._core.store
+        context = invocation.context
+        if not store.fetchable(context):
+            return failed(NOT_RECEIVED)
+        artifact_id = artifact_id_from_uri(str(invocation.arguments["artifact_uri"]))
+        if artifact_id is None:
+            return failed(NOT_FOUND)
+        original_id = store.original_of(context, artifact_id)
+        if original_id is None:
+            return failed(store.describe(context, artifact_id).issue or NOT_FOUND)
+        described = store.describe(context, original_id)
+        capture = store.capture_of(context, original_id)
+        if described.artifact is None or capture is None:
+            return failed(described.issue or NOT_FOUND)
+        media_type = str(described.artifact["media_type"])
+        binary: str | None = None
+        if detect and reported_format(media_type) not in FORMATS:
+            detected = await self._uploads.detect_artifact(invocation, original_id, media_type)
+            if isinstance(detected, Issue):
+                return failed(detected)
+            binary = None if detected in FORMATS else detected
+        return _Target(original_id, described.artifact, capture, binary)
+
+    async def _opened(self, invocation: Invocation) -> tuple[Opened, Scope] | ToolOutcome:
+        """The original's stored representations and the scope the call's selection names in them."""
+        opened = await self._core.open(invocation, uri_argument="artifact_uri")
+        if isinstance(opened, ToolOutcome):
+            return opened
+        representation = opened.derived.representation
+        selection = invocation.arguments.get("selection")
+        chosen: pc.Selection | None = None
+        if selection is not None:
+            converted = scope_of(selection, representation.format)
+            if isinstance(converted, Issue):
+                return failed(converted)
+            chosen = converted
+        try:
+            return opened, representation.select(chosen)
+        except SelectionError as error:
+            return failed(_invalid(str(error)))
+
+
+class DocumentInspectHandler(_DocumentTool):
+    """``document_inspect``: a document's structure, metadata and sub-capabilities, in bounded pages (TC-026)."""
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        target = await self._target(invocation)
+        if isinstance(target, ToolOutcome):
+            return target
+        if target.binary is not None:
+            return await self._binary(invocation, target, target.binary)
+        answer = await self._opened(invocation)
+        if isinstance(answer, ToolOutcome):
+            return answer
+        opened, scope = answer
+        arguments = invocation.arguments
+        derived = opened.derived
+        representation = derived.representation
+        document = representation.document
+        within = None if "selection" not in arguments else frozenset(scope.blocks)
+        listed, summary = structure(representation, within)
+        issues: list[Issue] = []
+        wanted = int(arguments.get("max_items", opened.max_items))
+        if wanted > opened.max_items:
+            wanted = opened.max_items
+            issues.append(_capped("max_items", wanted, "the processing item limit"))
+        start = min(opened.start(0), len(listed))
+        metadata = _text_metadata(document.metadata, target.capture.get("supplied_label"))
+        media_type = str(derived.capture.get("media_type", ""))
+
+        def build(count: int) -> dict[str, Any]:
+            end = start + count
+            following = end if end < len(listed) else None
+            notes = (
+                NOTHING if not scope.blocks else None,
+                TRUNCATED if document.truncated else None,
+                _LISTING_CUT if document.listing_truncated else None,
+                _LISTING_CONTINUES if following is not None else None,
+                mismatch(document, media_type),
+            )
+            coverage: dict[str, Any] = {
+                "complete": following is None and not document.truncated and not document.listing_truncated,
+                "inspected": _inspected(scope, scope.start, scope.end, whole=True),
+                "omitted": [],
+            }
+            if description := " ".join(note for note in notes if note):
+                coverage["description"] = description
+            result: dict[str, Any] = {"capture": derived.capture}
+            if metadata:
+                result["metadata"] = metadata
+            result["structure"] = [_node(node) for node in (*listed[start:end], *summary)]
+            result["coverage"] = coverage
+            result["capabilities"] = sub_capabilities(self._derivations, document.format)
+            if following is not None:
+                result["omitted"] = True
+                result["continuation"] = TOKEN_SIZE
+                result["_following"] = following
+            return result
+
+        answer_fitted = fitted(build, max(1, wanted), opened.limit)
+        if answer_fitted is None:
+            return failed(NOTHING_FITS)
+        result, count = answer_fitted
+        following = result.pop("_following", None)
+        if following is not None:
+            result["continuation"] = self._core.token(invocation, opened, following, 0)
+        if count < wanted and not opened.caller_bound and start + count < len(listed):
+            issues.append(_lowered("max_items", count, opened.limit))
+        if document.truncated:
+            issues.append(TRUNCATED_ISSUE)
+        return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
+
+    async def _binary(self, invocation: Invocation, target: _Target, format: str) -> ToolOutcome:
+        arguments = invocation.arguments
+        if "continuation" in arguments:
+            return failed(TOKEN_REFUSED)
+        if "selection" in arguments:
+            return failed(_unsupported(f"{format} content cannot be inspected by selection yet"))
+        inspected = await self._derivations.inspect(
+            invocation, target.original_id, format, timeout=self._core.timeout(invocation)
+        )
+        if isinstance(inspected, Issue):
+            return failed(inspected)
+        result: dict[str, Any] = {"capture": target.capture}
+        if metadata := _inspected_metadata(inspected.metadata, target.capture.get("supplied_label")):
+            result["metadata"] = metadata
+        result["structure"] = [_node(node) for node in inspected.structure]
+        result["coverage"] = coverage_wire(inspected.coverage)
+        result["capabilities"] = sub_capabilities(self._derivations, format)
+        if inspected.coverage.complete:
+            return ToolOutcome(Status.COMPLETED, result=result)
+        issue = Issue(
+            IssueCode.EXTRACTION_FAILED,
+            inspected.coverage.description or "the content was inspected only in part",
+            retryable=False,
+        )
+        return ToolOutcome(Status.PARTIAL, result=result, issues=[issue])
+
+
+class DocumentReadHandler(_DocumentTool):
+    """``document_read``: a selection's text in bounded pages, the original by reference, or the metadata (TC-027).
+
+    ``text`` and ``structured`` return the same passages; ``structured`` also references the stored structured
+    representation. Methods other than ``auto`` and ``native``, the ``image`` and ``html`` representations,
+    interpretation and OCR are not available. Binary formats are read only as their original.
+    """
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        arguments = invocation.arguments
+        refused = self._refusal(arguments)
+        if refused is not None:
+            return failed(refused)
+        wanted_representation = str(arguments.get("representation", "text"))
+        target = await self._target(invocation, detect=wanted_representation != "original")
+        if isinstance(target, ToolOutcome):
+            return target
+        if wanted_representation == "original":
+            result = {
+                "capture": target.capture,
+                "content": [],
+                "coverage": {"complete": True, "inspected": [{"type": "whole"}], "omitted": []},
+                "artifacts": [target.original],
+            }
+            return ToolOutcome(Status.COMPLETED, result=result)
+        if target.binary is not None:
+            return failed(_unsupported(f"no configured content processor reads {target.binary} content yet"))
+        answer = await self._opened(invocation)
+        if isinstance(answer, ToolOutcome):
+            return answer
+        opened, selected = answer
+        if wanted_representation == "metadata":
+            return self._metadata(opened, target)
+        return self._passages(invocation, opened, selected, structured=wanted_representation == "structured")
+
+    @classmethod
+    def _refusal(cls, arguments: Mapping[str, Any]) -> Issue | None:
+        if (issue := cls._method_issue(arguments)) is not None:
+            return issue
+        representation = arguments.get("representation", "text")
+        if representation in ("image", "html"):
+            return _unsupported(f"the {representation} representation is not available for documents")
+        if "interpretation" in arguments:
+            return _unsupported("interpretation is not available: no intelligence provider is configured")
+        return None
+
+    def _metadata(self, opened: Opened, target: _Target) -> ToolOutcome:
+        derived = opened.derived
+        metadata = _text_metadata(derived.document.metadata, target.capture.get("supplied_label"))
+        item = {
+            "text": json.dumps(metadata, ensure_ascii=False),
+            "media_type": "application/json",
+            "locator": {"type": "whole"},
+            "processing": derived.text["processing"],
+        }
+        result = {
+            "capture": derived.capture,
+            "content": [item],
+            "coverage": {"complete": True, "inspected": [{"type": "whole"}], "omitted": []},
+        }
+        if output_size(result) > opened.limit:
+            return failed(NOTHING_FITS)
+        return ToolOutcome(Status.COMPLETED, result=result)
+
+    def _passages(self, invocation: Invocation, opened: Opened, selected: Scope, *, structured: bool) -> ToolOutcome:
+        arguments = invocation.arguments
+        derived = opened.derived
+        representation = derived.representation
+        scope = dataclasses.replace(selected, start=max(selected.start, opened.start(selected.start)))
+        chain_start = opened.chain_start(selected.start)
+        processing = derived.text["processing"]
+        media_type = str(derived.capture.get("media_type", ""))
+        issues: list[Issue] = []
+        items: int | None = None
+        if "max_items" in arguments:
+            items = int(arguments["max_items"])
+            if items > opened.max_items:
+                items = opened.max_items
+                issues.append(_capped("max_items", items, "the processing item limit"))
+
+        def build(count: int) -> dict[str, Any]:
+            pieces, following = representation.read(scope, count)
+            if items is not None and len(pieces) > items:
+                following = pieces[items][1]
+                pieces = pieces[:items]
+            content: list[dict[str, Any]] = [
+                {
+                    "text": representation.text[start:end],
+                    "locator": locator_wire(representation.locator(index, start, end)),
+                    "processing": processing,
+                }
+                for index, start, end in pieces
+            ]
+            if content:
+                content[0]["artifact"] = derived.text
+            result: dict[str, Any] = {
+                "capture": derived.capture,
+                "content": content,
+                "coverage": _coverage(representation, selected, chain_start, following, media_type),
+            }
+            if structured:
+                result["artifacts"] = [derived.structured]
+            if following is not None:
+                result["omitted"] = True
+                result["continuation"] = TOKEN_SIZE
+                result["_following"] = following
+            return result
+
+        wanted = int(arguments.get("max_chars", DEFAULT_READ_CHARS))
+        wanted = max(1, min(wanted, scope.end - scope.start))
+        answer = fitted(build, wanted, opened.limit)
+        if answer is None:
+            return failed(NOTHING_FITS)
+        result, count = answer
+        following = result.pop("_following", None)
+        if following is not None:
+            result["continuation"] = self._core.token(invocation, opened, following, chain_start)
+        if count < wanted and not opened.caller_bound and following is not None:
+            issues.append(_lowered("max_chars", count, opened.limit))
+        if derived.document.truncated:
+            issues.append(TRUNCATED_ISSUE)
+        return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
+
+
+class DocumentFindHandler(_DocumentTool):
+    """``document_find``: literal matches in a selection of a document's text, with the search's coverage (TC-028)."""
+
+    def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
+        if len(arguments.get("query", "")) > MAX_QUERY_CHARS:
+            return (_invalid(f"the query must be at most {MAX_QUERY_CHARS} characters"),)
+        return ()
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        arguments = invocation.arguments
+        if (issue := self._method_issue(arguments)) is not None:
+            return failed(issue)
+        if arguments.get("match_mode", "literal") != "literal":
+            return failed(_unsupported("regular expressions are not supported; find matches literal text only"))
+        target = await self._target(invocation)
+        if isinstance(target, ToolOutcome):
+            return target
+        if target.binary is not None:
+            return failed(_unsupported(f"no configured content processor searches {target.binary} content yet"))
+        answer = await self._opened(invocation)
+        if isinstance(answer, ToolOutcome):
+            return answer
+        opened, selected = answer
+        derived = opened.derived
+        representation = derived.representation
+        scope = dataclasses.replace(selected, start=max(selected.start, opened.start(selected.start)))
+        chain_start = opened.chain_start(selected.start)
+        media_type = str(derived.capture.get("media_type", ""))
+        issues: list[Issue] = []
+        wanted = int(arguments.get("max_matches", DEFAULT_MAX_MATCHES))
+        if wanted > opened.max_items:
+            wanted = opened.max_items
+            issues.append(_capped("max_matches", wanted, "the processing item limit"))
+        context_chars = int(arguments.get("context_chars", DEFAULT_CONTEXT_CHARS))
+        if context_chars > MAX_CONTEXT_CHARS:
+            context_chars = MAX_CONTEXT_CHARS
+            issues.append(_capped("context_chars", context_chars, "the most this service returns"))
+        query = str(arguments["query"])
+        case_sensitive = bool(arguments.get("case_sensitive", False))
+
+        def build(count: int) -> dict[str, Any]:
+            found, following = representation.find(scope, query, case_sensitive, count, context_chars)
+            matches = []
+            for item in found:
+                match: dict[str, Any] = {
+                    "text": representation.text[item.start : item.end],
+                    "locator": locator_wire(representation.locator(item.block, item.start, item.end)),
+                }
+                if item.before:
+                    match["context_before"] = item.before
+                if item.after:
+                    match["context_after"] = item.after
+                matches.append(match)
+            result: dict[str, Any] = {
+                "capture": derived.capture,
+                "matches": matches,
+                "coverage": _coverage(representation, selected, chain_start, following, media_type),
+            }
+            if following is not None:
+                result["omitted"] = True
+                result["continuation"] = TOKEN_SIZE
+                result["_following"] = following
+            return result
+
+        answer_fitted = fitted(build, wanted, opened.limit)
+        if answer_fitted is None:
+            return failed(NOTHING_FITS)
+        result, count = answer_fitted
+        following = result.pop("_following", None)
+        if following is not None:
+            result["continuation"] = self._core.token(invocation, opened, following, chain_start)
+        if count < wanted and not opened.caller_bound and following is not None:
+            issues.append(_lowered("max_matches", count, opened.limit))
+        if derived.document.truncated:
+            issues.append(TRUNCATED_ISSUE)
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)

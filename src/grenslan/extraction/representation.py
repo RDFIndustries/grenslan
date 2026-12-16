@@ -21,11 +21,11 @@ from grenslan.extraction.replies import Block, Document
 from grenslan.providers.contract import Coverage, Locator, Range, Selection
 
 SEPARATOR = "\n\n"
-_SECTIONED = frozenset({"html", "xhtml", "markdown"})
-_PATHED = frozenset({"json", "xml"})
-_RECORDED = frozenset({"csv", "tsv"})
+SECTIONED = frozenset({"html", "xhtml", "markdown"})
+PATHED = frozenset({"json", "xml"})
+RECORDED = frozenset({"csv", "tsv"})
 # Selection fields that belong to formats this processor does not handle.
-_FOREIGN = ("pages", "sheet", "cells", "slides", "region", "frames")
+FOREIGN = ("pages", "sheet", "cells", "slides", "region", "frames")
 
 
 class SelectionError(Exception):
@@ -100,7 +100,7 @@ class Representation:
             position += len(block.text) + len(SEPARATOR)
         self.ranges = tuple(ranges)
         self.text = SEPARATOR.join(block.text for block in self.blocks)
-        self.sections = _sections(self.blocks) if self.format in _SECTIONED else ()
+        self.sections = _sections(self.blocks) if self.format in SECTIONED else ()
         innermost: list[Section | None] = [None] * len(self.blocks)
         for section in self.sections:  # In document order, so a subsection overrides its parent.
             for index in range(section.first, section.end):
@@ -143,11 +143,11 @@ class Representation:
         if not chosen:
             return None
         name = chosen[0]
-        if name in ("section", "heading") and self.format not in _SECTIONED:
+        if name in ("section", "heading") and self.format not in SECTIONED:
             raise SelectionError(f"{self.format} content has no sections or headings to select")
-        if name == "path" and self.format not in _PATHED:
+        if name == "path" and self.format not in PATHED:
             raise SelectionError(f"{self.format} content has no paths to select")
-        if name == "records" and self.format not in _RECORDED:
+        if name == "records" and self.format not in RECORDED:
             raise SelectionError(f"{self.format} content has no records to select")
         if name == "section":
             sections = [section for section in self.sections if section.id == selection.section]
@@ -180,7 +180,7 @@ class Representation:
         everything = (Locator(type="whole"), 0, len(self.text))
         if selection is None:
             return Scope(tuple(range(len(self.blocks))), everything[1], everything[2], everything[0])
-        foreign = [name for name in _FOREIGN if getattr(selection, name) not in (None, ())]
+        foreign = [name for name in FOREIGN if getattr(selection, name) not in (None, ())]
         if foreign:
             raise SelectionError(f"{self.format} content cannot be selected by {', '.join(foreign)}")
         primary = self._primary(selection)
