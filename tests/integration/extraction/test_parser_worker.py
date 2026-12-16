@@ -298,7 +298,15 @@ async def test_a_worker_cannot_read_another_workers_memory() -> None:
 
 
 @pytest.mark.gate("D-G08")
-async def test_the_parser_host_runs_non_dumpable() -> None:
+async def test_a_program_the_worker_executes_is_dumpable_again() -> None:
+    """The flag does not survive ``execve``: a program run on content needs its own confinement, not the flag."""
+    result = await run("exec_dumpable")
+    assert isinstance(result, Document)
+    assert result.metadata["title"] == "1"
+
+
+@pytest.mark.gate("D-G08")
+async def test_make_undumpable_clears_the_flag_in_the_worker() -> None:
     result = await run("dumpable")
     assert isinstance(result, Document)
     assert result.metadata["title"] == "0"

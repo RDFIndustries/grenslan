@@ -111,7 +111,7 @@ def _document(header: dict[str, object], body: bytes) -> dict[str, object]:
 
 
 def _inspection(header: dict[str, object], body: bytes) -> tuple[dict[str, object], list[bytes]]:
-    """What the binary content is, without extracting it; text content is parsed instead, not inspected."""
+    """What the binary content is, without extracting it; text content is ``unsupported`` here, as it is parsed."""
     detection = detect(body, header.get("media_type") if isinstance(header.get("media_type"), str) else "")  # type: ignore[arg-type]
     kind = detection.binary
     max_items = _bounded_int(header, "max_items", 1000)
@@ -143,6 +143,8 @@ def handle(header: dict[str, object], body: bytes) -> tuple[dict[str, object], l
     operation = header.get("operation", "parse")
     if operation not in OPERATIONS:
         return _failure("malformed", "the request names an operation this worker does not perform"), []
+    if header.get("selection") is not None:
+        return _failure("unsupported", "this worker does not process a selection of the content"), []
     try:
         if operation == "inspect":
             return _inspection(header, body)
@@ -165,8 +167,9 @@ def make_undumpable() -> None:
     """Close this process's memory to every other process of its user (``PR_SET_DUMPABLE`` 0).
 
     Workers of one user share the user's identity; a non-dumpable worker cannot be traced and its
-    ``/proc/<pid>/mem`` cannot be opened by them, whatever the host's Yama setting. Children inherit the flag.
-    Raises ``OSError`` if the kernel refuses.
+    ``/proc/<pid>/mem`` cannot be opened by them, whatever the host's Yama setting. A forked child keeps the
+    flag, but a program the worker executes is dumpable again (``execve`` resets it), so a program run on content
+    needs confinement of its own. Raises ``OSError`` if the kernel refuses.
     """
     import ctypes
 

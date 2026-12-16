@@ -122,6 +122,8 @@ class Inspected:
     counts: dict[str, int]
     image: dict[str, object] | None
     encrypted: bool
+    repaired: bool = False
+    """The parser had to repair the content to read it, so what it reports may be incomplete."""
     attachments: tuple[Attachment, ...] = ()
 
 
@@ -223,12 +225,14 @@ _INSPECTED: dict[str, Any] = _closed(
             ]
         },
         "encrypted": {"type": "boolean"},
+        "repaired": {"type": "boolean"},
         "attachments": {
             "type": "array",
             "maxItems": MAX_ATTACHMENTS,
             "items": _closed(
                 {
-                    "name": {**_text(NAME_CHARS), "minLength": 1},
+                    # A plain name: never a path, never hidden, so publishing it cannot place a file elsewhere.
+                    "name": {**_text(NAME_CHARS), "minLength": 1, "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*$"},
                     "media_type": {"enum": list(ATTACHMENT_MEDIA_TYPES)},
                     "size": {"type": "integer", "minimum": 1},
                 },
@@ -236,7 +240,18 @@ _INSPECTED: dict[str, Any] = _closed(
             ),
         },
     },
-    ["protocol", "status", "operation", "format", "metadata", "counts", "image", "encrypted", "attachments"],
+    [
+        "protocol",
+        "status",
+        "operation",
+        "format",
+        "metadata",
+        "counts",
+        "image",
+        "encrypted",
+        "repaired",
+        "attachments",
+    ],
 )
 _ERROR: dict[str, Any] = {
     "type": "object",
@@ -420,6 +435,7 @@ def _checked(raw: bytes, max_items: int) -> tuple[Document | Inspected | HostFai
             counts=dict(value["counts"]),
             image=dict(value["image"]) if value["image"] is not None else None,
             encrypted=value["encrypted"],
+            repaired=value["repaired"],
         )
         return inspected, value
     if problem := _block_problem(value["blocks"], value["links"]):

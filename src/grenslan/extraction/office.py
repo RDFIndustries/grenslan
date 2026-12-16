@@ -12,6 +12,8 @@ from __future__ import annotations
 import io
 import zipfile
 
+from lxml import etree
+
 from grenslan.extraction.document import LimitExceeded, Malformed, clean
 from grenslan.extraction.ooxml import OfficeFormat
 from grenslan.extraction.protocol import METADATA_CHARS
@@ -45,9 +47,11 @@ def inspect_office(body: bytes, format: OfficeFormat) -> dict[str, object]:
     counts: dict[str, int] = {}
     try:
         if format == "docx":
-            import docx  # only DOCX requests pay for importing python-docx
+            # The package, not docx.Document: Document refuses a macro-enabled main part, and inspection needs
+            # only the core properties.
+            from docx.opc.package import OpcPackage  # only DOCX requests pay for importing python-docx
 
-            properties = docx.Document(stream).core_properties
+            properties = OpcPackage.open(stream).core_properties
         elif format == "xlsx":
             import openpyxl  # only XLSX requests pay for importing openpyxl
 
@@ -63,9 +67,16 @@ def inspect_office(body: bytes, format: OfficeFormat) -> dict[str, object]:
             presentation = pptx.Presentation(stream)
             counts["slides"] = len(presentation.slides)
             properties = presentation.core_properties
-    except (KeyError, ValueError, zipfile.BadZipFile, OSError) as error:
+    except (KeyError, ValueError, zipfile.BadZipFile, OSError, etree.XMLSyntaxError) as error:
         raise Malformed(f"the {format.upper()} file's structure could not be read") from error
     metadata = _properties(
         getattr(properties, "title", None), getattr(properties, "creator", None) or getattr(properties, "author", None)
     )
-    return {"format": format, "metadata": metadata, "counts": counts, "image": None, "encrypted": False}
+    return {
+        "format": format,
+        "metadata": metadata,
+        "counts": counts,
+        "image": None,
+        "encrypted": False,
+        "repaired": False,
+    }

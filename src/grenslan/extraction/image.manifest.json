@@ -22,6 +22,8 @@
     "Only inspection is offered: the content's text, tables and images are not read or found.",
     "SVG is not inspected.",
     "An image claiming more pixels than max_pixels is refused before it is decoded.",
-    "Resolution is reported only where the file states it."
+    "Resolution is reported only where the file states it.",
+    "Inspection reads headers, not pixel data: a file cut short inside its pixel data, or a GIF cut short after its first frame, is reported from what its headers say.",
+    "WebP needs about 8 bytes of max_memory_bytes per pixel to open; a larger image fails as malformed."
   ]
 }

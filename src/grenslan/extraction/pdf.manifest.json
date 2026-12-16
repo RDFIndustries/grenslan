@@ -21,7 +21,7 @@
   "known_limitations": [
     "Only inspection is offered: the content's text, tables and images are not read or found.",
     "A PDF that needs a password is not processed.",
-    "A damaged PDF is reported as far as MuPDF can repair it as it opens.",
+    "A damaged PDF is reported as far as MuPDF can repair it as it opens, with incomplete coverage.",
     "Title, author and language are the document's own claims, as its metadata states them."
   ]
 }

@@ -9,11 +9,15 @@ than ``max_pixels`` pixels is refused before anything is decoded.
 from __future__ import annotations
 
 import io
+import struct
 import warnings
 
 from grenslan.extraction.document import LimitExceeded, Malformed, Unsupported
 
 _FORMATS = {"PNG": "png", "JPEG": "jpeg", "WEBP": "webp", "TIFF": "tiff", "GIF": "gif"}
+# Pillow opens a JPEG whose MPF header lists more pictures (a phone's gain map, a stereo pair) as MPO; it is a JPEG,
+# and its frames are those pictures.
+_REPORTED = {**_FORMATS, "MPO": "jpeg"}
 _MAX_DPI = float(1 << 20)
 
 
@@ -46,14 +50,21 @@ def inspect_image(body: bytes, max_pixels: int) -> dict[str, object]:
         width, height = image.size
         if width < 1 or height < 1:
             raise Malformed("the image has no pixels")
+        if (reported := _REPORTED.get(str(image.format))) is None:
+            raise Unsupported("the image format is not one this worker inspects")
         facts: dict[str, object] = {"width": width, "height": height, "mode": image.mode}
         if dpi := _dpi(image.info.get("dpi")):
             facts["dpi_x"], facts["dpi_y"] = dpi
-        frames = int(getattr(image, "n_frames", 1))
+        try:
+            # Counting frames reads every frame's header, so a file cut short fails here, not at open.
+            frames = int(getattr(image, "n_frames", 1))
+        except (OSError, ValueError, SyntaxError, TypeError, EOFError, struct.error) as error:
+            raise Malformed("the image's frames could not be read") from error
         return {
-            "format": _FORMATS[str(image.format)],
+            "format": reported,
             "metadata": {},
             "counts": {"frames": frames},
             "image": facts,
             "encrypted": False,
+            "repaired": False,
         }

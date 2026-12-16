@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import io
+import zipfile
+from collections.abc import Callable
+
 import binary_fixtures as fixtures
 import pytest
 
@@ -117,9 +121,6 @@ def test_office_that_expands_past_the_limit_is_a_limit() -> None:
 
 
 def test_other_zip_is_unsupported() -> None:
-    import io
-    import zipfile
-
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr("readme.txt", "hello")
@@ -130,5 +131,94 @@ def test_other_zip_is_unsupported() -> None:
 
 def test_text_content_is_not_inspected() -> None:
     found = inspect(b"plain words", "text/plain")
+    assert isinstance(found, HostFailure)
+    assert found.code == "unsupported"
+
+
+def test_a_page_tree_pointing_at_missing_pages_is_malformed() -> None:
+    found = inspect(fixtures.pdf_with_missing_pages(), "application/pdf")
+    assert isinstance(found, HostFailure)
+    assert found.code == "malformed"
+
+
+def test_a_pdf_without_pages_is_malformed() -> None:
+    found = inspect(fixtures.pdf_without_pages(), "application/pdf")
+    assert isinstance(found, HostFailure)
+    assert found.code == "malformed"
+
+
+def test_a_repaired_pdf_says_so() -> None:
+    whole = fixtures.pdf(2)
+    damaged = whole.replace(b"startxref", b"startxrex")
+    found = inspected(damaged, "application/pdf")
+    assert found.counts == {"pages": 2}
+    assert found.repaired is True
+    assert inspected(whole, "application/pdf").repaired is False
+
+
+def test_a_jpeg_with_a_second_picture_is_a_jpeg() -> None:
+    found = inspected(fixtures.mpo_jpeg(), "image/jpeg")
+    assert (found.format, found.counts) == ("jpeg", {"frames": 2})
+
+
+@pytest.mark.parametrize(
+    ("package", "main_part", "content_type", "expected"),
+    [
+        (
+            fixtures.docx_file,
+            "/word/document.xml",
+            "application/vnd.ms-word.document.macroEnabled.main+xml",
+            "docx",
+        ),
+        (fixtures.xlsx_file, "/xl/workbook.xml", "application/vnd.ms-excel.sheet.macroEnabled.main+xml", "xlsx"),
+        (
+            fixtures.pptx_file,
+            "/ppt/presentation.xml",
+            "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml",
+            "pptx",
+        ),
+    ],
+)
+def test_macro_enabled_office_files_are_inspected(
+    package: Callable[[], bytes], main_part: str, content_type: str, expected: str
+) -> None:
+    found = inspected(fixtures.macro_enabled(package(), main_part, content_type))
+    assert found.format == expected
+    assert found.metadata.get("title")
+
+
+def test_a_multipage_tiff_counts_its_pages() -> None:
+    assert inspected(fixtures.multipage_tiff(3)).counts == {"frames": 3}
+
+
+@pytest.mark.parametrize(
+    "data",
+    [fixtures.truncated(fixtures.multipage_tiff(3), 0.5), fixtures.truncated(fixtures.multipage_tiff(3), 0.3)],
+)
+def test_a_truncated_tiff_is_malformed_with_a_reason(data: bytes) -> None:
+    found = inspect(data, "image/tiff")
+    assert isinstance(found, HostFailure)
+    assert found.code == "malformed"
+    assert "the parser failed" not in found.message
+
+
+def test_a_damaged_office_part_is_malformed_with_a_reason() -> None:
+    source = zipfile.ZipFile(io.BytesIO(fixtures.docx_file()))
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as output:
+        for info in source.infolist():
+            data = source.read(info)
+            output.writestr(info, b"<w:document" if info.filename == "docProps/core.xml" else data)
+    found = inspect(buffer.getvalue())
+    assert isinstance(found, HostFailure)
+    assert found.code == "malformed"
+    assert "the parser failed" not in found.message
+
+
+def test_a_selection_is_refused_until_a_processor_uses_it() -> None:
+    reply, _ = handle(
+        {"operation": "inspect", "media_type": "application/pdf", "selection": {"pages": [1]}}, fixtures.pdf(1)
+    )
+    found = parse_frame(encode_reply(reply, []), max_items=10)
     assert isinstance(found, HostFailure)
     assert found.code == "unsupported"

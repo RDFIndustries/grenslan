@@ -86,7 +86,7 @@ PDF = Family(
     (
         _INSPECTION_ONLY,
         "A PDF that needs a password is not processed.",
-        "A damaged PDF is reported as far as MuPDF can repair it as it opens.",
+        "A damaged PDF is reported as far as MuPDF can repair it as it opens, with incomplete coverage.",
         "Title, author and language are the document's own claims, as its metadata states them.",
     ),
 )
@@ -99,6 +99,9 @@ IMAGE = Family(
         "SVG is not inspected.",
         "An image claiming more pixels than max_pixels is refused before it is decoded.",
         "Resolution is reported only where the file states it.",
+        "Inspection reads headers, not pixel data: a file cut short inside its pixel data, or a GIF cut short after "
+        "its first frame, is reported from what its headers say.",
+        "WebP needs about 8 bytes of max_memory_bytes per pixel to open; a larger image fails as malformed.",
     ),
 )
 OFFICE = Family(
@@ -114,6 +117,7 @@ OFFICE = Family(
     ),
 )
 FAMILIES = (PDF, IMAGE, OFFICE)
+_REPAIRED = "The content was damaged and repaired as it was opened; what is reported is what could be recovered."
 
 
 def _inspection(found: Inspected) -> Inspection:
@@ -140,7 +144,7 @@ def _inspection(found: Inspected) -> Inspection:
     return Inspection(
         detected_format=found.format,  # type: ignore[arg-type]
         metadata=metadata,
-        coverage=Coverage(complete=True),
+        coverage=Coverage(complete=False, description=_REPAIRED) if found.repaired else Coverage(complete=True),
         image=image,
     )
 

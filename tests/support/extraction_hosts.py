@@ -103,6 +103,13 @@ def main() -> int:
         host.make_undumpable()
         flag = ctypes.CDLL(None, use_errno=True).prctl(3, 0, 0, 0, 0)  # PR_GET_DUMPABLE
         _write(encode_reply(_ok(title=str(flag)), []))
+    elif probe == "exec_dumpable":
+        host.make_undumpable()
+        program = "import ctypes; print(ctypes.CDLL(None).prctl(3, 0, 0, 0, 0))"
+        child = subprocess.run(  # noqa: S603 - this interpreter, inside the worker
+            [sys.executable, "-c", program], capture_output=True, text=True, check=False, timeout=20
+        )
+        _write(encode_reply(_ok(title=child.stdout.strip()), []))
     elif probe == "tesseract":
         languages, network = _tesseract()
         _write(encode_reply(_ok(title=languages, description=network), []))

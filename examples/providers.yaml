@@ -159,7 +159,7 @@ providers:
   #   family: content
   #   implementation: image
   #   enabled: true
-  #   limits: {max_pixels: 100000000, max_concurrency: 4}
+  #   limits: {max_pixels: 100000000, max_memory_bytes: 1073741824, max_concurrency: 4}
   # office:
   #   family: content
   #   implementation: office

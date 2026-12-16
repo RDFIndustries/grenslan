@@ -67,7 +67,11 @@ The libraries were already in the page cache from the test suite, so the first r
 ## 4. Limitations
 
 - Only inspection is offered for PDF, image and Office content: format, document metadata, page, sheet, slide or frame counts and image facts. Text, tables, rendering, media and OCR follow in D03–D05.
-- A PDF that needs a password is not processed. A damaged PDF is reported as far as MuPDF repairs it as it opens.
+- A PDF that needs a password is not processed. A damaged PDF is reported as far as MuPDF repairs it as it opens, with incomplete coverage; one with no pages, or whose page tree names a missing page, is malformed.
+- Image inspection reads headers, not pixel data: a file cut short inside its pixel data, or a GIF cut short after its first frame, is reported from its headers. A JPEG carrying more pictures in an MPF header is reported as a JPEG with one frame per picture.
+- WebP needs about 8 bytes of `max_memory_bytes` per pixel to open; a larger WebP fails as malformed.
+- Workers are non-dumpable, but a program a worker executes is dumpable again (`execve` resets the flag; `test_a_program_the_worker_executes_is_dumpable_again`). Running Tesseract or any other program on content therefore needs its own confinement, not the flag; D03 must provide it.
+- The worker refuses a page or region selection until a processor uses one.
 - SVG is not inspected.
 - A DOCX has no page count: pages are decided when the document is laid out.
 - The worker's private `/tmp` and `/dev/shm` are 1 MiB each, whatever `max_temp_bytes` says.
@@ -80,6 +84,6 @@ Run 2026-12-16 on WSL2 x86-64 (Linux 6.18, Python 3.15), branch `prp004-d01`:
 
 | Command | Result |
 |---|---|
-| `scripts/check.sh --run-slow` (lint, format, types, then every test) | 5676 passed, 318 skipped, 0 failed, in 16 min 25 s |
+| `scripts/check.sh --run-slow` (lint, format, types, then every test) | 5696 passed, 318 skipped, 0 failed, in 16 min 27 s |
 
 Every skip needs a browser runtime that this host does not have (the Chromium runtime and its alternatives, run by `scripts/browser-gates.sh`); none is a document test. `test_tesseract_in_the_worker_has_no_network` ran, against the host's Tesseract 5.3.4. The D-G gates are run and reported together in the documents gate run (PRP-004 D06); this record is not that run.

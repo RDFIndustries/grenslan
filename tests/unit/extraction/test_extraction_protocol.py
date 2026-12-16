@@ -288,6 +288,7 @@ def inspected(**overrides: object) -> dict[str, object]:
         "counts": {"pages": 3},
         "image": None,
         "encrypted": False,
+        "repaired": False,
         "attachments": [],
     }
     value.update(overrides)
@@ -366,3 +367,16 @@ def test_a_request_carries_its_operation_and_selection() -> None:
     frame = encode_request({"operation": "inspect", "selection": {"pages": [1, 2]}}, b"%PDF-")
     header, body = decode_request(io.BytesIO(frame), 4096, 1024)
     assert (header["operation"], header["selection"], body) == ("inspect", {"pages": [1, 2]}, b"%PDF-")
+
+
+def test_the_repaired_flag_is_carried() -> None:
+    result = parse_frame(encode_reply(inspected(repaired=True), []), max_items=100)
+    assert isinstance(result, Inspected)
+    assert result.repaired is True
+
+
+@pytest.mark.parametrize("name", ["../thumb", "pages/1", "thumb\\1", ".hidden", "a b"])
+def test_an_attachment_name_must_be_a_plain_name(name: str) -> None:
+    frame = encode_reply(inspected(attachments=[{"name": name, "media_type": "image/png", "size": len(PNG)}]), [PNG])
+    with pytest.raises(ProtocolViolation):
+        parse_frame(frame, max_items=100)

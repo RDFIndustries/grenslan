@@ -136,3 +136,61 @@ def zip_bomb_docx(entries: int = 0, expanded_bytes: int = 0) -> bytes:
         if expanded_bytes:
             output.writestr("padding/zeros.xml", b"\x00" * expanded_bytes)
     return buffer.getvalue()
+
+
+def _raw_pdf(objects: list[bytes]) -> bytes:
+    """A PDF from numbered object bodies, with a correct cross-reference table."""
+    out = bytearray(b"%PDF-1.7\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
+    return bytes(out)
+
+
+def pdf_with_missing_pages() -> bytes:
+    """A page tree that claims two pages and points at an object that does not exist."""
+    return _raw_pdf([b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Count 2 /Kids [999 0 R] >>"])
+
+
+def pdf_without_pages() -> bytes:
+    """A catalog with no page tree."""
+    return _raw_pdf([b"<< /Type /Catalog >>"])
+
+
+def mpo_jpeg() -> bytes:
+    """A JPEG carrying a second picture in an MPF header, as phones write for gain maps."""
+    buffer = io.BytesIO()
+    first, second = Image.new("RGB", (32, 24), "white"), Image.new("RGB", (32, 24), "black")
+    first.save(buffer, "MPO", save_all=True, append_images=[second])
+    return buffer.getvalue()
+
+
+def macro_enabled(package: bytes, main_part: str, content_type: str) -> bytes:
+    """``package`` with its main part's content type replaced by the macro-enabled one."""
+    source = zipfile.ZipFile(io.BytesIO(package))
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as output:
+        for info in source.infolist():
+            data = source.read(info)
+            if info.filename == "[Content_Types].xml":
+                start = data.index(f'PartName="{main_part}"'.encode())
+                begin = data.index(b'ContentType="', start) + len(b'ContentType="')
+                data = data[:begin] + content_type.encode() + data[data.index(b'"', begin) :]
+            output.writestr(info, data)
+    return buffer.getvalue()
+
+
+def truncated(data: bytes, keep: float = 0.6) -> bytes:
+    return data[: int(len(data) * keep)]
+
+
+def multipage_tiff(pages: int = 3) -> bytes:
+    buffer = io.BytesIO()
+    images = [Image.new("RGB", (64, 48), (index * 50, 0, 0)) for index in range(pages)]
+    images[0].save(buffer, "TIFF", save_all=True, append_images=images[1:])
+    return buffer.getvalue()

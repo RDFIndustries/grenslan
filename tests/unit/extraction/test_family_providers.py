@@ -141,6 +141,16 @@ async def test_pdf_inspection_maps_metadata_and_page_count(monkeypatch: pytest.M
     assert calls[0]["operation"] == "inspect"
 
 
+async def test_a_repaired_pdf_has_incomplete_coverage(monkeypatch: pytest.MonkeyPatch) -> None:
+    answering(monkeypatch, Inspected("pdf", {}, {"pages": 2}, None, False, repaired=True))
+    result = await create("pdf").inspect(request(), execution())
+    assert result.outcome == "completed"
+    assert result.value is not None
+    assert result.value.coverage.complete is False
+    assert result.value.coverage.description is not None
+    assert "repaired" in result.value.coverage.description
+
+
 async def test_image_inspection_maps_image_facts(monkeypatch: pytest.MonkeyPatch) -> None:
     facts = {"width": 64, "height": 48, "mode": "RGB", "dpi_x": 300.0, "dpi_y": 300.0}
     answering(monkeypatch, Inspected("png", {}, {"frames": 1}, facts, False))
