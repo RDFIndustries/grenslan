@@ -48,7 +48,7 @@ because they describe private topology.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any, get_args
 
 from grenslan import __version__
@@ -120,6 +120,7 @@ class CapabilitiesHandler:
         asynchronous: frozenset[str] = frozenset(),
         retrieval: RetrievalSettings | None = None,
         upload_problem: Callable[[], str | None] | None = None,
+        formats: Mapping[str, Collection[str]] | None = None,
     ) -> None:
         """``requirements`` maps every implemented tool to the provider capabilities it needs (empty for core tools).
 
@@ -128,6 +129,8 @@ class CapabilitiesHandler:
         ``retrieval`` holds the operator's web acquisition settings; the defaults apply when omitted.
         ``upload_problem`` says why uploads cannot be taken now, or None when they can; omitted when the
         deployment takes no uploads, and then ``upload`` is not reported.
+        ``formats`` limits a tool to the formats it processes: only an instance that declares a needed capability
+        for one of them serves the tool, and only those formats are reported for it.
         """
         if "capabilities_get" not in requirements:
             raise ValueError("requirements must declare capabilities_get, as for every implemented tool")
@@ -144,6 +147,7 @@ class CapabilitiesHandler:
         self._asynchronous = asynchronous
         self._retrieval = retrieval or RetrievalSettings()
         self._upload_problem = upload_problem
+        self._tool_formats = {tool: frozenset(allowed) for tool, allowed in (formats or {}).items()}
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         return ()
@@ -264,9 +268,16 @@ class CapabilitiesHandler:
             capability, _, category = requirement.partition("#")
             family = capability_family(capability)
             declared = self._providers.declaring(family, capability)  # type: ignore[arg-type]
-            if not any(self._covers(p, capability, category) for p in declared):
+            if not any(self._serves(tool, p, capability, category) for p in declared):
                 return False
         return True
+
+    def _serves(self, tool: str, provider_id: str, capability: str, category: str) -> bool:
+        """Whether the instance covers ``capability`` for ``category`` and for a format ``tool`` processes."""
+        if not self._covers(provider_id, capability, category):
+            return False
+        allowed = self._tool_formats.get(tool)
+        return allowed is None or not allowed.isdisjoint(self._formats([provider_id], capability))
 
     def _covers(self, provider_id: str, capability: str, category: str) -> bool:
         """Whether the instance declares ``capability`` for ``category``; any instance covers an empty category."""
@@ -299,15 +310,18 @@ class CapabilitiesHandler:
             capability, _, category = requirement.partition("#")
             family = capability_family(capability)
             eligible = self._providers.eligible(family, capability)  # type: ignore[arg-type]
-            serving = [p for p in eligible if self._covers(p, capability, category)]
+            serving = [p for p in eligible if self._serves(tool, p, capability, category)]
             if not serving:
                 declaring = self._providers.declaring(family, capability)  # type: ignore[arg-type]
-                declared = [p for p in declaring if self._covers(p, capability, category)]
+                declared = [p for p in declaring if self._serves(tool, p, capability, category)]
                 status = "unavailable" if declared and status != "disabled" else "disabled"
                 continue
             declaring = self._providers.declaring(family, capability)  # type: ignore[arg-type]
-            idle = [p for p in declaring if p not in serving and self._covers(p, capability, category)]
-            standing_in = _STANDING_IN.format(formats=", ".join(self._formats(idle, capability)) or "this function")
+            idle = [p for p in declaring if p not in serving and self._serves(tool, p, capability, category)]
+            idle_formats = [
+                item for item in self._formats(idle, capability) if item in self._tool_formats.get(tool, (item,))
+            ]
+            standing_in = _STANDING_IN.format(formats=", ".join(idle_formats) or "this function")
             if idle and standing_in not in limitations:
                 limitations.append(standing_in)
             for provider_id in serving:
@@ -318,6 +332,8 @@ class CapabilitiesHandler:
                     if declaration.capability == capability:
                         formats.update(declaration.formats)
                         limitations += [item for item in declaration.limitations if item not in limitations]
+        if (allowed := self._tool_formats.get(tool)) is not None:
+            formats &= allowed
         entry: dict[str, Any] = {"name": tool, "status": status}
         if status == "enabled":
             if formats:

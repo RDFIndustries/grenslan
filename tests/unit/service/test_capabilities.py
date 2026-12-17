@@ -811,10 +811,83 @@ async def test_document_tools_are_enabled_with_native_text(monkeypatch: pytest.M
 
 
 @pytest.mark.gate("D-G02")
-def test_at_most_30_tools_and_26_enabled() -> None:
-    assert len(TOOL_REQUIREMENTS) == 26
-    assert len(TOOL_REQUIREMENTS) <= 30
+def test_thirty_tools_are_implemented() -> None:
+    assert len(TOOL_REQUIREMENTS) == 30
     assert set(DOCUMENT_TOOLS) <= set(TOOL_REQUIREMENTS)
+    assert set(IMAGE_TOOLS) <= set(TOOL_REQUIREMENTS)
+
+
+IMAGE_TOOLS = ("image_open", "image_inspect", "image_transform", "image_ocr")
+IMAGE_FORMATS = ["png", "jpeg", "webp", "tiff", "gif", "svg"]
+
+
+async def image_capabilities(monkeypatch: pytest.MonkeyPatch, *, image: bool, ocr: bool) -> dict[str, dict[str, Any]]:
+    """``capabilities_get`` over native text and the PDF processor, with ``image`` the image processor and with
+    ``ocr`` the Tesseract OCR processor."""
+    from document_support import provider_data, started
+
+    from grenslan.extraction import families, ocr_provider
+    from grenslan.extraction import provider as native_text
+    from grenslan.server.runner import TOOL_FORMATS, TOOL_NOTES
+
+    async def confined(*args: object) -> None:
+        return None
+
+    for module in (native_text, families, ocr_provider):
+        monkeypatch.setattr(module, "confinement_problem", confined)
+    data = provider_data(pdf=True)
+    if image:
+        data["providers"]["image"] = {"family": "content", "implementation": "image", "enabled": True, "limits": {}}
+        data["routing"]["content"] = [*data["routing"]["content"], "image"]
+    if ocr:
+        data["providers"]["reader"] = {
+            "family": "ocr",
+            "implementation": "tesseract",
+            "enabled": True,
+            "limits": {},
+            "ocr": {"model_assisted": False, "languages": ["eng"]},
+        }
+        data["routing"]["ocr"] = ["reader"]
+    providers = await started(data)
+    handler = CapabilitiesHandler(
+        registry=REGISTRY,
+        providers=providers,
+        requirements=TOOL_REQUIREMENTS,
+        profile_name="full",
+        profile=profile_tools("full"),
+        limits={},
+        notes=TOOL_NOTES,
+        formats=TOOL_FORMATS,
+    )
+    invocation = Invocation(request_id="req_1", tool="capabilities_get", arguments={}, context=context(), principal="p")
+    outcome = await handler(invocation)
+    assert outcome.result is not None
+    await providers.shutdown()
+    return by_name(dict(outcome.result))
+
+
+async def test_image_tools_are_enabled_with_an_image_processor(monkeypatch: pytest.MonkeyPatch) -> None:
+    entries = await image_capabilities(monkeypatch, image=True, ocr=False)
+    for tool in ("image_open", "image_inspect", "image_transform"):
+        assert entries[tool]["status"] == "enabled", tool
+        assert entries[tool]["formats"] == IMAGE_FORMATS, tool
+        assert any("without its stylesheets" in item for item in entries[tool]["limitations"]), tool
+    assert entries["image_ocr"]["status"] == "disabled"
+    assert any("interpretation" in item for item in entries["image_inspect"]["limitations"])
+    assert any("one frame at a time" in item for item in entries["image_transform"]["limitations"])
+    with_ocr = await image_capabilities(monkeypatch, image=True, ocr=True)
+    assert with_ocr["image_ocr"]["status"] == "enabled"
+    assert with_ocr["image_ocr"]["formats"] == IMAGE_FORMATS
+
+
+async def test_image_tools_need_an_image_processor_not_a_pdf_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    entries = await image_capabilities(monkeypatch, image=False, ocr=True)
+    for tool in ("image_open", "image_inspect", "image_transform"):
+        assert entries[tool]["status"] == "disabled", tool
+    assert entries["image_ocr"]["status"] == "enabled"
+    assert entries["image_ocr"]["formats"] == IMAGE_FORMATS
+    assert entries["document_read"]["status"] == "enabled"
+    assert "svg" not in entries["document_read"]["formats"]
 
 
 async def test_capabilities_report_upload_for_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:

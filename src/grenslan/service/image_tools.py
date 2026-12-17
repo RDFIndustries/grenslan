@@ -48,6 +48,7 @@ IMAGE_TOOLS: Mapping[str, str] = {
 }
 """Each image tool an opened image offers and the capability it needs."""
 _ENDED = frozenset({IssueCode.ARTIFACT_EXPIRED, IssueCode.ARTIFACT_UNAVAILABLE, IssueCode.NOT_FOUND})
+INTERPRETATION_NOTE = "Optional interpretation is not available: no inference provider is configured."
 _NO_INFERENCE = Issue(
     IssueCode.UNSUPPORTED_CAPABILITY,
     "optional interpretation needs an inference provider, and none is configured",

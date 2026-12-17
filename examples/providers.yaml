@@ -144,6 +144,9 @@ providers:
   # Content processors: native text, then PDF, image and Office inspection. Each
   # runs its content in a confined parser worker with no network; its limits are
   # that worker's bounds (docs/implementation/SERVICE-CONFIGURATION.md §7e, §7f).
+  # The image processor serves image_open, image_inspect and image_transform for
+  # PNG, JPEG, WebP, TIFF, GIF and SVG; an SVG is drawn by MuPDF without its
+  # stylesheets, and its max_recursion bounds an SVG's nesting depth.
   #
   # text:
   #   family: content
@@ -166,8 +169,8 @@ providers:
   #   enabled: true
   #   limits: {max_items: 10000, max_expansion_bytes: 268435456, max_memory_bytes: 1073741824, max_concurrency: 2}
   # (and add them to routing.content: [text, pdf, image, office])
-  # OCR: Tesseract reads scanned PDF pages and regions in the same confined
-  # worker. Its languages are Debian language codes whose data is installed in
+  # OCR: Tesseract reads scanned PDF pages and regions, and image_ocr's images
+  # and their frames, in the same confined worker. Its languages are Debian language codes whose data is installed in
   # the image (English by default; add others with the image's
   # TESSERACT_LANGUAGES build argument). It needs the image's layout extra.
   #

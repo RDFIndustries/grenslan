@@ -25,7 +25,7 @@ from collections.abc import Callable, Coroutine, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
-from typing import Any
+from typing import Any, get_args
 
 import uvicorn
 
@@ -47,6 +47,7 @@ from grenslan.contracts.registry import ToolRegistry
 from grenslan.network.resolver import build_resolver, read_hosts
 from grenslan.network.resolver_settings import ResolverSettings
 from grenslan.providers.builtin import builtin_registry
+from grenslan.providers.contract import Format
 from grenslan.providers.registry import ImplementationRegistry
 from grenslan.providers.runtime import ProviderSet
 from grenslan.retrieval.holds import origin_holds
@@ -96,6 +97,15 @@ from grenslan.service.document_tools import (
     DocumentRenderHandler,
     DocumentTablesHandler,
 )
+from grenslan.service.image_tools import (
+    IMAGE_FORMATS,
+    IMAGE_TOOLS,
+    INTERPRETATION_NOTE,
+    ImageInspectHandler,
+    ImageOcrHandler,
+    ImageOpenHandler,
+    ImageTransformHandler,
+)
 from grenslan.service.operation_tools import OperationCancelHandler, OperationResultsHandler, OperationStatusHandler
 from grenslan.service.operations import OperationStore
 from grenslan.service.profiles import AUTHENTICATE_PERMISSION, UPLOAD_PERMISSION
@@ -144,11 +154,22 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "document_tables": ("content.tables",),
     "document_render": ("content.render",),
     "document_media": ("content.media",),
+    "image_open": ("content.inspect",),
+    "image_inspect": ("content.inspect",),
+    "image_transform": ("content.transform",),
+    "image_ocr": ("ocr.recognize",),
 }
+# The tools that process only some formats: an instance serves one only for those formats.
+TOOL_FORMATS: dict[str, frozenset[str]] = {
+    **dict.fromkeys(("image_open", *IMAGE_TOOLS), frozenset(IMAGE_FORMATS)),
+    "document_read": frozenset(get_args(Format)) - frozenset(IMAGE_FORMATS),
+}
+# Service-level statements added to an enabled tool's limitations.
+TOOL_NOTES: dict[str, Callable[[], str]] = {"image_inspect": lambda: INTERPRETATION_NOTE}
 ASYNC_TOOLS = frozenset({
     "web_search", "image_search", "web_open", "web_read", "web_find", "web_links",
     "document_open", "document_inspect", "document_read", "document_find", "document_tables", "document_render",
-    "document_media",
+    "document_media", "image_open", "image_inspect", "image_transform", "image_ocr",
 })  # fmt: skip
 # Synchronous tools that still take an admission slot, a deadline and drain tracking.
 ADMITTED_SYNC_TOOLS = frozenset({
@@ -326,7 +347,9 @@ async def run_service(
                     "web_read": inspection_note("web_read"),
                     "web_find": inspection_note("web_find"),
                     "web_links": inspection_note("web_links"),
+                    **TOOL_NOTES,
                 },
+                formats=TOOL_FORMATS,
                 asynchronous=ASYNC_TOOLS,
                 retrieval=retrieval_settings(validated.providers),
                 upload_problem=lambda: uploads.problem,
@@ -366,13 +389,10 @@ async def run_service(
                 cache=build_retrieval_cache(validated.providers, artifacts),
                 derivations=derivations,
             )
-            inspection = Inspection(
-                artifacts,
-                derivations,
-                ContinuationStore(lifetime_seconds=int(validated.providers.data["cache"]["cursor_lifetime_ms"]) / 1000),
-                providers,
-                limits,
+            continuations = ContinuationStore(
+                lifetime_seconds=int(validated.providers.data["cache"]["cursor_lifetime_ms"]) / 1000
             )
+            inspection = Inspection(artifacts, derivations, continuations, providers, limits)
             web_search = WebSearchHandler(**search_settings, retriever=search_retriever(providers, web_open))
             handlers: dict[str, ToolHandler] = {
                 "capabilities_get": capabilities,
@@ -401,6 +421,10 @@ async def run_service(
                 "document_tables": DocumentTablesHandler(inspection, derivations, uploads),
                 "document_render": DocumentRenderHandler(inspection, derivations, uploads),
                 "document_media": DocumentMediaHandler(inspection, derivations, uploads),
+                "image_open": ImageOpenHandler(inspection, derivations, uploads, web_open=web_open),
+                "image_inspect": ImageInspectHandler(inspection, derivations, uploads),
+                "image_transform": ImageTransformHandler(inspection, derivations, uploads),
+                "image_ocr": ImageOcrHandler(inspection, derivations, uploads, continuations),
             }
             if set(handlers) != set(TOOL_REQUIREMENTS):
                 raise RuntimeError("every implemented tool must declare its provider requirements")
