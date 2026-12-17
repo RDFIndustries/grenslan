@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 from grenslan.extraction.reconcile import characters, differs
 
 
@@ -40,3 +42,38 @@ def test_whitespace_runs_are_one_space_and_lines_are_kept_apart() -> None:
 def test_whitespace_alone_is_no_difference() -> None:
     assert not differs("a  b\nc", "a b c")
     assert differs("10⁻³", "10-3")
+
+
+def _layout_page(text: str) -> object:
+    """A one-paragraph Docling document stand-in for page 1, its paragraph at (90, 95) to (190, 115)."""
+    from types import SimpleNamespace
+
+    origin = SimpleNamespace(value="TOPLEFT")
+    box = SimpleNamespace(coord_origin=origin, l=90.0, t=95.0, r=190.0, b=115.0)
+    item = SimpleNamespace(prov=[SimpleNamespace(page_no=1, bbox=box)], text=text, label=SimpleNamespace(value="text"))
+    return SimpleNamespace(
+        pages={1: SimpleNamespace(size=SimpleNamespace(height=792.0))},
+        iterate_items=lambda **_: [(item, 0)],
+    )
+
+
+def _built(chars: list[tuple[str, tuple[float, ...]]], reader: object = None) -> list[dict[str, object]]:
+    import pytest
+
+    pytest.importorskip("docling_core")
+    from grenslan.extraction.document import DocumentBuilder
+    from grenslan.extraction.layout_convert import add_page
+
+    builder = DocumentBuilder("pdf", output_bytes=1 << 20, max_items=100)
+    assert add_page(builder, _layout_page("garbled"), 1, chars, [], reader)  # type: ignore[arg-type]
+    return cast(list[dict[str, object]], builder.reply()["blocks"])
+
+
+def test_unmapped_characters_are_never_exact() -> None:
+    (block,) = _built(row(""))
+    assert block.get("uncertain") is True
+
+
+def test_unmapped_characters_are_recognized_when_ocr_reads_the_region() -> None:
+    (block,) = _built(row(""), reader=lambda region: ("Ohm", 0.8))
+    assert (block["text"], block.get("source"), block.get("uncertain")) == ("Ohm", "ocr", True)

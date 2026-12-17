@@ -57,7 +57,7 @@ Measured 2026-12-16 on 150 dpi scans, skewed, speckled and JPEG-compressed: char
 
 | Approach | Columns CER | Invoice CER | Ruled table | Verdict |
 |---|---|---|---|---|
-| A. PyMuPDF whole-page Tesseract in the PDF worker | 53% (columns interleaved) | 2.4% | broken | `pdf`'s `ocr` method; the fallback |
+| A. PyMuPDF whole-page Tesseract in the PDF worker | 53% (columns interleaved) | 2.4% | broken | Not used: whole pages are recognized by the `tesseract` provider |
 | A′. Docling layout and Tesseract per region, in process (`tesserocr`) | 5.2% | 1.2% | correct once, broken once | Chosen |
 | B. Docling layout and the `tesseract` program in its own confined worker | 4.3% | 0% | correct | Kept as the fallback if A′ fell short of B on tables; it did not |
 | Docling and EasyOCR | 41% | 13% | wrong | Excluded: quality, and pickled models |
@@ -67,7 +67,7 @@ In-process Tesseract 5.5.4 (tesserocr 2.13.0) and the Tesseract 5.3.4 program re
 
 ### 2b. Page classification
 
-`document_inspect` labels each page, and `pdf`'s `auto` method follows the label: `native` when the text layer has at least 20 characters other than whitespace and images cover less than half the page; `mixed` when it has that text and images cover half or more, or less text and some image; `scanned` when it has less text and images cover half or more, or when its text's fonts do not map their characters (`pdf.page_kind`, `NATIVE_CHARACTERS = 20`, `SCANNED_COVERAGE = 0.5`). A blank page is `native`. `pdf` recognizes `scanned` and `mixed` pages under `auto`; `pdf-layout` reads every page itself and recognizes only regions with no text of their own.
+`document_inspect` labels each page, and `pdf`'s `auto` method follows the label: `native` when the text layer has at least 20 characters other than whitespace and images cover less than half the page; `mixed` when it has that text and images cover half or more, or less text and some image; `scanned` when it has less text and images cover half or more, or when its text's fonts do not map their characters (`pdf.page_kind`, `NATIVE_CHARACTERS = 20`, `SCANNED_COVERAGE = 0.5`). A blank page is `native`. Without a serving `pdf-layout`, `auto` reads a `native` or `mixed` page with `pdf` and has a `scanned` page recognized whole by the `tesseract` provider; a `mixed` page's image text is then reported unread, since recognizing the whole page would replace its exact text. `pdf-layout` reads every page itself and recognizes the regions with no text of their own, or whose characters the font does not map; a `scanned` page it finds nothing on is recognized whole. Inspection lists the first `max_items` pages; a paged call or region render asks for the kinds and sizes of later pages by number.
 
 ### 2c. Layout, rendering and large PDFs
 
@@ -159,10 +159,10 @@ After the review of the branch and its fixes, the same command on the same host:
 The skips are the same browser tests. D-G07 now also times a section and a path selection: about 18 ms for 10 records of a 50,000-row CSV, 6 ms for one section of 5,000, and 12 ms for one path of 50,000 JSON values, each from the stored representation.
 
 
-Run 2026-12-17 on the same host, branch `prp004-d03` (PDF reading, layout, OCR, rendering and media), with the layout extra installed and the pinned models fetched to `.cache/grenslan-models`:
+Run 2026-12-17 on the same host (PDF reading, layout, OCR, rendering and media), with the layout extra installed and the pinned models fetched to `.cache/grenslan-models`:
 
 | Command | Result |
 |---|---|
-| `scripts/check.sh --run-slow` (lint, format, types, then every test, with the layout extra) | 6037 passed, 318 skipped, 0 failed, in 19 min 48 s |
+| `scripts/check.sh --run-slow` (lint, format, types, then every test, with the layout extra) | 6062 passed, 318 skipped, 0 failed, in 20 min 19 s |
 
-The skips are the browser tests (`tests/integration/browser`); every PDF, layout and OCR test ran, through the real confined workers and the real Docling fork server. The image built from `docker/Dockerfile` (`grenslan:d03`, 3.36 GB) installs the layout extra, the models and Tesseract's English and script-detection data. Measuring the selective read through the real workers found three defects that the stand-in workers had hidden, now fixed and tested. Text PyMuPDF printed to standard output corrupted the worker's reply (`test_text_a_library_prints_does_not_corrupt_the_reply`). A render's image format was overwritten by the content's format (`test_render_through_the_worker.py`). And `pdf-layout` dropped page headers and footers. An earlier run of the same command failed three in-process host tests after the first fix, which wrote past their captured output; the fix was narrowed to the worker's own descriptor, and the run above is the one after. The D-G gates are run and reported together in the documents gate run (PRP-004 D06); this record is not that run.
+The skips are the browser tests (`tests/integration/browser`); every PDF, layout and OCR test ran, through the real confined workers and the real Docling fork server. The image built from `docker/Dockerfile` (`grenslan:d03`, 3.36 GB) installs the layout extra, the models and Tesseract's English and script-detection data. The selective-read measurement runs the real workers, so it also covers what the stand-in workers cannot: text a library prints to standard output stays out of the worker's reply (`test_text_a_library_prints_does_not_corrupt_the_reply`), a render keeps the image format asked for (`test_render_through_the_worker.py`), and `pdf-layout` keeps page headers and footers. OCR routing runs the real parser code in process (`test_pdf_ocr_routing.py`). The D-G gates are run and reported together in the documents gate run (PRP-004 D06); this record is not that run.

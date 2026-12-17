@@ -4,13 +4,17 @@ The template is started lazily, on the first conversion, under ``grenslan.worker
 worker's confinement (no network, a private read-only root, the models directory bound read-only, private
 ``/tmp`` of ``temp_bytes``). The service holds the other end of its control channel. For each conversion it makes
 two pipes, passes the child's ends with the fork request, writes the request frame to one and reads at most
-``output_bytes`` of reply from the other. A conversion that outlives its deadline or is cancelled has its child
+``output_bytes`` of reply from the other. A conversion that outlives its deadline or is canceled has its child
 killed; nothing is parsed in the service.
 
-A template that dies fails the conversions in flight as ``ExtractionUnavailable`` (retryable) and is started again
-by the next conversion, after a delay that starts at one second and doubles to sixty while it keeps failing. With
-a GPU ``device`` the template converts in place, one conversion at a time, and is replaced before serving another
-owner context, after ``recycle_after`` conversions, after ``idle_timeout_ms`` without one, and after any failure.
+The template loads under its own start limit, ``TEMPLATE_START_SECONDS``, not the deadline of the request that
+started it: a request whose deadline passes first fails as ``ExtractionUnavailable`` (retryable), and the template
+keeps loading for the requests after it. A template that dies fails the conversions in flight as
+``ExtractionUnavailable`` and is started again by the next conversion, after a delay that starts at one second and
+doubles to sixty while it keeps failing; so is a template that cannot be told to end a child. With a GPU
+``device`` the template converts in place, one conversion at a time, under the conversion's CPU limit, and is
+replaced before serving another owner context, after ``recycle_after`` conversions, after ``idle_timeout_ms``
+without one, and after any failure, deadline or cancellation, which ends it at once.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ import asyncio
 import contextlib
 import itertools
 import json
+import logging
 import os
 import signal
 import socket
@@ -46,6 +51,9 @@ TEMPLATE = "grenslan.extraction.layout_server"
 DEFAULT_MODELS_PATH = "/opt/grenslan/models"
 # The template's own CPU time over its life: loading the models and forking. Children start their count at zero.
 TEMPLATE_CPU_SECONDS = 3600
+# How long the template may take to load the models, whatever the deadline of the request that started it.
+TEMPLATE_START_SECONDS = 300
+_LOGGER = logging.getLogger(__name__)
 _MESSAGE_BYTES = 4096
 # One thread for every math library: OpenBLAS otherwise reserves buffers for every CPU, past the data limit, and a
 # template that has started no thread pool is safe to fork. Nothing may be downloaded.
@@ -97,6 +105,8 @@ class _Template:
         self.last_used = time.monotonic()
         self.listener: asyncio.Task[None] | None = None
         self.errors: asyncio.Task[None] | None = None
+        self.retired = False
+        """Ended on purpose, so its end is not a failure that delays the next start."""
 
     @property
     def alive(self) -> bool:
@@ -128,6 +138,8 @@ class LayoutPool:
         self._backoff = 0.0
         self._not_before = 0.0
         self._template: _Template | None = None
+        self._start_task: asyncio.Task[_Template] | None = None
+        self._ending: set[asyncio.Task[None]] = set()
         self._starting = asyncio.Lock()
         self._in_place = asyncio.Lock()
         self._numbers = itertools.count(1)
@@ -157,8 +169,17 @@ class LayoutPool:
         ``limits`` bound this conversion's child (memory, CPU and reply size), within the pool's own."""
         bounds = self._limits if limits is None else limits
         if not self.gpu:
+            warm = self.template_pid is not None
             template = await self._ready(deadline_monotonic)
-            return await self._converted(template, body, header, deadline_monotonic, cancellation, bounds)
+            try:
+                return await self._converted(template, body, header, deadline_monotonic, cancellation, bounds)
+            except ExtractionFailed as error:
+                if error.code == "timeout" and not warm:
+                    # The request spent its time waiting for the template, so the timeout is not the pages'.
+                    raise ExtractionUnavailable(
+                        "the layout worker started during this request, which then ran out of time"
+                    ) from error
+                raise
         async with self._in_place:
             template = await self._ready(deadline_monotonic)
             if self._stale(template, owner):
@@ -167,8 +188,10 @@ class LayoutPool:
             template.owner = owner
             try:
                 return await self._converted(template, body, header, deadline_monotonic, cancellation, bounds)
-            except ExtractionFailed, ExtractionUnavailable:
-                await self._stop(template)
+            except BaseException:
+                # The template converts in place, so a failed, ended or canceled conversion ends it; this is
+                # shielded so that a second cancellation cannot leave it running.
+                await asyncio.shield(self._stop(template))
                 raise
             finally:
                 template.served += 1
@@ -180,8 +203,14 @@ class LayoutPool:
         return changed or idle or template.served >= self._settings.recycle_after
 
     async def close(self) -> None:
+        if self._start_task is not None:
+            self._start_task.cancel()
+            with contextlib.suppress(BaseException):
+                await self._start_task
         if self._template is not None:
             await self._stop(self._template)
+        if self._ending:
+            await asyncio.gather(*self._ending, return_exceptions=True)
 
     async def _ready(self, deadline_monotonic: float) -> _Template:
         async with self._starting:
@@ -190,18 +219,32 @@ class LayoutPool:
                 return template
             if template is not None:
                 await self._stop(template)
-            wait = self._not_before - time.monotonic()
-            if wait > 0:
-                if time.monotonic() + wait > deadline_monotonic:
-                    raise ExtractionUnavailable("the layout worker is restarting after a failure")
-                await asyncio.sleep(wait)
-            try:
-                self._template = await self._start(deadline_monotonic)
-            except ExtractionUnavailable:
-                self._failed()
-                raise
-            self._backoff = 0.0
-            return self._template
+            if self._start_task is None:
+                wait = self._not_before - time.monotonic()
+                if wait > 0:
+                    if time.monotonic() + wait > deadline_monotonic:
+                        raise ExtractionUnavailable("the layout worker is restarting after a failure")
+                    await asyncio.sleep(wait)
+                self._start_task = asyncio.create_task(self._launch())
+                self._start_task.add_done_callback(_retrieved)
+            starting = self._start_task
+        # Waiting is shielded: a request that gives up leaves the start running for the next one.
+        done, _ = await asyncio.wait({starting}, timeout=max(0.0, deadline_monotonic - time.monotonic()))
+        if starting not in done:
+            raise ExtractionUnavailable("the layout worker is still starting; it will serve a later request")
+        return starting.result()
+
+    async def _launch(self) -> _Template:
+        try:
+            template = await self._start(time.monotonic() + TEMPLATE_START_SECONDS)
+        except ExtractionUnavailable:
+            self._failed()
+            raise
+        finally:
+            self._start_task = None
+        self._template = template
+        self._backoff = 0.0
+        return template
 
     def _failed(self) -> None:
         self._backoff = self._first_backoff if self._backoff == 0 else min(self._backoff * 2, self._max_backoff)
@@ -276,10 +319,11 @@ class LayoutPool:
             if template.process.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(template.process.pid, signal.SIGKILL)
-            if self._template is template:
+            if self._template is template and not template.retired:
                 self._failed()
 
     async def _stop(self, template: _Template) -> None:
+        template.retired = True
         if self._template is template:
             self._template = None
         if template.listener is not None:
@@ -323,15 +367,16 @@ class LayoutPool:
         )
         feeding = asyncio.create_task(asyncio.to_thread(_write_all, request_write, frame))
         reading = asyncio.create_task(asyncio.to_thread(_read_bounded, reply_read, limits.output_bytes))
-        cancelled = asyncio.create_task(cancellation.wait())
+        canceled = asyncio.create_task(cancellation.wait())
+        answered = False
         try:
-            waiting: set[asyncio.Future[Any]] = {reading, cancelled, exit_status}
+            waiting: set[asyncio.Future[Any]] = {reading, canceled, exit_status}
             done, _ = await asyncio.wait(
                 waiting,
                 timeout=max(0.0, deadline_monotonic - time.monotonic()),
                 return_when="FIRST_COMPLETED",
             )
-            if cancelled in done:
+            if canceled in done:
                 raise ExtractionFailed("cancelled", "the request was cancelled")
             if not done:
                 raise ExtractionFailed("timeout", "the layout conversion did not finish before the deadline")
@@ -346,6 +391,7 @@ class LayoutPool:
                     "resource_limit", f"the layout conversion's output exceeded {limits.output_bytes} bytes"
                 )
             if output:
+                answered = True
                 return output
             status = await asyncio.wait_for(exit_status, timeout=max(0.0, deadline_monotonic - time.monotonic()))
             if status < 0 and 128 - status in _CPU_EXCEEDED:
@@ -354,20 +400,51 @@ class LayoutPool:
         except TimeoutError as error:
             raise ExtractionFailed("timeout", "the layout conversion did not finish before the deadline") from error
         finally:
-            cancelled.cancel()
+            canceled.cancel()
             if not exit_status.done():
-                # The template kills only a child it has not yet reaped, so the number cannot name another process.
-                with contextlib.suppress(OSError):
-                    template.control.send(json.dumps({"kill": number}).encode())
+                # A conversion that answered is ending by itself; in place, its template is still wanted.
+                if not (answered and self.gpu):
+                    self._end_conversion(template, number)
                 exit_status.cancel()
             template.exits.pop(number, None)
             # Both threads end once the child is gone: its death closes the far end of each pipe. The writer
-            # closes the request pipe itself; the reply pipe is closed here, after its reader has finished.
-            with contextlib.suppress(Exception):
-                await feeding
-            with contextlib.suppress(Exception):
-                await reading
-            os.close(reply_read)
+            # closes the request pipe itself; the reply pipe is closed after its reader has finished, by a task
+            # of its own, so that a cancellation repeated at every await cannot skip it.
+            ending = asyncio.create_task(_settle(feeding, reading, reply_read))
+            self._ending.add(ending)
+            ending.add_done_callback(self._ending.discard)
+            await asyncio.shield(ending)
+
+    def _end_conversion(self, template: _Template, number: int) -> None:
+        """End a conversion that is still running: its child, or in place the template itself."""
+        if not self.gpu:
+            # The template kills only a child it has not yet reaped, so the number cannot name another process.
+            try:
+                template.control.send(json.dumps({"kill": number}).encode())
+                return
+            except OSError as error:
+                _LOGGER.warning("the layout worker could not be told to end a conversion (%s)", type(error).__name__)
+        # In place, or when the template cannot be told: ending the launcher's group ends every conversion.
+        template.retired = self.gpu
+        if template.process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(template.process.pid, signal.SIGKILL)
+
+
+def _retrieved(task: asyncio.Task[Any]) -> None:
+    """Mark a start's failure as seen: the requests that waited for it have each been told."""
+    if not task.cancelled():
+        task.exception()
+
+
+async def _settle(feeding: asyncio.Task[None], reading: asyncio.Task[bytes | None], reply_read: int) -> None:
+    try:
+        with contextlib.suppress(Exception):
+            await feeding
+        with contextlib.suppress(Exception):
+            await reading
+    finally:
+        os.close(reply_read)
 
 
 def _write_all(descriptor: int, data: bytes) -> None:

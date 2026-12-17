@@ -11,7 +11,7 @@ import anyio
 import pytest
 from artifact_support import APP_A, Clock, Harness, make_harness
 from document_support import Detector, call, core, provider_data, upload
-from pdf_support import PdfWorker
+from pdf_support import PdfWorker, recognize_with
 from test_capabilities import REGISTRY
 
 from grenslan.config.provider_config import validate_provider_config
@@ -42,7 +42,10 @@ class Layout:
     def __init__(self) -> None:
         self.calls: list[list[int]] = []
         self.failures: dict[int, str] = {}
+        self.empty: set[int] = set()
+        self.recognized: set[int] = set()
         self.broken: str | None = None
+        self.unavailable: str | None = None
         self.languages: list[tuple[str, ...]] = []
 
     async def __call__(self, provider: layout_provider.LayoutProvider, content: Any, context: Any) -> Any:
@@ -51,14 +54,30 @@ class Layout:
         self.languages.append(provider._languages)
         if self.broken is not None:
             return failed("failed", "timeout", self.broken)
+        if self.unavailable is not None:
+            return failed("failed", "provider_unavailable", self.unavailable)
         blocks: list[Block] = []
         failures: list[PageFailure] = []
         for page in pages:
             if page in self.failures:
                 failures.append(PageFailure(page, self.failures[page], "the layout child ran out of memory"))  # type: ignore[arg-type]
                 continue
+            if page in self.empty:
+                continue
             blocks.append(Block("heading", f"Layout heading {page}", level=1, page=page, region=(72, 50, 200, 20)))
             blocks.append(Block("paragraph", f"Layout body {page}", page=page, region=(72, 90, 300, 12)))
+            if page in self.recognized:
+                blocks.append(
+                    Block(
+                        "paragraph",
+                        f"Figure text {page}",
+                        page=page,
+                        region=(72, 200, 300, 100),
+                        source="ocr",
+                        confidence=0.8,
+                        uncertain=True,
+                    )
+                )
         return Document(
             "pdf",
             {},
@@ -130,6 +149,7 @@ async def setup(
 ) -> tuple[Setup, str]:
     worker = PdfWorker(count=12, kinds=kinds)
     monkeypatch.setattr(families, "run_extraction", worker)
+    recognize_with(monkeypatch, worker)
     tools = Setup(h, await start(routing_data(tesseract=tesseract)), worker)
     uri = await upload(h, b"%PDF-1.7 stand-in", label="report.pdf", media_type="application/pdf")
     return tools, uri
@@ -260,6 +280,51 @@ async def test_with_tesseract_layout_recognizes_in_its_languages(
     outcome = await tools.pages(uri, [1, 2])
     assert outcome.status.value == "completed", outcome.issues
     assert layout.languages == [("eng", "deu")]
+
+
+async def test_recognized_text_in_a_layout_page_says_so_item_by_item(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, layout: Layout
+) -> None:
+    tools, uri = await setup(harness, monkeypatch, tesseract=True, kinds={1: "mixed"})
+    layout.recognized = {1}
+    outcome = await tools.pages(uri, [1])
+    kinds = {item["text"]: item["processing"]["kind"] for item in outcome.result["content"]}
+    assert kinds == {"Layout heading 1": "deterministic", "Layout body 1": "deterministic", "Figure text 1": "ocr"}
+
+
+async def test_an_unavailable_layout_worker_is_tried_again_next_call(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, layout: Layout
+) -> None:
+    tools, uri = await setup(harness, monkeypatch)
+    layout.unavailable = "the layout worker is still starting"
+    first = await tools.pages(uri, [1])
+    assert first.status.value == "partial"
+    assert "Page 1" in texts(first)
+    layout.unavailable = None
+    second = await tools.pages(uri, [1])
+    assert second.status.value == "completed", second.issues
+    assert texts(second) == ["Layout heading 1", "Layout body 1"]
+
+
+async def test_a_scanned_page_layout_found_nothing_on_is_recognized(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, layout: Layout
+) -> None:
+    tools, uri = await setup(harness, monkeypatch, tesseract=True, kinds={2: "scanned"})
+    layout.empty = {2}
+    outcome = await tools.pages(uri, [1, 2])
+    assert outcome.status.value == "completed", outcome.issues
+    assert "Scanned text of page 2" in texts(outcome)
+    assert [call["pages"] for call in tools.worker.calls if call.get("operation") == "ocr"] == [[2]]
+
+
+async def test_without_tesseract_an_empty_scanned_page_is_not_complete(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, layout: Layout
+) -> None:
+    tools, uri = await setup(harness, monkeypatch, kinds={2: "scanned"})
+    layout.empty = {2}
+    outcome = await tools.pages(uri, [2])
+    assert outcome.status.value == "partial"
+    assert codes(outcome) == ["provider_unavailable"]
 
 
 @pytest.mark.gate("D-G06")

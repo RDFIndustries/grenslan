@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 from artifact_support import Harness, make_harness
-from document_support import Detector, call, core, providers, upload
-from pdf_support import PdfWorker
+from document_support import Detector, call, core, provider_data, started, upload
+from pdf_support import PdfWorker, add_ocr, recognize_with
 
 from grenslan.extraction import families
 from grenslan.extraction.replies import Detected, HostFailure, OutlineEntry
@@ -18,6 +18,7 @@ from grenslan.service.document_tools import (
     DocumentInspectHandler,
     DocumentOpenHandler,
     DocumentReadHandler,
+    DocumentRenderHandler,
     DocumentTablesHandler,
 )
 from grenslan.service.representations import Derivations
@@ -43,15 +44,20 @@ class Tools:
         self.read = DocumentReadHandler(shared, derivations, uploads)
         self.find = DocumentFindHandler(shared, derivations, uploads)
         self.tables = DocumentTablesHandler(shared, derivations, uploads)
+        self.render = DocumentRenderHandler(shared, derivations, uploads)
 
 
-async def setup(h: Harness, monkeypatch: pytest.MonkeyPatch, worker: PdfWorker) -> tuple[Tools, str]:
+async def setup(
+    h: Harness, monkeypatch: pytest.MonkeyPatch, worker: PdfWorker, *, ocr: bool = False
+) -> tuple[Tools, str]:
     async def confined(*args: object) -> None:
         return None
 
     monkeypatch.setattr(families, "confinement_problem", confined)
     monkeypatch.setattr(families, "run_extraction", worker)
-    tools = Tools(h, await providers(pdf=True))
+    recognize_with(monkeypatch, worker)
+    data = provider_data(pdf=True)
+    tools = Tools(h, await started(add_ocr(data) if ocr else data))
     uri = await upload(h, b"%PDF-1.7 stand-in", label="report.pdf", media_type="application/pdf")
     return tools, uri
 
@@ -181,10 +187,10 @@ async def test_tables_of_a_page_carry_cell_regions(harness: Harness, monkeypatch
 @pytest.mark.gate("D-G03")
 async def test_ocr_content_is_marked_uncertain_on_the_wire(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     worker = PdfWorker(3, kinds={2: "scanned"})
-    t, uri = await setup(harness, monkeypatch, worker)
+    t, uri = await setup(harness, monkeypatch, worker, ocr=True)
     outcome = await call(t.read, "document_read", artifact_uri=uri)
-    methods = {tuple(call["pages"]): call["method"] for call in worker.calls if call.get("operation") == "parse"}
-    assert methods == {(1, 3): "native", (2,): "ocr-page"}
+    methods = {tuple(call["pages"]): call.get("method", call["operation"]) for call in worker.calls if "pages" in call}
+    assert methods == {(1, 3): "native", (2,): "ocr"}
     content = outcome.result["content"]
     scanned = [item for item in content if item["locator"]["page"] == 2]
     assert scanned[0]["uncertain"] is True
@@ -198,10 +204,13 @@ async def test_ocr_content_is_marked_uncertain_on_the_wire(harness: Harness, mon
 
 async def test_methods_are_chosen_by_the_caller(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     worker = PdfWorker(3, kinds={2: "scanned"})
-    t, uri = await setup(harness, monkeypatch, worker)
+    t, uri = await setup(harness, monkeypatch, worker, ocr=True)
     await call(t.read, "document_read", artifact_uri=uri, method="native", selection={"pages": [2]})
     await call(t.read, "document_read", artifact_uri=uri, method="ocr", selection={"pages": [1]})
-    assert [call["method"] for call in worker.calls if call.get("operation") == "parse"] == ["native", "ocr-page"]
+    assert [call["operation"] for call in worker.calls if call.get("operation") in ("parse", "ocr")] == [
+        "parse",
+        "ocr",
+    ]
     layout = await call(t.read, "document_read", artifact_uri=uri, method="layout")
     assert codes(layout) == ["unsupported_capability"]
 
@@ -250,7 +259,6 @@ async def _measured_tools(h: Harness, monkeypatch: pytest.MonkeyPatch, *, layout
     from grenslan.network.backend import system_resolver
     from grenslan.providers.builtin import builtin_registry
     from grenslan.providers.runtime import ProviderSet
-    from grenslan.service.document_tools import DocumentRenderHandler
 
     asked: list[Any] = []
     from grenslan.extraction.worker import run_extraction as real_run
@@ -341,3 +349,24 @@ async def test_selective_page_read_is_measured(
     record_property(f"{method}_read_150_152_s", round(read_seconds, 3))
     record_property("region_render_151_s", round(render_seconds, 3))
     print(f"\n{method}: pages 150-152 read in {read_seconds:.3f} s; page 151 region render {render_seconds:.3f} s")
+
+
+async def test_a_page_past_the_listing_limit_is_classified(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Inspection lists the first ``max_items`` pages; a later scanned page is still recognized under auto."""
+    worker = PdfWorker(300, kinds={150: "scanned"})
+    t, uri = await setup(harness, monkeypatch, worker, ocr=True)
+    outcome = await call(t.read, "document_read", artifact_uri=uri, selection={"pages": [150]})
+    assert outcome.status.value == "completed", outcome.issues
+    assert outcome.result["content"][0]["processing"]["kind"] == "ocr"
+
+
+async def test_a_region_past_the_listing_limit_is_rendered(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = PdfWorker(300)
+    t, uri = await setup(harness, monkeypatch, worker)
+    region = {"coordinate_space": "normalized", "x": 0.1, "y": 0.1, "width": 0.5, "height": 0.25}
+    outcome = await call(
+        t.render, "document_render", artifact_uri=uri, selection={"pages": [151], "region": region}, dpi=72
+    )
+    assert outcome.status.value == "completed", outcome.issues
+    (call_,) = [call for call in worker.calls if call.get("operation") == "render"]
+    assert call_["fields"]["region"] == pytest.approx([61.2, 79.2, 306.0, 198.0])

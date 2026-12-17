@@ -95,6 +95,7 @@ class LayoutProvider(PdfProvider):
         self._settings = settings
         self._languages: tuple[str, ...] = ()
         self._pool: LayoutPool | None = None
+        self._replaced: list[LayoutPool] = []
 
     def use_ocr(self, languages: Sequence[str] | None) -> None:
         """Recognize regions with no text of their own in ``languages``, or leave them unread with None. A
@@ -102,6 +103,9 @@ class LayoutProvider(PdfProvider):
         chosen = tuple(languages or ())
         if chosen != self._languages:
             self._languages = chosen
+            if self._pool is not None:
+                # Its template still holds the models; it is closed at the next request or at shutdown.
+                self._replaced.append(self._pool)
             self._pool = None
 
     @property
@@ -119,7 +123,12 @@ class LayoutProvider(PdfProvider):
             return ProviderResult(outcome="failed", value=self._health, issues=(issue,))
         return await super().initialize(context)
 
+    async def _close_replaced(self) -> None:
+        while self._replaced:
+            await self._replaced.pop().close()
+
     async def shutdown(self, context: LifecycleContext) -> ProviderResult[None]:
+        await self._close_replaced()
         if self._pool is not None:
             await self._pool.close()
             self._pool = None
@@ -142,6 +151,7 @@ class LayoutProvider(PdfProvider):
     async def _pages(
         self, content: ContentRequest, context: ProviderExecutionContext
     ) -> Document | ProviderResult[Any]:
+        await self._close_replaced()
         pages = content.selection.pages if content.selection is not None else ()
         if not pages or content.continuation is not None:
             return failed("failed", "invalid_request", "a PDF is read by its pages, without continuation")

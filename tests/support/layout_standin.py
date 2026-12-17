@@ -2,7 +2,7 @@
 
 Each reply reports, from the process that converted, its process ID, whether it is dumpable, its data and CPU
 limits, and the token its template drew as it loaded, so tests can tell children and templates apart. A request's
-``action`` makes the conversion fail on purpose.
+``action`` makes the conversion fail on purpose; a ``load-seconds`` file in the models directory slows loading.
 """
 
 from __future__ import annotations
@@ -49,8 +49,24 @@ class Standin:
 
 
 def load(config: dict[str, object]) -> Standin:
+    """A ``load-seconds`` file in the models directory makes loading take that long, as a cold start does."""
+    slow = os.path.join(str(config["models_path"]), "load-seconds")
+    if os.path.exists(slow):
+        with open(slow) as seconds:
+            time.sleep(float(seconds.read()))
     return Standin()
 
 
+def _verify(path: object) -> list[str]:
+    """No model files are checked in a stand-in models directory that holds only ``load-seconds``."""
+    if os.path.exists(os.path.join(str(path), "load-seconds")):
+        return []
+    return _real_verify(path)  # type: ignore[arg-type]
+
+
 if __name__ == "__main__":
+    from grenslan.extraction import layout_models
+
+    _real_verify = layout_models.verify
+    layout_models.verify = _verify  # type: ignore[assignment]
     sys.exit(layout_server.main(load))

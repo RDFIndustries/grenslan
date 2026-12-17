@@ -15,7 +15,7 @@ from retrieval_fixtures import Cancel, limits
 from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import ConfigValidationError, validate_provider_config
 from grenslan.extraction import layout_provider
-from grenslan.extraction.layout_pool import LayoutSettings
+from grenslan.extraction.layout_pool import LayoutPool, LayoutSettings
 from grenslan.network.backend import system_resolver
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.contract import (
@@ -146,3 +146,19 @@ def test_changing_the_ocr_languages_replaces_the_pool() -> None:
     assert created._pool is None
     created._layout_pool(created._probe_limits)
     assert created._pool is not pool
+
+
+async def test_a_replaced_pool_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    created = create()
+    closed: list[object] = []
+
+    async def close(self: LayoutPool) -> None:
+        closed.append(self)
+
+    monkeypatch.setattr(LayoutPool, "close", close)
+    created._layout_pool(created._probe_limits)
+    pool = created._pool
+    created.use_ocr(["eng"])
+    context = LifecycleContext(provider_id="layout", deadline_monotonic=time.monotonic() + 30, cancellation=Cancel())
+    await created.shutdown(context)
+    assert closed == [pool]

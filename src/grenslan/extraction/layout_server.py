@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
 import resource
 import selectors
@@ -68,6 +69,20 @@ def _limit(header: dict[str, object]) -> None:
             resource.setrlimit(kind, (ceiling, ceiling))
 
 
+def _limit_cpu_from_now(header: dict[str, object]) -> None:
+    """Limit this process's CPU time to what it has used plus the request's ``cpu_seconds``, for a conversion
+    made in place; the process is replaced after it, so the limit never has to rise again."""
+    value = header.get("cpu_seconds")
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        return
+    used = resource.getrusage(resource.RUSAGE_SELF)
+    ceiling = math.ceil(used.ru_utime + used.ru_stime) + value
+    _, hard = resource.getrlimit(resource.RLIMIT_CPU)
+    if hard != resource.RLIM_INFINITY:
+        ceiling = min(ceiling, hard)
+    resource.setrlimit(resource.RLIMIT_CPU, (ceiling, hard))
+
+
 def converted(converter: Converter, header: dict[str, object], body: bytes) -> tuple[dict[str, object], list[bytes]]:
     """The converter's reply to one request, or the failure that explains why there is none."""
     try:
@@ -82,9 +97,12 @@ def converted(converter: Converter, header: dict[str, object], body: bytes) -> t
         return _failure("malformed", f"the conversion failed: {type(error).__name__}"), []
 
 
-def respond(converter: Converter, request: BinaryIO, reply: BinaryIO, *, limited: bool = False) -> None:
+def respond(
+    converter: Converter, request: BinaryIO, reply: BinaryIO, *, limited: bool = False, in_place: bool = False
+) -> None:
     """Read one request frame, convert it and write one reply frame. With ``limited``, first lower this
-    process's limits to the request's and make it non-dumpable, before anything of the content is converted."""
+    process's limits to the request's and make it non-dumpable, before anything of the content is converted;
+    ``in_place``, limit only the CPU time the conversion may add."""
     attachments: list[bytes]
     try:
         header, body = decode_request(request, MAX_HEADER_BYTES, MAX_BODY_BYTES)
@@ -94,6 +112,8 @@ def respond(converter: Converter, request: BinaryIO, reply: BinaryIO, *, limited
         if limited:
             _limit(header)
             make_undumpable()
+        elif in_place:
+            _limit_cpu_from_now(header)
         outcome, attachments = converted(converter, header, body)
     reply.write(encode_reply(outcome, attachments))
     reply.flush()
@@ -173,7 +193,7 @@ def serve_in_place(converter: Converter, control: socket.socket) -> int:
             continue
         request_fd, reply_fd = descriptors
         with os.fdopen(request_fd, "rb") as request, os.fdopen(reply_fd, "wb") as reply:
-            respond(converter, request, reply)
+            respond(converter, request, reply, in_place=True)
         _send(control, {"id": command["id"], "exit": 0})
 
 

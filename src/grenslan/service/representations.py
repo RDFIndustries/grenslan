@@ -51,7 +51,7 @@ import anyio
 
 from grenslan.contracts.envelope import Issue, IssueCode
 from grenslan.extraction.protocol import FORMATS, ProtocolViolation
-from grenslan.extraction.replies import Document, document_bytes, parse_reply
+from grenslan.extraction.replies import Block, Document, document_bytes, parse_reply
 from grenslan.extraction.representation import Representation
 from grenslan.providers import contract as pc
 from grenslan.providers.registry import METHOD_BY_CAPABILITY
@@ -69,6 +69,7 @@ _LOGGER = logging.getLogger(__name__)
 STRUCTURED_MEDIA_TYPE = "application/json"
 TEXT_MEDIA_TYPE = "text/plain"
 _CAPABILITY = "content.read"
+_RECOGNIZE = "ocr.recognize"
 LAYOUT_IMPLEMENTATION = "pdf-layout"
 LAYOUT_RETRY_SECONDS = 600
 """How long a page ``pdf-layout`` failed on is answered by ``pdf`` before layout is tried for it again."""
@@ -84,6 +85,11 @@ _FALLBACK_CODES = frozenset(
     }
 )
 """The failures of a layout conversion that ``pdf`` answers instead: the page itself may still be readable."""
+_REMEMBERED_CODES = _FALLBACK_CODES - {IssueCode.PROVIDER_UNAVAILABLE, IssueCode.INTERRUPTED}
+"""The fallbacks remembered for ``LAYOUT_RETRY_SECONDS``: failures of the page's own conversion. An unavailable or
+interrupted worker says nothing about the page, so layout is tried again on the next call."""
+LAYOUT_FAILURES_KEPT = 10_000
+"""The most remembered layout failures; the oldest are forgotten first."""
 _PARSED_KEPT = 8
 _PARSED_MEMORY = 128 << 20
 _RESIDENT_PER_BYTE = 6
@@ -211,7 +217,8 @@ def split_pages(document: Document, pages: Sequence[int]) -> dict[int, Document 
             code, retryable = _PAGE_FAILURES[failure.code]
             answers[page] = _issue(code, f"page {page}: {failure.message}", retryable=retryable)
             continue
-        if document.truncated and (page > last or (page not in blocks and page < last)):
+        # Pages are read in ascending order, so a page before the last one with blocks was read, and is blank.
+        if document.truncated and page > last:
             answers[page] = _issue("resource_limit", f"page {page}: {_NOT_FITTED}", retryable=True)
             continue
         indices = blocks.get(page, [])
@@ -465,6 +472,90 @@ class Derivations:
         kinds = ("ocr",) if content.method == "ocr" else ("deterministic",)
         return self._accepted(result, provider_id, staging, int(limits["max_output_bytes"]), kinds)
 
+    async def _recognize(
+        self,
+        invocation: Invocation,
+        original_id: str,
+        provider_id: str,
+        resource: pc.InputResource,
+        staging: RequestStaging,
+        timeout: float,
+        pages: list[int],
+    ) -> tuple[bytes, pc.Processing] | Issue:
+        """The OCR provider's recognition of ``pages``, as a structured PDF document and its processing record."""
+        try:
+            provider = self._providers.provider(provider_id)
+        except LookupError:
+            return _issue("provider_unavailable", "the OCR processor is not available", provider_id, retryable=True)
+        seconds = min(timeout, self._providers.timeout_seconds(provider_id))
+        cancellation = _Cancellation()
+        execution = self._execution(invocation, original_id, provider_id, resource, staging, seconds, cancellation)
+        request = pc.OCRRequest(resource=resource, selection=pc.Selection(pages=tuple(pages)))
+        result: object = None
+        with anyio.move_on_after(seconds) as scope:
+            try:
+                result = await provider.recognize(request, execution)
+            except anyio.get_cancelled_exc_class():
+                cancellation.cancel()
+                raise
+            except Exception as error:  # noqa: BLE001 - provider failures are contained, never surfaced raw
+                _LOGGER.warning("provider %s: recognition failed (%s)", provider_id, type(error).__name__)
+                return _issue("internal_error", "the OCR processor failed", provider_id)
+        if scope.cancelled_caught:
+            cancellation.cancel()
+            return _issue("timeout", "the OCR processor did not answer in time", provider_id, retryable=True)
+        return self._recognized(result, provider_id, pages)
+
+    def _recognized(self, result: object, provider_id: str, pages: list[int]) -> tuple[bytes, pc.Processing] | Issue:
+        """An OCR provider's result for ``pages`` as the bytes of a structured PDF document, or why it is refused."""
+        invalid = _issue("internal_error", "the OCR processor returned an invalid result", provider_id)
+        if not isinstance(result, pc.ProviderResult):
+            return invalid
+        if result.outcome not in ("completed", "partial"):
+            if not result.issues:
+                return invalid
+            first = result.issues[0]
+            return Issue(IssueCode(first.code), first.message, retryable=first.retryable, provider=provider_id)
+        value = result.value
+        if not isinstance(value, pc.OCRResult) or value.processing.kind != "ocr":
+            return invalid
+        blocks: list[Block] = []
+        for block in value.blocks:
+            locator = block.locator
+            if locator.type != "page" or locator.page not in pages:
+                return invalid
+            region = locator.region
+            if region is not None and region.coordinate_space != "points":
+                return invalid
+            blocks.append(
+                Block(
+                    "paragraph",
+                    block.text,
+                    page=locator.page,
+                    region=(region.x, region.y, region.width, region.height) if region is not None else None,
+                    source="ocr",
+                    confidence=block.confidence if block.confidence is not None else 0.0,
+                    uncertain=True,
+                )
+            )
+        document = Document(
+            "pdf",
+            {},
+            tuple(blocks),
+            (),
+            (),
+            (),
+            not value.coverage.complete,
+            page=pages[0] if len(pages) == 1 else None,
+        )
+        try:
+            raw = document_bytes(document)
+        except ProtocolViolation, ValueError:
+            return invalid
+        if len(raw) > int(self._providers.limits(provider_id)["max_output_bytes"]):
+            return _issue("resource_limit", "the recognized text is larger than the output limit", provider_id)
+        return raw, value.processing
+
     def _execution(
         self,
         invocation: Invocation,
@@ -491,10 +582,18 @@ class Derivations:
         )
 
     async def pages(
-        self, invocation: Invocation, artifact_id: str, pages: Sequence[int], *, method: str, timeout: float
+        self,
+        invocation: Invocation,
+        artifact_id: str,
+        pages: Sequence[int],
+        *,
+        method: str,
+        timeout: float,
+        ocr_provider: str | None = None,
     ) -> list[Derived | Issue]:
         """The stored representations of ``pages`` (one-based) of the PDF ``artifact_id`` stands for, read by
-        ``method``, in the order asked: each page stored is reused, and the rest are derived in one call."""
+        ``method``, in the order asked: each page stored is reused, and the rest are derived in one call.
+        ``method: "ocr"`` is recognition by an OCR provider: ``ocr_provider`` when named, else the first serving."""
         context = invocation.context
         original_id = self._store.original_of(context, artifact_id)
         if original_id is None:
@@ -506,17 +605,26 @@ class Derivations:
         waiting[0] += 1
         try:
             async with lock:
-                return await self._pages(invocation, original_id, list(pages), method, timeout)
+                return await self._pages(invocation, original_id, list(pages), method, timeout, ocr_provider)
         finally:
             waiting[0] -= 1
             if waiting[0] == 0:
                 del self._locks[key]
 
     async def _pages(
-        self, invocation: Invocation, original_id: str, pages: list[int], method: str, timeout: float
+        self,
+        invocation: Invocation,
+        original_id: str,
+        pages: list[int],
+        method: str,
+        timeout: float,
+        ocr_provider: str | None = None,
     ) -> list[Derived | Issue]:
         context = invocation.context
         eligible, declaring = self._page_readers(method)
+        if ocr_provider is not None:
+            eligible = tuple(provider_id for provider_id in eligible if provider_id == ocr_provider)
+            declaring = tuple(provider_id for provider_id in declaring if provider_id == ocr_provider)
         answers: dict[int, Derived | Issue] = {}
         for provider_id in eligible[:1] or declaring:
             record = self._page_records.get((provider_id, method))
@@ -533,9 +641,10 @@ class Derivations:
         missing = [page for page in pages if page not in answers]
         if missing:
             if not eligible:
+                processor = "OCR processor recognizes" if method == "ocr" else "content processor reads"
                 unavailable = _issue(
                     "provider_unavailable" if declaring else "unsupported_capability",
-                    "no content processor reads PDF pages" if not declaring else "no PDF processor is available",
+                    f"no {processor} PDF pages" if not declaring else f"no {processor} PDF pages now",
                     retryable=bool(declaring),
                 )
                 answers.update((page, unavailable) for page in missing)
@@ -548,13 +657,20 @@ class Derivations:
         return description is not None and description.implementation_id == LAYOUT_IMPLEMENTATION
 
     def _page_readers(self, method: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """The PDF processors that read pages by ``method``: ``pdf-layout`` for ``layout``, the others otherwise."""
+        """The processors that read PDF pages by ``method``: the OCR providers for ``ocr``, ``pdf-layout`` for
+        ``layout``, and the other content processors otherwise; those eligible now, then all."""
+        if method == "ocr":
+            return self._providers.eligible("ocr", _RECOGNIZE), self._providers.declaring("ocr", _RECOGNIZE)
         eligible, declaring = self.serving(_CAPABILITY, "pdf")
         layout = method == "layout"
         return (
             tuple(provider_id for provider_id in eligible if self._is_layout(provider_id) == layout),
             tuple(provider_id for provider_id in declaring if self._is_layout(provider_id) == layout),
         )
+
+    def layout_declared(self) -> tuple[str, ...]:
+        """The configured ``pdf-layout`` instances, whether or not they are serving now."""
+        return self._page_readers("layout")[1]
 
     def layout_reader(self) -> Any | None:
         """The ``pdf-layout`` instance that would read PDF pages now, configured with the OCR languages of the
@@ -625,7 +741,10 @@ class Derivations:
                     f"pdf-layout could not read the page, so it is read by pdf: {answer.message}",
                     retryable=True,
                 )
-                self._layout_failures[(owner, digest, page)] = (now, issue)
+                if answer.code in _REMEMBERED_CODES:
+                    self._layout_failures[(owner, digest, page)] = (now, issue)
+                    while len(self._layout_failures) > LAYOUT_FAILURES_KEPT:
+                        del self._layout_failures[next(iter(self._layout_failures))]
                 remembered[page] = issue
         groups: dict[str, list[int]] = {}
         for page in remembered:
@@ -660,7 +779,10 @@ class Derivations:
         )
         content = pc.ContentRequest(resource=resource, selection=pc.Selection(pages=tuple(pages)), method=method)  # type: ignore[arg-type]
         async with RequestStaging(max_temp_bytes=int(limits["max_temp_bytes"])) as staging:
-            answer = await self._ask(invocation, original_id, provider_id, resource, staging, timeout, content)
+            if method == "ocr":
+                answer = await self._recognize(invocation, original_id, provider_id, resource, staging, timeout, pages)
+            else:
+                answer = await self._ask(invocation, original_id, provider_id, resource, staging, timeout, content)
         if isinstance(answer, Issue):
             return dict.fromkeys(pages, answer)
         raw, record = answer
@@ -738,9 +860,16 @@ class Derivations:
         )
 
     async def inspect(
-        self, invocation: Invocation, original_id: str, format: str, *, timeout: float
+        self,
+        invocation: Invocation,
+        original_id: str,
+        format: str,
+        *,
+        timeout: float,
+        pages: Sequence[int] = (),
     ) -> pc.Inspection | Issue:
-        """What the first eligible processor that inspects ``format`` finds in the original, without extracting it.
+        """What the first eligible processor that inspects ``format`` finds in the original, without extracting it;
+        with ``pages``, a PDF's page facts are those pages'.
 
         Nothing is stored: an inspection is answered as it is made.
         """
@@ -775,7 +904,10 @@ class Derivations:
             result: object = None
             with anyio.move_on_after(seconds) as scope:
                 try:
-                    result = await provider.inspect(pc.ContentRequest(resource=resource), execution)
+                    selection = pc.Selection(pages=tuple(pages)) if pages else None
+                    result = await provider.inspect(
+                        pc.ContentRequest(resource=resource, selection=selection), execution
+                    )
                 except anyio.get_cancelled_exc_class():
                     cancellation.cancel()
                     raise

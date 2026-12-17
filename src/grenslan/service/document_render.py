@@ -107,7 +107,14 @@ class DocumentRenderer:
         if omitted:
             message = f"only the first {per_call} selected pages were rendered; render the rest in another call"
             issues.append(Issue(IssueCode.RESOURCE_LIMIT, message, retryable=False))
-        groups = self._groups(selection.get("region"), pages, _page_boxes(inspected), dpi)
+        boxes = _page_boxes(inspected)
+        if selection.get("region") is not None and (unlisted := [page for page in pages if page not in boxes]):
+            # Inspection lists the first pages only; the size of a later page is asked for by number.
+            more = await self._derivations.inspect(invocation, original_id, "pdf", timeout=timeout, pages=unlisted)
+            if isinstance(more, Issue):
+                return failed(more)
+            boxes.update(_page_boxes(more))
+        groups = self._groups(selection.get("region"), pages, boxes, dpi)
         if isinstance(groups, Issue):
             return failed(groups)
         format = str(arguments.get("format", "png"))
@@ -150,9 +157,13 @@ class DocumentRenderer:
         for page in pages:
             key: tuple[float, float, float, float] | None = None
             if region is not None:
-                converted = points_region(region, boxes.get(page, (0.0, 0.0)), dpi)
+                box = boxes.get(page, (0.0, 0.0))
+                converted = points_region(region, box, dpi)
                 if isinstance(converted, Issue):
                     return converted
+                x, y, _, _ = converted
+                if page in boxes and (x >= box[0] or y >= box[1]):
+                    return _invalid(f"the region lies outside page {page}, which is {box[0]} by {box[1]} points")
                 key = converted
             groups.setdefault(key, []).append(page)
         return groups

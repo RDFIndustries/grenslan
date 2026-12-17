@@ -20,6 +20,7 @@ from typing import Any
 
 from grenslan.extraction.document import DocumentBuilder, Malformed
 from grenslan.extraction.ocr import PSM_AUTO, recognize_area, valid_languages
+from grenslan.extraction.pdf import unmapped
 from grenslan.extraction.reconcile import LINE_BREAK, characters
 
 type Char = tuple[str, tuple[float, ...]]
@@ -208,8 +209,11 @@ def add_page(
             continue
         native, ambiguous = characters(region, chars)
         kind, level = _KINDS.get(str(getattr(item.label, "value", item.label)), ("paragraph", None))
-        if native:
-            added = builder.add(kind, native, level=level, page=number, region=region, uncertain=ambiguous)
+        # Characters the font does not map are not the source's text: the region is recognized when OCR is
+        # configured, and otherwise kept, marked uncertain.
+        garbled = bool(native) and unmapped(native)
+        if native and not (garbled and reader is not None):
+            added = builder.add(kind, native, level=level, page=number, region=region, uncertain=ambiguous or garbled)
         else:
             again = reader(region) if reader is not None else None
             text, score = again if again is not None else (docling_text, confidence(region, words))
@@ -233,7 +237,7 @@ def _add_table(
         cell_region = _region(cell.bbox, height) if cell.bbox is not None else None
         if cell_region is not None:
             native, ambiguous = characters(cell_region, chars)
-            text, uncertain = (native, ambiguous) if native else (text, bool(text))
+            text, uncertain = (native, ambiguous or unmapped(native)) if native else (text, bool(text))
         row, column = cell.start_row_offset_idx, cell.start_col_offset_idx
         cells.append(
             builder.cell(

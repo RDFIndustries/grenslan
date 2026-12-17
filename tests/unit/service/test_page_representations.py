@@ -7,11 +7,12 @@ from pathlib import Path
 
 import pytest
 from artifact_support import APP_A, OTHER_USER, Harness, invocation, make_harness
-from pdf_support import PdfWorker, pdf_original, pdf_providers
+from pdf_support import PdfWorker, pdf_original, pdf_providers, recognize_with
 
 from grenslan.contracts.envelope import Issue, IssueCode
 from grenslan.extraction import families
-from grenslan.service.representations import Derivations, Derived
+from grenslan.extraction.replies import Block, Document
+from grenslan.service.representations import Derivations, Derived, split_pages
 
 
 @pytest.fixture
@@ -30,6 +31,7 @@ def worker(monkeypatch: pytest.MonkeyPatch) -> PdfWorker:
 
     monkeypatch.setattr(families, "confinement_problem", confined)
     monkeypatch.setattr(families, "run_extraction", fake)
+    recognize_with(monkeypatch, fake)
     return fake
 
 
@@ -94,11 +96,11 @@ async def test_another_contexts_page_is_not_reused(harness: Harness, worker: Pdf
 
 
 async def test_methods_are_stored_apart(harness: Harness, worker: PdfWorker) -> None:
-    service = Derivations(harness.store, await pdf_providers())
+    service = Derivations(harness.store, await pdf_providers(ocr=True))
     original = await pdf_original(harness)
     (native,) = await pages_of(service, original["artifact_id"], [2])
     (recognized,) = await pages_of(service, original["artifact_id"], [2], method="ocr")
-    assert worker.calls[-1]["method"] == "ocr-page"
+    assert worker.calls[-1]["operation"] == "ocr"
     assert material(recognized)["method"] == "ocr"
     assert isinstance(native, Derived)
     assert isinstance(recognized, Derived)
@@ -123,3 +125,15 @@ async def test_a_page_failure_is_answered_for_that_page_only(harness: Harness, m
     assert isinstance(eleven, Issue)
     assert eleven.code is IssueCode.INVALID_REQUEST
     assert "10 pages" in eleven.message
+
+
+def test_a_blank_page_in_a_cut_reply_is_blank_not_unfitted() -> None:
+    blocks = (Block("paragraph", "one", page=1), Block("paragraph", "three", page=3))
+    document = Document("pdf", {}, blocks, (), (), (), True)
+    parts = split_pages(document, [1, 2, 3, 4])
+    assert isinstance(parts[2], Document)
+    assert parts[2].blocks == ()
+    assert isinstance(parts[3], Document)
+    assert parts[3].truncated
+    assert isinstance(parts[4], Issue)
+    assert parts[4].code is IssueCode.RESOURCE_LIMIT

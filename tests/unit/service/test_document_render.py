@@ -170,3 +170,10 @@ async def test_pages_past_the_item_limit_are_omitted(harness: Harness, monkeypat
     assert outcome.status.value == "partial"
     assert [item["locator"]["page"] for item in outcome.result["content"]] == [1, 2]
     assert outcome.result["coverage"]["omitted"] == [{"type": "page", "page": 3}, {"type": "page", "page": 4}]
+
+
+async def test_a_region_off_the_page_is_an_invalid_request(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    handler, uri = await setup(harness, monkeypatch, PdfWorker(3))
+    region = {"coordinate_space": "points", "x": 700.0, "y": 10.0, "width": 50.0, "height": 50.0}
+    outcome = await render(handler, uri, selection={"pages": [1], "region": region})
+    assert codes(outcome) == ["invalid_request"]

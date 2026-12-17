@@ -295,7 +295,11 @@ class InspectingProvider:
         return reply
 
     async def inspect(self, request: ContentRequest, context: ProviderExecutionContext) -> ProviderResult[Inspection]:
-        reply = await self._run(request, context, operation="inspect")
+        selected = request.selection.pages if request.selection is not None else ()
+        if selected and request.resource.format != "pdf":
+            return failed("failed", "unsupported_capability", "only a PDF's inspection is of selected pages")
+        work: dict[str, Any] = {"pages": selected} if selected else {}
+        reply = await self._run(request, context, operation="inspect", **work)
         if isinstance(reply, ProviderResult):
             return reply
         if not isinstance(reply, Inspected):
@@ -312,7 +316,7 @@ def pdf_processing(method: str) -> Processing:
     MuPDF's. A representation made under any other record is a different representation."""
     return Processing(
         method=method,
-        kind="ocr" if method == "ocr" else "deterministic",
+        kind="deterministic",
         implementation_id=PDF.implementation_id,
         material_configuration=(
             ("implementation_version", __version__),
@@ -322,7 +326,7 @@ def pdf_processing(method: str) -> Processing:
     )
 
 
-_WORKER_METHODS = {"native": "native", "ocr": "ocr-page"}
+_WORKER_METHODS = {"native": "native"}
 DEFAULT_RENDER_DPI = 150
 
 

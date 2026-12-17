@@ -63,9 +63,13 @@ def _pages(document: Any) -> int:
     return pages
 
 
-def _page_facts(document: Any, pages: int, max_items: int) -> list[dict[str, object]]:
+def _page_facts(
+    document: Any, pages: int, max_items: int, selected: Sequence[int] | None = None
+) -> list[dict[str, object]]:
+    """The facts of the ``selected`` pages that exist, or of the first pages; at most ``max_items`` either way."""
+    numbers = [number for number in selected if 1 <= number <= pages] if selected else range(1, pages + 1)
     facts: list[dict[str, object]] = []
-    for number in range(1, min(pages, max_items) + 1):
+    for number in list(numbers)[:max_items]:
         page = document[number - 1]
         text = page.get_text("text")
         facts.append(
@@ -109,11 +113,11 @@ def sections_of(outline: Sequence[Any], page_count: int) -> tuple[tuple[str, str
     return tuple(sections)
 
 
-def inspect_pdf(body: bytes, max_items: int = 1000) -> dict[str, object]:
+def inspect_pdf(body: bytes, max_items: int = 1000, selected: Sequence[int] | None = None) -> dict[str, object]:
     """The facts of an inspection reply for a PDF; raises ``LimitExceeded``, ``Malformed`` or ``Unsupported``.
 
     Page facts and outline entries are listed up to ``max_items`` each, ``listing_truncated`` saying when more
-    were left out.
+    were left out. With ``selected``, the page facts are those pages', so a page past the listing is classified.
     """
     import pymupdf  # only PDF requests pay for importing MuPDF
     from pymupdf import mupdf
@@ -132,7 +136,7 @@ def inspect_pdf(body: bytes, max_items: int = 1000) -> dict[str, object]:
             source = document.metadata or {}
             language = _language(document)
             repaired = bool(document.is_repaired)
-            facts = _page_facts(document, pages, max_items)
+            facts = _page_facts(document, pages, max_items, selected)
             outline, outline_cut = _outline(document, pages, max_items)
         except (mupdf.FzErrorLimit, mupdf.FzErrorSystem) as error:
             raise LimitExceeded("the PDF needs more memory or nesting than the limits allow") from error
@@ -411,12 +415,10 @@ def _pixels(extent: float, dpi: int) -> int:
 def effective_dpi(
     page_points: tuple[float, float], dpi: int, max_pixels: int, max_width: int | None, max_height: int | None
 ) -> int:
-    """The largest dpi at most ``dpi``, and at least 1, at which a ``page_points`` area renders within every bound.
-
-    At 1 dpi the bounds are not checked again: the largest page the worker accepts is then 200 pixels wide.
-    """
+    """The largest dpi at most ``dpi``, and at least 1, at which a ``page_points`` area renders within every bound;
+    raises ``LimitExceeded`` when even 1 dpi does not fit, so an image never exceeds a bound."""
     width, height = page_points
-    for candidate in range(max(1, dpi), 1, -1):
+    for candidate in range(max(1, dpi), 0, -1):
         columns, rows = _pixels(width, candidate), _pixels(height, candidate)
         if (
             columns * rows <= max_pixels
@@ -424,7 +426,7 @@ def effective_dpi(
             and (max_height is None or rows <= max_height)
         ):
             return candidate
-    return 1
+    raise LimitExceeded("the page or region does not fit max_width, max_height or max_pixels even at 1 dpi")
 
 
 def _encoded(pixmap: Any, format: str) -> bytes:

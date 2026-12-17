@@ -77,3 +77,16 @@ def test_page_facts_are_bounded_by_max_items() -> None:
 def test_page_facts_round_trip_through_the_frame() -> None:
     found = inspected(pdfs.huge_page())
     assert found.pages_detail[1] == PageFact(2, 15000.0, 800.0, "native", 8)
+
+
+def test_inspection_classifies_the_pages_it_is_asked_for() -> None:
+    header = {"operation": "inspect", "media_type": "application/pdf", "max_items": 2, "pages": [150, 9999]}
+    reply, attachments = handle(header, pdfs.pages(300))
+    found = parse_frame(encode_reply(reply, attachments), max_items=2)
+    assert isinstance(found, Inspected)
+    assert [fact.page for fact in found.pages_detail] == [150]
+
+
+def test_inspection_refuses_pages_that_are_not_page_numbers() -> None:
+    reply, _ = handle({"operation": "inspect", "media_type": "application/pdf", "pages": ["1"]}, pdfs.pages(3))
+    assert reply["status"] == "error"

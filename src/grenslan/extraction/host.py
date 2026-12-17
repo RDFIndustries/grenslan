@@ -286,7 +286,12 @@ def _inspection(header: dict[str, object], body: bytes) -> tuple[dict[str, objec
     if kind == "pdf":
         from grenslan.extraction.pdf import inspect_pdf
 
-        facts = inspect_pdf(body, max_items)
+        selected = None
+        if "pages" in header:
+            selected = _requested_pages(header, max_items)
+            if selected is None:
+                return _failure("malformed", "pages is a list of page numbers, at most max_items long"), []
+        facts = inspect_pdf(body, max_items, selected)
     elif kind in ("png", "jpeg", "gif", "tiff", "webp"):
         from grenslan.extraction.image import inspect_image
 

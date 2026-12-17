@@ -8,6 +8,7 @@ import pdf_fixtures as pdfs
 import pytest
 from PIL import Image
 
+from grenslan.extraction.document import LimitExceeded
 from grenslan.extraction.host import handle
 from grenslan.extraction.pdf import effective_dpi
 from grenslan.extraction.protocol import encode_reply
@@ -51,7 +52,9 @@ def test_effective_dpi_is_the_largest_that_fits() -> None:
     assert effective_dpi((595.0, 842.0), 300, 500_990, None, None) == 72
     assert effective_dpi((595.0, 842.0), 300, 50_000_000, 100, None) == 12
     assert effective_dpi((595.0, 842.0), 300, 50_000_000, None, 842) == 72
-    assert effective_dpi((595.0, 842.0), 5, 1, None, None) == 1
+    assert effective_dpi((595.0, 842.0), 5, 108, None, None) == 1
+    with pytest.raises(LimitExceeded):
+        effective_dpi((595.0, 842.0), 5, 1, None, None)
 
 
 @pytest.mark.gate("D-G05")
@@ -113,3 +116,10 @@ def test_the_check_reports_each_images_real_format_and_size() -> None:
     assert third.media_type is None
     over = checked([(png.attachments[0].data, "image/png")], max_pixels=10)
     assert over.images[0].media_type is None
+
+
+def test_a_bound_no_dpi_meets_is_refused() -> None:
+    """A width bound below the region's size at 1 dpi cannot be met: the render is refused, never larger."""
+    found = rendered(pdfs.native_two_column(), pages=[1], max_width=5)
+    assert isinstance(found, HostFailure)
+    assert found.code == "limit"

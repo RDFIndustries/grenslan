@@ -19,9 +19,10 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from grenslan.contracts.envelope import Issue, IssueCode, Status
+from grenslan.extraction.replies import Block
 from grenslan.extraction.representation import Representation, Scope, SelectionError
 from grenslan.extraction.tables import tables_of
 from grenslan.providers import contract as pc
@@ -52,6 +53,10 @@ PAGES_PER_CALL = 8
 continuation. ``pdf-layout`` sets its own: 8 on a CPU, 32 on a GPU."""
 PAGED_METHODS = frozenset({"auto", "native", "layout", "ocr"})
 _NOT_RECOGNIZED = "No OCR processor is available, so the text in this page's images is not read; its own text is."
+_IMAGES_UNREAD = (
+    "The text in this page's images is not read: the native method reads the page's own text, and the layout "
+    "method reads both."
+)
 _RECOGNIZED_KINDS = frozenset({"scanned", "mixed"})
 _FOREIGN = ("sheet", "cells", "slides", "path", "records", "frames", "region")
 _OMITTED_LISTED = 64
@@ -128,11 +133,35 @@ def _kinds(inspection: pc.Inspection) -> dict[int, str]:
     }
 
 
-def page_method(requested: str, kind: str | None) -> str:
-    """The method a page is read by: the caller's, or for ``auto`` recognition of a scanned or mixed page."""
+def page_method(requested: str, kind: str | None, *, recognizing: bool) -> str:
+    """The method a page is read by: the caller's, or for ``auto`` recognition of a scanned page when an OCR
+    processor is serving. A mixed page keeps its own text, read natively; ``layout`` reads its images too."""
     if requested != "auto":
         return requested
-    return "ocr" if kind in _RECOGNIZED_KINDS else "native"
+    return "ocr" if kind == "scanned" and recognizing else "native"
+
+
+def item_processing(processing: dict[str, Any], block: Block) -> dict[str, Any]:
+    """A content item's processing: its page's, with ``kind: "ocr"`` for text recognized from the page's images,
+    so native and recognized text stay apart item by item."""
+    if block.source == "ocr" and processing.get("kind") != "ocr":
+        return {**processing, "kind": "ocr"}
+    return processing
+
+
+def unread_images(answer: Derived, kind: str | None, *, recognizing: bool, layout_declared: bool) -> Issue | None:
+    """Why the text in the images of a scanned or mixed page that ``auto`` or ``layout`` read is missing, if it is."""
+    if kind not in _RECOGNIZED_KINDS:
+        return None
+    method = answer.structured["processing"]["method"]
+    if method == "ocr":
+        return None
+    if not recognizing:
+        return Issue(IssueCode.PROVIDER_UNAVAILABLE, _NOT_RECOGNIZED, retryable=False)
+    if method == "layout":
+        return None
+    code = IssueCode.PROVIDER_UNAVAILABLE if layout_declared else IssueCode.UNSUPPORTED_CAPABILITY
+    return Issue(code, _IMAGES_UNREAD, retryable=layout_declared)
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,27 +250,63 @@ class PagedDocuments:
         layout = method in ("auto", "layout") and self._derivations.layout_reader() is not None
         window = plan.pages[index : index + (self._derivations.pages_per_call() if layout else PAGES_PER_CALL)]
         kinds = _kinds(inspected)
+        if method in ("auto", "layout") and (unlisted := [page for page in window if page not in kinds]):
+            # Inspection lists the first pages only; the kinds of later pages are asked for by number.
+            more = await self._derivations.inspect(invocation, original_id, "pdf", timeout=timeout, pages=unlisted)
+            if isinstance(more, Issue):
+                return failed(more)
+            kinds.update(_kinds(more))
+        recognizing = self._derivations.ocr_languages() is not None
+        ocr_provider = arguments.get("ocr_provider")
         answers: dict[int, Derived | Issue] = {}
         if layout:
             derived = await self._derivations.auto_pages(
-                invocation, original_id, window, lambda page: page_method("auto", kinds.get(page)), timeout=timeout
+                invocation,
+                original_id,
+                window,
+                lambda page: page_method("auto", kinds.get(page), recognizing=recognizing),
+                timeout=timeout,
             )
             answers.update(zip(window, derived, strict=True))
-            if self._derivations.ocr_languages() is None:
-                unread = Issue(IssueCode.PROVIDER_UNAVAILABLE, _NOT_RECOGNIZED, retryable=False)
-                for page in window:
-                    answer = answers[page]
-                    if isinstance(answer, Derived) and kinds.get(page) in _RECOGNIZED_KINDS and not answer.issues:
-                        answers[page] = dataclasses.replace(answer, issues=(unread,))
+            # A scanned page layout found no text on at all, as when its fonts map no characters, is recognized
+            # whole by the OCR processor rather than answered empty.
+            blank = [
+                page
+                for page in window
+                if kinds.get(page) == "scanned"
+                and isinstance(answers[page], Derived)
+                and not cast(Derived, answers[page]).document.blocks
+            ]
+            if blank and recognizing:
+                recognized = await self._derivations.pages(
+                    invocation, original_id, blank, method="ocr", timeout=timeout
+                )
+                answers.update(zip(blank, recognized, strict=True))
         else:
             groups: dict[str, list[int]] = {}
             for page in window:
-                groups.setdefault(page_method(method, kinds.get(page)), []).append(page)
+                groups.setdefault(page_method(method, kinds.get(page), recognizing=recognizing), []).append(page)
             for page_method_name, pages in groups.items():
                 derived = await self._derivations.pages(
-                    invocation, original_id, pages, method=page_method_name, timeout=timeout
+                    invocation,
+                    original_id,
+                    pages,
+                    method=page_method_name,
+                    timeout=timeout,
+                    ocr_provider=str(ocr_provider) if ocr_provider is not None and page_method_name == "ocr" else None,
                 )
                 answers.update(zip(pages, derived, strict=True))
+        if method in ("auto", "layout"):
+            layout_declared = bool(self._derivations.layout_declared())
+            for page in window:
+                answer = answers[page]
+                if not isinstance(answer, Derived):
+                    continue
+                unread = unread_images(
+                    answer, kinds.get(page), recognizing=recognizing, layout_declared=layout_declared
+                )
+                if unread is not None and unread not in answer.issues:
+                    answers[page] = dataclasses.replace(answer, issues=(*answer.issues, unread))
         provider = next(
             (
                 str(answer.structured["processing"]["provider"])
@@ -333,7 +398,7 @@ class PagedDocuments:
                     item: dict[str, Any] = {
                         "text": representation.text[start:end],
                         "locator": locator_wire(representation.locator(block, start, end)),
-                        "processing": answer.text["processing"],
+                        "processing": item_processing(answer.text["processing"], representation.blocks[block]),
                         **certainty_wire(*representation.certainty(block)),
                     }
                     if number == 0:

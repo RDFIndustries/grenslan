@@ -73,8 +73,13 @@ def provider_data(*, pdf: bool, **limits: int) -> dict[str, Any]:
 
 async def providers(*, pdf: bool = False, **limits: int) -> ProviderSet:
     """Native text, with ``limits`` on its instance, and with ``pdf`` the PDF processor after it."""
+    return await started(provider_data(pdf=pdf, **limits))
+
+
+async def started(data: dict[str, Any]) -> ProviderSet:
+    """The provider set ``data`` configures."""
     registry = builtin_registry()
-    config = validate_provider_config(provider_data(pdf=pdf, **limits), registry.specs())
+    config = validate_provider_config(data, registry.specs())
     return await ProviderSet.start(config, registry, resolver=system_resolver)
 
 

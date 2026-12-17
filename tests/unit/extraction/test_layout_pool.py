@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 
 from grenslan.extraction.layout_models import verify
@@ -207,3 +210,104 @@ async def test_gpu_mode_serves_one_owner_at_a_time(models: str) -> None:
 def test_layout_settings_take_only_their_own_keys() -> None:
     settings = layout_settings({"device": "cpu", "recycle_after": 5, "models_path": "/opt/m"})
     assert settings == LayoutSettings(device="cpu", recycle_after=5, models_path="/opt/m")
+
+
+def _descriptors() -> int:
+    return len(os.listdir("/proc/self/fd"))
+
+
+async def test_a_slow_start_outlives_the_request_that_began_it(models: str, tmp_path: Path) -> None:
+    """A template still loading when its first request's deadline passes keeps loading for the next request."""
+    slow = tmp_path / "models"
+    slow.mkdir()
+    (slow / "load-seconds").write_text("4")
+    target = pool(str(slow))
+    try:
+        began = time.monotonic()
+        with pytest.raises(ExtractionUnavailable, match="starting"):
+            await converted(target, deadline=2)
+        assert time.monotonic() - began < 3
+        facts(await converted(target, deadline=30))
+        # Started again, the template would have taken 2 + 4 seconds.
+        assert time.monotonic() - began < 5.2
+    finally:
+        await target.close()
+
+
+async def test_ended_conversions_close_their_pipes(models: str) -> None:
+    target = pool(models)
+    try:
+        await converted(target)
+        before = _descriptors()
+        for _ in range(3):
+            with pytest.raises(ExtractionFailed):
+                await converted(target, action="sleep", seconds=30, deadline=0.5)
+        for _ in range(3):
+            # The caller's own deadline ending the wait, as the service's does, at the conversion's deadline.
+            with anyio.move_on_after(0.5) as scope:
+                await converted(target, action="sleep", seconds=30, deadline=0.5)
+            assert scope.cancelled_caught
+        await asyncio.sleep(0.5)
+        assert _descriptors() == before
+    finally:
+        await target.close()
+
+
+async def test_gpu_mode_ends_a_conversion_at_its_deadline(models: str) -> None:
+    target = pool(models, device="cuda")
+    try:
+        first = facts(await converted(target, owner="app/alice"))
+        began = time.monotonic()
+        with pytest.raises(ExtractionFailed) as raised:
+            await converted(target, owner="app/alice", action="sleep", seconds=30, deadline=1)
+        assert raised.value.code == "timeout"
+        assert time.monotonic() - began < 3
+        assert facts(await converted(target, owner="app/alice"))["token"] != first["token"]
+    finally:
+        await target.close()
+
+
+async def test_gpu_mode_limits_a_conversions_cpu(models: str) -> None:
+    target = pool(models, device="cuda")
+    try:
+        assert facts(await converted(target, owner="app/alice"))["cpu_limit"] <= LIMITS.cpu_seconds + 60
+    finally:
+        await target.close()
+
+
+async def test_a_child_that_cannot_be_told_to_stop_ends_its_template(
+    models: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = pool(models)
+    try:
+        await converted(target)
+        before = target.template_pid
+
+        def refused(self: socket.socket, data: bytes, *args: Any) -> int:
+            raise BlockingIOError
+
+        monkeypatch.setattr(socket.socket, "send", refused)
+        with pytest.raises(ExtractionFailed):
+            await converted(target, action="sleep", seconds=30, deadline=0.5)
+        monkeypatch.undo()
+        await asyncio.sleep(0.5)
+        assert target.template_pid is None or target.template_pid != before
+    finally:
+        await target.close()
+
+
+async def test_a_timeout_after_a_cold_start_is_not_the_pages(models: str, tmp_path: Path) -> None:
+    """A conversion that runs out of time because its request also waited for the template is unavailable, not a
+    timeout of its pages, so the pages are not remembered as ones layout cannot read."""
+    slow = tmp_path / "models"
+    slow.mkdir()
+    (slow / "load-seconds").write_text("2")
+    target = pool(str(slow))
+    try:
+        with pytest.raises(ExtractionUnavailable, match="started"):
+            await converted(target, action="sleep", seconds=5, deadline=3)
+        with pytest.raises(ExtractionFailed) as warm:
+            await converted(target, action="sleep", seconds=5, deadline=1)
+        assert warm.value.code == "timeout"
+    finally:
+        await target.close()

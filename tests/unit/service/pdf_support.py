@@ -12,6 +12,7 @@ from PIL import Image
 
 from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import validate_provider_config
+from grenslan.extraction import ocr_provider
 from grenslan.extraction.host import handle
 from grenslan.extraction.protocol import encode_reply
 from grenslan.extraction.replies import (
@@ -71,7 +72,7 @@ async def checking(media_type: str, format: str | None, body: bytes, **kwargs: A
 
 
 class PdfWorker:
-    """Answers each request with the requested pages: two blocks per page, or one recognized block for ``ocr-page``.
+    """Answers each request with the requested pages: two blocks per page, or one recognized block for ``ocr``.
 
     ``count`` pages exist; ``failures`` maps a page to the failure code the worker reports for it; ``tables`` puts a
     two-by-two table on the named pages; ``outline`` and ``kinds`` shape inspection.
@@ -152,15 +153,18 @@ class PdfWorker:
         if kwargs.get("operation") == "media":
             return self._media(kwargs["fields"], kwargs["limits"].items)
         if kwargs.get("operation") == "inspect":
+            # As the worker does: the named pages, or the first pages up to the item limit.
+            listed = kwargs.get("pages") or range(1, min(self.count, kwargs["limits"].items) + 1)
             facts = tuple(
                 PageFact(page, 612.0, 792.0, self.kinds.get(page, "native"), 40)
-                for page in range(1, min(self.count, 1000) + 1)
+                for page in listed
+                if page <= self.count
             )
             return Inspected(
                 "pdf", {"title": "Stand-in"}, {"pages": self.count}, None, False, False, (), facts, self.outline
             )
         pages = list(kwargs["pages"])
-        ocr = kwargs.get("method") == "ocr-page"
+        ocr = kwargs.get("operation") == "ocr"
         blocks: list[Block] = []
         tables: list[DocTable] = []
         failures: list[PageFailure] = []
@@ -201,16 +205,40 @@ class PdfWorker:
         )
 
 
-def with_pdf(**limits: int) -> dict[str, Any]:
-    data = copy.deepcopy(read_config_data(SAMPLE))
-    data["providers"]["pdf"] = {"family": "content", "implementation": "pdf", "enabled": True, "limits": limits}
-    data["routing"]["content"] = ["pdf"]
+OCR_INSTANCE = {
+    "family": "ocr",
+    "implementation": "tesseract",
+    "enabled": True,
+    "limits": {},
+    "ocr": {"model_assisted": False, "languages": ["eng"]},
+}
+
+
+def add_ocr(data: dict[str, Any]) -> dict[str, Any]:
+    """``data`` with the ``tesseract`` instance ``reader`` serving recognition."""
+    data["providers"]["reader"] = copy.deepcopy(OCR_INSTANCE)
+    data["routing"]["ocr"] = ["reader"]
     return data
 
 
-async def pdf_providers(**limits: int) -> ProviderSet:
+def recognize_with(monkeypatch: Any, worker: PdfWorker) -> None:
+    """Answer the ``tesseract`` provider's requests with ``worker``, as if Tesseract and its data were installed."""
+    monkeypatch.setattr(ocr_provider, "run_extraction", worker)
+    monkeypatch.setattr(ocr_provider, "_engine_version", lambda: "5.5.4")
+    monkeypatch.setattr(ocr_provider, "missing_languages", lambda languages, *rest: [])
+    monkeypatch.setattr(ocr_provider, "tessdata_directory", lambda languages, *rest: Path("/tessdata"))
+
+
+def with_pdf(*, ocr: bool = False, **limits: int) -> dict[str, Any]:
+    data = copy.deepcopy(read_config_data(SAMPLE))
+    data["providers"]["pdf"] = {"family": "content", "implementation": "pdf", "enabled": True, "limits": limits}
+    data["routing"]["content"] = ["pdf"]
+    return add_ocr(data) if ocr else data
+
+
+async def pdf_providers(*, ocr: bool = False, **limits: int) -> ProviderSet:
     registry = builtin_registry()
-    config = validate_provider_config(with_pdf(**limits), registry.specs())
+    config = validate_provider_config(with_pdf(ocr=ocr, **limits), registry.specs())
     return await ProviderSet.start(config, registry, resolver=system_resolver)
 
 
