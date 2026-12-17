@@ -505,7 +505,7 @@ A PDF is read page by page, each page stored once per processor and method, and 
 Limits. Instance limits can only lower the global ones, so raise the global limits for PDF work:
 
 - `max_input_bytes` bounds the PDF a call reads, whole: set it to the largest PDF to be read. A 370 MB, 277-page publication needs at least 371 MB.
-- `max_memory_bytes` is each worker's data limit. `pdf` read pages of a 370 MB PDF within 2 GiB; `pdf-layout` needs about 3 GiB, since its child inherits the loaded models. Keep the sum of `max_concurrency × max_memory_bytes` over every content instance within the container's memory.
+- `max_memory_bytes` is each worker's data limit. `pdf` read pages of a 370 MB PDF within 2 GiB; `pdf-layout` needs about 3 GiB, since its child inherits the loaded models. `examples/providers.yaml` sets the global limit to 3 GiB for that reason, and its other content instances set smaller limits of their own. Keep the sum of `max_concurrency × max_memory_bytes` over every content instance within the container's memory.
 - `max_cpu_ms` bounds each conversion. On a CPU, layout takes about 5 seconds a page once warm.
 - `timeout_ms` bounds each call to the instance. The template loads the models once, in about 10 seconds warm and 30 to 50 seconds from a cold disk, under its own limit of 300 seconds; a call whose deadline passes first is answered by `pdf` and the template keeps loading for the next call. A window of 8 pages takes about 40 seconds on a CPU, so set `timeout_ms` to at least 60000 for layout.
 

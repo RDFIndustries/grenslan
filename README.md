@@ -6,11 +6,22 @@ Discover. Retrieve. Examine. Deliver.
 
 Grenslan is a standalone, multi-user service designed to give AI agents, applications and other authorized clients access to search, information retrieval and document processing through secure Model Context Protocol (MCP) and REST interfaces.
 
+It is not a plugin that runs inside an agent. It is a self-hosted service that any MCP or REST client can connect to. An agent that adds it as an MCP server gains tools to search the web, open and read pages, drive a confined browser, and read uploaded or retrieved documents. The agent never touches the network or a parser itself, and Grenslan never needs to know which agent framework or model is calling.
+
 Developed by RDF Industries, Inc., Grenslan takes its name from the Old Norse word for inquiry. It is an independent project, not an extension of any particular agent framework, model or knowledge platform.
+
+## Why a separate service
+
+Reaching the open web is the riskiest thing an agent does. Pages, scripts, PDFs and images are written by strangers. They can carry instructions aimed at the model, exploit a parser, or lead a request to a private address. Grenslan handles that work in one place, built for it, rather than in every agent that needs it:
+
+- **One safety boundary.** Browsers and document parsers run in confined, short-lived workers with no access to credentials or other users' data. Every outbound connection is checked against the operator's network policy, redirects and script requests included. Retrieved content is returned as data and never acts as an instruction.
+- **Shared by every client.** Several agents, applications and users can use one deployment. Each gets its own authorization, limits and private results, and none needs its own browser, search setup or PDF toolchain.
+- **Replaceable on both sides.** Agents reach it through MCP and REST. Behind it, search engines, browsers and document processors are providers the operator chooses and can swap. Neither side depends on the other's internals.
+- **Kept to its job.** Reasoning, planning, memory and long-term storage stay with the consuming application, so Grenslan needs no language model, GPU, vector store or hosted service to do core research.
 
 ## Project status
 
-Grenslan is in development. The foundational v0.1 architecture is adopted as **Revision 31**, with Tool Contract revision 21 and Provider Contract revision 18. The capabilities described below are the intended v0.1 scope; only those listed in the next paragraphs are implemented. Nothing is released.
+Grenslan is in development. The foundational v0.1 architecture is adopted as **Revision 33**, with Tool Contract revision 22 and Provider Contract revision 21. The capabilities described below are the intended v0.1 scope; only those listed in the next paragraphs are implemented. Nothing is released.
 
 The first milestone (PRP-001, the foundation) is implemented and its 20 gate checks pass. It provides:
 
@@ -25,7 +36,17 @@ The second milestone (PRP-002, retrieval) is implemented and handed off for revi
 - the browser session tools `browser_session_create`, `browser_navigate`, `browser_observe`, `browser_interact`, `browser_screenshot` and `browser_session_close`;
 - `artifact_get` and `artifact_release` for the originals, DOMs, screenshots and downloads these tools retain.
 
-That makes 16 of the contract's 33 tools. The other 17, including page reading and link listing, document and image processing, citation and verification, are not implemented yet; Grenslan reports them as unsupported. The release image contains no browser: rendering and the browser session tools need the local browser image described under [Trying it](#trying-it). [`FOUNDATION-HANDOFF.md`](docs/implementation/FOUNDATION-HANDOFF.md) and [`RETRIEVAL-HANDOFF.md`](docs/implementation/RETRIEVAL-HANDOFF.md) summarize the milestones, [`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md) gives the status of each acceptance criterion, and [`FOUNDATION-VALIDATION.md`](docs/implementation/FOUNDATION-VALIDATION.md) and [`RETRIEVAL-VALIDATION.md`](docs/implementation/RETRIEVAL-VALIDATION.md) record how each part was validated.
+The third milestone (PRP-003, extraction) is implemented and its gates pass ([`EXTRACTION-HANDOFF.md`](docs/implementation/EXTRACTION-HANDOFF.md)). It adds `web_read`, `web_find` and `web_links`, which read, search and list the links of a retrieved page in HTML, XHTML, plain text, Markdown, JSON, XML, CSV and TSV, parsed in a confined worker with no network access.
+
+The fourth milestone (PRP-004, documents, images and OCR) is in progress. So far it adds:
+
+- uploads over REST, owned by the context that uploaded them;
+- `document_open`, `document_inspect`, `document_read`, `document_find` and `document_tables` for the text formats and PDF, and `document_render` and `document_media` for PDF pages, regions and embedded images;
+- PDF reading page by page, so long publications are read in bounded windows with continuations. Scanned pages are recognized by Tesseract OCR, and an optional layout provider (Docling's layout and table models) gives reading order, headings and table cells. Uncertain text, such as OCR output, is marked as uncertain.
+
+Image tools and Office documents are next.
+
+That makes 26 of the contract's 33 tools. The other 7 are not implemented yet: the image tools (`image_open`, `image_inspect`, `image_transform`, `image_ocr`), and citation and verification (`citation_get`, `source_verify`, `quotation_verify`). Grenslan reports them as unsupported. The release image contains no browser: rendering and the browser session tools need the local browser image described under [Trying it](#trying-it). [`FOUNDATION-HANDOFF.md`](docs/implementation/FOUNDATION-HANDOFF.md) and [`RETRIEVAL-HANDOFF.md`](docs/implementation/RETRIEVAL-HANDOFF.md) summarize the milestones, [`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md) gives the status of each acceptance criterion, and [`FOUNDATION-VALIDATION.md`](docs/implementation/FOUNDATION-VALIDATION.md) and [`RETRIEVAL-VALIDATION.md`](docs/implementation/RETRIEVAL-VALIDATION.md) record how each part was validated.
 
 ### Known limitations
 
@@ -34,7 +55,7 @@ That makes 16 of the contract's 33 tools. The other 17, including page reading a
 - **Browser image:** the browser binary is not yet cleared for redistribution, so the browser image may only be built and used locally, never published.
 - **Browser identity:** a browser profile can use only the engine's own user agent; alternative browsers are not evaluated.
 - **Render readiness:** a page whose content arrives after the chosen readiness point is answered `partial` with `complete: false`, never as complete.
-- **Formats:** retrieved pages and files are kept as originals; text extraction from HTML beyond a page's text, and PDF, image, OCR and Office processing, come in later milestones.
+- **Formats:** text formats and PDF are read. Image processing and Office documents come later in PRP-004. PDF layout analysis needs the image's optional `layout` extra and a worker memory limit of about 3 GiB. On a CPU it takes about 5 seconds a page.
 - **Retry holds:** an origin held by a Retry-After is held in the service process's memory only, and a restart forgets it.
 - **Admission fairness:** limits apply per application, so users of one busy application can delay each other's work. Heavy work is bounded at admission; there is no end-to-end load test yet. EXECUTION-DESIGN.md E1 gives sizing guidance.
 - **Sample values:** the limits in the sample configuration are illustrative, not measured recommendations.
@@ -128,7 +149,7 @@ Self-hosting does not imply that public web queries or retrieval requests remain
 
 The adopted architecture and active decision register define the v0.1 implementation baseline. They are intended to reside at `docs/ARCHITECTURE.md` and `docs/DECISION_REGISTER.md` in this repository. Earlier revisions are historical and do not impose additional implementation requirements.
 
-The baseline defines 141 acceptance criteria. Conformance is established only through executed and recorded tests. At the end of the foundation milestone, of the 120 criteria then adopted, 12 were verified, 58 partly demonstrated and 50 not yet tested; the current counts, after the retrieval milestone was demonstrated, are 30 verified, 86 partly demonstrated and 25 not yet tested ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)). No v0.1 conformance is claimed. `scripts/check.sh` runs the test suite and `scripts/gate-evidence.sh` regenerates the gate evidence.
+The baseline defines 141 acceptance criteria. Conformance is established only through executed and recorded tests. At the end of the foundation milestone, of the 120 criteria then adopted, 12 were verified, 58 partly demonstrated and 50 not yet tested; the current counts, after the extraction milestone was demonstrated, are 36 verified, 85 partly demonstrated and 20 not yet tested ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)). No v0.1 conformance is claimed. `scripts/check.sh` runs the test suite and `scripts/gate-evidence.sh` regenerates the gate evidence.
 
 ## License
 
@@ -136,7 +157,7 @@ Original Grenslan code is licensed under the [Apache License, Version 2.0](LICEN
 
 Third-party components retain their respective licenses. The bundled SearXNG component is licensed under AGPL-3.0-or-later and runs as a separate, confined process through its service interface. The repository contains no third-party binaries: `packaging/searxng/install.sh` fetches SearXNG's pinned source and hash-locked dependencies at install time, and the image recipe installs the browser, Debian's `chromium-headless-shell`, with its Debian packages at pinned versions. The [dependency inventory](docs/implementation/DEPENDENCIES.md) lists every component and the libraries compiled into its wheels, with their licenses.
 
-Grenslan distributes the container image's recipe (`docker/Dockerfile`), not a built image. Whoever publishes an image built from it conveys the bundled components and must offer their source with it: SearXNG, every Python package and Rust crate in its environment, every native library compiled into them, and the browser's Debian packages, several of them GPL or LGPL. SearXNG is AGPL-3.0, and some of those libraries are LGPL (libidn2, libunistring, GNU libiconv). The image also carries an unmodified copy of the ClearURLs tracking-parameter rules, which are LGPL-3.0; the dependency inventory records the commit and hash. Their licenses require that anyone who receives the binaries can obtain the corresponding source, and it also lets you audit, modify or rebuild any part. The container itself carries the license texts and notices, and says where this source is. To assemble it, run `packaging/searxng/fetch-sources.sh OUTDIR` and `packaging/debian/fetch-sources.sh OUTDIR`; both verify every file against a pinned SHA-256.
+Grenslan distributes the container image's recipe (`docker/Dockerfile`), not a built image. Whoever publishes an image built from it conveys the bundled components and must offer their source with it: SearXNG, every Python package and Rust crate in its environment, every native library compiled into them, and the browser's Debian packages, several of them GPL or LGPL. SearXNG is AGPL-3.0, and some of those libraries are LGPL (libidn2, libunistring, GNU libiconv). The PDF processor uses PyMuPDF, which is AGPL-3.0. The optional `layout` extra adds Docling, PyTorch and Tesseract. Their wheels bundle further GPL, LGPL, MPL and other licensed libraries, which `docker/NOTICE.md` lists. The layout models are Apache-2.0 and CDLA-Permissive-2.0 data. The image also carries an unmodified copy of the ClearURLs tracking-parameter rules, which are LGPL-3.0; the dependency inventory records the commit and hash. Their licenses require that anyone who receives the binaries can obtain the corresponding source, and it also lets you audit, modify or rebuild any part. The container itself carries the license texts and notices, and says where this source is. To assemble it, run `packaging/searxng/fetch-sources.sh OUTDIR` and `packaging/debian/fetch-sources.sh OUTDIR`; both verify every file against a pinned SHA-256.
 
 ### Data provider notices
 

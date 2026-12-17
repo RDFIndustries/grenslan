@@ -11,7 +11,7 @@ limits:
   max_download_bytes: 52428800
   max_output_bytes: 1048576
   max_temp_bytes: 268435456
-  max_memory_bytes: 536870912
+  max_memory_bytes: 3221225472
   max_cpu_ms: 60000
   max_pixels: 50000000
   max_expansion_bytes: 104857600
@@ -149,7 +149,7 @@ providers:
   #   family: content
   #   implementation: native-text
   #   enabled: true
-  #   limits: {max_concurrency: 4}
+  #   limits: {max_memory_bytes: 536870912, max_concurrency: 4}
   # pdf:
   #   family: content
   #   implementation: pdf
@@ -164,7 +164,7 @@ providers:
   #   family: content
   #   implementation: office
   #   enabled: true
-  #   limits: {max_items: 10000, max_expansion_bytes: 268435456, max_concurrency: 2}
+  #   limits: {max_items: 10000, max_expansion_bytes: 268435456, max_memory_bytes: 1073741824, max_concurrency: 2}
   # (and add them to routing.content: [text, pdf, image, office])
   # OCR: Tesseract reads scanned PDF pages and regions in the same confined
   # worker. Its languages are Debian language codes whose data is installed in
@@ -181,9 +181,11 @@ providers:
   # PDF layout: Docling's layout and table models, with the PDF's own
   # characters, for reading, finding and tables; pdf answers when it cannot.
   # It needs the image's layout extra and its models, and a worker memory
-  # limit of about 3 GiB, so raise the global limits above first
-  # (max_memory_bytes: 3221225472, max_cpu_ms: 300000; max_input_bytes as
-  # large as the PDFs to read). Instance limits may only lower them.
+  # limit of about 3 GiB, which the global max_memory_bytes above allows.
+  # Raise the other global limits first (max_cpu_ms: 300000, timeout_ms:
+  # 60000, max_input_bytes as large as the PDFs to read). Instance limits
+  # may only lower them, so each other content instance sets its own
+  # smaller memory limit.
   #
   # layout:
   #   family: content
