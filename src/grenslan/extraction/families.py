@@ -449,7 +449,8 @@ class PdfProvider(InspectingProvider):
             return failed("failed", "invalid_request", "this processor renders a region given in points")
         fields: dict[str, Any] = {
             "pages": list(pages),
-            "format": request.format,
+            # Not "format": the worker's header names the content's format by that key.
+            "image_format": request.format,
             "dpi": request.dpi or DEFAULT_RENDER_DPI,
             "max_pixels": context.limits.max_pixels,
         }

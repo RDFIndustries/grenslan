@@ -42,9 +42,10 @@ def namespaces_available() -> None:
 
 
 async def worker(body: bytes, media_type: str, operation: str, fields: dict[str, object]) -> object:
+    """The confined worker, asked as the PDF provider asks it: the content's format named, as for a PDF."""
     return await run_extraction(
         media_type,
-        None,
+        "pdf" if media_type == "application/pdf" else None,
         body,
         limits=LIMITS,
         deadline_monotonic=time.monotonic() + 30,
@@ -61,7 +62,7 @@ async def test_a_confined_render_passes_the_confined_check() -> None:
         pdfs.native_two_column(),
         "application/pdf",
         "render",
-        {"pages": [1, 2], "dpi": 144, "format": "png", "region": region, "max_pixels": 50_000_000},
+        {"pages": [1, 2], "dpi": 144, "image_format": "png", "region": region, "max_pixels": 50_000_000},
     )
     assert isinstance(rendered, Rendered), rendered
     assert [(image.width, image.height) for image in rendered.images] == [(200, 100), (200, 100)]

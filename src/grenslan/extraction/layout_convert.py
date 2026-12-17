@@ -185,13 +185,16 @@ def add_page(
     reader: Reader | None = None,
 ) -> bool:
     """Add the page's blocks and tables in Docling's reading order; False once the reply is full."""
+    from docling_core.types.doc.common.content_layer import ContentLayer
     from docling_core.types.doc.items.table.table import TableItem
 
     page = document.pages.get(number)
     if page is None:
         return True
     height = page.size.height
-    for item, _level in document.iterate_items():
+    # Page headers, footers and page numbers are Docling's "furniture": the PDF's text all the same, so kept.
+    layers = {ContentLayer.BODY, ContentLayer.FURNITURE}
+    for item, _level in document.iterate_items(included_content_layers=layers):
         provenance = [prov for prov in getattr(item, "prov", []) if prov.page_no == number]
         if not provenance:
             continue

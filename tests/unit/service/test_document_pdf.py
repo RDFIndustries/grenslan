@@ -226,3 +226,117 @@ async def test_document_open_reports_pdf_read_find_tables_supported(
     statuses = {item["name"]: item["status"] for item in outcome.result["capabilities"]}
     assert statuses["document_read"] == statuses["document_find"] == statuses["document_tables"] == "enabled"
     assert statuses["document_inspect"] == "enabled"
+
+
+def _confined_here() -> bool:
+    import subprocess
+    import sys
+
+    from grenslan.workers.confine import NAMESPACE_UNAVAILABLE
+
+    probe = [sys.executable, "-m", "grenslan.workers.confine", "--private-root", "--probe"]
+    return subprocess.run(probe, capture_output=True, check=False).returncode != NAMESPACE_UNAVAILABLE  # noqa: S603
+
+
+async def _measured_tools(h: Harness, monkeypatch: pytest.MonkeyPatch, *, layout: bool) -> tuple[Any, str, list[Any]]:
+    """Tools over the real confined workers, with every worker request's operation and pages recorded."""
+    import time as clock
+
+    from document_support import provider_data
+    from pdf_fixtures import pages as many_pages
+
+    from grenslan.config.provider_config import validate_provider_config
+    from grenslan.extraction import layout_pool
+    from grenslan.network.backend import system_resolver
+    from grenslan.providers.builtin import builtin_registry
+    from grenslan.providers.runtime import ProviderSet
+    from grenslan.service.document_tools import DocumentRenderHandler
+
+    asked: list[Any] = []
+    real_run = families.run_extraction
+
+    async def recorded(*args: Any, **kwargs: Any) -> Any:
+        started = clock.monotonic()
+        try:
+            return await real_run(*args, **kwargs)
+        finally:
+            pages = kwargs.get("pages") or (kwargs.get("fields") or {}).get("pages")
+            asked.append((kwargs.get("operation"), pages, clock.monotonic() - started))
+
+    real_convert = layout_pool.LayoutPool.convert
+
+    async def converting(self: Any, body: bytes, header: Any, **kwargs: Any) -> bytes:
+        started = clock.monotonic()
+        try:
+            return await real_convert(self, body, header, **kwargs)
+        finally:
+            asked.append(("layout", tuple(header["pages"]), clock.monotonic() - started))
+
+    monkeypatch.setattr(families, "run_extraction", recorded)
+    monkeypatch.setattr(layout_pool.LayoutPool, "convert", converting)
+    data = provider_data(pdf=True)
+    data["limits"]["max_input_bytes"] = 1 << 26
+    if layout:
+        models = Path(__file__).parents[3] / ".cache" / "grenslan-models"
+        data["limits"]["max_memory_bytes"] = 3 << 30
+        data["limits"]["max_cpu_ms"] = 300_000
+        data["providers"]["layout"] = {
+            "family": "content",
+            "implementation": "pdf-layout",
+            "enabled": True,
+            "limits": {},
+            "adapter_settings": {"models_path": str(models)},
+        }
+        data["routing"]["content"] = [*data["routing"]["content"], "layout"]
+    registry = builtin_registry()
+    config = validate_provider_config(data, registry.specs())
+    providing = await ProviderSet.start(config, registry, resolver=system_resolver)
+    tools = Tools(h, providing)
+    tools.render = DocumentRenderHandler(
+        core(h, providing, tools.read._derivations),
+        tools.read._derivations,
+        Uploads(h.store, UploadSettings(), detect=Detector(Detected("pdf"))),
+    )  # type: ignore[attr-defined]
+    uri = await upload(h, many_pages(300), label="pages-300.pdf", media_type="application/pdf")
+    return tools, uri, asked
+
+
+@pytest.mark.gate("D-G07")
+@pytest.mark.parametrize("method", ["native", pytest.param("layout", marks=pytest.mark.slow)])
+async def test_selective_page_read_is_measured(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, method: str, record_property: Any
+) -> None:
+    """Pages 150 to 152 of a 300-page PDF: only they are parsed, and their read and a region render are timed."""
+    import time as clock
+
+    from grenslan.extraction.layout_models import verify
+
+    if not _confined_here():
+        pytest.skip("BLOCKED: mount and PID namespaces unavailable here")
+    if method == "layout":
+        models = Path(__file__).parents[3] / ".cache" / "grenslan-models"
+        if not models.is_dir() or verify(models):
+            pytest.skip("the pinned models are not fetched: scripts/fetch_layout_models.py .cache/grenslan-models")
+    tools, uri, asked = await _measured_tools(harness, monkeypatch, layout=method == "layout")
+    started = clock.monotonic()
+    outcome = await call(
+        tools.read, "document_read", artifact_uri=uri, selection={"pages": [150, 151, 152]}, method=method
+    )
+    read_seconds = clock.monotonic() - started
+    assert outcome.status.value == "completed", outcome.issues
+    assert sorted(set(pages_of(outcome.result["content"]))) == [150, 151, 152]
+    assert outcome.result["content"][0]["text"] == "Page 150"
+    parsed = [pages for operation, pages, _ in asked if operation in ("parse", "layout")]
+    assert [tuple(pages) for pages in parsed] == [(150, 151, 152)]
+    region = {"coordinate_space": "points", "x": 72, "y": 60, "width": 300, "height": 50}
+    started = clock.monotonic()
+    rendered = await call(
+        tools.render, "document_render", artifact_uri=uri, selection={"pages": [151], "region": region}, dpi=150
+    )
+    render_seconds = clock.monotonic() - started
+    assert rendered.status.value == "completed", rendered.issues
+    renders = [pages for operation, pages, _ in asked if operation == "render"]
+    assert [tuple(pages) for pages in renders] == [(151,)]
+    record_property(f"{method}_read_150_152_s", round(read_seconds, 3))
+    record_property("region_render_151_s", round(render_seconds, 3))
+    print(f"\n{method}: pages 150-152 read in {read_seconds:.3f} s; page 151 region render {render_seconds:.3f} s")

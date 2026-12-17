@@ -166,6 +166,7 @@ def open_pdf(body: bytes) -> Any:
 
     pymupdf.TOOLS.mupdf_display_errors(False)
     pymupdf.TOOLS.mupdf_display_warnings(False)
+    pymupdf.no_recommend_layout()
     try:
         document = pymupdf.open(stream=body, filetype="pdf")
     except (pymupdf.FileDataError, mupdf.FzErrorBase, RuntimeError, ValueError) as error:

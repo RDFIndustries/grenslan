@@ -158,7 +158,7 @@ async def test_webp_and_jpeg_are_offered(harness: Harness, monkeypatch: pytest.M
     with Image.open(io.BytesIO(base64.b64decode(item["inline_base64"]))) as picture:
         assert picture.format == "JPEG"
     await render(handler, uri, selection={"pages": [1]}, format="webp")
-    assert [entry["fields"]["format"] for entry in worker.calls if entry.get("operation") == "render"] == [
+    assert [entry["fields"]["image_format"] for entry in worker.calls if entry.get("operation") == "render"] == [
         "jpeg",
         "webp",
     ]

@@ -23,7 +23,7 @@ def rendered(body: bytes, **header: object) -> Rendered | HostFailure:
         "max_items": 100,
         "max_pixels": 50_000_000,
         "dpi": 72,
-        "format": "png",
+        "image_format": "png",
         **header,
     }
     reply, attachments = handle(request, body)
@@ -85,7 +85,7 @@ def test_a_render_names_its_page_region_and_dpi() -> None:
 
 def test_webp_and_jpeg_are_offered() -> None:
     for format, media_type in (("jpeg", "image/jpeg"), ("webp", "image/webp")):
-        found = rendered(pdfs.native_two_column(), pages=[1], format=format)
+        found = rendered(pdfs.native_two_column(), pages=[1], image_format=format)
         assert isinstance(found, Rendered)
         assert found.attachments[0].media_type == media_type
 
@@ -101,7 +101,7 @@ def test_pages_outside_the_document_and_regions_off_the_page_are_refused() -> No
 
 def test_the_check_reports_each_images_real_format_and_size() -> None:
     png = rendered(pdfs.native_two_column(), pages=[1])
-    jpeg = rendered(pdfs.native_two_column(), pages=[1], format="jpeg")
+    jpeg = rendered(pdfs.native_two_column(), pages=[1], image_format="jpeg")
     assert isinstance(png, Rendered)
     assert isinstance(jpeg, Rendered)
     found = checked(

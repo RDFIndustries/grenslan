@@ -16,6 +16,7 @@ import logging
 import os
 import sys
 import warnings
+from typing import BinaryIO
 
 from grenslan.extraction.detect import declared_format, decode, detect
 from grenslan.extraction.document import DocumentBuilder, LimitExceeded, Malformed, Unsupported
@@ -169,7 +170,7 @@ def _rendering(header: dict[str, object], body: bytes) -> tuple[dict[str, object
     pages = _requested_pages(header, min(max_items, MAX_ATTACHMENTS))
     if pages is None:
         return _failure("malformed", f"a render names the pages to render, at most {MAX_ATTACHMENTS} of them"), []
-    format = str(header.get("format", "png"))
+    format = str(header.get("image_format", "png"))
     images = render(
         body,
         pages,
@@ -387,11 +388,21 @@ def make_undumpable() -> None:
         raise OSError(error, os.strerror(error))
 
 
+def reply_channel() -> BinaryIO:
+    """The reply channel: the original standard output, moved to a descriptor of its own. Standard output then
+    goes to standard error, so text a parsing library prints is drained there and never enters the reply."""
+    sys.stdout.flush()
+    channel = os.fdopen(os.dup(1), "wb")
+    os.dup2(2, 1)
+    return channel
+
+
 def main(max_body: int = MAX_BODY_BYTES) -> int:
     try:
         make_undumpable()
     except OSError:
         return CONFINEMENT_UNAVAILABLE
+    channel = reply_channel()
     warnings.simplefilter("ignore")
     logging.disable(logging.CRITICAL)
     attachments: list[bytes]
@@ -401,8 +412,8 @@ def main(max_body: int = MAX_BODY_BYTES) -> int:
         reply, attachments = _failure("malformed", f"the request is invalid: {error}"), []
     else:
         reply, attachments = handle(header, body)
-    sys.stdout.buffer.write(encode_reply(reply, attachments))
-    sys.stdout.flush()
+    channel.write(encode_reply(reply, attachments))
+    channel.flush()
     return 0
 
 

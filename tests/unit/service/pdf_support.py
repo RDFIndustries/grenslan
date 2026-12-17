@@ -107,8 +107,8 @@ class PdfWorker:
         images, attachments = [], []
         for page in fields["pages"]:
             columns, rows = max(1, round(width * dpi / 72)), max(1, round(height * dpi / 72))
-            data = picture((columns, rows), "JPEG" if self.mislabel or fields["format"] == "jpeg" else "PNG")
-            media_type = "image/jpeg" if fields["format"] == "jpeg" else "image/png"
+            data = picture((columns, rows), "JPEG" if self.mislabel or fields["image_format"] == "jpeg" else "PNG")
+            media_type = "image/jpeg" if fields["image_format"] == "jpeg" else "image/png"
             images.append(RenderedImage(page, (x, y, width, height), dpi, columns, rows))
             attachments.append(Attachment(f"page-{page}.png", media_type, data))
         return Rendered(tuple(images), tuple(attachments))
