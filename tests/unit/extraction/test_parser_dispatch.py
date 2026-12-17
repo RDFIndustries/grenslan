@@ -71,7 +71,7 @@ def test_declared_json_that_does_not_parse_is_malformed() -> None:
     [
         (b"%PDF-1.7\n%...", "pdf"),
         (b"\x89PNG\r\n\x1a\n....", "png"),
-        (b"<svg xmlns='http://www.w3.org/2000/svg'/>", "svg"),
+        (b"GIF89a\x01\x00\x01\x00", "gif"),
     ],
 )
 def test_unsupported_content_is_named(body: bytes, named: str) -> None:

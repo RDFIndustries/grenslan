@@ -84,10 +84,10 @@ def test_pixel_bomb_is_a_resource_limit() -> None:
     assert found.code == "limit"
 
 
-def test_svg_is_not_inspected_yet() -> None:
+def test_svg_is_inspected() -> None:
     found = inspect(b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>', "image/svg+xml")
-    assert isinstance(found, HostFailure)
-    assert found.code == "unsupported"
+    assert isinstance(found, Inspected)
+    assert found.format == "svg"
 
 
 def test_office_counts_and_core_properties() -> None:

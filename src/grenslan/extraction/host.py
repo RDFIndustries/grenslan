@@ -255,6 +255,8 @@ def _document(header: dict[str, object], body: bytes) -> dict[str, object]:
     requested = header.get("format")
     if "pages" in header and (requested == "pdf" or (requested is None and detect(body, media_type).binary == "pdf")):
         return _paged(header, body, max_items, max_output)
+    if requested == "svg" or (requested is None and detect(body, media_type).binary == "svg"):
+        return _svg_document(body, max_items, max_depth, max_output)
     if requested is not None and requested not in FORMATS:
         return unsupported("the requested format is not one this worker processes")
     detection = detect(body, media_type)
@@ -277,6 +279,48 @@ def _document(header: dict[str, object], body: bytes) -> dict[str, object]:
     return parsed(format)
 
 
+def _svg_document(body: bytes, max_items: int, max_depth: int, max_output: int) -> dict[str, object]:
+    """An SVG's text, line by line, exactly as the file holds it."""
+    from grenslan.extraction.svg import open_svg, svg_text
+
+    document, _ = open_svg(body, max_items=max_items, max_depth=max_depth)
+    builder = DocumentBuilder("svg", output_bytes=max_output, max_items=max_items)
+    with document:
+        for line in svg_text(document):
+            if not builder.add("paragraph", line):
+                break
+    return builder.reply()
+
+
+def _svg_inspection(body: bytes, max_items: int, max_depth: int) -> dict[str, object]:
+    """An SVG's size in CSS pixels, and what the guard noted about its styles and external references."""
+    import math
+
+    from grenslan.extraction.svg import open_svg, svg_size
+
+    document, facts = open_svg(body, max_items=max_items, max_depth=max_depth)
+    with document:
+        width, height = svg_size(document)
+    return {
+        "format": "svg",
+        "metadata": {},
+        "counts": {"frames": 1},
+        "image": {
+            "width": max(1, math.ceil(width)),
+            "height": max(1, math.ceil(height)),
+            "mode": "RGBA",
+            "color_space": "rgba",
+            "transparency": True,
+            "orientation": "normal",
+            "metadata": [],
+            "metadata_truncated": False,
+        },
+        "svg": {"styled": facts.styled, "external_references": facts.external_references},
+        "encrypted": False,
+        "repaired": False,
+    }
+
+
 def _inspection(header: dict[str, object], body: bytes) -> tuple[dict[str, object], list[bytes]]:
     """What the binary content is, without extracting it; text content is ``unsupported`` here, as it is parsed."""
     detection = detect(body, header.get("media_type") if isinstance(header.get("media_type"), str) else "")  # type: ignore[arg-type]
@@ -296,6 +340,8 @@ def _inspection(header: dict[str, object], body: bytes) -> tuple[dict[str, objec
         from grenslan.extraction.image import inspect_image
 
         facts = inspect_image(body, _bounded_int(header, "max_pixels", 50_000_000), max_items)
+    elif kind == "svg":
+        facts = _svg_inspection(body, max_items, _bounded_int(header, "max_recursion", 1000))
     elif kind == "zip":
         from grenslan.extraction.office import check_archive, inspect_office
         from grenslan.extraction.ooxml import office_format

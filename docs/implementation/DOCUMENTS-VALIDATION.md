@@ -27,7 +27,7 @@ The `document_*` tools serve these columns: `document_inspect` the inspect colum
 | webp | supported | n/a | n/a | n/a | n/a | n/a | planned (D04) | planned (D04) | image |
 | tiff | supported | n/a | n/a | n/a | n/a | n/a | planned (D04) | planned (D04) | image |
 | gif | supported | n/a | n/a | n/a | n/a | n/a | planned (D04) | planned (D04) | image |
-| svg | planned (D04) | n/a | n/a | n/a | planned (D04) | n/a | planned (D04) | planned (D04) | image |
+| svg | supported | n/a | n/a | n/a | planned (D04) | n/a | planned (D04) | planned (D04) | image |
 
 A PDF's pages are read, found and tabulated by `pdf-layout` (Docling's layout with the PDF's own characters) when an instance is configured and available, and by `pdf` otherwise; `method: "native"` always reads the text layer with `pdf`. A page `pdf-layout` fails on is answered by `pdf` with a `partial` status and the layout failure, and layout is tried for it again after 600 seconds. OCR is the `tesseract` provider's: its languages are the languages `pdf-layout` recognizes regions in, and without it a scanned page read by `pdf-layout` reports `provider_unavailable` for the text in its images (`tests/unit/service/test_pdf_routing.py`).
 

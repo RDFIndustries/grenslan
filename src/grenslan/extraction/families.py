@@ -130,10 +130,12 @@ PDF = Family(
 IMAGE = Family(
     "image",
     "image processor",
-    ("png", "jpeg", "webp", "tiff", "gif"),
+    ("png", "jpeg", "webp", "tiff", "gif", "svg"),
     (
         _INSPECTION_ONLY,
-        "SVG is not inspected.",
+        "SVG is rendered by MuPDF without its stylesheets: colors and visibility may differ from a browser's.",
+        "An SVG that declares entities, nests deeper than max_recursion or expands too many <use> references is "
+        "not processed; external files and addresses it names are never loaded.",
         "An image claiming more pixels than max_pixels is refused before it is decoded.",
         "Resolution is reported only where the file states it.",
         "Inspection reads headers, not pixel data: a file cut short inside its pixel data, or a GIF cut short after "

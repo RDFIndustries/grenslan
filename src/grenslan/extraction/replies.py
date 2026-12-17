@@ -222,6 +222,8 @@ class Inspected:
     outline: tuple[OutlineEntry, ...] = ()
     listing_truncated: bool = False
     """Whether the page facts or outline stopped at the item limit."""
+    svg: dict[str, object] | None = None
+    """For an SVG, whether stylesheets shape it (``styled``) and how many external references it makes."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -304,7 +306,7 @@ _OK: dict[str, Any] = _closed(
     {
         "protocol": {"const": PROTOCOL_VERSION},
         "status": {"const": "ok"},
-        "format": {"enum": [*FORMATS, *PAGED_FORMATS]},
+        "format": {"enum": [*FORMATS, *PAGED_FORMATS, "svg"]},
         "page": _PAGE,
         "metadata": _closed({name: _text(METADATA_CHARS) for name in METADATA_FIELDS}, []),
         "blocks": {
@@ -439,6 +441,13 @@ _INSPECTED: dict[str, Any] = _closed(
         },
         "encrypted": {"type": "boolean"},
         "repaired": {"type": "boolean"},
+        "svg": _closed(
+            {
+                "styled": {"type": "boolean"},
+                "external_references": {"type": "integer", "minimum": 0, "maximum": 1 << 31},
+            },
+            ["styled", "external_references"],
+        ),
         "pages": {
             "type": "array",
             "items": _closed(
@@ -886,6 +895,7 @@ def _checked(raw: bytes, max_items: int) -> tuple[Reply, Any]:
             pages_detail=tuple(PageFact(**item) for item in value.get("pages", ())),
             outline=tuple(OutlineEntry(**item) for item in value.get("outline", ())),
             listing_truncated=value.get("listing_truncated", False),
+            svg=dict(value["svg"]) if "svg" in value else None,
         )
         return inspected, value
     if problem := _block_problem(value["blocks"], value["links"]):

@@ -102,7 +102,7 @@ def answering(monkeypatch: pytest.MonkeyPatch, reply: object) -> list[dict[str, 
     ("implementation", "formats"),
     [
         ("pdf", ("pdf",)),
-        ("image", ("png", "jpeg", "webp", "tiff", "gif")),
+        ("image", ("png", "jpeg", "webp", "tiff", "gif", "svg")),
         ("office", ("docx", "xlsx", "pptx")),
     ],
 )
@@ -120,9 +120,9 @@ def test_each_family_declares_its_capabilities_for_its_formats(implementation: s
     ]
 
 
-def test_svg_is_declared_unsupported_by_the_image_provider() -> None:
-    assert "svg" not in families.IMAGE.formats
-    assert "SVG is not inspected." in families.IMAGE.limitations
+def test_svg_is_declared_with_its_stylesheet_limitation() -> None:
+    assert "svg" in families.IMAGE.formats
+    assert any("without its stylesheets" in item for item in families.IMAGE.limitations)
 
 
 @pytest.mark.parametrize("implementation", ["pdf", "image", "office"])
