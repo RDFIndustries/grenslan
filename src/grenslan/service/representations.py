@@ -69,6 +69,21 @@ _LOGGER = logging.getLogger(__name__)
 STRUCTURED_MEDIA_TYPE = "application/json"
 TEXT_MEDIA_TYPE = "text/plain"
 _CAPABILITY = "content.read"
+LAYOUT_IMPLEMENTATION = "pdf-layout"
+LAYOUT_RETRY_SECONDS = 600
+"""How long a page ``pdf-layout`` failed on is answered by ``pdf`` before layout is tried for it again."""
+DEFAULT_PAGES_PER_CALL = 8
+_FALLBACK_CODES = frozenset(
+    {
+        IssueCode.TIMEOUT,
+        IssueCode.RESOURCE_LIMIT,
+        IssueCode.EXTRACTION_FAILED,
+        IssueCode.PROVIDER_UNAVAILABLE,
+        IssueCode.INTERNAL_ERROR,
+        IssueCode.INTERRUPTED,
+    }
+)
+"""The failures of a layout conversion that ``pdf`` answers instead: the page itself may still be readable."""
 _PARSED_KEPT = 8
 _PARSED_MEMORY = 128 << 20
 _RESIDENT_PER_BYTE = 6
@@ -88,6 +103,8 @@ class Derived:
     representation: Representation
     capture: dict[str, Any]
     """The original's public ``Capture``."""
+    issues: tuple[Issue, ...] = ()
+    """Why the page was answered other than asked: a layout failure that ``pdf`` answered for."""
 
 
 IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
@@ -259,6 +276,8 @@ class Derivations:
         self._wall = wall
         self._locks: dict[tuple[Owner, str], tuple[asyncio.Lock, list[int]]] = {}
         self._records: dict[str, dict[str, Any]] = {}
+        self._layout_failures: dict[tuple[Owner, str, int], tuple[float, Issue]] = {}
+        """Pages ``pdf-layout`` failed on, by owner, original digest and page: when, and the failure."""
         self._page_records: dict[tuple[str, str], dict[str, Any]] = {}
         """The record each instance last reported for a page method, by instance and method."""
         self._parsed: OrderedDict[tuple[str, str], tuple[Document, Representation, int]] = OrderedDict()
@@ -497,7 +516,7 @@ class Derivations:
         self, invocation: Invocation, original_id: str, pages: list[int], method: str, timeout: float
     ) -> list[Derived | Issue]:
         context = invocation.context
-        eligible, declaring = self.serving(_CAPABILITY, "pdf")
+        eligible, declaring = self._page_readers(method)
         answers: dict[int, Derived | Issue] = {}
         for provider_id in eligible[:1] or declaring:
             record = self._page_records.get((provider_id, method))
@@ -522,6 +541,103 @@ class Derivations:
                 answers.update((page, unavailable) for page in missing)
             else:
                 answers.update(await self._derive_pages(invocation, original_id, eligible[0], missing, method, timeout))
+        return [answers[page] for page in pages]
+
+    def _is_layout(self, provider_id: str) -> bool:
+        description = self._providers.description(provider_id)
+        return description is not None and description.implementation_id == LAYOUT_IMPLEMENTATION
+
+    def _page_readers(self, method: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """The PDF processors that read pages by ``method``: ``pdf-layout`` for ``layout``, the others otherwise."""
+        eligible, declaring = self.serving(_CAPABILITY, "pdf")
+        layout = method == "layout"
+        return (
+            tuple(provider_id for provider_id in eligible if self._is_layout(provider_id) == layout),
+            tuple(provider_id for provider_id in declaring if self._is_layout(provider_id) == layout),
+        )
+
+    def layout_reader(self) -> Any | None:
+        """The ``pdf-layout`` instance that would read PDF pages now, configured with the OCR languages of the
+        ``tesseract`` instance that serves recognition; None when no layout instance is serving."""
+        eligible, _ = self._page_readers("layout")
+        if not eligible:
+            return None
+        try:
+            reader = self._providers.provider(eligible[0])
+        except LookupError:
+            return None
+        reader.use_ocr(self.ocr_languages())
+        return reader
+
+    def ocr_languages(self) -> tuple[str, ...] | None:
+        """The languages of the OCR instance serving recognition now, or None when none is."""
+        for provider_id in self._providers.eligible("ocr", "ocr.recognize"):
+            try:
+                languages = getattr(self._providers.provider(provider_id), "languages", None)
+            except LookupError:
+                continue
+            if languages:
+                return tuple(languages)
+        return None
+
+    def pages_per_call(self) -> int:
+        """The most pages one call derives: the serving layout instance's own limit, or ``DEFAULT_PAGES_PER_CALL``."""
+        reader = self.layout_reader()
+        return int(reader.page_limit) if reader is not None else DEFAULT_PAGES_PER_CALL
+
+    async def auto_pages(
+        self,
+        invocation: Invocation,
+        artifact_id: str,
+        pages: Sequence[int],
+        fallback: Callable[[int], str],
+        *,
+        timeout: float,
+    ) -> list[Derived | Issue]:
+        """``pages`` read by ``pdf-layout``; a page it failed on, now or in the last ``LAYOUT_RETRY_SECONDS``, is
+        answered by ``pdf`` by the page's ``fallback`` method, carrying the layout failure as its issue."""
+        context = invocation.context
+        described = self._store.describe(context, artifact_id).artifact
+        digest = str(described["sha256"]) if described is not None else artifact_id
+        owner = owner_of(context)
+        now = self._clock()
+        for key in [key for key, (when, _) in self._layout_failures.items() if now - when >= LAYOUT_RETRY_SECONDS]:
+            del self._layout_failures[key]
+        remembered: dict[int, Issue] = {}
+        for page in pages:
+            failure = self._layout_failures.get((owner, digest, page))
+            if failure is not None:
+                remembered[page] = failure[1]
+        answers: dict[int, Derived | Issue] = {}
+        trying = [page for page in pages if page not in remembered]
+        if trying:
+            answers.update(
+                zip(
+                    trying,
+                    await self.pages(invocation, artifact_id, trying, method="layout", timeout=timeout),
+                    strict=True,
+                )
+            )
+        for page, answer in answers.items():
+            if isinstance(answer, Issue) and answer.code in _FALLBACK_CODES:
+                issue = Issue(
+                    answer.code,
+                    f"pdf-layout could not read the page, so it is read by pdf: {answer.message}",
+                    retryable=True,
+                )
+                self._layout_failures[(owner, digest, page)] = (now, issue)
+                remembered[page] = issue
+        groups: dict[str, list[int]] = {}
+        for page in remembered:
+            groups.setdefault(fallback(page), []).append(page)
+        for method, group in groups.items():
+            read = await self.pages(invocation, artifact_id, group, method=method, timeout=timeout)
+            for page, answer in zip(group, read, strict=True):
+                answers[page] = (
+                    replace(answer, issues=(*answer.issues, remembered[page]))
+                    if isinstance(answer, Derived)
+                    else answer
+                )
         return [answers[page] for page in pages]
 
     async def _derive_pages(

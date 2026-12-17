@@ -84,3 +84,27 @@ def test_every_state_is_known() -> None:
 def test_read_find_and_tables_match_the_declarations(column: str, capability: str) -> None:
     supported = {name for name, row in matrix().items() if row[column] == "supported"}
     assert supported == set(declared(capability))
+
+
+def test_the_ocr_column_matches_what_ocr_providers_recognize() -> None:
+    registry = builtin_registry()
+    found: set[str] = set()
+    for implementation in builtin_implementations():
+        if implementation.family != "ocr":
+            continue
+        data = copy.deepcopy(read_config_data(SAMPLE))
+        data["providers"]["one"] = {
+            "family": "ocr",
+            "implementation": implementation.implementation_id,
+            "enabled": True,
+            "limits": {},
+            "ocr": {"model_assisted": False},
+        }
+        data["routing"]["ocr"] = ["one"]
+        config = validate_provider_config(data, registry.specs())
+        _, description = registry.create("one", config, resolver=system_resolver)
+        for item in description.capabilities:
+            if item.capability == "ocr.recognize":
+                found.update(item.formats)
+    supported = {name for name, row in matrix().items() if row["ocr"] == "supported"}
+    assert supported == found

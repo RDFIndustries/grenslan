@@ -18,7 +18,7 @@ The `document_*` tools serve these columns: `document_inspect` the inspect colum
 | xml | supported | supported | supported | n/a | n/a | n/a | n/a | n/a | native-text |
 | csv | supported | supported | supported | supported | n/a | n/a | n/a | n/a | native-text |
 | tsv | supported | supported | supported | supported | n/a | n/a | n/a | n/a | native-text |
-| pdf | supported | supported | supported | supported | supported | supported | planned (D03) | n/a | pdf |
+| pdf | supported | supported | supported | supported | supported | supported | supported | n/a | pdf |
 | docx | supported | planned (D05) | planned (D05) | planned (D05) | n/a | planned (D05) | n/a | n/a | office |
 | xlsx | supported | planned (D05) | planned (D05) | planned (D05) | n/a | n/a | n/a | n/a | office |
 | pptx | supported | planned (D05) | planned (D05) | planned (D05) | n/a | planned (D05) | n/a | n/a | office |
@@ -28,6 +28,8 @@ The `document_*` tools serve these columns: `document_inspect` the inspect colum
 | tiff | supported | n/a | n/a | n/a | n/a | n/a | planned (D04) | planned (D04) | image |
 | gif | supported | n/a | n/a | n/a | n/a | n/a | planned (D04) | planned (D04) | image |
 | svg | planned (D04) | n/a | n/a | n/a | planned (D04) | n/a | planned (D04) | planned (D04) | image |
+
+A PDF's pages are read, found and tabulated by `pdf-layout` (Docling's layout with the PDF's own characters) when an instance is configured and available, and by `pdf` otherwise; `method: "native"` always reads the text layer with `pdf`. A page `pdf-layout` fails on is answered by `pdf` with a `partial` status and the layout failure, and layout is tried for it again after 600 seconds. OCR is the `tesseract` provider's: its languages are the languages `pdf-layout` recognizes regions in, and without it a scanned page read by `pdf-layout` reports `provider_unavailable` for the text in its images (`tests/unit/service/test_pdf_routing.py`).
 
 Detection recognizes every binary format above by signature, and DOCX, XLSX and PPTX by their package's content types (`grenslan.extraction.ooxml`). Each provider reports content outside its own formats as `unsupported_capability`.
 

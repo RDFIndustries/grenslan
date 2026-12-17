@@ -48,8 +48,10 @@ from grenslan.service.web_inspect import (
 )
 
 PAGES_PER_CALL = 8
-"""The most pages one call derives: a page already stored is reused, the rest wait for the continuation."""
-PAGED_METHODS = frozenset({"auto", "native", "ocr"})
+"""The most pages one call derives when ``pdf`` reads them: a page already stored is reused, the rest wait for the
+continuation. ``pdf-layout`` sets its own: 8 on a CPU, 32 on a GPU."""
+PAGED_METHODS = frozenset({"auto", "native", "layout", "ocr"})
+_NOT_RECOGNIZED = "No OCR processor is available, so the text in this page's images is not read; its own text is."
 _RECOGNIZED_KINDS = frozenset({"scanned", "mixed"})
 _FOREIGN = ("sheet", "cells", "slides", "path", "records", "frames", "region")
 _OMITTED_LISTED = 64
@@ -157,8 +159,9 @@ def _page_issues(call: _Call) -> list[Issue]:
     issues: list[Issue] = []
     for page in call.window:
         answer = call.answers[page]
-        if isinstance(answer, Issue) and answer not in issues:
-            issues.append(answer)
+        for issue in [answer] if isinstance(answer, Issue) else answer.issues:
+            if issue not in issues:
+                issues.append(issue)
     return issues
 
 
@@ -198,7 +201,7 @@ class PagedDocuments:
             return failed(
                 Issue(
                     IssueCode.UNSUPPORTED_CAPABILITY,
-                    f"the {method} method is not available for PDF; auto, native and ocr are",
+                    f"the {method} method is not available for PDF; auto, native, layout and ocr are",
                     retryable=False,
                 )
             )
@@ -215,17 +218,30 @@ class PagedDocuments:
         index, offset = (0, 0) if state is None else (state.position, state.chain_start)
         if index > len(plan.pages):
             return failed(_invalid("the continuation does not match this request"))
-        window = plan.pages[index : index + PAGES_PER_CALL]
+        layout = method in ("auto", "layout") and self._derivations.layout_reader() is not None
+        window = plan.pages[index : index + (self._derivations.pages_per_call() if layout else PAGES_PER_CALL)]
         kinds = _kinds(inspected)
-        groups: dict[str, list[int]] = {}
-        for page in window:
-            groups.setdefault(page_method(method, kinds.get(page)), []).append(page)
         answers: dict[int, Derived | Issue] = {}
-        for page_method_name, pages in groups.items():
-            derived = await self._derivations.pages(
-                invocation, original_id, pages, method=page_method_name, timeout=timeout
+        if layout:
+            derived = await self._derivations.auto_pages(
+                invocation, original_id, window, lambda page: page_method("auto", kinds.get(page)), timeout=timeout
             )
-            answers.update(zip(pages, derived, strict=True))
+            answers.update(zip(window, derived, strict=True))
+            if self._derivations.ocr_languages() is None:
+                unread = Issue(IssueCode.PROVIDER_UNAVAILABLE, _NOT_RECOGNIZED, retryable=False)
+                for page in window:
+                    answer = answers[page]
+                    if isinstance(answer, Derived) and kinds.get(page) in _RECOGNIZED_KINDS and not answer.issues:
+                        answers[page] = dataclasses.replace(answer, issues=(unread,))
+        else:
+            groups: dict[str, list[int]] = {}
+            for page in window:
+                groups.setdefault(page_method(method, kinds.get(page)), []).append(page)
+            for page_method_name, pages in groups.items():
+                derived = await self._derivations.pages(
+                    invocation, original_id, pages, method=page_method_name, timeout=timeout
+                )
+                answers.update(zip(pages, derived, strict=True))
         provider = next(
             (
                 str(answer.structured["processing"]["provider"])

@@ -81,6 +81,10 @@ _WEB_SEARCH = "web_search"
 _ARTIFACT_GET = "artifact_get"
 _FORMAT_ORDER = {name: index for index, name in enumerate(get_args(Format))}
 _DEGRADED = "a provider for this function is degraded; results may be incomplete"
+_STANDING_IN = (
+    "a processor configured for {formats} is unavailable now; the available ones answer in its place and may "
+    "read less of the content's structure"
+)
 ASYNC_SUPPORTED = (
     'asynchronous execution is supported: with execution.mode "async" the call returns an operation, '
     "followed with operation_status and operation_results"
@@ -274,6 +278,16 @@ class CapabilitiesHandler:
             for declaration in description.capabilities
         )
 
+    def _formats(self, provider_ids: Sequence[str], capability: str) -> list[str]:
+        """The formats the instances declare ``capability`` for, in the public order."""
+        found: set[str] = set()
+        for provider_id in provider_ids:
+            description = self._providers.description(provider_id)
+            for declaration in description.capabilities if description is not None else ():
+                if declaration.capability == capability:
+                    found.update(declaration.formats)
+        return sorted(found, key=_FORMAT_ORDER.__getitem__)
+
     def _entry(self, tool: str) -> dict[str, Any]:
         needed = self._requirements.get(tool)
         if needed is None:
@@ -291,6 +305,11 @@ class CapabilitiesHandler:
                 declared = [p for p in declaring if self._covers(p, capability, category)]
                 status = "unavailable" if declared and status != "disabled" else "disabled"
                 continue
+            declaring = self._providers.declaring(family, capability)  # type: ignore[arg-type]
+            idle = [p for p in declaring if p not in serving and self._covers(p, capability, category)]
+            standing_in = _STANDING_IN.format(formats=", ".join(self._formats(idle, capability)) or "this function")
+            if idle and standing_in not in limitations:
+                limitations.append(standing_in)
             for provider_id in serving:
                 if self._providers.state(provider_id) == "degraded" and _DEGRADED not in limitations:
                     limitations.append(_DEGRADED)

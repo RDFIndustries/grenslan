@@ -101,6 +101,11 @@ class TesseractProvider:
         self._probe_limits = probe
         self._health = Health(state="ready")
 
+    @property
+    def languages(self) -> tuple[str, ...]:
+        """The instance's languages: what it recognizes by default, and what ``pdf-layout`` recognizes in."""
+        return self._languages
+
     def describe(self) -> ProviderDescription:
         return ProviderDescription(
             implementation_id=IMPLEMENTATION_ID,
