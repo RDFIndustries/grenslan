@@ -67,7 +67,7 @@ def locator_wire(locator: pc.Locator) -> dict[str, Any]:
         if isinstance(value, pc.Range):
             value = {"start": value.start, "end": value.end}
         elif dataclasses.is_dataclass(value):
-            value = dataclasses.asdict(value)  # type: ignore[arg-type]
+            value = {key: part for key, part in dataclasses.asdict(value).items() if part is not None}  # type: ignore[arg-type]
         wire[item.name] = value
     return wire
 
@@ -80,6 +80,33 @@ def certainty_wire(uncertain: bool, confidence: float | None, confidence_method:
     if confidence is not None and confidence_method is not None:
         wire["confidence"] = confidence
         wire["confidence_method"] = confidence_method
+    return wire
+
+
+def cell_wire(cell: pc.Cell) -> dict[str, Any]:
+    return {
+        "row": cell.row,
+        "column": cell.column,
+        "value": cell.value,
+        "value_type": cell.value_type,
+        "row_span": cell.row_span,
+        "column_span": cell.column_span,
+        "header": cell.header,
+        "uncertain": cell.uncertain,
+        "locator": locator_wire(cell.locator),
+    }
+
+
+def table_wire(table: pc.Table, processing: Mapping[str, Any]) -> dict[str, Any]:
+    wire: dict[str, Any] = {"locator": locator_wire(table.locator)}
+    if table.title:
+        wire["title"] = table.title
+    if table.row_count is not None:
+        wire["row_count"] = table.row_count
+    if table.column_count is not None:
+        wire["column_count"] = table.column_count
+    wire["cells"] = [cell_wire(cell) for cell in table.cells]
+    wire["processing"] = processing
     return wire
 
 
@@ -206,6 +233,41 @@ class Inspection:
             limit,
             caller_bound=requested is not None and int(requested) < operator,
             max_items=int(instance["max_items"]),
+        )
+
+    def bounds(self, invocation: Invocation, provider_id: str) -> tuple[int, bool, int]:
+        """The call's output limit, whether the caller's own bound set it, and the instance's item limit."""
+        instance = self._providers.limits(provider_id)
+        operator = min(self._max_output_bytes, int(instance["max_output_bytes"]))
+        requested = invocation.arguments.get("execution", {}).get("max_output_bytes")
+        limit = operator if requested is None else min(int(requested), operator)
+        return limit, requested is not None and int(requested) < operator, int(instance["max_items"])
+
+    def resume(self, invocation: Invocation, original_id: str) -> ContinuationState | Issue | None:
+        """The paged state a call's continuation resumes, None without one, or the refusal of a token that does not
+        belong to this original and request."""
+        token = invocation.arguments.get("continuation")
+        if token is None:
+            return None
+        state = self._continuations.resolve(
+            token, owner_of(invocation.context), invocation.tool, fingerprint(invocation.arguments)
+        )
+        if state is None or state.original_id != original_id or state.structured_id != original_id:
+            return TOKEN_REFUSED
+        return state
+
+    def page_token(self, invocation: Invocation, original_id: str, index: int, offset: int) -> str:
+        """A token resuming a paged document at the ``index``-th selected page, ``offset`` into its text or items."""
+        return self._continuations.issue(
+            ContinuationState(
+                owner=owner_of(invocation.context),
+                tool=invocation.tool,
+                fingerprint=fingerprint(invocation.arguments),
+                original_id=original_id,
+                structured_id=original_id,
+                position=index,
+                chain_start=offset,
+            )
         )
 
     def token(self, invocation: Invocation, opened: Opened, position: int, chain_start: int) -> str:

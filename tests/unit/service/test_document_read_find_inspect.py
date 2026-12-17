@@ -359,7 +359,7 @@ async def test_inspect_a_pdf_upload_uses_the_pdf_provider(
     assert result["metadata"]["page_count"] == 12
     assert result["metadata"]["filename"] == "report.pdf"
     assert result["coverage"]["complete"] is True
-    assert {item["name"]: item["status"] for item in result["capabilities"]}["document_read"] == "unsupported"
+    assert {item["name"]: item["status"] for item in result["capabilities"]}["document_read"] == "enabled"
     assert worker.calls == []
     without = await tools(harness, detector=Detector(Detected("pdf")))
     assert codes(await call(without.inspect, "document_inspect", artifact_uri=uri)) == ["unsupported_capability"]

@@ -803,7 +803,8 @@ async def test_document_tools_are_enabled_with_native_text(monkeypatch: pytest.M
     with_pdf = await native_capabilities(monkeypatch, pdf=True)
     assert set(with_pdf["document_inspect"]["formats"]) == {*TEXT_FORMATS, "pdf"}
     assert set(with_pdf["document_open"]["formats"]) == {*TEXT_FORMATS, "pdf"}
-    assert with_pdf["document_read"]["formats"] == TEXT_FORMATS
+    for name in ("document_read", "document_find", "document_tables"):
+        assert "pdf" in with_pdf[name]["formats"]
 
 
 @pytest.mark.gate("D-G02")

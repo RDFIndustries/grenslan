@@ -29,6 +29,7 @@ from grenslan import __version__
 from grenslan.extraction.pdf import sections_of
 from grenslan.extraction.protocol import PROTOCOL_VERSION
 from grenslan.extraction.replies import Document, HostFailure, Inspected, document_bytes
+from grenslan.extraction.representation import Representation
 from grenslan.extraction.running import (
     HOST_FAILURES,
     WORKER_FAILURES,
@@ -39,6 +40,7 @@ from grenslan.extraction.running import (
     take_slot,
     worker_limits,
 )
+from grenslan.extraction.tables import tables_of
 from grenslan.extraction.worker import (
     ExtractionFailed,
     ExtractionUnavailable,
@@ -51,6 +53,8 @@ from grenslan.providers.contract import (
     CapabilityDeclaration,
     ContentRequest,
     Coverage,
+    FindRequest,
+    FindResult,
     Format,
     Health,
     ImageInfo,
@@ -58,6 +62,7 @@ from grenslan.providers.contract import (
     Issue,
     LifecycleContext,
     Locator,
+    Match,
     Metadata,
     Passage,
     Processing,
@@ -68,6 +73,7 @@ from grenslan.providers.contract import (
     ReadResult,
     Region,
     StructureNode,
+    TableResult,
 )
 from grenslan.providers.registry import Implementation, InstanceSettings
 
@@ -106,7 +112,7 @@ PDF = Family(
         "A damaged PDF is reported as far as MuPDF can repair it as it opens, with incomplete coverage.",
         "Title, author and language are the document's own claims, as its metadata states them.",
     ),
-    ("content.inspect", "content.read"),
+    ("content.inspect", "content.read", "content.find", "content.tables"),
 )
 IMAGE = Family(
     "image",
@@ -305,16 +311,20 @@ async def _once(data: bytes) -> Any:
 
 
 class PdfProvider(InspectingProvider):
-    """Inspects PDFs and reads the structured representation of selected pages."""
+    """Inspects PDFs, reads the structured representation of selected pages, and finds text and tables in them.
 
-    async def read(self, request: ReadRequest, context: ProviderExecutionContext) -> ProviderResult[ReadResult]:
-        content = request.content
+    The service stores each page's representation and answers the document tools from it; ``find`` and
+    ``extract_tables`` serve a caller of the provider interface directly, over the pages it selects.
+    """
+
+    async def _pages(
+        self, content: ContentRequest, context: ProviderExecutionContext
+    ) -> Document | ProviderResult[Any]:
+        """The worker's document of the selected pages, read by the request's method."""
         pages = content.selection.pages if content.selection is not None else ()
         method = "native" if content.method == "auto" else content.method
-        if request.representation != "structured":
-            return failed("failed", "unsupported_capability", "this processor reads the structured representation")
-        if not pages or content.continuation is not None or request.max_chars is not None:
-            return failed("failed", "invalid_request", "a PDF's structured representation is read by its pages")
+        if not pages or content.continuation is not None:
+            return failed("failed", "invalid_request", "a PDF is read by its pages, without continuation")
         if method not in _WORKER_METHODS:
             return failed("failed", "unsupported_capability", f"this processor does not read by the {method} method")
         reply = await self._run(content, context, operation="parse", pages=pages, method=_WORKER_METHODS[method])
@@ -322,6 +332,58 @@ class PdfProvider(InspectingProvider):
             return reply
         if not isinstance(reply, Document) or reply.format != "pdf":
             return failed("failed", "unsupported_capability", "the PDF processor does not process this content")
+        return reply
+
+    async def find(self, request: FindRequest, context: ProviderExecutionContext) -> ProviderResult[FindResult]:
+        if request.match_mode != "literal" or not request.query or request.max_matches < 1:
+            return failed("failed", "invalid_request", "this processor finds a nonempty literal text")
+        parsed = await self._pages(request.content, context)
+        if isinstance(parsed, ProviderResult):
+            return parsed
+        representation = Representation.of(parsed)
+        scope = representation.select(None)
+        found, following = representation.find(
+            scope, request.query, request.case_sensitive, request.max_matches, request.context_chars
+        )
+        matches = []
+        for item in found:
+            uncertain, confidence, method = representation.certainty(item.block)
+            matches.append(
+                Match(
+                    text=representation.text[item.start : item.end],
+                    locator=representation.locator(item.block, item.start, item.end),
+                    context_before=item.before or None,
+                    context_after=item.after or None,
+                    uncertain=uncertain,
+                    confidence=confidence,
+                    confidence_method=method,
+                )
+            )
+        coverage = Coverage(complete=following is None and not parsed.truncated and not parsed.page_failures)
+        return ProviderResult(outcome="completed", value=FindResult(matches=tuple(matches), coverage=coverage))
+
+    async def extract_tables(
+        self, request: ContentRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[TableResult]:
+        parsed = await self._pages(request, context)
+        if isinstance(parsed, ProviderResult):
+            return parsed
+        representation = Representation.of(parsed)
+        method = "native" if request.method == "auto" else request.method
+        processing = pdf_processing(method)
+        result, _ = tables_of(representation, representation.select(None), processing, context.limits.max_items)
+        return ProviderResult(outcome="completed", value=result)
+
+    async def read(self, request: ReadRequest, context: ProviderExecutionContext) -> ProviderResult[ReadResult]:
+        content = request.content
+        method = "native" if content.method == "auto" else content.method
+        if request.representation != "structured":
+            return failed("failed", "unsupported_capability", "this processor reads the structured representation")
+        if request.max_chars is not None:
+            return failed("failed", "invalid_request", "a PDF's structured representation is read by its pages")
+        reply = await self._pages(content, context)
+        if isinstance(reply, ProviderResult):
+            return reply
         try:
             staged = await context.resources.stage(_once(document_bytes(reply)), STRUCTURED_MEDIA_TYPE)
         except Exception as error:  # noqa: BLE001 - any failure of the request's own staging is a result

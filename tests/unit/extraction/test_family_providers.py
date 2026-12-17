@@ -106,11 +106,18 @@ def answering(monkeypatch: pytest.MonkeyPatch, reply: object) -> list[dict[str, 
         ("office", ("docx", "xlsx", "pptx")),
     ],
 )
-def test_each_family_declares_only_inspect_for_its_formats(implementation: str, formats: tuple[str, ...]) -> None:
+def test_each_family_declares_its_capabilities_for_its_formats(implementation: str, formats: tuple[str, ...]) -> None:
     registry = builtin_registry()
     config = validate_provider_config(configured(implementation), registry.specs())
     _, description = registry.create("binary", config, resolver=system_resolver)
-    assert [(item.capability, item.formats) for item in description.capabilities] == [("content.inspect", formats)]
+    expected = (
+        ("content.inspect", "content.read", "content.find", "content.tables")
+        if implementation == "pdf"
+        else ("content.inspect",)
+    )
+    assert [(item.capability, item.formats) for item in description.capabilities] == [
+        (capability, formats) for capability in expected
+    ]
 
 
 def test_svg_is_declared_unsupported_by_the_image_provider() -> None:

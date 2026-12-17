@@ -24,7 +24,7 @@ from grenslan.extraction.cells import typed
 from grenslan.extraction.protocol import MAX_BLOCK_CHARS
 from grenslan.extraction.replies import DocTable, TableCell
 from grenslan.extraction.representation import Representation, Scope
-from grenslan.providers.contract import Cell, Coverage, Processing, Table, TableResult
+from grenslan.providers.contract import Cell, Coverage, Locator, Processing, Region, Table, TableResult
 
 TABLE_FORMATS = ("html", "xhtml", "markdown", "csv", "tsv")
 _INCOMPLETE = "A table has more cells than the parser could list; the rest of that table is not described."
@@ -68,6 +68,14 @@ def _cells(representation: Representation, table: DocTable, scope: set[int]) -> 
             yield cell, table.block - 1
 
 
+def _cell_locator(representation: Representation, cell: TableCell, block: int) -> Locator:
+    """The cell's locator: its row block's, narrowed to the cell's reference and, when it has one, its region."""
+    locator = replace(representation.locator(block), character_range=None, cells=reference(cell.row, cell.column))
+    if cell.region is None:
+        return locator
+    return replace(locator, region=Region("points", *cell.region))
+
+
 def _cell(representation: Representation, cell: TableCell, block: int) -> Cell:
     value, value_type = typed(cell.text)
     if cell.header and value_type == "number":
@@ -75,7 +83,7 @@ def _cell(representation: Representation, cell: TableCell, block: int) -> Cell:
     return Cell(
         row=cell.row,
         column=cell.column,
-        locator=replace(representation.locator(block), character_range=None, cells=reference(cell.row, cell.column)),
+        locator=_cell_locator(representation, cell, block),
         value=value,
         value_type=value_type,
         row_span=cell.row_span,

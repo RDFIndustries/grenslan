@@ -43,6 +43,7 @@ from grenslan.extraction.tables import TABLE_FORMATS, tables_of
 from grenslan.providers import contract as pc
 from grenslan.service.artifacts import artifact_id_from_uri
 from grenslan.service.dispatch import Invocation, ToolOutcome
+from grenslan.service.document_pages import PagedDocuments
 from grenslan.service.documents import (
     NOT_FOUND,
     NOT_RECEIVED,
@@ -57,6 +58,7 @@ from grenslan.service.documents import (
     fitted,
     locator_wire,
     output_size,
+    table_wire,
 )
 from grenslan.service.representations import Derivations
 from grenslan.service.uploads import FORMAT_FROM_LABEL, MEDIA_TYPES, Uploads
@@ -427,13 +429,17 @@ class _DocumentTool:
         self._core = core
         self._derivations = derivations
         self._uploads = uploads
+        self._paged = PagedDocuments(core, derivations)
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         return ()
 
     @staticmethod
-    def _method_issue(arguments: Mapping[str, Any]) -> Issue | None:
+    def _method_issue(arguments: Mapping[str, Any], format: str | None = None) -> Issue | None:
+        """Why the call's method is refused for content of ``format``: PDF pages are also recognized by ``ocr``."""
         method = arguments.get("method", "auto")
+        if format == "pdf":
+            return None
         if method not in _METHODS:
             return _unsupported(f"the {method} method is not available; auto and native read the content as stored")
         return None
@@ -583,8 +589,9 @@ class DocumentReadHandler(_DocumentTool):
     """``document_read``: a selection's text in bounded pages, the original by reference, or the metadata (TC-027).
 
     ``text`` and ``structured`` return the same passages; ``structured`` also references the stored structured
-    representation. Methods other than ``auto`` and ``native``, the ``image`` and ``html`` representations,
-    interpretation and OCR are not available. Binary formats are read only as their original.
+    representation. The ``image`` and ``html`` representations and interpretation are not available. PDF is read
+    page by page, by ``auto``, ``native`` or ``ocr``; other formats by ``auto`` or ``native``, and other binary
+    formats only as their original.
     """
 
     async def __call__(self, invocation: Invocation) -> ToolOutcome:
@@ -609,8 +616,16 @@ class DocumentReadHandler(_DocumentTool):
                 "artifacts": [target.original],
             }
             return ToolOutcome(Status.COMPLETED, result=result)
+        if (issue := self._method_issue(arguments, target.binary)) is not None:
+            return failed(issue)
+        if target.binary == "pdf" and wanted_representation in ("text", "structured"):
+            return await self._paged.read(
+                invocation, target.original_id, target.capture, structured=wanted_representation == "structured"
+            )
         if target.binary is not None:
-            return failed(_unsupported(f"no configured content processor reads {target.binary} content yet"))
+            return failed(
+                _unsupported(f"no configured content processor reads {target.binary} {wanted_representation}")
+            )
         answer = await self._opened(invocation)
         if isinstance(answer, ToolOutcome):
             return answer
@@ -621,8 +636,6 @@ class DocumentReadHandler(_DocumentTool):
 
     @classmethod
     def _refusal(cls, arguments: Mapping[str, Any]) -> Issue | None:
-        if (issue := cls._method_issue(arguments)) is not None:
-            return issue
         representation = arguments.get("representation", "text")
         if representation in ("image", "html"):
             return _unsupported(f"the {representation} representation is not available for documents")
@@ -718,13 +731,15 @@ class DocumentFindHandler(_DocumentTool):
 
     async def __call__(self, invocation: Invocation) -> ToolOutcome:
         arguments = invocation.arguments
-        if (issue := self._method_issue(arguments)) is not None:
-            return failed(issue)
         if arguments.get("match_mode", "literal") != "literal":
             return failed(_unsupported("regular expressions are not supported; find matches literal text only"))
         target = await self._target(invocation)
         if isinstance(target, ToolOutcome):
             return target
+        if (issue := self._method_issue(arguments, target.binary)) is not None:
+            return failed(issue)
+        if target.binary == "pdf":
+            return await self._paged.find(invocation, target.original_id, target.capture)
         if target.binary is not None:
             return failed(_unsupported(f"no configured content processor searches {target.binary} content yet"))
         answer = await self._opened(invocation)
@@ -786,33 +801,6 @@ class DocumentFindHandler(_DocumentTool):
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
 
 
-def _cell_wire(cell: pc.Cell) -> dict[str, Any]:
-    return {
-        "row": cell.row,
-        "column": cell.column,
-        "value": cell.value,
-        "value_type": cell.value_type,
-        "row_span": cell.row_span,
-        "column_span": cell.column_span,
-        "header": cell.header,
-        "uncertain": cell.uncertain,
-        "locator": locator_wire(cell.locator),
-    }
-
-
-def _table_wire(table: pc.Table, processing: Mapping[str, Any]) -> dict[str, Any]:
-    wire: dict[str, Any] = {"locator": locator_wire(table.locator)}
-    if table.title:
-        wire["title"] = table.title
-    if table.row_count is not None:
-        wire["row_count"] = table.row_count
-    if table.column_count is not None:
-        wire["column_count"] = table.column_count
-    wire["cells"] = [_cell_wire(cell) for cell in table.cells]
-    wire["processing"] = processing
-    return wire
-
-
 def _table_selected(table: DocTable, selected: frozenset[int]) -> bool:
     """Whether a selection of ``selected`` blocks includes ``table``: by its first row, or a records table by
     any of its rows."""
@@ -838,11 +826,13 @@ class DocumentTablesHandler(_DocumentTool):
 
     async def __call__(self, invocation: Invocation) -> ToolOutcome:
         arguments = invocation.arguments
-        if (issue := self._method_issue(arguments)) is not None:
-            return failed(issue)
         target = await self._target(invocation)
         if isinstance(target, ToolOutcome):
             return target
+        if (issue := self._method_issue(arguments, target.binary)) is not None:
+            return failed(issue)
+        if target.binary == "pdf":
+            return await self._paged.tables(invocation, target.original_id, target.capture)
         if target.binary is not None:
             return failed(
                 _unsupported(f"no configured content processor extracts tables from {target.binary} content yet")
@@ -879,7 +869,7 @@ class DocumentTablesHandler(_DocumentTool):
                 coverage["description"] = description
             result: dict[str, Any] = {
                 "capture": derived.capture,
-                "tables": [_table_wire(table, processing) for table in listed.tables],
+                "tables": [table_wire(table, processing) for table in listed.tables],
                 "coverage": coverage,
             }
             if following is not None:

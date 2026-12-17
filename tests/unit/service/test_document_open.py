@@ -132,7 +132,8 @@ async def test_open_a_pdf_upload_with_a_pdf_provider(
     capabilities = by_name(result)
     assert capabilities["document_inspect"]["status"] == "enabled"
     assert capabilities["document_inspect"]["providers"] == ["pdf"]
-    assert capabilities["document_read"]["status"] == "unsupported"
+    assert capabilities["document_read"]["status"] == "enabled"
+    assert capabilities["document_read"]["providers"] == ["pdf"]
     assert result["metadata"] == {
         "title": "Annual report",
         "author": ["A. Writer"],
