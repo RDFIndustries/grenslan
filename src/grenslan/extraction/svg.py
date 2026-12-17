@@ -251,6 +251,10 @@ def rasterize_svg(document: Any, *, max_pixels: int, scale: float = 1.0) -> Imag
 
 
 def svg_text(document: Any) -> list[str]:
-    """The SVG's text, line by line, as MuPDF reads it: exactly the characters the file holds."""
-    text = document[0].get_text()
+    """The SVG's text, line by line, as MuPDF reads it: exactly the characters the file holds, including text
+    placed beyond its viewport, which a browser would not show."""
+    import pymupdf
+
+    flags = pymupdf.TEXT_PRESERVE_LIGATURES | pymupdf.TEXT_PRESERVE_WHITESPACE
+    text = document[0].get_text(flags=flags, clip=pymupdf.INFINITE_RECT())
     return [line.strip() for line in str(text).splitlines() if line.strip()]

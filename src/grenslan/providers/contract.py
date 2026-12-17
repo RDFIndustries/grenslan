@@ -1093,6 +1093,21 @@ class MediaRequest:
     media_types: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class TransformRequest:
+    resource: InputResource
+    operation: Literal["crop", "resize", "thumbnail", "rotate", "convert"]
+    region: Region | None = None
+    width: int | None = None
+    height: int | None = None
+    max_width: int | None = None
+    max_height: int | None = None
+    preserve_aspect_ratio: bool = True
+    degrees: float | None = None
+    format: Literal["png", "jpeg", "webp", "tiff", "gif"] | None = None
+    frame: int | None = None
+
+
 # Optional execution subprotocols: a provider implements only declared operations.
 class ContentProcessor(Provider, Protocol): ...
 
@@ -1115,6 +1130,12 @@ class TableProcessor(ContentProcessor, Protocol):
     async def extract_tables(
         self, request: ContentRequest, context: ProviderExecutionContext
     ) -> ProviderResult[TableResult]: ...
+
+
+class TransformProcessor(ContentProcessor, Protocol):
+    async def transform(
+        self, request: TransformRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[Derived]: ...
 
 
 @dataclass(frozen=True, slots=True)

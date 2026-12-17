@@ -12,14 +12,13 @@ import pymupdf
 import pytest
 from artifact_support import Harness, make_harness
 from document_support import Detector, call, core, provider_data, upload
+from in_process_worker import in_process
 from pdf_fixtures import MIXED_NATIVE, SCANNED_TEXT, mixed, scanned
 from PIL import Image
 
 from grenslan.config.provider_config import validate_provider_config
 from grenslan.extraction import families, ocr_provider
-from grenslan.extraction.host import handle
-from grenslan.extraction.protocol import encode_reply
-from grenslan.extraction.replies import Detected, parse_frame
+from grenslan.extraction.replies import Detected
 from grenslan.network.backend import system_resolver
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.runtime import ProviderSet
@@ -30,29 +29,6 @@ from grenslan.service.uploads import Uploads, UploadSettings
 pytest.importorskip("tesserocr")
 
 LIMIT = 8 << 20
-
-
-async def in_process(media_type: str, format: str | None, body: bytes, **kwargs: Any) -> Any:
-    """The worker's own request handling, run in this process in place of a confined worker."""
-    limits = kwargs["limits"]
-    header: dict[str, Any] = {
-        **(kwargs.get("fields") or {}),
-        "operation": kwargs.get("operation", "parse"),
-        "media_type": media_type,
-        "max_items": limits.items,
-        "max_recursion": limits.recursion,
-        "max_output": limits.output_bytes,
-        "max_pixels": limits.pixels,
-        "max_expansion": limits.expansion_bytes,
-    }
-    if format is not None:
-        header["format"] = format
-    if kwargs.get("pages") is not None:
-        header["pages"] = list(kwargs["pages"])
-    if kwargs.get("method") is not None:
-        header["method"] = kwargs["method"]
-    reply, attachments = handle(header, body)
-    return parse_frame(encode_reply(reply, attachments), max_items=limits.items)
 
 
 def mixed_kind() -> bytes:

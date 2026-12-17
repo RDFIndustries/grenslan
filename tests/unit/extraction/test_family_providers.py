@@ -110,13 +110,14 @@ def test_each_family_declares_its_capabilities_for_its_formats(implementation: s
     registry = builtin_registry()
     config = validate_provider_config(configured(implementation), registry.specs())
     _, description = registry.create("binary", config, resolver=system_resolver)
-    expected = (
-        ("content.inspect", "content.read", "content.find", "content.tables", "content.render", "content.media")
-        if implementation == "pdf"
-        else ("content.inspect",)
-    )
+    expected = {
+        "pdf": ("content.inspect", "content.read", "content.find", "content.tables", "content.render", "content.media"),
+        "image": ("content.inspect", "content.read", "content.transform"),
+        "office": ("content.inspect",),
+    }[implementation]
+    narrowed = {"image": {"content.read": ("svg",)}}.get(implementation, {})
     assert [(item.capability, item.formats) for item in description.capabilities] == [
-        (capability, formats) for capability in expected
+        (capability, narrowed.get(capability, formats)) for capability in expected
     ]
 
 

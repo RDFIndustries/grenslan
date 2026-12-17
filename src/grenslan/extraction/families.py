@@ -21,7 +21,8 @@ from __future__ import annotations
 
 import asyncio
 import importlib.metadata
-from dataclasses import dataclass, replace
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -36,6 +37,7 @@ from grenslan.extraction.replies import (
     PlacedImage,
     Rendered,
     RenderedImage,
+    Transformed,
     document_bytes,
 )
 from grenslan.extraction.representation import Representation
@@ -49,6 +51,7 @@ from grenslan.extraction.running import (
     take_slot,
     worker_limits,
 )
+from grenslan.extraction.svg import EXTERNAL_NOT_LOADED, STYLESHEETS_NOT_APPLIED
 from grenslan.extraction.tables import tables_of
 from grenslan.extraction.worker import (
     ExtractionFailed,
@@ -87,6 +90,7 @@ from grenslan.providers.contract import (
     RenderRequest,
     StructureNode,
     TableResult,
+    TransformRequest,
 )
 from grenslan.providers.registry import Implementation, InstanceSettings
 
@@ -106,6 +110,8 @@ class Family:
     formats: tuple[Format, ...]
     limitations: tuple[str, ...]
     capabilities: tuple[Capability, ...] = CAPABILITIES
+    capability_formats: Mapping[Capability, tuple[Format, ...]] = field(default_factory=dict)
+    """The formats of a capability offered for fewer than all the family's formats."""
 
     @property
     def manifest(self) -> Path:
@@ -132,16 +138,21 @@ IMAGE = Family(
     "image processor",
     ("png", "jpeg", "webp", "tiff", "gif", "svg"),
     (
-        _INSPECTION_ONLY,
         "SVG is rendered by MuPDF without its stylesheets: colors and visibility may differ from a browser's.",
+        "Animated and multi-frame images are transformed one frame at a time.",
         "An SVG that declares entities, nests deeper than max_recursion or expands too many <use> references is "
         "not processed; external files and addresses it names are never loaded.",
+        "Transformed images keep their embedded metadata, including location; a format that cannot hold an item "
+        "drops it and says so.",
+        "Only an SVG's text is read; a raster image's text is read by OCR.",
         "An image claiming more pixels than max_pixels is refused before it is decoded.",
         "Resolution is reported only where the file states it.",
         "Inspection reads headers, not pixel data: a file cut short inside its pixel data, or a GIF cut short after "
         "its first frame, is reported from what its headers say.",
         "WebP needs about 8 bytes of max_memory_bytes per pixel to open; a larger image fails as malformed.",
     ),
+    ("content.inspect", "content.read", "content.transform"),
+    {"content.read": ("svg",)},
 )
 OFFICE = Family(
     "office",
@@ -239,7 +250,9 @@ class InspectingProvider:
             implementation_version=__version__,
             capabilities=tuple(
                 CapabilityDeclaration(
-                    capability=capability, formats=self._family.formats, limitations=self._family.limitations
+                    capability=capability,
+                    formats=self._family.capability_formats.get(capability, self._family.formats),
+                    limitations=self._family.limitations,
                 )
                 for capability in self._family.capabilities
             ),
@@ -264,7 +277,7 @@ class InspectingProvider:
 
     async def _run(
         self, request: ContentRequest, context: ProviderExecutionContext, *, images: bool = False, **work: Any
-    ) -> Document | Inspected | Rendered | Media | ProviderResult[Any]:
+    ) -> Document | Inspected | Rendered | Media | Transformed | ProviderResult[Any]:
         """The worker's reply for the request's content, or the failed result that explains why there is none.
 
         A reply of ``images`` is staged rather than returned inline, so its bytes are bounded by the request's
@@ -298,7 +311,7 @@ class InspectingProvider:
             return failed(outcome, code, str(error))
         if isinstance(reply, HostFailure):
             return failed("failed", HOST_FAILURES[reply.code], reply.message)
-        if not isinstance(reply, Document | Inspected | Rendered | Media):
+        if not isinstance(reply, Document | Inspected | Rendered | Media | Transformed):
             return failed("failed", "extraction_failed", "the parser answered with something other than was asked")
         return reply
 
@@ -316,7 +329,18 @@ class InspectingProvider:
             return failed(
                 "failed", "unsupported_capability", f"the {self._family.processor} does not process this content"
             )
-        return ProviderResult(outcome="completed", value=_inspection(reply))
+        return ProviderResult(outcome="completed", value=_inspection(reply), issues=svg_issues(reply.svg))
+
+
+def svg_issues(facts: Mapping[str, object] | None) -> tuple[Issue, ...]:
+    """What a render of an SVG with these scan facts cannot show: its stylesheets, and what it refers to."""
+    if not facts:
+        return ()
+    notes = (
+        STYLESHEETS_NOT_APPLIED if facts.get("styled") else None,
+        EXTERNAL_NOT_LOADED if facts.get("external_references") else None,
+    )
+    return tuple(Issue(code="unsupported_capability", message=note) for note in notes if note)
 
 
 def pdf_processing(method: str) -> Processing:
@@ -380,6 +404,117 @@ def render_processing(format: str, image: RenderedImage) -> Processing:
 
 async def _once(data: bytes) -> Any:
     yield data
+
+
+def _engines(svg: bool) -> tuple[tuple[str, str | int], ...]:
+    engines: tuple[tuple[str, str | int], ...] = (
+        ("implementation_version", __version__),
+        ("protocol", PROTOCOL_VERSION),
+        ("pillow", importlib.metadata.version("pillow")),
+    )
+    return (*engines, ("pymupdf", importlib.metadata.version("pymupdf"))) if svg else engines
+
+
+def transform_processing(facts: Mapping[str, object]) -> Processing:
+    """How an image was transformed: the engines' versions, then the operation, its geometry, the output and the
+    embedded metadata kept and dropped."""
+    svg = facts.get("source_format") == "svg"
+    region = cast(list[int], facts.get("region") or [])
+    fields: list[tuple[str, Any]] = [
+        *_engines(svg),
+        ("operation", facts["operation"]),
+        ("frame", facts["frame"]),
+        ("orientation_applied", facts["orientation_applied"]),
+        *zip(("region_x", "region_y", "region_width", "region_height"), region, strict=False),
+        ("degrees", facts.get("degrees")),
+        ("format", facts["format"]),
+        ("width", facts["width"]),
+        ("height", facts["height"]),
+        ("metadata_kept", ",".join(cast(list[str], facts["metadata_kept"]))),
+        ("metadata_dropped", ",".join(cast(list[str], facts["metadata_dropped"]))),
+        ("composited_on", facts.get("composited_on")),
+    ]
+    return Processing(
+        method="mupdf-svg+pillow-transform" if svg else "pillow-transform",
+        kind="deterministic",
+        implementation_id=IMAGE.implementation_id,
+        material_configuration=tuple((name, value) for name, value in fields if value is not None),
+    )
+
+
+def svg_text_processing() -> Processing:
+    """How an SVG's text is read: MuPDF's, in the image provider's worker."""
+    return Processing(
+        method="native",
+        kind="deterministic",
+        implementation_id=IMAGE.implementation_id,
+        material_configuration=(
+            ("implementation_version", __version__),
+            ("protocol", PROTOCOL_VERSION),
+            ("pymupdf", importlib.metadata.version("pymupdf")),
+        ),
+    )
+
+
+class ImageProvider(InspectingProvider):
+    """Inspects and transforms images, and reads the text an SVG holds."""
+
+    async def transform(self, request: TransformRequest, context: ProviderExecutionContext) -> ProviderResult[Derived]:
+        spec: dict[str, Any] = {"operation": request.operation, "preserve_aspect_ratio": request.preserve_aspect_ratio}
+        if request.region is not None:
+            region = request.region
+            spec["region"] = [region.coordinate_space, region.x, region.y, region.width, region.height]
+        for name in ("width", "height", "max_width", "max_height", "degrees", "format", "frame"):
+            value = getattr(request, name)
+            if value is not None:
+                spec[name] = value
+        reply = await self._run(
+            ContentRequest(request.resource), context, images=True, operation="transform", fields={"transform": spec}
+        )
+        if isinstance(reply, ProviderResult):
+            return reply
+        if not isinstance(reply, Transformed) or len(reply.attachments) != 1:
+            return failed("failed", "extraction_failed", "the parser answered a transform with something else")
+        facts, attachment = reply.facts, reply.attachments[0]
+        try:
+            staged = await context.resources.stage(_once(attachment.data), attachment.media_type)
+        except Exception as error:  # noqa: BLE001 - any failure of the request's own staging is a result
+            return failed("failed", "resource_limit", f"the image could not be staged ({type(error).__name__})")
+        many = cast(int, facts["frames"]) > 1
+        box = cast(list[int] | None, facts.get("region"))
+        locator = Locator(
+            type="frame" if many else "whole",
+            frame=cast(int, facts["frame"]) if many else None,
+            region=Region("pixels", box[0], box[1], box[2], box[3]) if box else None,
+        )
+        derived = Derived(staged, locator, transform_processing(facts), (request.resource,), attachment.name)
+        issues = svg_issues(facts) if facts.get("source_format") == "svg" else ()
+        return ProviderResult(outcome="completed", value=derived, issues=issues)
+
+    async def read(self, request: ReadRequest, context: ProviderExecutionContext) -> ProviderResult[ReadResult]:
+        content = request.content
+        if content.resource.format != "svg":
+            return failed("failed", "unsupported_capability", "the image processor reads the text of an SVG only")
+        if request.representation != "structured":
+            return failed("failed", "unsupported_capability", "this processor reads the structured representation")
+        if content.selection is not None or content.continuation is not None or request.max_chars is not None:
+            return failed(
+                "failed", "invalid_request", "the structured representation is read whole, without a selection or bound"
+            )
+        reply = await self._run(content, context, operation="parse")
+        if isinstance(reply, ProviderResult):
+            return reply
+        if not isinstance(reply, Document) or reply.format != "svg":
+            return failed("failed", "unsupported_capability", "the image processor does not process this content")
+        try:
+            staged = await context.resources.stage(_once(document_bytes(reply)), STRUCTURED_MEDIA_TYPE)
+        except Exception as error:  # noqa: BLE001 - any failure of the request's own staging is a result
+            return failed("failed", "resource_limit", f"the text could not be staged ({type(error).__name__})")
+        result = ReadResult(
+            passages=(Passage(locator=Locator(type="whole"), processing=svg_text_processing(), staged=staged),),
+            coverage=Coverage(complete=not reply.truncated, inspected=(Locator(type="whole"),)),
+        )
+        return ProviderResult(outcome="completed", value=result)
 
 
 class PdfProvider(InspectingProvider):
@@ -568,7 +703,7 @@ class PdfProvider(InspectingProvider):
 
 def create(family: Family, instance: InstanceSettings) -> InspectingProvider:
     refuse_network_settings(instance, family.processor)
-    kind = PdfProvider if family is PDF else InspectingProvider
+    kind = PdfProvider if family is PDF else ImageProvider if family is IMAGE else InspectingProvider
     return kind(family, int(instance.limits["max_concurrency"]), probe_limits(instance))
 
 

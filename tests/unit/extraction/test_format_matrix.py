@@ -79,9 +79,15 @@ def test_every_state_is_known() -> None:
 
 
 @pytest.mark.parametrize(
-    ("column", "capability"), [("read", "content.read"), ("find", "content.find"), ("tables", "content.tables")]
+    ("column", "capability"),
+    [
+        ("read", "content.read"),
+        ("find", "content.find"),
+        ("tables", "content.tables"),
+        ("transform", "content.transform"),
+    ],
 )
-def test_read_find_and_tables_match_the_declarations(column: str, capability: str) -> None:
+def test_read_find_tables_and_transform_match_the_declarations(column: str, capability: str) -> None:
     supported = {name for name, row in matrix().items() if row[column] == "supported"}
     assert supported == set(declared(capability))
 

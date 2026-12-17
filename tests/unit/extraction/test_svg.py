@@ -136,3 +136,10 @@ def test_svg_inspection_reply() -> None:
 def test_the_stylesheet_notice_says_what_is_exact() -> None:
     assert "stylesheets were not applied" in STYLESHEETS_NOT_APPLIED
     assert "original is available" in STYLESHEETS_NOT_APPLIED
+
+
+def test_text_beyond_the_viewport_is_read_whole() -> None:
+    narrow = f'<svg {NS} width="40" height="20"><text x="2" y="15">Load \u22124 kN at the pier</text></svg>'.encode()
+    document = _reply({"operation": "parse", "media_type": "image/svg+xml"}, narrow)
+    assert isinstance(document, Document)
+    assert [block.text for block in document.blocks] == ["Load \u22124 kN at the pier"]
