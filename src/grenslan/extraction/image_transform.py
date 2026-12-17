@@ -40,6 +40,25 @@ _LAYOUT_TAGS = frozenset({
 """TIFF tags that describe how the source file's pixels are stored, or that are carried separately: a TIFF's
 EXIF holds them, and copied into the output they would describe the source's layout, not the output's."""
 _ALPHA_FORMATS = frozenset({"png", "webp", "tiff"})
+_EXIF_IFD = 0x8769
+_PIXEL_X, _PIXEL_Y = 0xA002, 0xA003
+_JPEG_MAX_EXIF = 65533
+"""The most EXIF bytes a JPEG's APP1 segment holds."""
+_JPEG_MAX_XMP = 65502
+"""The most XMP bytes a JPEG's APP1 segment holds after its namespace header."""
+
+
+def _color_model(mode: str) -> str:
+    """The color model of a Pillow mode, as an ICC profile's color space names it."""
+    if mode == "CMYK":
+        return "cmyk"
+    if mode == "LAB":
+        return "lab"
+    if mode in ("1", "L", "LA", "La", "I", "F") or mode.startswith("I;16"):
+        return "gray"
+    return "rgb"
+
+
 _HOLDS = {
     "jpeg": frozenset({"exif", "icc", "xmp", "dpi"}),
     "png": frozenset({"exif", "icc", "xmp", "dpi"}),
@@ -101,6 +120,13 @@ class _Source:
         self.xmp: bytes | None = None
         self.dpi: tuple[float, float] | None = None
         self.orientation = 1
+        self.mode = image.mode
+        """The decoded frame's mode, before any conversion."""
+
+
+def frames_message(count: int) -> str:
+    """How many frames an image has, in words."""
+    return "the image has 1 frame" if count == 1 else f"the image has {count} frames"
 
 
 def _open_raster(body: bytes, frame: int | None, max_pixels: int) -> _Source:
@@ -121,10 +147,16 @@ def _open_raster(body: bytes, frame: int | None, max_pixels: int) -> _Source:
     frames = int(getattr(image, "n_frames", 1))
     chosen = frame or 1
     if not 1 <= chosen <= frames:
-        raise InvalidRequest(f"the image has {frames} frames; frame {chosen} is not one of them")
+        raise InvalidRequest(f"{frames_message(frames)}; frame {chosen} is not one of them")
     try:
-        image.seek(chosen - 1)
-        decoded = image.copy()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            image.seek(chosen - 1)
+            if image.width * image.height > max_pixels:
+                raise LimitExceeded(f"frame {chosen} of the image has more than {max_pixels} pixels")
+            decoded = image.copy()
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
+        raise LimitExceeded(f"frame {chosen} of the image has more than {max_pixels} pixels") from error
     except (OSError, ValueError, SyntaxError, EOFError) as error:
         raise Malformed("the image's pixels could not be read") from error
     source = _Source(decoded, format=format, frame=chosen, frames=frames)
@@ -154,7 +186,7 @@ def _open_svg(body: bytes, frame: int | None, max_pixels: int, max_items: int, m
     from grenslan.extraction.svg import open_svg, rasterize_svg
 
     if frame not in (None, 1):
-        raise InvalidRequest(f"the image has 1 frames; frame {frame} is not one of them")
+        raise InvalidRequest(f"{frames_message(1)}; frame {frame} is not one of them")
     document, facts = open_svg(body, max_items=max_items, max_depth=max_depth)
     with document:
         image = rasterize_svg(document, max_pixels=max_pixels)
@@ -218,9 +250,10 @@ def _has_alpha(image: Any) -> bool:
 
 
 def _to_eight_bit(image: Any) -> Any:
-    """A 16-bit, 32-bit or floating-point grayscale image as 8-bit grayscale, scaled to its range."""
+    """A 16-bit grayscale image as 8-bit grayscale by its bit depth; a 32-bit or floating-point one scaled to its
+    range, which has no fixed depth."""
     if image.mode.startswith("I;16"):
-        image = image.convert("I")
+        return image.convert("I").point(lambda value: value / 256).convert("L")
     if image.mode in ("I", "F"):
         low, high = image.getextrema()
         span = (high - low) or 1
@@ -262,6 +295,9 @@ def _rotated(image: Any, degrees: float, format: str, max_pixels: int) -> Any:
     if turn % 90 == 0:
         steps = {90: Image.Transpose.ROTATE_90, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_270}
         return image.transpose(steps[int(turn)]) if turn else image
+    if image.mode in ("I", "F") or image.mode.startswith("I;16"):
+        # A conversion to RGB clips values above 255: bring them to 8 bits first.
+        image = _to_eight_bit(image)
     radians = math.radians(turn)
     width, height = image.size
     expanded = (
@@ -303,7 +339,8 @@ def _apply(source: _Source, spec: Mapping[str, object], format: str, max_pixels:
     elif operation == "rotate":
         degrees = _number(spec, "degrees", required=True) or 0.0
         image = _rotated(image, degrees, format, max_pixels)
-        facts["degrees"] = int(degrees) if degrees == int(degrees) else degrees
+        turn = degrees % 360
+        facts["degrees"] = int(turn) if turn == int(turn) else turn
     elif operation != "convert":
         raise InvalidRequest("the operation is crop, resize, thumbnail, rotate or convert")
     _bounded(image.size, max_pixels)
@@ -320,18 +357,32 @@ def _saved(image: Any, source: _Source, format: str, turned: bool) -> tuple[byte
         "xmp": source.xmp is not None,
         "dpi": source.dpi is not None,
     }
-    holds = _HOLDS[format]
+    holds = set(_HOLDS[format])
+    if _color_model(source.mode) != _color_model(image.mode):
+        # A profile describes the source's color model; on pixels of another it would misrender them.
+        holds.discard("icc")
+    if format == "jpeg" and source.xmp is not None and len(source.xmp) > _JPEG_MAX_XMP:
+        holds.discard("xmp")
+    exif_bytes = b""
+    if source.exif is not None and "exif" in holds:
+        exif = source.exif
+        if turned and _ORIENTATION_TAG in exif:
+            exif[_ORIENTATION_TAG] = 1
+        dimensions = exif.get_ifd(_EXIF_IFD)
+        for tag, value in ((_PIXEL_X, image.width), (_PIXEL_Y, image.height)):
+            if tag in dimensions:
+                dimensions[tag] = value
+        if format == "tiff" and "xmp" in holds and source.xmp is not None:
+            # A TIFF writer given both EXIF and its own tags drops the EXIF's GPS directory: XMP rides in the EXIF.
+            exif[_XMP_TAG] = source.xmp
+        exif_bytes = exif.tobytes()
+        if format == "jpeg" and len(exif_bytes) > _JPEG_MAX_EXIF:
+            holds.discard("exif")
     kept = [name for name, there in present.items() if there and name in holds]
     dropped = [name for name, there in present.items() if there and name not in holds]
     params: dict[str, Any] = {}
     if "exif" in kept:
-        exif = source.exif
-        if turned and _ORIENTATION_TAG in exif:
-            exif[_ORIENTATION_TAG] = 1
-        if format == "tiff" and "xmp" in kept:
-            # A TIFF writer given both EXIF and its own tags drops the EXIF's GPS directory: XMP rides in the EXIF.
-            exif[_XMP_TAG] = source.xmp
-        params["exif"] = exif.tobytes()
+        params["exif"] = exif_bytes
     if "icc" in kept:
         params["icc_profile"] = source.icc
     if "dpi" in kept:

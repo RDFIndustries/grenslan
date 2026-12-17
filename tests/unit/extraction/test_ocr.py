@@ -224,3 +224,45 @@ def test_a_frame_beyond_the_image_is_invalid() -> None:
     found = recognized_image(_encoded(_drawn("x")), "png", frames=[2])
     assert isinstance(found, HostFailure)
     assert found.code == "invalid"
+
+
+def test_a_frame_of_another_size_is_read_whole() -> None:
+    landscape = _drawn("Alpha page", (1600, 400))
+    portrait = Image.new("RGB", (800, 1600), "white")
+    portrait.paste(_drawn("Lower 5150", (800, 200)), (0, 1300))
+    body = _encoded(landscape, "TIFF", save_all=True, append_images=[portrait])
+    found = recognized_image(body, "tiff", frames=[2])
+    assert isinstance(found, Document), found
+    assert "5150" in text_of(found)
+    for block in found.blocks:
+        assert block.region is not None
+        x, y, width, height = block.region
+        assert y > 1200
+        assert x + width <= 800
+        assert y + height <= 1600
+
+
+def _pages(*pages: tuple[Image.Image, int]) -> bytes:
+    """A multi-page TIFF whose pages each carry their own EXIF Orientation tag."""
+    from PIL import TiffImagePlugin
+
+    out = io.BytesIO()
+    with TiffImagePlugin.AppendingTiffWriter(out, new=True) as writer:
+        for image, orientation in pages:
+            image.save(writer, "TIFF", tiffinfo={0x0112: orientation})
+            writer.newFrame()
+    return out.getvalue()
+
+
+def test_each_frame_is_turned_by_its_own_orientation() -> None:
+    turned = _drawn("Turned 1234").transpose(Image.Transpose.ROTATE_90)
+    body = _pages((turned, 6), (_drawn("Plain 9876"), 1))
+    found = recognized_image(body, "tiff", frames=[2])
+    assert isinstance(found, Document), found
+    assert "9876" in text_of(found)
+    for block in found.blocks:
+        assert block.region is not None
+        x, y, width, height = block.region
+        assert width > height
+        assert x + width <= 800
+        assert y + height <= 200

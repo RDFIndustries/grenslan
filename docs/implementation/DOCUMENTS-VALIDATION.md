@@ -137,7 +137,7 @@ The libraries were already in the page cache from the test suite, so the first r
 - WebP needs about 8 bytes of `max_memory_bytes` per pixel to open; a larger WebP fails as malformed.
 - Workers are non-dumpable, but a program a worker executes is dumpable again (`execve` resets the flag; `test_a_program_the_worker_executes_is_dumpable_again`). Tesseract therefore runs in process (tesserocr), never as a program; the `layout` fork server's children make themselves non-dumpable after the fork.
 - An SVG is drawn by MuPDF without its stylesheets, so its colors and visibility may differ from a browser's; the answer says so. An SVG that declares entities is not processed, and neither is one that nests past `max_recursion`, has more than `max_items` × 100 elements (at least 100,000) or expands its `<use>` references past 100,000 instances. External files and addresses it names are never loaded.
-- Animated and multi-frame images are transformed one frame at a time, and recognized at most 8 frames a call.
+- Animated and multi-frame images are transformed one frame at a time, and recognized at most 8 frames a call. An OCR answer lists the next 64 frames it has not read and counts the rest.
 - Transformed images keep their embedded metadata, GPS location included; a format that cannot hold an item, as GIF holds no EXIF, drops it, and the processing record lists it. A TIFF's own storage tags are not carried as EXIF.
 - Image inspection's `interpretation` is `unsupported_capability`: no inference provider is configured.
 - A DOCX has no page count: pages are decided when the document is laid out.

@@ -1,5 +1,5 @@
 """``image_open`` and ``image_inspect``: an image's capture, artifact, format, facts and capabilities, on an
-original or an image derived from one (TC-027, TC-028, PC-045)."""
+original or an image derived from one (TC-023, TC-031, PC-040)."""
 
 from __future__ import annotations
 

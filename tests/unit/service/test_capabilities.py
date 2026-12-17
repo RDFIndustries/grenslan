@@ -882,10 +882,8 @@ async def test_image_tools_are_enabled_with_an_image_processor(monkeypatch: pyte
 
 async def test_image_tools_need_an_image_processor_not_a_pdf_one(monkeypatch: pytest.MonkeyPatch) -> None:
     entries = await image_capabilities(monkeypatch, image=False, ocr=True)
-    for tool in ("image_open", "image_inspect", "image_transform"):
+    for tool in IMAGE_TOOLS:
         assert entries[tool]["status"] == "disabled", tool
-    assert entries["image_ocr"]["status"] == "enabled"
-    assert entries["image_ocr"]["formats"] == IMAGE_FORMATS
     assert entries["document_read"]["status"] == "enabled"
     assert "svg" not in entries["document_read"]["formats"]
 
@@ -905,3 +903,18 @@ async def test_capabilities_report_upload_for_the_caller(monkeypatch: pytest.Mon
     assert named == {"upload": {"name": "upload", "status": "enabled"}}
     searcher = context(frozenset({"capabilities_get", "web_search", "upload"}))
     assert "upload" not in await native_capabilities(monkeypatch, pdf=False, caller=searcher)
+
+
+async def test_web_tools_do_not_advertise_svg(monkeypatch: pytest.MonkeyPatch) -> None:
+    entries = await image_capabilities(monkeypatch, image=True, ocr=False)
+    for tool in ("web_read", "web_find", "web_links"):
+        assert "svg" not in entries[tool]["formats"], tool
+        assert not any("SVG" in item for item in entries[tool]["limitations"]), tool
+
+
+async def test_image_limitations_go_with_the_capability_they_describe(monkeypatch: pytest.MonkeyPatch) -> None:
+    entries = await image_capabilities(monkeypatch, image=True, ocr=False)
+    for tool in ("document_inspect", "image_inspect", "image_open"):
+        assert not any("Transformed images" in item for item in entries[tool]["limitations"]), tool
+    assert any("Transformed images" in item for item in entries["image_transform"]["limitations"])
+    assert not any("reported from what its headers say" in item for item in entries["image_transform"]["limitations"])

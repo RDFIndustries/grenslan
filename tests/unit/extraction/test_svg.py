@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from grenslan.extraction.document import LimitExceeded, Malformed, Unsupported
 from grenslan.extraction.host import handle
 from grenslan.extraction.protocol import encode_reply
-from grenslan.extraction.replies import Document, Inspected, parse_frame
+from grenslan.extraction.replies import Document, HostFailure, Inspected, parse_frame
 from grenslan.extraction.svg import STYLESHEETS_NOT_APPLIED, open_svg, rasterize_svg, scan_svg
 
 NS = 'xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"'
@@ -143,3 +145,43 @@ def test_text_beyond_the_viewport_is_read_whole() -> None:
     document = _reply({"operation": "parse", "media_type": "image/svg+xml"}, narrow)
     assert isinstance(document, Document)
     assert [block.text for block in document.blocks] == ["Load \u22124 kN at the pier"]
+
+
+def test_a_flat_svg_of_many_elements_scans_in_linear_time() -> None:
+    body = f"<svg {NS}>".encode() + b"<g/>" * 99_998 + b"</svg>"
+    started = time.monotonic()
+    scan_svg(body, max_elements=1_000_000, max_depth=64)
+    assert time.monotonic() - started < 2
+
+
+def test_many_unclosed_urls_scan_in_linear_time() -> None:
+    style = "url(" * 400_000
+    body = f'<svg {NS}><rect style="{style}"/><style>{style}</style></svg>'.encode()
+    started = time.monotonic()
+    facts = scan_svg(body, max_elements=1_000_000, max_depth=64)
+    assert time.monotonic() - started < 2
+    assert facts.styled
+
+
+def test_external_urls_in_styles_are_counted() -> None:
+    style = "fill:url(#g);background:url( 'https://example.test/a.png' );mask:url(\"data:x\")"
+    body = f"<svg {NS}><style>{style}</style></svg>".encode()
+    assert scan_svg(body, max_elements=1000, max_depth=64).external_references == 1
+
+
+@pytest.mark.parametrize("size", [(1e9, 1.0), (1.0, 1e9), (3e5, 0.5)])
+def test_an_extreme_aspect_ratio_still_fits_max_pixels(size: tuple[float, float]) -> None:
+    from grenslan.extraction.svg import raster_scale
+
+    scale = raster_scale(size, 50_000_000)
+    width, height = max(size[0] * scale, 1.0), max(size[1] * scale, 1.0)
+    assert width * height <= 50_000_000
+    assert width * height > 10_000_000 or size == (3e5, 0.5)
+
+
+@pytest.mark.parametrize("width", ["3000000000", "1e40"])
+def test_a_declared_size_past_the_reply_bound_is_a_limit(width: str) -> None:
+    body = f'<svg {NS} width="{width}" height="10"><rect width="1" height="1"/></svg>'.encode()
+    found = _reply({"operation": "inspect", "media_type": "image/svg+xml"}, body)
+    assert isinstance(found, HostFailure), found
+    assert found.code == "limit"

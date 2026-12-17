@@ -707,6 +707,9 @@ def _too_many_items(value: object, max_items: int) -> bool:
         for name in ("links", "nodes", "columns", "page_failures", "pages", "outline")
     ):
         return True
+    image = value.get("image")
+    if isinstance(image, dict) and isinstance(image.get("metadata"), list) and len(image["metadata"]) > max_items:
+        return True
     tables = value.get("tables")
     if not isinstance(tables, list):
         return False

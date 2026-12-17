@@ -1,5 +1,5 @@
 """``image_ocr``: text recognized in an image's frames, at most 8 frames a call, the rest answered by the
-service's continuation (TC-030, PC-047)."""
+service's continuation (TC-033, TC-034, PC-047)."""
 
 from __future__ import annotations
 
@@ -188,3 +188,23 @@ async def test_real_tesseract_reads_a_png(harness: Harness, monkeypatch: pytest.
     assert outcome.status.value == "completed", outcome.issues
     assert "2048" in " ".join(block["text"] for block in outcome.result["blocks"])
     assert all(block["locator"]["type"] == "region" for block in outcome.result["blocks"])
+
+
+async def test_many_omitted_frames_are_summarized(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    handler, _ = await handler_with(harness, monkeypatch)
+    uri = await image_original(harness, animated(300), "image/gif")
+    outcome = await call(handler, "image_ocr", artifact_uri=uri)
+    assert outcome.status.value == "completed", outcome.issues
+    coverage = outcome.result["coverage"]
+    assert coverage["omitted"] == [{"type": "frame", "frame": n} for n in range(9, 9 + 64)]
+    assert "228 more frames" in coverage["description"]
+
+
+async def test_a_region_of_another_artifact_is_refused(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    handler, worker = await handler_with(harness, monkeypatch)
+    uri = await image_original(harness, still(), "image/png")
+    region = {"coordinate_space": "pixels", "x": 0, "y": 0, "width": 5, "height": 5, "reference_artifact_uri": uri}
+    outcome = await call(handler, "image_ocr", artifact_uri=uri, selection={"region": region})
+    assert outcome.status.value == "failed"
+    assert outcome.issues[0].code.value == "unsupported_capability"
+    assert worker.calls == []

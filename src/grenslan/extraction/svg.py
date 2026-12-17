@@ -11,6 +11,7 @@ many elements, or expands to too many elements through ``<use>``. On the way it 
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from xml.parsers import expat
@@ -57,16 +58,12 @@ def _external(reference: str) -> bool:
     return bool(reference) and not reference.startswith(("#", "data:"))
 
 
+_URL = re.compile(r"""url\(\s*['"]?([^)'"]*)""")
+
+
 def _urls(text: str) -> int:
-    """How many ``url(...)`` or ``@import`` references in CSS text point outside the document."""
-    count = text.count("@import")
-    start = 0
-    while (found := text.find("url(", start)) != -1:
-        end = text.find(")", found)
-        target = text[found + 4 : end if end != -1 else len(text)].strip().strip("'\"")
-        count += _external(target)
-        start = found + 4
-    return count
+    """How many ``url(...)`` or ``@import`` references in CSS text point outside the document, in one pass."""
+    return text.count("@import") + sum(_external(found.group(1)) for found in _URL.finditer(text))
 
 
 class _Scan:
@@ -81,6 +78,7 @@ class _Scan:
         self.styled = False
         self.external = 0
         self.in_style = 0
+        self.style_text: list[str] = []
         self.root_seen = False
 
     def doctype(self, name: str, system_id: str | None, public_id: str | None, has_internal_subset: int) -> None:
@@ -133,10 +131,13 @@ class _Scan:
         self.open.pop()
         if _local(name)[1] == "style":
             self.in_style -= 1
+            if not self.in_style:
+                self.external += _urls("".join(self.style_text))
+                self.style_text.clear()
 
     def characters(self, text: str) -> None:
         if self.in_style:
-            self.external += _urls(text)
+            self.style_text.append(text)
 
     def expanded(self, max_uses: int) -> int:
         """How many elements the SVG draws once every ``<use>`` is replaced by what it refers to.
@@ -148,14 +149,16 @@ class _Scan:
         counts: list[int | None] = [None] * len(self.children)
         on_path = [False] * len(self.children)
 
-        def edges(node: int) -> list[int]:
-            found = list(self.children[node])
-            target = self.uses[node]
-            if target:
-                referred = self.ids.get(target)
-                if referred is not None:
-                    found.append(referred)
-            return found
+        referred = [self.ids.get(target, -1) if target else -1 for target in self.uses]
+
+        def edge(node: int, position: int) -> int | None:
+            """The node's ``position``-th edge: its children, then what its ``<use>`` refers to; None past them."""
+            children = self.children[node]
+            if position < len(children):
+                return children[position]
+            if position == len(children) and referred[node] >= 0:
+                return referred[node]
+            return None
 
         for root in range(len(self.children)):
             if counts[root] is not None:
@@ -164,17 +167,18 @@ class _Scan:
             on_path[root] = True
             while stack:
                 node, position = stack[-1]
-                following = edges(node)
-                if position < len(following):
+                child = edge(node, position)
+                if child is not None:
                     stack[-1] = (node, position + 1)
-                    child = following[position]
                     if on_path[child]:
                         raise Malformed("the SVG's <use> references form a cycle")
                     if counts[child] is None:
                         on_path[child] = True
                         stack.append((child, 0))
                     continue
-                total = 1 + sum(counts[child] or 0 for child in following)
+                total = 1 + sum(counts[child] or 0 for child in self.children[node])
+                if referred[node] >= 0:
+                    total += counts[referred[node]] or 0
                 counts[node] = min(total, bound + 1)
                 on_path[node] = False
                 stack.pop()
@@ -224,19 +228,31 @@ def open_svg(body: bytes, *, max_items: int, max_depth: int) -> tuple[Any, SvgFa
     return document, facts
 
 
+MAX_SIDE = 1 << 31
+"""The largest width or height, in CSS pixels, an SVG may declare."""
+
+
 def svg_size(document: Any) -> tuple[float, float]:
-    """The SVG's size in CSS pixels."""
+    """The SVG's size in CSS pixels; raises ``LimitExceeded`` for a side past ``MAX_SIDE``."""
     rect = document[0].rect
-    return float(rect.width), float(rect.height)
+    width, height = float(rect.width), float(rect.height)
+    if not (math.isfinite(width) and math.isfinite(height)) or max(width, height) > MAX_SIDE:
+        raise LimitExceeded(f"the SVG declares a side longer than {MAX_SIDE} pixels")
+    return width, height
 
 
 def raster_scale(size: tuple[float, float], max_pixels: int, scale: float = 1.0) -> float:
     """``scale``, lowered until an image of ``size`` at that scale has at most ``max_pixels`` pixels."""
     width, height = size
     area = max(width * scale, 1.0) * max(height * scale, 1.0)
-    if area > max_pixels:
-        scale *= math.sqrt(max_pixels / area) * 0.999
-    return scale
+    if area <= max_pixels:
+        return scale
+    shorter, longer = sorted((width * scale, height * scale))
+    factor = math.sqrt(max_pixels / (shorter * longer)) if shorter > 0 else 0.0
+    if shorter * factor < 1:
+        # The shorter side is drawn at least one pixel: the longer side alone takes the budget.
+        factor = max_pixels / longer
+    return scale * factor * 0.999
 
 
 def rasterize_svg(document: Any, *, max_pixels: int, scale: float = 1.0) -> Image.Image:

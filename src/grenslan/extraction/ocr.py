@@ -208,11 +208,11 @@ def recognize_pages(
 
 @dataclass
 class _Frames:
-    """An image's frames, each made ready for Tesseract: displayed upright, grayscale, ``factor`` raster pixels
-    per displayed pixel, read at ``dpi``."""
+    """An image's frames. ``read(frame)`` gives the frame made ready for Tesseract (upright by its own
+    orientation, grayscale) and the frame's displayed size; its raster may be larger than that size (an SVG is
+    drawn at ``SVG_OCR_SCALE``). Frames are read at ``dpi``."""
 
     count: int
-    displayed: tuple[int, int]
     notes: list[str]
     read: Any
     dpi: int | None = None
@@ -232,7 +232,7 @@ def _svg_frames(body: bytes, *, max_pixels: int, max_items: int, max_depth: int)
         if there
     ]
     displayed = (max(1, round(width)), max(1, round(height)))
-    return _Frames(1, displayed, notes, lambda _frame: raster, OCR_DPI)
+    return _Frames(1, notes, lambda _frame: (raster, displayed), OCR_DPI)
 
 
 def _raster_frames(body: bytes, *, max_pixels: int) -> _Frames:
@@ -252,20 +252,25 @@ def _raster_frames(body: bytes, *, max_pixels: int) -> _Frames:
         raise LimitExceeded(f"the image has more than {max_pixels} pixels") from error
     except (OSError, ValueError, SyntaxError) as error:
         raise Malformed("the image could not be read") from error
-    orientation = orientation_of(image)
-    stored = image.size
-    displayed = (stored[1], stored[0]) if orientation in (5, 6, 7, 8) else stored
     dpi = image.info.get("dpi")
     stated = round(float(dpi[0])) if isinstance(dpi, tuple) and dpi and float(dpi[0]) >= 1 else None
 
-    def read(frame: int) -> Any:
+    def read(frame: int) -> tuple[Any, tuple[int, int]]:
         try:
-            image.seek(frame - 1)
-            return grayscale(upright(image.copy(), orientation))
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", Image.DecompressionBombWarning)
+                image.seek(frame - 1)
+                if image.width * image.height > max_pixels:
+                    raise LimitExceeded(f"frame {frame} of the image has more than {max_pixels} pixels")
+                orientation = orientation_of(image)
+                raster = grayscale(upright(image.copy(), orientation))
+        except (Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
+            raise LimitExceeded(f"frame {frame} of the image has more than {max_pixels} pixels") from error
         except (OSError, ValueError, SyntaxError, EOFError) as error:
             raise Malformed(f"frame {frame} of the image could not be read") from error
+        return raster, raster.size
 
-    return _Frames(int(getattr(image, "n_frames", 1)), displayed, [], read, stated)
+    return _Frames(int(getattr(image, "n_frames", 1)), [], read, stated)
 
 
 def recognize_image(
@@ -284,7 +289,7 @@ def recognize_image(
     """Recognize each of ``frames`` of the image in ``body``, or one ``region`` of each (``[space, x, y, width,
     height]`` of the displayed image, in ``pixels`` or ``normalized``), into ``builder``, whose ``notes`` gain what
     the reading could not do; raises ``InvalidRequest``, ``Malformed``, ``Unsupported`` or ``LimitExceeded``."""
-    from grenslan.extraction.image_transform import crop_box
+    from grenslan.extraction.image_transform import crop_box, frames_message
 
     if format == "svg":
         source = _svg_frames(body, max_pixels=max_pixels, max_items=max_items, max_depth=max_depth)
@@ -293,11 +298,11 @@ def recognize_image(
     builder.notes.extend(source.notes)
     for frame in frames:
         if not 1 <= frame <= source.count:
-            raise InvalidRequest(f"the image has {source.count} frames; frame {frame} is not one of them")
-    left, top, right, bottom = crop_box(region, source.displayed) if region is not None else (0, 0, *source.displayed)
+            raise InvalidRequest(f"{frames_message(source.count)}; frame {frame} is not one of them")
     for frame in frames:
-        raster = source.read(frame)
-        factor = raster.width / source.displayed[0]
+        raster, displayed = source.read(frame)
+        left, top, right, bottom = crop_box(region, displayed) if region is not None else (0, 0, *displayed)
+        factor = raster.width / displayed[0]
         area = raster.crop((round(left * factor), round(top * factor), round(right * factor), round(bottom * factor)))
         dpi = source.dpi or OCR_DPI
         if max(area.size) < _UPSCALE_BELOW and area.width * area.height * 4 <= max_pixels:

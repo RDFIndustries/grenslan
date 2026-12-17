@@ -1,4 +1,5 @@
-"""The image tools: ``image_open`` and ``image_inspect`` (TC-027, TC-028, PC-045).
+"""The image tools: ``image_open``, ``image_inspect``, ``image_transform`` and ``image_ocr`` (TC-023, TC-031 to
+TC-034; PC-040, PC-046, PC-047).
 
 An image tool answers for the artifact it names, an original or an image derived from one, such as a rendered
 page: the named artifact's bytes are the ones inspected, and its capture is that of the original it came from. Its
@@ -161,7 +162,8 @@ def image_wire(image: pc.ImageInfo | None) -> dict[str, Any]:
 
 class ImageOpenHandler:
     """``image_open``: an image's capture, artifact, detected format, brief metadata and the image tools that serve
-    it (TC-027). A URL is acquired by ``web_open``'s default route, as ``document_open`` acquires one."""
+    it (TC-023, TC-031, TC-034). A URL is acquired by ``web_open``'s default route, as ``document_open`` acquires
+    one."""
 
     def __init__(
         self,
@@ -230,7 +232,7 @@ class ImageOpenHandler:
 
 class ImageInspectHandler:
     """``image_inspect``: an image's dimensions, color, transparency, orientation, resolution, frames and embedded
-    metadata, as the file states them, and an SVG's text (TC-028)."""
+    metadata, as the file states them, and an SVG's text (TC-031, TC-033)."""
 
     def __init__(self, core: Inspection, derivations: Derivations, uploads: Uploads) -> None:
         self._core = core
@@ -302,6 +304,13 @@ class ImageInspectHandler:
         return None
 
 
+_OTHER_ARTIFACT_REGION = Issue(
+    IssueCode.UNSUPPORTED_CAPABILITY, "a region of another artifact is not supported: name the image it is in"
+)
+OMITTED_LISTED = 64
+"""The most omitted frames an OCR answer lists one by one; the rest are counted in its coverage description."""
+
+
 def _region(value: Mapping[str, Any] | None) -> pc.Region | None:
     if value is None:
         return None
@@ -322,7 +331,7 @@ def _with_source(processing: Mapping[str, Any], target: ImageTarget) -> dict[str
 
 class ImageTransformHandler:
     """``image_transform``: one image made by a crop, resize, thumbnail, rotation or conversion of the named image,
-    published as an image derived from the original it came from (TC-029).
+    published as an image derived from the original it came from (TC-032, PC-046).
 
     The named artifact may itself be derived, such as a rendered page; its bytes are the ones transformed, and the
     new image's processing record names it. The source is never changed.
@@ -338,6 +347,8 @@ class ImageTransformHandler:
 
     async def __call__(self, invocation: Invocation) -> ToolOutcome:
         arguments = invocation.arguments
+        if "reference_artifact_uri" in (arguments.get("region") or {}):
+            return failed(_OTHER_ARTIFACT_REGION)
         target = await image_target(self._core, self._uploads, invocation, str(arguments["artifact_uri"]))
         if isinstance(target, ToolOutcome):
             return target
@@ -443,7 +454,8 @@ def _block(block: pc.OCRBlock, single: bool) -> dict[str, Any]:
 
 
 class ImageOcrHandler:
-    """``image_ocr``: the text an OCR processor recognizes in an image's frames, or in one region of each (TC-030).
+    """``image_ocr``: the text an OCR processor recognizes in an image's frames, or in one region of each (TC-033,
+    TC-034, PC-047).
 
     Without named frames every frame is read. One call reads at most ``OCR_FRAME_WINDOW`` frames; the frames after
     them are answered by a continuation bound to the caller, the request and the named artifact. Recognized text is
@@ -468,6 +480,8 @@ class ImageOcrHandler:
         selection = arguments.get("selection") or {}
         if extra := sorted(set(selection) - _OCR_SELECTION):
             return failed(_invalid(f"an image's OCR selects frames and a region, not {', '.join(extra)}"))
+        if "reference_artifact_uri" in (selection.get("region") or {}):
+            return failed(_OTHER_ARTIFACT_REGION)
         target = await image_target(self._core, self._uploads, invocation, str(arguments["artifact_uri"]))
         if isinstance(target, ToolOutcome):
             return target
@@ -491,7 +505,8 @@ class ImageOcrHandler:
         count = image.frame_count if image is not None and image.frame_count else 1
         frames = [int(frame) for frame in selection.get("frames", range(1, count + 1))]
         if beyond := [frame for frame in frames if frame > count]:
-            return failed(_invalid(f"the image has {count} frames; frame {beyond[0]} is not one of them"))
+            frames_word = "1 frame" if count == 1 else f"{count} frames"
+            return failed(_invalid(f"the image has {frames_word}; frame {beyond[0]} is not one of them"))
         position = state.position if state is not None else 0
         window = frames[position : position + OCR_FRAME_WINDOW]
         if not window:
@@ -550,7 +565,9 @@ class ImageOcrHandler:
         limit, _, max_items = self._core.bounds(invocation, provider_id)
         processing = self._derivations.processing_record(recognized.processing, provider_id)
         inspected = [{"type": "whole"}] if single else [{"type": "frame", "frame": frame} for frame in window]
-        rest = [{"type": "frame", "frame": frame} for frame in frames[following:]]
+        remaining = frames[following:]
+        rest = [{"type": "frame", "frame": frame} for frame in remaining[:OMITTED_LISTED]]
+        unlisted = len(remaining) - len(rest)
 
         def build(kept: int) -> dict[str, Any]:
             cut = kept < len(blocks)
@@ -559,8 +576,11 @@ class ImageOcrHandler:
                 "inspected": inspected,
                 "omitted": rest,
             }
-            if description := recognized.coverage.description:
-                coverage["description"] = description
+            described = [recognized.coverage.description] if recognized.coverage.description else []
+            if unlisted:
+                described.append(f"{unlisted} more frames are not read yet and not listed.")
+            if described:
+                coverage["description"] = " ".join(described)
             result: dict[str, Any] = {
                 "capture": target.capture,
                 "blocks": blocks[:kept],

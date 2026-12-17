@@ -1,5 +1,5 @@
 """The image tools over real local HTTPS, through MCP and REST, with the real confined parser worker: an uploaded
-image opened, cropped and delivered inline, then inspected (TC-027, TC-028, TC-029, D-G03).
+image opened, cropped and delivered inline, then inspected (TC-023, TC-031, TC-032, D-G03).
 """
 
 from __future__ import annotations

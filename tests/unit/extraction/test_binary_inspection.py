@@ -7,6 +7,7 @@ import zipfile
 from collections.abc import Callable
 
 import binary_fixtures as fixtures
+import image_fixtures
 import pytest
 
 from grenslan.extraction.host import handle
@@ -222,3 +223,14 @@ def test_a_selection_is_refused_until_a_processor_uses_it() -> None:
     found = parse_frame(encode_reply(reply, []), max_items=10)
     assert isinstance(found, HostFailure)
     assert found.code == "unsupported"
+
+
+def test_an_inspection_listing_more_metadata_than_max_items_is_refused() -> None:
+    from grenslan.extraction.protocol import ProtocolViolation
+
+    reply, _ = handle({"operation": "inspect", "media_type": "image/png"}, image_fixtures.png("RGB"))
+    image = reply.get("image")
+    assert isinstance(image, dict), reply
+    image["metadata"] = [{"name": f"Tag{index}", "value": "x"} for index in range(11)]
+    with pytest.raises(ProtocolViolation):
+        parse_frame(encode_reply(reply, []), max_items=10)

@@ -218,3 +218,92 @@ def test_a_tiffs_own_layout_tags_are_not_carried(output: str) -> None:
     assert 256 not in image.getexif() or output == "tiff"
     assert image.getexif().get(256, 10) == 10
     assert "exif" not in facts["metadata_kept"]
+
+
+def _png_with(xmp: str | None = None, description: str | None = None) -> bytes:
+    from PIL import PngImagePlugin
+
+    params: dict[str, Any] = {}
+    if xmp is not None:
+        info = PngImagePlugin.PngInfo()
+        info.add_itxt("XML:com.adobe.xmp", xmp)
+        params["pnginfo"] = info
+    if description is not None:
+        exif = Image.Exif()
+        exif[0x010E] = description
+        params["exif"] = exif.tobytes()
+    return fx.encode(Image.new("RGB", (8, 8), "white"), "PNG", **params)
+
+
+def test_jpeg_drops_xmp_too_large_for_it() -> None:
+    facts, data = run(_png_with(xmp="<x>" + "a" * 100_000 + "</x>"), operation="convert", format="jpeg")
+    assert "xmp" in facts["metadata_dropped"]
+    assert opened(data).size == (8, 8)
+
+
+def test_jpeg_drops_exif_too_large_for_it() -> None:
+    facts, data = run(_png_with(description="b" * 70_000), operation="convert", format="jpeg")
+    assert "exif" in facts["metadata_dropped"]
+    assert opened(data).size == (8, 8)
+
+
+def _sixteen_bit(value: int, size: tuple[int, int] = (64, 64)) -> bytes:
+    return fx.encode(Image.new("I;16", size, value), "PNG")
+
+
+def test_a_sixteen_bit_image_keeps_its_brightness_when_turned_at_an_angle() -> None:
+    _, data = run(_sixteen_bit(30000), operation="rotate", degrees=30, format="png")
+    image = opened(data)
+    level = pixel(image, (image.width // 2, image.height // 2))
+    assert 100 <= level[0] <= 135
+
+
+def test_a_uniform_sixteen_bit_image_keeps_its_brightness_in_eight_bits() -> None:
+    _, data = run(_sixteen_bit(30000), operation="convert", format="webp")
+    level = pixel(opened(data), (4, 4))
+    assert 100 <= level[0] <= 135
+
+
+def test_an_icc_profile_is_dropped_when_the_color_model_changes() -> None:
+    from PIL import ImageCms
+
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    body = fx.encode(Image.new("CMYK", (8, 8)), "JPEG", icc_profile=profile)
+    facts, _ = run(body, operation="convert", format="png")
+    assert "icc" in facts["metadata_dropped"]
+    kept, _ = run(fx.encode(Image.new("RGB", (8, 8)), "JPEG", icc_profile=profile), operation="convert", format="png")
+    assert "icc" in kept["metadata_kept"]
+
+
+def test_exif_pixel_dimensions_follow_the_output() -> None:
+    exif = Image.Exif()
+    exif.get_ifd(0x8769).update({0xA002: 40, 0xA003: 20})
+    body = fx.encode(Image.new("RGB", (40, 20)), "JPEG", exif=exif.tobytes())
+    _, data = run(body, operation="crop", region=["pixels", 0, 0, 10, 5])
+    dimensions = opened(data).getexif().get_ifd(0x8769)
+    assert (dimensions[0xA002], dimensions[0xA003]) == (10, 5)
+
+
+def test_a_large_angle_is_recorded_as_its_turn() -> None:
+    found = _reply(
+        {"operation": "transform", "transform": {"operation": "rotate", "degrees": 10_000_090}}, fx.png("RGB")
+    )
+    assert isinstance(found, Transformed), found
+    assert found.facts["degrees"] == 10
+
+
+def _frames(*sizes: tuple[int, int]) -> bytes:
+    first, *rest = (Image.new("L", size, 255) for size in sizes)
+    return fx.encode(first, "TIFF", save_all=True, append_images=rest)
+
+
+@pytest.mark.parametrize("size", [(1500, 1000), (2000, 2000)])
+def test_a_later_frame_over_the_pixel_bound_is_refused(size: tuple[int, int]) -> None:
+    body = _frames((10, 10), size)
+    with pytest.raises(LimitExceeded):
+        transform_image(body, {"operation": "convert", "frame": 2}, max_pixels=1_000_000, max_items=100, max_depth=64)
+
+
+def test_a_one_frame_image_says_so() -> None:
+    with pytest.raises(InvalidRequest, match="has 1 frame;"):
+        run(fx.png("RGB"), operation="convert", frame=2)

@@ -44,6 +44,7 @@ from grenslan.config.service_config import (
     secret_store,
 )
 from grenslan.contracts.registry import ToolRegistry
+from grenslan.extraction.protocol import FORMATS as TEXT_FORMATS
 from grenslan.network.resolver import build_resolver, read_hosts
 from grenslan.network.resolver_settings import ResolverSettings
 from grenslan.providers.builtin import builtin_registry
@@ -157,12 +158,14 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "image_open": ("content.inspect",),
     "image_inspect": ("content.inspect",),
     "image_transform": ("content.transform",),
-    "image_ocr": ("ocr.recognize",),
+    "image_ocr": ("content.inspect", "ocr.recognize"),
 }
 # The tools that process only some formats: an instance serves one only for those formats.
 TOOL_FORMATS: dict[str, frozenset[str]] = {
     **dict.fromkeys(("image_open", *IMAGE_TOOLS), frozenset(IMAGE_FORMATS)),
     "document_read": frozenset(get_args(Format)) - frozenset(IMAGE_FORMATS),
+    # The web tools read whole text formats only; a page or image reader does not serve them.
+    **dict.fromkeys(("web_read", "web_find", "web_links"), frozenset(TEXT_FORMATS)),
 }
 # Service-level statements added to an enabled tool's limitations.
 TOOL_NOTES: dict[str, Callable[[], str]] = {"image_inspect": lambda: INTERPRETATION_NOTE}

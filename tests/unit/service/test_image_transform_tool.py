@@ -1,5 +1,5 @@
 """``image_transform``: an image made from an original or a derived image, published as derived of the original
-it came from, with its source named in its processing record (TC-029, PC-046)."""
+it came from, with its source named in its processing record (TC-032, PC-046)."""
 
 from __future__ import annotations
 
@@ -142,3 +142,14 @@ async def test_a_non_image_is_refused(harness: Harness, monkeypatch: pytest.Monk
     outcome = await call(handler, "image_transform", artifact_uri=uri, operation="convert", format="png")
     assert outcome.status.value == "failed"
     assert outcome.issues[0].code == "unsupported_capability"
+
+
+async def test_a_region_of_another_artifact_is_refused(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    handler = await transformer(harness, monkeypatch)
+    uri = await image_original(harness, fx.png("RGB", (64, 32)), "image/png")
+    live = len(harness.store._live)
+    region = {"coordinate_space": "pixels", "x": 0, "y": 0, "width": 16, "height": 8, "reference_artifact_uri": uri}
+    outcome = await call(handler, "image_transform", artifact_uri=uri, operation="crop", region=region)
+    assert outcome.status.value == "failed"
+    assert outcome.issues[0].code.value == "unsupported_capability"
+    assert len(harness.store._live) == live

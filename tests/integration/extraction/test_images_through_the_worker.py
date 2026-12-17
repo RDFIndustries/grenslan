@@ -1,4 +1,4 @@
-"""Image transforms, hostile SVGs and image OCR through the real confined worker (TC-029, TC-030, PC-046, PC-047).
+"""Image transforms, hostile SVGs and image OCR through the real confined worker (TC-032, TC-033, PC-046, PC-047).
 
 Each request runs in a new confined worker with no network, as the image and OCR processors run it; a request
 that exceeds the worker's bounds ends as a failure within its deadline, never a hang.

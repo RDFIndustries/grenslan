@@ -112,6 +112,14 @@ class Family:
     capabilities: tuple[Capability, ...] = CAPABILITIES
     capability_formats: Mapping[Capability, tuple[Format, ...]] = field(default_factory=dict)
     """The formats of a capability offered for fewer than all the family's formats."""
+    limitation_capabilities: Mapping[str, tuple[Capability, ...]] = field(default_factory=dict)
+    """The capabilities a limitation describes, for one that does not describe them all."""
+
+    def limitations_of(self, capability: Capability) -> tuple[str, ...]:
+        """The limitations that describe ``capability``."""
+        return tuple(
+            item for item in self.limitations if capability in self.limitation_capabilities.get(item, self.capabilities)
+        )
 
     @property
     def manifest(self) -> Path:
@@ -133,26 +141,42 @@ PDF = Family(
     ),
     ("content.inspect", "content.read", "content.find", "content.tables", "content.render", "content.media"),
 )
+_ONE_FRAME = "Animated and multi-frame images are transformed one frame at a time."
+_METADATA_KEPT = (
+    "Transformed images keep their embedded metadata, including location; a format that cannot hold an item "
+    "drops it and says so."
+)
+_SVG_TEXT_ONLY = "Only an SVG's text is read; a raster image's text is read by OCR."
+_RESOLUTION = "Resolution is reported only where the file states it."
+_HEADERS_ONLY = (
+    "Inspection reads headers, not pixel data: a file cut short inside its pixel data, or a GIF cut short after "
+    "its first frame, is reported from what its headers say."
+)
 IMAGE = Family(
     "image",
     "image processor",
     ("png", "jpeg", "webp", "tiff", "gif", "svg"),
     (
         "SVG is rendered by MuPDF without its stylesheets: colors and visibility may differ from a browser's.",
-        "Animated and multi-frame images are transformed one frame at a time.",
+        _ONE_FRAME,
         "An SVG that declares entities, nests deeper than max_recursion or expands too many <use> references is "
         "not processed; external files and addresses it names are never loaded.",
-        "Transformed images keep their embedded metadata, including location; a format that cannot hold an item "
-        "drops it and says so.",
-        "Only an SVG's text is read; a raster image's text is read by OCR.",
+        _METADATA_KEPT,
+        _SVG_TEXT_ONLY,
         "An image claiming more pixels than max_pixels is refused before it is decoded.",
-        "Resolution is reported only where the file states it.",
-        "Inspection reads headers, not pixel data: a file cut short inside its pixel data, or a GIF cut short after "
-        "its first frame, is reported from what its headers say.",
+        _RESOLUTION,
+        _HEADERS_ONLY,
         "WebP needs about 8 bytes of max_memory_bytes per pixel to open; a larger image fails as malformed.",
     ),
     ("content.inspect", "content.read", "content.transform"),
     {"content.read": ("svg",)},
+    {
+        _ONE_FRAME: ("content.transform",),
+        _METADATA_KEPT: ("content.transform",),
+        _SVG_TEXT_ONLY: ("content.read",),
+        _RESOLUTION: ("content.inspect",),
+        _HEADERS_ONLY: ("content.inspect",),
+    },
 )
 OFFICE = Family(
     "office",
@@ -252,7 +276,7 @@ class InspectingProvider:
                 CapabilityDeclaration(
                     capability=capability,
                     formats=self._family.capability_formats.get(capability, self._family.formats),
-                    limitations=self._family.limitations,
+                    limitations=self._family.limitations_of(capability),
                 )
                 for capability in self._family.capabilities
             ),
