@@ -23,6 +23,7 @@ from grenslan.extraction.protocol import (
     MAX_BLOCK_CHARS,
     MAX_BLOCKS,
     MAX_TABLE_EXTENT,
+    MESSAGE_CHARS,
     METADATA_CHARS,
     PATH_CHARS,
     PROTOCOL_VERSION,
@@ -75,6 +76,7 @@ class DocumentBuilder:
         self._nodes: list[dict[str, object]] = []
         self._columns: list[str] = []
         self._tables: list[dict[str, object]] = []
+        self._page_failures: list[dict[str, object]] = []
         self._cells = 0
         self.truncated = False
         self.listing_truncated = False
@@ -159,6 +161,14 @@ class DocumentBuilder:
                 return False
             self._blocks.append(block)
         return True
+
+    def page_failure(self, page: int, code: str, message: str) -> None:
+        """A requested page that was not read: the reply still carries the pages that were."""
+        failure = {"page": page, "code": code, "message": self._cut(message, MESSAGE_CHARS)}
+        if len(self._page_failures) < self._max_items and self._spend(failure):
+            self._page_failures.append(failure)
+        else:
+            self.truncated = True
 
     def link(self, url: str | None, text: str | None) -> None:
         """A link in the most recently added block."""
@@ -317,4 +327,6 @@ class DocumentBuilder:
         }
         if self.page is not None:
             reply["page"] = self.page
+        if self._page_failures:
+            reply["page_failures"] = self._page_failures
         return reply

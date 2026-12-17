@@ -1,4 +1,4 @@
-"""PDF inspection in the parser worker with PyMuPDF: page count and the document's own metadata (PC-043).
+"""PDF in the parser worker with PyMuPDF: inspection, and the native text and tables of selected pages (PC-043).
 
 Opening reads the cross-reference table and page tree, not page content. A
 PDF that needs a password is ``Unsupported``: Grenslan has none to give. One
@@ -6,14 +6,37 @@ that MuPDF cannot open, that has no pages, or whose page tree names a page
 that is not there is ``Malformed``. MuPDF repairs some damaged files as it
 opens them; the reply says so, and what it reports for those is what it
 could recover.
+
+Reading takes only the requested pages. Each page's text blocks come in
+the content's own order, which keeps a column's lines together, with their
+boxes in PDF points from the page's top-left corner. Ruled tables found on
+the page replace the text blocks inside them with one ``table_row`` block
+per row and a table of cells. A page wider or taller than
+``MAX_PAGE_POINTS``, or whose content streams expand past
+``max_expansion`` bytes, is reported as a page failure and the other pages
+are still read. Text whose characters the font does not map (U+FFFD or the
+private use area) is marked uncertain: its characters are not the source's.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import zlib
+from collections.abc import Sequence
+from typing import Any, Literal
 
-from grenslan.extraction.document import LimitExceeded, Malformed, Unsupported, clean
-from grenslan.extraction.protocol import METADATA_CHARS
+from grenslan.extraction.document import DocumentBuilder, LimitExceeded, Malformed, Unsupported, clean
+from grenslan.extraction.protocol import MAX_PAGE_POINTS, METADATA_CHARS
+
+type PageKind = Literal["native", "scanned", "mixed"]
+type Box = tuple[float, float, float, float]
+
+# A page with at least this many characters of usable text has a text layer worth reading natively.
+NATIVE_CHARACTERS = 20
+# Images covering at least this share of a page make a page with little text a scan.
+SCANNED_COVERAGE = 0.5
+# Characters a font could not map, at least this share of a text's non-space characters, make it unmapped.
+UNMAPPED_SHARE = 0.1
+_INFLATE_CHUNK = 1 << 16
 
 
 def _text(value: object) -> str | None:
@@ -78,3 +101,242 @@ def inspect_pdf(body: bytes) -> dict[str, object]:
             "encrypted": bool(document.is_encrypted),
             "repaired": repaired,
         }
+
+
+def _open(body: bytes) -> Any:
+    import pymupdf  # only PDF requests pay for importing MuPDF
+    from pymupdf import mupdf
+
+    pymupdf.TOOLS.mupdf_display_errors(False)
+    pymupdf.TOOLS.mupdf_display_warnings(False)
+    try:
+        document = pymupdf.open(stream=body, filetype="pdf")
+    except (pymupdf.FileDataError, mupdf.FzErrorBase, RuntimeError, ValueError) as error:
+        raise Malformed("the content is not a PDF that can be opened") from error
+    if document.needs_pass:
+        document.close()
+        raise Unsupported("the PDF is encrypted and needs a password")
+    return document
+
+
+def _is_unmapped(character: str) -> bool:
+    code = ord(character)
+    return code == 0xFFFD or 0xE000 <= code <= 0xF8FF or code >= 0xF0000
+
+
+def unmapped(text: str) -> bool:
+    """Whether at least a tenth of the text's non-space characters are ones its font could not map."""
+    characters = [character for character in text if not character.isspace()]
+    if not characters:
+        return False
+    return sum(map(_is_unmapped, characters)) >= UNMAPPED_SHARE * len(characters)
+
+
+def _image_coverage(page: Any) -> float:
+    """The share of the page that images cover, overlaps counted once per image, at most 1."""
+    area = page.rect.width * page.rect.height
+    if area <= 0:
+        return 0.0
+    covered = 0.0
+    for info in page.get_image_info():
+        box = page.rect & info["bbox"]
+        if not box.is_empty:
+            covered += box.width * box.height
+    return min(1.0, float(covered / area))
+
+
+def page_kind(page: Any) -> PageKind:
+    """``native`` when the text layer is usable and images cover little; ``scanned`` when the page is mostly an
+    image with little usable text, or its text is unmapped; ``mixed`` otherwise. A blank page is ``native``."""
+    text = page.get_text("text")
+    if unmapped(text):
+        return "scanned"
+    characters = sum(1 for character in text if not character.isspace())
+    coverage = _image_coverage(page)
+    if characters >= NATIVE_CHARACTERS:
+        return "native" if coverage < SCANNED_COVERAGE else "mixed"
+    if coverage >= SCANNED_COVERAGE:
+        return "scanned"
+    return "native" if coverage == 0 else "mixed"
+
+
+def _inflated_size(raw: bytes, limit: int) -> int:
+    """How many bytes a Flate stream expands to, counted without holding them, stopping past ``limit``."""
+    inflater = zlib.decompressobj()
+    total = 0
+    pending = raw
+    while pending and total <= limit:
+        total += len(inflater.decompress(pending, _INFLATE_CHUNK))
+        pending = inflater.unconsumed_tail
+    return total
+
+
+def _content_bytes(document: Any, page: Any, limit: int) -> int:
+    """The decoded size of the page's content streams, or more than ``limit`` once they pass it."""
+    total = 0
+    for xref in page.get_contents():
+        kind, value = document.xref_get_key(xref, "Filter")
+        if kind == "name" and value == "/FlateDecode":
+            total += _inflated_size(document.xref_stream_raw(xref), limit - total)
+        else:
+            total += len(document.xref_stream(xref) or b"")
+        if total > limit:
+            break
+    return total
+
+
+def _box(rect: Any) -> Box:
+    x0 = min(max(float(rect[0]), 0.0), MAX_PAGE_POINTS)
+    y0 = min(max(float(rect[1]), 0.0), MAX_PAGE_POINTS)
+    x1 = min(max(float(rect[2]), x0), MAX_PAGE_POINTS)
+    y1 = min(max(float(rect[3]), y0), MAX_PAGE_POINTS)
+    return (x0, y0, x1 - x0, y1 - y0)
+
+
+def _inside(box: Sequence[float], area: Sequence[float]) -> bool:
+    x = (box[0] + box[2]) / 2
+    y = (box[1] + box[3]) / 2
+    return area[0] <= x <= area[2] and area[1] <= y <= area[3]
+
+
+def _block_text(block: dict[str, Any]) -> str:
+    lines = ("".join(span["text"] for span in line["spans"]).strip() for line in block["lines"])
+    return " ".join(line for line in lines if line)
+
+
+def _edges(values: list[float]) -> list[float]:
+    """Distinct cell edges, merging those within half a point of each other."""
+    merged: list[float] = []
+    for value in sorted(values):
+        if not merged or value - merged[-1] > 0.5:
+            merged.append(value)
+    return merged
+
+
+def _position(edges: list[float], value: float) -> int:
+    return min(range(len(edges)), key=lambda index: abs(edges[index] - value))
+
+
+def _table_cells(table: Any, builder: DocumentBuilder) -> tuple[list[dict[str, object]], list[str], int, int]:
+    """The table's cells with their spans and regions, its rows' texts, and its row and column counts."""
+    texts = table.extract()
+    boxes = [
+        (row_index, column_index, box)
+        for row_index, row in enumerate(table.rows)
+        for column_index, box in enumerate(row.cells)
+        if box is not None
+    ]
+    xs = _edges([value for _, _, box in boxes for value in (box[0], box[2])])
+    ys = _edges([value for _, _, box in boxes for value in (box[1], box[3])])
+    cells: list[dict[str, object]] = []
+    rows: list[list[str]] = [[] for _ in range(max(1, len(ys) - 1))]
+    for row_index, column_index, box in boxes:
+        row, last_row = _position(ys, box[1]), _position(ys, box[3])
+        column, last_column = _position(xs, box[0]), _position(xs, box[2])
+        text = texts[row_index][column_index] or ""
+        text = " ".join(text.split())
+        straddles = any(
+            other is not box
+            and other[0] < box[2] - 0.5
+            and box[0] < other[2] - 0.5
+            and other[1] < box[3] - 0.5
+            and box[1] < other[3] - 0.5
+            for _, _, other in boxes
+        )
+        cells.append(
+            builder.cell(
+                row + 1,
+                column + 1,
+                text,
+                header=row == 0,
+                row_span=max(1, last_row - row),
+                column_span=max(1, last_column - column),
+                uncertain=straddles or unmapped(text),
+                region=_box(box),
+            )
+        )
+        if row < len(rows):
+            rows[row].append(text)
+    return cells, ["\t".join(row) for row in rows], max(1, len(ys) - 1), max(1, len(xs) - 1)
+
+
+def _page_blocks(page: Any, number: int, builder: DocumentBuilder) -> None:
+    """Add the page's text blocks and ruled tables, in the content's order, tables where their first text was."""
+    try:
+        found = list(page.find_tables().tables)
+    except ValueError, RuntimeError, IndexError:
+        found = []
+    tables = [(table, tuple(table.bbox)) for table in found if table.row_count >= 1 and table.col_count >= 1]
+    placed: set[int] = set()
+
+    def add_table(index: int) -> bool:
+        table = tables[index][0]
+        placed.add(index)
+        cells, rows, row_count, column_count = _table_cells(table, builder)
+        first = builder.block_count + 1
+        for row_text in rows:
+            if not builder.add(
+                "table_row", row_text, page=number, region=_box(tables[index][1]), uncertain=unmapped(row_text)
+            ):
+                return False
+        if builder.block_count >= first:
+            builder.table(first, None, row_count, column_count, cells)
+        return True
+
+    for block in page.get_text("dict")["blocks"]:
+        if block.get("type") != 0:
+            continue
+        within = next((index for index, (_, area) in enumerate(tables) if _inside(block["bbox"], area)), None)
+        if within is not None:
+            if within not in placed and not add_table(within):
+                return
+            continue
+        text = _block_text(block)
+        if not builder.add("paragraph", text, page=number, region=_box(block["bbox"]), uncertain=unmapped(text)):
+            return
+    for index in range(len(tables)):
+        if index not in placed and not add_table(index):
+            return
+
+
+def parse_pages(
+    document: Any, pages: Sequence[int], builder: DocumentBuilder, *, method: str, max_expansion: int
+) -> None:
+    """Add the blocks of ``pages`` (one-based) to ``builder``; pages that cannot be read become page failures."""
+    from pymupdf import mupdf
+
+    if method != "native":
+        raise Unsupported(f"the {method} method is not offered by this worker")
+    count = _pages(document)
+    for number in pages:
+        if not 1 <= number <= count:
+            builder.page_failure(number, "unsupported", f"the document has {count} pages")
+            continue
+        try:
+            page = document[number - 1]
+            if page.rect.width > MAX_PAGE_POINTS or page.rect.height > MAX_PAGE_POINTS:
+                builder.page_failure(number, "limit", f"the page is larger than {MAX_PAGE_POINTS} points on a side")
+                continue
+            if _content_bytes(document, page, max_expansion) > max_expansion:
+                builder.page_failure(number, "limit", f"the page's content expands past {max_expansion} bytes")
+                continue
+            _page_blocks(page, number, builder)
+        except mupdf.FzErrorLimit, mupdf.FzErrorSystem, MemoryError:
+            builder.page_failure(number, "limit", "the page needs more memory or nesting than the limits allow")
+        except mupdf.FzErrorBase, RuntimeError, ValueError, IndexError:
+            builder.page_failure(number, "malformed", "the page could not be read")
+
+
+def parse_pdf(body: bytes, pages: Sequence[int], builder: DocumentBuilder, *, method: str, max_expansion: int) -> None:
+    """Read ``pages`` of the PDF in ``body`` into ``builder``; raises ``Malformed``, ``Unsupported`` or
+    ``LimitExceeded`` for the document as a whole."""
+    from pymupdf import mupdf
+
+    document = _open(body)
+    with document:
+        try:
+            parse_pages(document, pages, builder, method=method, max_expansion=max_expansion)
+        except (mupdf.FzErrorLimit, mupdf.FzErrorSystem) as error:
+            raise LimitExceeded("the PDF needs more memory or nesting than the limits allow") from error
+        except (mupdf.FzErrorBase, RuntimeError, ValueError, IndexError) as error:
+            raise Malformed("the PDF's page tree could not be read") from error

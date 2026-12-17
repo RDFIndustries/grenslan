@@ -81,6 +81,30 @@ def _parse(format: str, body: bytes, media_type: str, builder: DocumentBuilder, 
         extract_text(text, builder)
 
 
+def _requested_pages(header: dict[str, object], max_items: int) -> list[int] | None:
+    pages = header.get("pages")
+    if not isinstance(pages, list) or not 0 < len(pages) <= max_items:
+        return None
+    if not all(isinstance(page, int) and not isinstance(page, bool) and page >= 1 for page in pages):
+        return None
+    return pages
+
+
+def _paged(header: dict[str, object], body: bytes, max_items: int, max_output: int) -> dict[str, object]:
+    """The requested pages of a PDF, read by the requested method."""
+    from grenslan.extraction.pdf import parse_pdf
+
+    pages = _requested_pages(header, max_items)
+    if pages is None:
+        return _failure("malformed", "a PDF request names the pages to read, at most max_items of them")
+    method = header.get("method", "native")
+    builder = DocumentBuilder(
+        "pdf", output_bytes=max_output, max_items=max_items, page=pages[0] if len(pages) == 1 else None
+    )
+    parse_pdf(body, pages, builder, method=str(method), max_expansion=_bounded_int(header, "max_expansion", 64 << 20))
+    return builder.reply()
+
+
 def _document(header: dict[str, object], body: bytes) -> dict[str, object]:
     media_type = header.get("media_type")
     media_type = media_type if isinstance(media_type, str) else ""
@@ -88,6 +112,8 @@ def _document(header: dict[str, object], body: bytes) -> dict[str, object]:
     max_depth = _bounded_int(header, "max_recursion", 1000)
     max_output = _bounded_int(header, "max_output", 1 << 20)
     requested = header.get("format")
+    if "pages" in header and (requested == "pdf" or (requested is None and detect(body, media_type).binary == "pdf")):
+        return _paged(header, body, max_items, max_output)
     if requested is not None and requested not in FORMATS:
         return unsupported("the requested format is not one this worker processes")
     detection = detect(body, media_type)

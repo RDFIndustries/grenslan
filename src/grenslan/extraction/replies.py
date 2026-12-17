@@ -142,6 +142,15 @@ class DocTable:
 
 
 @dataclass(frozen=True, slots=True)
+class PageFailure:
+    """A page the worker was asked for and did not read, and why; the other pages were read."""
+
+    page: int
+    code: FailureCode
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
 class Document:
     """What the worker found in a capture: its format, metadata, blocks in order, links, nodes and columns."""
 
@@ -158,6 +167,7 @@ class Document:
     tables: tuple[DocTable, ...] = ()
     page: int | None = None
     """The one-based page this document holds, when it is one page of a paged format."""
+    page_failures: tuple[PageFailure, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,6 +302,13 @@ _OK: dict[str, Any] = _closed(
         },
         "truncated": {"type": "boolean"},
         "listing_truncated": {"type": "boolean"},
+        "page_failures": {
+            "type": "array",
+            "items": _closed(
+                {"page": _PAGE, "code": {"enum": list(FAILURE_CODES)}, "message": _text(MESSAGE_CHARS)},
+                ["page", "code", "message"],
+            ),
+        },
     },
     [
         "protocol",
@@ -425,7 +442,8 @@ def _too_many_items(value: object, max_items: int) -> bool:
     if isinstance(blocks, list) and len(blocks) > MAX_BLOCKS:
         return True
     if any(
-        isinstance(value.get(name), list) and len(value[name]) > max_items for name in ("links", "nodes", "columns")
+        isinstance(value.get(name), list) and len(value[name]) > max_items
+        for name in ("links", "nodes", "columns", "page_failures")
     ):
         return True
     tables = value.get("tables")
@@ -537,6 +555,11 @@ def document_bytes(document: Document) -> bytes:
     }
     if document.page is not None:
         value["page"] = document.page
+    if document.page_failures:
+        value["page_failures"] = [
+            {"page": failure.page, "code": failure.code, "message": failure.message}
+            for failure in document.page_failures
+        ]
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
@@ -685,5 +708,9 @@ def _checked(raw: bytes, max_items: int) -> tuple[Document | Inspected | Detecte
             for item in value["tables"]
         ),
         page=value.get("page"),
+        page_failures=tuple(
+            PageFailure(item["page"], cast(FailureCode, item["code"]), item["message"])
+            for item in value.get("page_failures", ())
+        ),
     )
     return document, value
