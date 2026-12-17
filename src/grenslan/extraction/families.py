@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from grenslan import __version__
+from grenslan.extraction.pdf import sections_of
 from grenslan.extraction.replies import HostFailure, Inspected
 from grenslan.extraction.running import (
     HOST_FAILURES,
@@ -52,10 +53,13 @@ from grenslan.providers.contract import (
     Inspection,
     Issue,
     LifecycleContext,
+    Locator,
     Metadata,
     ProviderDescription,
     ProviderExecutionContext,
     ProviderResult,
+    Region,
+    StructureNode,
 )
 from grenslan.providers.registry import Implementation, InstanceSettings
 
@@ -118,6 +122,29 @@ OFFICE = Family(
 )
 FAMILIES = (PDF, IMAGE, OFFICE)
 _REPAIRED = "The content was damaged and repaired as it was opened; what is reported is what could be recovered."
+_LISTING_CUT = "The document has more pages or outline entries than the processing item limit; the rest are not listed."
+
+
+def _structure(found: Inspected) -> tuple[StructureNode, ...]:
+    """Each listed page with its size and kind, then each outline entry as a section with its page range."""
+    pages = tuple(
+        StructureNode(
+            type="page",
+            locator=Locator(type="page", page=fact.page, region=Region("points", 0, 0, fact.width, fact.height)),
+            label=fact.kind,
+        )
+        for fact in found.pages_detail
+    )
+    sections = tuple(
+        StructureNode(
+            type="section",
+            locator=Locator(type="section", section=section, page=first),
+            label=title,
+            count=last - first + 1,
+        )
+        for section, title, first, last in sections_of(found.outline, found.counts.get("pages", 0))
+    )
+    return pages + sections
 
 
 def _inspection(found: Inspected) -> Inspection:
@@ -144,9 +171,16 @@ def _inspection(found: Inspected) -> Inspection:
     return Inspection(
         detected_format=found.format,  # type: ignore[arg-type]
         metadata=metadata,
-        coverage=Coverage(complete=False, description=_REPAIRED) if found.repaired else Coverage(complete=True),
+        coverage=_coverage(found),
+        structure=_structure(found),
         image=image,
     )
+
+
+def _coverage(found: Inspected) -> Coverage:
+    notes = (_REPAIRED if found.repaired else None, _LISTING_CUT if found.listing_truncated else None)
+    description = " ".join(note for note in notes if note)
+    return Coverage(complete=not description, description=description or None)
 
 
 class InspectingProvider:

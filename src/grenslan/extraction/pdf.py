@@ -61,8 +61,58 @@ def _pages(document: Any) -> int:
     return pages
 
 
-def inspect_pdf(body: bytes) -> dict[str, object]:
-    """The facts of an inspection reply for a PDF; raises ``LimitExceeded``, ``Malformed`` or ``Unsupported``."""
+def _page_facts(document: Any, pages: int, max_items: int) -> list[dict[str, object]]:
+    facts: list[dict[str, object]] = []
+    for number in range(1, min(pages, max_items) + 1):
+        page = document[number - 1]
+        text = page.get_text("text")
+        facts.append(
+            {
+                "page": number,
+                "width": round(float(page.rect.width), 2),
+                "height": round(float(page.rect.height), 2),
+                "kind": page_kind(page),
+                "text_chars": sum(1 for character in text if not character.isspace()),
+            }
+        )
+    return facts
+
+
+def _outline(document: Any, pages: int, max_items: int) -> tuple[list[dict[str, object]], bool]:
+    """The outline's entries that point at a page, in order, at most ``max_items``; and whether more were left."""
+    entries: list[dict[str, object]] = []
+    for level, title, page in document.get_toc(simple=True):
+        if not 1 <= page <= pages or not 1 <= level <= 64 or not (label := _text(title)):
+            continue
+        if len(entries) == max_items:
+            return entries, True
+        entries.append({"level": level, "title": label, "page": page})
+    return entries, False
+
+
+def sections_of(outline: Sequence[Any], page_count: int) -> tuple[tuple[str, str, int, int], ...]:
+    """Each outline entry as a section: its id ("1", "2", ... in outline order), title, first and last page.
+
+    A section runs to the page on which the next entry of the same or a higher level begins, since that entry
+    may begin partway down the page, or to the document's last page.
+    """
+    sections = []
+    for index, entry in enumerate(outline):
+        last = page_count
+        for following in outline[index + 1 :]:
+            if following.level <= entry.level:
+                last = max(entry.page, following.page)
+                break
+        sections.append((str(index + 1), entry.title, entry.page, last))
+    return tuple(sections)
+
+
+def inspect_pdf(body: bytes, max_items: int = 1000) -> dict[str, object]:
+    """The facts of an inspection reply for a PDF; raises ``LimitExceeded``, ``Malformed`` or ``Unsupported``.
+
+    Page facts and outline entries are listed up to ``max_items`` each, ``listing_truncated`` saying when more
+    were left out.
+    """
     import pymupdf  # only PDF requests pay for importing MuPDF
     from pymupdf import mupdf
 
@@ -80,6 +130,8 @@ def inspect_pdf(body: bytes) -> dict[str, object]:
             source = document.metadata or {}
             language = _language(document)
             repaired = bool(document.is_repaired)
+            facts = _page_facts(document, pages, max_items)
+            outline, outline_cut = _outline(document, pages, max_items)
         except (mupdf.FzErrorLimit, mupdf.FzErrorSystem) as error:
             raise LimitExceeded("the PDF needs more memory or nesting than the limits allow") from error
         except (mupdf.FzErrorBase, RuntimeError, ValueError, IndexError) as error:
@@ -100,6 +152,9 @@ def inspect_pdf(body: bytes) -> dict[str, object]:
             "image": None,
             "encrypted": bool(document.is_encrypted),
             "repaired": repaired,
+            "pages": facts,
+            "outline": outline,
+            "listing_truncated": outline_cut or pages > len(facts),
         }
 
 

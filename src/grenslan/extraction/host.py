@@ -145,7 +145,7 @@ def _inspection(header: dict[str, object], body: bytes) -> tuple[dict[str, objec
     if kind == "pdf":
         from grenslan.extraction.pdf import inspect_pdf
 
-        facts = inspect_pdf(body)
+        facts = inspect_pdf(body, max_items)
     elif kind in ("png", "jpeg", "gif", "tiff", "webp"):
         from grenslan.extraction.image import inspect_image
 

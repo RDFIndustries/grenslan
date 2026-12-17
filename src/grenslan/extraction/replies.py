@@ -187,6 +187,27 @@ class Detected:
 
 
 @dataclass(frozen=True, slots=True)
+class PageFact:
+    """One page of an inspected PDF: its size in points, its kind and how much text its text layer has."""
+
+    page: int
+    width: float
+    height: float
+    kind: str
+    """``native``, ``scanned`` or ``mixed`` (``grenslan.extraction.pdf.page_kind``)."""
+    text_chars: int
+
+
+@dataclass(frozen=True, slots=True)
+class OutlineEntry:
+    """One entry of a PDF's outline: its nesting level from 1, its title and the page it points to."""
+
+    level: int
+    title: str
+    page: int
+
+
+@dataclass(frozen=True, slots=True)
 class Inspected:
     """What a worker found inspecting binary content, without extracting it."""
 
@@ -198,6 +219,10 @@ class Inspected:
     repaired: bool = False
     """The parser had to repair the content to read it, so what it reports may be incomplete."""
     attachments: tuple[Attachment, ...] = ()
+    pages_detail: tuple[PageFact, ...] = ()
+    outline: tuple[OutlineEntry, ...] = ()
+    listing_truncated: bool = False
+    """Whether the page facts or outline stopped at the item limit."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -349,6 +374,31 @@ _INSPECTED: dict[str, Any] = _closed(
         },
         "encrypted": {"type": "boolean"},
         "repaired": {"type": "boolean"},
+        "pages": {
+            "type": "array",
+            "items": _closed(
+                {
+                    "page": _PAGE,
+                    "width": {"type": "number", "exclusiveMinimum": 0, "maximum": 1 << 20},
+                    "height": {"type": "number", "exclusiveMinimum": 0, "maximum": 1 << 20},
+                    "kind": {"enum": ["native", "scanned", "mixed"]},
+                    "text_chars": {"type": "integer", "minimum": 0, "maximum": 1 << 31},
+                },
+                ["page", "width", "height", "kind", "text_chars"],
+            ),
+        },
+        "outline": {
+            "type": "array",
+            "items": _closed(
+                {
+                    "level": {"type": "integer", "minimum": 1, "maximum": 64},
+                    "title": _text(METADATA_CHARS),
+                    "page": _PAGE,
+                },
+                ["level", "title", "page"],
+            ),
+        },
+        "listing_truncated": {"type": "boolean"},
         "attachments": {
             "type": "array",
             "maxItems": MAX_ATTACHMENTS,
@@ -443,7 +493,7 @@ def _too_many_items(value: object, max_items: int) -> bool:
         return True
     if any(
         isinstance(value.get(name), list) and len(value[name]) > max_items
-        for name in ("links", "nodes", "columns", "page_failures")
+        for name in ("links", "nodes", "columns", "page_failures", "pages", "outline")
     ):
         return True
     tables = value.get("tables")
@@ -679,6 +729,9 @@ def _checked(raw: bytes, max_items: int) -> tuple[Document | Inspected | Detecte
             image=dict(value["image"]) if value["image"] is not None else None,
             encrypted=value["encrypted"],
             repaired=value["repaired"],
+            pages_detail=tuple(PageFact(**item) for item in value.get("pages", ())),
+            outline=tuple(OutlineEntry(**item) for item in value.get("outline", ())),
+            listing_truncated=value.get("listing_truncated", False),
         )
         return inspected, value
     if problem := _block_problem(value["blocks"], value["links"]):
