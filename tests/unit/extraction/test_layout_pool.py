@@ -1,0 +1,209 @@
+"""The ``layout`` profile's pool and fork server, run confined with a stand-in converter (D-G05, D-G08)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from grenslan.extraction.layout_models import verify
+from grenslan.extraction.layout_pool import LayoutPool, LayoutSettings, layout_settings
+from grenslan.extraction.replies import Document, HostFailure, parse_frame
+from grenslan.extraction.worker import ExtractionFailed, ExtractionUnavailable, WorkerLimits
+from grenslan.workers.confine import NAMESPACE_UNAVAILABLE
+
+ROOT = Path(__file__).parents[3]
+MODELS = ROOT / ".cache" / "grenslan-models"
+SUPPORT = str(ROOT / "tests" / "support")
+LIMITS = WorkerLimits(
+    memory_bytes=1 << 30,
+    cpu_seconds=20,
+    output_bytes=1 << 20,
+    input_bytes=1 << 20,
+    recursion=100,
+    items=1000,
+)
+
+
+class Never:
+    def requested(self) -> bool:
+        return False
+
+    async def wait(self) -> None:
+        await asyncio.Event().wait()
+
+
+class Soon(Never):
+    def __init__(self, seconds: float) -> None:
+        self._seconds = seconds
+
+    async def wait(self) -> None:
+        await asyncio.sleep(self._seconds)
+
+
+@pytest.fixture(autouse=True)
+def namespaces_available() -> None:
+    probe = [sys.executable, "-m", "grenslan.workers.confine", "--private-root", "--probe"]
+    if subprocess.run(probe, capture_output=True, check=False).returncode == NAMESPACE_UNAVAILABLE:  # noqa: S603
+        pytest.skip("BLOCKED: mount and PID namespaces unavailable here")
+
+
+@pytest.fixture(scope="module")
+def models() -> str:
+    if not MODELS.is_dir() or verify(MODELS):
+        pytest.skip("the pinned models are not fetched: scripts/fetch_layout_models.py .cache/grenslan-models")
+    return str(MODELS)
+
+
+def pool(models: str, **settings: Any) -> LayoutPool:
+    return LayoutPool(
+        LayoutSettings(models_path=models, **settings),
+        LIMITS,
+        template_module="layout_standin",
+        python_path=[SUPPORT],
+        first_backoff=0.05,
+    )
+
+
+async def converted(
+    target: LayoutPool, *, owner: str = "", deadline: float = 60, cancellation: Never | None = None, **header: object
+) -> Document | HostFailure:
+    frame = await target.convert(
+        b"text",
+        {"pages": [1], "max_items": 100, **header},
+        deadline_monotonic=time.monotonic() + deadline,
+        cancellation=cancellation or Never(),
+        owner=owner,
+    )
+    found = parse_frame(frame, max_items=100)
+    assert isinstance(found, Document | HostFailure), found
+    return found
+
+
+def facts(found: Document | HostFailure) -> dict[str, Any]:
+    assert isinstance(found, Document), found
+    return dict(json.loads(found.metadata["title"]))
+
+
+async def test_the_template_never_converts(models: str) -> None:
+    target = pool(models)
+    try:
+        first, second = facts(await converted(target)), facts(await converted(target))
+        assert target.template_pid is not None
+        assert target.template_pid not in (first["pid"], second["pid"])
+        assert first["pid"] != second["pid"]
+        assert first["token"] == second["token"]
+    finally:
+        await target.close()
+
+
+@pytest.mark.gate("D-G08")
+async def test_children_are_undumpable_and_limited(models: str) -> None:
+    target = pool(models)
+    try:
+        found = facts(await converted(target))
+        assert found["dumpable"] == 0
+        assert found["data_limit"] == LIMITS.memory_bytes
+        assert found["cpu_limit"] == LIMITS.cpu_seconds
+    finally:
+        await target.close()
+
+
+@pytest.mark.gate("D-G08")
+async def test_a_child_memory_blowup_fails_one_request(models: str) -> None:
+    target = pool(models)
+    try:
+        failed = await converted(target, action="blowup")
+        assert isinstance(failed, HostFailure)
+        assert failed.code == "limit"
+        assert facts(await converted(target))["dumpable"] == 0
+    finally:
+        await target.close()
+
+
+async def test_a_crashed_child_fails_one_request(models: str) -> None:
+    target = pool(models)
+    try:
+        with pytest.raises(ExtractionFailed) as raised:
+            await converted(target, action="crash")
+        assert raised.value.code == "crashed"
+        facts(await converted(target))
+    finally:
+        await target.close()
+
+
+async def test_a_crashed_template_is_restarted(models: str) -> None:
+    target = pool(models)
+    try:
+        before = facts(await converted(target))["token"]
+        with pytest.raises(ExtractionUnavailable):
+            await converted(target, action="kill-template")
+        after = facts(await converted(target))["token"]
+        assert after != before
+    finally:
+        await target.close()
+
+
+async def test_concurrent_requests_fork_separate_children(models: str) -> None:
+    target = pool(models)
+    try:
+        await converted(target)
+        started = time.monotonic()
+        found = await asyncio.gather(*(converted(target, action="sleep", seconds=1) for _ in range(3)))
+        elapsed = time.monotonic() - started
+        assert len({facts(item)["pid"] for item in found}) == 3
+        assert elapsed < 2.5
+    finally:
+        await target.close()
+
+
+async def test_a_conversion_past_its_deadline_is_ended(models: str) -> None:
+    target = pool(models)
+    try:
+        await converted(target)
+        with pytest.raises(ExtractionFailed) as raised:
+            await converted(target, action="sleep", seconds=30, deadline=1)
+        assert raised.value.code == "timeout"
+        with pytest.raises(ExtractionFailed) as cancelled:
+            await converted(target, action="sleep", seconds=30, cancellation=Soon(0.5))
+        assert cancelled.value.code == "cancelled"
+        facts(await converted(target))
+    finally:
+        await target.close()
+
+
+async def test_missing_models_make_the_profile_unavailable(tmp_path: Path) -> None:
+    target = LayoutPool(LayoutSettings(models_path=str(tmp_path)), LIMITS)
+    try:
+        with pytest.raises(ExtractionUnavailable) as raised:
+            await target.convert(b"x", {"pages": [1]}, deadline_monotonic=time.monotonic() + 30, cancellation=Never())
+        assert "the file is missing" in str(raised.value)
+    finally:
+        await target.close()
+
+
+async def test_gpu_mode_serves_one_owner_at_a_time(models: str) -> None:
+    target = pool(models, device="cuda", recycle_after=3)
+    try:
+        first = facts(await converted(target, owner="app/alice"))
+        again = facts(await converted(target, owner="app/alice"))
+        assert first["token"] == again["token"]
+        assert first["pid"] == again["pid"] == target.template_pid
+        other = facts(await converted(target, owner="app/bob"))
+        assert other["token"] != first["token"]
+        tokens = [facts(await converted(target, owner="app/bob"))["token"] for _ in range(3)]
+        assert tokens[:2] == [other["token"]] * 2
+        assert tokens[2] != other["token"]
+    finally:
+        await target.close()
+
+
+def test_layout_settings_take_only_their_own_keys() -> None:
+    settings = layout_settings({"device": "cpu", "recycle_after": 5, "models_path": "/opt/m"})
+    assert settings == LayoutSettings(device="cpu", recycle_after=5, models_path="/opt/m")
