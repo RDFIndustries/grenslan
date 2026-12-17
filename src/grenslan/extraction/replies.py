@@ -17,7 +17,6 @@ object, as a stored document is checked.
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass, replace
 from typing import Any, Literal, cast
 
@@ -42,11 +41,14 @@ from grenslan.extraction.protocol import (
     MESSAGE_CHARS,
     METADATA_CHARS,
     METADATA_FIELDS,
+    METADATA_VALUE_CHARS,
     NAME_CHARS,
     NODE_TYPES,
+    ORIENTATION_NAMES,
     PAGED_FORMATS,
     PATH_CHARS,
     PROTOCOL_VERSION,
+    UNSAFE_TEXT,
     FailureCode,
     ProtocolViolation,
     split_reply,
@@ -57,11 +59,8 @@ from grenslan.search.urls import MAX_URL_CHARS
 # for a block's region, and its tables three deeper, for a table's cells, each cell and its region
 # (``_shape_within``).
 MAX_DEPTH = 3
-_DEEPER = {"blocks": 1, "tables": 3, "attachments": 1, "oversized": 1}
-# C0 and C1 controls other than tab and newline, unpaired surrogates (which
-# cannot be encoded again), and the bidirectional overrides and isolates that
-# can make displayed text differ from its content.
-_UNSAFE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff\u202a-\u202e\u2066-\u2069]")
+_DEEPER = {"image": 1, "blocks": 1, "tables": 3, "attachments": 1, "oversized": 1}
+_UNSAFE = UNSAFE_TEXT
 _PATH_KINDS = frozenset({"value", "element", "attribute"})
 
 
@@ -422,6 +421,17 @@ _INSPECTED: dict[str, Any] = _closed(
                         "mode": {**_text(32), "minLength": 1},
                         "dpi_x": {"type": "number", "exclusiveMinimum": 0, "maximum": 1 << 20},
                         "dpi_y": {"type": "number", "exclusiveMinimum": 0, "maximum": 1 << 20},
+                        "color_space": {**_text(32), "minLength": 1},
+                        "transparency": {"type": "boolean"},
+                        "orientation": {"enum": list(ORIENTATION_NAMES)},
+                        "metadata": {
+                            "type": "array",
+                            "items": _closed(
+                                {"name": {**_text(128), "minLength": 1}, "value": _text(METADATA_VALUE_CHARS)},
+                                ["name", "value"],
+                            ),
+                        },
+                        "metadata_truncated": {"type": "boolean"},
                     },
                     ["width", "height", "mode"],
                 ),

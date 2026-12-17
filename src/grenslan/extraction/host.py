@@ -295,7 +295,7 @@ def _inspection(header: dict[str, object], body: bytes) -> tuple[dict[str, objec
     elif kind in ("png", "jpeg", "gif", "tiff", "webp"):
         from grenslan.extraction.image import inspect_image
 
-        facts = inspect_image(body, _bounded_int(header, "max_pixels", 50_000_000))
+        facts = inspect_image(body, _bounded_int(header, "max_pixels", 50_000_000), max_items)
     elif kind == "zip":
         from grenslan.extraction.office import check_archive, inspect_office
         from grenslan.extraction.ooxml import office_format

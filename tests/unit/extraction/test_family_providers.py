@@ -168,6 +168,31 @@ async def test_image_inspection_maps_image_facts(monkeypatch: pytest.MonkeyPatch
     )
 
 
+async def test_image_inspection_fills_orientation_transparency_and_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    facts = {
+        "width": 40,
+        "height": 30,
+        "mode": "RGBA",
+        "color_space": "rgba",
+        "transparency": True,
+        "orientation": "rotate-90",
+        "metadata": [{"name": "Orientation", "value": "6"}, {"name": "GPSLatitudeRef", "value": "N"}],
+        "metadata_truncated": False,
+    }
+    answering(monkeypatch, Inspected("jpeg", {}, {"frames": 1}, facts, False))
+    result = await create("image").inspect(request(media_type="image/jpeg"), execution())
+    assert result.value is not None
+    assert result.value.image == ImageInfo(
+        width=40,
+        height=30,
+        color_space="rgba",
+        transparency=True,
+        orientation="rotate-90",
+        frame_count=1,
+        embedded_metadata=(("Orientation", "6"), ("GPSLatitudeRef", "N")),
+    )
+
+
 async def test_office_inspection_maps_counts(monkeypatch: pytest.MonkeyPatch) -> None:
     answering(monkeypatch, Inspected("xlsx", {"title": "Budget"}, {"sheets": 2}, None, False))
     result = await create("office").inspect(request(), execution())

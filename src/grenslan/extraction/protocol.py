@@ -17,6 +17,7 @@ imports it on every start.
 from __future__ import annotations
 
 import json
+import re
 import struct
 from collections.abc import Mapping, Sequence
 from typing import BinaryIO, Literal
@@ -37,6 +38,16 @@ PAGED_FORMATS = ("pdf",)
 BINARY_FORMATS = ("pdf", "docx", "xlsx", "pptx", "png", "jpeg", "webp", "tiff", "gif", "svg")
 OPERATIONS = ("parse", "inspect", "detect", "render", "media", "check", "ocr")
 COUNTS = ("pages", "sheets", "slides", "frames")
+ORIENTATION_NAMES = (
+    "normal", "mirror-horizontal", "rotate-180", "mirror-vertical",
+    "transpose", "rotate-90", "transverse", "rotate-270",
+)  # fmt: skip
+"""EXIF orientations 1 to 8 by name: how a viewer turns an image's stored pixels into the displayed image."""
+METADATA_VALUE_CHARS = 1024
+UNSAFE_TEXT = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff\u202a-\u202e\u2066-\u2069]")
+"""Characters no reply string may hold: C0 and C1 controls other than tab and newline, unpaired surrogates, and the
+bidirectional overrides and isolates that can make displayed text differ from its content."""
+"""The longest embedded metadata value an inspection reports; longer values are cut."""
 ATTACHMENT_MEDIA_TYPES = ("image/png", "image/jpeg", "image/webp", "image/tiff", "image/gif")
 MAX_ATTACHMENTS = 64
 NAME_CHARS = 128

@@ -23,7 +23,7 @@ import asyncio
 import importlib.metadata
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from grenslan import __version__
 from grenslan.extraction.pdf import sections_of
@@ -196,7 +196,13 @@ def _inspection(found: Inspected) -> Inspection:
         image = ImageInfo(
             width=int(facts["width"]),  # type: ignore[call-overload]
             height=int(facts["height"]),  # type: ignore[call-overload]
-            color_space=str(facts["mode"]),
+            color_space=str(facts.get("color_space", facts["mode"])),
+            transparency=bool(facts["transparency"]) if "transparency" in facts else None,
+            orientation=str(facts["orientation"]) if "orientation" in facts else None,
+            embedded_metadata=tuple(
+                (str(item["name"]), str(item["value"]))
+                for item in cast(list[dict[str, str]], facts.get("metadata", []))
+            ),
             dpi_x=float(facts["dpi_x"]) if "dpi_x" in facts else None,  # type: ignore[arg-type]
             dpi_y=float(facts["dpi_y"]) if "dpi_y" in facts else None,  # type: ignore[arg-type]
             frame_count=found.counts.get("frames"),
