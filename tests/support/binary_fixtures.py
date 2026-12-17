@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import io
 import zipfile
+from collections.abc import Callable
+from typing import Any
 
 import docx
 import openpyxl
 import pptx
 import pymupdf
+from docx.oxml import parse_xml
 from PIL import Image
 
 
@@ -193,4 +196,140 @@ def multipage_tiff(pages: int = 3) -> bytes:
     buffer = io.BytesIO()
     images = [Image.new("RGB", (64, 48), (index * 50, 0, 0)) for index in range(pages)]
     images[0].save(buffer, "TIFF", save_all=True, append_images=images[1:])
+    return buffer.getvalue()
+
+
+_W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+
+def patch_zip(package: bytes, edits: dict[str, Callable[[bytes], bytes]], added: dict[str, bytes]) -> bytes:
+    """``package`` with each named entry passed through its edit and the ``added`` entries appended."""
+    source = zipfile.ZipFile(io.BytesIO(package))
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as output:
+        for info in source.infolist():
+            data = source.read(info)
+            if info.filename in edits:
+                data = edits[info.filename](data)
+            output.writestr(info, data)
+        for name, data in added.items():
+            output.writestr(name, data)
+    return buffer.getvalue()
+
+
+def _append(element: Any, xml: str) -> None:
+    element.append(parse_xml(xml))
+
+
+def docx_rich() -> bytes:
+    """A DOCX with a title, headings, a list, a spanning table with a nested table, a hyperlink, tracked changes,
+    a comment, a header, a footer and a footnote."""
+    document = docx.Document()
+    document.core_properties.title = "Annual plan"
+    document.add_heading("Annual plan", 0)
+    document.add_heading("Goals", 1)
+    commented = document.add_paragraph("Grow steadily.")
+    document.add_comment(commented.runs, text="Check this", author="A")
+    document.add_paragraph("First item", style="List Bullet")
+    document.add_paragraph("Second item", style="List Bullet")
+    document.add_heading("Details", 2)
+    linked = document.add_paragraph("See ")
+    _append(
+        linked._p,
+        f'<w:hyperlink xmlns:w="{_W}" xmlns:r="{_R}" r:id="rIdLink1"><w:r><w:t>the site</w:t></w:r></w:hyperlink>',
+    )
+    document.part.rels.get_or_add_ext_rel(
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink", "https://example.invalid/"
+    )
+    table = document.add_table(rows=2, cols=2)
+    top = table.cell(0, 0).merge(table.cell(0, 1))
+    top.text = "Wide"
+    table.cell(1, 0).text = "Left"
+    table.cell(1, 1).text = "Right"
+    inner = table.cell(1, 1).add_table(rows=1, cols=1)
+    inner.cell(0, 0).text = "Inner"
+    changed = document.add_paragraph()
+    _append(changed._p, f'<w:r xmlns:w="{_W}"><w:t xml:space="preserve">Kept </w:t></w:r>')
+    _append(
+        changed._p,
+        f'<w:ins xmlns:w="{_W}" w:id="91" w:author="A"><w:r><w:t xml:space="preserve">added </w:t></w:r></w:ins>',
+    )
+    _append(
+        changed._p, f'<w:del xmlns:w="{_W}" w:id="92" w:author="A"><w:r><w:delText>removed</w:delText></w:r></w:del>'
+    )
+    noted = document.add_paragraph("Noted")
+    _append(noted._p, f'<w:r xmlns:w="{_W}"><w:footnoteReference w:id="1"/></w:r>')
+    section = document.sections[0]
+    section.header.paragraphs[0].text = "Company header"
+    section.footer.paragraphs[0].text = "Page footer"
+    buffer = io.BytesIO()
+    document.save(buffer)
+    # The hyperlink's relationship id is whatever python-docx assigned; point the hyperlink at it.
+    rid = next(rel.rId for rel in document.part.rels.values() if rel.reltype.endswith("/hyperlink") and rel.is_external)
+    footnotes = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:footnotes xmlns:w="{_W}">'
+        '<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>'
+        '<w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p>'
+        '</w:footnote><w:footnote w:id="1"><w:p><w:r><w:t>A footnote.</w:t></w:r></w:p></w:footnote></w:footnotes>'
+    ).encode()
+    return patch_zip(
+        buffer.getvalue(),
+        {
+            "word/document.xml": lambda data: data.replace(b'r:id="rIdLink1"', f'r:id="{rid}"'.encode()),
+            "word/_rels/document.xml.rels": lambda data: data.replace(
+                b"</Relationships>",
+                b'<Relationship Id="rIdFoot1" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+                b'relationships/footnotes" Target="footnotes.xml"/></Relationships>',
+            ),
+            "[Content_Types].xml": lambda data: data.replace(
+                b"</Types>",
+                b'<Override PartName="/word/footnotes.xml" ContentType="application/'
+                b'vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/></Types>',
+            ),
+        },
+        {"word/footnotes.xml": footnotes},
+    )
+
+
+def with_doctype(package: bytes, part: str) -> bytes:
+    """``package`` with a document type declaration, and an entity, at the start of ``part``."""
+    declaration = b'<!DOCTYPE x [<!ENTITY e "boom">]>'
+
+    def declare(data: bytes) -> bytes:
+        if data.startswith(b"<?xml"):
+            end = data.index(b"?>") + 2
+            return data[:end] + declaration + data[end:]
+        return declaration + data
+
+    names = {info.filename for info in zipfile.ZipFile(io.BytesIO(package)).infolist()}
+    if part in names:
+        return patch_zip(package, {part: declare}, {})
+    return patch_zip(package, {}, {part: declare(b'<?xml version="1.0"?><root/>')})
+
+
+def docm_file() -> bytes:
+    """A macro-enabled DOCX: its main part's content type says so, and it carries a ``vbaProject.bin``."""
+    return patch_zip(
+        docx_file(),
+        {
+            "[Content_Types].xml": lambda data: data.replace(
+                b"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+                b"application/vnd.ms-word.document.macroEnabled.main+xml",
+            )
+        },
+        {"word/vbaProject.bin": b"\xd0\xcf\x11\xe0 not a real project"},
+    )
+
+
+def docx_nested_tables(depth: int) -> bytes:
+    """A DOCX whose table holds a table, ``depth`` tables deep."""
+    document = docx.Document()
+    table = document.add_table(rows=1, cols=1)
+    table.cell(0, 0).text = "Level 1"
+    for level in range(2, depth + 1):
+        table = table.cell(0, 0).add_table(rows=1, cols=1)
+        table.cell(0, 0).text = f"Level {level}"
+    buffer = io.BytesIO()
+    document.save(buffer)
     return buffer.getvalue()

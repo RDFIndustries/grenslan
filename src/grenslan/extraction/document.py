@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable
+from typing import cast
 
 from grenslan.extraction.protocol import (
     COLUMN_CHARS,
@@ -411,7 +412,8 @@ class DocumentBuilder:
             "links": self._links,
             "nodes": self._nodes,
             "columns": self._columns,
-            "tables": self._tables,
+            # In document order: a table nested in a cell is finished, and so listed, before the table holding it.
+            "tables": sorted(self._tables, key=lambda table: cast(int, table["block"])),
             "truncated": self.truncated,
             "listing_truncated": self.listing_truncated,
         }
