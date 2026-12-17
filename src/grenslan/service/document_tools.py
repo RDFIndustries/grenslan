@@ -211,6 +211,29 @@ def _wire_issues(items: Sequence[Mapping[str, Any]]) -> list[Issue]:
     ]
 
 
+async def acquire_original(web_open: WebOpenHandler | None, invocation: Invocation, url: str) -> str | ToolOutcome:
+    """The artifact ID of the original ``url`` was acquired as by ``web_open``'s default route, or the failed
+    outcome."""
+    if web_open is None or not web_open.receives(invocation):
+        return failed(web_open.refusal if web_open is not None else _NOT_ACQUIRED)
+    if not web_open.may_open(invocation):
+        return failed(_NOT_OPENED)
+    async with web_open.open_pages(invocation) as pages:
+        item = await pages.open(0, url)
+    retrieval = item.get("retrieval") or {}
+    artifacts = retrieval.get("artifacts", ())
+    chosen = next((a for a in artifacts if a["representation"] == "original"), None) or next(
+        (a for a in artifacts if a["representation"] == "html"), None
+    )
+    if chosen is None:
+        # Nothing the answer could name was acquired, so what was is released rather than kept unreachable.
+        pages.release([item])
+        pages.settle(None)
+        return ToolOutcome(Status.FAILED, issues=_wire_issues(item.get("issues", ())) or [_NOT_ACQUIRED])
+    pages.settle([item])
+    return str(chosen["artifact_id"])
+
+
 class DocumentOpenHandler:
     """``document_open``: a document's capture, original, detected format, metadata and sub-capabilities (TC-025).
 
@@ -242,7 +265,7 @@ class DocumentOpenHandler:
             return failed(NOT_RECEIVED)
         arguments = invocation.arguments
         if "url" in arguments:
-            acquired = await self._acquire(invocation, str(arguments["url"]))
+            acquired = await acquire_original(self._web_open, invocation, str(arguments["url"]))
             if isinstance(acquired, ToolOutcome):
                 return acquired
             artifact_id: str | None = acquired
@@ -258,28 +281,6 @@ class DocumentOpenHandler:
         if described.artifact is None or capture is None:
             return failed(described.issue or NOT_FOUND)
         return await self._opened(invocation, original_id, described.artifact, capture)
-
-    async def _acquire(self, invocation: Invocation, url: str) -> str | ToolOutcome:
-        """The artifact ID of the original ``url`` was acquired as, or the failed outcome."""
-        web_open = self._web_open
-        if web_open is None or not web_open.receives(invocation):
-            return failed(web_open.refusal if web_open is not None else _NOT_ACQUIRED)
-        if not web_open.may_open(invocation):
-            return failed(_NOT_OPENED)
-        async with web_open.open_pages(invocation) as pages:
-            item = await pages.open(0, url)
-        retrieval = item.get("retrieval") or {}
-        artifacts = retrieval.get("artifacts", ())
-        chosen = next((a for a in artifacts if a["representation"] == "original"), None) or next(
-            (a for a in artifacts if a["representation"] == "html"), None
-        )
-        if chosen is None:
-            # Nothing the answer could name was acquired, so what was is released rather than kept unreachable.
-            pages.release([item])
-            pages.settle(None)
-            return ToolOutcome(Status.FAILED, issues=_wire_issues(item.get("issues", ())) or [_NOT_ACQUIRED])
-        pages.settle([item])
-        return str(chosen["artifact_id"])
 
     async def _opened(
         self, invocation: Invocation, original_id: str, original: dict[str, Any], capture: dict[str, Any]

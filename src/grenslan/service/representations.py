@@ -1028,6 +1028,55 @@ class Derivations:
             accept,
         )
 
+    def ocr_serving(self, format: str, provider: str | None = None) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """The OCR processors, or only ``provider``, that recognize ``format``: those eligible now, then all."""
+        declaring = tuple(
+            provider_id
+            for provider_id in self._providers.declaring("ocr", _RECOGNIZE)
+            if self._declares_format(provider_id, _RECOGNIZE, format) and provider in (None, provider_id)
+        )
+        eligible = tuple(
+            provider_id for provider_id in self._providers.eligible("ocr", _RECOGNIZE) if provider_id in declaring
+        )
+        return eligible, declaring
+
+    async def svg_text(
+        self, invocation: Invocation, artifact_id: str, *, timeout: float
+    ) -> tuple[Document, dict[str, Any], str] | Issue:
+        """The text the first eligible processor that reads SVG finds in the artifact, with its public processing
+        record and its ID. Nothing is stored: the text is answered as it is read."""
+        eligible, declaring = self.serving(_CAPABILITY, "svg")
+        if not eligible:
+            if declaring:
+                return _issue("provider_unavailable", "no content processor for SVG is available", retryable=True)
+            return _issue("unsupported_capability", "no configured content processor reads SVG text")
+        provider_id = eligible[0]
+        max_output = int(self._providers.limits(provider_id)["max_output_bytes"])
+
+        def accept(result: object, staging: RequestStaging) -> tuple[Document, dict[str, Any], str] | Issue:
+            answer = self._accepted(result, provider_id, staging, max_output)
+            if isinstance(answer, Issue):
+                return answer
+            raw, record = answer
+            document = self._validated(raw, provider_id)
+            if document is None or document.format != "svg":
+                _LOGGER.warning("provider %s: an SVG's text does not validate", provider_id)
+                return _issue("internal_error", "the content processor returned an invalid result", provider_id)
+            return document, _processing(record, provider_id, self._wall()), provider_id
+
+        return await self._called(
+            invocation,
+            artifact_id,
+            provider_id,
+            "svg",
+            timeout,
+            "content processor",
+            lambda provider, resource, execution: provider.read(
+                pc.ReadRequest(content=pc.ContentRequest(resource=resource), representation="structured"), execution
+            ),
+            accept,
+        )
+
     async def recognized_frames(
         self,
         invocation: Invocation,
@@ -1042,14 +1091,7 @@ class Derivations:
     ) -> tuple[pc.OCRResult, tuple[Issue, ...], str] | Issue:
         """The text the OCR processor ``provider``, or the first serving that recognizes ``format``, reads in
         ``frames`` of the image, or in one ``region`` of each; with the processor's issues and its ID."""
-        declaring = tuple(
-            provider_id
-            for provider_id in self._providers.declaring("ocr", _RECOGNIZE)
-            if self._declares_format(provider_id, _RECOGNIZE, format) and provider in (None, provider_id)
-        )
-        eligible = tuple(
-            provider_id for provider_id in self._providers.eligible("ocr", _RECOGNIZE) if provider_id in declaring
-        )
+        eligible, declaring = self.ocr_serving(format, provider)
         if not eligible:
             if declaring:
                 return _issue("provider_unavailable", "no OCR processor for this image is available", retryable=True)
