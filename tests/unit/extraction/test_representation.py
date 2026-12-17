@@ -224,3 +224,104 @@ def test_sections_of_many_headings_are_computed_in_linear_time() -> None:
     assert time.perf_counter() - started < 1  # quadratic took minutes at this size
     assert len(representation.sections) == 40_000
     assert representation.sections[0].end == 3
+
+
+def office(format: str, *blocks: Block, tables: tuple[object, ...] = ()) -> Representation:
+    return Representation.of(Document(format, {}, blocks, (), (), (), False, tables=tables))  # type: ignore[arg-type]
+
+
+def cell(reference: str, text: str, **fields: object) -> Block:
+    values: dict[str, object] = {"sheet": "Sales", "cell": reference, "cached": True, "value_type": "text"}
+    values.update(fields)
+    return Block("cell", text, **values)  # type: ignore[arg-type]
+
+
+SHEET = office("xlsx", cell("A1", "Item"), cell("B1", "Cost"), cell("A2", "Pens"), cell("B2", "4", value_type="number"))
+
+
+def test_a_cell_block_has_a_sheet_locator() -> None:
+    assert SHEET.locator(3) == Locator(
+        type="sheet",
+        sheet="Sales",
+        cells="B2",
+        paragraph=4,
+        character_range=Range(len(SHEET.text) - 1, len(SHEET.text)),
+    )
+
+
+def test_cells_selects_a_range_of_a_sheet() -> None:
+    scope = SHEET.select(Selection(cells="A2:B2"))
+    assert texts(SHEET, scope.blocks) == ["Pens", "4"]
+    assert scope.locator == Locator(type="sheet", sheet="Sales", cells="A2:B2")
+    assert texts(SHEET, SHEET.select(Selection(sheet="Sales", cells="B1")).blocks) == ["Cost"]
+
+
+@pytest.mark.parametrize("cells", ["A:A", "1:2", "B2:A1x", "sales!A1"])
+def test_a_whole_column_range_is_refused(cells: str) -> None:
+    with pytest.raises(SelectionError):
+        SHEET.select(Selection(cells=cells))
+
+
+DECK = office(
+    "pptx",
+    Block("heading", "Plan", level=1, slide=1, object="Title 1 #2"),
+    Block("paragraph", "Body", slide=1, object="Body #3"),
+    Block("heading", "Secret", level=1, slide=2, object="Title 1 #2", hidden=True),
+    Block("paragraph", "Wrap up", slide=3, object="Body #3"),
+)
+
+
+def test_a_slide_block_has_a_slide_locator() -> None:
+    assert DECK.locator(1) == Locator(
+        type="slide", slide=1, object="Body #3", paragraph=2, character_range=Range(6, 10)
+    )
+
+
+def test_hidden_slides_are_skipped_unless_named() -> None:
+    scope = DECK.select(None)
+    assert texts(DECK, scope.blocks) == ["Plan", "Body", "Wrap up"]
+    assert scope.skipped == ("Hidden slide 2 is not read; name it in selection.slides to read it.",)
+    named = DECK.select(Selection(slides=(2,)))
+    assert texts(DECK, named.blocks) == ["Secret"]
+    assert named.skipped == ()
+    assert named.locator == Locator(type="slide", slide=2)
+
+
+def test_several_slides_are_located_by_their_offsets() -> None:
+    scope = DECK.select(Selection(slides=(1, 3)))
+    assert texts(DECK, scope.blocks) == ["Plan", "Body", "Wrap up"]
+    assert scope.locator == Locator(type="offset", character_range=Range(0, len(DECK.text)))
+
+
+def test_slides_narrow_by_paragraphs() -> None:
+    assert texts(DECK, DECK.select(Selection(slides=(1, 3), paragraphs=Range(2, 5))).blocks) == ["Body", "Wrap up"]
+
+
+def test_a_sheet_selector_is_refused_on_a_presentation() -> None:
+    with pytest.raises(SelectionError):
+        DECK.select(Selection(cells="A1"))
+
+
+REPORT = office(
+    "docx",
+    Block("heading", "Goals", level=1),
+    Block("paragraph", "Grow."),
+    Block("heading", "Risks", level=1),
+    Block("paragraph", "Few."),
+    Block("paragraph", "Page header", part="header"),
+    Block("paragraph", "A note", part="footnote"),
+    Block("paragraph", "Page footer", part="footer"),
+    Block("paragraph", "Second header", part="header"),
+)
+
+
+def test_docx_parts_are_their_own_sections() -> None:
+    assert texts(REPORT, REPORT.select(Selection(section="header")).blocks) == ["Page header", "Second header"]
+    assert REPORT.locator(5) == Locator(
+        type="paragraph", paragraph=6, section="footnote", character_range=REPORT.ranges[5]
+    )
+
+
+def test_body_sections_end_before_the_parts() -> None:
+    assert [(section.id, section.first, section.end) for section in REPORT.sections] == [("1", 0, 2), ("2", 2, 4)]
+    assert texts(REPORT, REPORT.select(Selection(heading="Risks")).blocks) == ["Risks", "Few."]

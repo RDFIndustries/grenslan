@@ -5,6 +5,13 @@ Offsets are zero-based, half-open Unicode code-point offsets into that text,
 and each block's ``paragraph`` is its one-based position (TC-051). Headings
 open sections, numbered from one in document order; a section runs to the
 next heading of the same or a higher level, so it includes its subsections.
+A DOCX's sections are those of its body; the parts read after the body
+(headers, footers, footnotes and endnotes) are each a named section of their
+own, whose id is the part's name.
+
+A presentation's blocks are located by slide and object, a sheet's by its
+cells. A block on a hidden slide or sheet is left out of a scope unless the
+selection names that slide or sheet, and the scope says what it left out.
 
 Nothing here parses content: the worker did that and the service checked its
 reply (``grenslan.extraction.replies``). Reading and finding only slice and
@@ -17,16 +24,41 @@ import re
 from dataclasses import dataclass
 
 from grenslan.extraction.detect import declared_format
-from grenslan.extraction.protocol import CONFIDENCE_METHODS
+from grenslan.extraction.protocol import CELL_RANGE, CONFIDENCE_METHODS, DOCUMENT_PARTS
 from grenslan.extraction.replies import Block, Document
 from grenslan.providers.contract import Coverage, Locator, Range, Region, Selection
 
 SEPARATOR = "\n\n"
-SECTIONED = frozenset({"html", "xhtml", "markdown"})
+SECTIONED = frozenset({"html", "xhtml", "markdown", "docx"})
 PATHED = frozenset({"json", "xml"})
 RECORDED = frozenset({"csv", "tsv"})
-# Selection fields that belong to formats this processor does not handle.
-FOREIGN = ("pages", "sheet", "cells", "slides", "region", "frames")
+_FOREIGN = ("pages", "sheet", "cells", "slides", "region", "frames")
+_OWN = {"xlsx": ("sheet", "cells"), "pptx": ("slides",)}
+
+
+def foreign_selectors(format: str) -> tuple[str, ...]:
+    """The page, sheet, cell, slide, region and frame selectors content in ``format`` has nothing for."""
+    own = _OWN.get(format, ())
+    return tuple(name for name in _FOREIGN if name not in own)
+
+
+def cell_bounds(reference: str) -> tuple[int, int, int, int]:
+    """The rows and columns, first and last, of an A1 cell or range; a SelectionError for any other form."""
+    if not CELL_RANGE.fullmatch(reference):
+        raise SelectionError("cells is an A1 cell or range, such as B2 or B2:D9")
+    corners = []
+    for corner in reference.split(":"):
+        letters = corner.rstrip("0123456789")
+        column = 0
+        for letter in letters:
+            column = column * 26 + ord(letter) - ord("A") + 1
+        corners.append((int(corner[len(letters) :]), column))
+    (top, left), (bottom, right) = corners[0], corners[-1]
+    return min(top, bottom), max(top, bottom), min(left, right), max(left, right)
+
+
+def _numbers(values: list[int]) -> str:
+    return f"{', '.join(map(str, values[:-1]))} and {values[-1]}" if len(values) > 1 else str(values[0])
 
 
 class SelectionError(Exception):
@@ -52,6 +84,8 @@ class Scope:
     start: int
     end: int
     locator: Locator
+    skipped: tuple[str, ...] = ()
+    """Notes on hidden content the selection left out, and how to read it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,12 +135,17 @@ class Representation:
             position += len(block.text) + len(SEPARATOR)
         self.ranges = tuple(ranges)
         self.text = SEPARATOR.join(block.text for block in self.blocks)
-        self.sections = _sections(self.blocks) if self.format in SECTIONED else ()
+        body = tuple(block for block in self.blocks if block.part is None)
+        self.sections = _sections(body) if self.format in SECTIONED else ()
         innermost: list[Section | None] = [None] * len(self.blocks)
         for section in self.sections:  # In document order, so a subsection overrides its parent.
             for index in range(section.first, section.end):
                 innermost[index] = section
         self._innermost = tuple(innermost)
+        self.hidden_slides = tuple(sorted({block.slide for block in self.blocks if block.hidden and block.slide}))
+        self.hidden_sheets = tuple(
+            dict.fromkeys(block.sheet for block in self.blocks if block.hidden and block.slide is None and block.sheet)
+        )
 
     @classmethod
     def of(cls, document: Document) -> Representation:
@@ -126,6 +165,16 @@ class Representation:
         if block.page is not None:
             region = Region("points", *block.region) if block.region is not None else None
             return Locator(type="page", page=block.page, region=region, paragraph=index + 1, character_range=characters)
+        if block.kind == "cell":
+            return Locator(
+                type="sheet", sheet=block.sheet, cells=block.cell, paragraph=index + 1, character_range=characters
+            )
+        if block.slide is not None:
+            return Locator(
+                type="slide", slide=block.slide, object=block.object, paragraph=index + 1, character_range=characters
+            )
+        if block.part is not None:
+            return Locator(type="paragraph", paragraph=index + 1, section=block.part, character_range=characters)
         section = self._innermost[index]
         return Locator(
             type="paragraph",
@@ -160,6 +209,8 @@ class Representation:
             raise SelectionError(f"{self.format} content has no paths to select")
         if name == "records" and self.format not in RECORDED:
             raise SelectionError(f"{self.format} content has no records to select")
+        if name == "section" and self.format == "docx" and selection.section in DOCUMENT_PARTS:
+            return tuple(index for index, block in enumerate(self.blocks) if block.part == selection.section)
         if name == "section":
             sections = [section for section in self.sections if section.id == selection.section]
         elif name == "heading":
@@ -186,16 +237,66 @@ class Representation:
             if block.record is not None and records.start <= block.record < records.end
         )
 
+    def _visible(self, selection: Selection | None) -> tuple[tuple[int, ...], tuple[str, ...]]:
+        """The blocks not hidden from ``selection``, and notes on what it leaves out."""
+        slides = set(selection.slides) if selection is not None else set()
+        sheet = selection.sheet if selection is not None else None
+        kept = tuple(
+            index
+            for index, block in enumerate(self.blocks)
+            if not block.hidden
+            or (block.slide is not None and block.slide in slides)
+            or (block.slide is None and block.sheet is not None and block.sheet == sheet)
+        )
+        notes = []
+        left_slides = [number for number in self.hidden_slides if number not in slides]
+        if left_slides:
+            plural = len(left_slides) > 1
+            notes.append(
+                f"Hidden slide{'s' if plural else ''} {_numbers(left_slides)} {'are' if plural else 'is'} not read; "
+                f"name {'them' if plural else 'it'} in selection.slides to read {'them' if plural else 'it'}."
+            )
+        notes.extend(
+            f"Hidden sheet {name!r} is not read; name it in selection.sheet to read it."
+            for name in self.hidden_sheets
+            if name != sheet
+        )
+        return kept, tuple(notes)
+
+    def _office(self, selection: Selection, blocks: tuple[int, ...]) -> tuple[tuple[int, ...], Locator | None]:
+        """``blocks`` narrowed by the selection's slides or cells, and the locator that names them."""
+        if selection.slides:
+            wanted = set(selection.slides)
+            blocks = tuple(index for index in blocks if self.blocks[index].slide in wanted)
+            only = selection.slides[0] if len(wanted) == 1 else None
+            return blocks, Locator(type="slide", slide=only) if only is not None else None
+        if selection.cells is not None:
+            top, bottom, left, right = cell_bounds(selection.cells)
+            kept = []
+            for index in blocks:
+                reference = self.blocks[index].cell
+                if reference is None:
+                    continue
+                row, _, column, _ = cell_bounds(reference)
+                if top <= row <= bottom and left <= column <= right:
+                    kept.append(index)
+            sheet = next((self.blocks[index].sheet for index in kept), selection.sheet)
+            return tuple(kept), Locator(type="sheet", sheet=sheet, cells=selection.cells)
+        return blocks, None
+
     def select(self, selection: Selection | None) -> Scope:
         """The scope of ``selection``: one primary selector, optionally narrowed by ``character_range``."""
         everything = (Locator(type="whole"), 0, len(self.text))
+        visible, skipped = self._visible(selection)
         if selection is None:
-            return Scope(tuple(range(len(self.blocks))), everything[1], everything[2], everything[0])
-        foreign = [name for name in FOREIGN if getattr(selection, name) not in (None, ())]
+            return Scope(visible, everything[1], everything[2], everything[0], skipped)
+        foreign = [name for name in foreign_selectors(self.format) if getattr(selection, name) not in (None, ())]
         if foreign:
             raise SelectionError(f"{self.format} content cannot be selected by {', '.join(foreign)}")
+        narrowed, office_locator = self._office(selection, visible)
         primary = self._primary(selection)
-        blocks = tuple(range(len(self.blocks))) if primary is None else primary
+        chosen = set(primary) if primary is not None else None
+        blocks = narrowed if chosen is None else tuple(index for index in narrowed if index in chosen)
         start, end = 0, len(self.text)
         if selection.character_range is not None:
             _check_range("character_range", selection.character_range, 0)
@@ -203,13 +304,14 @@ class Representation:
             blocks = tuple(
                 index for index in blocks if self.ranges[index].start < end and self.ranges[index].end > start
             )
-        if primary is None and selection.character_range is None:
-            return Scope(blocks, *everything[1:], everything[0])
+        spanned = selection.slides and office_locator is None
+        if primary is None and selection.character_range is None and not spanned:
+            return Scope(blocks, *everything[1:], office_locator or everything[0], skipped)
         if not blocks:
-            return Scope((), 0, 0, Locator(type="offset", character_range=Range(start, start)))
+            return Scope((), 0, 0, Locator(type="offset", character_range=Range(start, start)), skipped)
         start = max(start, self.ranges[blocks[0]].start)
         end = min(end, self.ranges[blocks[-1]].end)
-        return Scope(blocks, start, end, Locator(type="offset", character_range=Range(start, end)))
+        return Scope(blocks, start, end, Locator(type="offset", character_range=Range(start, end)), skipped)
 
     def _pieces(self, scope: Scope) -> list[tuple[int, int, int]]:
         pieces = []
@@ -276,6 +378,7 @@ def coverage(scope: Scope, following: int | None, document: Document, media_type
     omitted = (Locator(type="offset", character_range=Range(following, scope.end)),) if following is not None else ()
     notes = (
         NOTHING if not scope.blocks else None,
+        *scope.skipped,
         TRUNCATED if document.truncated else None,
         mismatch(document, media_type),
     )

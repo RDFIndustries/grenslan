@@ -24,11 +24,10 @@ from typing import Any
 
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.extraction.detect import declared_format
-from grenslan.extraction.protocol import FORMATS
+from grenslan.extraction.protocol import FORMATS, OFFICE_FORMATS
 from grenslan.extraction.provider import MAX_QUERY_CHARS, PROCESSING, structure
 from grenslan.extraction.replies import DocTable
 from grenslan.extraction.representation import (
-    FOREIGN,
     NOTHING,
     PATHED,
     RECORDED,
@@ -37,6 +36,7 @@ from grenslan.extraction.representation import (
     Representation,
     Scope,
     SelectionError,
+    foreign_selectors,
     mismatch,
 )
 from grenslan.extraction.tables import TABLE_FORMATS, tables_of
@@ -340,12 +340,13 @@ def _range(value: Mapping[str, Any]) -> pc.Range:
 def scope_of(selection: Mapping[str, Any], detected_format: str) -> pc.Selection | Issue:
     """The provider-contract selection for a public ``Selection`` of content in ``detected_format``.
 
-    A selector the format has nothing for is refused with ``invalid_request`` naming it: page, slide, frame,
-    region, sheet and cell selectors on any text format, ``section`` and ``heading`` outside HTML, XHTML and
-    Markdown, ``path`` outside JSON and XML, and ``records`` outside CSV and TSV.
+    A selector the format has nothing for is refused with ``invalid_request`` naming it: page, frame and region
+    selectors on any text or Office format, slides outside PPTX, sheet and cells outside XLSX, ``section`` and
+    ``heading`` outside HTML, XHTML, Markdown and DOCX, ``path`` outside JSON and XML, and ``records`` outside
+    CSV and TSV.
     """
-    if detected_format in FORMATS:
-        refused = [name for name in FOREIGN if name in selection]
+    if detected_format in FORMATS or detected_format in OFFICE_FORMATS:
+        refused = [name for name in foreign_selectors(detected_format) if name in selection]
         refused += [name for name in ("section", "heading") if name in selection and detected_format not in SECTIONED]
         refused += ["path"] if "path" in selection and detected_format not in PATHED else []
         refused += ["records"] if "records" in selection and detected_format not in RECORDED else []

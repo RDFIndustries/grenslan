@@ -19,9 +19,9 @@ The `document_*` tools serve these columns: `document_inspect` the inspect colum
 | csv | supported | supported | supported | supported | n/a | n/a | n/a | n/a | native-text |
 | tsv | supported | supported | supported | supported | n/a | n/a | n/a | n/a | native-text |
 | pdf | supported | supported | supported | supported | supported | supported | supported | n/a | pdf |
-| docx | supported | planned (D05) | planned (D05) | planned (D05) | n/a | planned (D05) | n/a | n/a | office |
-| xlsx | supported | planned (D05) | planned (D05) | planned (D05) | n/a | n/a | n/a | n/a | office |
-| pptx | supported | planned (D05) | planned (D05) | planned (D05) | n/a | planned (D05) | n/a | n/a | office |
+| docx | supported | supported | supported | supported | n/a | supported | n/a | n/a | office |
+| xlsx | supported | supported | supported | supported | n/a | supported | n/a | n/a | office |
+| pptx | supported | supported | supported | supported | n/a | supported | n/a | n/a | office |
 | png | supported | n/a | n/a | n/a | n/a | n/a | supported | supported | image |
 | jpeg | supported | n/a | n/a | n/a | n/a | n/a | supported | supported | image |
 | webp | supported | n/a | n/a | n/a | n/a | n/a | supported | supported | image |
@@ -126,7 +126,7 @@ The libraries were already in the page cache from the test suite, so the first r
 
 ## 4. Limitations
 
-- Office content is only inspected: format, document metadata and sheet or slide counts. Its text, tables and media follow in D05. Images are inspected, transformed and recognized; an SVG's text is read. PDF pages are read, found, tabulated, rendered, recognized and have their images extracted.
+- Office content is inspected, read, found and tabulated from the file as stored, and its images are extracted; it is not rendered. Images are inspected, transformed and recognized; an SVG's text is read. PDF pages are read, found, tabulated, rendered, recognized and have their images extracted.
 - `pdf-layout`'s table model finds column spans but reads a header spanning two rows as one row, and leaves empty cells out of its grid; the reply keeps the cells as found and invents none.
 - `pdf-layout` reads each region with no text of its own twice: Docling's Tesseract pass finds it, and Tesseract reads it again at 300 dpi. A scanned page costs about twice the recognition time of one pass.
 - A page `pdf-layout` failed on is remembered in the service's memory only; after a restart, layout is tried for it again at once.

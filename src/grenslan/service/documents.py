@@ -84,17 +84,26 @@ def certainty_wire(uncertain: bool, confidence: float | None, confidence_method:
 
 
 def cell_wire(cell: pc.Cell) -> dict[str, Any]:
-    return {
+    wire: dict[str, Any] = {
         "row": cell.row,
         "column": cell.column,
         "value": cell.value,
         "value_type": cell.value_type,
-        "row_span": cell.row_span,
-        "column_span": cell.column_span,
-        "header": cell.header,
-        "uncertain": cell.uncertain,
-        "locator": locator_wire(cell.locator),
     }
+    if cell.formula is not None:
+        wire["formula"] = cell.formula
+    if cell.has_cached_value:
+        wire["cached_value"] = cell.cached_value
+    wire.update(
+        {
+            "row_span": cell.row_span,
+            "column_span": cell.column_span,
+            "header": cell.header,
+            "uncertain": cell.uncertain,
+            "locator": locator_wire(cell.locator),
+        }
+    )
+    return wire
 
 
 def table_wire(table: pc.Table, processing: Mapping[str, Any]) -> dict[str, Any]:

@@ -262,3 +262,92 @@ def test_a_records_row_cut_at_the_block_bound_is_uncertain() -> None:
     result, _ = tables_of(representation, representation.select(None), PROCESSING, 100)
     rows = {cell.row: cell.uncertain for cell in result.tables[0].cells}
     assert rows == {1: False, 2: True, 3: False}
+
+
+def sheet_representation(*blocks: object, origin: tuple[int, int] = (2, 2), merges: tuple[str, ...] = ()) -> object:
+    from grenslan.extraction.representation import Representation
+
+    table = DocTable(block=1, rows=2, columns=2, sheet=True, origin=origin, merges=merges)
+    return Representation.of(Document("xlsx", {}, tuple(blocks), (), (), (), False, tables=(table,)))  # type: ignore[arg-type]
+
+
+def sheet_cell(reference: str, text: str, **fields: object) -> object:
+    from grenslan.extraction.replies import Block
+
+    values: dict[str, object] = {"sheet": "Sales", "cell": reference, "cached": True, "value_type": "text"}
+    values.update(fields)
+    return Block("cell", text, **values)  # type: ignore[arg-type]
+
+
+def sheet_cells(representation: object) -> list[object]:
+    from grenslan.extraction.representation import Representation
+    from grenslan.extraction.tables import tables_of
+    from grenslan.providers.contract import Processing
+
+    assert isinstance(representation, Representation)
+    result, _ = tables_of(
+        representation, representation.select(None), Processing("native", "deterministic", "office"), 100
+    )
+    (table,) = result.tables
+    return list(table.cells)
+
+
+def test_a_sheet_table_takes_its_cells_from_blocks_with_absolute_references() -> None:
+    from grenslan.providers.contract import Locator
+
+    cells = sheet_cells(
+        sheet_representation(
+            sheet_cell("B2", "Item"),
+            sheet_cell("C2", "Cost"),
+            sheet_cell("B3", "Pens"),
+            sheet_cell("C3", "4", value_type="number"),
+            sheet_cell("C4", "TRUE", value_type="boolean"),
+        )
+    )
+    assert [(cell.row, cell.column, cell.value, cell.value_type) for cell in cells] == [  # type: ignore[attr-defined]
+        (1, 1, "Item", "text"),
+        (1, 2, "Cost", "text"),
+        (2, 1, "Pens", "text"),
+        (2, 2, 4, "number"),
+        (3, 2, True, "boolean"),
+    ]
+    assert cells[3].locator == Locator(type="sheet", sheet="Sales", cells="C3", paragraph=4)  # type: ignore[attr-defined]
+
+
+def test_a_sheet_table_ends_at_the_first_block_that_is_not_its_cell() -> None:
+    from grenslan.extraction.replies import Block
+
+    cells = sheet_cells(sheet_representation(sheet_cell("B2", "1.5", value_type="number"), Block("paragraph", "after")))
+    assert [(cell.value, cell.value_type) for cell in cells] == [(1.5, "number")]  # type: ignore[attr-defined]
+
+
+def test_a_merge_anchor_spans() -> None:
+    cells = sheet_cells(sheet_representation(sheet_cell("B2", "Wide"), sheet_cell("B3", "x"), merges=("B2:C2",)))
+    assert [(cell.row_span, cell.column_span) for cell in cells] == [(1, 2), (1, 1)]  # type: ignore[attr-defined]
+
+
+def test_a_formula_cell_carries_formula_and_cached_value() -> None:
+    from grenslan.service.documents import cell_wire
+
+    (cell,) = sheet_cells(sheet_representation(sheet_cell("B2", "9", value_type="number", formula="=SUM(A1:A3)")))
+    assert (cell.formula, cell.cached_value, cell.has_cached_value) == ("=SUM(A1:A3)", 9, True)  # type: ignore[attr-defined]
+    wire = cell_wire(cell)  # type: ignore[arg-type]
+    assert (wire["formula"], wire["cached_value"]) == ("=SUM(A1:A3)", 9)
+
+
+def test_a_formula_without_a_stored_value_has_no_cached_value() -> None:
+    from grenslan.service.documents import cell_wire
+
+    (cell,) = sheet_cells(sheet_representation(sheet_cell("B2", "", value_type=None, formula="=A1*2", cached=False)))
+    assert (cell.value, cell.value_type, cell.has_cached_value) == (None, "unknown", False)  # type: ignore[attr-defined]
+    wire = cell_wire(cell)  # type: ignore[arg-type]
+    assert wire["formula"] == "=A1*2"
+    assert "cached_value" not in wire
+
+
+def test_a_plain_cell_has_no_formula_on_the_wire() -> None:
+    from grenslan.service.documents import cell_wire
+
+    (cell,) = sheet_cells(sheet_representation(sheet_cell("B2", "Pens")))
+    assert "formula" not in cell_wire(cell)  # type: ignore[arg-type]
+    assert "cached_value" not in cell_wire(cell)  # type: ignore[arg-type]

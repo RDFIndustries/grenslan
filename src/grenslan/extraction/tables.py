@@ -11,6 +11,12 @@ uncertain, one where a cell holds a tab, marks its cells uncertain, as does
 every row after the last uncertain row the worker could list, and a row cut
 at the protocol's block bound.
 
+A sheet table's cells are the ``cell`` blocks from its first block on, while
+they are cells of its sheet; each is numbered from the table's origin, located
+by its absolute reference, and typed from the value the file stored. A
+formula is returned as written with that stored value, and a formula without
+one has no value. A merged range's top-left cell spans it.
+
 Cells are listed in order, from ``start``, up to ``max_items``; the index of
 the first cell left out is returned for the caller's continuation.
 """
@@ -22,11 +28,14 @@ from dataclasses import replace
 
 from grenslan.extraction.cells import typed
 from grenslan.extraction.protocol import MAX_BLOCK_CHARS
-from grenslan.extraction.replies import DocTable, TableCell
-from grenslan.extraction.representation import Representation, Scope
-from grenslan.providers.contract import Cell, Coverage, Locator, Processing, Region, Table, TableResult
+from grenslan.extraction.replies import Block, DocTable, TableCell
+from grenslan.extraction.representation import Representation, Scope, cell_bounds
+from grenslan.providers.contract import Cell, Coverage, Locator, Processing, Region, Scalar, Table, TableResult
 
-TABLE_FORMATS = ("html", "xhtml", "markdown", "csv", "tsv")
+TEXT_TABLE_FORMATS = ("html", "xhtml", "markdown", "csv", "tsv")
+"""The formats the native text processor finds tables in."""
+TABLE_FORMATS = (*TEXT_TABLE_FORMATS, "docx", "xlsx", "pptx")
+"""The formats whose stored representation holds tables."""
 _INCOMPLETE = "A table has more cells than the parser could list; the rest of that table is not described."
 _MORE = "More cells follow than max_items allows."
 
@@ -58,6 +67,52 @@ def _rows_in_scope(table: DocTable, scope: set[int]) -> set[int]:
     if rows and 1 not in rows:
         rows.add(1)
     return rows
+
+
+def _stored(block: Block) -> tuple[Scalar, str]:
+    """A cell block's stored value and its type; a formula without a stored value has neither."""
+    if block.value_type is None:
+        return None, "unknown" if block.formula else "blank"
+    if block.value_type == "number":
+        try:
+            return int(block.text), "number"
+        except ValueError:
+            return float(block.text), "number"
+    if block.value_type == "boolean":
+        return block.text == "TRUE", "boolean"
+    return block.text, block.value_type
+
+
+def _sheet_cells(representation: Representation, table: DocTable, scope: set[int]) -> Iterator[Cell]:
+    """A sheet table's cells, from the cell blocks of its sheet that start at its first block."""
+    spans = {}
+    for merge in table.merges:
+        top, bottom, left, right = cell_bounds(merge)
+        spans[(top, left)] = (bottom - top + 1, right - left + 1)
+    first = table.block - 1
+    sheet = representation.blocks[first].sheet
+    for index in range(first, len(representation.blocks)):
+        block = representation.blocks[index]
+        if block.kind != "cell" or block.sheet != sheet or block.cell is None:
+            return
+        if index not in scope:
+            continue
+        row, _, column, _ = cell_bounds(block.cell)
+        value, value_type = _stored(block)
+        rows, columns = spans.get((row, column), (1, 1))
+        cached = block.formula is not None and bool(block.cached)
+        yield Cell(
+            row=row - table.origin[0] + 1,
+            column=column - table.origin[1] + 1,
+            locator=replace(representation.locator(index), character_range=None),
+            value=value,
+            value_type=value_type,  # type: ignore[arg-type]
+            formula=block.formula,
+            cached_value=value if cached else None,
+            has_cached_value=cached,
+            row_span=rows,
+            column_span=columns,
+        )
 
 
 def _cells(representation: Representation, table: DocTable, scope: set[int]) -> Iterator[tuple[TableCell, int]]:
@@ -93,6 +148,16 @@ def _cell(representation: Representation, cell: TableCell, block: int) -> Cell:
     )
 
 
+def _table_locator(representation: Representation, table: DocTable) -> Locator:
+    """Where a table is: its first block's place, and for a sheet's table the range it covers."""
+    locator = replace(representation.locator(table.block - 1), character_range=None)
+    if not table.sheet:
+        return locator
+    row, column = table.origin
+    cells = f"{reference(row, column)}:{reference(row + table.rows - 1, column + table.columns - 1)}"
+    return replace(locator, cells=cells, paragraph=None)
+
+
 def tables_of(
     representation: Representation, scope: Scope, processing: Processing, max_items: int, start: int = 0
 ) -> tuple[TableResult, int | None]:
@@ -108,18 +173,23 @@ def tables_of(
     for table in representation.document.tables:
         listed: list[Cell] = []
         any_cell = False
-        for cell, block in _cells(representation, table, in_scope):
+        cells: Iterator[Cell] = (
+            _sheet_cells(representation, table, in_scope)
+            if table.sheet
+            else (_cell(representation, cell, block) for cell, block in _cells(representation, table, in_scope))
+        )
+        for cell in cells:
             any_cell = True
             if position >= start:
                 if len(listed) + sum(len(item.cells) for item in tables) >= max_items:
                     following = position
                     break
-                listed.append(_cell(representation, cell, block))
+                listed.append(cell)
             position += 1
         if any_cell and listed:
             tables.append(
                 Table(
-                    locator=replace(representation.locator(table.block - 1), character_range=None),
+                    locator=_table_locator(representation, table),
                     cells=tuple(listed),
                     processing=processing,
                     title=table.title,

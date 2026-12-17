@@ -47,7 +47,7 @@ from grenslan.extraction.running import (
     take_slot,
     worker_limits,
 )
-from grenslan.extraction.tables import TABLE_FORMATS, tables_of
+from grenslan.extraction.tables import TEXT_TABLE_FORMATS, tables_of
 from grenslan.extraction.worker import (
     ExtractionFailed,
     ExtractionUnavailable,
@@ -278,7 +278,7 @@ class NativeTextProvider:
             capabilities=tuple(
                 CapabilityDeclaration(
                     capability=capability,
-                    formats=TABLE_FORMATS if capability == "content.tables" else FORMATS,  # type: ignore[arg-type]
+                    formats=TEXT_TABLE_FORMATS if capability == "content.tables" else FORMATS,  # type: ignore[arg-type]
                     limitations=KNOWN_LIMITATIONS,
                 )
                 for capability in CAPABILITIES
@@ -399,12 +399,12 @@ class NativeTextProvider:
             return failed(
                 "failed", "unsupported_capability", "this processor resumes tables by selection, not continuation"
             )
-        if request.resource.format is not None and request.resource.format not in TABLE_FORMATS:
+        if request.resource.format is not None and request.resource.format not in TEXT_TABLE_FORMATS:
             return failed("failed", "unsupported_capability", _NO_TABLES)
         parsed = await self._parse(request, context)
         if isinstance(parsed, ProviderResult):
             return parsed
-        if parsed.format not in TABLE_FORMATS:
+        if parsed.format not in TEXT_TABLE_FORMATS:
             return failed("failed", "unsupported_capability", _NO_TABLES)
         representation = Representation.of(parsed)
         try:
