@@ -121,7 +121,8 @@ def test_it_declares_recognition_for_pdf(tessdata: Path) -> None:
     description = create().describe()
     assert (description.implementation_id, description.family) == ("tesseract", "ocr")
     [declaration] = description.capabilities
-    assert (declaration.capability, declaration.formats) == ("ocr.recognize", ("pdf",))
+    assert declaration.capability == "ocr.recognize"
+    assert "pdf" in declaration.formats
 
 
 async def test_ocr_blocks_are_uncertain_and_scored(tessdata: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -226,3 +227,54 @@ async def test_it_is_unavailable_without_tesseract_data(tmp_path: Path, monkeypa
     result = await create().initialize(context)
     assert result.outcome == "failed"
     assert "eng" in result.issues[0].message
+
+
+def image_request(selection: Selection | None, format: str = "png") -> OCRRequest:
+    resource = InputResource("res_1", f"image/{format}", 10, hashlib.sha256(b"").hexdigest(), format)  # type: ignore[arg-type]
+    return OCRRequest(resource, selection=selection)
+
+
+async def test_image_ocr_requires_frames(tessdata: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = answering(monkeypatch, RECOGNIZED)
+    result = await create().recognize(image_request(None), execution())
+    assert result.outcome == "failed"
+    assert result.issues[0].code == "invalid_request"
+    assert "frames" in result.issues[0].message
+    assert calls == []
+
+
+async def test_points_region_refused_for_images(tessdata: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    answering(monkeypatch, RECOGNIZED)
+    selection = Selection(frames=(1,), region=Region("points", 0.0, 0.0, 10.0, 10.0))
+    result = await create().recognize(image_request(selection), execution())
+    assert result.outcome == "failed"
+    assert result.issues[0].code == "invalid_request"
+
+
+async def test_image_frames_and_region_reach_the_worker(tessdata: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    framed = Document(
+        format="gif",
+        metadata={},
+        links=(),
+        nodes=(),
+        columns=(),
+        truncated=False,
+        blocks=(Block("paragraph", "Gate 4", page=2, region=(5.0, 6.0, 50.0, 12.0), source="ocr", confidence=0.8),),
+        notes=("a note",),
+    )
+    calls = answering(monkeypatch, framed)
+    selection = Selection(frames=(2,), region=Region("normalized", 0.0, 0.0, 0.5, 1.0))
+    result = await create().recognize(image_request(selection, "gif"), execution())
+    assert result.outcome == "completed", result.issues
+    assert result.value is not None
+    fields = calls[0]["fields"]
+    assert isinstance(fields, dict)
+    assert (fields["frames"], fields["region"]) == ([2], ["normalized", 0.0, 0.0, 0.5, 1.0])
+    [block] = result.value.blocks
+    assert block.locator == Locator(type="frame", frame=2, region=Region("pixels", 5.0, 6.0, 50.0, 12.0))
+    assert [(issue.code, issue.message) for issue in result.issues] == [("unsupported_capability", "a note")]
+
+
+def test_it_declares_recognition_for_images(tessdata: Path) -> None:
+    [declaration] = create().describe().capabilities
+    assert declaration.formats == ("pdf", "png", "jpeg", "webp", "tiff", "gif", "svg")

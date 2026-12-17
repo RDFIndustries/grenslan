@@ -31,10 +31,12 @@ from grenslan.extraction.protocol import (
     COUNTS,
     FAILURE_CODES,
     FORMATS,
+    IMAGE_FORMATS,
     LINK_TEXT_CHARS,
     MAX_ATTACHMENTS,
     MAX_BLOCK_CHARS,
     MAX_BLOCKS,
+    MAX_NOTES,
     MAX_PAGE_POINTS,
     MAX_SPAN,
     MAX_TABLE_EXTENT,
@@ -167,6 +169,8 @@ class Document:
     page: int | None = None
     """The one-based page this document holds, when it is one page of a paged format."""
     page_failures: tuple[PageFailure, ...] = ()
+    notes: tuple[str, ...] = ()
+    """What the reading could not do, such as an SVG's stylesheets it did not apply, in the worker's words."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -315,9 +319,10 @@ _OK: dict[str, Any] = _closed(
     {
         "protocol": {"const": PROTOCOL_VERSION},
         "status": {"const": "ok"},
-        "format": {"enum": [*FORMATS, *PAGED_FORMATS, "svg"]},
+        "format": {"enum": [*FORMATS, *PAGED_FORMATS, *IMAGE_FORMATS]},
         "page": _PAGE,
         "metadata": _closed({name: _text(METADATA_CHARS) for name in METADATA_FIELDS}, []),
+        "notes": {"type": "array", "maxItems": MAX_NOTES, "items": {**_text(MESSAGE_CHARS), "minLength": 1}},
         "blocks": {
             "type": "array",
             "items": _closed(
@@ -811,6 +816,8 @@ def document_bytes(document: Document) -> bytes:
     }
     if document.page is not None:
         value["page"] = document.page
+    if document.notes:
+        value["notes"] = list(document.notes)
     if document.page_failures:
         value["page_failures"] = [
             {"page": failure.page, "code": failure.code, "message": failure.message}
@@ -999,5 +1006,6 @@ def _checked(raw: bytes, max_items: int) -> tuple[Reply, Any]:
             PageFailure(item["page"], cast(FailureCode, item["code"]), item["message"])
             for item in value.get("page_failures", ())
         ),
+        notes=tuple(value.get("notes", ())),
     )
     return document, value

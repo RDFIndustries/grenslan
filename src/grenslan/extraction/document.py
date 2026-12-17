@@ -81,6 +81,7 @@ class DocumentBuilder:
         self._columns: list[str] = []
         self._tables: list[dict[str, object]] = []
         self._page_failures: list[dict[str, object]] = []
+        self.notes: list[str] = []
         self._cells = 0
         self.truncated = False
         self.listing_truncated = False
@@ -333,4 +334,6 @@ class DocumentBuilder:
             reply["page"] = self.page
         if self._page_failures:
             reply["page_failures"] = self._page_failures
+        if self.notes:
+            reply["notes"] = self.notes
         return reply

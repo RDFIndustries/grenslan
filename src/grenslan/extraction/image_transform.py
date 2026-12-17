@@ -153,11 +153,30 @@ def _open_svg(body: bytes, frame: int | None, max_pixels: int, max_items: int, m
     return _Source(image, format="svg", frame=1, frames=1, svg=facts)
 
 
-def _region(spec: Mapping[str, object], size: tuple[int, int]) -> tuple[int, int, int, int]:
-    """The crop box (left, top, right, bottom) in displayed pixels, clipped to the image."""
-    region = spec.get("region")
+def upright(image: Any, orientation: int) -> Any:
+    """``image`` turned as its EXIF ``orientation`` says, so its pixels are as they are displayed."""
+    return image.transpose(_transposes()[orientation]) if orientation != 1 else image
+
+
+def grayscale(image: Any) -> Any:
+    """``image`` as 8-bit grayscale, with any transparency composited on white."""
+    from PIL import Image
+
+    if image.mode in ("I", "F") or image.mode.startswith("I;16"):
+        return _to_eight_bit(image)
+    if _has_alpha(image):
+        rgba = image.convert("RGBA")
+        image = Image.alpha_composite(Image.new("RGBA", rgba.size, (255, 255, 255, 255)), rgba)
+    return image.convert("L")
+
+
+def crop_box(region: object, size: tuple[int, int]) -> tuple[int, int, int, int]:
+    """The box (left, top, right, bottom) a region names, in pixels of an image of ``size``, clipped to it.
+
+    ``region`` is ``[space, x, y, width, height]`` with space ``pixels`` or ``normalized``; raises
+    ``InvalidRequest`` for any other region or one wholly outside the image."""
     if not isinstance(region, list | tuple) or len(region) != 5:
-        raise InvalidRequest("a crop names its region")
+        raise InvalidRequest("a region is a space and four numbers")
     space, *values = region
     if space not in ("pixels", "normalized"):
         raise InvalidRequest("a region of an image is in pixels or normalized, not points")
@@ -256,7 +275,9 @@ def _apply(source: _Source, spec: Mapping[str, object], format: str, max_pixels:
     operation = spec.get("operation")
     lanczos = Image.Resampling.LANCZOS
     if operation == "crop":
-        left, top, right, bottom = _region(spec, image.size)
+        if spec.get("region") is None:
+            raise InvalidRequest("a crop names its region")
+        left, top, right, bottom = crop_box(spec.get("region"), image.size)
         image = image.crop((left, top, right, bottom))
         facts["region"] = [left, top, right - left, bottom - top]
     elif operation == "resize":
@@ -345,7 +366,7 @@ def transform_image(
     format = str(requested or (source.format if source.format in OUTPUT_FORMATS else "png"))
     turned = source.orientation != 1
     if turned:
-        source.image = source.image.transpose(_transposes()[source.orientation])
+        source.image = upright(source.image, source.orientation)
     image, facts = _apply(source, spec, format, max_pixels)
     image, composited = _for_format(image, format)
     data, kept, dropped = _saved(image, source, format, turned)

@@ -1,4 +1,5 @@
-"""Tesseract OCR of PDF pages and regions, run in process through ``tesserocr`` inside the parser worker.
+"""Tesseract OCR of PDF pages, images and their frames, run in process through ``tesserocr`` inside the parser
+worker.
 
 A page, or one region of it, is rasterized with PyMuPDF at up to ``OCR_DPI`` and read with Tesseract's automatic
 page segmentation (``PSM_AUTO``). That setting reads a ruled table's cells, in row order, as the ``tesseract``
@@ -7,25 +8,35 @@ lines, in its reading order, and each block's confidence is the mean of its word
 (``tesseract-word-mean``). Recognized text is never the document's own: every block is ``source="ocr"`` and
 uncertain.
 
+An image is read as it is displayed: each named frame is decoded, turned by its EXIF orientation and made
+grayscale; an SVG is drawn by MuPDF at 300 dpi (``SVG_OCR_SCALE`` of its CSS pixels) within ``max_pixels``. A
+small raster image, under 1,000 pixels on both sides, is read at twice its size. Block regions are in the
+displayed image's pixels, and each block's page is its frame.
+
 Only the language data under ``tessdata`` is read, from the read-only system directory the worker binds.
 """
 
 from __future__ import annotations
 
 import glob
+import io
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from grenslan.extraction.document import DocumentBuilder, Malformed, Unsupported
+from grenslan.extraction.document import DocumentBuilder, InvalidRequest, LimitExceeded, Malformed, Unsupported
 from grenslan.extraction.replies import Block
 
 if TYPE_CHECKING:
     from PIL import Image
 
 OCR_DPI = 300
+OCR_FRAME_WINDOW = 8
+"""The most frames of an image one OCR request reads, as for a PDF's pages."""
+SVG_OCR_SCALE = OCR_DPI / 96
+_UPSCALE_BELOW = 1000
 PSM_AUTO = 3
 TESSDATA_DIRECTORIES = ("/usr/share/tesseract-ocr/*/tessdata",)
 """Where Debian's ``tesseract-ocr-*`` packages put language data; the first directory holding every language wins."""
@@ -193,3 +204,114 @@ def recognize_pages(
                     uncertain=True,
                 ):
                     return
+
+
+@dataclass
+class _Frames:
+    """An image's frames, each made ready for Tesseract: displayed upright, grayscale, ``factor`` raster pixels
+    per displayed pixel, read at ``dpi``."""
+
+    count: int
+    displayed: tuple[int, int]
+    notes: list[str]
+    read: Any
+    dpi: int | None = None
+
+
+def _svg_frames(body: bytes, *, max_pixels: int, max_items: int, max_depth: int) -> _Frames:
+    from grenslan.extraction.image_transform import grayscale
+    from grenslan.extraction.svg import EXTERNAL_NOT_LOADED, STYLESHEETS_NOT_APPLIED, open_svg, rasterize_svg, svg_size
+
+    document, facts = open_svg(body, max_items=max_items, max_depth=max_depth)
+    with document:
+        width, height = svg_size(document)
+        raster = grayscale(rasterize_svg(document, max_pixels=max_pixels, scale=SVG_OCR_SCALE))
+    notes = [
+        note
+        for note, there in ((STYLESHEETS_NOT_APPLIED, facts.styled), (EXTERNAL_NOT_LOADED, facts.external_references))
+        if there
+    ]
+    displayed = (max(1, round(width)), max(1, round(height)))
+    return _Frames(1, displayed, notes, lambda _frame: raster, OCR_DPI)
+
+
+def _raster_frames(body: bytes, *, max_pixels: int) -> _Frames:
+    import warnings
+
+    from PIL import Image
+
+    from grenslan.extraction.image import orientation_of
+    from grenslan.extraction.image_transform import grayscale, upright
+
+    Image.MAX_IMAGE_PIXELS = max_pixels
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            image = Image.open(io.BytesIO(body), formats=["PNG", "JPEG", "WEBP", "TIFF", "GIF"])
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
+        raise LimitExceeded(f"the image has more than {max_pixels} pixels") from error
+    except (OSError, ValueError, SyntaxError) as error:
+        raise Malformed("the image could not be read") from error
+    orientation = orientation_of(image)
+    stored = image.size
+    displayed = (stored[1], stored[0]) if orientation in (5, 6, 7, 8) else stored
+    dpi = image.info.get("dpi")
+    stated = round(float(dpi[0])) if isinstance(dpi, tuple) and dpi and float(dpi[0]) >= 1 else None
+
+    def read(frame: int) -> Any:
+        try:
+            image.seek(frame - 1)
+            return grayscale(upright(image.copy(), orientation))
+        except (OSError, ValueError, SyntaxError, EOFError) as error:
+            raise Malformed(f"frame {frame} of the image could not be read") from error
+
+    return _Frames(int(getattr(image, "n_frames", 1)), displayed, [], read, stated)
+
+
+def recognize_image(
+    body: bytes,
+    format: str,
+    frames: Sequence[int],
+    region: Sequence[object] | None,
+    builder: DocumentBuilder,
+    *,
+    languages: Sequence[str],
+    tessdata: Path,
+    max_pixels: int,
+    max_items: int,
+    max_depth: int,
+) -> None:
+    """Recognize each of ``frames`` of the image in ``body``, or one ``region`` of each (``[space, x, y, width,
+    height]`` of the displayed image, in ``pixels`` or ``normalized``), into ``builder``, whose ``notes`` gain what
+    the reading could not do; raises ``InvalidRequest``, ``Malformed``, ``Unsupported`` or ``LimitExceeded``."""
+    from grenslan.extraction.image_transform import crop_box
+
+    if format == "svg":
+        source = _svg_frames(body, max_pixels=max_pixels, max_items=max_items, max_depth=max_depth)
+    else:
+        source = _raster_frames(body, max_pixels=max_pixels)
+    builder.notes.extend(source.notes)
+    for frame in frames:
+        if not 1 <= frame <= source.count:
+            raise InvalidRequest(f"the image has {source.count} frames; frame {frame} is not one of them")
+    left, top, right, bottom = crop_box(region, source.displayed) if region is not None else (0, 0, *source.displayed)
+    for frame in frames:
+        raster = source.read(frame)
+        factor = raster.width / source.displayed[0]
+        area = raster.crop((round(left * factor), round(top * factor), round(right * factor), round(bottom * factor)))
+        dpi = source.dpi or OCR_DPI
+        if max(area.size) < _UPSCALE_BELOW and area.width * area.height * 4 <= max_pixels:
+            area = area.resize((area.width * 2, area.height * 2))
+            factor, dpi = factor * 2, dpi * 2
+        words = recognize(area, languages, tessdata=tessdata, dpi=min(max(dpi, 70), 2400))
+        for block in blocks(words, scale=1 / factor, origin=(left, top)):
+            if not builder.add(
+                block.kind,
+                block.text,
+                page=frame,
+                region=block.region,
+                source="ocr",
+                confidence=block.confidence,
+                uncertain=True,
+            ):
+                return

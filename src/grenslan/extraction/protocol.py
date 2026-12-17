@@ -34,6 +34,9 @@ METADATA_FIELDS = ("title", "author", "date", "language", "site_name", "descript
 FAILURE_CODES = ("malformed", "unsupported", "limit", "invalid")
 FORMATS = ("html", "xhtml", "text", "markdown", "json", "xml", "csv", "tsv")
 PAGED_FORMATS = ("pdf",)
+IMAGE_FORMATS = ("png", "jpeg", "webp", "tiff", "gif", "svg")
+"""The image formats a worker reply names: an SVG's text, or the text recognized in an image."""
+MAX_NOTES = 8
 """Binary formats a ``parse`` reads into page documents: each block names its page and region."""
 BINARY_FORMATS = ("pdf", "docx", "xlsx", "pptx", "png", "jpeg", "webp", "tiff", "gif", "svg")
 OPERATIONS = ("parse", "inspect", "detect", "render", "media", "check", "ocr", "transform")

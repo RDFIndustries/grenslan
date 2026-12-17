@@ -142,3 +142,85 @@ def test_in_process_ocr_matches_the_tesseract_program_on_tables(tmp_path: Path) 
         for word in cell.split():
             assert (word in found) == (word in reference), word
     assert found[: len(reference)][:20] == reference[:20]
+
+
+def _drawn(text: str, size: tuple[int, int] = (800, 200), at: tuple[int, int] = (40, 70)) -> Image.Image:
+    from PIL import ImageDraw, ImageFont
+
+    image = Image.new("RGB", size, "white")
+    ImageDraw.Draw(image).text(at, text, fill="black", font=ImageFont.truetype(str(pdfs.FONT_FILE), 48))
+    return image
+
+
+def _encoded(image: Image.Image, format: str = "PNG", **params: object) -> bytes:
+    out = io.BytesIO()
+    image.save(out, format=format, **params)
+    return out.getvalue()
+
+
+def recognized_image(body: bytes, format: str, **header: object) -> Document | HostFailure:
+    fields: dict[str, object] = {"frames": [1], "max_pixels": 50_000_000, **header}
+    return recognized(body, media_type=f"image/{format}", format=format, pages=None, **fields)
+
+
+def test_image_text_is_recognized_with_pixel_regions() -> None:
+    found = recognized_image(_encoded(_drawn("Invoice 2048")), "png")
+    assert isinstance(found, Document), found
+    assert "2048" in text_of(found)
+    for block in found.blocks:
+        assert block.page == 1
+        assert block.region is not None
+        x, y, width, height = block.region
+        assert x >= 0
+        assert y >= 0
+        assert x + width <= 800
+        assert y + height <= 200
+
+
+def test_exif_rotated_image_is_read_upright() -> None:
+    stored = _drawn("Invoice 2048").transpose(Image.Transpose.ROTATE_90)
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    found = recognized_image(_encoded(stored, "JPEG", exif=exif.tobytes(), quality=95), "jpeg")
+    assert isinstance(found, Document), found
+    assert "2048" in text_of(found)
+
+
+def test_second_frame_of_tiff() -> None:
+    first, second = _drawn("Alpha page"), _drawn("Second 7311")
+    body = _encoded(first, "TIFF", save_all=True, append_images=[second])
+    found = recognized_image(body, "tiff", frames=[2])
+    assert isinstance(found, Document), found
+    assert "7311" in text_of(found)
+    assert {block.page for block in found.blocks} == {2}
+
+
+def test_normalized_region() -> None:
+    image = Image.new("RGB", (1200, 200), "white")
+    image.paste(_drawn("Left 1111", (600, 200)), (0, 0))
+    image.paste(_drawn("Right 2222", (600, 200)), (600, 0))
+    found = recognized_image(_encoded(image), "png", region=["normalized", 0.5, 0.0, 0.5, 1.0])
+    assert isinstance(found, Document), found
+    assert "2222" in text_of(found)
+    assert "1111" not in text_of(found)
+    assert all(block.region is not None and block.region[0] >= 600 for block in found.blocks)
+
+
+def test_styled_svg_ocr_has_note() -> None:
+    from grenslan.extraction.svg import STYLESHEETS_NOT_APPLIED
+
+    svg = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"><style>text{fill:black}</style>'
+        b'<rect width="400" height="100" fill="white"/>'
+        b'<text x="10" y="60" font-size="40" font-family="DejaVu Sans">Gauge 3355</text></svg>'
+    )
+    found = recognized_image(svg, "svg")
+    assert isinstance(found, Document), found
+    assert "3355" in text_of(found)
+    assert found.notes == (STYLESHEETS_NOT_APPLIED,)
+
+
+def test_a_frame_beyond_the_image_is_invalid() -> None:
+    found = recognized_image(_encoded(_drawn("x")), "png", frames=[2])
+    assert isinstance(found, HostFailure)
+    assert found.code == "invalid"

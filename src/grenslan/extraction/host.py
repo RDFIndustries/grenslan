@@ -22,6 +22,7 @@ from grenslan.extraction.detect import declared_format, decode, detect
 from grenslan.extraction.document import DocumentBuilder, InvalidRequest, LimitExceeded, Malformed, Unsupported
 from grenslan.extraction.protocol import (
     FORMATS,
+    IMAGE_FORMATS,
     MAX_ATTACHMENTS,
     OPERATIONS,
     PROTOCOL_VERSION,
@@ -130,6 +131,8 @@ def _recognizing(header: dict[str, object], body: bytes) -> dict[str, object]:
     from grenslan.extraction.ocr import recognize_pages, valid_languages
 
     max_items = _bounded_int(header, "max_items", 1000)
+    if header.get("format") in IMAGE_FORMATS:
+        return _recognizing_image(header, body, max_items)
     pages = _requested_pages(header, max_items)
     if pages is None:
         return _failure("malformed", "an OCR request names the pages to read, at most max_items of them")
@@ -137,8 +140,8 @@ def _recognizing(header: dict[str, object], body: bytes) -> dict[str, object]:
     if region is not None and len(pages) != 1:
         return _failure("malformed", "a region is recognized on exactly one page")
     languages = valid_languages(header.get("languages"))
-    tessdata = header.get("tessdata")
-    if not isinstance(tessdata, str) or not tessdata.startswith("/") or ".." in Path(tessdata).parts:
+    tessdata = _tessdata(header)
+    if tessdata is None:
         return _failure("malformed", "an OCR request names the absolute directory of Tesseract's language data")
     builder = DocumentBuilder(
         "pdf",
@@ -154,6 +157,51 @@ def _recognizing(header: dict[str, object], body: bytes) -> dict[str, object]:
         languages=languages,
         tessdata=Path(tessdata),
         max_pixels=_bounded_int(header, "max_pixels", 100_000_000),
+    )
+    return builder.reply()
+
+
+def _tessdata(header: dict[str, object]) -> str | None:
+    from pathlib import Path
+
+    tessdata = header.get("tessdata")
+    if not isinstance(tessdata, str) or not tessdata.startswith("/") or ".." in Path(tessdata).parts:
+        return None
+    return tessdata
+
+
+def _recognizing_image(header: dict[str, object], body: bytes, max_items: int) -> dict[str, object]:
+    """The text Tesseract reads in the requested frames of an image, or in one region of each."""
+    from pathlib import Path
+
+    from grenslan.extraction.ocr import OCR_FRAME_WINDOW, recognize_image, valid_languages
+
+    frames = header.get("frames")
+    if (
+        not isinstance(frames, list)
+        or not 0 < len(frames) <= OCR_FRAME_WINDOW
+        or not all(isinstance(frame, int) and not isinstance(frame, bool) and frame > 0 for frame in frames)
+    ):
+        return _failure("malformed", f"an image's OCR request names 1 to {OCR_FRAME_WINDOW} frames to read")
+    region = header.get("region")
+    if region is not None and not isinstance(region, list):
+        return _failure("malformed", "a region is a space and four numbers")
+    tessdata = _tessdata(header)
+    if tessdata is None:
+        return _failure("malformed", "an OCR request names the absolute directory of Tesseract's language data")
+    format = str(header["format"])
+    builder = DocumentBuilder(format, output_bytes=_bounded_int(header, "max_output", 1 << 20), max_items=max_items)
+    recognize_image(
+        body,
+        format,
+        frames,
+        region,
+        builder,
+        languages=valid_languages(header.get("languages")),
+        tessdata=Path(tessdata),
+        max_pixels=_bounded_int(header, "max_pixels", 100_000_000),
+        max_items=max_items,
+        max_depth=_bounded_int(header, "max_recursion", 1000),
     )
     return builder.reply()
 

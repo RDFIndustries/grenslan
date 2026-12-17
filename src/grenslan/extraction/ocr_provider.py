@@ -16,7 +16,13 @@ from pathlib import Path
 from typing import Any, cast
 
 from grenslan import __version__
-from grenslan.extraction.ocr import LANGUAGE, TESSDATA_DIRECTORIES, missing_languages, tessdata_directory
+from grenslan.extraction.ocr import (
+    LANGUAGE,
+    OCR_FRAME_WINDOW,
+    TESSDATA_DIRECTORIES,
+    missing_languages,
+    tessdata_directory,
+)
 from grenslan.extraction.protocol import CONFIDENCE_METHODS, PROTOCOL_VERSION
 from grenslan.extraction.replies import Document, HostFailure
 from grenslan.extraction.running import (
@@ -58,7 +64,7 @@ from grenslan.providers.registry import ConfigurationProblem, Implementation, In
 
 IMPLEMENTATION_ID = "tesseract"
 DEFAULT_LANGUAGES = ("eng",)
-FORMATS: tuple[Format, ...] = ("pdf",)
+FORMATS: tuple[Format, ...] = ("pdf", "png", "jpeg", "webp", "tiff", "gif", "svg")
 SUPPORTED_PLATFORMS = ("linux-x86_64", "linux-aarch64")
 SETTINGS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": False}
 MANIFEST = Path(__file__).with_name("tesseract.manifest.json")
@@ -66,8 +72,11 @@ LIMITATIONS = (
     "Recognized text is never the document's own: every block is uncertain, with Tesseract's mean word confidence.",
     "Pages are rasterized at 300 dpi, or less where a page would exceed max_pixels.",
     "Only languages installed as Tesseract language data are read; English and script detection are installed.",
-    "A region is recognized on one page, in PDF points.",
-    "Handwriting, and text in images other than PDF pages, is not recognized.",
+    "A region of a PDF is recognized on one page, in PDF points; a region of an image is in its displayed pixels "
+    "or normalized, on each frame read.",
+    "An image is read as displayed, after its EXIF orientation; at most 8 frames are read in one request.",
+    "An SVG is drawn by MuPDF for recognition, without its stylesheets.",
+    "Handwriting is not recognized.",
 )
 
 
@@ -139,12 +148,20 @@ class TesseractProvider:
         return ProviderResult(outcome="completed", value=None)
 
     def _fields(self, request: OCRRequest) -> tuple[list[int], dict[str, object]] | ProviderResult[Any]:
-        """The pages and worker fields for the request, or the failed result that explains why there are none."""
+        """The pages and worker fields for the request, or the failed result that explains why there are none.
+
+        A PDF's pages are passed as pages; an image's frames, and its region, travel in the fields."""
         if request.resource.format not in FORMATS:
-            return failed("failed", "unsupported_capability", "the tesseract provider recognizes PDF pages only")
+            return failed("failed", "unsupported_capability", "the tesseract provider recognizes PDFs and images only")
         selection = request.selection
-        if selection is None or not selection.pages:
-            return failed("failed", "invalid_request", "OCR of a PDF names the pages to recognize")
+        image = request.resource.format != "pdf"
+        if selection is None or not (selection.frames if image else selection.pages):
+            named = "an image names the frames" if image else "a PDF names the pages"
+            return failed("failed", "invalid_request", f"OCR of {named} to recognize")
+        if image and len(selection.frames) > OCR_FRAME_WINDOW:
+            return failed(
+                "failed", "invalid_request", f"OCR reads at most {OCR_FRAME_WINDOW} frames of an image at once"
+            )
         languages = request.languages or self._languages
         if not all(LANGUAGE.fullmatch(language) for language in languages):
             return failed("failed", "invalid_request", "OCR languages are Tesseract language codes, such as eng")
@@ -158,6 +175,16 @@ class TesseractProvider:
                 "failed", "invalid_request", "no one Tesseract language-data directory holds every requested language"
             )
         fields: dict[str, object] = {"languages": list(languages), "tessdata": str(tessdata)}
+        if image:
+            fields["frames"] = list(selection.frames)
+            if selection.region is not None:
+                region = selection.region
+                if region.coordinate_space not in ("pixels", "normalized"):
+                    return failed(
+                        "failed", "invalid_request", "a region of an image is in pixels or normalized, not points"
+                    )
+                fields["region"] = [region.coordinate_space, region.x, region.y, region.width, region.height]
+            return [], fields
         if selection.region is not None:
             region = selection.region
             if len(selection.pages) != 1 or region.coordinate_space != "points":
@@ -183,13 +210,13 @@ class TesseractProvider:
             try:
                 reply = await run_extraction(
                     media_type,
-                    "pdf",
+                    request.resource.format,
                     body,
                     limits=limits,
                     deadline_monotonic=context.deadline_monotonic,
                     cancellation=context.cancellation,
                     operation="ocr",
-                    pages=pages,
+                    pages=pages or None,
                     fields=fields,
                 )
             finally:
@@ -207,6 +234,12 @@ class TesseractProvider:
             OCRBlock(
                 text=block.text,
                 locator=Locator(
+                    type="frame",
+                    frame=block.page,
+                    region=Region("pixels", *block.region) if block.region is not None else None,
+                )
+                if pages == []
+                else Locator(
                     type="page",
                     page=block.page if block.page is not None else pages[0],
                     region=Region("points", *block.region) if block.region is not None else None,
@@ -228,7 +261,8 @@ class TesseractProvider:
                 else None,
             ),
         )
-        return ProviderResult(outcome="completed", value=result)
+        notes = tuple(Issue(code="unsupported_capability", message=note) for note in reply.notes)
+        return ProviderResult(outcome="completed", value=result, issues=notes)
 
 
 def create(instance: InstanceSettings) -> TesseractProvider:
