@@ -53,7 +53,7 @@ _DRAIN_BYTES = 1 << 16
 _READ_BYTES = 65536
 
 type FailureCode = Literal["timeout", "cancelled", "resource_limit", "crashed", "protocol"]
-type Operation = Literal["parse", "inspect", "detect", "render", "media", "check"]
+type Operation = Literal["parse", "inspect", "detect", "render", "media", "check", "ocr"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,8 +86,12 @@ class ExtractionFailed(Exception):
         self.code: FailureCode = code
 
 
-def confinement_arguments(limits: WorkerLimits, python_path: Sequence[str] = ()) -> list[str]:
-    """The launcher's options for a parser worker, everything before ``--``."""
+def confinement_arguments(
+    limits: WorkerLimits, python_path: Sequence[str] = (), read_only_data: Sequence[str] = ()
+) -> list[str]:
+    """The launcher's options for a parser worker, everything before ``--``; ``read_only_data`` are further
+    directories bound read-only, such as a profile's model files. The private ``/tmp`` and ``/dev/shm`` are
+    ``limits.temp_bytes`` each."""
     read_only = ["/usr"]
     read_only += [path for path in ("/lib", "/lib64") if os.path.isdir(path) and not os.path.islink(path)]
     read_only.append(sys.prefix)
@@ -97,6 +101,7 @@ def confinement_arguments(limits: WorkerLimits, python_path: Sequence[str] = ())
     if not any(package.is_relative_to(path) for path in read_only):
         read_only.append(str(package))
     read_only += [path for path in python_path if path not in read_only]
+    read_only += [path for path in read_only_data if path not in read_only]
     arguments = [
         "--private-root",
         "--rlimit-data",

@@ -4,7 +4,8 @@ Run as ``python -m grenslan.extraction.host`` inside ``grenslan.workers.confine`
 with no network, a private read-only root and CPU and memory limits
 (``grenslan.extraction.worker``). It makes itself non-dumpable before reading
 the request, and exits with the launcher's confinement-unavailable status if it
-cannot. It opens no file or socket of its own. A
+cannot. It opens no file or socket of its own, apart from Tesseract's
+language data, which it reads from the read-only system directory. A
 parser exception is answered as ``malformed`` with the exception's type only:
 no traceback, and no part of the content, reaches the service.
 """
@@ -119,6 +120,41 @@ def _region(header: dict[str, object]) -> tuple[float, float, float, float] | No
     ):
         raise Malformed("a region is four nonnegative numbers in points: x, y, width and height")
     return (float(region[0]), float(region[1]), float(region[2]), float(region[3]))
+
+
+def _recognizing(header: dict[str, object], body: bytes) -> dict[str, object]:
+    """The text Tesseract reads on the requested pages of a PDF, or in one region of a single page."""
+    from pathlib import Path
+
+    from grenslan.extraction.ocr import recognize_pages, valid_languages
+
+    max_items = _bounded_int(header, "max_items", 1000)
+    pages = _requested_pages(header, max_items)
+    if pages is None:
+        return _failure("malformed", "an OCR request names the pages to read, at most max_items of them")
+    region = _region(header)
+    if region is not None and len(pages) != 1:
+        return _failure("malformed", "a region is recognized on exactly one page")
+    languages = valid_languages(header.get("languages"))
+    tessdata = header.get("tessdata")
+    if not isinstance(tessdata, str) or not tessdata.startswith("/") or ".." in Path(tessdata).parts:
+        return _failure("malformed", "an OCR request names the absolute directory of Tesseract's language data")
+    builder = DocumentBuilder(
+        "pdf",
+        output_bytes=_bounded_int(header, "max_output", 1 << 20),
+        max_items=max_items,
+        page=pages[0] if len(pages) == 1 else None,
+    )
+    recognize_pages(
+        body,
+        pages,
+        region,
+        builder,
+        languages=languages,
+        tessdata=Path(tessdata),
+        max_pixels=_bounded_int(header, "max_pixels", 100_000_000),
+    )
+    return builder.reply()
 
 
 def _optional_bound(header: dict[str, object], name: str) -> int | None:
@@ -318,6 +354,8 @@ def handle(header: dict[str, object], body: bytes) -> tuple[dict[str, object], l
             return _embedded(header, body)
         if operation == "check":
             return _checking(header, body), []
+        if operation == "ocr":
+            return _recognizing(header, body), []
         return _document(header, body), []
     except Malformed as error:
         return _failure("malformed", str(error)), []

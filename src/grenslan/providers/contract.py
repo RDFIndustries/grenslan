@@ -1115,3 +1115,34 @@ class TableProcessor(ContentProcessor, Protocol):
     async def extract_tables(
         self, request: ContentRequest, context: ProviderExecutionContext
     ) -> ProviderResult[TableResult]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class OCRRequest:
+    resource: InputResource
+    selection: Selection | None = None
+    languages: tuple[str, ...] = ()
+    continuation: Identifier | None = None
+    allow_model_assisted: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class OCRBlock:
+    text: str
+    locator: Locator
+    reading_order: int | None = None
+    language: str | None = None
+    confidence: float | None = None
+    confidence_method: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OCRResult:
+    blocks: tuple[OCRBlock, ...]
+    processing: Processing
+    coverage: Coverage
+    continuation: Identifier | None = None
+
+
+class OCRProvider(Provider, Protocol):
+    async def recognize(self, request: OCRRequest, context: ProviderExecutionContext) -> ProviderResult[OCRResult]: ...

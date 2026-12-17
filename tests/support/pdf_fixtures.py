@@ -112,7 +112,7 @@ def table_merged() -> bytes:
     return bytes(document.tobytes())
 
 
-def _scan(text_page: pymupdf.Page, dpi: int, *, skew: float = 0.0, noise: float = 0.0, quality: int = 95) -> bytes:
+def scan_page(text_page: pymupdf.Page, dpi: int, *, skew: float = 0.0, noise: float = 0.0, quality: int = 95) -> bytes:
     """A page image as a scanner would make it: rendered, rotated, speckled, blurred and JPEG-compressed."""
     rendered = text_page.get_pixmap(dpi=dpi, colorspace="gray").tobytes("png")
     image = Image.open(io.BytesIO(rendered)).convert("L")
@@ -135,7 +135,7 @@ def _scanned_page(document: pymupdf.Document, text: str, dpi: int, **degrade: fl
     page = source.new_page()
     page.insert_textbox(pymupdf.Rect(72, 72, 520, 400), text, fontsize=14, **FONT)
     target = document.new_page(width=page.rect.width, height=page.rect.height)
-    target.insert_image(target.rect, stream=_scan(page, dpi, **degrade))  # type: ignore[arg-type]
+    target.insert_image(target.rect, stream=scan_page(page, dpi, **degrade))  # type: ignore[arg-type]
 
 
 @functools.cache
@@ -144,6 +144,18 @@ def scanned(dpi: int = 300) -> bytes:
     document = pymupdf.open()
     degrade = {} if dpi >= 300 else {"skew": 1.5, "noise": 0.003, "quality": 50}
     _scanned_page(document, SCANNED_TEXT, dpi, **degrade)
+    return bytes(document.tobytes())
+
+
+@functools.cache
+def scanned_columns() -> bytes:
+    """``native_two_column``'s first page as a 300 dpi scan."""
+    source = pymupdf.open()
+    page = source.new_page()
+    _native_columns(page, 1)
+    document = pymupdf.open()
+    target = document.new_page(width=page.rect.width, height=page.rect.height)
+    target.insert_image(target.rect, stream=scan_page(page, 300))
     return bytes(document.tobytes())
 
 

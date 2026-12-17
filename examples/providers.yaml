@@ -166,6 +166,18 @@ providers:
   #   enabled: true
   #   limits: {max_items: 10000, max_expansion_bytes: 268435456, max_concurrency: 2}
   # (and add them to routing.content: [text, pdf, image, office])
+  # OCR: Tesseract reads scanned PDF pages and regions in the same confined
+  # worker. Its languages are Debian language codes whose data is installed in
+  # the image (English by default; add others with the image's
+  # TESSERACT_LANGUAGES build argument). It needs the image's layout extra.
+  #
+  # tesseract:
+  #   family: ocr
+  #   implementation: tesseract
+  #   enabled: true
+  #   ocr: {languages: [eng], model_assisted: false}
+  #   limits: {max_memory_bytes: 1073741824, max_cpu_ms: 120000, max_concurrency: 2}
+  # (and add it to routing.ocr: [tesseract])
 routing:
   search: [searxng_bundled, arxiv, crossref, pubmed, openalex, github]
   retrieval: []

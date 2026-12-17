@@ -160,7 +160,7 @@ def inspect_pdf(body: bytes, max_items: int = 1000) -> dict[str, object]:
         }
 
 
-def _open(body: bytes) -> Any:
+def open_pdf(body: bytes) -> Any:
     import pymupdf  # only PDF requests pay for importing MuPDF
     from pymupdf import mupdf
 
@@ -389,7 +389,7 @@ def parse_pdf(body: bytes, pages: Sequence[int], builder: DocumentBuilder, *, me
     ``LimitExceeded`` for the document as a whole."""
     from pymupdf import mupdf
 
-    document = _open(body)
+    document = open_pdf(body)
     with document:
         try:
             parse_pages(document, pages, builder, method=method, max_expansion=max_expansion)
@@ -458,7 +458,7 @@ def render(
 
     if format not in RENDER_FORMATS:
         raise Unsupported(f"this worker does not render {format}")
-    document = _open(body)
+    document = open_pdf(body)
     with document:
         count = _pages(document)
         images: list[tuple[dict[str, object], bytes]] = []
@@ -530,7 +530,7 @@ def media(
     the index to continue from, or None when every image was listed. An image filtered out by ``media_types``
     counts but is not listed; one over ``max_pixels`` is reported among the oversized and not decoded.
     """
-    document = _open(body)
+    document = open_pdf(body)
     with document:
         count = _pages(document)
         numbers = list(range(1, count + 1)) if pages is None else list(pages)
