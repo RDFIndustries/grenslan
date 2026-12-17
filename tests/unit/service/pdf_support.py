@@ -1,0 +1,153 @@
+"""A stand-in for the PDF parser worker and a provider set with the ``pdf`` processor, for the service's page tests."""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+from typing import Any
+
+from artifact_support import APP_A, Harness, chunks, facts, invocation
+
+from grenslan.config.loader import read_config_data
+from grenslan.config.provider_config import validate_provider_config
+from grenslan.extraction.replies import (
+    Block,
+    DocTable,
+    Document,
+    HostFailure,
+    Inspected,
+    OutlineEntry,
+    PageFact,
+    PageFailure,
+    TableCell,
+)
+from grenslan.network.backend import system_resolver
+from grenslan.providers.builtin import builtin_registry
+from grenslan.providers.runtime import ProviderSet
+
+SAMPLE = Path(__file__).parents[3] / "examples" / "providers.yaml"
+PDF_BYTES = b"%PDF-1.7\n% a stand-in: the worker is replaced, so these bytes are never parsed\n"
+
+
+def page_blocks(page: int, *, ocr: bool = False) -> tuple[Block, ...]:
+    if ocr:
+        return (
+            Block(
+                "paragraph",
+                f"Scanned text of page {page}",
+                page=page,
+                region=(72.0, 72.0, 300.0, 20.0),
+                source="ocr",
+                confidence=0.9,
+                uncertain=True,
+            ),
+        )
+    return (
+        Block("paragraph", f"Page {page}", page=page, region=(72.0, 60.0, 80.0, 16.0)),
+        Block("paragraph", f"Body of page {page} names Ohm Ω.", page=page, region=(72.0, 90.0, 300.0, 12.0)),
+    )
+
+
+class PdfWorker:
+    """Answers each request with the requested pages: two blocks per page, or one recognized block for ``ocr-page``.
+
+    ``count`` pages exist; ``failures`` maps a page to the failure code the worker reports for it; ``tables`` puts a
+    two-by-two table on the named pages; ``outline`` and ``kinds`` shape inspection.
+    """
+
+    def __init__(
+        self,
+        count: int = 300,
+        *,
+        failures: dict[int, str] | None = None,
+        tables: frozenset[int] = frozenset(),
+        outline: tuple[OutlineEntry, ...] = (),
+        kinds: dict[int, str] | None = None,
+        broken: HostFailure | None = None,
+    ) -> None:
+        self.count = count
+        self.failures = failures or {}
+        self.tables = tables
+        self.outline = outline
+        self.kinds = kinds or {}
+        self.broken = broken
+        self.calls: list[dict[str, Any]] = []
+
+    @property
+    def parsed_pages(self) -> list[list[int]]:
+        return [list(call["pages"]) for call in self.calls if call.get("operation", "parse") == "parse"]
+
+    async def __call__(
+        self, media_type: str, format: str | None, body: bytes, **kwargs: Any
+    ) -> Document | Inspected | HostFailure:
+        self.calls.append({"media_type": media_type, "body": body, **kwargs})
+        if self.broken is not None:
+            return self.broken
+        if kwargs.get("operation") == "inspect":
+            facts = tuple(
+                PageFact(page, 612.0, 792.0, self.kinds.get(page, "native"), 40)
+                for page in range(1, min(self.count, 1000) + 1)
+            )
+            return Inspected(
+                "pdf", {"title": "Stand-in"}, {"pages": self.count}, None, False, False, (), facts, self.outline
+            )
+        pages = list(kwargs["pages"])
+        ocr = kwargs.get("method") == "ocr-page"
+        blocks: list[Block] = []
+        tables: list[DocTable] = []
+        failures: list[PageFailure] = []
+        for page in pages:
+            if page > self.count:
+                failures.append(PageFailure(page, "unsupported", f"the document has {self.count} pages"))
+                continue
+            if page in self.failures:
+                failures.append(PageFailure(page, self.failures[page], "the page could not be read"))  # type: ignore[arg-type]
+                continue
+            blocks.extend(page_blocks(page, ocr=ocr or self.kinds.get(page) == "scanned"))
+            if page in self.tables:
+                first = len(blocks) + 1
+                blocks.append(Block("table_row", "Load\tUnit", page=page, region=(72.0, 200.0, 200.0, 20.0)))
+                blocks.append(Block("table_row", "5\tkN", page=page, region=(72.0, 220.0, 200.0, 20.0)))
+                cells = tuple(
+                    TableCell(
+                        row,
+                        column,
+                        text,
+                        header=row == 1,
+                        region=(72.0 + 100 * (column - 1), 180.0 + 20 * row, 100.0, 20.0),
+                    )
+                    for (row, column), text in {(1, 1): "Load", (1, 2): "Unit", (2, 1): "5", (2, 2): "kN"}.items()
+                )
+                tables.append(DocTable(first, 2, 2, cells))
+        return Document(
+            "pdf",
+            {},
+            tuple(blocks),
+            (),
+            (),
+            (),
+            False,
+            tables=tuple(tables),
+            page=pages[0] if len(pages) == 1 else None,
+            page_failures=tuple(failures),
+        )
+
+
+def with_pdf(**limits: int) -> dict[str, Any]:
+    data = copy.deepcopy(read_config_data(SAMPLE))
+    data["providers"]["pdf"] = {"family": "content", "implementation": "pdf", "enabled": True, "limits": limits}
+    data["routing"]["content"] = ["pdf"]
+    return data
+
+
+async def pdf_providers(**limits: int) -> ProviderSet:
+    registry = builtin_registry()
+    config = validate_provider_config(with_pdf(**limits), registry.specs())
+    return await ProviderSet.start(config, registry, resolver=system_resolver)
+
+
+async def pdf_original(h: Harness, context: Any = APP_A, data: bytes = PDF_BYTES) -> dict[str, Any]:
+    capture = h.store.open_capture(context, facts("https://example.test/report.pdf"))
+    published = await h.store.publish(invocation(context), capture, chunks([data]), media_type="application/pdf")
+    assert published.artifact is not None
+    return published.artifact

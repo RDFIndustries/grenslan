@@ -26,6 +26,13 @@ and stages into request-local storage removed when the derivation ends.
 Concurrent first uses of one original by one owner derive once. A stored
 representation is never given to a provider as input: nothing in a provider's
 input would tell it apart from a captured page that imitates one.
+
+A PDF is stored page by page (T-455): each page's ``structured`` and
+``text`` artifacts carry the page and method in their processing record's
+material configuration, so a page is derived once per method and reused
+apart from the others. One provider call reads every page a request still
+lacks; its reply is split by page, and a page the worker could not read is
+answered with an issue for that page alone.
 """
 
 from __future__ import annotations
@@ -35,16 +42,16 @@ import logging
 import secrets
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass, fields
+from collections.abc import AsyncIterator, Callable, Sequence
+from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime
 from typing import Any, cast
 
 import anyio
 
 from grenslan.contracts.envelope import Issue, IssueCode
-from grenslan.extraction.protocol import ProtocolViolation
-from grenslan.extraction.replies import Document, parse_reply
+from grenslan.extraction.protocol import FORMATS, ProtocolViolation
+from grenslan.extraction.replies import Document, document_bytes, parse_reply
 from grenslan.extraction.representation import Representation
 from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
@@ -135,6 +142,65 @@ def _issue(code: str, message: str, provider: str | None = None, *, retryable: b
     return Issue(IssueCode(code), message, retryable=retryable, provider=provider)
 
 
+_PAGE_FAILURES = {
+    "limit": ("resource_limit", False),
+    "malformed": ("extraction_failed", False),
+    "unsupported": ("invalid_request", False),
+}
+_NOT_FITTED = "the page did not fit the output limit with the pages read before it; ask for it again"
+
+
+def split_pages(document: Document, pages: Sequence[int]) -> dict[int, Document | Issue]:
+    """Each requested page of a multi-page reply as its own document, or the issue the worker reported for it.
+
+    Blocks and tables are kept with their page, tables renumbered to the page's own blocks. When the reply was
+    cut at the output limit, the last page it holds is marked truncated and the pages after it are not answered.
+    """
+    blocks: dict[int, list[int]] = {}
+    for index, block in enumerate(document.blocks):
+        if block.page is not None:
+            blocks.setdefault(block.page, []).append(index)
+    failures = {failure.page: failure for failure in document.page_failures}
+    last = max(blocks, default=0)
+    answers: dict[int, Document | Issue] = {}
+    for page in pages:
+        if (failure := failures.get(page)) is not None:
+            code, retryable = _PAGE_FAILURES[failure.code]
+            answers[page] = _issue(code, f"page {page}: {failure.message}", retryable=retryable)
+            continue
+        if document.truncated and (page > last or (page not in blocks and page < last)):
+            answers[page] = _issue("resource_limit", f"page {page}: {_NOT_FITTED}", retryable=True)
+            continue
+        indices = blocks.get(page, [])
+        numbered = {index: position + 1 for position, index in enumerate(indices)}
+        tables = tuple(
+            replace(table, block=numbered[table.block - 1]) for table in document.tables if table.block - 1 in numbered
+        )
+        answers[page] = Document(
+            format=document.format,
+            metadata=dict(document.metadata),
+            blocks=tuple(document.blocks[index] for index in indices),
+            links=(),
+            nodes=(),
+            columns=(),
+            truncated=document.truncated and page == last,
+            listing_truncated=document.listing_truncated,
+            tables=tables,
+            page=page,
+        )
+    return answers
+
+
+def page_processing(processing: dict[str, Any], page: int, method: str) -> dict[str, Any]:
+    """The processing record of one page's representation: the provider's, with the page and method added."""
+    material = [
+        *processing["material_configuration"],
+        {"name": "page", "value": page},
+        {"name": "method", "value": method},
+    ]
+    return {**processing, "material_configuration": material}
+
+
 def _timestamp(seconds: float) -> str:
     return datetime.fromtimestamp(seconds, UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -167,6 +233,8 @@ class Derivations:
         self._wall = wall
         self._locks: dict[tuple[Owner, str], tuple[asyncio.Lock, list[int]]] = {}
         self._records: dict[str, dict[str, Any]] = {}
+        self._page_records: dict[tuple[str, str], dict[str, Any]] = {}
+        """The record each instance last reported for a page method, by instance and method."""
         self._parsed: OrderedDict[tuple[str, str], tuple[Document, Representation, int]] = OrderedDict()
         """Recently used validated documents by instance and digest: a reuse reads and verifies the stored bytes,
         but does not validate and index them again."""
@@ -193,11 +261,19 @@ class Derivations:
             if waiting[0] == 0:
                 del self._locks[key]
 
+    def _text_readers(self, providers: Sequence[str]) -> list[str]:
+        """The processors among ``providers`` that read text formats whole: a page reader is not one."""
+        return [
+            provider_id
+            for provider_id in providers
+            if any(self._declares_format(provider_id, _CAPABILITY, format) for format in FORMATS)
+        ]
+
     async def _representation(self, invocation: Invocation, original_id: str, timeout: float) -> Derived | Issue:
-        candidates = self._providers.eligible("content", _CAPABILITY)
+        candidates = self._text_readers(self._providers.eligible("content", _CAPABILITY))
         # Reuse never calls the provider, so a stored representation is answered while its instance is
         # unavailable; with none eligible, any enabled instance that declares the capability may have made one.
-        reusable = candidates[:1] or self._providers.declaring("content", _CAPABILITY)
+        reusable = candidates[:1] or self._text_readers(self._providers.declaring("content", _CAPABILITY))
         context = invocation.context
         for provider_id in reusable:
             record = self._records.get(provider_id)
@@ -264,7 +340,9 @@ class Derivations:
             sha256=found["sha256"],
         )
         async with RequestStaging(max_temp_bytes=int(limits["max_temp_bytes"])) as staging:
-            answer = await self._ask(invocation, original_id, provider_id, resource, staging, timeout)
+            answer = await self._ask(
+                invocation, original_id, provider_id, resource, staging, timeout, pc.ContentRequest(resource=resource)
+            )
             if isinstance(answer, Issue):
                 return answer
             raw, record = answer
@@ -314,8 +392,9 @@ class Derivations:
         resource: pc.InputResource,
         staging: RequestStaging,
         timeout: float,
+        content: pc.ContentRequest,
     ) -> tuple[bytes, pc.Processing] | Issue:
-        """The provider's structured representation of ``resource``, as staged bytes and its processing record."""
+        """The provider's structured representation of ``content``, as staged bytes and its processing record."""
         try:
             provider = self._providers.provider(provider_id)
         except LookupError:
@@ -324,7 +403,7 @@ class Derivations:
         seconds = min(timeout, self._providers.timeout_seconds(provider_id))
         cancellation = _Cancellation()
         execution = self._execution(invocation, original_id, provider_id, resource, staging, seconds, cancellation)
-        request = pc.ReadRequest(content=pc.ContentRequest(resource=resource), representation="structured")
+        request = pc.ReadRequest(content=content, representation="structured")
         result: object = None
         with anyio.move_on_after(seconds) as scope:
             try:
@@ -338,7 +417,8 @@ class Derivations:
         if scope.cancelled_caught:
             cancellation.cancel()
             return _issue("timeout", "the content processor did not answer in time", provider_id, retryable=True)
-        return self._accepted(result, provider_id, staging, int(limits["max_output_bytes"]))
+        kinds = ("ocr",) if content.method == "ocr" else ("deterministic",)
+        return self._accepted(result, provider_id, staging, int(limits["max_output_bytes"]), kinds)
 
     def _execution(
         self,
@@ -364,6 +444,138 @@ class Derivations:
             network_scope_id=provider_id,
             disclosure_scope_id=provider_id,
         )
+
+    async def pages(
+        self, invocation: Invocation, artifact_id: str, pages: Sequence[int], *, method: str, timeout: float
+    ) -> list[Derived | Issue]:
+        """The stored representations of ``pages`` (one-based) of the PDF ``artifact_id`` stands for, read by
+        ``method``, in the order asked: each page stored is reused, and the rest are derived in one call."""
+        context = invocation.context
+        original_id = self._store.original_of(context, artifact_id)
+        if original_id is None:
+            issue = self._store.describe(context, artifact_id).issue
+            missing = issue if issue is not None else _issue("not_found", "no artifact with this URI is available")
+            return [missing for _ in pages]
+        key = (owner_of(context), original_id)
+        lock, waiting = self._locks.setdefault(key, (asyncio.Lock(), [0]))
+        waiting[0] += 1
+        try:
+            async with lock:
+                return await self._pages(invocation, original_id, list(pages), method, timeout)
+        finally:
+            waiting[0] -= 1
+            if waiting[0] == 0:
+                del self._locks[key]
+
+    async def _pages(
+        self, invocation: Invocation, original_id: str, pages: list[int], method: str, timeout: float
+    ) -> list[Derived | Issue]:
+        context = invocation.context
+        eligible, declaring = self.serving(_CAPABILITY, "pdf")
+        answers: dict[int, Derived | Issue] = {}
+        for provider_id in eligible[:1] or declaring:
+            record = self._page_records.get((provider_id, method))
+            if record is None:
+                continue
+            for page in pages:
+                if page in answers:
+                    continue
+                stored = self._store.derived_of(
+                    context, original_id, "structured", page_processing(record, page, method)
+                )
+                if stored is not None:
+                    answers[page] = await self._reuse(invocation, original_id, stored, provider_id)
+        missing = [page for page in pages if page not in answers]
+        if missing:
+            if not eligible:
+                unavailable = _issue(
+                    "provider_unavailable" if declaring else "unsupported_capability",
+                    "no content processor reads PDF pages" if not declaring else "no PDF processor is available",
+                    retryable=bool(declaring),
+                )
+                answers.update((page, unavailable) for page in missing)
+            else:
+                answers.update(await self._derive_pages(invocation, original_id, eligible[0], missing, method, timeout))
+        return [answers[page] for page in pages]
+
+    async def _derive_pages(
+        self, invocation: Invocation, original_id: str, provider_id: str, pages: list[int], method: str, timeout: float
+    ) -> dict[int, Derived | Issue]:
+        context = invocation.context
+        described = self._store.describe(context, original_id)
+        found = described.artifact
+        if found is None or found["availability"] != "available":
+            ended = described.issue if found is None else refusal_issue(found["availability"])
+            issue = ended or _issue("artifact_unavailable", "the original is no longer available")
+            return dict.fromkeys(pages, issue)
+        limits = self._providers.limits(provider_id)
+        resource = pc.InputResource(
+            handle="original_" + secrets.token_urlsafe(8),
+            media_type=found["media_type"],
+            size_bytes=found["size_bytes"],
+            sha256=found["sha256"],
+            format="pdf",
+        )
+        content = pc.ContentRequest(resource=resource, selection=pc.Selection(pages=tuple(pages)), method=method)  # type: ignore[arg-type]
+        async with RequestStaging(max_temp_bytes=int(limits["max_temp_bytes"])) as staging:
+            answer = await self._ask(invocation, original_id, provider_id, resource, staging, timeout, content)
+        if isinstance(answer, Issue):
+            return dict.fromkeys(pages, answer)
+        raw, record = answer
+        document = self._validated(raw, provider_id)
+        if document is None or document.format != "pdf":
+            _LOGGER.warning("provider %s: the pages' structured representation does not validate", provider_id)
+            return dict.fromkeys(
+                pages, _issue("internal_error", "the content processor returned an invalid result", provider_id)
+            )
+        processing = _processing(record, provider_id, self._wall())
+        self._page_records[(provider_id, method)] = {
+            name: value for name, value in processing.items() if name != "performed_at"
+        }
+        answers: dict[int, Derived | Issue] = {}
+        for page, part in split_pages(document, pages).items():
+            if isinstance(part, Issue):
+                answers[page] = part
+                continue
+            answers[page] = await self._publish_page(
+                invocation, original_id, provider_id, part, page_processing(processing, page, method)
+            )
+        return answers
+
+    async def _publish_page(
+        self, invocation: Invocation, original_id: str, provider_id: str, document: Document, processing: dict[str, Any]
+    ) -> Derived | Issue:
+        context = invocation.context
+        raw = document_bytes(document)
+        published = await self._store.publish_derived(
+            invocation,
+            original_id,
+            raw,
+            representation="structured",
+            media_type=STRUCTURED_MEDIA_TYPE,
+            processing=processing,
+        )
+        structured = _artifact(published)
+        if isinstance(structured, Issue):
+            return structured
+        representation = Representation.of(document)
+        self._keep((provider_id, str(structured["sha256"])), (document, representation), len(raw))
+        text: dict[str, Any] | Issue | None = self._store.derived_of(context, original_id, "text", processing)
+        if text is None:
+            published = await self._store.publish_derived(
+                invocation,
+                original_id,
+                representation.text.encode("utf-8"),
+                representation="text",
+                media_type=TEXT_MEDIA_TYPE,
+                processing=processing,
+            )
+            text = _artifact(published)
+        if isinstance(text, Issue):
+            # A page's structured representation without its text is not kept: the next use derives both.
+            self._store.release(context, structured["artifact_id"])
+            return text
+        return self._derived(context, original_id, structured, text, document, representation)
 
     def serving(self, capability: str, format: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """The content processors that declare ``capability`` for ``format``: those eligible now, then all."""
@@ -439,7 +651,12 @@ class Derivations:
         return result.value
 
     def _accepted(
-        self, result: object, provider_id: str, staging: RequestStaging, max_output_bytes: int
+        self,
+        result: object,
+        provider_id: str,
+        staging: RequestStaging,
+        max_output_bytes: int,
+        kinds: tuple[str, ...] = ("deterministic",),
     ) -> tuple[bytes, pc.Processing] | Issue:
         invalid = _issue("internal_error", "the content processor returned an invalid result", provider_id)
         if not isinstance(result, pc.ProviderResult):
@@ -459,7 +676,7 @@ class Derivations:
             or passage.locator.type != "whole"
             or staged.media_type != STRUCTURED_MEDIA_TYPE
             or staged.size_bytes > max_output_bytes
-            or passage.processing.kind != "deterministic"
+            or passage.processing.kind not in kinds
         ):
             return invalid
         try:

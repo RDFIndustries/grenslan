@@ -217,17 +217,24 @@ async def run_extraction(
     cancellation: Cancellation,
     operation: Operation = "parse",
     selection: Mapping[str, object] | None = None,
+    pages: Sequence[int] | None = None,
+    method: str | None = None,
 ) -> Document | Inspected | Detected | HostFailure:
     """Process ``body`` in a new confined worker; raises ``ExtractionFailed`` or ``ExtractionUnavailable``.
 
     The worker detects the format from the content and the declared ``media_type``; a ``format`` is parsed as
     that format if the content is valid in it. ``parse`` returns the document, ``inspect`` what the worker
     found without extracting, ``detect`` only which adopted format the content is; ``selection`` limits the
-    work to pages, a region, a sheet, a slide or a frame.
+    work to pages, a region, a sheet, a slide or a frame. A PDF ``parse`` reads only ``pages`` (one-based), by
+    ``method``.
     """
     extra: dict[str, object] = {"operation": operation}
     if selection is not None:
         extra["selection"] = dict(selection)
+    if pages is not None:
+        extra["pages"] = list(pages)
+    if method is not None:
+        extra["method"] = method
     return await _run_extraction(
         media_type,
         format,

@@ -19,7 +19,10 @@
   "files": [],
   "license_notices": [],
   "known_limitations": [
-    "Only inspection is offered: the content's text, tables and images are not read or found.",
+    "Text is the PDF's own text layer in its content order; text a font does not map is marked uncertain.",
+    "Only ruled tables are found; a table without rules is read as text.",
+    "Sections are the PDF's outline entries; a PDF without an outline has no sections.",
+    "A page larger than 14,400 points on a side, or whose content expands past max_expansion_bytes, is not read.",
     "A PDF that needs a password is not processed.",
     "A damaged PDF is reported as far as MuPDF can repair it as it opens, with incomplete coverage.",
     "Title, author and language are the document's own claims, as its metadata states them."

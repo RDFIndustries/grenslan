@@ -1,10 +1,12 @@
-"""The ``pdf``, ``image`` and ``office`` content providers: inspection of binary content in the parser worker.
+"""The ``pdf``, ``image`` and ``office`` content providers: binary content in the parser worker.
 
-Each implements ``InspectProcessor`` for its own formats and nothing more:
-the worker reports the content's format, its document metadata, its page,
-sheet, slide or frame count and, for an image, its dimensions, mode,
+Each implements ``InspectProcessor`` for its own formats: the worker reports
+the content's format, its document metadata, its page, sheet, slide or frame
+count, a PDF's pages and outline and, for an image, its dimensions, mode,
 resolution and frames (``grenslan.extraction.pdf``, ``.image``, ``.office``).
-Reading, finding and processing the content itself are not offered. As with
+The ``pdf`` provider also reads the structured representation of selected
+pages, by the native text layer or by recognition (``ocr``); the service
+stores each page apart. The others offer inspection only. As with
 ``native-text``, the captured bytes are bounded by ``max_input_bytes``
 before a worker starts, nothing is parsed in the service process, at most the
 instance's ``max_concurrency`` workers run at once, and the provider takes no
@@ -18,13 +20,15 @@ it, so a route that sends text to the PDF provider gets no inspection.
 from __future__ import annotations
 
 import asyncio
+import importlib.metadata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from grenslan import __version__
 from grenslan.extraction.pdf import sections_of
-from grenslan.extraction.replies import HostFailure, Inspected
+from grenslan.extraction.protocol import PROTOCOL_VERSION
+from grenslan.extraction.replies import Document, HostFailure, Inspected, document_bytes
 from grenslan.extraction.running import (
     HOST_FAILURES,
     WORKER_FAILURES,
@@ -55,9 +59,13 @@ from grenslan.providers.contract import (
     LifecycleContext,
     Locator,
     Metadata,
+    Passage,
+    Processing,
     ProviderDescription,
     ProviderExecutionContext,
     ProviderResult,
+    ReadRequest,
+    ReadResult,
     Region,
     StructureNode,
 )
@@ -65,6 +73,7 @@ from grenslan.providers.registry import Implementation, InstanceSettings
 
 SUPPORTED_PLATFORMS = ("linux-x86_64", "linux-aarch64")
 CAPABILITIES: tuple[Capability, ...] = ("content.inspect",)
+STRUCTURED_MEDIA_TYPE = "application/json"
 SETTINGS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": False}
 _INSPECTION_ONLY = "Only inspection is offered: the content's text, tables and images are not read or found."
 
@@ -77,6 +86,7 @@ class Family:
     processor: str
     formats: tuple[Format, ...]
     limitations: tuple[str, ...]
+    capabilities: tuple[Capability, ...] = CAPABILITIES
 
     @property
     def manifest(self) -> Path:
@@ -88,11 +98,15 @@ PDF = Family(
     "PDF processor",
     ("pdf",),
     (
-        _INSPECTION_ONLY,
+        "Text is the PDF's own text layer in its content order; text a font does not map is marked uncertain.",
+        "Only ruled tables are found; a table without rules is read as text.",
+        "Sections are the PDF's outline entries; a PDF without an outline has no sections.",
+        "A page larger than 14,400 points on a side, or whose content expands past max_expansion_bytes, is not read.",
         "A PDF that needs a password is not processed.",
         "A damaged PDF is reported as far as MuPDF can repair it as it opens, with incomplete coverage.",
         "Title, author and language are the document's own claims, as its metadata states them.",
     ),
+    ("content.inspect", "content.read"),
 )
 IMAGE = Family(
     "image",
@@ -200,7 +214,7 @@ class InspectingProvider:
                 CapabilityDeclaration(
                     capability=capability, formats=self._family.formats, limitations=self._family.limitations
                 )
-                for capability in CAPABILITIES
+                for capability in self._family.capabilities
             ),
             supported_platforms=SUPPORTED_PLATFORMS,
             dependency_manifest_id=self._family.implementation_id,
@@ -212,7 +226,7 @@ class InspectingProvider:
             self._health = Health(state="ready")
             return ProviderResult(outcome="completed", value=self._health)
         issue = Issue(code="provider_unavailable", message=problem)
-        self._health = Health(state="unavailable", unavailable_capabilities=CAPABILITIES, issues=(issue,))
+        self._health = Health(state="unavailable", unavailable_capabilities=self._family.capabilities, issues=(issue,))
         return ProviderResult(outcome="failed", value=self._health, issues=(issue,))
 
     async def health(self, context: LifecycleContext) -> Health:
@@ -221,7 +235,10 @@ class InspectingProvider:
     async def shutdown(self, context: LifecycleContext) -> ProviderResult[None]:
         return ProviderResult(outcome="completed", value=None)
 
-    async def inspect(self, request: ContentRequest, context: ProviderExecutionContext) -> ProviderResult[Inspection]:
+    async def _run(
+        self, request: ContentRequest, context: ProviderExecutionContext, **work: Any
+    ) -> Document | Inspected | ProviderResult[Any]:
+        """The worker's reply for the request's content, or the failed result that explains why there is none."""
         limits = worker_limits(context.limits)
         content = await read_content(request, context, limits.input_bytes)
         if isinstance(content, ProviderResult):
@@ -237,7 +254,7 @@ class InspectingProvider:
                     limits=limits,
                     deadline_monotonic=context.deadline_monotonic,
                     cancellation=context.cancellation,
-                    operation="inspect",
+                    **work,
                 )
             finally:
                 self._slots.release()
@@ -248,6 +265,14 @@ class InspectingProvider:
             return failed(outcome, code, str(error))
         if isinstance(reply, HostFailure):
             return failed("failed", HOST_FAILURES[reply.code], reply.message)
+        if not isinstance(reply, Document | Inspected):
+            return failed("failed", "extraction_failed", "the parser answered with something other than was asked")
+        return reply
+
+    async def inspect(self, request: ContentRequest, context: ProviderExecutionContext) -> ProviderResult[Inspection]:
+        reply = await self._run(request, context, operation="inspect")
+        if isinstance(reply, ProviderResult):
+            return reply
         if not isinstance(reply, Inspected):
             return failed("failed", "extraction_failed", "the parser answered an inspection with a document")
         if reply.format not in self._family.formats:
@@ -257,9 +282,61 @@ class InspectingProvider:
         return ProviderResult(outcome="completed", value=_inspection(reply))
 
 
+def pdf_processing(method: str) -> Processing:
+    """How the ``pdf`` provider makes a page's representation by ``method``: its version, its protocol's and
+    MuPDF's. A representation made under any other record is a different representation."""
+    return Processing(
+        method=method,
+        kind="ocr" if method == "ocr" else "deterministic",
+        implementation_id=PDF.implementation_id,
+        material_configuration=(
+            ("implementation_version", __version__),
+            ("protocol", PROTOCOL_VERSION),
+            ("pymupdf", importlib.metadata.version("pymupdf")),
+        ),
+    )
+
+
+_WORKER_METHODS = {"native": "native", "ocr": "ocr-page"}
+
+
+async def _once(data: bytes) -> Any:
+    yield data
+
+
+class PdfProvider(InspectingProvider):
+    """Inspects PDFs and reads the structured representation of selected pages."""
+
+    async def read(self, request: ReadRequest, context: ProviderExecutionContext) -> ProviderResult[ReadResult]:
+        content = request.content
+        pages = content.selection.pages if content.selection is not None else ()
+        method = "native" if content.method == "auto" else content.method
+        if request.representation != "structured":
+            return failed("failed", "unsupported_capability", "this processor reads the structured representation")
+        if not pages or content.continuation is not None or request.max_chars is not None:
+            return failed("failed", "invalid_request", "a PDF's structured representation is read by its pages")
+        if method not in _WORKER_METHODS:
+            return failed("failed", "unsupported_capability", f"this processor does not read by the {method} method")
+        reply = await self._run(content, context, operation="parse", pages=pages, method=_WORKER_METHODS[method])
+        if isinstance(reply, ProviderResult):
+            return reply
+        if not isinstance(reply, Document) or reply.format != "pdf":
+            return failed("failed", "unsupported_capability", "the PDF processor does not process this content")
+        try:
+            staged = await context.resources.stage(_once(document_bytes(reply)), STRUCTURED_MEDIA_TYPE)
+        except Exception as error:  # noqa: BLE001 - any failure of the request's own staging is a result
+            return failed("failed", "resource_limit", f"the pages could not be staged ({type(error).__name__})")
+        result = ReadResult(
+            passages=(Passage(locator=Locator(type="whole"), processing=pdf_processing(method), staged=staged),),
+            coverage=Coverage(complete=not reply.truncated and not reply.page_failures),
+        )
+        return ProviderResult(outcome="completed", value=result)
+
+
 def create(family: Family, instance: InstanceSettings) -> InspectingProvider:
     refuse_network_settings(instance, family.processor)
-    return InspectingProvider(family, int(instance.limits["max_concurrency"]), probe_limits(instance))
+    kind = PdfProvider if family is PDF else InspectingProvider
+    return kind(family, int(instance.limits["max_concurrency"]), probe_limits(instance))
 
 
 def implementation(family: Family) -> Implementation:
