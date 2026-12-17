@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import hashlib
+import importlib.metadata
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -16,17 +18,21 @@ from retrieval_fixtures import Cancel, limits
 from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import validate_provider_config
 from grenslan.extraction import families
-from grenslan.extraction.replies import Document, HostFailure, Inspected
+from grenslan.extraction.replies import Block, Document, HostFailure, Inspected, parse_reply
 from grenslan.extraction.worker import ExtractionFailed, ExtractionUnavailable
 from grenslan.network.backend import system_resolver
 from grenslan.providers.builtin import builtin_registry
 from grenslan.providers.contract import (
     ContentRequest,
+    Format,
     ImageInfo,
     InputResource,
     LifecycleContext,
+    Locator,
     Metadata,
     ProviderExecutionContext,
+    ReadRequest,
+    Selection,
     StagedResource,
 )
 from grenslan.providers.registry import ProviderRegistrationError
@@ -113,7 +119,7 @@ def test_each_family_declares_its_capabilities_for_its_formats(implementation: s
     expected = {
         "pdf": ("content.inspect", "content.read", "content.find", "content.tables", "content.render", "content.media"),
         "image": ("content.inspect", "content.read", "content.transform"),
-        "office": ("content.inspect",),
+        "office": ("content.inspect", "content.read", "content.find", "content.tables", "content.media"),
     }[implementation]
     narrowed = {"image": {"content.read": ("svg",)}}.get(implementation, {})
     assert [(item.capability, item.formats) for item in description.capabilities] == [
@@ -278,4 +284,158 @@ async def test_family_provider_is_unavailable_where_confinement_fails(monkeypatc
     result = await provider.initialize(context)
     assert [issue.code for issue in result.issues] == ["provider_unavailable"]
     health = await provider.health(context)
-    assert (health.state, health.unavailable_capabilities) == ("unavailable", ("content.inspect",))
+    assert (health.state, health.unavailable_capabilities) == ("unavailable", families.OFFICE.capabilities)
+
+
+class StagingResources(Resources):
+    def __init__(self, data: bytes) -> None:
+        super().__init__(data)
+        self.staged: list[bytes] = []
+
+    async def stage(self, chunks: AsyncIterator[bytes], media_type: str) -> StagedResource:
+        self.staged.append(b"".join([chunk async for chunk in chunks]))
+        return StagedResource(f"staged_{len(self.staged)}", media_type, len(self.staged[-1]), "0" * 64)
+
+
+def office_request(format: Format, selection: Selection | None = None) -> ContentRequest:
+    data = b"PK\x03\x04"
+    return ContentRequest(
+        InputResource("res_1", "application/octet-stream", len(data), hashlib.sha256(data).hexdigest(), format),
+        selection=selection,
+    )
+
+
+def office() -> families.OfficeProvider:
+    provider = create("office")
+    assert isinstance(provider, families.OfficeProvider)
+    return provider
+
+
+def staging_execution() -> tuple[ProviderExecutionContext, StagingResources]:
+    resources = StagingResources(b"PK\x03\x04")
+    return dataclasses.replace(execution(b"PK\x03\x04"), resources=resources), resources
+
+
+def test_office_limitations_are_scoped_per_capability() -> None:
+    media = families.OFFICE.limitations_of("content.media")
+    inspect = families.OFFICE.limitations_of("content.inspect")
+    assert any("linked images are listed" in item for item in media)
+    assert not any("A sheet is read up to the reply bound" in item for item in inspect)
+    assert any(
+        "A sheet is read up to the reply bound" in item for item in families.OFFICE.limitations_of("content.read")
+    )
+    assert not any("Only inspection" in item for item in families.OFFICE.limitations)
+
+
+async def test_an_xlsx_read_needs_a_sheet(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = answering(monkeypatch, AssertionError("no worker may start"))
+    context, _ = staging_execution()
+    result = await office().read(ReadRequest(office_request("xlsx"), "structured"), context)
+    assert (result.outcome, result.issues[0].code) == ("failed", "invalid_request")
+    assert not calls
+
+
+async def test_an_xlsx_read_names_its_sheet_to_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    sheet = Document(
+        "xlsx", {}, (Block("cell", "1", sheet="Sales", cell="A1", cached=True, value_type="number"),), (), (), (), False
+    )
+    calls = answering(monkeypatch, sheet)
+    context, _ = staging_execution()
+    content = office_request("xlsx", Selection(sheet="Sales"))
+    result = await office().read(ReadRequest(content, "structured"), context)
+    assert result.outcome == "completed"
+    assert calls[0]["fields"] == {"sheet": "Sales"}
+    assert result.value is not None
+    (passage,) = result.value.passages
+    assert ("sheet", "Sales") in passage.processing.material_configuration
+    assert ("openpyxl", importlib.metadata.version("openpyxl")) in passage.processing.material_configuration
+
+
+async def test_a_docx_read_returns_one_structured_passage(monkeypatch: pytest.MonkeyPatch) -> None:
+    document = Document("docx", {}, (Block("paragraph", "Body"),), (), (), (), False)
+    calls = answering(monkeypatch, document)
+    context, resources = staging_execution()
+    result = await office().read(ReadRequest(office_request("docx"), "structured"), context)
+    assert result.value is not None
+    (passage,) = result.value.passages
+    assert passage.locator == Locator(type="whole")
+    assert parse_reply(resources.staged[0], max_items=10) == document
+    assert "fields" not in calls[0] or not calls[0]["fields"]
+    assert ("python-docx", importlib.metadata.version("python-docx")) in passage.processing.material_configuration
+
+
+async def test_a_read_of_another_format_is_unsupported(monkeypatch: pytest.MonkeyPatch) -> None:
+    answering(monkeypatch, Document("pptx", {}, (), (), (), (), False))
+    context, _ = staging_execution()
+    result = await office().read(ReadRequest(office_request("docx"), "structured"), context)
+    assert (result.outcome, result.issues[0].code) == ("failed", "unsupported_capability")
+
+
+async def test_office_inspection_nodes_mark_hidden_sheets_and_slides(monkeypatch: pytest.MonkeyPatch) -> None:
+    office = {
+        "sheets": [{"name": "Sales", "hidden": False, "dimension": "A1:D9"}, {"name": "Hidden", "hidden": True}],
+        "named_ranges": [{"name": "Total", "sheet": "Sales", "cells": "B4"}],
+        "tables": [{"name": "Items", "sheet": "Sales", "cells": "A1:B3"}],
+        "inert": dict.fromkeys(
+            ("macros", "ole_objects", "activex", "external_links", "data_connections", "embedded_fonts"), 0
+        ),
+    }
+    answering(monkeypatch, Inspected("xlsx", {}, {"sheets": 2}, None, False, office=office))
+    result = await create("office").inspect(request(), execution())
+    assert result.value is not None
+    nodes = [(node.type, node.label, node.locator) for node in result.value.structure]
+    assert nodes == [
+        ("sheet", "visible", Locator(type="sheet", sheet="Sales", cells="A1:D9")),
+        ("sheet", "hidden", Locator(type="sheet", sheet="Hidden")),
+        ("named_range", "Total", Locator(type="sheet", sheet="Sales", cells="B4")),
+        ("table", "Items", Locator(type="sheet", sheet="Sales", cells="A1:B3")),
+    ]
+    assert result.value.coverage.complete is True
+
+
+async def test_office_inspection_lists_sections_and_slides(monkeypatch: pytest.MonkeyPatch) -> None:
+    inert = dict.fromkeys(
+        ("macros", "ole_objects", "activex", "external_links", "data_connections", "embedded_fonts"), 0
+    )
+    answering(
+        monkeypatch,
+        Inspected("docx", {}, {}, None, False, office={"sections": [{"level": 2, "title": "Goals"}], "inert": inert}),
+    )
+    result = await create("office").inspect(request(), execution())
+    assert result.value is not None
+    (node,) = result.value.structure
+    assert (node.type, node.label, node.locator) == ("section", "Goals", Locator(type="section", section="1"))
+    answering(
+        monkeypatch,
+        Inspected(
+            "pptx",
+            {},
+            {"slides": 1},
+            None,
+            False,
+            office={"slides": [{"number": 1, "title": "Plan", "hidden": True}], "inert": inert},
+        ),
+    )
+    result = await create("office").inspect(request(), execution())
+    assert result.value is not None
+    (node,) = result.value.structure
+    assert (node.type, node.label, node.locator) == ("slide", "hidden", Locator(type="slide", slide=1))
+
+
+async def test_inert_content_is_described_without_marking_coverage_incomplete(monkeypatch: pytest.MonkeyPatch) -> None:
+    inert = {
+        "macros": 1,
+        "ole_objects": 1,
+        "activex": 0,
+        "external_links": 2,
+        "data_connections": 0,
+        "embedded_fonts": 0,
+    }
+    answering(monkeypatch, Inspected("docx", {}, {}, None, False, office={"inert": inert}))
+    result = await create("office").inspect(request(), execution())
+    assert result.value is not None
+    coverage = result.value.coverage
+    assert coverage.complete is True
+    assert coverage.description == (
+        "The file holds a macro project (not run), 1 embedded object (not opened) and 2 external links (not followed)."
+    )

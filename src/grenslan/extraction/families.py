@@ -24,7 +24,7 @@ import importlib.metadata
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from grenslan import __version__
 from grenslan.extraction.pdf import sections_of
@@ -98,7 +98,6 @@ SUPPORTED_PLATFORMS = ("linux-x86_64", "linux-aarch64")
 CAPABILITIES: tuple[Capability, ...] = ("content.inspect",)
 STRUCTURED_MEDIA_TYPE = "application/json"
 SETTINGS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": False}
-_INSPECTION_ONLY = "Only inspection is offered: the content's text, tables and images are not read or found."
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,25 +177,113 @@ IMAGE = Family(
         _HEADERS_ONLY: ("content.inspect",),
     },
 )
+_OFFICE_MEDIA = (
+    "Images are extracted from the file as stored; one over max_pixels, or a metafile, is listed and not extracted, "
+    "and linked images are listed, never fetched."
+)
+_OFFICE_SHEETS = (
+    "A sheet is read up to the reply bound; a larger sheet is read partially, in row order, and says through which row."
+)
+_OFFICE_HIDDEN = (
+    "Hidden sheets, slides, rows and columns are left out unless a sheet or slide is named; answers say what was "
+    "left out."
+)
+_OFFICE_FORMULAS = (
+    "Formulas are returned as written with the value the file stored; a formula the file stores no value for has none."
+)
 OFFICE = Family(
     "office",
     "Office processor",
     ("docx", "xlsx", "pptx"),
     (
-        _INSPECTION_ONLY,
+        "Text, tables and images are read from the file as stored: nothing is laid out, recalculated or rendered; "
+        "to render one, convert it to PDF outside Grenslan and upload the PDF.",
         "Only DOCX, XLSX and PPTX (and their macro-enabled forms) are processed; legacy binary formats are not.",
-        "Macros, external links and formulas are never run, followed or evaluated.",
-        "An archive with more entries than max_items or expanding past max_expansion_bytes is refused.",
+        "Macros, OLE objects, ActiveX controls, external links and data connections are counted, never run, opened "
+        "or followed.",
+        "An archive with more entries than max_items, expanding past max_expansion_bytes, or with an XML part that "
+        "declares a document type, is refused.",
+        _OFFICE_FORMULAS,
+        _OFFICE_HIDDEN,
+        _OFFICE_SHEETS,
+        _OFFICE_MEDIA,
         "A DOCX has no page count: pages are decided when the document is laid out, not by the file.",
     ),
+    ("content.inspect", "content.read", "content.find", "content.tables", "content.media"),
+    {},
+    {
+        _OFFICE_MEDIA: ("content.media",),
+        _OFFICE_SHEETS: ("content.read", "content.find", "content.tables"),
+        _OFFICE_HIDDEN: ("content.inspect", "content.read", "content.find", "content.tables", "content.media"),
+        _OFFICE_FORMULAS: ("content.read", "content.tables"),
+    },
 )
 FAMILIES = (PDF, IMAGE, OFFICE)
 _REPAIRED = "The content was damaged and repaired as it was opened; what is reported is what could be recovered."
 _LISTING_CUT = "The document has more pages or outline entries than the processing item limit; the rest are not listed."
 
 
+def _office_structure(office: Mapping[str, Any]) -> tuple[StructureNode, ...]:
+    """A DOCX's headings as sections; an XLSX's sheets, each labeled hidden or visible, then its defined names
+    and table parts; a PPTX's slides, each labeled hidden or visible."""
+    nodes = [
+        StructureNode(type="section", locator=Locator(type="section", section=str(number)), label=item["title"] or None)
+        for number, item in enumerate(office.get("sections", ()), start=1)
+    ]
+    for item in office.get("sheets", ()):
+        locator = Locator(type="sheet", sheet=item["name"], cells=item.get("dimension"))
+        nodes.append(StructureNode(type="sheet", locator=locator, label="hidden" if item["hidden"] else "visible"))
+    names: tuple[tuple[Literal["named_range", "table"], str], ...] = (
+        ("named_range", "named_ranges"),
+        ("table", "tables"),
+    )
+    for kind, key in names:
+        nodes.extend(
+            StructureNode(
+                type=kind, locator=Locator(type="sheet", sheet=item["sheet"], cells=item["cells"]), label=item["name"]
+            )
+            for item in office.get(key, ())
+        )
+    nodes.extend(
+        StructureNode(
+            type="slide",
+            locator=Locator(type="slide", slide=item["number"]),
+            label="hidden" if item["hidden"] else "visible",
+        )
+        for item in office.get("slides", ())
+    )
+    return tuple(nodes)
+
+
+_INERT_WORDS = (
+    ("macros", "macro project", "not run"),
+    ("ole_objects", "embedded object", "not opened"),
+    ("activex", "ActiveX control", "not run"),
+    ("external_links", "external link", "not followed"),
+    ("data_connections", "data connection", "not refreshed"),
+    ("embedded_fonts", "embedded font", "not loaded"),
+)
+
+
+def inert_description(inert: Mapping[str, int]) -> str | None:
+    """What an Office file holds that is never run, opened or followed, in a sentence; None when it holds none."""
+    parts = []
+    for key, noun, treatment in _INERT_WORDS:
+        count = int(inert.get(key, 0))
+        if count:
+            amount = f"a {noun}" if count == 1 and key == "macros" else f"{count} {noun}{'s' if count != 1 else ''}"
+            parts.append(f"{amount} ({treatment})")
+    if not parts:
+        return None
+    listed = parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
+    return f"The file holds {listed}."
+
+
 def _structure(found: Inspected) -> tuple[StructureNode, ...]:
-    """Each listed page with its size and kind, then each outline entry as a section with its page range."""
+    """Each listed page with its size and kind, then each outline entry as a section with its page range; an
+    Office file's own structure."""
+    if found.office is not None:
+        return _office_structure(found.office)
     pages = tuple(
         StructureNode(
             type="page",
@@ -256,7 +343,9 @@ def _inspection(found: Inspected) -> Inspection:
 def _coverage(found: Inspected) -> Coverage:
     notes = (_REPAIRED if found.repaired else None, _LISTING_CUT if found.listing_truncated else None)
     description = " ".join(note for note in notes if note)
-    return Coverage(complete=not description, description=description or None)
+    inert = inert_description(cast(Mapping[str, int], found.office.get("inert", {}))) if found.office else None
+    told = " ".join(note for note in (description, inert) if note)
+    return Coverage(complete=not description, description=told or None)
 
 
 class InspectingProvider:
@@ -736,9 +825,199 @@ class PdfProvider(InspectingProvider):
         return ProviderResult(outcome="completed", value=result)
 
 
+_OFFICE_LIBRARIES = {"docx": "python-docx", "xlsx": "openpyxl", "pptx": "python-pptx"}
+
+
+def office_processing(format: str, sheet: str | None = None) -> Processing:
+    """How the ``office`` provider reads a DOCX or PPTX whole, or one sheet of an XLSX: its version, its
+    protocol's and the reading library's. A representation made under any other record is a different one."""
+    library = _OFFICE_LIBRARIES[format]
+    configuration: tuple[tuple[str, str | int], ...] = (
+        ("implementation_version", __version__),
+        ("protocol", PROTOCOL_VERSION),
+        (library, importlib.metadata.version(library)),
+    )
+    if sheet is not None:
+        configuration = (*configuration, ("sheet", sheet))
+    return Processing(
+        method="native",
+        kind="deterministic",
+        implementation_id=OFFICE.implementation_id,
+        material_configuration=configuration,
+    )
+
+
+def office_media_processing(format: str) -> Processing:
+    """How the ``office`` provider extracts an image: as the file stores it, or decoded and written as PNG."""
+    return replace(office_processing(format), method="embedded")
+
+
+def _office_locator(image: PlacedImage) -> Locator:
+    """Where an Office file places an image: its slide or sheet, or the whole document, and the object."""
+    if image.slide is not None:
+        return Locator(type="slide", slide=image.slide, object=image.object)
+    if image.sheet is not None:
+        return Locator(type="sheet", sheet=image.sheet, object=image.object)
+    return Locator(type="whole", object=image.object)
+
+
+class OfficeProvider(InspectingProvider):
+    """Inspects DOCX, XLSX and PPTX files, reads a document or presentation whole and a workbook one sheet at a
+    time, and extracts the images they place.
+
+    The service stores each representation and answers the document tools from it; ``find`` and
+    ``extract_tables`` serve a caller of the provider interface directly, over the same reading.
+    """
+
+    async def _parse(
+        self, content: ContentRequest, context: ProviderExecutionContext
+    ) -> tuple[Document, str | None] | ProviderResult[Any]:
+        """The worker's document of the content, and the sheet read for an XLSX."""
+        format = content.resource.format
+        if format not in OFFICE.formats:
+            return failed("failed", "unsupported_capability", "the Office processor does not process this content")
+        if content.continuation is not None or content.method not in ("auto", "native"):
+            return failed("failed", "invalid_request", "an Office file is read natively, without continuation")
+        sheet = content.selection.sheet if content.selection is not None else None
+        if format == "xlsx" and not sheet:
+            return failed("failed", "invalid_request", "an XLSX file is read one named sheet at a time")
+        fields = {"sheet": sheet} if format == "xlsx" else None
+        reply = await self._run(content, context, operation="parse", fields=fields)
+        if isinstance(reply, ProviderResult):
+            return reply
+        if not isinstance(reply, Document) or reply.format != format:
+            return failed("failed", "unsupported_capability", "the Office processor does not process this content")
+        return reply, sheet if format == "xlsx" else None
+
+    async def read(self, request: ReadRequest, context: ProviderExecutionContext) -> ProviderResult[ReadResult]:
+        if request.representation != "structured":
+            return failed("failed", "unsupported_capability", "this processor reads the structured representation")
+        if request.max_chars is not None:
+            return failed("failed", "invalid_request", "an Office file's structured representation is read whole")
+        parsed = await self._parse(request.content, context)
+        if isinstance(parsed, ProviderResult):
+            return parsed
+        reply, sheet = parsed
+        try:
+            staged = await context.resources.stage(_once(document_bytes(reply)), STRUCTURED_MEDIA_TYPE)
+        except Exception as error:  # noqa: BLE001 - any failure of the request's own staging is a result
+            return failed("failed", "resource_limit", f"the document could not be staged ({type(error).__name__})")
+        processing = office_processing(reply.format, sheet)
+        result = ReadResult(
+            passages=(Passage(locator=Locator(type="whole"), processing=processing, staged=staged),),
+            coverage=Coverage(complete=not reply.truncated),
+        )
+        return ProviderResult(outcome="completed", value=result)
+
+    async def find(self, request: FindRequest, context: ProviderExecutionContext) -> ProviderResult[FindResult]:
+        if request.match_mode != "literal" or not request.query or request.max_matches < 1:
+            return failed("failed", "invalid_request", "this processor finds a nonempty literal text")
+        parsed = await self._parse(request.content, context)
+        if isinstance(parsed, ProviderResult):
+            return parsed
+        reply, _ = parsed
+        representation = Representation.of(reply)
+        found, following = representation.find(
+            representation.select(None),
+            request.query,
+            request.case_sensitive,
+            request.max_matches,
+            request.context_chars,
+        )
+        matches = tuple(
+            Match(
+                text=representation.text[item.start : item.end],
+                locator=representation.locator(item.block, item.start, item.end),
+                context_before=item.before or None,
+                context_after=item.after or None,
+            )
+            for item in found
+        )
+        coverage = Coverage(complete=following is None and not reply.truncated)
+        return ProviderResult(outcome="completed", value=FindResult(matches=matches, coverage=coverage))
+
+    async def extract_tables(
+        self, request: ContentRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[TableResult]:
+        parsed = await self._parse(request, context)
+        if isinstance(parsed, ProviderResult):
+            return parsed
+        reply, sheet = parsed
+        representation = Representation.of(reply)
+        processing = office_processing(reply.format, sheet)
+        result, _ = tables_of(representation, representation.select(None), processing, context.limits.max_items)
+        return ProviderResult(outcome="completed", value=result)
+
+    async def extract_media(
+        self, request: MediaRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[DerivedResult]:
+        """The images the file places, of the selected slides or sheet, or all, each once at its first placement.
+
+        The content request's ``continuation`` is the index of the image to start from, as this method returned
+        it. Images over ``max_pixels``, and metafiles, are not extracted, and linked images are never fetched:
+        coverage names both.
+        """
+        content = request.content
+        format = content.resource.format
+        if format not in OFFICE.formats:
+            return failed("failed", "unsupported_capability", "the Office processor does not process this content")
+        selection = content.selection
+        if selection is not None and (selection.region is not None or selection.pages):
+            return failed("failed", "invalid_request", "an Office file's images are selected by slide or sheet")
+        start = 0
+        if content.continuation is not None:
+            if not content.continuation.isdigit():
+                return failed("failed", "invalid_request", "the continuation is not one this processor returned")
+            start = int(content.continuation)
+        fields: dict[str, Any] = {
+            "start": start,
+            "max_pixels": context.limits.max_pixels,
+            "media_types": list(request.media_types),
+        }
+        if selection is not None and selection.slides:
+            fields["slides"] = list(selection.slides)
+        if selection is not None and selection.sheet:
+            fields["sheet"] = selection.sheet
+        reply = await self._run(content, context, images=True, operation="media", fields=fields)
+        if isinstance(reply, ProviderResult):
+            return reply
+        if (
+            not isinstance(reply, Media)
+            or len(reply.images) != len(reply.attachments)
+            or any(image.object is None for image in (*reply.images, *reply.oversized))
+        ):
+            return failed("failed", "extraction_failed", "the extractor answered with something other than images")
+        processing = office_media_processing(format)
+        items = []
+        for image, attachment in zip(reply.images, reply.attachments, strict=True):
+            try:
+                staged = await context.resources.stage(_once(attachment.data), attachment.media_type)
+            except Exception as error:  # noqa: BLE001 - any failure of the request's own staging is a result
+                return failed("failed", "resource_limit", f"an image could not be staged ({type(error).__name__})")
+            items.append(Derived(staged, _office_locator(image), processing, (content.resource,), image.name))
+        oversized = tuple(_office_locator(image) for image in reply.oversized)
+        notes = []
+        if oversized:
+            notes.append(
+                f"{len(oversized)} images are larger than max_pixels or are not raster images and were not extracted."
+            )
+        if reply.external:
+            notes.append(f"Linked images are never fetched: {', '.join(reply.external)}.")
+        coverage = Coverage(
+            complete=not oversized,
+            inspected=tuple(item.locator for item in items),
+            omitted=oversized,
+            description=" ".join(notes)[:1000] or None,
+        )
+        following = str(reply.following) if reply.following is not None else None
+        result = DerivedResult(items=tuple(items), coverage=coverage, continuation=following)
+        return ProviderResult(outcome="completed", value=result)
+
+
 def create(family: Family, instance: InstanceSettings) -> InspectingProvider:
     refuse_network_settings(instance, family.processor)
-    kind = PdfProvider if family is PDF else ImageProvider if family is IMAGE else InspectingProvider
+    kinds: dict[str, type[InspectingProvider]] = {"pdf": PdfProvider, "image": ImageProvider, "office": OfficeProvider}
+    kind = kinds.get(family.implementation_id, InspectingProvider)
     return kind(family, int(instance.limits["max_concurrency"]), probe_limits(instance))
 
 
