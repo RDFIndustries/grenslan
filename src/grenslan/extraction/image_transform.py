@@ -33,6 +33,12 @@ MEDIA_TYPES = {
 _SOURCE_FORMATS = {"PNG": "png", "JPEG": "jpeg", "MPO": "jpeg", "WEBP": "webp", "TIFF": "tiff", "GIF": "gif"}
 _ORIENTATION_TAG = 0x0112
 _XMP_TAG = 700
+_LAYOUT_TAGS = frozenset({
+    254, 255, 256, 257, 258, 259, 262, 263, 266, 273, 277, 278, 279, 280, 281, 282, 283, 284, 288, 289, 290, 291,
+    296, 317, 320, 322, 323, 324, 325, 338, 339, 340, 341, 513, 514, 530, 531, 532, _XMP_TAG,
+})  # fmt: skip
+"""TIFF tags that describe how the source file's pixels are stored, or that are carried separately: a TIFF's
+EXIF holds them, and copied into the output they would describe the source's layout, not the output's."""
 _ALPHA_FORMATS = frozenset({"png", "webp", "tiff"})
 _HOLDS = {
     "jpeg": frozenset({"exif", "icc", "xmp", "dpi"}),
@@ -125,6 +131,8 @@ def _open_raster(body: bytes, frame: int | None, max_pixels: int) -> _Source:
     source.orientation = orientation_of(image)
     try:
         exif = image.getexif()
+        for tag in _LAYOUT_TAGS:
+            exif.pop(tag, None)
         source.exif = exif if len(exif) or exif.get_ifd(0x8825) or exif.get_ifd(0x8769) else None
     except Exception:  # noqa: BLE001 - an EXIF block that cannot be read is not carried
         source.exif = None

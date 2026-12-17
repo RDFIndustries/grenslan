@@ -207,3 +207,14 @@ def test_tiff_output_keeps_exif_icc_and_xmp_together() -> None:
     assert image.getexif().get_ifd(fx.GPS_IFD)[1] == "N"
     assert image.info.get("icc_profile") == fx.srgb_profile()
     assert b"Station 4" in bytes(image.tag_v2[700])  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("output", ["tiff", "png", "jpeg"])
+def test_a_tiffs_own_layout_tags_are_not_carried(output: str) -> None:
+    body = fx.encode(Image.new("RGB", (40, 20), "white"), "TIFF")
+    facts, data = run(body, operation="crop", region=["pixels", 0, 0, 10, 10], format=output)
+    image = opened(data)
+    assert image.size == (10, 10)
+    assert 256 not in image.getexif() or output == "tiff"
+    assert image.getexif().get(256, 10) == 10
+    assert "exif" not in facts["metadata_kept"]
