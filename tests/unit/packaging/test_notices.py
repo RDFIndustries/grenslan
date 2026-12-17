@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import io
 import json
 import sys
+import tarfile
+import zipfile
 from pathlib import Path
 from types import ModuleType
 
@@ -73,7 +77,7 @@ def notices_dir(
         (directory / "crates.txt").write_text(crates_txt, encoding="utf-8")
     for archive, files in (members or {}).items():
         for file in files:
-            (directory / "native" / archive).mkdir(parents=True, exist_ok=True)
+            (directory / "native" / archive / file).parent.mkdir(parents=True, exist_ok=True)
             (directory / "native" / archive / file).write_text("text\n", encoding="utf-8")
     return directory
 
@@ -187,6 +191,85 @@ def test_stale_own_code_entries_are_reported(tmp_path: Path, site: Path) -> None
     ]
 
 
+def test_self_noticed_wheels_are_accounted_for(tmp_path: Path, site: Path) -> None:
+    dist(site, "numeric", "2.0", compiled=True)
+    assert notices.check([site], notices_dir(tmp_path, "self-noticed  numeric==2.0\n")) == []
+
+
+def test_stale_self_noticed_entries_are_reported(tmp_path: Path, site: Path) -> None:
+    dist(site, "numeric", "2.1", compiled=True)
+    assert notices.check([site], notices_dir(tmp_path, "self-noticed  numeric==2.0\n")) == [
+        "numeric==2.1: compiled code not accounted for in native.lock or an SBOM",
+        "native.lock: self-noticed numeric==2.0 is not installed",
+    ]
+
+
+LICENSE_LINE = f"license  bare-1.0.tar.gz  {SHA}  https://example.org/bare-1.0.tar.gz  LICENSE,docs/NOTICE  bare==1.0\n"
+
+
+def test_a_license_line_supplies_the_license_files_a_wheel_lacks(tmp_path: Path, site: Path) -> None:
+    dist(site, "bare", "1.0", license=False)
+    directory = notices_dir(tmp_path, LICENSE_LINE, members={"bare-1.0.tar.gz": ["LICENSE", "docs/NOTICE"]})
+    assert notices.check([site], directory) == []
+    assert notices.copy_python(site, tmp_path / "out", directory) == 1
+    copied = sorted(p.relative_to(tmp_path / "out").as_posix() for p in (tmp_path / "out").rglob("*") if p.is_file())
+    assert copied == ["bare-1.0/LICENSE", "bare-1.0/docs/NOTICE"]
+
+
+def test_a_license_line_does_not_account_for_compiled_code(tmp_path: Path, site: Path) -> None:
+    dist(site, "bare", "1.0", compiled=True, license=False)
+    directory = notices_dir(tmp_path, LICENSE_LINE, members={"bare-1.0.tar.gz": ["LICENSE", "docs/NOTICE"]})
+    assert notices.check([site], directory) == ["bare==1.0: compiled code not accounted for in native.lock or an SBOM"]
+
+
+def test_stale_license_lines_and_missing_members_are_reported(tmp_path: Path, site: Path) -> None:
+    dist(site, "bare", "1.1", license=False)
+    directory = notices_dir(tmp_path, LICENSE_LINE, members={"bare-1.0.tar.gz": ["LICENSE"]})
+    assert notices.check([site], directory) == [
+        "bare==1.1: no license file in bare-1.1.dist-info",
+        "native.lock: bare-1.0.tar.gz names bare==1.0, which is not installed",
+        "native/bare-1.0.tar.gz/docs/NOTICE is missing",
+    ]
+
+
+def test_copy_python_refuses_a_license_line_whose_members_are_missing(tmp_path: Path, site: Path) -> None:
+    dist(site, "bare", "1.0", license=False)
+    directory = notices_dir(tmp_path, LICENSE_LINE, members={"bare-1.0.tar.gz": ["LICENSE"]})
+    with pytest.raises(notices.NoticeError, match=r"docs/NOTICE"):
+        notices.copy_python(site, tmp_path / "out", directory)
+
+
+def test_collect_extracts_license_line_members(tmp_path: Path, site: Path) -> None:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for name, text in (("bare-1.0/LICENSE", b"MIT\n"), ("bare-1.0/docs/NOTICE", b"notice\n")):
+            info = tarfile.TarInfo(name)
+            info.size = len(text)
+            archive.addfile(info, io.BytesIO(text))
+    data = buffer.getvalue()
+    url = "https://example.org/bare-1.0.tar.gz"
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / hashlib.sha256(url.encode()).hexdigest()).write_bytes(data)
+    lock = LICENSE_LINE.replace(SHA, hashlib.sha256(data).hexdigest())
+    directory = notices_dir(tmp_path, lock)
+    site.mkdir()
+    notices.collect([site], cache, directory)
+    assert (directory / "native" / "bare-1.0.tar.gz" / "docs" / "NOTICE").read_text(encoding="utf-8") == "notice\n"
+
+
+def test_wheel_archives_keep_their_full_member_paths() -> None:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("lib-1.0.dist-info/LICENSE.txt", "license\n")
+        archive.writestr("lib-1.0.data/data/share/doc/notices.txt", "notices\n")
+    files = dict(notices._archive_files(buffer.getvalue(), "lib-1.0-py3-none-any.whl"))
+    assert sorted(path.as_posix() for path in files) == [
+        "lib-1.0.data/data/share/doc/notices.txt",
+        "lib-1.0.dist-info/LICENSE.txt",
+    ]
+
+
 def test_packages_without_license_files_are_reported(tmp_path: Path, site: Path) -> None:
     dist(site, "bare", "1.0", license=False)
     assert notices.check([site], notices_dir(tmp_path, "")) == ["bare==1.0: no license file in bare-1.0.dist-info"]
@@ -211,6 +294,10 @@ def test_copy_python_keeps_each_packages_license_files(tmp_path: Path, site: Pat
         "native  dir/libz.tar.gz  " + SHA + "  https://example.org/x  LICENSE  wrapz==2.0",
         "native  libz.tar.gz  " + SHA + "  https://example.org/x  LICENSE  wrapz",
         "own-code  thing",
+        "self-noticed  thing",
+        "license  bare.tar.gz  " + SHA + "  http://example.org/x  LICENSE  bare==1.0",
+        "license  bare.tar.gz  " + SHA + "  https://example.org/x  LICENSE  bare==1.0,other==2.0",
+        "license  bare.tar.gz  short  https://example.org/x  LICENSE  bare==1.0",
         "something  else",
     ],
 )

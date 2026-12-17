@@ -6,6 +6,13 @@ projects: native libraries (``native.lock``) and Rust crates (listed in the
 wheel's CycloneDX SBOM). This tool keeps the notices for that embedded code,
 and copies the packages' own license files into an image.
 
+``native.lock`` accounts for each installed wheel with compiled code: a
+``native`` line for a library compiled into it, an ``own-code`` line when its
+compiled modules hold only its own code, or a ``self-noticed`` line when its
+own license files carry the notices for every third-party component compiled
+into it. A ``license`` line supplies the license files of a package whose
+dist-info has none, from that project's own source archive.
+
 Commands:
 
 ``collect --site-packages DIR... [--cache DIR]``
@@ -21,11 +28,12 @@ Commands:
     Offline, run during the image build. Fails unless every installed wheel
     with compiled code is accounted for at its exact version, every crate
     in the installed SBOMs has notices, every committed entry still refers to
-    an installed wheel, and every installed package has license files.
+    an installed wheel, and every installed package has license files (its
+    own, or those of a ``license`` line).
 
 ``copy-python --site-packages DIR --output DIR``
-    Offline. Copies each installed package's license files to
-    ``OUTPUT/<name>-<version>/``.
+    Offline. Copies each installed package's license files, or those its
+    ``license`` line names, to ``OUTPUT/<name>-<version>/``.
 
 Uses only the standard library. Downloads go over verified HTTPS.
 """
@@ -82,6 +90,27 @@ class Native:
 
 
 @dataclass(frozen=True)
+class License:
+    archive: str
+    sha256: str
+    url: str
+    members: tuple[str, ...]
+    pin: str
+
+
+@dataclass
+class Lock:
+    natives: list[Native] = field(default_factory=list)
+    own: set[str] = field(default_factory=set)
+    self_noticed: set[str] = field(default_factory=set)
+    licenses: dict[str, License] = field(default_factory=dict)
+
+    def archives(self) -> list[Native | License]:
+        """The entries whose license files ``collect`` extracts into ``native/``."""
+        return [*self.natives, *self.licenses.values()]
+
+
+@dataclass(frozen=True)
 class Crate:
     name: str
     version: str
@@ -105,24 +134,30 @@ class Dist:
         return f"{normalize(self.name)}=={self.version}"
 
 
-def read_lock(path: Path) -> tuple[list[Native], set[str]]:
-    natives: list[Native] = []
-    own: set[str] = set()
+def read_lock(path: Path) -> Lock:
+    lock = Lock()
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         fields = line.split()
         if not fields or fields[0].startswith("#"):
             continue
-        if fields[0] == "native" and len(fields) == 6:
-            _, archive, sha, url, members, embedded = fields
+        if fields[0] in ("native", "license") and len(fields) == 6:
+            kind, archive, sha, url, members, names = fields
             if not re.fullmatch(r"[0-9a-f]{64}", sha) or "/" in archive or urlsplit(url).scheme != "https":
-                raise NoticeError(f"{path.name}:{number}: invalid native entry")
-            pins = tuple(_pin(value) for value in embedded.split(","))
-            natives.append(Native(archive, sha, url, tuple(members.split(",")), pins))
+                raise NoticeError(f"{path.name}:{number}: invalid {kind} entry")
+            pins = tuple(_pin(value) for value in names.split(","))
+            if kind == "native":
+                lock.natives.append(Native(archive, sha, url, tuple(members.split(",")), pins))
+            elif len(pins) == 1:
+                lock.licenses[pins[0]] = License(archive, sha, url, tuple(members.split(",")), pins[0])
+            else:
+                raise NoticeError(f"{path.name}:{number}: a license entry names one package")
         elif fields[0] == "own-code" and len(fields) == 2:
-            own.add(_pin(fields[1]))
+            lock.own.add(_pin(fields[1]))
+        elif fields[0] == "self-noticed" and len(fields) == 2:
+            lock.self_noticed.add(_pin(fields[1]))
         else:
             raise NoticeError(f"{path.name}:{number}: unrecognized line")
-    return natives, own
+    return lock
 
 
 def _pin(value: str) -> str:
@@ -241,36 +276,36 @@ def _crates_index(text: str) -> dict[tuple[str, str], set[str]]:
 
 def check(site_packages: Iterable[Path], notices: Path = HERE) -> list[str]:
     """Problems that make the committed notices incomplete or stale; empty when they match."""
-    natives, own = read_lock(notices / "native.lock")
+    lock = read_lock(notices / "native.lock")
     crates_path = notices / "crates.txt"
     crate_index = _crates_index(crates_path.read_text(encoding="utf-8")) if crates_path.exists() else {}
-    embedded = {pin for native in natives for pin in native.embedded_in}
+    accounted = {pin for native in lock.natives for pin in native.embedded_in} | lock.own | lock.self_noticed
     problems: list[str] = []
     pins: set[str] = set()
     for directory in site_packages:
         for dist in installed(directory):
             pins.add(dist.pin)
-            if not license_files(dist):
+            if not license_files(dist) and dist.pin not in lock.licenses:
                 problems.append(f"{dist.pin}: no license file in {dist.path.name}")
             registered = [crate for crate in dist.crates if crate.kind != "local"]
-            if dist.compiled and not registered and dist.pin not in own and dist.pin not in embedded:
+            if dist.compiled and not registered and dist.pin not in accounted:
                 problems.append(f"{dist.pin}: compiled code not accounted for in native.lock or an SBOM")
             for crate in registered:
                 users = crate_index.get((crate.name, crate.version))
                 if users is None or dist.pin not in users:
                     problems.append(f"{dist.pin}: crate {crate.name} {crate.version} has no notice")
-    for native in natives:
+    for entry in lock.archives():
+        named = entry.embedded_in if isinstance(entry, Native) else (entry.pin,)
         problems += [
-            f"native.lock: {native.archive} names {pin}, which is not installed"
-            for pin in native.embedded_in
-            if pin not in pins
+            f"native.lock: {entry.archive} names {pin}, which is not installed" for pin in named if pin not in pins
         ]
         problems += [
-            f"native/{native.archive}/{member} is missing"
-            for member in native.members
-            if not (notices / "native" / native.archive / member).is_file()
+            f"native/{entry.archive}/{member} is missing"
+            for member in entry.members
+            if not (notices / "native" / entry.archive / member).is_file()
         ]
-    problems += [f"native.lock: own-code {pin} is not installed" for pin in sorted(own - pins)]
+    problems += [f"native.lock: own-code {pin} is not installed" for pin in sorted(lock.own - pins)]
+    problems += [f"native.lock: self-noticed {pin} is not installed" for pin in sorted(lock.self_noticed - pins)]
     for (name, version), users in sorted(crate_index.items()):
         problems += [
             f"crates.txt: {name} {version} names {pin}, which is not installed" for pin in sorted(users - pins)
@@ -281,16 +316,24 @@ def check(site_packages: Iterable[Path], notices: Path = HERE) -> list[str]:
 # copy-python
 
 
-def copy_python(site_packages: Path, output: Path) -> int:
+def copy_python(site_packages: Path, output: Path, notices: Path = HERE) -> int:
+    licenses = read_lock(notices / "native.lock").licenses
     count = 0
     for dist in installed(site_packages):
-        files = license_files(dist)
-        if not files:
-            raise NoticeError(f"{dist.pin}: no license file")
         target = output / f"{normalize(dist.name)}-{dist.version}"
-        for file in files:
+        copies: list[tuple[Path, Path]] = []
+        for file in license_files(dist):
             base = dist.path if file.is_relative_to(dist.path) else dist.path.parent
-            destination = target / file.relative_to(base)
+            copies.append((file, target / file.relative_to(base)))
+        if not copies and (entry := licenses.get(dist.pin)) is not None:
+            for member in entry.members:
+                file = notices / "native" / entry.archive / member
+                if not file.is_file():
+                    raise NoticeError(f"{dist.pin}: native/{entry.archive}/{member} is missing")
+                copies.append((file, target / member))
+        if not copies:
+            raise NoticeError(f"{dist.pin}: no license file")
+        for file, destination in copies:
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(file, destination)
         count += 1
@@ -318,12 +361,16 @@ def fetch(url: str, sha256: str | None, cache: Path) -> tuple[bytes, str]:
 
 
 def _archive_files(data: bytes, name: str) -> Iterator[tuple[PurePosixPath, bytes]]:
-    """Regular files in an archive, with paths relative to its single top directory."""
-    if name.endswith(".zip"):
+    """Regular files in an archive, with paths relative to its single top directory.
+
+    A wheel has no top directory, so its paths are kept whole.
+    """
+    if name.endswith((".zip", ".whl")):
+        skip = 0 if name.endswith(".whl") else 1
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             for info in archive.infolist():
                 if not info.is_dir():
-                    yield PurePosixPath(*PurePosixPath(info.filename).parts[1:]), archive.read(info)
+                    yield PurePosixPath(*PurePosixPath(info.filename).parts[skip:]), archive.read(info)
         return
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
         for member in archive.getmembers():
@@ -349,20 +396,20 @@ def _sdist_checksums(dist: Dist, cache: Path) -> dict[tuple[str, str], str]:
 
 
 def collect(site_packages: Iterable[Path], cache: Path, notices: Path = HERE) -> None:
-    natives, _ = read_lock(notices / "native.lock")
+    lock = read_lock(notices / "native.lock")
     native_dir = notices / "native"
     shutil.rmtree(native_dir, ignore_errors=True)
-    for native in natives:
-        data, _ = fetch(native.url, native.sha256, cache)
-        files = dict(_archive_files(data, native.archive))
-        for member in native.members:
+    for entry in lock.archives():
+        data, _ = fetch(entry.url, entry.sha256, cache)
+        files = dict(_archive_files(data, entry.archive))
+        for member in entry.members:
             content = files.get(PurePosixPath(member))
             if content is None:
-                raise NoticeError(f"{native.archive}: no member {member}")
-            target = native_dir / native.archive / member
+                raise NoticeError(f"{entry.archive}: no member {member}")
+            target = native_dir / entry.archive / member
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
-        print(f"native: {native.archive}")
+        print(f"{'native' if isinstance(entry, Native) else 'license'}: {entry.archive}")
 
     users: dict[tuple[str, str], set[str]] = {}
     crates: dict[tuple[str, str], tuple[Crate, Dist]] = {}

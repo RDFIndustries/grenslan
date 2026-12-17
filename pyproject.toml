@@ -53,6 +53,22 @@ dependencies = [
     "python-pptx==1.0.2",
 ]
 
+[project.optional-dependencies]
+# Layout analysis, table structure and OCR for PDF (PC-043, PC-047), run only in the confined layout worker.
+# torch comes from the PyTorch CPU index; the models are fetched at build time from pinned revisions
+# (scripts/fetch_layout_models.py).
+layout = [
+    # Only what a PDF conversion with layout and TableFormer needs: Docling's full install adds OCR engines,
+    # formats and tools that pull in OpenCV with FFmpeg, none of which Grenslan runs.
+    "docling-slim[convert-core,format-pdf-docling,models-local]==2.159.1",
+    "torch==2.16.0",
+    # The CPU build to match torch: PyPI's build registers its operators against a different torch build.
+    "torchvision==0.29.1",
+    "tesserocr==2.13.0",
+    # TableFormer's image handling. Its wheel links FFmpeg's LGPL libraries dynamically (docker/NOTICE.md).
+    "opencv-python-headless==5.1.0.95",
+]
+
 [project.scripts]
 grenslan = "grenslan.cli:main"
 
@@ -77,6 +93,15 @@ build-backend = "uv_build"
 
 [tool.uv]
 required-version = ">=0.13.10,<0.14"
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -133,4 +158,9 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = ["pymupdf", "pymupdf.*", "openpyxl", "openpyxl.*"]
 follow_imports = "skip"
+ignore_missing_imports = true
+
+# tesserocr ships no type information; only the parser worker's OCR module uses it.
+[[tool.mypy.overrides]]
+module = ["tesserocr"]
 ignore_missing_imports = true

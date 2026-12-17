@@ -26,7 +26,15 @@ From the repository root:
 docker build -f docker/Dockerfile -t grenslan:dev .
 ```
 
-The build fetches SearXNG's pinned source, the hash-locked Python packages and Debian's `chromium-headless-shell` with its runtime packages. It fails if the committed notices (`packaging/notices/`) no longer match the packages it installed (its `notices.py check` step), if the installed Debian packages differ from `packaging/debian/packages.lock` or lack their copyright files, or if the browser executable's SHA-256 is not the one `src/grenslan/browser/browser.manifest.json` pins.
+The build fetches SearXNG's pinned source, the hash-locked Python packages (with the `layout` extra: Docling, CPU PyTorch from PyTorch's index, and Tesseract through `tesserocr`), Debian's `chromium-headless-shell` with its runtime packages, Tesseract's English and script-detection data, and the layout and table-structure models, about 385 MB, from the commits `src/grenslan/extraction/layout_models.json` pins. It fails if the committed notices (`packaging/notices/`) no longer match the packages it installed (its `notices.py check` step), if the installed Debian packages differ from `packaging/debian/packages.lock` or lack their copyright files, if the browser executable's SHA-256 is not the one `src/grenslan/browser/browser.manifest.json` pins, or if a model file's SHA-256 or size is not the pinned one. The running image downloads nothing.
+
+Tesseract reads English by default. To add other languages, name their Debian language codes (the suffix of Debian's `tesseract-ocr-<code>` packages, for example `deu`, `fra` or `chi_sim`):
+
+```sh
+docker build -f docker/Dockerfile --build-arg TESSERACT_LANGUAGES="deu fra" -t grenslan:dev .
+```
+
+Each is installed at the same Debian version as the English data; the build fails on a code that is not a Debian package name, or if anything other than the named packages would be installed. Their source is in Debian's `tesseract-lang` package, which `packaging/debian/sources.lock` already pins.
 
 Debian replaces the pinned packages when it publishes a security update, and the build then fails until the pins are updated: the version in `docker/Dockerfile`, the hash in the browser manifest and the two locks, which `packaging/debian/lock.py` regenerates (`docs/implementation/DEPENDENCIES.md`, "Browser").
 

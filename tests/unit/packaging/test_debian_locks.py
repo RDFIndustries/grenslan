@@ -1,4 +1,4 @@
-"""packaging/debian: the browser's Debian packages and their source, pinned and checked."""
+"""packaging/debian: the release image's Debian packages and their source, pinned and checked."""
 
 from __future__ import annotations
 

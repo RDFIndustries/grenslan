@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the Debian packages the browser stage installed against packages.lock.
+# Check the Debian packages the release image installed against packages.lock.
 #
 # BEFORE is dpkg-query's list from before the install, in lock.py's format.
 # Fails, naming each one, when a package was added or changed that the lock

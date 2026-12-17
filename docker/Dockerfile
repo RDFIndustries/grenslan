@@ -2,12 +2,18 @@
 #
 # Grenslan release image recipe: the service with bundled SearXNG as a
 # separately supervised, namespace-confined process (AD-423, SEARXNG-EGRESS.md
-# S1 to S4), and the browser worker's Chromium from Debian (PC-026). Grenslan
+# S1 to S4), the browser worker's Chromium from Debian (PC-026), and the PDF
+# layout and OCR components: Docling with its pinned layout and table-structure
+# models, and Tesseract with its English and script-detection data. Grenslan
 # distributes this recipe, not a built image; whoever publishes an image built
 # from it conveys its Debian packages and offers their source (docker/README.md,
 # packaging/debian/fetch-sources.sh). Build from the repository root:
 #
 #   docker build -f docker/Dockerfile -t grenslan:dev .
+#
+# TESSERACT_LANGUAGES adds Tesseract language data from Debian, by Debian's
+# language code (for example --build-arg TESSERACT_LANGUAGES="deu fra"); see
+# docker/README.md.
 #
 # Run it with Grenslan's seccomp profile; see docker/README.md.
 
@@ -24,6 +30,18 @@ RUN apt-get update \
 COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_NO_CACHE=1 UV_PYTHON_DOWNLOADS=never
 
+# The layout and table-structure models, fetched from their pinned commits and checked against their digests. Only
+# the pin list and the fetch script enter this stage, so a source change does not download them again.
+FROM tools AS models
+WORKDIR /src
+COPY src/grenslan/__init__.py src/grenslan/__init__.py
+COPY src/grenslan/extraction/__init__.py src/grenslan/extraction/layout_models.py src/grenslan/extraction/layout_models.json \
+    src/grenslan/extraction/
+COPY scripts/fetch_layout_models.py scripts/
+RUN PYTHONPATH=/src/src python3 scripts/fetch_layout_models.py /opt/grenslan/models \
+    && PYTHONPATH=/src/src python3 scripts/fetch_layout_models.py --verify /opt/grenslan/models \
+    && chmod -R a+rX,go-w /opt/grenslan/models
+
 FROM tools AS build
 WORKDIR /src
 COPY pyproject.toml uv.lock README.md LICENSE ./
@@ -31,10 +49,14 @@ COPY src ./src
 COPY packaging ./packaging
 COPY docker/NOTICE.md ./docker/NOTICE.md
 
-# Grenslan: hash-locked runtime dependencies, then the project wheel, in a venv without pip.
-RUN uv export --frozen --no-dev --no-emit-project --format requirements-txt --output-file /tmp/requirements.txt \
+# Grenslan: hash-locked runtime dependencies with the layout extra, then the project wheel, in a venv without pip.
+# PyTorch's CPU builds come from PyTorch's index; every file is still checked against uv.lock's hash, so neither
+# index can substitute one.
+RUN uv export --frozen --no-dev --no-emit-project --extra layout --format requirements-txt \
+        --output-file /tmp/requirements.txt \
     && python -m venv --without-pip /opt/grenslan/venv \
     && uv pip install --python /opt/grenslan/venv/bin/python --require-hashes --no-deps --compile-bytecode \
+        --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match \
         -r /tmp/requirements.txt \
     && uv build --wheel --out-dir /tmp/wheel \
     && uv pip install --python /opt/grenslan/venv/bin/python --no-deps --compile-bytecode /tmp/wheel/grenslan-*.whl
@@ -59,12 +81,15 @@ RUN python3 -I packaging/notices/notices.py check --site-packages \
     && cp docker/NOTICE.md $doc/NOTICE.md
 
 FROM ${PYTHON_IMAGE}
-# Debian's Chromium headless shell for the browser worker, at the version packaging/debian/packages.lock pins with
-# every package it brings; updating it is a change to that lock and to this version. The build fails when Debian
-# no longer offers the version, when the installed packages differ from the lock or lack their copyright files, or
-# when the executable's SHA-256 is not the browser manifest's. Playwright's bundled Node.js needs libatomic1; the
-# worker builds its trust store with libnss3-tools' certutil.
+# Debian's Chromium headless shell for the browser worker, and Tesseract's English and script-detection data, at the
+# versions packaging/debian/packages.lock pins with every package they bring; updating either is a change to that
+# lock and to its version here. The build fails when Debian no longer offers a version, when the installed packages
+# differ from the lock or lack their copyright files, or when the executable's SHA-256 is not the browser manifest's.
+# Playwright's bundled Node.js needs libatomic1; the worker builds its trust store with libnss3-tools' certutil.
+# Tesseract itself is the library inside the tesserocr wheel; only its data comes from Debian.
 ARG CHROMIUM_HEADLESS_SHELL_VERSION=156.0.8078.149-1~deb13u1
+ARG TESSERACT_DATA_VERSION=1:4.1.0-2
+ARG TESSERACT_LANGUAGES=
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 COPY packaging/debian/packages.lock packaging/debian/check-packages.sh src/grenslan/browser/browser.manifest.json \
     /tmp/browser/
@@ -72,11 +97,19 @@ RUN dpkg-query -W -f '${Package} ${Version} ${source:Package} ${source:Version}\
     && apt-get update \
     && apt-get install -y --no-install-recommends libatomic1 libnss3-tools \
         "chromium-headless-shell=${CHROMIUM_HEADLESS_SHELL_VERSION}" \
-    && rm -rf /var/lib/apt/lists/* \
+        "tesseract-ocr-eng=${TESSERACT_DATA_VERSION}" "tesseract-ocr-osd=${TESSERACT_DATA_VERSION}" \
     && bash /tmp/browser/check-packages.sh /tmp/browser/before /tmp/browser/packages.lock \
     && python3 -I -c 'import json, sys; [binary] = [f for f in json.load(open(sys.argv[1]))["files"] if f["role"] == "binary"]; print(binary["sha256"] + "  " + binary["path"])' \
         /tmp/browser/browser.manifest.json | sha256sum --check - \
-    && rm -rf /tmp/browser \
+    && languages=() && for language in ${TESSERACT_LANGUAGES}; do \
+        [[ $language =~ ^[a-z_]+$ ]] || { echo "not a Tesseract language code: $language" >&2; exit 1; }; \
+        languages+=("tesseract-ocr-${language}=${TESSERACT_DATA_VERSION}"); done \
+    && if (( ${#languages[@]} )); then \
+        dpkg-query -W -f '${Package} ${Version} ${source:Package} ${source:Version}\n' | sort -u > /tmp/browser/before \
+        && apt-get install -y --no-install-recommends "${languages[@]}" \
+        && printf '%s\n' "${languages[@]}" | sed -E 's/=(.*)/ \1 tesseract-lang \1/' | sort > /tmp/browser/languages.lock \
+        && bash /tmp/browser/check-packages.sh /tmp/browser/before /tmp/browser/languages.lock; fi \
+    && rm -rf /var/lib/apt/lists/* /tmp/browser \
     && install -d -m 0555 /opt/ms-playwright
 # Playwright never downloads a browser here: the worker launches the manifest's executable by path, and Playwright's
 # own browsers directory stays empty and read-only.
@@ -88,10 +121,13 @@ RUN python -m pip uninstall --yes --quiet pip \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin grenslan
 COPY --from=build /opt/grenslan /opt/grenslan
 COPY --from=build /opt/doc /usr/share/doc/grenslan
+COPY --from=models /opt/grenslan/models /opt/grenslan/models
 ENV PATH=/opt/grenslan/venv/bin:/usr/local/bin:/usr/bin:/bin \
     PYTHONDONTWRITEBYTECODE=1 \
     GRENSLAN_SERVICE_CONFIG=/etc/grenslan/service.yaml \
-    GRENSLAN_PROVIDER_CONFIG=/etc/grenslan/providers.yaml
+    GRENSLAN_PROVIDER_CONFIG=/etc/grenslan/providers.yaml \
+    HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1
 USER 10001:10001
 EXPOSE 8443
 ENTRYPOINT ["grenslan"]

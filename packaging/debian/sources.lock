@@ -225,6 +225,9 @@ opus  1.5.2-2  opus_1.5.2.orig.tar.gz  65c1d2f78b9f2fb20082c38cbe47c951ad5839345
 pulseaudio  17.0+dfsg1-2  pulseaudio_17.0+dfsg1-2.dsc  f3aa32ade32bf1b3bbd650ebb2ab368f1cef9300636af3b2130db3c8adb9eaca  https://snapshot.debian.org/file/5f4bdaca1939db12e83821f616e21984a5257414
 pulseaudio  17.0+dfsg1-2  pulseaudio_17.0+dfsg1-2.debian.tar.xz  011e00b40902c9401eaf5c61921e2738c1782e7959581526cd701a74bfb6ba92  https://snapshot.debian.org/file/f085130256ebd0a95db63156d6433a6698c4202e
 pulseaudio  17.0+dfsg1-2  pulseaudio_17.0+dfsg1.orig.tar.xz  24a25d3cf8fcede801f6b3d05ca6d22b0a43ad2f710a4fbf2ec251debc9cff5b  https://snapshot.debian.org/file/3eca8dc561e0a98abe90073b77e51d9d2f7f3c78
+tesseract-lang  1:4.1.0-2  tesseract-lang_4.1.0-2.dsc  d256be7e8005c695abb354aa1f2e7f70eb031abb83f4bed2a6aaea6b345b1b42  https://snapshot.debian.org/file/38116263e586d4d54e50fa0bcf54536f1936ebff
+tesseract-lang  1:4.1.0-2  tesseract-lang_4.1.0-2.debian.tar.xz  3b594206c687d63396e3449b57ce57e5ea6857c7a38473c90fcb654656b0334e  https://snapshot.debian.org/file/13f241e1d34f3dae2acc27506efc0e2df37b0733
+tesseract-lang  1:4.1.0-2  tesseract-lang_4.1.0.orig.tar.gz  d0e3bb6f3b4e75748680524a1d116f2bfb145618f8ceed55b279d15098a530f9  https://snapshot.debian.org/file/d37d31d973bedf1906f7f987de134489156fd56e
 vulkan-loader  1.4.309.0-1  vulkan-loader_1.4.309.0-1.dsc  0f0c958cf579c47b6c8da0332bb37d8dbc86320561e1ce1275238f004f0a1063  https://snapshot.debian.org/file/1401fb9bb32c4ec48c083089923be24f371cdcc4
 vulkan-loader  1.4.309.0-1  vulkan-loader_1.4.309.0-1.debian.tar.xz  16cf72cbf5318a60403303d5ec5c234fd70d8f5333cdd780775192e6711b051d  https://snapshot.debian.org/file/0d50fa100e6a4cf0189dbe3771780d16e71a7fd0
 vulkan-loader  1.4.309.0-1  vulkan-loader_1.4.309.0.orig.tar.xz  6e37284e5c8ef5f06cef273cc207f0b31cb3b63c1ea2875639e843b01da4e6d7  https://snapshot.debian.org/file/c8184b1f95ae9f1389682a06761b8d933b2b29cf

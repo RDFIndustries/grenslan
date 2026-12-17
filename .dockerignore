@@ -6,4 +6,5 @@
 !src/
 !packaging/
 !docker/NOTICE.md
+!scripts/fetch_layout_models.py
 **/__pycache__

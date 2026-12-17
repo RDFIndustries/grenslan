@@ -41,3 +41,6 @@ docs/superpowers/
 
 # Raw output of scripts/browser-gates.sh; the gate report is the durable record.
 /evidence/
+
+# Model files fetched for local tests (scripts/fetch_layout_models.py)
+.cache/
