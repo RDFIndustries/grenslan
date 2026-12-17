@@ -185,7 +185,6 @@ async def test_concurrent_first_uses_publish_once(harness: Harness, worker: Work
     assert service._locks == {}
 
 
-@pytest.mark.gate("E-G07")
 async def test_a_reuse_does_not_validate_the_stored_document_again(
     harness: Harness, worker: Worker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -207,6 +206,7 @@ async def test_a_reuse_does_not_validate_the_stored_document_again(
     assert len(validated) == 1
 
 
+@pytest.mark.gate("E-G07")
 async def test_a_reuse_after_the_stored_bytes_changed_is_still_an_integrity_error(
     harness: Harness, worker: Worker
 ) -> None:
@@ -222,6 +222,7 @@ async def test_a_reuse_after_the_stored_bytes_changed_is_still_an_integrity_erro
     assert answer.code is IssueCode.INTEGRITY_ERROR
 
 
+@pytest.mark.gate("E-G07")
 async def test_changed_stored_bytes_are_an_integrity_error_not_a_reparse(harness: Harness, worker: Worker) -> None:
     service = await derivations(harness)
     page = await original(harness)

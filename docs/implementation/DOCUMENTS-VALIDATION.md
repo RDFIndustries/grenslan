@@ -1,21 +1,23 @@
 # Documents validation
 
-Validation record for document processing (PRP-004): the format matrix, the processor preflight, worker measurements and the checks run. Authority: PRP-004 §4 and §5; AD-380–389, AD-403, AD-419–420, AD-437; PC-039–047, PC-050; T-400.
+Validation record for document processing (PRP-004): the format matrix, the processor preflight, worker measurements and the checks run. Authority: PRP-004 §4 and §5; AD-380–389, AD-403, AD-419–420, AD-437; PC-039–047, PC-050; TC-024–029, TC-052; T-400, T-418.
 
 ## 1. Format matrix
 
-What each format offers, per sub-capability, and which provider offers it. `supported` means a registered implementation declares it today; `planned (Dnn)` names the PRP-004 deliverable that adds it; `n/a` means the sub-capability has no meaning for the format. `tests/unit/extraction/test_format_matrix.py` checks the inspect column against the implementations' declarations.
+What each format offers, per sub-capability, and which provider offers it. `supported` means a registered implementation declares it today; `planned (Dnn)` names the PRP-004 deliverable that adds it; `n/a` means the sub-capability has no meaning for the format. `tests/unit/extraction/test_format_matrix.py` checks the inspect, read, find and tables columns against the implementations' declarations.
+
+The `document_*` tools serve these columns: `document_inspect` the inspect column, `document_read`, `document_find` and `document_tables` the read, find and tables columns, for uploads and web captures alike. `document_open` reports, per document, the row of its detected format as each tool's status (`tests/unit/service/test_document_open.py`), and `capabilities_get` reports the columns for the configured providers (`test_document_tools_are_enabled_with_native_text`).
 
 | Format | Inspect | Read | Find | Tables | Render | Media | OCR | Transform | Provider |
 |---|---|---|---|---|---|---|---|---|---|
-| html | supported | supported | supported | planned (D02) | n/a | n/a | n/a | n/a | native-text |
-| xhtml | supported | supported | supported | planned (D02) | n/a | n/a | n/a | n/a | native-text |
+| html | supported | supported | supported | supported | n/a | n/a | n/a | n/a | native-text |
+| xhtml | supported | supported | supported | supported | n/a | n/a | n/a | n/a | native-text |
 | text | supported | supported | supported | n/a | n/a | n/a | n/a | n/a | native-text |
-| markdown | supported | supported | supported | planned (D02) | n/a | n/a | n/a | n/a | native-text |
+| markdown | supported | supported | supported | supported | n/a | n/a | n/a | n/a | native-text |
 | json | supported | supported | supported | n/a | n/a | n/a | n/a | n/a | native-text |
 | xml | supported | supported | supported | n/a | n/a | n/a | n/a | n/a | native-text |
-| csv | supported | supported | supported | planned (D02) | n/a | n/a | n/a | n/a | native-text |
-| tsv | supported | supported | supported | planned (D02) | n/a | n/a | n/a | n/a | native-text |
+| csv | supported | supported | supported | supported | n/a | n/a | n/a | n/a | native-text |
+| tsv | supported | supported | supported | supported | n/a | n/a | n/a | n/a | native-text |
 | pdf | supported | planned (D03) | planned (D03) | planned (D03) | planned (D03) | planned (D03) | planned (D03) | n/a | pdf |
 | docx | supported | planned (D05) | planned (D05) | planned (D05) | n/a | planned (D05) | n/a | n/a | office |
 | xlsx | supported | planned (D05) | planned (D05) | planned (D05) | n/a | n/a | n/a | n/a | office |
@@ -78,6 +80,14 @@ The libraries were already in the page cache from the test suite, so the first r
 - PyMuPDF 1.28.2 uses `typing.ByteString`, which Python deprecates and removes in 3.17; a later PyMuPDF is needed before Grenslan moves to Python 3.17.
 - Tesseract is not yet installed in the image; `test_tesseract_in_the_worker_has_no_network` runs where the host has `/usr/bin/tesseract` and is skipped otherwise.
 
+- Uploads are refused with 503 `provider_unavailable` on a host where the parser worker cannot be confined. PRP-004 §4 allows an unconfined upload to be kept without format detection, its processing capabilities reported unavailable. Grenslan refuses it instead, so it never holds bytes whose format nothing has checked; the maintainer chose this when D02 was designed. `capabilities_get` reports `upload` as `unavailable` there.
+- A plain-text, Markdown, CSV or TSV upload is told apart by its label's extension (SERVICE-CONFIGURATION.md §7g); without one it is plain text. The capture records the chosen media type with the condition `format_from_label`.
+- `document_inspect`, `document_read` and `document_find` detect a stored original's format only when its media type names no text format. A capture whose server declared a text type but sent binary bytes is parsed as the declared type, and the disagreement is reported in coverage, as `web_read` does.
+- Selections of binary content are refused by `document_inspect` until a processor reads pages, sheets, slides or frames. `document_inspect` on binary content reports the D01 provider's facts with an empty structure.
+- `document_read` with `representation: "metadata"` returns the metadata as one JSON text item, because `document_read_result` has no metadata field; `document_open` and `document_inspect` return it as `metadata`.
+- Only literal search and the `auto` and `native` methods are available; regex, `layout`, `ocr`, the `image` and `html` representations, interpretation and model-assisted OCR are `unsupported_capability`.
+- The service keeps the last eight validated structured representations it read, up to 64 MiB of their stored bytes, so a repeated read reads and verifies the stored bytes without validating them again.
+
 ## 5. Checks run
 
 Run 2026-12-16 on WSL2 x86-64 (Linux 6.18, Python 3.15), branch `prp004-d01`:
@@ -87,3 +97,12 @@ Run 2026-12-16 on WSL2 x86-64 (Linux 6.18, Python 3.15), branch `prp004-d01`:
 | `scripts/check.sh --run-slow` (lint, format, types, then every test) | 5696 passed, 318 skipped, 0 failed, in 16 min 27 s |
 
 Every skip needs a browser runtime that this host does not have (the Chromium runtime and its alternatives, run by `scripts/browser-gates.sh`); none is a document test. `test_tesseract_in_the_worker_has_no_network` ran, against the host's Tesseract 5.3.4. The D-G gates are run and reported together in the documents gate run (PRP-004 D06); this record is not that run.
+
+Run 2026-12-16 on the same host, branch `prp004-d02` (uploads and the `document_*` tools over the text formats):
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow` (lint, format, types, then every test) | 5837 passed, 318 skipped, 0 failed, in 16 min 54 s |
+
+Every skip is a browser test (`tests/integration/browser`) needing a browser runtime or alternative browser this host does not have; none is a document or upload test. The confined detection worker ran for real (`tests/integration/extraction/test_detect_worker.py`). `test_selective_read_is_measured` (D-G07) read 10 records of a stored 50,000-row CSV in about 13 ms; it measures selection and reading from the stored representation, with a stand-in worker, not parsing. An earlier run of the same command found one failure, a capability listing expected before the `upload` entry existed; the expectation and the listing rule were corrected and the run above is the one after.
+

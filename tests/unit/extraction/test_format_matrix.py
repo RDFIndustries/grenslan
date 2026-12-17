@@ -34,6 +34,11 @@ def matrix() -> dict[str, dict[str, str]]:
 
 def declared_inspection() -> dict[str, str]:
     """Each format some built-in content provider declares ``content.inspect`` for, with that provider's id."""
+    return declared("content.inspect")
+
+
+def declared(capability: str) -> dict[str, str]:
+    """Each format some built-in content provider declares ``capability`` for, with that provider's id."""
     registry = builtin_registry()
     found: dict[str, str] = {}
     for implementation in builtin_implementations():
@@ -50,7 +55,7 @@ def declared_inspection() -> dict[str, str]:
         config = validate_provider_config(data, registry.specs())
         _, description = registry.create("one", config, resolver=system_resolver)
         for item in description.capabilities:
-            if item.capability == "content.inspect":
+            if item.capability == capability:
                 found.update(dict.fromkeys(item.formats, implementation.implementation_id))
     return found
 
@@ -71,3 +76,11 @@ def test_every_state_is_known() -> None:
     for name, row in matrix().items():
         for column in COLUMNS[:-1]:
             assert row[column] in allowed, (name, column, row[column])
+
+
+@pytest.mark.parametrize(
+    ("column", "capability"), [("read", "content.read"), ("find", "content.find"), ("tables", "content.tables")]
+)
+def test_read_find_and_tables_match_the_declarations(column: str, capability: str) -> None:
+    supported = {name for name, row in matrix().items() if row[column] == "supported"}
+    assert supported == set(declared(capability))

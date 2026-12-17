@@ -111,7 +111,7 @@ Every section and field is required unless marked optional. Unknown keys are rej
 | `credentials` | map of credential ID → credential; may be empty | |
 | `credentials.*.application_id` | identifier | Several credentials may share a namespace (rotation overlap). |
 | `credentials.*.token_sha256` | 64 lowercase hex digits; unique across credentials | See D2. |
-| `credentials.*.permissions` | nonempty list of registered tool names, and optionally `browser_authenticate`, no duplicates | `browser_authenticate` lets the credential's contexts supply user logins to their browser sessions and type them into the matching site (TC-059). It is not a tool and is never implied by `browser_interact`. |
+| `credentials.*.permissions` | nonempty list of registered tool names, and optionally `browser_authenticate`, `browser_render`, `browser_challenge` and `upload`, no duplicates | `browser_authenticate` lets the credential's contexts supply user logins to their browser sessions and type them into the matching site (TC-059). It is not a tool and is never implied by `browser_interact`. `upload` lets them send files to `POST /api/v1/uploads` (Section 7g); it is not a tool either, and the `advanced` and `full` profiles allow it. |
 | `credentials.*.delegation` | boolean | Permits the `Grenslan-*-Id` headers (TC-048). |
 | `credentials.*.profile` | optional profile name | Narrows exposure for this credential. It never grants permissions. |
 | `credentials.*.identity.user_id`, `.agent_id`, `.instance_id` | optional identity values | Fixed context when the request does not delegate. |
@@ -147,6 +147,12 @@ Every section and field is required unless marked optional. Unknown keys are rej
 | `execution.operation_lifetime_ms` | integer ≥ 1, at least the provider file's `limits.timeout_ms` plus twice `cancel_grace_ms` | Time from acceptance until an operation and its results are discarded. The lower bound is the longest an operation can run, so none expires while running. |
 | `execution.cancel_grace_ms` | integer ≥ 1 | How long canceled work may take to stop cooperatively before it is ended. An operation that overruns its deadline is told to stop `cancel_grace_ms` after it, and ended after one more `cancel_grace_ms`. |
 | `execution.shutdown_grace_ms` | integer ≥ 1, at least `cancel_grace_ms` | How long shutdown waits for running work before ending it as `interrupted`. The lower bound lets work that ignores the signal be ended, and answer, before connections close. |
+| `uploads` | optional section | Direct uploads (Section 7g). Unlike the sections above, its fields are optional and have stated defaults, given in the shipped sample. |
+| `uploads.max_bytes` | integer ≥ 1; default 104857600 | The largest upload. A `Content-Length` above it is refused before any byte is read; a body without one is counted as it arrives. |
+| `uploads.stall_ms` | integer ≥ 1; default 30000 | The longest gap between received chunks before the upload is aborted with 408 and nothing kept. |
+| `uploads.detect_memory_bytes` | integer ≥ 16777216; default 268435456 | The data-segment limit of the confined worker that detects an upload's format. |
+| `uploads.detect_timeout_ms` | integer ≥ 1; default 10000 | How long one detection may run; one that runs longer refuses the upload with 413. |
+| `uploads.max_concurrent_detections` | integer ≥ 1; default 2 | Detection workers running at once across the service; later uploads wait for one. |
 
 There are no numeric defaults. Every limit is stated by the operator, and the shipped sample supplies reviewed starting values. This follows the rule against fabricated defaults that affect security.
 
@@ -473,6 +479,16 @@ providers:
 routing:
   content: [text, pdf, image, office]
 ```
+
+## 7g. Uploads and the document tools
+
+`POST /api/v1/uploads` takes a file as a raw `application/octet-stream` body over HTTPS (TC-024, TC-052). The credential needs the `upload` permission and its profile must allow it; the transfer is admitted as heavy work for the uploading application. The bytes are staged in the artifact store, counted against `cache.max_artifact_bytes` and `max_artifact_bytes_per_application`, hashed, and published only when the whole body has arrived and its format is detected. Nothing is published for a refused, stalled, dropped or revoked upload. A success is 201 with an `UploadResult`, whose artifact belongs to the exact uploading context: another application, user, agent or instance gets `not_found`, as for an unknown artifact.
+
+The format is detected from the content by the confined parser worker, never by the service. Only the 18 adopted formats are accepted (the eight text formats, PDF, PNG, JPEG, GIF, TIFF, WebP, SVG, DOCX, XLSX and PPTX and their macro-enabled forms); anything else is refused with 415. The detection worker gets the first 64 KiB, or a whole ZIP archive, which it reads as an Office document. On a host where the worker cannot be confined, uploads are refused with 503 `provider_unavailable`, and `capabilities_get` reports `upload` as `unavailable`. This is stricter than PRP-004 §4, which allows an unconfined upload to be kept without detection; see DOCUMENTS-VALIDATION.md §4.
+
+The optional `Grenslan-File-Name` header is a display label only, never a path. Control and format characters are removed, everything up to the last `/` or `\` is dropped, and the rest is kept up to 255 characters; `.`, `..` and an empty label are dropped. The label has one narrow second role. Content cannot tell plain text, Markdown, CSV and TSV apart, so a `.md`/`.markdown`, `.csv` or `.tsv`/`.tab` extension chooses among them, as a web capture's `Content-Type` does. The capture then records that media type, with the retrieval condition `format_from_label`. The extension never overrides what the content shows: an HTML, JSON, XML or binary body is that format whatever its label says.
+
+The `document_open`, `document_inspect`, `document_read`, `document_find` and `document_tables` tools work on any artifact the caller can fetch: an upload, a web capture, or a representation of either, which stands for its original. `document_open` also takes a URL, acquired as `web_open` acquires one item with its default route. A browser is used only for a caller who holds `browser_render`. They take no configuration of their own, and their callers need `artifact_get`. The text formats are answered from the representations `native-text` derives (Section 7e), with the same defaults, bounds and continuation lifetime as `web_read` and `web_find`. `max_items` bounds the structure entries `document_inspect` lists and the cells `document_tables` returns, never above the instance's `max_items`. Binary formats are inspected by the `pdf`, `image` and `office` providers when they are configured (Section 7f), and are otherwise reported with every processing capability `unsupported`. `document_read`, `document_find` and `document_tables` refuse binary formats with `unsupported_capability`; `document_read` with `representation: "original"` still returns the original. Only the `auto` and `native` methods and literal search are available, and the `image` and `html` representations, interpretation and OCR are refused as `unsupported_capability`. `document_render` and `document_media` are not implemented.
 
 ## 8. Commands
 

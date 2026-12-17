@@ -726,8 +726,7 @@ def test_search_retrieves_whenever_direct_http_is_declared() -> None:
 INSPECTION_TOOLS = ("web_read", "web_find", "web_links")
 
 
-def test_at_most_nineteen_public_tools_are_implemented() -> None:
-    assert len(TOOL_REQUIREMENTS) <= 19
+def test_the_web_inspection_tools_need_content_read() -> None:
     assert {tool: TOOL_REQUIREMENTS[tool] for tool in INSPECTION_TOOLS} == dict.fromkeys(
         INSPECTION_TOOLS, ("content.read",)
     )
@@ -746,3 +745,86 @@ async def test_inspection_tools_are_not_advertised_without_a_content_provider() 
     assert handler.advertised("web_search")
     assert [tool for tool in INSPECTION_TOOLS if handler.advertised(tool)] == []
     await providers.shutdown()
+
+
+TEXT_FORMATS = ["html", "xhtml", "text", "markdown", "json", "xml", "csv", "tsv"]
+DOCUMENT_TOOLS = ("document_open", "document_inspect", "document_read", "document_find", "document_tables")
+
+
+async def native_capabilities(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    pdf: bool,
+    caller: InvocationContext | None = None,
+    upload_problem: Any = None,
+    tools: list[str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """``capabilities_get`` over the built-in native text processor, and the PDF processor with ``pdf``."""
+    from document_support import providers as document_providers
+
+    from grenslan.extraction import families
+    from grenslan.extraction import provider as native_text
+
+    async def confined(*args: object) -> None:
+        return None
+
+    monkeypatch.setattr(native_text, "confinement_problem", confined)
+    monkeypatch.setattr(families, "confinement_problem", confined)
+    providers = await document_providers(pdf=pdf)
+    handler = CapabilitiesHandler(
+        registry=REGISTRY,
+        providers=providers,
+        requirements=TOOL_REQUIREMENTS,
+        profile_name="full",
+        profile=profile_tools("full"),
+        limits={},
+        upload_problem=upload_problem if upload_problem is not None else lambda: None,
+    )
+    arguments = {} if tools is None else {"tools": tools}
+    invocation = Invocation(
+        request_id="req_1", tool="capabilities_get", arguments=arguments, context=caller or context(), principal="p"
+    )
+    outcome = await handler(invocation)
+    assert outcome.result is not None
+    return by_name(dict(outcome.result))
+
+
+@pytest.mark.gate("D-G02")
+async def test_document_tools_are_enabled_with_native_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    entries = await native_capabilities(monkeypatch, pdf=False)
+    for tool in DOCUMENT_TOOLS:
+        assert entries[tool]["status"] == "enabled", tool
+    assert entries["document_open"]["formats"] == TEXT_FORMATS
+    assert entries["document_inspect"]["formats"] == TEXT_FORMATS
+    assert entries["document_read"]["formats"] == TEXT_FORMATS
+    assert entries["document_find"]["formats"] == TEXT_FORMATS
+    assert entries["document_tables"]["formats"] == ["html", "xhtml", "markdown", "csv", "tsv"]
+    assert entries["document_render"]["status"] == entries["document_media"]["status"] == "unsupported"
+    with_pdf = await native_capabilities(monkeypatch, pdf=True)
+    assert set(with_pdf["document_inspect"]["formats"]) == {*TEXT_FORMATS, "pdf"}
+    assert set(with_pdf["document_open"]["formats"]) == {*TEXT_FORMATS, "pdf"}
+    assert with_pdf["document_read"]["formats"] == TEXT_FORMATS
+
+
+@pytest.mark.gate("D-G02")
+def test_at_most_30_tools_and_24_enabled() -> None:
+    assert len(TOOL_REQUIREMENTS) == 24
+    assert len(TOOL_REQUIREMENTS) <= 30
+    assert set(DOCUMENT_TOOLS) <= set(TOOL_REQUIREMENTS)
+
+
+async def test_capabilities_report_upload_for_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    holder = context(EVERYTHING | {"upload"})
+    entries = await native_capabilities(monkeypatch, pdf=False, caller=holder)
+    assert entries["upload"] == {"name": "upload", "status": "enabled"}
+    entries = await native_capabilities(monkeypatch, pdf=False)
+    assert entries["upload"] == {"name": "upload", "status": "disabled"}
+    unconfined = await native_capabilities(
+        monkeypatch, pdf=False, caller=holder, upload_problem=lambda: "the worker cannot be confined"
+    )
+    assert unconfined["upload"]["status"] == "unavailable"
+    assert "the worker cannot be confined" not in str(unconfined["upload"])
+    named = await native_capabilities(monkeypatch, pdf=False, caller=holder, tools=["upload"])
+    assert named == {"upload": {"name": "upload", "status": "enabled"}}
+    searcher = context(frozenset({"capabilities_get", "web_search", "upload"}))
+    assert "upload" not in await native_capabilities(monkeypatch, pdf=False, caller=searcher)

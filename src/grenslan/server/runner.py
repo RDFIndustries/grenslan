@@ -87,6 +87,13 @@ from grenslan.service.capabilities import CapabilitiesHandler, public_limits
 from grenslan.service.context import InvocationContext
 from grenslan.service.continuations import ContinuationStore
 from grenslan.service.dispatch import ToolDispatcher, ToolHandler
+from grenslan.service.document_tools import (
+    DocumentFindHandler,
+    DocumentInspectHandler,
+    DocumentOpenHandler,
+    DocumentReadHandler,
+    DocumentTablesHandler,
+)
 from grenslan.service.operation_tools import OperationCancelHandler, OperationResultsHandler, OperationStatusHandler
 from grenslan.service.operations import OperationStore
 from grenslan.service.profiles import AUTHENTICATE_PERMISSION, UPLOAD_PERMISSION
@@ -128,8 +135,16 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "browser_screenshot": ("browser.screenshot",),
     "artifact_get": (),
     "artifact_release": (),
+    "document_open": ("content.inspect",),
+    "document_inspect": ("content.inspect",),
+    "document_read": ("content.read",),
+    "document_find": ("content.find",),
+    "document_tables": ("content.tables",),
 }
-ASYNC_TOOLS = frozenset({"web_search", "image_search", "web_open", "web_read", "web_find", "web_links"})
+ASYNC_TOOLS = frozenset({
+    "web_search", "image_search", "web_open", "web_read", "web_find", "web_links",
+    "document_open", "document_inspect", "document_read", "document_find", "document_tables",
+})  # fmt: skip
 # Synchronous tools that still take an admission slot, a deadline and drain tracking.
 ADMITTED_SYNC_TOOLS = frozenset({
     "browser_session_create", "browser_session_close", "browser_navigate", "browser_observe", "browser_interact",
@@ -309,6 +324,7 @@ async def run_service(
                 },
                 asynchronous=ASYNC_TOOLS,
                 retrieval=retrieval_settings(validated.providers),
+                upload_problem=lambda: uploads.problem,
             )
             search_settings = {
                 "providers": providers,
@@ -373,6 +389,11 @@ async def run_service(
                 "browser_screenshot": BrowserScreenshotHandler(sessions, artifacts, limits),
                 "artifact_get": ArtifactGetHandler(artifacts, limits),
                 "artifact_release": ArtifactReleaseHandler(artifacts),
+                "document_open": DocumentOpenHandler(inspection, derivations, uploads, providers, web_open=web_open),
+                "document_inspect": DocumentInspectHandler(inspection, derivations, uploads),
+                "document_read": DocumentReadHandler(inspection, derivations, uploads),
+                "document_find": DocumentFindHandler(inspection, derivations, uploads),
+                "document_tables": DocumentTablesHandler(inspection, derivations, uploads),
             }
             if set(handlers) != set(TOOL_REQUIREMENTS):
                 raise RuntimeError("every implemented tool must declare its provider requirements")

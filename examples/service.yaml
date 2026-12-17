@@ -110,3 +110,11 @@ execution:
   # Running slots kept for light work such as searches, which heavy work (pages fetched, rendered or
   # traversed) may not take. Omitted: a quarter of limits.max_concurrency, at least one.
   # reserved_light: 4
+# Direct uploads over POST /api/v1/uploads (optional; these are the defaults). A credential needs the
+# upload permission, and the profile must allow it.
+uploads:
+  max_bytes: 104857600              # the largest body accepted; a larger Content-Length is refused unread
+  stall_ms: 30000                   # the longest gap between received chunks before the upload is aborted
+  detect_memory_bytes: 268435456    # the format detection worker's data-segment limit
+  detect_timeout_ms: 10000          # how long one format detection may run
+  max_concurrent_detections: 2      # detection workers running at once; others wait

@@ -32,6 +32,13 @@ When ``web_search`` is visible, the caller also gets ``web_search.retrieve``:
 ``enabled`` when it can also use ``web_open``, ``disabled`` when it cannot, and
 ``unavailable`` when the deployment does not retrieve over HTTP.
 
+When the deployment accepts uploads and ``artifact_get`` is visible, without
+which an upload could never be read, the caller also gets ``upload`` (TC-024):
+``enabled`` when it holds the ``upload`` permission and the profile allows it,
+``unavailable`` when it does but the confined worker that detects uploaded
+formats cannot run on this host, and ``disabled`` otherwise. It can also be
+requested by that name.
+
 Tools the caller cannot see are omitted. Requested by name, they are reported
 as ``disabled`` with no further detail, so the response reveals no more than
 an invocation would; unknown names are ``unsupported``. Provider instance and
@@ -53,11 +60,17 @@ from grenslan.providers.contract import Format
 from grenslan.providers.registry import capability_family
 from grenslan.providers.runtime import ProviderSet
 from grenslan.service.dispatch import Invocation, ToolOutcome
-from grenslan.service.profiles import AUTHENTICATE_PERMISSION, CHALLENGE_PERMISSION, RENDER_PERMISSION
+from grenslan.service.profiles import (
+    AUTHENTICATE_PERMISSION,
+    CHALLENGE_PERMISSION,
+    RENDER_PERMISSION,
+    UPLOAD_PERMISSION,
+)
 
 AUTHENTICATE_CAPABILITY = "browser.authenticate"
 RENDER_CAPABILITY = "browser.render"
 CHALLENGE_CAPABILITY = "browser.challenge"
+UPLOAD_CAPABILITY = "upload"
 AUTO_RENDER_CAPABILITY = "web_open.auto_render"
 CACHE_CAPABILITY = "web_open.cache"
 RETRIEVE_CAPABILITY = "web_search.retrieve"
@@ -102,12 +115,15 @@ class CapabilitiesHandler:
         notes: Mapping[str, Callable[[], str]] | None = None,
         asynchronous: frozenset[str] = frozenset(),
         retrieval: RetrievalSettings | None = None,
+        upload_problem: Callable[[], str | None] | None = None,
     ) -> None:
         """``requirements`` maps every implemented tool to the provider capabilities it needs (empty for core tools).
 
         ``notes`` adds a service-level statement to an enabled tool's limitations, read at each call.
         ``asynchronous`` names the tools that accept ``execution.mode: "async"`` in this deployment.
         ``retrieval`` holds the operator's web acquisition settings; the defaults apply when omitted.
+        ``upload_problem`` says why uploads cannot be taken now, or None when they can; omitted when the
+        deployment takes no uploads, and then ``upload`` is not reported.
         """
         if "capabilities_get" not in requirements:
             raise ValueError("requirements must declare capabilities_get, as for every implemented tool")
@@ -123,6 +139,7 @@ class CapabilitiesHandler:
         self._notes = dict(notes or {})
         self._asynchronous = asynchronous
         self._retrieval = retrieval or RetrievalSettings()
+        self._upload_problem = upload_problem
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         return ()
@@ -140,6 +157,8 @@ class CapabilitiesHandler:
                 entries.append(self._cache_entry(visible))
             if _WEB_SEARCH in visible:
                 entries.append(self._retrieve_entry(visible))
+            if self._upload_problem is not None and _ARTIFACT_GET in visible:
+                entries.append(self._upload_entry(invocation))
         else:
             entries = []
             for name in dict.fromkeys(requested):
@@ -151,6 +170,8 @@ class CapabilitiesHandler:
                     entries.append(self._cache_entry(visible))
                 elif name == RETRIEVE_CAPABILITY:
                     entries.append(self._retrieve_entry(visible))
+                elif name == UPLOAD_CAPABILITY and self._upload_problem is not None:
+                    entries.append(self._upload_entry(invocation))
                 elif name in visible:
                     entries.append(self._entry(name))
                 elif name in self._tools:
@@ -173,6 +194,18 @@ class CapabilitiesHandler:
         permissions = invocation.context.permissions
         holds = AUTHENTICATE_PERMISSION in permissions and AUTHENTICATE_PERMISSION in self._profile
         return {"name": AUTHENTICATE_CAPABILITY, "status": "enabled" if holds else "disabled"}
+
+    def _upload_entry(self, invocation: Invocation) -> dict[str, Any]:
+        """Whether the caller may upload: it holds the permission, the profile allows it and uploads can run.
+
+        Why they cannot run is a fact about the host, so it is not reported.
+        """
+        assert self._upload_problem is not None  # noqa: S101 - reported only when the deployment takes uploads
+        if not self._holds(invocation, UPLOAD_PERMISSION):
+            status = "disabled"
+        else:
+            status = "enabled" if self._upload_problem() is None else "unavailable"
+        return {"name": UPLOAD_CAPABILITY, "status": status}
 
     def _retrieval_entry(self, name: str, invocation: Invocation, visible: Sequence[str]) -> dict[str, Any]:
         """Whether browser rendering, challenge waiting or automatic rendering applies to this caller.
