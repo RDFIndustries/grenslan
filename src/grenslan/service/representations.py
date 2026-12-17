@@ -42,10 +42,10 @@ import logging
 import secrets
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 import anyio
 
@@ -65,6 +65,7 @@ from grenslan.service.dispatch import Invocation
 __all__ = ["Derivations", "Derived"]
 
 _LOGGER = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 STRUCTURED_MEDIA_TYPE = "application/json"
 TEXT_MEDIA_TYPE = "text/plain"
@@ -114,6 +115,7 @@ class Derived:
 
 
 IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
+TRANSFORM_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/tiff", "image/gif"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +191,19 @@ def _artifact(published: Published) -> dict[str, Any] | Issue:
 
 def _issue(code: str, message: str, provider: str | None = None, *, retryable: bool = False) -> Issue:
     return Issue(IssueCode(code), message, retryable=retryable, provider=provider)
+
+
+def _provider_issues(result: pc.ProviderResult[Any], provider_id: str) -> tuple[Issue, ...]:
+    """A successful result's issues, attributed to the provider that returned them."""
+    return tuple(_issue(item.code, item.message, provider_id, retryable=item.retryable) for item in result.issues)
+
+
+def _refusal(result: object, provider_id: str, processor: str) -> Issue:
+    """Why a provider gave no usable value: its first issue, or that its result was invalid."""
+    if isinstance(result, pc.ProviderResult) and result.issues:
+        first = result.issues[0]
+        return _issue(first.code, first.message, provider_id, retryable=bool(first.retryable))
+    return _issue("internal_error", f"{processor} returned an invalid result", provider_id)
 
 
 _PAGE_FAILURES = {
@@ -859,29 +874,20 @@ class Derivations:
             item.capability == capability and format in item.formats for item in description.capabilities
         )
 
-    async def inspect(
+    async def _called(
         self,
         invocation: Invocation,
-        original_id: str,
+        artifact_id: str,
+        provider_id: str,
         format: str,
-        *,
         timeout: float,
-        pages: Sequence[int] = (),
-    ) -> pc.Inspection | Issue:
-        """What the first eligible processor that inspects ``format`` finds in the original, without extracting it;
-        with ``pages``, a PDF's page facts are those pages'.
-
-        Nothing is stored: an inspection is answered as it is made.
-        """
-        eligible, declaring = self.serving("content.inspect", format)
-        if not eligible:
-            if declaring:
-                return _issue(
-                    "provider_unavailable", "no content processor for this format is available", retryable=True
-                )
-            return _issue("unsupported_capability", f"no configured content processor inspects {format} content")
-        provider_id = eligible[0]
-        described = self._store.describe(invocation.context, original_id)
+        what: str,
+        call: Callable[[Any, pc.InputResource, pc.ProviderExecutionContext], Awaitable[object]],
+        accept: Callable[[object, RequestStaging], _T | Issue],
+    ) -> _T | Issue:
+        """``call`` on the provider, for the named artifact as ``format``, within its deadline and its own staging;
+        then ``accept`` of its result while the staging is still open. A failure the provider raises is contained."""
+        described = self._store.describe(invocation.context, artifact_id)
         found = described.artifact
         if found is None:
             return described.issue or _issue("not_found", "no artifact with this URI is available to this context")
@@ -895,34 +901,192 @@ class Derivations:
         try:
             provider = self._providers.provider(provider_id)
         except LookupError:
-            return _issue("provider_unavailable", "the content processor is not available", provider_id, retryable=True)
+            return _issue("provider_unavailable", f"the {what} is not available", provider_id, retryable=True)
         seconds = min(timeout, self._providers.timeout_seconds(provider_id))
         cancellation = _Cancellation()
         limits = self._providers.limits(provider_id)
         async with RequestStaging(max_temp_bytes=int(limits["max_temp_bytes"])) as staging:
-            execution = self._execution(invocation, original_id, provider_id, resource, staging, seconds, cancellation)
+            execution = self._execution(invocation, artifact_id, provider_id, resource, staging, seconds, cancellation)
             result: object = None
             with anyio.move_on_after(seconds) as scope:
                 try:
-                    selection = pc.Selection(pages=tuple(pages)) if pages else None
-                    result = await provider.inspect(
-                        pc.ContentRequest(resource=resource, selection=selection), execution
-                    )
+                    result = await call(provider, resource, execution)
                 except anyio.get_cancelled_exc_class():
                     cancellation.cancel()
                     raise
                 except Exception as error:  # noqa: BLE001 - provider failures are contained, never surfaced raw
-                    _LOGGER.warning("provider %s: an inspection failed (%s)", provider_id, type(error).__name__)
-                    return _issue("internal_error", "the content processor failed", provider_id)
+                    _LOGGER.warning("provider %s: a call failed (%s)", provider_id, type(error).__name__)
+                    return _issue("internal_error", f"the {what} failed", provider_id)
             if scope.cancelled_caught:
                 cancellation.cancel()
-                return _issue("timeout", "the content processor did not answer in time", provider_id, retryable=True)
-        if not isinstance(result, pc.ProviderResult) or not isinstance(result.value, pc.Inspection):
-            if isinstance(result, pc.ProviderResult) and result.issues:
-                first = result.issues[0]
-                return _issue(first.code, first.message, provider_id, retryable=bool(first.retryable))
-            return _issue("internal_error", "the content processor returned an invalid result", provider_id)
-        return result.value
+                return _issue("timeout", f"the {what} did not answer in time", provider_id, retryable=True)
+            return accept(result, staging)
+
+    async def inspect(
+        self,
+        invocation: Invocation,
+        original_id: str,
+        format: str,
+        *,
+        timeout: float,
+        pages: Sequence[int] = (),
+    ) -> pc.Inspection | Issue:
+        """What the first eligible processor that inspects ``format`` finds in the artifact, without extracting it;
+        with ``pages``, a PDF's page facts are those pages'.
+
+        Nothing is stored: an inspection is answered as it is made.
+        """
+        found = await self.inspected(invocation, original_id, format, timeout=timeout, pages=pages)
+        return found if isinstance(found, Issue) else found[0]
+
+    async def inspected(
+        self,
+        invocation: Invocation,
+        artifact_id: str,
+        format: str,
+        *,
+        timeout: float,
+        pages: Sequence[int] = (),
+    ) -> tuple[pc.Inspection, tuple[Issue, ...]] | Issue:
+        """``inspect``'s inspection, with the issues the processor returned beside it, such as an SVG's
+        stylesheets it cannot apply."""
+        eligible, declaring = self.serving("content.inspect", format)
+        if not eligible:
+            if declaring:
+                return _issue(
+                    "provider_unavailable", "no content processor for this format is available", retryable=True
+                )
+            return _issue("unsupported_capability", f"no configured content processor inspects {format} content")
+        provider_id = eligible[0]
+        selection = pc.Selection(pages=tuple(pages)) if pages else None
+
+        def accept(result: object, staging: RequestStaging) -> tuple[pc.Inspection, tuple[Issue, ...]] | Issue:
+            if not isinstance(result, pc.ProviderResult) or not isinstance(result.value, pc.Inspection):
+                return _refusal(result, provider_id, "the content processor")
+            return result.value, _provider_issues(result, provider_id)
+
+        return await self._called(
+            invocation,
+            artifact_id,
+            provider_id,
+            format,
+            timeout,
+            "content processor",
+            lambda provider, resource, execution: provider.inspect(
+                pc.ContentRequest(resource=resource, selection=selection), execution
+            ),
+            accept,
+        )
+
+    async def transformed(
+        self,
+        invocation: Invocation,
+        artifact_id: str,
+        format: str,
+        request: Callable[[pc.InputResource], pc.TransformRequest],
+        *,
+        timeout: float,
+    ) -> tuple[DerivedImage, tuple[Issue, ...], str] | Issue:
+        """The image the first eligible processor that transforms ``format`` makes of the artifact, read back from
+        staging after its digest is verified; with the processor's issues and its ID. Nothing is published."""
+        eligible, declaring = self.serving("content.transform", format)
+        if not eligible:
+            if declaring:
+                return _issue("provider_unavailable", "no image processor for this format is available", retryable=True)
+            return _issue("unsupported_capability", f"no configured content processor transforms {format} images")
+        provider_id = eligible[0]
+        max_bytes = int(self._providers.limits(provider_id)["max_temp_bytes"])
+
+        def accept(result: object, staging: RequestStaging) -> tuple[DerivedImage, tuple[Issue, ...], str] | Issue:
+            invalid = _issue("internal_error", "the image processor returned an invalid result", provider_id)
+            if not isinstance(result, pc.ProviderResult):
+                return invalid
+            if result.outcome != "completed" or not isinstance(result.value, pc.Derived):
+                return _refusal(result, provider_id, "the image processor")
+            item = result.value
+            if item.staged.media_type not in TRANSFORM_MEDIA_TYPES or item.locator.type not in ("whole", "frame"):
+                return invalid
+            try:
+                staging.verify(item.staged)
+            except StagingIntegrityError:
+                _LOGGER.warning("provider %s: a staged image does not match", provider_id)
+                return _issue("integrity_error", "an image failed verification", provider_id)
+            with staging.open(item.staged.handle) as stream:
+                data = stream.read(max_bytes + 1)
+            record = _processing(item.processing, provider_id, self._wall())
+            image = DerivedImage(data, item.staged.media_type, item.locator, record, item.name)
+            return image, _provider_issues(result, provider_id), provider_id
+
+        return await self._called(
+            invocation,
+            artifact_id,
+            provider_id,
+            format,
+            timeout,
+            "image processor",
+            lambda provider, resource, execution: provider.transform(request(resource), execution),
+            accept,
+        )
+
+    async def recognized_frames(
+        self,
+        invocation: Invocation,
+        artifact_id: str,
+        format: str,
+        frames: Sequence[int],
+        *,
+        region: pc.Region | None,
+        languages: tuple[str, ...],
+        provider: str | None,
+        timeout: float,
+    ) -> tuple[pc.OCRResult, tuple[Issue, ...], str] | Issue:
+        """The text the OCR processor ``provider``, or the first serving that recognizes ``format``, reads in
+        ``frames`` of the image, or in one ``region`` of each; with the processor's issues and its ID."""
+        declaring = tuple(
+            provider_id
+            for provider_id in self._providers.declaring("ocr", _RECOGNIZE)
+            if self._declares_format(provider_id, _RECOGNIZE, format) and provider in (None, provider_id)
+        )
+        eligible = tuple(
+            provider_id for provider_id in self._providers.eligible("ocr", _RECOGNIZE) if provider_id in declaring
+        )
+        if not eligible:
+            if declaring:
+                return _issue("provider_unavailable", "no OCR processor for this image is available", retryable=True)
+            named = f"named {provider!r} " if provider is not None else ""
+            return _issue("unsupported_capability", f"no configured OCR processor {named}recognizes {format} images")
+        provider_id = eligible[0]
+        wanted = frozenset(frames)
+
+        def accept(result: object, staging: RequestStaging) -> tuple[pc.OCRResult, tuple[Issue, ...], str] | Issue:
+            invalid = _issue("internal_error", "the OCR processor returned an invalid result", provider_id)
+            if not isinstance(result, pc.ProviderResult):
+                return invalid
+            if result.outcome not in ("completed", "partial") or not isinstance(result.value, pc.OCRResult):
+                return _refusal(result, provider_id, "the OCR processor")
+            value = result.value
+            if value.processing.kind != "ocr":
+                return invalid
+            for block in value.blocks:
+                locator = block.locator
+                placed = locator.region is None or locator.region.coordinate_space == "pixels"
+                if locator.type != "frame" or locator.frame not in wanted or not placed:
+                    return invalid
+            return value, _provider_issues(result, provider_id), provider_id
+
+        selection = pc.Selection(frames=tuple(frames), region=region)
+        return await self._called(
+            invocation,
+            artifact_id,
+            provider_id,
+            format,
+            timeout,
+            "OCR processor",
+            lambda processor, resource, execution: processor.recognize(
+                pc.OCRRequest(resource=resource, selection=selection, languages=languages), execution
+            ),
+            accept,
+        )
 
     async def images(
         self,
