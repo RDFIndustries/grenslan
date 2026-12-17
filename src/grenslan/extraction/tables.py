@@ -8,7 +8,8 @@ second row), and typed by ``cells.typed``: header cells are always text.
 
 A records table's cells are its blocks split at tabs; a row the worker named
 uncertain, one where a cell holds a tab, marks its cells uncertain, as does
-every row after the last uncertain row the worker could list.
+every row after the last uncertain row the worker could list, and a row cut
+at the protocol's block bound.
 
 Cells are listed in order, from ``start``, up to ``max_items``; the index of
 the first cell left out is returned for the caller's continuation.
@@ -20,6 +21,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 
 from grenslan.extraction.cells import typed
+from grenslan.extraction.protocol import MAX_BLOCK_CHARS
 from grenslan.extraction.replies import DocTable, TableCell
 from grenslan.extraction.representation import Representation, Scope
 from grenslan.providers.contract import Cell, Coverage, Processing, Table, TableResult
@@ -44,8 +46,10 @@ def _record_cells(representation: Representation, table: DocTable, rows: set[int
     uncertain = set(table.uncertain_rows)
     for row in sorted(rows):
         index = table.block - 1 + row - 1
-        unsure = row in uncertain or (not table.complete and row > last_listed)
-        for column, text in enumerate(representation.blocks[index].text.split("\t"), start=1):
+        text_of_row = representation.blocks[index].text
+        # A row as long as the block bound was cut there, so its last cells may be missing or short.
+        unsure = row in uncertain or (not table.complete and row > last_listed) or len(text_of_row) >= MAX_BLOCK_CHARS
+        for column, text in enumerate(text_of_row.split("\t"), start=1):
             yield TableCell(row, column, text, header=row == 1, uncertain=unsure), index
 
 

@@ -28,7 +28,8 @@ import contextlib
 import math
 import time
 import unicodedata
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections import OrderedDict
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -48,6 +49,7 @@ from grenslan.service.artifacts import ArtifactRefused, ArtifactStore, Delivery,
 from grenslan.service.dispatch import Invocation
 
 MAX_LABEL_CHARS = 255
+_HIDDEN = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 TEXT_MEDIA_TYPE = "text/plain"
 _BY_EXTENSION = {
     ".md": "text/markdown",
@@ -59,9 +61,21 @@ _BY_EXTENSION = {
 
 
 def sanitize_label(raw: str) -> str | None:
-    """``raw`` as a plain name to show, or None when nothing nameable is left."""
-    visible = "".join(character for character in raw if unicodedata.category(character) not in ("Cc", "Cf"))
-    name = visible.replace("\\", "/").rsplit("/", 1)[-1].strip()[:MAX_LABEL_CHARS].strip()
+    """``raw`` as a plain name to show, or None when nothing nameable is left.
+
+    Control, format, line and paragraph separator, private-use, surrogate and unassigned characters are removed,
+    everything up to the last ``/`` or ``\\`` is dropped, and a name over ``MAX_LABEL_CHARS`` is shortened
+    before its extension, which is kept.
+    """
+    visible = "".join(character for character in raw if unicodedata.category(character) not in _HIDDEN)
+    name = visible.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if len(name) > MAX_LABEL_CHARS:
+        stem, dot, extension = name.rpartition(".")
+        if dot and stem and len(extension) < MAX_LABEL_CHARS // 2:
+            name = stem[: MAX_LABEL_CHARS - len(extension) - 1].rstrip() + "." + extension
+        else:
+            name = name[:MAX_LABEL_CHARS]
+    name = name.strip()
     if name in ("", ".", ".."):
         return None
     return name
@@ -175,8 +189,14 @@ _UNCONFINED = _issue(
 _TOO_LARGE = _issue(IssueCode.RESOURCE_LIMIT, "the upload is larger than the service accepts")
 _UNSUPPORTED = _issue(IssueCode.UNSUPPORTED_CAPABILITY, "the upload is not in a supported format")
 _UNDETECTED = _issue(IssueCode.RESOURCE_LIMIT, "the upload's format could not be detected within the detection limits")
-_CANCELLED = _issue(IssueCode.CANCELED, "the upload was cancelled before it was kept")
+_CANCELLED = _issue(IssueCode.CANCELED, "the upload was canceled before it was kept")
+_WORKER_FAILED = _issue(IssueCode.PROVIDER_UNAVAILABLE, "the format detection worker failed; try again", retryable=True)
+_NOT_RECEIVED = _issue(
+    IssueCode.ACCESS_RESTRICTED, "this context may not fetch artifacts (artifact_get), so it cannot upload"
+)
+_DETECTIONS_KEPT = 1024
 _STATUS = {
+    IssueCode.ACCESS_RESTRICTED: 403,
     IssueCode.CANCELED: 503,
     IssueCode.RESOURCE_LIMIT: 413,
     IssueCode.UNSUPPORTED_CAPABILITY: 415,
@@ -196,6 +216,8 @@ class Uploads:
     problem: str | None = None
     """Why the detection worker cannot be confined here, once ``initialize`` found it; None when it can."""
     _detections: anyio.Semaphore = field(init=False)
+    _formats: OrderedDict[tuple[str, str], str] = field(init=False, default_factory=OrderedDict)
+    """Detected formats of stored bytes, by digest and declared media type: detection depends on nothing else."""
 
     def __post_init__(self) -> None:
         if self.detect is None:
@@ -221,6 +243,8 @@ class Uploads:
         """
         if self.problem is not None:
             return self._failed(invocation, _UNCONFINED)
+        if not self.store.fetchable(invocation.context):
+            return self._failed(invocation, _NOT_RECEIVED)
         if content_length is not None and content_length > self.settings.max_bytes:
             return self._failed(invocation, _TOO_LARGE)
         label = sanitize_label(raw_label) if raw_label is not None else None
@@ -236,7 +260,9 @@ class Uploads:
                 return self._failed(invocation, detected)
             if invocation.cancellation.requested():
                 return self._failed(invocation, _CANCELLED)
-            media_type = declared if detected in _LABEL_FORMATS else MEDIA_TYPES[detected]
+            # A JSON start is only a candidate: under the declared text type the parser decides whether the
+            # content is JSON, and reads it as that text type when it is not.
+            media_type = declared if detected in _LABEL_FORMATS or detected == "json" else MEDIA_TYPES[detected]
             capture = self.store.open_supplied_capture(
                 invocation.context,
                 label=label,
@@ -251,6 +277,7 @@ class Uploads:
             assert published.issue is not None  # noqa: S101 - a refusal carries its issue
             return self._failed(invocation, published.issue)
         artifact_id = published.artifact["artifact_id"]
+        self._remember(str(published.artifact["sha256"]), media_type, detected)
         wire = self.store.capture_of(invocation.context, artifact_id)
         return UploadAnswer(
             201,
@@ -266,13 +293,21 @@ class Uploads:
 
     async def _detect(self, staged: Staged, declared: str, invocation: Invocation) -> str | Issue:
         """The detected adopted format, or the issue that refuses the upload."""
-        data = await anyio.to_thread.run_sync(_detection_input, staged)
-        return await self._detected(data, declared, invocation)
 
-    async def _detected(self, data: bytes, declared: str, invocation: Invocation) -> str | Issue:
+        async def read() -> bytes:
+            return await anyio.to_thread.run_sync(_detection_input, staged)
+
+        return await self._detected(read, declared, invocation)
+
+    async def _detected(
+        self, read: Callable[[], Awaitable[bytes]], declared: str, invocation: Invocation
+    ) -> str | Issue:
+        """Detection of what ``read`` returns, read only once a detection slot is held, so that at most
+        ``max_concurrent_detections`` inputs are in memory at once."""
         assert self.detect is not None  # noqa: S101 - set in __post_init__
         try:
             async with self._detections:
+                data = await read()
                 deadline = time.monotonic() + self.settings.detect_timeout_ms / 1000
                 reply = await self.detect(
                     data, declared, deadline_monotonic=deadline, cancellation=invocation.cancellation
@@ -282,7 +317,7 @@ class Uploads:
         except ExtractionFailed as error:
             if error.code == "cancelled":
                 return _CANCELLED
-            return _UNDETECTED if error.code in ("timeout", "resource_limit") else _UNSUPPORTED
+            return _UNDETECTED if error.code in ("timeout", "resource_limit") else _WORKER_FAILED
         if isinstance(reply, HostFailure):
             return _UNDETECTED if reply.code == "limit" else _UNSUPPORTED
         if reply.format not in FORMATS and reply.format not in MEDIA_TYPES:
@@ -292,16 +327,40 @@ class Uploads:
     async def detect_artifact(self, invocation: Invocation, artifact_id: str, media_type: str) -> str | Issue:
         """The adopted format of a stored artifact's bytes, by the same confined detection as an upload's.
 
-        ``media_type`` is the declared type that tells the text formats apart. Reading the bytes is not a delivery.
+        ``media_type`` is the declared type that tells the text formats apart. Bytes detected before, by digest,
+        are not read again. Reading the bytes is not a delivery.
         """
         if self.problem is not None:
             return _UNCONFINED
-        try:
-            async with self.store.deliver(invocation.context, artifact_id) as delivery:
-                data = await _delivered_input(delivery, self.settings.max_bytes)
-        except ArtifactRefused as refused:
-            return refused.issue
-        return await self._detected(data, media_type, invocation)
+        described = self.store.describe(invocation.context, artifact_id)
+        if described.artifact is None:
+            return described.issue or _issue(IssueCode.NOT_FOUND, "no artifact with this URI is available")
+        key = (str(described.artifact["sha256"]), media_type)
+        known = self._formats.get(key)
+        if known is not None:
+            self._formats.move_to_end(key)
+            return known
+        refused: list[Issue] = []
+
+        async def read() -> bytes:
+            try:
+                async with self.store.deliver(invocation.context, artifact_id) as delivery:
+                    return await _delivered_input(delivery, self.settings.max_bytes)
+            except ArtifactRefused as refusal:
+                refused.append(refusal.issue)
+                return b""
+
+        detected = await self._detected(read, media_type, invocation)
+        if refused:
+            return refused[0]
+        if not isinstance(detected, Issue):
+            self._remember(*key, detected)
+        return detected
+
+    def _remember(self, sha256: str, media_type: str, format: str) -> None:
+        self._formats[(sha256, media_type)] = format
+        while len(self._formats) > _DETECTIONS_KEPT:
+            self._formats.popitem(last=False)
 
     def _failed(self, invocation: Invocation, issue: Issue) -> UploadAnswer:
         status = 503 if issue.code is IssueCode.RESOURCE_LIMIT and issue.retryable else _STATUS.get(issue.code, 500)
@@ -321,9 +380,11 @@ async def _delivered_input(delivery: Delivery, max_bytes: int) -> bytes:
         async for chunk in chunks:
             data += chunk
             if len(data) >= _PREFIX_BYTES and not data.startswith(_ZIP):
-                return bytes(data[:_PREFIX_BYTES])
+                del data[_PREFIX_BYTES:]
+                break
             if len(data) > max_bytes:
-                return bytes(data[:max_bytes])
+                del data[max_bytes:]
+                break
     return bytes(data)
 
 

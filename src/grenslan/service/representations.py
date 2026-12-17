@@ -62,8 +62,10 @@ STRUCTURED_MEDIA_TYPE = "application/json"
 TEXT_MEDIA_TYPE = "text/plain"
 _CAPABILITY = "content.read"
 _PARSED_KEPT = 8
-_PARSED_BYTES = 64 << 20
-"""How many validated documents, and how many of their stored bytes in all, are kept for reuse."""
+_PARSED_MEMORY = 128 << 20
+_RESIDENT_PER_BYTE = 6
+"""How many validated documents are kept for reuse, and the memory they may take in all, estimated at
+``_RESIDENT_PER_BYTE`` bytes of objects per stored byte (measured at about 5.2 for a large CSV)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -484,10 +486,11 @@ class Derivations:
         return parsed
 
     def _keep(self, key: tuple[str, str], parsed: tuple[Document, Representation], size: int) -> None:
-        if size > _PARSED_BYTES:
+        budget = _PARSED_MEMORY // _RESIDENT_PER_BYTE
+        if size > budget:
             return
         self._parsed[key] = (*parsed, size)
-        while len(self._parsed) > _PARSED_KEPT or sum(item[2] for item in self._parsed.values()) > _PARSED_BYTES:
+        while len(self._parsed) > _PARSED_KEPT or sum(item[2] for item in self._parsed.values()) > budget:
             self._parsed.popitem(last=False)
 
     def _validated(self, raw: bytes, provider_id: str) -> Document | None:

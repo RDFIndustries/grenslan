@@ -784,6 +784,11 @@ class WebOpenHandler:
         """
         return ARTIFACT_TOOL in self._profile and self._artifacts.fetchable(invocation.context)
 
+    def may_open(self, invocation: Invocation) -> bool:
+        """Whether the caller of ``invocation`` may have a URL acquired: it holds ``web_open`` and the profile
+        allows it. Another tool that acquires URLs as ``web_open`` does asks this first."""
+        return self._holds(invocation, "web_open")
+
     @property
     def refusal(self) -> Issue:
         """The issue a caller that may not fetch artifacts is refused with, before anything is acquired."""

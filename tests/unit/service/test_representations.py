@@ -407,3 +407,17 @@ async def test_a_structured_read_not_of_the_whole_document_is_refused(
     assert not isinstance(answer, Derived)
     assert answer.code is IssueCode.INTERNAL_ERROR
     assert [record.representation for record in harness.store._live.values()] == ["original"]
+
+
+async def test_the_kept_documents_are_bounded_by_their_estimated_memory(harness: Harness, worker: Worker) -> None:
+    service = await derivations(harness)
+    parsed = (DOCUMENT, Representation.of(DOCUMENT))
+    # About six bytes of objects per stored byte: 30 MiB stored is beyond the bound.
+    service._keep(("text", "a" * 64), parsed, 30 << 20)
+    assert service._parsed == {}
+    for number in range(8):
+        service._keep(("text", str(number)), parsed, 6 << 20)
+    assert len(service._parsed) < 8
+    assert sum(item[2] for item in service._parsed.values()) * representations._RESIDENT_PER_BYTE <= (
+        representations._PARSED_MEMORY
+    )

@@ -227,3 +227,38 @@ def test_a_caption_row_from_the_extractor_becomes_the_title() -> None:
     assert table.title == "Flows"
     assert table.rows == 2
     assert found.blocks[table.block - 1].text == "Rhine\t2300"
+
+
+def test_overlapping_spans_are_uncertain() -> None:
+    # D's three columns cross the slot B's rowspan holds: the table model places it, but not cleanly.
+    _, (table,) = html_tables(
+        "<table><tr><td>A</td><td rowspan='2'>B</td><td>C</td></tr><tr><td colspan='3'>D</td><td>E</td></tr></table>"
+    )
+    cells = grid(table)
+    assert not any(cell.uncertain for (row, _), cell in cells.items() if row == 1)
+    assert all(cell.uncertain for (row, _), cell in cells.items() if row == 2)
+
+
+def test_a_records_row_cut_at_the_block_bound_is_uncertain() -> None:
+    from grenslan.extraction.protocol import MAX_BLOCK_CHARS
+    from grenslan.extraction.provider import PROCESSING
+    from grenslan.extraction.replies import Block
+    from grenslan.extraction.representation import Representation
+    from grenslan.extraction.tables import tables_of
+
+    long_row = "x\t" + "y" * MAX_BLOCK_CHARS
+    cut = long_row[:MAX_BLOCK_CHARS]
+    parsed = Document(
+        "csv",
+        {},
+        (Block("header", "a\tb"), Block("record", cut, record=1), Block("record", "1\t2", record=2)),
+        (),
+        (),
+        ("a", "b"),
+        True,
+        tables=(DocTable(1, 3, 2, records=True),),
+    )
+    representation = Representation.of(parsed)
+    result, _ = tables_of(representation, representation.select(None), PROCESSING, 100)
+    rows = {cell.row: cell.uncertain for cell in result.tables[0].cells}
+    assert rows == {1: False, 2: True, 3: False}

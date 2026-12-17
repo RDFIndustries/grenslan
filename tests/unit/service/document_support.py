@@ -34,12 +34,14 @@ PDF_INSPECTED = Inspected(
 class Detector:
     """A stand-in for the confined detection worker: one format for everything, every call recorded."""
 
-    def __init__(self, answer: Detected | HostFailure | None = None) -> None:
+    def __init__(self, answer: Detected | HostFailure | Exception | None = None) -> None:
         self.answer = answer or Detected("html")
         self.calls: list[tuple[bytes, str]] = []
 
     async def __call__(self, data: bytes, media_type: str, **kwargs: Any) -> Detected | HostFailure:
         self.calls.append((data, media_type))
+        if isinstance(self.answer, Exception):
+            raise self.answer
         return self.answer
 
 

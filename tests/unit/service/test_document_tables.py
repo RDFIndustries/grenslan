@@ -156,6 +156,7 @@ async def test_cells_past_max_items_continue(harness: Harness, worker: Worker) -
     first = await call(tables, "document_tables", artifact_uri=uri, max_items=4)
     assert [len(table["cells"]) for table in first.result["tables"]] == [4]
     assert first.result["coverage"]["complete"] is False
+    assert first.result["coverage"]["omitted"] == []
     assert first.result["omitted"] is True
     token = first.result["continuation"]
     rest = await call(tables, "document_tables", artifact_uri=uri, max_items=4, continuation=token)
@@ -196,3 +197,15 @@ async def test_tables_unsupported_for_json_xml_text_and_binary(harness: Harness,
     assert codes(await call(binary, "document_tables", artifact_uri=pdf)) == ["unsupported_capability"]
     assert codes(await call(tables, "document_tables", artifact_uri=pdf, method="layout")) == ["unsupported_capability"]
     assert len(worker.calls) == calls
+
+
+async def test_an_incomplete_table_is_reported_for_a_records_selection(harness: Harness, worker: Worker) -> None:
+    whole = records()
+    worker.document = Document(
+        "csv", {}, whole.blocks, (), (), whole.columns, False, tables=(DocTable(1, 6, 2, records=True, complete=False),)
+    )
+    csv = await original(harness, b"y", media_type="text/csv")
+    picked = await call(
+        await handler(harness), "document_tables", artifact_uri=csv, selection={"records": {"start": 2, "end": 3}}
+    )
+    assert "resource_limit" in codes(picked)

@@ -102,7 +102,7 @@ def _laid_out(
     """At most ``limit`` cells at their one-based row and column by HTML's table model, and the column count.
 
     The rows spanning from above are kept sorted by column, and a row's cells take columns left to right, so
-    one pass over them places the row.
+    one pass over them places the row. From the first cell that overlaps a span from above, the row is uncertain.
     """
     placed: list[tuple[int, int, _Cell]] = []
     spanning: list[tuple[int, int, int]] = []  # first column, last column, last row; disjoint, sorted
@@ -112,15 +112,18 @@ def _laid_out(
         if not row:
             continue
         spanning = [span for span in spanning if span[2] >= number]
-        column, next_span, added = 1, 0, []
+        column, next_span, added, crossed = 1, 0, [], False
         for text, header, row_span, column_span, to_end in row:
             if len(placed) >= limit:
                 return placed, columns
             while next_span < len(spanning) and spanning[next_span][0] <= column:
                 column = max(column, spanning[next_span][1] + 1)
                 next_span += 1
+            # A cell whose columns reach into a slot a cell above still spans overlaps it: the model places it,
+            # but not cleanly, so it and the rest of its row are uncertain.
+            crossed = crossed or (next_span < len(spanning) and spanning[next_span][0] <= column + column_span - 1)
             row_span = last_row - number + 1 if to_end else min(row_span, last_row - number + 1)
-            placed.append((number, column, _Cell(text, header, row_span, column_span, to_end)))
+            placed.append((number, column, _Cell(text, header, row_span, column_span, to_end or crossed)))
             if row_span > 1:
                 added.append((column, column + column_span - 1, number + row_span - 1))
             column += column_span

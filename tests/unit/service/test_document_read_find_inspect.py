@@ -222,9 +222,49 @@ async def _measured(harness: Harness, worker: Worker, capsys: pytest.CaptureFixt
     elapsed = time.perf_counter() - began
     assert texts(outcome) == [f"{n}\tv{n}" for n in range(40_000, 40_010)]
     assert len(worker.calls) == 1
+    timings = {"records": elapsed}
+
+    sections = 5_000
+    worker.document = Document(
+        "html",
+        {},
+        tuple(
+            block
+            for n in range(1, sections + 1)
+            for block in (Block("heading", f"Part {n}", level=2), Block("paragraph", f"Text of part {n}."))
+        ),
+        (),
+        (),
+        (),
+        False,
+    )
+    page = await original(harness, b"<html>big</html>")
+    await call(t.read, "document_read", artifact_uri=page, selection={"heading": "Part 1"})
+    began = time.perf_counter()
+    by_heading = await call(t.read, "document_read", artifact_uri=page, selection={"heading": "Part 4000"})
+    timings["section"] = time.perf_counter() - began
+    assert texts(by_heading) == ["Part 4000", "Text of part 4000."]
+
+    values = 50_000
+    worker.document = Document(
+        "json",
+        {},
+        tuple(Block("value", str(n), path=f"/items/{n}") for n in range(values)),
+        (),
+        (Node("", "object", 1), Node("/items", "array", values)),
+        (),
+        False,
+    )
+    tree = await original(harness, b"{}", media_type="application/json")
+    await call(t.read, "document_read", artifact_uri=tree, selection={"path": "/items/0"})
+    began = time.perf_counter()
+    by_path = await call(t.read, "document_read", artifact_uri=tree, selection={"path": "/items/40000"})
+    timings["path"] = time.perf_counter() - began
+    assert texts(by_path) == ["40000"]
     with capsys.disabled():
-        print(f"\nD-G07: records 40000-40009 of a {rows}-row stored CSV read in {elapsed * 1000:.1f} ms")
-    assert elapsed < 5.0
+        for name, seconds in timings.items():
+            print(f"\nD-G07: a {name} selection of a large stored document read in {seconds * 1000:.1f} ms")
+    assert max(timings.values()) < 5.0
 
 
 async def test_layout_and_ocr_methods_are_unsupported(harness: Harness, worker: Worker) -> None:
@@ -374,3 +414,16 @@ async def test_web_and_document_read_agree_on_the_same_capture(harness: Harness,
     ]
     assert web.result["capture"] == document.result["capture"]
     assert len(worker.calls) == 1
+
+
+async def test_original_and_metadata_refuse_a_selection_or_continuation(harness: Harness, worker: Worker) -> None:
+    t = await tools(harness)
+    html = await original(harness)
+    for representation in ("original", "metadata"):
+        selected = await call(
+            t.read, "document_read", artifact_uri=html, representation=representation, selection={"heading": "Intro"}
+        )
+        continued = await call(
+            t.read, "document_read", artifact_uri=html, representation=representation, continuation="cnt_x"
+        )
+        assert codes(selected) == codes(continued) == ["invalid_request"], representation

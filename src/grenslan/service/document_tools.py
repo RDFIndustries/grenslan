@@ -26,6 +26,7 @@ from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.extraction.detect import declared_format
 from grenslan.extraction.protocol import FORMATS
 from grenslan.extraction.provider import MAX_QUERY_CHARS, PROCESSING, structure
+from grenslan.extraction.replies import DocTable
 from grenslan.extraction.representation import (
     FOREIGN,
     NOTHING,
@@ -58,7 +59,7 @@ from grenslan.service.documents import (
     output_size,
 )
 from grenslan.service.representations import Derivations
-from grenslan.service.uploads import MEDIA_TYPES, Uploads
+from grenslan.service.uploads import FORMAT_FROM_LABEL, MEDIA_TYPES, Uploads
 from grenslan.service.web_inspect import (
     DEFAULT_CONTEXT_CHARS,
     DEFAULT_MAX_MATCHES,
@@ -86,6 +87,15 @@ DOCUMENT_TOOLS: Mapping[str, str | None] = {
 _FORMAT_OF_MEDIA_TYPE = {media_type: format for format, media_type in MEDIA_TYPES.items()}
 _SAME_FORMAT = frozenset({"html", "xhtml"})
 _NOT_ACQUIRED = Issue(IssueCode.RETRIEVAL_FAILED, "the URL could not be acquired as a document")
+_NOT_OPENED = Issue(
+    IssueCode.ACCESS_RESTRICTED,
+    "this context may not acquire URLs (web_open), so it cannot open a document by URL; nothing was acquired",
+    retryable=False,
+)
+_ENDED = frozenset({
+    IssueCode.NOT_FOUND, IssueCode.ARTIFACT_EXPIRED, IssueCode.ARTIFACT_UNAVAILABLE, IssueCode.INTEGRITY_ERROR,
+})  # fmt: skip
+"""Issues that say the original itself cannot be read, rather than that detecting its format failed."""
 
 
 def reported_format(media_type: str) -> str | None:
@@ -96,8 +106,21 @@ def reported_format(media_type: str) -> str | None:
 
 def format_mismatch(detected: str, media_type: str) -> bool:
     """Whether the detected format differs materially from what the media type reports."""
+    if not media_type:
+        return False
     reported = reported_format(media_type)
     return reported is not None and reported != detected and not {reported, detected} <= _SAME_FORMAT
+
+
+def claimed_media_type(capture: Mapping[str, Any]) -> str:
+    """The media type a source claimed for a capture, or "" when none did.
+
+    A web capture's is the server's. An upload's is a claim only when its label's extension chose it; otherwise
+    the service chose it, and it says nothing a detected format could disagree with.
+    """
+    if capture.get("origin") == "supplied" and FORMAT_FROM_LABEL not in capture.get("retrieval_conditions", ()):
+        return ""
+    return str(capture.get("media_type", ""))
 
 
 def sub_capabilities(
@@ -125,11 +148,16 @@ def sub_capabilities(
 
 
 def _date(value: str | None) -> str | None:
-    """``value`` when it is a calendar date, as the public ``published_at`` requires; None otherwise."""
+    """``value``'s calendar date, as the public ``published_at`` requires, from a date or a timestamp; None
+    otherwise."""
     if value is None:
         return None
     try:
         return dt.date.fromisoformat(value).isoformat()
+    except ValueError:
+        pass
+    try:
+        return dt.datetime.fromisoformat(value).date().isoformat()
     except ValueError:
         return None
 
@@ -232,19 +260,21 @@ class DocumentOpenHandler:
         web_open = self._web_open
         if web_open is None or not web_open.receives(invocation):
             return failed(web_open.refusal if web_open is not None else _NOT_ACQUIRED)
+        if not web_open.may_open(invocation):
+            return failed(_NOT_OPENED)
         async with web_open.open_pages(invocation) as pages:
             item = await pages.open(0, url)
-        pages.settle([item])
-        retrieval = item.get("retrieval")
-        if retrieval is None:
-            issues = _wire_issues(item.get("issues", ())) or [_NOT_ACQUIRED]
-            return ToolOutcome(Status.FAILED, issues=issues)
+        retrieval = item.get("retrieval") or {}
         artifacts = retrieval.get("artifacts", ())
         chosen = next((a for a in artifacts if a["representation"] == "original"), None) or next(
             (a for a in artifacts if a["representation"] == "html"), None
         )
         if chosen is None:
+            # Nothing the answer could name was acquired, so what was is released rather than kept unreachable.
+            pages.release([item])
+            pages.settle(None)
             return ToolOutcome(Status.FAILED, issues=_wire_issues(item.get("issues", ())) or [_NOT_ACQUIRED])
+        pages.settle([item])
         return str(chosen["artifact_id"])
 
     async def _opened(
@@ -256,11 +286,15 @@ class DocumentOpenHandler:
         result: dict[str, Any] = {"capture": capture, "original": original, "reported_media_type": reported}
         detected = await self._uploads.detect_artifact(invocation, original_id, reported)
         if isinstance(detected, Issue):
-            unavailable = detected.code is IssueCode.PROVIDER_UNAVAILABLE
-            if unavailable:
-                issues.append(detected)
-            result["capabilities"] = sub_capabilities(self._derivations, None, unavailable=unavailable)
-            return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
+            if detected.code in _ENDED:
+                return failed(detected)
+            if detected.code is IssueCode.UNSUPPORTED_CAPABILITY:
+                # Content of no adopted format: a complete answer, with nothing any tool can do.
+                result["capabilities"] = sub_capabilities(self._derivations, None)
+                return ToolOutcome(Status.COMPLETED, result=result)
+            # Detection did not finish, which says nothing about the content.
+            result["capabilities"] = sub_capabilities(self._derivations, None, unavailable=True)
+            return ToolOutcome(Status.PARTIAL, result=result, issues=[detected])
         metadata: dict[str, Any] | None = None
         timeout = self._core.timeout(invocation)
         if detected in FORMATS:
@@ -279,7 +313,7 @@ class DocumentOpenHandler:
                 else:
                     metadata = _inspected_metadata(inspected.metadata, label)
         result["detected_format"] = detected
-        result["format_mismatch"] = format_mismatch(detected, reported)
+        result["format_mismatch"] = format_mismatch(detected, claimed_media_type(capture))
         if metadata:
             result["metadata"] = metadata
         result["capabilities"] = sub_capabilities(self._derivations, detected)
@@ -474,7 +508,7 @@ class DocumentInspectHandler(_DocumentTool):
             issues.append(_capped("max_items", wanted, "the processing item limit"))
         start = min(opened.start(0), len(listed))
         metadata = _text_metadata(document.metadata, target.capture.get("supplied_label"))
-        media_type = str(derived.capture.get("media_type", ""))
+        media_type = claimed_media_type(derived.capture)
 
         def build(count: int) -> dict[str, Any]:
             end = start + count
@@ -559,6 +593,11 @@ class DocumentReadHandler(_DocumentTool):
         if refused is not None:
             return failed(refused)
         wanted_representation = str(arguments.get("representation", "text"))
+        if wanted_representation in ("original", "metadata"):
+            extra = [name for name in ("selection", "continuation") if name in arguments]
+            if extra:
+                message = f"the {wanted_representation} representation is whole; it takes no {' or '.join(extra)}"
+                return failed(_invalid(message))
         target = await self._target(invocation, detect=wanted_representation != "original")
         if isinstance(target, ToolOutcome):
             return target
@@ -616,7 +655,7 @@ class DocumentReadHandler(_DocumentTool):
         scope = dataclasses.replace(selected, start=max(selected.start, opened.start(selected.start)))
         chain_start = opened.chain_start(selected.start)
         processing = derived.text["processing"]
-        media_type = str(derived.capture.get("media_type", ""))
+        media_type = claimed_media_type(derived.capture)
         issues: list[Issue] = []
         items: int | None = None
         if "max_items" in arguments:
@@ -696,7 +735,7 @@ class DocumentFindHandler(_DocumentTool):
         representation = derived.representation
         scope = dataclasses.replace(selected, start=max(selected.start, opened.start(selected.start)))
         chain_start = opened.chain_start(selected.start)
-        media_type = str(derived.capture.get("media_type", ""))
+        media_type = claimed_media_type(derived.capture)
         issues: list[Issue] = []
         wanted = int(arguments.get("max_matches", DEFAULT_MAX_MATCHES))
         if wanted > opened.max_items:
@@ -774,6 +813,14 @@ def _table_wire(table: pc.Table, processing: Mapping[str, Any]) -> dict[str, Any
     return wire
 
 
+def _table_selected(table: DocTable, selected: frozenset[int]) -> bool:
+    """Whether a selection of ``selected`` blocks includes ``table``: by its first row, or a records table by
+    any of its rows."""
+    if table.records:
+        return any(index in selected for index in range(table.block - 1, table.block - 1 + table.rows))
+    return table.block - 1 in selected
+
+
 _INCOMPLETE_TABLE = Issue(
     IssueCode.RESOURCE_LIMIT,
     "a table has more cells than the parser could list; the rest of that table is not described",
@@ -816,14 +863,16 @@ class DocumentTablesHandler(_DocumentTool):
         start = opened.start(0)
         processing = derived.structured["processing"]
         selected = frozenset(scope.blocks)
-        incomplete = any(not table.complete and table.block - 1 in selected for table in representation.document.tables)
+        incomplete = any(
+            not table.complete and _table_selected(table, selected) for table in representation.document.tables
+        )
 
         def build(count: int) -> dict[str, Any]:
             listed, following = tables_of(representation, scope, PROCESSING, count, start)
             coverage: dict[str, Any] = {
                 "complete": listed.coverage.complete,
                 "inspected": _inspected(scope, scope.start, scope.end, whole=True),
-                "omitted": [] if following is None else _inspected(scope, scope.start, scope.end, whole=True),
+                "omitted": [],
             }
             notes = (NOTHING if not scope.blocks else None, listed.coverage.description)
             if description := " ".join(note for note in notes if note):

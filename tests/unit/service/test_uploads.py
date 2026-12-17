@@ -223,7 +223,7 @@ async def test_a_detection_that_runs_out_of_time_or_memory_keeps_nothing(harness
 async def test_a_context_that_cannot_fetch_is_refused_and_keeps_nothing(harness: Harness) -> None:
     answer = await ingest(uploads(harness, Detector(Detected("csv"))), context=NO_FETCH)
     assert answer.status_code == 403
-    assert issue_codes(answer) == ["artifact_unavailable"]
+    assert issue_codes(answer) == ["access_restricted"]
     assert stored(harness) == []
 
 
@@ -247,7 +247,7 @@ def test_upload_is_a_permission_not_a_tool() -> None:
     assert UPLOAD_PERMISSION not in PROFILES["technical"]
 
 
-async def test_an_upload_cancelled_before_it_is_kept_leaves_nothing(harness: Harness) -> None:
+async def test_an_upload_canceled_before_it_is_kept_leaves_nothing(harness: Harness) -> None:
     from grenslan.service.execution import CancelReason
 
     class Cancelling(Detector):
@@ -259,3 +259,68 @@ async def test_an_upload_cancelled_before_it_is_kept_leaves_nothing(harness: Har
     assert issue_codes(answer) == ["cancelled"]
     assert stored(harness) == []
     assert harness.budget.used == 0
+
+
+async def test_a_json_start_keeps_the_declared_text_type(harness: Harness) -> None:
+    """Detection sees only a JSON start, so the parser, not the upload, decides whether the content is JSON."""
+    service = uploads(harness, Detector(Detected("json")))
+    unlabeled = await ingest(service, b"[general]\nname = demo\n", label=None)
+    assert unlabeled.status_code == 201
+    assert unlabeled.body["artifact"]["media_type"] == "text/plain"
+    labeled = await ingest(service, b"[a],b\n1,2\n", label="data.csv")
+    assert labeled.body["artifact"]["media_type"] == "text/csv"
+
+
+async def test_detection_input_is_read_only_while_a_detection_slot_is_held(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import anyio
+
+    from grenslan.service import uploads as uploads_module
+
+    reads: list[int] = []
+    read = uploads_module._detection_input
+
+    def counted(staged: Any) -> bytes:
+        reads.append(staged.size)
+        return read(staged)
+
+    monkeypatch.setattr(uploads_module, "_detection_input", counted)
+    release = anyio.Event()
+
+    class Held(Detector):
+        async def __call__(self, data: bytes, media_type: str, **kwargs: Any) -> Detected | HostFailure:
+            await release.wait()
+            return await super().__call__(data, media_type, **kwargs)
+
+    service = uploads(harness, Held(Detected("text")), max_concurrent_detections=1)
+    async with anyio.create_task_group() as group:
+        group.start_soon(
+            ingest,
+            service,
+            b"one",
+        )
+        group.start_soon(ingest, service, b"two")
+        await anyio.sleep(0.2)
+        assert len(reads) == 1
+        release.set()
+    assert len(reads) == 2
+
+
+async def test_a_crashed_detection_is_a_retryable_503(harness: Harness) -> None:
+    for failure in (ExtractionFailed("crashed", "gone"), ExtractionFailed("protocol", "odd")):
+        answer = await ingest(uploads(harness, Detector(failure)))
+        assert answer.status_code == 503
+        assert issue_codes(answer) == ["provider_unavailable"]
+        assert answer.body["issues"][0]["retryable"] is True
+    assert stored(harness) == []
+
+
+async def test_a_stored_originals_format_is_detected_once(harness: Harness) -> None:
+    detector = Detector(Detected("pdf"))
+    service = uploads(harness, detector)
+    answer = await ingest(service, b"%PDF-1.7 ...", label="report.pdf")
+    artifact_id = answer.body["artifact"]["artifact_id"]
+    for _ in range(3):
+        assert await service.detect_artifact(invocation(), artifact_id, "application/pdf") == "pdf"
+    assert len(detector.calls) == 1

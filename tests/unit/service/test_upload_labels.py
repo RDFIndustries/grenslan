@@ -22,6 +22,11 @@ def test_label_is_a_plain_name() -> None:
     long = sanitize_label("a" * 300 + ".csv")
     assert long is not None
     assert len(long) == 255
+    assert long.endswith(".csv")
+    assert declared_media_type(long) == ("text/csv", True)
+    assert sanitize_label("a\u2028b\u2029c.csv") == "abc.csv"
+    assert sanitize_label("x\ue000\U000e0001y.md") == "xy.md"
+    assert sanitize_label("\u0378.csv") == ".csv"
 
 
 @pytest.mark.parametrize(

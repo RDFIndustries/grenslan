@@ -86,7 +86,9 @@ The libraries were already in the page cache from the test suite, so the first r
 - Selections of binary content are refused by `document_inspect` until a processor reads pages, sheets, slides or frames. `document_inspect` on binary content reports the D01 provider's facts with an empty structure.
 - `document_read` with `representation: "metadata"` returns the metadata as one JSON text item, because `document_read_result` has no metadata field; `document_open` and `document_inspect` return it as `metadata`.
 - Only literal search and the `auto` and `native` methods are available; regex, `layout`, `ocr`, the `image` and `html` representations, interpretation and model-assisted OCR are `unsupported_capability`.
-- The service keeps the last eight validated structured representations it read, up to 64 MiB of their stored bytes, so a repeated read reads and verifies the stored bytes without validating them again.
+- The service keeps the last eight validated structured representations it read, within an estimated 128 MiB of memory (six bytes of objects per stored byte, measured at about 5.2 for a large CSV), so a repeated read reads and verifies the stored bytes without validating them again.
+- An upload keeps arriving for as long as each chunk comes within `uploads.stall_ms`; there is no total time limit, which PRP-004 does not set.
+- Overlapping HTML spans, and CSV or TSV rows cut at the 65,536-character block bound, are kept with their cells marked uncertain.
 
 ## 5. Checks run
 
@@ -105,4 +107,12 @@ Run 2026-12-16 on the same host, branch `prp004-d02` (uploads and the `document_
 | `scripts/check.sh --run-slow` (lint, format, types, then every test) | 5837 passed, 318 skipped, 0 failed, in 16 min 54 s |
 
 Every skip is a browser test (`tests/integration/browser`) needing a browser runtime or alternative browser this host does not have; none is a document or upload test. The confined detection worker ran for real (`tests/integration/extraction/test_detect_worker.py`). `test_selective_read_is_measured` (D-G07) read 10 records of a stored 50,000-row CSV in about 13 ms; it measures selection and reading from the stored representation, with a stand-in worker, not parsing. An earlier run of the same command found one failure, a capability listing expected before the `upload` entry existed; the expectation and the listing rule were corrected and the run above is the one after.
+
+After the review of the branch and its fixes, the same command on the same host:
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow` | 5852 passed, 318 skipped, 0 failed, in 16 min 42 s |
+
+The skips are the same browser tests. D-G07 now also times a section and a path selection: about 18 ms for 10 records of a 50,000-row CSV, 6 ms for one section of 5,000, and 12 ms for one path of 50,000 JSON values, each from the stored representation.
 

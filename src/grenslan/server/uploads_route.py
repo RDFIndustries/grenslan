@@ -211,7 +211,7 @@ class UploadRoute:
 class _Body:
     """The request body's chunks as they arrive, each within the stall bound.
 
-    Once the body is complete a watcher marks the upload cancelled if the client disconnects, so an upload
+    Once the body is complete a watcher marks the upload canceled if the client disconnects, so an upload
     whose answer nobody will read is not kept.
     """
 
