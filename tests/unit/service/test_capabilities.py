@@ -799,17 +799,20 @@ async def test_document_tools_are_enabled_with_native_text(monkeypatch: pytest.M
     assert entries["document_read"]["formats"] == TEXT_FORMATS
     assert entries["document_find"]["formats"] == TEXT_FORMATS
     assert entries["document_tables"]["formats"] == ["html", "xhtml", "markdown", "csv", "tsv"]
-    assert entries["document_render"]["status"] == entries["document_media"]["status"] == "unsupported"
+    assert entries["document_render"]["status"] == "disabled"
+    assert entries["document_media"]["status"] == "unsupported"
     with_pdf = await native_capabilities(monkeypatch, pdf=True)
     assert set(with_pdf["document_inspect"]["formats"]) == {*TEXT_FORMATS, "pdf"}
     assert set(with_pdf["document_open"]["formats"]) == {*TEXT_FORMATS, "pdf"}
     for name in ("document_read", "document_find", "document_tables"):
         assert "pdf" in with_pdf[name]["formats"]
+    assert with_pdf["document_render"]["status"] == "enabled"
+    assert with_pdf["document_render"]["formats"] == ["pdf"]
 
 
 @pytest.mark.gate("D-G02")
-def test_at_most_30_tools_and_24_enabled() -> None:
-    assert len(TOOL_REQUIREMENTS) == 24
+def test_at_most_30_tools_and_25_enabled() -> None:
+    assert len(TOOL_REQUIREMENTS) == 25
     assert len(TOOL_REQUIREMENTS) <= 30
     assert set(DOCUMENT_TOOLS) <= set(TOOL_REQUIREMENTS)
 

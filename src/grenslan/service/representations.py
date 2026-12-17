@@ -54,6 +54,7 @@ from grenslan.extraction.protocol import FORMATS, ProtocolViolation
 from grenslan.extraction.replies import Document, document_bytes, parse_reply
 from grenslan.extraction.representation import Representation
 from grenslan.providers import contract as pc
+from grenslan.providers.registry import METHOD_BY_CAPABILITY
 from grenslan.providers.runtime import ProviderSet
 from grenslan.retrieval.staging import RequestStaging, StagingIntegrityError
 from grenslan.search.cursors import Owner, owner_of
@@ -87,6 +88,21 @@ class Derived:
     representation: Representation
     capture: dict[str, Any]
     """The original's public ``Capture``."""
+
+
+IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
+
+
+@dataclass(frozen=True, slots=True)
+class DerivedImage:
+    """An image a processor made of an original, not yet checked or published."""
+
+    data: bytes
+    media_type: str
+    locator: pc.Locator
+    processing: dict[str, Any]
+    """The public ``Processing`` record."""
+    name: str | None
 
 
 class _Cancellation:
@@ -649,6 +665,84 @@ class Derivations:
                 return _issue(first.code, first.message, provider_id, retryable=bool(first.retryable))
             return _issue("internal_error", "the content processor returned an invalid result", provider_id)
         return result.value
+
+    async def images(
+        self,
+        invocation: Invocation,
+        original_id: str,
+        capability: str,
+        request: Callable[[pc.ContentRequest], Any],
+        *,
+        timeout: float,
+    ) -> tuple[str, list[DerivedImage], pc.Coverage] | Issue:
+        """The images the first eligible PDF processor for ``capability`` makes of the original, read back from
+        staging after their digests are verified: the processor's ID, each image, and the processor's coverage.
+
+        ``request`` builds the processor's request from the original's content request. Nothing is published.
+        """
+        eligible, declaring = self.serving(capability, "pdf")
+        if not eligible:
+            if declaring:
+                return _issue("provider_unavailable", "no content processor for PDF is available", retryable=True)
+            return _issue("unsupported_capability", f"no configured content processor offers {capability} for PDF")
+        provider_id = eligible[0]
+        found = self._store.describe(invocation.context, original_id).artifact
+        if found is None:
+            return _issue("not_found", "no artifact with this URI is available to this context")
+        resource = pc.InputResource(
+            handle="original_" + secrets.token_urlsafe(8),
+            media_type=found["media_type"],
+            size_bytes=found["size_bytes"],
+            sha256=found["sha256"],
+            format="pdf",
+        )
+        try:
+            provider = self._providers.provider(provider_id)
+        except LookupError:
+            return _issue("provider_unavailable", "the content processor is not available", provider_id, retryable=True)
+        method = getattr(provider, METHOD_BY_CAPABILITY[capability])
+        seconds = min(timeout, self._providers.timeout_seconds(provider_id))
+        cancellation = _Cancellation()
+        limits = self._providers.limits(provider_id)
+        max_bytes = int(limits["max_temp_bytes"])
+        async with RequestStaging(max_temp_bytes=max_bytes) as staging:
+            execution = self._execution(invocation, original_id, provider_id, resource, staging, seconds, cancellation)
+            result: object = None
+            with anyio.move_on_after(seconds) as scope:
+                try:
+                    result = await method(request(pc.ContentRequest(resource=resource)), execution)
+                except anyio.get_cancelled_exc_class():
+                    cancellation.cancel()
+                    raise
+                except Exception as error:  # noqa: BLE001 - provider failures are contained, never surfaced raw
+                    _LOGGER.warning("provider %s: making images failed (%s)", provider_id, type(error).__name__)
+                    return _issue("internal_error", "the content processor failed", provider_id)
+            if scope.cancelled_caught:
+                cancellation.cancel()
+                return _issue("timeout", "the content processor did not answer in time", provider_id, retryable=True)
+            invalid = _issue("internal_error", "the content processor returned an invalid result", provider_id)
+            if not isinstance(result, pc.ProviderResult):
+                return invalid
+            if result.outcome not in ("completed", "partial") or not isinstance(result.value, pc.DerivedResult):
+                if result.issues:
+                    first = result.issues[0]
+                    return _issue(first.code, first.message, provider_id, retryable=bool(first.retryable))
+                return invalid
+            images: list[DerivedImage] = []
+            for item in result.value.items:
+                staged = item.staged
+                if staged.media_type not in IMAGE_MEDIA_TYPES or item.locator.type != "page":
+                    return invalid
+                try:
+                    staging.verify(staged)
+                except StagingIntegrityError:
+                    _LOGGER.warning("provider %s: a staged image does not match", provider_id)
+                    return _issue("integrity_error", "an image failed verification", provider_id)
+                with staging.open(staged.handle) as stream:
+                    data = stream.read(max_bytes + 1)
+                record = _processing(item.processing, provider_id, self._wall())
+                images.append(DerivedImage(data, staged.media_type, item.locator, record, item.name))
+            return provider_id, images, result.value.coverage
 
     def _accepted(
         self,

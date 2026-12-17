@@ -8,14 +8,14 @@ import pytest
 
 from grenslan.extraction.host import handle
 from grenslan.extraction.protocol import encode_reply
-from grenslan.extraction.replies import Detected, Document, HostFailure, Inspected, parse_frame
+from grenslan.extraction.replies import Document, HostFailure, Reply, parse_frame
 
 pytestmark = pytest.mark.gate("E-G03")
 
 PAGES = Path(__file__).with_name("pages")
 
 
-def run(body: bytes, media_type: str, **header: object) -> Document | Inspected | Detected | HostFailure:
+def run(body: bytes, media_type: str, **header: object) -> Reply:
     reply, attachments = handle(
         {"media_type": media_type, "max_items": 100, "max_recursion": 100, "max_output": 1 << 20, **header}, body
     )

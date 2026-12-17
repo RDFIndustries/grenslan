@@ -57,7 +57,7 @@ from grenslan.search.urls import MAX_URL_CHARS
 # for a block's region, and its tables three deeper, for a table's cells, each cell and its region
 # (``_shape_within``).
 MAX_DEPTH = 3
-_DEEPER = {"blocks": 1, "tables": 3}
+_DEEPER = {"blocks": 1, "tables": 3, "attachments": 1}
 # C0 and C1 controls other than tab and newline, unpaired surrogates (which
 # cannot be encoded again), and the bidirectional overrides and isolates that
 # can make displayed text differ from its content.
@@ -223,6 +223,41 @@ class Inspected:
     outline: tuple[OutlineEntry, ...] = ()
     listing_truncated: bool = False
     """Whether the page facts or outline stopped at the item limit."""
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedImage:
+    """One rendered page or region: the page, the region of it in points, the dpi used and the image's size."""
+
+    page: int
+    region: tuple[float, float, float, float]
+    dpi: int
+    width: int
+    height: int
+
+
+@dataclass(frozen=True, slots=True)
+class Rendered:
+    """Rendered images, each with its facts, in the order the pages were asked; ``attachments`` holds the bytes."""
+
+    images: tuple[RenderedImage, ...]
+    attachments: tuple[Attachment, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class CheckedImage:
+    """What a worker found an image to be: its media type, or None when it is no image within the bounds."""
+
+    media_type: str | None
+    width: int
+    height: int
+
+
+@dataclass(frozen=True, slots=True)
+class Checked:
+    """The check of a batch of images, in the order they were sent."""
+
+    images: tuple[CheckedImage, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -426,6 +461,56 @@ _INSPECTED: dict[str, Any] = _closed(
         "attachments",
     ],
 )
+_ATTACHMENT: dict[str, Any] = {
+    # A plain name: never a path, never hidden, so publishing it cannot place a file elsewhere.
+    "name": {**_text(NAME_CHARS), "minLength": 1, "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*$"},
+    "media_type": {"enum": list(ATTACHMENT_MEDIA_TYPES)},
+    "size": {"type": "integer", "minimum": 1},
+}
+_DIMENSION = {"type": "integer", "minimum": 0, "maximum": 1 << 31}
+_RENDERED: dict[str, Any] = _closed(
+    {
+        "protocol": {"const": PROTOCOL_VERSION},
+        "status": {"const": "ok"},
+        "operation": {"const": "render"},
+        "attachments": {
+            "type": "array",
+            "maxItems": MAX_ATTACHMENTS,
+            "items": _closed(
+                {
+                    **_ATTACHMENT,
+                    "page": _PAGE,
+                    "region": _REGION,
+                    "dpi": {"type": "integer", "minimum": 1, "maximum": 1200},
+                    "width": {**_DIMENSION, "minimum": 1},
+                    "height": {**_DIMENSION, "minimum": 1},
+                },
+                ["name", "media_type", "size", "page", "region", "dpi", "width", "height"],
+            ),
+        },
+    },
+    ["protocol", "status", "operation", "attachments"],
+)
+_CHECKED: dict[str, Any] = _closed(
+    {
+        "protocol": {"const": PROTOCOL_VERSION},
+        "status": {"const": "ok"},
+        "operation": {"const": "check"},
+        "images": {
+            "type": "array",
+            "maxItems": MAX_ATTACHMENTS,
+            "items": _closed(
+                {
+                    "media_type": {"enum": [*ATTACHMENT_MEDIA_TYPES, None]},
+                    "width": _DIMENSION,
+                    "height": _DIMENSION,
+                },
+                ["media_type", "width", "height"],
+            ),
+        },
+    },
+    ["protocol", "status", "operation", "images"],
+)
 _ERROR: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -446,7 +531,7 @@ _DETECTED: dict[str, Any] = _closed(
     },
     ["protocol", "status", "operation", "format"],
 )
-_VALIDATOR = Draft202012Validator({"oneOf": [_OK, _INSPECTED, _DETECTED, _ERROR]})
+_VALIDATOR = Draft202012Validator({"oneOf": [_OK, _INSPECTED, _DETECTED, _RENDERED, _CHECKED, _ERROR]})
 _SIGNATURES: dict[str, tuple[bytes, ...]] = {
     "image/png": (b"\x89PNG\r\n\x1a\n",),
     "image/jpeg": (b"\xff\xd8\xff",),
@@ -464,8 +549,9 @@ def _signed(media_type: str, data: bytes) -> bool:
 def _shape_within(value: object, depth_limit: int, value_limit: int) -> bool:
     """Whether ``value`` nests no deeper than ``depth_limit`` and holds at most ``value_limit`` values.
 
-    A reply's ``blocks`` and ``tables`` may nest deeper, as ``_DEEPER`` says. Walked without recursion, and
-    stopped at the value limit, so a hostile reply costs no more to refuse than a valid one costs to accept.
+    A reply's ``blocks``, ``tables`` and rendered ``attachments`` may nest deeper, as ``_DEEPER`` says. Walked
+    without recursion, and stopped at the value limit, so a hostile reply costs no more to refuse than a valid one
+    costs to accept.
     """
     pending: list[tuple[object, int, int]] = [(value, 1, depth_limit)]
     seen = 0
@@ -665,11 +751,14 @@ def _block(item: dict[str, Any]) -> Block:
     )
 
 
-def parse_frame(frame: bytes, *, max_items: int) -> Document | Inspected | Detected | HostFailure:
+Reply = Document | Inspected | Detected | Rendered | Checked | HostFailure
+
+
+def parse_frame(frame: bytes, *, max_items: int) -> Reply:
     """Check a worker's reply frame and build the service's values from it; raises ``ProtocolViolation``."""
     raw, rest = split_reply(frame)
     reply, value = _checked(raw, max_items)
-    if not isinstance(reply, Inspected):
+    if not isinstance(reply, Inspected | Rendered):
         if rest:
             raise ProtocolViolation("the reply has bytes after its object that it does not declare")
         return reply
@@ -688,7 +777,7 @@ def parse_frame(frame: bytes, *, max_items: int) -> Document | Inspected | Detec
     return replace(reply, attachments=tuple(attachments))
 
 
-def parse_reply(raw: bytes, *, max_items: int) -> Document | Inspected | Detected | HostFailure:
+def parse_reply(raw: bytes, *, max_items: int) -> Reply:
     """Check a worker's reply object and build the service's values from it; raises ``ProtocolViolation``.
 
     An inspection's attachments are left empty here: ``parse_frame`` reads them from the frame.
@@ -696,7 +785,7 @@ def parse_reply(raw: bytes, *, max_items: int) -> Document | Inspected | Detecte
     return _checked(raw, max_items)[0]
 
 
-def _checked(raw: bytes, max_items: int) -> tuple[Document | Inspected | Detected | HostFailure, Any]:
+def _checked(raw: bytes, max_items: int) -> tuple[Reply, Any]:
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -721,6 +810,15 @@ def _checked(raw: bytes, max_items: int) -> tuple[Document | Inspected | Detecte
         return HostFailure(cast(FailureCode, value["code"]), value["message"]), value
     if value.get("operation") == "detect":
         return Detected(value["format"]), value
+    if value.get("operation") == "render":
+        images = tuple(
+            RenderedImage(item["page"], cast(Any, tuple(item["region"])), item["dpi"], item["width"], item["height"])
+            for item in value["attachments"]
+        )
+        return Rendered(images), value
+    if value.get("operation") == "check":
+        found = tuple(CheckedImage(item["media_type"], item["width"], item["height"]) for item in value["images"])
+        return Checked(found), value
     if value.get("operation") == "inspect":
         inspected = Inspected(
             format=value["format"],

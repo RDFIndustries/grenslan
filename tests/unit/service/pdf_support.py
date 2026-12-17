@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import copy
+import io
 from pathlib import Path
 from typing import Any
 
 from artifact_support import APP_A, Harness, chunks, facts, invocation
+from PIL import Image
 
 from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import validate_provider_config
+from grenslan.extraction.host import handle
+from grenslan.extraction.protocol import encode_reply
 from grenslan.extraction.replies import (
+    Attachment,
     Block,
     DocTable,
     Document,
@@ -19,7 +24,10 @@ from grenslan.extraction.replies import (
     OutlineEntry,
     PageFact,
     PageFailure,
+    Rendered,
+    RenderedImage,
     TableCell,
+    parse_frame,
 )
 from grenslan.network.backend import system_resolver
 from grenslan.providers.builtin import builtin_registry
@@ -48,6 +56,18 @@ def page_blocks(page: int, *, ocr: bool = False) -> tuple[Block, ...]:
     )
 
 
+def picture(size: tuple[int, int], format: str) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", size, (200, 30, 30)).save(out, format=format)
+    return out.getvalue()
+
+
+async def checking(media_type: str, format: str | None, body: bytes, **kwargs: Any) -> Any:
+    """The confined ``check`` operation, run in this process: the stand-in for the worker the service starts."""
+    reply, attachments = handle({**kwargs["fields"], "operation": "check", "media_type": media_type}, body)
+    return parse_frame(encode_reply(reply, attachments), max_items=100)
+
+
 class PdfWorker:
     """Answers each request with the requested pages: two blocks per page, or one recognized block for ``ocr-page``.
 
@@ -64,6 +84,7 @@ class PdfWorker:
         outline: tuple[OutlineEntry, ...] = (),
         kinds: dict[int, str] | None = None,
         broken: HostFailure | None = None,
+        mislabel: bool = False,
     ) -> None:
         self.count = count
         self.failures = failures or {}
@@ -71,7 +92,22 @@ class PdfWorker:
         self.outline = outline
         self.kinds = kinds or {}
         self.broken = broken
+        self.mislabel = mislabel
         self.calls: list[dict[str, Any]] = []
+
+    def _rendered(self, fields: dict[str, Any]) -> Rendered:
+        """A small image per page: its size is the page box, or the region, at the dpi asked, as the renderer's is.
+        With ``mislabel`` the bytes are JPEG while the reply says PNG."""
+        x, y, width, height = fields.get("region", [0.0, 0.0, 612.0, 792.0])
+        dpi = int(fields["dpi"])
+        images, attachments = [], []
+        for page in fields["pages"]:
+            columns, rows = max(1, round(width * dpi / 72)), max(1, round(height * dpi / 72))
+            data = picture((columns, rows), "JPEG" if self.mislabel or fields["format"] == "jpeg" else "PNG")
+            media_type = "image/jpeg" if fields["format"] == "jpeg" else "image/png"
+            images.append(RenderedImage(page, (x, y, width, height), dpi, columns, rows))
+            attachments.append(Attachment(f"page-{page}.png", media_type, data))
+        return Rendered(tuple(images), tuple(attachments))
 
     @property
     def parsed_pages(self) -> list[list[int]]:
@@ -79,10 +115,12 @@ class PdfWorker:
 
     async def __call__(
         self, media_type: str, format: str | None, body: bytes, **kwargs: Any
-    ) -> Document | Inspected | HostFailure:
+    ) -> Document | Inspected | Rendered | HostFailure:
         self.calls.append({"media_type": media_type, "body": body, **kwargs})
         if self.broken is not None:
             return self.broken
+        if kwargs.get("operation") == "render":
+            return self._rendered(kwargs["fields"])
         if kwargs.get("operation") == "inspect":
             facts = tuple(
                 PageFact(page, 612.0, 792.0, self.kinds.get(page, "native"), 40)

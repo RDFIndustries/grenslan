@@ -21,14 +21,14 @@ from __future__ import annotations
 
 import asyncio
 import importlib.metadata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from grenslan import __version__
 from grenslan.extraction.pdf import sections_of
 from grenslan.extraction.protocol import PROTOCOL_VERSION
-from grenslan.extraction.replies import Document, HostFailure, Inspected, document_bytes
+from grenslan.extraction.replies import Document, HostFailure, Inspected, Rendered, RenderedImage, document_bytes
 from grenslan.extraction.representation import Representation
 from grenslan.extraction.running import (
     HOST_FAILURES,
@@ -53,6 +53,8 @@ from grenslan.providers.contract import (
     CapabilityDeclaration,
     ContentRequest,
     Coverage,
+    Derived,
+    DerivedResult,
     FindRequest,
     FindResult,
     Format,
@@ -72,6 +74,7 @@ from grenslan.providers.contract import (
     ReadRequest,
     ReadResult,
     Region,
+    RenderRequest,
     StructureNode,
     TableResult,
 )
@@ -112,7 +115,7 @@ PDF = Family(
         "A damaged PDF is reported as far as MuPDF can repair it as it opens, with incomplete coverage.",
         "Title, author and language are the document's own claims, as its metadata states them.",
     ),
-    ("content.inspect", "content.read", "content.find", "content.tables"),
+    ("content.inspect", "content.read", "content.find", "content.tables", "content.render"),
 )
 IMAGE = Family(
     "image",
@@ -242,10 +245,16 @@ class InspectingProvider:
         return ProviderResult(outcome="completed", value=None)
 
     async def _run(
-        self, request: ContentRequest, context: ProviderExecutionContext, **work: Any
-    ) -> Document | Inspected | ProviderResult[Any]:
-        """The worker's reply for the request's content, or the failed result that explains why there is none."""
+        self, request: ContentRequest, context: ProviderExecutionContext, *, images: bool = False, **work: Any
+    ) -> Document | Inspected | Rendered | ProviderResult[Any]:
+        """The worker's reply for the request's content, or the failed result that explains why there is none.
+
+        A reply of ``images`` is staged rather than returned inline, so its bytes are bounded by the request's
+        temporary storage, not its output limit.
+        """
         limits = worker_limits(context.limits)
+        if images:
+            limits = replace(limits, output_bytes=context.limits.max_temp_bytes)
         content = await read_content(request, context, limits.input_bytes)
         if isinstance(content, ProviderResult):
             return content
@@ -271,7 +280,7 @@ class InspectingProvider:
             return failed(outcome, code, str(error))
         if isinstance(reply, HostFailure):
             return failed("failed", HOST_FAILURES[reply.code], reply.message)
-        if not isinstance(reply, Document | Inspected):
+        if not isinstance(reply, Document | Inspected | Rendered):
             return failed("failed", "extraction_failed", "the parser answered with something other than was asked")
         return reply
 
@@ -304,6 +313,29 @@ def pdf_processing(method: str) -> Processing:
 
 
 _WORKER_METHODS = {"native": "native", "ocr": "ocr-page"}
+DEFAULT_RENDER_DPI = 150
+
+
+def render_processing(format: str, image: RenderedImage) -> Processing:
+    """How a page or region was rendered: the renderer's versions, then the page, region, dpi, format and size."""
+    x, y, width, height = image.region
+    return Processing(
+        method="render",
+        kind="deterministic",
+        implementation_id=PDF.implementation_id,
+        material_configuration=(
+            *pdf_processing("native").material_configuration,
+            ("page", image.page),
+            ("region_x", x),
+            ("region_y", y),
+            ("region_width", width),
+            ("region_height", height),
+            ("dpi", image.dpi),
+            ("format", format),
+            ("width", image.width),
+            ("height", image.height),
+        ),
+    )
 
 
 async def _once(data: bytes) -> Any:
@@ -373,6 +405,47 @@ class PdfProvider(InspectingProvider):
         processing = pdf_processing(method)
         result, _ = tables_of(representation, representation.select(None), processing, context.limits.max_items)
         return ProviderResult(outcome="completed", value=result)
+
+    async def render(self, request: RenderRequest, context: ProviderExecutionContext) -> ProviderResult[DerivedResult]:
+        content = request.content
+        selection = content.selection
+        pages = selection.pages if selection is not None else ()
+        if not pages or content.continuation is not None:
+            return failed("failed", "invalid_request", "a render names the pages to render, without continuation")
+        region = selection.region if selection is not None else None
+        if region is not None and region.coordinate_space != "points":
+            return failed("failed", "invalid_request", "this processor renders a region given in points")
+        fields: dict[str, Any] = {
+            "pages": list(pages),
+            "format": request.format,
+            "dpi": request.dpi or DEFAULT_RENDER_DPI,
+            "max_pixels": context.limits.max_pixels,
+        }
+        if region is not None:
+            fields["region"] = [region.x, region.y, region.width, region.height]
+        if request.max_width is not None:
+            fields["max_width"] = request.max_width
+        if request.max_height is not None:
+            fields["max_height"] = request.max_height
+        reply = await self._run(content, context, images=True, operation="render", fields=fields)
+        if isinstance(reply, ProviderResult):
+            return reply
+        if not isinstance(reply, Rendered) or len(reply.images) != len(reply.attachments):
+            return failed("failed", "extraction_failed", "the renderer answered with something other than images")
+        items = []
+        for image, attachment in zip(reply.images, reply.attachments, strict=True):
+            try:
+                staged = await context.resources.stage(_once(attachment.data), attachment.media_type)
+            except Exception as error:  # noqa: BLE001 - any failure of the request's own staging is a result
+                return failed(
+                    "failed", "resource_limit", f"a rendered page could not be staged ({type(error).__name__})"
+                )
+            processing = render_processing(request.format, image)
+            box = Region("points", *image.region)
+            locator = Locator(type="page", page=image.page, region=box)
+            items.append(Derived(staged, locator, processing, (content.resource,), attachment.name))
+        coverage = Coverage(complete=True, inspected=tuple(item.locator for item in items))
+        return ProviderResult(outcome="completed", value=DerivedResult(items=tuple(items), coverage=coverage))
 
     async def read(self, request: ReadRequest, context: ProviderExecutionContext) -> ProviderResult[ReadResult]:
         content = request.content

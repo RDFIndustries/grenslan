@@ -178,7 +178,7 @@ _OWN_DIRECTORIES: set[str] = set()
 """Names of the directories the stores of this process created and have not yet removed."""
 
 Availability = Literal["available", "expired", "corrupt", "unavailable", "released"]
-type Representation = Literal["original", "text", "structured"]
+type Representation = Literal["original", "text", "structured", "image"]
 _AVAILABILITIES: dict[str, Availability] = {value: value for value in get_args(Availability)}
 
 _NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no artifact with this URI is available to this context", retryable=False)
@@ -948,7 +948,7 @@ class ArtifactStore:
         parent_artifact_id: str,
         data: bytes,
         *,
-        representation: Literal["text", "structured"],
+        representation: Literal["text", "structured", "image"],
         media_type: str,
         processing: Mapping[str, Any],
     ) -> Published:
@@ -964,8 +964,8 @@ class ArtifactStore:
         owner = owner_of(context)
         if invocation.principal is None:
             raise ValueError("an artifact is published only for an invocation with its principal")
-        if representation not in ("text", "structured"):
-            raise ValueError("a derived representation is text or structured")
+        if representation not in ("text", "structured", "image"):
+            raise ValueError("a derived representation is text, structured or an image")
         if _MEDIA_TYPE.fullmatch(media_type) is None:
             raise ValueError("an artifact needs a type/subtype media type")
         if self._closed:

@@ -20,6 +20,8 @@ private use area) is marked uncertain: its characters are not the source's.
 
 from __future__ import annotations
 
+import io
+import math
 import zlib
 from collections.abc import Sequence
 from typing import Any, Literal
@@ -395,3 +397,93 @@ def parse_pdf(body: bytes, pages: Sequence[int], builder: DocumentBuilder, *, me
             raise LimitExceeded("the PDF needs more memory or nesting than the limits allow") from error
         except (mupdf.FzErrorBase, RuntimeError, ValueError, IndexError) as error:
             raise Malformed("the PDF's page tree could not be read") from error
+
+
+RENDER_FORMATS = {"png": "image/png", "jpeg": "image/jpeg", "webp": "image/webp"}
+_JPEG_QUALITY = 90
+
+
+def _pixels(extent: float, dpi: int) -> int:
+    return max(1, math.ceil(extent * dpi / 72 - 1e-6))
+
+
+def effective_dpi(
+    page_points: tuple[float, float], dpi: int, max_pixels: int, max_width: int | None, max_height: int | None
+) -> int:
+    """The largest dpi at most ``dpi``, and at least 1, at which a ``page_points`` area renders within every bound.
+
+    At 1 dpi the bounds are not checked again: the largest page the worker accepts is then 200 pixels wide.
+    """
+    width, height = page_points
+    for candidate in range(max(1, dpi), 1, -1):
+        columns, rows = _pixels(width, candidate), _pixels(height, candidate)
+        if (
+            columns * rows <= max_pixels
+            and (max_width is None or columns <= max_width)
+            and (max_height is None or rows <= max_height)
+        ):
+            return candidate
+    return 1
+
+
+def _encoded(pixmap: Any, format: str) -> bytes:
+    if format == "png":
+        return bytes(pixmap.tobytes("png"))
+    from PIL import Image  # only JPEG and WebP renders pay for importing Pillow
+
+    picture = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+    out = io.BytesIO()
+    picture.save(out, format="JPEG" if format == "jpeg" else "WEBP", quality=_JPEG_QUALITY)
+    return out.getvalue()
+
+
+def render(
+    body: bytes,
+    pages: Sequence[int],
+    region: tuple[float, float, float, float] | None,
+    *,
+    dpi: int,
+    format: str,
+    max_pixels: int,
+    max_width: int | None = None,
+    max_height: int | None = None,
+) -> list[tuple[dict[str, object], bytes]]:
+    """Each of ``pages`` (one-based), or ``region`` of it in points, as an image: its facts and its bytes.
+
+    The dpi is lowered until the image fits ``max_pixels``, ``max_width`` and ``max_height``. Annotations are
+    drawn as the file draws them; nothing in the file runs. Raises ``Unsupported`` for a page the document does
+    not have or a region off the page, and ``LimitExceeded`` for a page larger than the worker reads.
+    """
+    import pymupdf
+
+    if format not in RENDER_FORMATS:
+        raise Unsupported(f"this worker does not render {format}")
+    document = _open(body)
+    with document:
+        count = _pages(document)
+        images: list[tuple[dict[str, object], bytes]] = []
+        for number in pages:
+            if not 1 <= number <= count:
+                raise Unsupported(f"the document has {count} pages; page {number} is not one of them")
+            page = document[number - 1]
+            box = page.rect
+            if max(box.width, box.height) > MAX_PAGE_POINTS:
+                raise LimitExceeded(f"page {number} is larger than {MAX_PAGE_POINTS} points")
+            clip = box
+            if region is not None:
+                x, y, width, height = region
+                clip = pymupdf.Rect(x, y, x + width, y + height) & box
+                if clip.is_empty or clip.width <= 0 or clip.height <= 0:
+                    raise Unsupported(f"the region is not on page {number}")
+            used = effective_dpi((clip.width, clip.height), dpi, max_pixels, max_width, max_height)
+            pixmap = page.get_pixmap(dpi=used, clip=clip, alpha=False, annots=True)
+            data = _encoded(pixmap, format)
+            facts: dict[str, object] = {
+                "page": number,
+                "region": [round(float(value), 2) for value in (clip.x0, clip.y0, clip.width, clip.height)],
+                "dpi": used,
+                "width": pixmap.width,
+                "height": pixmap.height,
+            }
+            images.append((facts, data))
+        return images

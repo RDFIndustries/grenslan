@@ -243,6 +243,10 @@ class Inspection:
         limit = operator if requested is None else min(int(requested), operator)
         return limit, requested is not None and int(requested) < operator, int(instance["max_items"])
 
+    def instance_limits(self, provider_id: str) -> Mapping[str, Any]:
+        """The effective limits of the processor instance ``provider_id``."""
+        return self._providers.limits(provider_id)
+
     def resume(self, invocation: Invocation, original_id: str) -> ContinuationState | Issue | None:
         """The paged state a call's continuation resumes, None without one, or the refusal of a token that does not
         belong to this original and request."""

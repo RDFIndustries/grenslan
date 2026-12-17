@@ -20,6 +20,7 @@ from grenslan.extraction.detect import declared_format, decode, detect
 from grenslan.extraction.document import DocumentBuilder, LimitExceeded, Malformed, Unsupported
 from grenslan.extraction.protocol import (
     FORMATS,
+    MAX_ATTACHMENTS,
     OPERATIONS,
     PROTOCOL_VERSION,
     FailureCode,
@@ -103,6 +104,73 @@ def _paged(header: dict[str, object], body: bytes, max_items: int, max_output: i
     )
     parse_pdf(body, pages, builder, method=str(method), max_expansion=_bounded_int(header, "max_expansion", 64 << 20))
     return builder.reply()
+
+
+def _region(header: dict[str, object]) -> tuple[float, float, float, float] | None:
+    region = header.get("region")
+    if region is None:
+        return None
+    if (
+        not isinstance(region, list)
+        or len(region) != 4
+        or not all(isinstance(value, int | float) and not isinstance(value, bool) and value >= 0 for value in region)
+        or region[2] <= 0
+        or region[3] <= 0
+    ):
+        raise Malformed("a region is four nonnegative numbers in points: x, y, width and height")
+    return (float(region[0]), float(region[1]), float(region[2]), float(region[3]))
+
+
+def _optional_bound(header: dict[str, object], name: str) -> int | None:
+    return _bounded_int(header, name, 0) or None
+
+
+def _rendering(header: dict[str, object], body: bytes) -> tuple[dict[str, object], list[bytes]]:
+    """Images of the requested pages of a PDF, or of one region of each, within the pixel bounds."""
+    from grenslan.extraction.pdf import RENDER_FORMATS, render
+
+    max_items = _bounded_int(header, "max_items", 1000)
+    pages = _requested_pages(header, min(max_items, MAX_ATTACHMENTS))
+    if pages is None:
+        return _failure("malformed", f"a render names the pages to render, at most {MAX_ATTACHMENTS} of them"), []
+    format = str(header.get("format", "png"))
+    images = render(
+        body,
+        pages,
+        _region(header),
+        dpi=_bounded_int(header, "dpi", 150),
+        format=format,
+        max_pixels=_bounded_int(header, "max_pixels", 50_000_000),
+        max_width=_optional_bound(header, "max_width"),
+        max_height=_optional_bound(header, "max_height"),
+    )
+    attachments = [
+        {"name": f"page-{facts['page']}.{format}", "media_type": RENDER_FORMATS[format], "size": len(data), **facts}
+        for facts, data in images
+    ]
+    reply = {"protocol": PROTOCOL_VERSION, "status": "ok", "operation": "render", "attachments": attachments}
+    return reply, [data for _, data in images]
+
+
+def _checking(header: dict[str, object], body: bytes) -> dict[str, object]:
+    """Each image of a batch checked on its own: what it decodes as, within the pixel bound."""
+    from grenslan.extraction.image import check_image
+
+    listed = header.get("images")
+    if not isinstance(listed, list) or len(listed) > MAX_ATTACHMENTS:
+        return _failure("malformed", f"a check lists at most {MAX_ATTACHMENTS} images")
+    sizes = [item.get("size") if isinstance(item, dict) else None for item in listed]
+    if not all(isinstance(size, int) and not isinstance(size, bool) and size >= 0 for size in sizes):
+        return _failure("malformed", "each image of a check has a size")
+    if sum(sizes) != len(body):  # type: ignore[arg-type]
+        return _failure("malformed", "the images' sizes do not add up to the body")
+    max_pixels = _bounded_int(header, "max_pixels", 50_000_000)
+    found = []
+    offset = 0
+    for size in sizes:
+        found.append(check_image(body[offset : offset + size], max_pixels))  # type: ignore[operator]
+        offset += size  # type: ignore[operator]
+    return {"protocol": PROTOCOL_VERSION, "status": "ok", "operation": "check", "images": found}
 
 
 def _document(header: dict[str, object], body: bytes) -> dict[str, object]:
@@ -208,6 +276,10 @@ def handle(header: dict[str, object], body: bytes) -> tuple[dict[str, object], l
             return _inspection(header, body)
         if operation == "detect":
             return _detection(header, body), []
+        if operation == "render":
+            return _rendering(header, body)
+        if operation == "check":
+            return _checking(header, body), []
         return _document(header, body), []
     except Malformed as error:
         return _failure("malformed", str(error)), []

@@ -68,3 +68,34 @@ def inspect_image(body: bytes, max_pixels: int) -> dict[str, object]:
             "encrypted": False,
             "repaired": False,
         }
+
+
+_MEDIA_TYPES = {
+    "png": "image/png",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+    "tiff": "image/tiff",
+    "gif": "image/gif",
+}
+
+
+def check_image(data: bytes, max_pixels: int) -> dict[str, object]:
+    """What ``data`` is: its media type and size when it decodes whole as an image of at most ``max_pixels``,
+    otherwise a null media type. Nothing is raised: a batch reports each image on its own."""
+    from PIL import Image  # only image requests pay for importing Pillow
+
+    Image.MAX_IMAGE_PIXELS = max_pixels
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(data), formats=list(_FORMATS)) as image:
+                width, height = image.size
+                if width * height > max_pixels:
+                    raise ValueError("over the pixel bound")
+                image.load()
+                media_type = _MEDIA_TYPES.get(_REPORTED.get(str(image.format), ""))
+    except Exception:  # noqa: BLE001 - any failure to decode means the bytes are not the image claimed
+        return {"media_type": None, "width": 0, "height": 0}
+    if media_type is None:
+        return {"media_type": None, "width": 0, "height": 0}
+    return {"media_type": media_type, "width": width, "height": height}

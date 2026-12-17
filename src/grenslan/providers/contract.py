@@ -1062,6 +1062,37 @@ class TableResult:
     continuation: Identifier | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class RenderRequest:
+    content: ContentRequest
+    format: Literal["png", "jpeg", "webp"]
+    dpi: int | None = None
+    max_width: int | None = None
+    max_height: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Derived:
+    staged: StagedResource
+    locator: Locator
+    processing: Processing
+    parents: tuple[InputResource, ...]
+    name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DerivedResult:
+    items: tuple[Derived, ...]
+    coverage: Coverage
+    continuation: Identifier | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MediaRequest:
+    content: ContentRequest
+    media_types: tuple[str, ...] = ()
+
+
 # Optional execution subprotocols: a provider implements only declared operations.
 class ContentProcessor(Provider, Protocol): ...
 

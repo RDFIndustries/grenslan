@@ -92,6 +92,7 @@ from grenslan.service.document_tools import (
     DocumentInspectHandler,
     DocumentOpenHandler,
     DocumentReadHandler,
+    DocumentRenderHandler,
     DocumentTablesHandler,
 )
 from grenslan.service.operation_tools import OperationCancelHandler, OperationResultsHandler, OperationStatusHandler
@@ -140,10 +141,11 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "document_read": ("content.read",),
     "document_find": ("content.find",),
     "document_tables": ("content.tables",),
+    "document_render": ("content.render",),
 }
 ASYNC_TOOLS = frozenset({
     "web_search", "image_search", "web_open", "web_read", "web_find", "web_links",
-    "document_open", "document_inspect", "document_read", "document_find", "document_tables",
+    "document_open", "document_inspect", "document_read", "document_find", "document_tables", "document_render",
 })  # fmt: skip
 # Synchronous tools that still take an admission slot, a deadline and drain tracking.
 ADMITTED_SYNC_TOOLS = frozenset({
@@ -394,6 +396,7 @@ async def run_service(
                 "document_read": DocumentReadHandler(inspection, derivations, uploads),
                 "document_find": DocumentFindHandler(inspection, derivations, uploads),
                 "document_tables": DocumentTablesHandler(inspection, derivations, uploads),
+                "document_render": DocumentRenderHandler(inspection, derivations, uploads),
             }
             if set(handlers) != set(TOOL_REQUIREMENTS):
                 raise RuntimeError("every implemented tool must declare its provider requirements")

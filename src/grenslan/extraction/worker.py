@@ -38,7 +38,7 @@ from typing import Literal
 
 import grenslan
 from grenslan.extraction.protocol import ProtocolViolation, encode_request
-from grenslan.extraction.replies import Detected, Document, HostFailure, Inspected, parse_frame
+from grenslan.extraction.replies import Reply, parse_frame
 from grenslan.providers.contract import Cancellation
 from grenslan.workers.confine import NAMESPACE_UNAVAILABLE
 
@@ -53,7 +53,7 @@ _DRAIN_BYTES = 1 << 16
 _READ_BYTES = 65536
 
 type FailureCode = Literal["timeout", "cancelled", "resource_limit", "crashed", "protocol"]
-type Operation = Literal["parse", "inspect", "detect"]
+type Operation = Literal["parse", "inspect", "detect", "render", "check"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,16 +219,18 @@ async def run_extraction(
     selection: Mapping[str, object] | None = None,
     pages: Sequence[int] | None = None,
     method: str | None = None,
-) -> Document | Inspected | Detected | HostFailure:
+    fields: Mapping[str, object] | None = None,
+) -> Reply:
     """Process ``body`` in a new confined worker; raises ``ExtractionFailed`` or ``ExtractionUnavailable``.
 
     The worker detects the format from the content and the declared ``media_type``; a ``format`` is parsed as
     that format if the content is valid in it. ``parse`` returns the document, ``inspect`` what the worker
     found without extracting, ``detect`` only which adopted format the content is; ``selection`` limits the
     work to pages, a region, a sheet, a slide or a frame. A PDF ``parse`` reads only ``pages`` (one-based), by
-    ``method``.
+    ``method``. ``render`` and ``check`` take their own request ``fields``: the dpi, format, region and pixel
+    bounds of a render, the sizes and claimed media types of the images a check reads from ``body``.
     """
-    extra: dict[str, object] = {"operation": operation}
+    extra: dict[str, object] = {**(fields or {}), "operation": operation}
     if selection is not None:
         extra["selection"] = dict(selection)
     if pages is not None:
@@ -257,7 +259,7 @@ async def _run_extraction(
     host_module: str = HOST,
     python_path: Sequence[str] = (),
     extra_header: Mapping[str, object] | None = None,
-) -> Document | Inspected | Detected | HostFailure:
+) -> Reply:
     """``run_extraction``, with the host module, import path and extra request fields that tests use to run
     deliberately broken hosts through the same confinement."""
     if len(body) > limits.input_bytes:
