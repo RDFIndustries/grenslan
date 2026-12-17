@@ -53,7 +53,7 @@ _DRAIN_BYTES = 1 << 16
 _READ_BYTES = 65536
 
 type FailureCode = Literal["timeout", "cancelled", "resource_limit", "crashed", "protocol"]
-type Operation = Literal["parse", "inspect", "detect", "render", "media", "check", "ocr"]
+type Operation = Literal["parse", "inspect", "detect", "render", "media", "check", "ocr", "transform"]
 
 
 @dataclass(frozen=True, slots=True)

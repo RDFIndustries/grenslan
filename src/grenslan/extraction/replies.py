@@ -246,6 +246,15 @@ class Rendered:
 
 
 @dataclass(frozen=True, slots=True)
+class Transformed:
+    """One image a transform made, with its facts (format, size, frame, geometry and the metadata it kept);
+    ``attachments`` holds its bytes."""
+
+    facts: dict[str, object]
+    attachments: tuple[Attachment, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class PlacedImage:
     """An embedded image: the page it is first drawn on, where on that page in points, and the PDF's own name."""
 
@@ -530,6 +539,60 @@ _RENDERED: dict[str, Any] = _closed(
     },
     ["protocol", "status", "operation", "attachments"],
 )
+_METADATA_NAMES = {"type": "array", "maxItems": 4, "items": {"enum": ["exif", "icc", "xmp", "dpi"]}}
+_TRANSFORMED: dict[str, Any] = _closed(
+    {
+        "protocol": {"const": PROTOCOL_VERSION},
+        "status": {"const": "ok"},
+        "operation": {"const": "transform"},
+        "attachments": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": _closed(
+                {
+                    **_ATTACHMENT,
+                    "operation": {"enum": ["crop", "resize", "thumbnail", "rotate", "convert"]},
+                    "format": {"enum": ["png", "jpeg", "webp", "tiff", "gif"]},
+                    "width": {**_DIMENSION, "minimum": 1},
+                    "height": {**_DIMENSION, "minimum": 1},
+                    "frame": {"type": "integer", "minimum": 1, "maximum": 1 << 31},
+                    "frames": {"type": "integer", "minimum": 1, "maximum": 1 << 31},
+                    "source_format": {"enum": ["png", "jpeg", "webp", "tiff", "gif", "svg"]},
+                    "orientation_applied": {"enum": list(ORIENTATION_NAMES)},
+                    "region": {
+                        "type": "array",
+                        "minItems": 4,
+                        "maxItems": 4,
+                        "items": {"type": "integer", "minimum": 0, "maximum": 1 << 31},
+                    },
+                    "degrees": {"type": "number", "minimum": -(1 << 20), "maximum": 1 << 20},
+                    "metadata_kept": _METADATA_NAMES,
+                    "metadata_dropped": _METADATA_NAMES,
+                    "composited_on": {"const": "white"},
+                    "styled": {"type": "boolean"},
+                    "external_references": {"type": "integer", "minimum": 0, "maximum": 1 << 31},
+                },
+                [
+                    "name",
+                    "media_type",
+                    "size",
+                    "operation",
+                    "format",
+                    "width",
+                    "height",
+                    "frame",
+                    "frames",
+                    "source_format",
+                    "orientation_applied",
+                    "metadata_kept",
+                    "metadata_dropped",
+                ],
+            ),
+        },
+    },
+    ["protocol", "status", "operation", "attachments"],
+)
 _PLACED = {"page": _PAGE, "region": _REGION, "label": {**_text(NAME_CHARS), "minLength": 1}}
 _MEDIA: dict[str, Any] = _closed(
     {
@@ -586,7 +649,9 @@ _DETECTED: dict[str, Any] = _closed(
     },
     ["protocol", "status", "operation", "format"],
 )
-_VALIDATOR = Draft202012Validator({"oneOf": [_OK, _INSPECTED, _DETECTED, _RENDERED, _MEDIA, _CHECKED, _ERROR]})
+_VALIDATOR = Draft202012Validator(
+    {"oneOf": [_OK, _INSPECTED, _DETECTED, _RENDERED, _MEDIA, _CHECKED, _TRANSFORMED, _ERROR]}
+)
 _SIGNATURES: dict[str, tuple[bytes, ...]] = {
     "image/png": (b"\x89PNG\r\n\x1a\n",),
     "image/jpeg": (b"\xff\xd8\xff",),
@@ -806,14 +871,14 @@ def _block(item: dict[str, Any]) -> Block:
     )
 
 
-Reply = Document | Inspected | Detected | Rendered | Media | Checked | HostFailure
+Reply = Document | Inspected | Detected | Rendered | Media | Checked | Transformed | HostFailure
 
 
 def parse_frame(frame: bytes, *, max_items: int) -> Reply:
     """Check a worker's reply frame and build the service's values from it; raises ``ProtocolViolation``."""
     raw, rest = split_reply(frame)
     reply, value = _checked(raw, max_items)
-    if not isinstance(reply, Inspected | Rendered | Media):
+    if not isinstance(reply, Inspected | Rendered | Media | Transformed):
         if rest:
             raise ProtocolViolation("the reply has bytes after its object that it does not declare")
         return reply
@@ -881,6 +946,11 @@ def _checked(raw: bytes, max_items: int) -> tuple[Reply, Any]:
             tuple(placed(item) for item in value["oversized"]),
             value["following"],
         ), value
+    if value.get("operation") == "transform":
+        facts = {
+            key: item for key, item in value["attachments"][0].items() if key not in ("name", "media_type", "size")
+        }
+        return Transformed(facts), value
     if value.get("operation") == "check":
         found = tuple(CheckedImage(item["media_type"], item["width"], item["height"]) for item in value["images"])
         return Checked(found), value

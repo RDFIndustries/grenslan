@@ -19,7 +19,7 @@ import warnings
 from typing import BinaryIO
 
 from grenslan.extraction.detect import declared_format, decode, detect
-from grenslan.extraction.document import DocumentBuilder, LimitExceeded, Malformed, Unsupported
+from grenslan.extraction.document import DocumentBuilder, InvalidRequest, LimitExceeded, Malformed, Unsupported
 from grenslan.extraction.protocol import (
     FORMATS,
     MAX_ATTACHMENTS,
@@ -187,6 +187,26 @@ def _rendering(header: dict[str, object], body: bytes) -> tuple[dict[str, object
     ]
     reply = {"protocol": PROTOCOL_VERSION, "status": "ok", "operation": "render", "attachments": attachments}
     return reply, [data for _, data in images]
+
+
+def _transforming(header: dict[str, object], body: bytes) -> tuple[dict[str, object], list[bytes]]:
+    """One image made from the content's chosen frame by the requested crop, resize, thumbnail, rotation or
+    conversion."""
+    from grenslan.extraction.image_transform import transform_image
+
+    spec = header.get("transform")
+    if not isinstance(spec, dict):
+        return _failure("malformed", "a transform request names its operation"), []
+    facts, data = transform_image(
+        body,
+        spec,
+        max_pixels=_bounded_int(header, "max_pixels", 50_000_000),
+        max_items=_bounded_int(header, "max_items", 1000),
+        max_depth=_bounded_int(header, "max_recursion", 1000),
+    )
+    attachment = {"name": f"image.{facts['format']}", "size": len(data), **facts}
+    reply = {"protocol": PROTOCOL_VERSION, "status": "ok", "operation": "transform", "attachments": [attachment]}
+    return reply, [data]
 
 
 def _embedded(header: dict[str, object], body: bytes) -> tuple[dict[str, object], list[bytes]]:
@@ -408,6 +428,8 @@ def handle(header: dict[str, object], body: bytes) -> tuple[dict[str, object], l
             return _checking(header, body), []
         if operation == "ocr":
             return _recognizing(header, body), []
+        if operation == "transform":
+            return _transforming(header, body)
         return _document(header, body), []
     except Malformed as error:
         return _failure("malformed", str(error)), []
@@ -415,6 +437,8 @@ def handle(header: dict[str, object], body: bytes) -> tuple[dict[str, object], l
         return _failure("unsupported", str(error)), []
     except LimitExceeded as error:
         return _failure("limit", str(error)), []
+    except InvalidRequest as error:
+        return _failure("invalid", str(error)), []
     except RecursionError:
         return _failure("limit", "the content nests deeper than the parser can follow"), []
     except MemoryError:

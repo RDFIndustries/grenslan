@@ -22,7 +22,7 @@ import struct
 from collections.abc import Mapping, Sequence
 from typing import BinaryIO, Literal
 
-PROTOCOL_VERSION = 6
+PROTOCOL_VERSION = 7
 METADATA_CHARS = 2048
 COLUMN_CHARS = 1024
 LINK_TEXT_CHARS = 1024
@@ -31,12 +31,12 @@ MAX_BLOCK_CHARS = 65536
 MAX_BLOCKS = 1 << 18
 PATH_CHARS = 4096
 METADATA_FIELDS = ("title", "author", "date", "language", "site_name", "description", "canonical_url")
-FAILURE_CODES = ("malformed", "unsupported", "limit")
+FAILURE_CODES = ("malformed", "unsupported", "limit", "invalid")
 FORMATS = ("html", "xhtml", "text", "markdown", "json", "xml", "csv", "tsv")
 PAGED_FORMATS = ("pdf",)
 """Binary formats a ``parse`` reads into page documents: each block names its page and region."""
 BINARY_FORMATS = ("pdf", "docx", "xlsx", "pptx", "png", "jpeg", "webp", "tiff", "gif", "svg")
-OPERATIONS = ("parse", "inspect", "detect", "render", "media", "check", "ocr")
+OPERATIONS = ("parse", "inspect", "detect", "render", "media", "check", "ocr", "transform")
 COUNTS = ("pages", "sheets", "slides", "frames")
 ORIENTATION_NAMES = (
     "normal", "mirror-horizontal", "rotate-180", "mirror-vertical",
@@ -77,7 +77,7 @@ NODE_TYPES = ("object", "array", "element")
 
 _HEADER = struct.Struct(">I")
 
-type FailureCode = Literal["malformed", "unsupported", "limit"]
+type FailureCode = Literal["malformed", "unsupported", "limit", "invalid"]
 
 
 class ProtocolViolation(Exception):

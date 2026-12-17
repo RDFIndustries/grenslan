@@ -53,6 +53,10 @@ class LimitExceeded(ParseProblem):
     """The content needs more nesting or memory than the limits allow."""
 
 
+class InvalidRequest(ParseProblem):
+    """The request asks for something the content cannot give: a frame it does not have, a region off it."""
+
+
 def clean(text: str | None) -> str:
     """``text`` with unsafe characters replaced and whitespace collapsed: for labels, not for block text."""
     return _SPACE.sub(" ", CONTROL.sub(" ", text or "")).strip()

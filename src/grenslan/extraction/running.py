@@ -30,6 +30,7 @@ HOST_FAILURES: dict[str, IssueCode] = {
     "malformed": "extraction_failed",
     "unsupported": "unsupported_capability",
     "limit": "resource_limit",
+    "invalid": "invalid_request",
 }
 WORKER_FAILURES: dict[str, tuple[Outcome, IssueCode]] = {
     "timeout": ("timed_out", "timeout"),
