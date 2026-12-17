@@ -236,7 +236,7 @@ async def test_a_failed_detection_is_partial_not_unsupported(
     outcome = await call(await opener(harness, detector=StandInDetector(failure)), "document_open", artifact_uri=uri)
     assert outcome.status.value == "partial"
     assert [issue.code.value for issue in outcome.issues] == [code]
-    assert {item["status"] for item in outcome.result["capabilities"]} == {"unavailable", "unsupported"}
+    assert {item["status"] for item in outcome.result["capabilities"]} == {"unavailable"}
     assert by_name(outcome.result)["document_inspect"]["status"] == "unavailable"
 
 

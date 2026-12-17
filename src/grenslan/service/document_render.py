@@ -127,7 +127,7 @@ class DocumentRenderer:
             made = await self._derivations.images(invocation, original_id, "content.render", request, timeout=timeout)
             if isinstance(made, Issue):
                 return failed(made)
-            images.extend(made[1])
+            images.extend(made.images)
         checked = await recheck(
             images,
             memory_bytes=int(instance["max_memory_bytes"]),

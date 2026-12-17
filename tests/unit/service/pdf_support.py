@@ -21,9 +21,11 @@ from grenslan.extraction.replies import (
     Document,
     HostFailure,
     Inspected,
+    Media,
     OutlineEntry,
     PageFact,
     PageFailure,
+    PlacedImage,
     Rendered,
     RenderedImage,
     TableCell,
@@ -85,6 +87,7 @@ class PdfWorker:
         kinds: dict[int, str] | None = None,
         broken: HostFailure | None = None,
         mislabel: bool = False,
+        embedded: tuple[tuple[int, str, int], ...] = (),
     ) -> None:
         self.count = count
         self.failures = failures or {}
@@ -93,6 +96,7 @@ class PdfWorker:
         self.kinds = kinds or {}
         self.broken = broken
         self.mislabel = mislabel
+        self.embedded = embedded
         self.calls: list[dict[str, Any]] = []
 
     def _rendered(self, fields: dict[str, Any]) -> Rendered:
@@ -109,18 +113,44 @@ class PdfWorker:
             attachments.append(Attachment(f"page-{page}.png", media_type, data))
         return Rendered(tuple(images), tuple(attachments))
 
+    def _media(self, fields: dict[str, Any], max_items: int) -> Media:
+        """``embedded`` as (page, format, side) images: each a square of ``side`` pixels drawn at the same place."""
+        wanted = fields.get("pages")
+        listed = [entry for entry in self.embedded if wanted is None or entry[0] in wanted]
+        images: list[PlacedImage] = []
+        oversized: list[PlacedImage] = []
+        attachments: list[Attachment] = []
+        start = int(fields["start"])
+        for index, (page, format, side) in enumerate(listed):
+            if index < start:
+                continue
+            if len(images) + len(oversized) >= max_items:
+                return Media(tuple(images), tuple(oversized), index, tuple(attachments))
+            placed = PlacedImage(page, (72.0, 80.0, 120.0, 80.0), f"Im{index + 1}")
+            if side * side > int(fields["max_pixels"]):
+                oversized.append(placed)
+                continue
+            media_type = f"image/{format.lower()}"
+            if fields["media_types"] and media_type not in fields["media_types"]:
+                continue
+            images.append(placed)
+            attachments.append(Attachment(f"image-{index + 1}.png", media_type, picture((side, side), format)))
+        return Media(tuple(images), tuple(oversized), None, tuple(attachments))
+
     @property
     def parsed_pages(self) -> list[list[int]]:
         return [list(call["pages"]) for call in self.calls if call.get("operation", "parse") == "parse"]
 
     async def __call__(
         self, media_type: str, format: str | None, body: bytes, **kwargs: Any
-    ) -> Document | Inspected | Rendered | HostFailure:
+    ) -> Document | Inspected | Rendered | Media | HostFailure:
         self.calls.append({"media_type": media_type, "body": body, **kwargs})
         if self.broken is not None:
             return self.broken
         if kwargs.get("operation") == "render":
             return self._rendered(kwargs["fields"])
+        if kwargs.get("operation") == "media":
+            return self._media(kwargs["fields"], kwargs["limits"].items)
         if kwargs.get("operation") == "inspect":
             facts = tuple(
                 PageFact(page, 612.0, 792.0, self.kinds.get(page, "native"), 40)

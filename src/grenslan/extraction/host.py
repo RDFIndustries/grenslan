@@ -152,6 +152,42 @@ def _rendering(header: dict[str, object], body: bytes) -> tuple[dict[str, object
     return reply, [data for _, data in images]
 
 
+def _embedded(header: dict[str, object], body: bytes) -> tuple[dict[str, object], list[bytes]]:
+    """The images embedded in the requested pages of a PDF, or every page, from the requested index."""
+    from grenslan.extraction.pdf import media
+
+    max_items = min(_bounded_int(header, "max_items", 1000), MAX_ATTACHMENTS)
+    pages = None
+    if "pages" in header:
+        pages = _requested_pages(header, _bounded_int(header, "max_items", 1000))
+        if pages is None:
+            return _failure("malformed", "a media request names its pages as one-based numbers"), []
+    wanted = header.get("media_types", [])
+    if not isinstance(wanted, list) or not all(isinstance(item, str) for item in wanted):
+        return _failure("malformed", "media_types is a list of media types"), []
+    listed, following, oversized = media(
+        body,
+        pages,
+        start=_bounded_int(header, "start", 0),
+        max_items=max_items,
+        media_types=wanted,
+        max_pixels=_bounded_int(header, "max_pixels", 50_000_000),
+    )
+    attachments = [
+        {"name": f"image-{index + 1}.{media_type.split('/')[1]}", "media_type": media_type, "size": len(data), **facts}
+        for index, (facts, data, media_type) in enumerate(listed)
+    ]
+    reply = {
+        "protocol": PROTOCOL_VERSION,
+        "status": "ok",
+        "operation": "media",
+        "attachments": attachments,
+        "oversized": oversized,
+        "following": following,
+    }
+    return reply, [data for _, data, _ in listed]
+
+
 def _checking(header: dict[str, object], body: bytes) -> dict[str, object]:
     """Each image of a batch checked on its own: what it decodes as, within the pixel bound."""
     from grenslan.extraction.image import check_image
@@ -278,6 +314,8 @@ def handle(header: dict[str, object], body: bytes) -> tuple[dict[str, object], l
             return _detection(header, body), []
         if operation == "render":
             return _rendering(header, body)
+        if operation == "media":
+            return _embedded(header, body)
         if operation == "check":
             return _checking(header, body), []
         return _document(header, body), []

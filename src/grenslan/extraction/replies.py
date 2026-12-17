@@ -57,7 +57,7 @@ from grenslan.search.urls import MAX_URL_CHARS
 # for a block's region, and its tables three deeper, for a table's cells, each cell and its region
 # (``_shape_within``).
 MAX_DEPTH = 3
-_DEEPER = {"blocks": 1, "tables": 3, "attachments": 1}
+_DEEPER = {"blocks": 1, "tables": 3, "attachments": 1, "oversized": 1}
 # C0 and C1 controls other than tab and newline, unpaired surrogates (which
 # cannot be encoded again), and the bidirectional overrides and isolates that
 # can make displayed text differ from its content.
@@ -241,6 +241,26 @@ class Rendered:
     """Rendered images, each with its facts, in the order the pages were asked; ``attachments`` holds the bytes."""
 
     images: tuple[RenderedImage, ...]
+    attachments: tuple[Attachment, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PlacedImage:
+    """An embedded image: the page it is first drawn on, where on that page in points, and the PDF's own name."""
+
+    page: int
+    region: tuple[float, float, float, float]
+    name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Media:
+    """Embedded images in page order with their bytes in ``attachments``; those too large to extract; and the
+    index of the next image when the listing stopped at the item limit."""
+
+    images: tuple[PlacedImage, ...]
+    oversized: tuple[PlacedImage, ...]
+    following: int | None
     attachments: tuple[Attachment, ...] = ()
 
 
@@ -491,6 +511,22 @@ _RENDERED: dict[str, Any] = _closed(
     },
     ["protocol", "status", "operation", "attachments"],
 )
+_PLACED = {"page": _PAGE, "region": _REGION, "label": {**_text(NAME_CHARS), "minLength": 1}}
+_MEDIA: dict[str, Any] = _closed(
+    {
+        "protocol": {"const": PROTOCOL_VERSION},
+        "status": {"const": "ok"},
+        "operation": {"const": "media"},
+        "attachments": {
+            "type": "array",
+            "maxItems": MAX_ATTACHMENTS,
+            "items": _closed({**_ATTACHMENT, **_PLACED}, ["name", "media_type", "size", "page", "region"]),
+        },
+        "oversized": {"type": "array", "maxItems": MAX_ATTACHMENTS, "items": _closed(_PLACED, ["page", "region"])},
+        "following": {"type": ["integer", "null"], "minimum": 0, "maximum": 1 << 31},
+    },
+    ["protocol", "status", "operation", "attachments", "oversized", "following"],
+)
 _CHECKED: dict[str, Any] = _closed(
     {
         "protocol": {"const": PROTOCOL_VERSION},
@@ -531,7 +567,7 @@ _DETECTED: dict[str, Any] = _closed(
     },
     ["protocol", "status", "operation", "format"],
 )
-_VALIDATOR = Draft202012Validator({"oneOf": [_OK, _INSPECTED, _DETECTED, _RENDERED, _CHECKED, _ERROR]})
+_VALIDATOR = Draft202012Validator({"oneOf": [_OK, _INSPECTED, _DETECTED, _RENDERED, _MEDIA, _CHECKED, _ERROR]})
 _SIGNATURES: dict[str, tuple[bytes, ...]] = {
     "image/png": (b"\x89PNG\r\n\x1a\n",),
     "image/jpeg": (b"\xff\xd8\xff",),
@@ -751,14 +787,14 @@ def _block(item: dict[str, Any]) -> Block:
     )
 
 
-Reply = Document | Inspected | Detected | Rendered | Checked | HostFailure
+Reply = Document | Inspected | Detected | Rendered | Media | Checked | HostFailure
 
 
 def parse_frame(frame: bytes, *, max_items: int) -> Reply:
     """Check a worker's reply frame and build the service's values from it; raises ``ProtocolViolation``."""
     raw, rest = split_reply(frame)
     reply, value = _checked(raw, max_items)
-    if not isinstance(reply, Inspected | Rendered):
+    if not isinstance(reply, Inspected | Rendered | Media):
         if rest:
             raise ProtocolViolation("the reply has bytes after its object that it does not declare")
         return reply
@@ -816,6 +852,16 @@ def _checked(raw: bytes, max_items: int) -> tuple[Reply, Any]:
             for item in value["attachments"]
         )
         return Rendered(images), value
+    if value.get("operation") == "media":
+
+        def placed(item: dict[str, Any]) -> PlacedImage:
+            return PlacedImage(item["page"], cast(Any, tuple(item["region"])), item.get("label"))
+
+        return Media(
+            tuple(placed(item) for item in value["attachments"]),
+            tuple(placed(item) for item in value["oversized"]),
+            value["following"],
+        ), value
     if value.get("operation") == "check":
         found = tuple(CheckedImage(item["media_type"], item["width"], item["height"]) for item in value["images"])
         return Checked(found), value

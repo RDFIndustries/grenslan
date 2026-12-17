@@ -1,0 +1,144 @@
+"""``document_media``: the images embedded in a PDF's pages, each once, with where it is first drawn (TC-030).
+
+A selection names pages, or none for every page. Images are listed in page
+order, at most ``max_items`` (and the item limit of the processor) per call,
+and a continuation resumes the listing. Each distinct image is extracted once:
+JPEG and PNG keep their encoding, anything else becomes PNG, and a mask
+becomes alpha. An image larger than the processor's ``max_pixels`` is not
+extracted; a ``resource_limit`` issue names the pages it is drawn on. Each
+extracted image is checked by a confined worker and published as a derived
+``image`` artifact of the original naming its page and placement. Extraction
+neither runs embedded content nor fetches anything it refers to.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import replace
+from typing import Any
+
+from grenslan.contracts.envelope import Issue, IssueCode, Status
+from grenslan.extraction.protocol import MAX_ATTACHMENTS
+from grenslan.providers import contract as pc
+from grenslan.service.dispatch import Invocation, ToolOutcome
+from grenslan.service.documents import NOTHING_FITS, TOKEN_SIZE, Inspection, failed, locator_wire, output_size
+from grenslan.service.recheck import recheck
+from grenslan.service.representations import Derivations
+from grenslan.service.web_inspect import capped
+
+
+def _invalid(message: str) -> Issue:
+    return Issue(IssueCode.INVALID_REQUEST, message, retryable=False)
+
+
+class DocumentMedia:
+    """Extracts, checks and publishes the images embedded in a PDF."""
+
+    def __init__(self, core: Inspection, derivations: Derivations) -> None:
+        self._core = core
+        self._derivations = derivations
+
+    async def __call__(self, invocation: Invocation, original_id: str, capture: dict[str, Any]) -> ToolOutcome:
+        arguments = invocation.arguments
+        selection = arguments.get("selection") or {}
+        others = sorted(name for name in selection if name != "pages")
+        if others:
+            return failed(_invalid(f"embedded images are selected by pages, not {', '.join(others)}"))
+        timeout = self._core.timeout(invocation)
+        pages: tuple[int, ...] = ()
+        if selection.get("pages"):
+            inspected = await self._derivations.inspect(invocation, original_id, "pdf", timeout=timeout)
+            if isinstance(inspected, Issue):
+                return failed(inspected)
+            count = inspected.metadata.page_count or 0
+            pages = tuple(sorted({int(page) for page in selection["pages"]}))
+            outside = [page for page in pages if not 1 <= page <= count]
+            if outside:
+                return failed(_invalid(f"the document has {count} pages; page {outside[0]} is not one of them"))
+        state = self._core.resume(invocation, original_id)
+        if isinstance(state, Issue):
+            return failed(state)
+        start = 0 if state is None else state.position
+        eligible, declaring = self._derivations.serving("content.media", "pdf")
+        provider = next(iter(eligible or declaring), None)
+        if provider is None:
+            message = "no configured content processor extracts images from PDF"
+            return failed(Issue(IssueCode.UNSUPPORTED_CAPABILITY, message, retryable=False))
+        instance = self._core.instance_limits(provider)
+        limit, _, max_items = self._core.bounds(invocation, provider)
+        issues: list[Issue] = []
+        bound = min(max_items, MAX_ATTACHMENTS)
+        wanted = int(arguments.get("max_items", bound))
+        if wanted > bound:
+            wanted = bound
+            issues.append(capped("max_items", bound, "the processing item limit"))
+        media_types = tuple(arguments.get("media_types", ()))
+        chosen = pc.Selection(pages=pages) if pages else None
+
+        def request(content: pc.ContentRequest) -> pc.MediaRequest:
+            return pc.MediaRequest(
+                content=replace(content, selection=chosen, continuation=str(start) if start else None),
+                media_types=media_types,
+            )
+
+        made = await self._derivations.images(
+            invocation, original_id, "content.media", request, timeout=timeout, max_items=wanted
+        )
+        if isinstance(made, Issue):
+            return failed(made)
+        if made.coverage.omitted:
+            where = sorted({locator.page for locator in made.coverage.omitted if locator.page is not None})
+            message = "images larger than max_pixels were not extracted, on pages " + ", ".join(map(str, where))
+            issues.append(Issue(IssueCode.RESOURCE_LIMIT, message, retryable=False))
+        checked = await recheck(
+            made.images,
+            memory_bytes=int(instance["max_memory_bytes"]),
+            cpu_seconds=max(1, math.ceil(int(instance["max_cpu_ms"]) / 1000)),
+            max_pixels=int(instance["max_pixels"]),
+            deadline_monotonic=time.monotonic() + self._core.timeout(invocation),
+            cancellation=invocation.cancellation,
+        )
+        store = self._core.store
+        media: list[dict[str, Any]] = []
+        for item in checked:
+            if isinstance(item, Issue):
+                issues.append(item)
+                continue
+            published = await store.publish_derived(
+                invocation,
+                original_id,
+                item.data,
+                representation="image",
+                media_type=item.media_type,
+                processing=item.processing,
+            )
+            if published.artifact is None:
+                if published.issue is not None:
+                    issues.append(published.issue)
+                continue
+            entry: dict[str, Any] = {"artifact": published.artifact, "locator": locator_wire(item.locator)}
+            if item.name:
+                entry["name"] = item.name
+            media.append(entry)
+        following = made.continuation
+        coverage: dict[str, Any] = {
+            "complete": following is None and not made.coverage.omitted and len(media) == len(checked),
+            "inspected": [entry["locator"] for entry in media],
+            "omitted": [locator_wire(locator) for locator in made.coverage.omitted],
+        }
+        if following is not None:
+            coverage["description"] = "More embedded images follow; continue to list them."
+        result: dict[str, Any] = {"capture": capture, "media": media, "coverage": coverage}
+        if following is not None:
+            result["omitted"] = True
+            result["continuation"] = TOKEN_SIZE
+        if output_size(result) > limit:
+            for entry in media:
+                store.release(invocation.context, str(entry["artifact"]["artifact_id"]))
+            return failed(NOTHING_FITS)
+        if following is not None:
+            result["continuation"] = self._core.page_token(invocation, original_id, int(following), 0)
+        if not media and issues and following is None and checked:
+            return ToolOutcome(Status.FAILED, issues=issues)
+        return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)

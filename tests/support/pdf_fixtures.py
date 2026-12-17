@@ -276,8 +276,9 @@ def image_heavy() -> bytes:
     first.insert_text((72, 60), "Figures", fontsize=12)
     first.insert_image(pymupdf.Rect(72, 80, 192, 160), stream=png)
     first.insert_image(pymupdf.Rect(220, 80, 310, 140), stream=jpeg)
-    second = document.new_page()
+    # Read before the next page is added: adding a page leaves the earlier page object without its document.
     xref = first.get_images()[0][0]
+    second = document.new_page()
     second.insert_image(pymupdf.Rect(72, 80, 192, 160), xref=xref)
     second.insert_image(pymupdf.Rect(72, 200, 472, 500), stream=_picture((2000, 1500), (30, 160, 30), "PNG"))
     return bytes(document.tobytes())

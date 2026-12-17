@@ -111,7 +111,7 @@ def test_each_family_declares_its_capabilities_for_its_formats(implementation: s
     config = validate_provider_config(configured(implementation), registry.specs())
     _, description = registry.create("binary", config, resolver=system_resolver)
     expected = (
-        ("content.inspect", "content.read", "content.find", "content.tables", "content.render")
+        ("content.inspect", "content.read", "content.find", "content.tables", "content.render", "content.media")
         if implementation == "pdf"
         else ("content.inspect",)
     )

@@ -43,6 +43,7 @@ from grenslan.extraction.tables import TABLE_FORMATS, tables_of
 from grenslan.providers import contract as pc
 from grenslan.service.artifacts import artifact_id_from_uri
 from grenslan.service.dispatch import Invocation, ToolOutcome
+from grenslan.service.document_media import DocumentMedia
 from grenslan.service.document_pages import PagedDocuments
 from grenslan.service.document_render import DocumentRenderer
 from grenslan.service.documents import (
@@ -83,7 +84,7 @@ DOCUMENT_TOOLS: Mapping[str, str | None] = {
     "document_find": "content.find",
     "document_tables": "content.tables",
     "document_render": "content.render",
-    "document_media": None,
+    "document_media": "content.media",
 }
 """Each document tool and the content capability it needs; None for a tool no processor serves yet."""
 
@@ -733,6 +734,19 @@ class DocumentRenderHandler(_DocumentTool):
             format = target.binary or reported_format(str(target.original["media_type"])) or "this"
             return failed(_unsupported(f"no configured content processor renders {format} content"))
         return await DocumentRenderer(self._core, self._derivations)(invocation, target.original_id, target.capture)
+
+
+class DocumentMediaHandler(_DocumentTool):
+    """``document_media``: the images embedded in a PDF's pages (TC-030); other formats are unsupported."""
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        target = await self._target(invocation)
+        if isinstance(target, ToolOutcome):
+            return target
+        if target.binary != "pdf":
+            format = target.binary or reported_format(str(target.original["media_type"])) or "this"
+            return failed(_unsupported(f"no configured content processor extracts images from {format} content"))
+        return await DocumentMedia(self._core, self._derivations)(invocation, target.original_id, target.capture)
 
 
 class DocumentFindHandler(_DocumentTool):

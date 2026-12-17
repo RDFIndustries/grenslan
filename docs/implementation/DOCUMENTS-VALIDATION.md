@@ -18,7 +18,7 @@ The `document_*` tools serve these columns: `document_inspect` the inspect colum
 | xml | supported | supported | supported | n/a | n/a | n/a | n/a | n/a | native-text |
 | csv | supported | supported | supported | supported | n/a | n/a | n/a | n/a | native-text |
 | tsv | supported | supported | supported | supported | n/a | n/a | n/a | n/a | native-text |
-| pdf | supported | supported | supported | supported | supported | planned (D03) | planned (D03) | n/a | pdf |
+| pdf | supported | supported | supported | supported | supported | supported | planned (D03) | n/a | pdf |
 | docx | supported | planned (D05) | planned (D05) | planned (D05) | n/a | planned (D05) | n/a | n/a | office |
 | xlsx | supported | planned (D05) | planned (D05) | planned (D05) | n/a | n/a | n/a | n/a | office |
 | pptx | supported | planned (D05) | planned (D05) | planned (D05) | n/a | planned (D05) | n/a | n/a | office |

@@ -105,6 +105,16 @@ class DerivedImage:
     name: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class MadeImages:
+    """The images a processor made in one call, its coverage, and where its listing continues, if it does."""
+
+    provider_id: str
+    images: list[DerivedImage]
+    coverage: pc.Coverage
+    continuation: str | None
+
+
 class _Cancellation:
     def __init__(self) -> None:
         self._event = asyncio.Event()
@@ -674,11 +684,13 @@ class Derivations:
         request: Callable[[pc.ContentRequest], Any],
         *,
         timeout: float,
-    ) -> tuple[str, list[DerivedImage], pc.Coverage] | Issue:
+        max_items: int | None = None,
+    ) -> MadeImages | Issue:
         """The images the first eligible PDF processor for ``capability`` makes of the original, read back from
-        staging after their digests are verified: the processor's ID, each image, and the processor's coverage.
+        staging after their digests are verified.
 
-        ``request`` builds the processor's request from the original's content request. Nothing is published.
+        ``request`` builds the processor's request from the original's content request; ``max_items`` lowers the
+        instance's item limit for it. Nothing is published.
         """
         eligible, declaring = self.serving(capability, "pdf")
         if not eligible:
@@ -707,6 +719,8 @@ class Derivations:
         max_bytes = int(limits["max_temp_bytes"])
         async with RequestStaging(max_temp_bytes=max_bytes) as staging:
             execution = self._execution(invocation, original_id, provider_id, resource, staging, seconds, cancellation)
+            if max_items is not None:
+                execution = replace(execution, limits=replace(execution.limits, max_items=max_items))
             result: object = None
             with anyio.move_on_after(seconds) as scope:
                 try:
@@ -742,7 +756,7 @@ class Derivations:
                     data = stream.read(max_bytes + 1)
                 record = _processing(item.processing, provider_id, self._wall())
                 images.append(DerivedImage(data, staged.media_type, item.locator, record, item.name))
-            return provider_id, images, result.value.coverage
+            return MadeImages(provider_id, images, result.value.coverage, result.value.continuation)
 
     def _accepted(
         self,

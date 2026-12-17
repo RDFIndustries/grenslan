@@ -1,4 +1,4 @@
-"""PDF rendering and the image check through the confined worker (TC-030)."""
+"""PDF rendering, embedded images and the image check through the confined worker (TC-030)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import time
 import pdf_fixtures as pdfs
 import pytest
 
-from grenslan.extraction.replies import Checked, Rendered
+from grenslan.extraction.replies import Checked, Media, Rendered
 from grenslan.extraction.worker import WorkerLimits, run_extraction
 from grenslan.workers.confine import NAMESPACE_UNAVAILABLE
 
@@ -70,3 +70,10 @@ async def test_a_confined_render_passes_the_confined_check() -> None:
     checked = await worker(body, "application/octet-stream", "check", {"images": images, "max_pixels": 50_000_000})
     assert isinstance(checked, Checked), checked
     assert [(image.media_type, image.width, image.height) for image in checked.images] == [("image/png", 200, 100)] * 2
+
+
+async def test_confined_media_extracts_each_image_once() -> None:
+    found = await worker(pdfs.image_heavy(), "application/pdf", "media", {"start": 0, "max_pixels": 50_000_000})
+    assert isinstance(found, Media), found
+    assert [image.page for image in found.images] == [1, 1, 2]
+    assert [attachment.media_type for attachment in found.attachments] == ["image/png", "image/jpeg", "image/png"]

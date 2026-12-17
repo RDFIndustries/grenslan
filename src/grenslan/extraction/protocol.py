@@ -35,7 +35,7 @@ FORMATS = ("html", "xhtml", "text", "markdown", "json", "xml", "csv", "tsv")
 PAGED_FORMATS = ("pdf",)
 """Binary formats a ``parse`` reads into page documents: each block names its page and region."""
 BINARY_FORMATS = ("pdf", "docx", "xlsx", "pptx", "png", "jpeg", "webp", "tiff", "gif", "svg")
-OPERATIONS = ("parse", "inspect", "detect", "render", "check")
+OPERATIONS = ("parse", "inspect", "detect", "render", "media", "check")
 COUNTS = ("pages", "sheets", "slides", "frames")
 ATTACHMENT_MEDIA_TYPES = ("image/png", "image/jpeg", "image/webp", "image/tiff", "image/gif")
 MAX_ATTACHMENTS = 64

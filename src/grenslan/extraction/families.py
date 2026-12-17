@@ -28,7 +28,16 @@ from typing import Any
 from grenslan import __version__
 from grenslan.extraction.pdf import sections_of
 from grenslan.extraction.protocol import PROTOCOL_VERSION
-from grenslan.extraction.replies import Document, HostFailure, Inspected, Rendered, RenderedImage, document_bytes
+from grenslan.extraction.replies import (
+    Document,
+    HostFailure,
+    Inspected,
+    Media,
+    PlacedImage,
+    Rendered,
+    RenderedImage,
+    document_bytes,
+)
 from grenslan.extraction.representation import Representation
 from grenslan.extraction.running import (
     HOST_FAILURES,
@@ -65,6 +74,7 @@ from grenslan.providers.contract import (
     LifecycleContext,
     Locator,
     Match,
+    MediaRequest,
     Metadata,
     Passage,
     Processing,
@@ -115,7 +125,7 @@ PDF = Family(
         "A damaged PDF is reported as far as MuPDF can repair it as it opens, with incomplete coverage.",
         "Title, author and language are the document's own claims, as its metadata states them.",
     ),
-    ("content.inspect", "content.read", "content.find", "content.tables", "content.render"),
+    ("content.inspect", "content.read", "content.find", "content.tables", "content.render", "content.media"),
 )
 IMAGE = Family(
     "image",
@@ -246,7 +256,7 @@ class InspectingProvider:
 
     async def _run(
         self, request: ContentRequest, context: ProviderExecutionContext, *, images: bool = False, **work: Any
-    ) -> Document | Inspected | Rendered | ProviderResult[Any]:
+    ) -> Document | Inspected | Rendered | Media | ProviderResult[Any]:
         """The worker's reply for the request's content, or the failed result that explains why there is none.
 
         A reply of ``images`` is staged rather than returned inline, so its bytes are bounded by the request's
@@ -280,7 +290,7 @@ class InspectingProvider:
             return failed(outcome, code, str(error))
         if isinstance(reply, HostFailure):
             return failed("failed", HOST_FAILURES[reply.code], reply.message)
-        if not isinstance(reply, Document | Inspected | Rendered):
+        if not isinstance(reply, Document | Inspected | Rendered | Media):
             return failed("failed", "extraction_failed", "the parser answered with something other than was asked")
         return reply
 
@@ -314,6 +324,24 @@ def pdf_processing(method: str) -> Processing:
 
 _WORKER_METHODS = {"native": "native", "ocr": "ocr-page"}
 DEFAULT_RENDER_DPI = 150
+
+
+def media_processing(image: PlacedImage) -> Processing:
+    """How an embedded image was extracted: the extractor's versions, then the page and placement."""
+    x, y, width, height = image.region
+    return Processing(
+        method="media",
+        kind="deterministic",
+        implementation_id=PDF.implementation_id,
+        material_configuration=(
+            *pdf_processing("native").material_configuration,
+            ("page", image.page),
+            ("region_x", x),
+            ("region_y", y),
+            ("region_width", width),
+            ("region_height", height),
+        ),
+    )
 
 
 def render_processing(format: str, image: RenderedImage) -> Processing:
@@ -446,6 +474,59 @@ class PdfProvider(InspectingProvider):
             items.append(Derived(staged, locator, processing, (content.resource,), attachment.name))
         coverage = Coverage(complete=True, inspected=tuple(item.locator for item in items))
         return ProviderResult(outcome="completed", value=DerivedResult(items=tuple(items), coverage=coverage))
+
+    async def extract_media(
+        self, request: MediaRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[DerivedResult]:
+        """The embedded images of the selected pages, or every page, each once at its first placement.
+
+        The content request's ``continuation`` is the index of the image to start from, as this method returned
+        it. Images over ``max_pixels`` are not extracted: coverage names where they are drawn.
+        """
+        content = request.content
+        selection = content.selection
+        if selection is not None and selection.region is not None:
+            return failed("failed", "invalid_request", "embedded images are selected by page, not by region")
+        start = 0
+        if content.continuation is not None:
+            if not content.continuation.isdigit():
+                return failed("failed", "invalid_request", "the continuation is not one this processor returned")
+            start = int(content.continuation)
+        fields: dict[str, Any] = {
+            "start": start,
+            "max_pixels": context.limits.max_pixels,
+            "media_types": list(request.media_types),
+        }
+        if selection is not None and selection.pages:
+            fields["pages"] = list(selection.pages)
+        reply = await self._run(content, context, images=True, operation="media", fields=fields)
+        if isinstance(reply, ProviderResult):
+            return reply
+        if not isinstance(reply, Media) or len(reply.images) != len(reply.attachments):
+            return failed("failed", "extraction_failed", "the extractor answered with something other than images")
+        items = []
+        for image, attachment in zip(reply.images, reply.attachments, strict=True):
+            try:
+                staged = await context.resources.stage(_once(attachment.data), attachment.media_type)
+            except Exception as error:  # noqa: BLE001 - any failure of the request's own staging is a result
+                return failed("failed", "resource_limit", f"an image could not be staged ({type(error).__name__})")
+            locator = Locator(type="page", page=image.page, region=Region("points", *image.region))
+            processing = media_processing(image)
+            items.append(Derived(staged, locator, processing, (content.resource,), image.name))
+        oversized = tuple(
+            Locator(type="page", page=image.page, region=Region("points", *image.region)) for image in reply.oversized
+        )
+        coverage = Coverage(
+            complete=not oversized,
+            inspected=tuple(item.locator for item in items),
+            omitted=oversized,
+            description=f"{len(oversized)} images are larger than max_pixels and were not extracted."
+            if oversized
+            else None,
+        )
+        following = str(reply.following) if reply.following is not None else None
+        result = DerivedResult(items=tuple(items), coverage=coverage, continuation=following)
+        return ProviderResult(outcome="completed", value=result)
 
     async def read(self, request: ReadRequest, context: ProviderExecutionContext) -> ProviderResult[ReadResult]:
         content = request.content

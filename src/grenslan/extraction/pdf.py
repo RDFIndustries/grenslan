@@ -27,7 +27,7 @@ from collections.abc import Sequence
 from typing import Any, Literal
 
 from grenslan.extraction.document import DocumentBuilder, LimitExceeded, Malformed, Unsupported, clean
-from grenslan.extraction.protocol import MAX_PAGE_POINTS, METADATA_CHARS
+from grenslan.extraction.protocol import MAX_PAGE_POINTS, METADATA_CHARS, NAME_CHARS
 
 type PageKind = Literal["native", "scanned", "mixed"]
 type Box = tuple[float, float, float, float]
@@ -487,3 +487,80 @@ def render(
             }
             images.append((facts, data))
         return images
+
+
+_KEPT_ENCODINGS = {"jpeg": "image/jpeg", "png": "image/png"}
+
+
+def _placement(page: Any, xref: int) -> tuple[float, float, float, float]:
+    """Where ``xref`` is first drawn on ``page``, in points; the page box when MuPDF finds no placement."""
+    rects = page.get_image_rects(xref)
+    box = rects[0] if rects else page.rect
+    return (round(float(box.x0), 2), round(float(box.y0), 2), round(float(box.width), 2), round(float(box.height), 2))
+
+
+def _image_bytes(document: Any, xref: int, mask: int) -> tuple[bytes, str]:
+    """The image's own encoding when it is JPEG or PNG without a mask, otherwise PNG with any mask as alpha."""
+    import pymupdf
+
+    if not mask:
+        extracted = document.extract_image(xref)
+        if extracted and (media_type := _KEPT_ENCODINGS.get(str(extracted.get("ext")))):
+            return bytes(extracted["image"]), media_type
+    pixmap = pymupdf.Pixmap(document, xref)
+    if mask:
+        pixmap = pymupdf.Pixmap(pixmap, pymupdf.Pixmap(document, mask))
+    if pixmap.colorspace is not None and pixmap.colorspace.n > 3:
+        pixmap = pymupdf.Pixmap(pymupdf.csRGB, pixmap)
+    return bytes(pixmap.tobytes("png")), "image/png"
+
+
+def media(
+    body: bytes,
+    pages: Sequence[int] | None,
+    *,
+    start: int,
+    max_items: int,
+    media_types: Sequence[str],
+    max_pixels: int,
+) -> tuple[list[tuple[dict[str, object], bytes, str]], int | None, list[dict[str, object]]]:
+    """The images drawn on ``pages`` (every page when None), each distinct image once at its first placement.
+
+    Images are counted in page order from 0; listing starts at ``start`` and stops after ``max_items``, returning
+    the index to continue from, or None when every image was listed. An image filtered out by ``media_types``
+    counts but is not listed; one over ``max_pixels`` is reported among the oversized and not decoded.
+    """
+    document = _open(body)
+    with document:
+        count = _pages(document)
+        numbers = list(range(1, count + 1)) if pages is None else list(pages)
+        for number in numbers:
+            if not 1 <= number <= count:
+                raise Unsupported(f"the document has {count} pages; page {number} is not one of them")
+        listed: list[tuple[dict[str, object], bytes, str]] = []
+        oversized: list[dict[str, object]] = []
+        seen: set[int] = set()
+        index = 0
+        for number in numbers:
+            page = document[number - 1]
+            for entry in page.get_images(full=True):
+                xref, mask, width, height, name = entry[0], entry[1], entry[2], entry[3], entry[7]
+                if xref in seen:
+                    continue
+                seen.add(xref)
+                position, index = index, index + 1
+                if position < start:
+                    continue
+                if len(listed) + len(oversized) >= max_items:
+                    return listed, position, oversized
+                facts: dict[str, object] = {"page": number, "region": list(_placement(page, xref))}
+                if isinstance(name, str) and (label := clean(name)[:NAME_CHARS]):
+                    facts["label"] = label
+                if int(width) * int(height) > max_pixels:
+                    oversized.append(facts)
+                    continue
+                data, media_type = _image_bytes(document, xref, int(mask))
+                if media_types and media_type not in media_types:
+                    continue
+                listed.append((facts, data, media_type))
+        return listed, None, oversized
