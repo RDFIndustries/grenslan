@@ -27,9 +27,11 @@ The `document_*` tools serve these columns: `document_inspect` the inspect colum
 | webp | supported | n/a | n/a | n/a | n/a | n/a | supported | supported | image |
 | tiff | supported | n/a | n/a | n/a | n/a | n/a | supported | supported | image |
 | gif | supported | n/a | n/a | n/a | n/a | n/a | supported | supported | image |
-| svg | supported | supported | n/a | n/a | planned (D04) | n/a | supported | supported | image |
+| svg | supported | supported | n/a | n/a | n/a | n/a | supported | supported | image |
 
 A PDF's pages are read, found and tabulated by `pdf-layout` (Docling's layout with the PDF's own characters) when an instance is configured and available, and by `pdf` otherwise; `method: "native"` always reads the text layer with `pdf`. A page `pdf-layout` fails on is answered by `pdf` with a `partial` status and the layout failure, and layout is tried for it again after 600 seconds. OCR is the `tesseract` provider's: its languages are the languages `pdf-layout` recognizes regions in, and without it a scanned page read by `pdf-layout` reports `provider_unavailable` for the text in its images (`tests/unit/service/test_pdf_routing.py`).
+
+Images are served by `image_open`, `image_inspect`, `image_transform` and `image_ocr` (SERVICE-CONFIGURATION.md §7i), not by the `document_*` tools. An SVG's Read is its text, exactly as written; Render has no meaning for an image, and an SVG is drawn into a raster by `image_transform` (`convert`). Image OCR is the `tesseract` provider's.
 
 Detection recognizes every binary format above by signature, and DOCX, XLSX and PPTX by their package's content types (`grenslan.extraction.ooxml`). Each provider reports content outside its own formats as `unsupported_capability`.
 
@@ -87,6 +89,24 @@ Measured 2026-12-17 on WSL2 x86-64 (Linux 6.18, Python 3.15, CPU only), through 
 
 A call reads at most 8 pages (`pdf`, and `pdf-layout` on a CPU) or 32 (`pdf-layout` on a GPU) and continues with a continuation, so a call on a long document ends within its deadline, and the rest of the document is read only when asked for. The whole PDF is read into the worker for each call, so `max_input_bytes` must be at least the PDF's size (SERVICE-CONFIGURATION.md §7h). A render is lowered in dpi until it fits `max_pixels`, `max_width` and `max_height`. Embedded images larger than `max_pixels` are listed, not extracted. The layout models are 385 MB on disk; the image is 3.36 GB.
 
+### 2d. Images and hostile SVG
+
+MuPDF 1.28.2 was tried on hostile SVGs before the image tools were built. It does not expand entities, resolve external identifiers, load external images or run scripts. It refuses a 200,000-deep nesting, and it opens a 1,000,000 × 1,000,000 SVG with a page of that size. An exponential `<use>` fan-out (10 references on each of 9 levels) kept it busy past 20 seconds, which is why the worker scans every SVG before MuPDF reads it (SERVICE-CONFIGURATION.md §7i).
+
+Measured through the real confined worker, on 2026-12-17 on WSL2 x86-64 (Linux 6.18, Python 3.15). Each case is an `image_transform` conversion to PNG with a worker memory limit of 1 GiB, `max_recursion` 64, `max_items` 1000 and `max_pixels` 100,000,000, run 5 times. Each time includes starting the worker.
+
+| Input | Result | Median (ms) | Max (ms) |
+|---|---|---|---|
+| Entity declarations (billion laughs) | `unsupported_capability`, before MuPDF | 266 | 276 |
+| `<use>` fan-out, 10 references × 9 levels | `resource_limit`, before MuPDF | 262 | 270 |
+| 200,000-deep `<g>` nesting | `resource_limit`, before MuPDF | 264 | 282 |
+| 1,000,000 × 1,000,000 declared size | `resource_limit`: drawing at 100 million pixels needs more than 1 GiB | 778 | 809 |
+| Styled 400 × 300 SVG | converted; reported as styled, which the provider turns into the stylesheet issue | 281 | 291 |
+| PNG 4000 × 3000, crop to 1000 × 1000 | cropped | 335 | 365 |
+| PNG 4000 × 3000, thumbnail within 256 | reduced | 399 | 428 |
+
+The declared-size SVG is drawn scaled down: at `max_pixels` 50,000,000 with 1 GiB it is drawn 7,064 pixels square, and at 100,000,000 with 2 GiB, 9,990 pixels square (`test_a_huge_svg_is_scaled_within_max_pixels`). A rotation of a 6000 × 6000 noise image by 33 degrees, under a 2-second CPU limit, ends as `resource_limit` or `timeout` within its deadline (`test_a_pathological_transform_ends_within_its_deadline`). The measurements used a script that is not committed; the confined-worker tests in `tests/integration/extraction/test_images_through_the_worker.py` cover the same inputs.
+
 ## 3. Worker start per family
 
 Each extraction starts a new confined worker (private read-only root, no network, memory and CPU limits), so every run pays for the launcher, Python's start and the family's library imports. Measured with `scripts/measure_family_workers.py` (10 runs per family; the first run reported apart).
@@ -106,7 +126,7 @@ The libraries were already in the page cache from the test suite, so the first r
 
 ## 4. Limitations
 
-- Image and Office content are only inspected: format, document metadata, sheet, slide or frame counts and image facts. Their text, tables, media and OCR follow in D04 and D05. PDF pages are read, found, tabulated, rendered, recognized and have their images extracted.
+- Office content is only inspected: format, document metadata and sheet or slide counts. Its text, tables and media follow in D05. Images are inspected, transformed and recognized; an SVG's text is read. PDF pages are read, found, tabulated, rendered, recognized and have their images extracted.
 - `pdf-layout`'s table model finds column spans but reads a header spanning two rows as one row, and leaves empty cells out of its grid; the reply keeps the cells as found and invents none.
 - `pdf-layout` reads each region with no text of its own twice: Docling's Tesseract pass finds it, and Tesseract reads it again at 300 dpi. A scanned page costs about twice the recognition time of one pass.
 - A page `pdf-layout` failed on is remembered in the service's memory only; after a restart, layout is tried for it again at once.
@@ -116,7 +136,10 @@ The libraries were already in the page cache from the test suite, so the first r
 - Image inspection reads headers, not pixel data: a file cut short inside its pixel data, or a GIF cut short after its first frame, is reported from its headers. A JPEG carrying more pictures in an MPF header is reported as a JPEG with one frame per picture.
 - WebP needs about 8 bytes of `max_memory_bytes` per pixel to open; a larger WebP fails as malformed.
 - Workers are non-dumpable, but a program a worker executes is dumpable again (`execve` resets the flag; `test_a_program_the_worker_executes_is_dumpable_again`). Tesseract therefore runs in process (tesserocr), never as a program; the `layout` fork server's children make themselves non-dumpable after the fork.
-- SVG is not inspected.
+- An SVG is drawn by MuPDF without its stylesheets, so its colors and visibility may differ from a browser's; the answer says so. An SVG that declares entities is not processed, and neither is one that nests past `max_recursion`, has more than `max_items` × 100 elements (at least 100,000) or expands its `<use>` references past 100,000 instances. External files and addresses it names are never loaded.
+- Animated and multi-frame images are transformed one frame at a time, and recognized at most 8 frames a call.
+- Transformed images keep their embedded metadata, GPS location included; a format that cannot hold an item, as GIF holds no EXIF, drops it, and the processing record lists it. A TIFF's own storage tags are not carried as EXIF.
+- Image inspection's `interpretation` is `unsupported_capability`: no inference provider is configured.
 - A DOCX has no page count: pages are decided when the document is laid out.
 - The worker's private `/tmp` and `/dev/shm` are 1 MiB each, whatever `max_temp_bytes` says.
 - PyMuPDF 1.28.2 uses `typing.ByteString`, which Python deprecates and removes in 3.17; a later PyMuPDF is needed before Grenslan moves to Python 3.17.
@@ -166,3 +189,11 @@ Run 2026-12-17 on the same host (PDF reading, layout, OCR, rendering and media),
 | `scripts/check.sh --run-slow` (lint, format, types, then every test, with the layout extra) | 6062 passed, 318 skipped, 0 failed, in 20 min 19 s |
 
 The skips are the browser tests (`tests/integration/browser`); every PDF, layout and OCR test ran, through the real confined workers and the real Docling fork server. The image built from `docker/Dockerfile` (`grenslan:d03`, 3.36 GB) installs the layout extra, the models and Tesseract's English and script-detection data. The selective-read measurement runs the real workers, so it also covers what the stand-in workers cannot: text a library prints to standard output stays out of the worker's reply (`test_text_a_library_prints_does_not_corrupt_the_reply`), a render keeps the image format asked for (`test_render_through_the_worker.py`), and `pdf-layout` keeps page headers and footers. OCR routing runs the real parser code in process (`test_pdf_ocr_routing.py`). The D-G gates are run and reported together in the documents gate run (PRP-004 D06); this record is not that run.
+
+Run 2026-12-17 on the same host, branch `prp004-d04` (images: inspection, transforms, SVG and image OCR), with the layout extra installed:
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow` (lint, format, types, then every test, with the layout extra) | 6203 passed, 318 skipped, 0 failed, in 21 min 5 s |
+
+The skips are the browser tests (`tests/integration/browser`). Every image test ran, including the transforms, hostile SVGs, image OCR and the CPU-limit case through the real confined worker (`tests/integration/extraction/test_images_through_the_worker.py`) and the round trip over HTTPS through MCP and REST (`tests/integration/ingress/test_image_tools_http.py`). The documentation and the commented example configuration were edited after this run; no code changed. The D-G gates are run and reported together in the documents gate run (PRP-004 D06); this record is not that run.

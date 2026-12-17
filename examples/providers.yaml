@@ -146,7 +146,11 @@ providers:
   # that worker's bounds (docs/implementation/SERVICE-CONFIGURATION.md §7e, §7f).
   # The image processor serves image_open, image_inspect and image_transform for
   # PNG, JPEG, WebP, TIFF, GIF and SVG; an SVG is drawn by MuPDF without its
-  # stylesheets, and its max_recursion bounds an SVG's nesting depth.
+  # stylesheets, and its max_recursion bounds an SVG's nesting depth. Drawing
+  # or transforming at 50,000,000 pixels fits in 1 GiB; 100,000,000 needs 2 GiB.
+  # An instance limit may not exceed the global one: before enabling these,
+  # raise the global limits above to at least theirs (max_input_bytes for pdf;
+  # max_items and max_expansion_bytes for office).
   #
   # text:
   #   family: content
@@ -162,7 +166,7 @@ providers:
   #   family: content
   #   implementation: image
   #   enabled: true
-  #   limits: {max_pixels: 100000000, max_memory_bytes: 1073741824, max_concurrency: 4}
+  #   limits: {max_pixels: 50000000, max_memory_bytes: 1073741824, max_concurrency: 4}
   # office:
   #   family: content
   #   implementation: office
