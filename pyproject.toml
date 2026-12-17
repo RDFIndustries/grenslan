@@ -160,7 +160,8 @@ module = ["pymupdf", "pymupdf.*", "openpyxl", "openpyxl.*"]
 follow_imports = "skip"
 ignore_missing_imports = true
 
-# tesserocr ships no type information; only the parser worker's OCR module uses it.
+# tesserocr ships no type information; only the parser worker's OCR module uses it. Docling is in the
+# layout extra, which an environment without PDF layout does not install.
 [[tool.mypy.overrides]]
-module = ["tesserocr"]
+module = ["tesserocr", "docling.*", "docling_core.*"]
 ignore_missing_imports = true

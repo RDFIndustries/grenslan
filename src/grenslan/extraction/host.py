@@ -392,6 +392,15 @@ def reply_channel() -> BinaryIO:
     """The reply channel: the original standard output, moved to a descriptor of its own. Standard output then
     goes to standard error, so text a parsing library prints is drained there and never enters the reply."""
     sys.stdout.flush()
+    stream = sys.stdout.buffer
+    try:
+        descriptor = stream.fileno()
+    except OSError, ValueError:
+        descriptor = None
+    if descriptor != 1:
+        # Standard output is not the process's descriptor 1, as when the host runs inside a test: there is no
+        # worker channel to protect, so the stream is the reply channel as it is.
+        return stream
     channel = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)
     return channel

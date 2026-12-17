@@ -253,7 +253,7 @@ async def _measured_tools(h: Harness, monkeypatch: pytest.MonkeyPatch, *, layout
     from grenslan.service.document_tools import DocumentRenderHandler
 
     asked: list[Any] = []
-    real_run = families.run_extraction
+    from grenslan.extraction.worker import run_extraction as real_run
 
     async def recorded(*args: Any, **kwargs: Any) -> Any:
         started = clock.monotonic()
@@ -292,13 +292,14 @@ async def _measured_tools(h: Harness, monkeypatch: pytest.MonkeyPatch, *, layout
     config = validate_provider_config(data, registry.specs())
     providing = await ProviderSet.start(config, registry, resolver=system_resolver)
     tools = Tools(h, providing)
-    tools.render = DocumentRenderHandler(
-        core(h, providing, tools.read._derivations),
-        tools.read._derivations,
+    derivations = tools.read._derivations
+    render = DocumentRenderHandler(
+        core(h, providing, derivations),
+        derivations,
         Uploads(h.store, UploadSettings(), detect=Detector(Detected("pdf"))),
-    )  # type: ignore[attr-defined]
+    )
     uri = await upload(h, many_pages(300), label="pages-300.pdf", media_type="application/pdf")
-    return tools, uri, asked
+    return (tools, render), uri, asked
 
 
 @pytest.mark.gate("D-G07")
@@ -317,7 +318,7 @@ async def test_selective_page_read_is_measured(
         models = Path(__file__).parents[3] / ".cache" / "grenslan-models"
         if not models.is_dir() or verify(models):
             pytest.skip("the pinned models are not fetched: scripts/fetch_layout_models.py .cache/grenslan-models")
-    tools, uri, asked = await _measured_tools(harness, monkeypatch, layout=method == "layout")
+    (tools, render), uri, asked = await _measured_tools(harness, monkeypatch, layout=method == "layout")
     started = clock.monotonic()
     outcome = await call(
         tools.read, "document_read", artifact_uri=uri, selection={"pages": [150, 151, 152]}, method=method
@@ -331,7 +332,7 @@ async def test_selective_page_read_is_measured(
     region = {"coordinate_space": "points", "x": 72, "y": 60, "width": 300, "height": 50}
     started = clock.monotonic()
     rendered = await call(
-        tools.render, "document_render", artifact_uri=uri, selection={"pages": [151], "region": region}, dpi=150
+        render, "document_render", artifact_uri=uri, selection={"pages": [151], "region": region}, dpi=150
     )
     render_seconds = clock.monotonic() - started
     assert rendered.status.value == "completed", rendered.issues

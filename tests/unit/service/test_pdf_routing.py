@@ -50,7 +50,7 @@ class Layout:
         self.calls.append(pages)
         self.languages.append(provider._languages)
         if self.broken is not None:
-            return failed("failed", "timeout", self.broken)  # type: ignore[arg-type]
+            return failed("failed", "timeout", self.broken)
         blocks: list[Block] = []
         failures: list[PageFailure] = []
         for page in pages:

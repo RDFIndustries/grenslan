@@ -178,6 +178,20 @@ providers:
   #   ocr: {languages: [eng], model_assisted: false}
   #   limits: {max_memory_bytes: 1073741824, max_cpu_ms: 120000, max_concurrency: 2}
   # (and add it to routing.ocr: [tesseract])
+  # PDF layout: Docling's layout and table models, with the PDF's own
+  # characters, for reading, finding and tables; pdf answers when it cannot.
+  # It needs the image's layout extra and its models, and a worker memory
+  # limit of about 3 GiB, so raise the global limits above first
+  # (max_memory_bytes: 3221225472, max_cpu_ms: 300000; max_input_bytes as
+  # large as the PDFs to read). Instance limits may only lower them.
+  #
+  # layout:
+  #   family: content
+  #   implementation: pdf-layout
+  #   enabled: true
+  #   adapter_settings: {device: cpu}
+  #   limits: {max_concurrency: 2}
+  # (and add it to routing.content after pdf: [text, pdf, layout, image, office])
 routing:
   search: [searxng_bundled, arxiv, crossref, pubmed, openalex, github]
   retrieval: []

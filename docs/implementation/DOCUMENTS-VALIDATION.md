@@ -51,6 +51,42 @@ Run 2026-12-16 in a scratch environment (Python 3.15, WSL2 x86-64), over generat
 
 None needs network access at run time. Docling, torch and the Docling fork server are built in D03; Tesseract is installed into the image in D03, with its Debian packages pinned.
 
+### 2a. OCR approaches
+
+Measured 2026-12-16 on 150 dpi scans, skewed, speckled and JPEG-compressed: character error rate (CER) on a two-column page and an invoice page, and whether a ruled table's cells came back right. The maintainer chose A′.
+
+| Approach | Columns CER | Invoice CER | Ruled table | Verdict |
+|---|---|---|---|---|
+| A. PyMuPDF whole-page Tesseract in the PDF worker | 53% (columns interleaved) | 2.4% | broken | `pdf`'s `ocr` method; the fallback |
+| A′. Docling layout and Tesseract per region, in process (`tesserocr`) | 5.2% | 1.2% | correct once, broken once | Chosen |
+| B. Docling layout and the `tesseract` program in its own confined worker | 4.3% | 0% | correct | Kept as the fallback if A′ fell short of B on tables; it did not |
+| Docling and EasyOCR | 41% | 13% | wrong | Excluded: quality, and pickled models |
+| Docling and RapidOCR | — | — | — | Excluded: no `onnxruntime` for Python 3.15, and pickled models |
+
+In-process Tesseract 5.5.4 (tesserocr 2.13.0) and the Tesseract 5.3.4 program read the title and every cell of the ruled-table scan identically at page segmentation mode 3, both for the whole page and for the table's region; mode 6 breaks tables (`tests/unit/extraction/test_ocr.py`). Docling runs Tesseract on its own 216 dpi page image, which read the 300 dpi two-column scan at 12.8% CER; `pdf-layout` therefore reads each region again from a 300 dpi rendering of just that region, which gives 3.9% (`test_scanned_columns_read_within_six_percent`). A 300 dpi scan reads within the 2% CER gate (`test_mixed_page_separates_native_and_ocr`, `test_a_scanned_page_is_recognized_in_the_confined_worker`).
+
+### 2b. Page classification
+
+`document_inspect` labels each page, and `pdf`'s `auto` method follows the label: `native` when the text layer has at least 20 characters other than whitespace and images cover less than half the page; `mixed` when it has that text and images cover half or more, or less text and some image; `scanned` when it has less text and images cover half or more, or when its text's fonts do not map their characters (`pdf.page_kind`, `NATIVE_CHARACTERS = 20`, `SCANNED_COVERAGE = 0.5`). A blank page is `native`. `pdf` recognizes `scanned` and `mixed` pages under `auto`; `pdf-layout` reads every page itself and recognizes only regions with no text of their own.
+
+### 2c. Layout, rendering and large PDFs
+
+Measured 2026-12-17 on WSL2 x86-64 (Linux 6.18, Python 3.15, CPU only), through the real confined workers:
+
+| What | Time |
+|---|---|
+| `pdf-layout` template start and first one-page conversion | 11.9 s |
+| A forked child converting one page, warm | 2.6 s |
+| Pages 150–152 of a generated 300-page PDF, `native` (`test_selective_page_read_is_measured`, D-G07) | 0.79 s; only those pages parsed |
+| The same pages, `layout`, including the template start | 14.6 s; only those pages converted |
+| A region of page 151 rendered at 150 dpi | 0.7 s; only that page rendered |
+| A 277-page, 370 MB published report: inspection | 4.8 s |
+| The same report, pages 150–152, `native` (2 GiB memory limit) | 2.1 s |
+| The same report, pages 150–152, `layout` (3 GiB), including the template start | 24.5 s; 22.3 s with 6 GiB |
+| The same report, one page, `layout`, warm | 5.3 s |
+
+A call reads at most 8 pages (`pdf`, and `pdf-layout` on a CPU) or 32 (`pdf-layout` on a GPU) and continues with a continuation, so a call on a long document ends within its deadline, and the rest of the document is read only when asked for. The whole PDF is read into the worker for each call, so `max_input_bytes` must be at least the PDF's size (SERVICE-CONFIGURATION.md §7h). A render is lowered in dpi until it fits `max_pixels`, `max_width` and `max_height`. Embedded images larger than `max_pixels` are listed, not extracted. The layout models are 385 MB on disk; the image is 3.36 GB.
+
 ## 3. Worker start per family
 
 Each extraction starts a new confined worker (private read-only root, no network, memory and CPU limits), so every run pays for the launcher, Python's start and the family's library imports. Measured with `scripts/measure_family_workers.py` (10 runs per family; the first run reported apart).
@@ -70,24 +106,28 @@ The libraries were already in the page cache from the test suite, so the first r
 
 ## 4. Limitations
 
-- Only inspection is offered for PDF, image and Office content: format, document metadata, page, sheet, slide or frame counts and image facts. Text, tables, rendering, media and OCR follow in D03–D05.
+- Image and Office content are only inspected: format, document metadata, sheet, slide or frame counts and image facts. Their text, tables, media and OCR follow in D04 and D05. PDF pages are read, found, tabulated, rendered, recognized and have their images extracted.
+- `pdf-layout`'s table model finds column spans but reads a header spanning two rows as one row, and leaves empty cells out of its grid; the reply keeps the cells as found and invents none.
+- `pdf-layout` reads each region with no text of its own twice: Docling's Tesseract pass finds it, and Tesseract reads it again at 300 dpi. A scanned page costs about twice the recognition time of one pass.
+- A page `pdf-layout` failed on is remembered in the service's memory only; after a restart, layout is tried for it again at once.
+- With a GPU, `pdf-layout` reloads its models for every call, because providers are not told who is calling and a worker must not serve two callers.
+- The x86-64 wheels' bundled code is inventoried for licenses (DEPENDENCIES.md); the aarch64 wheels' is not yet.
 - A PDF that needs a password is not processed. A damaged PDF is reported as far as MuPDF repairs it as it opens, with incomplete coverage; one with no pages, or whose page tree names a missing page, is malformed.
 - Image inspection reads headers, not pixel data: a file cut short inside its pixel data, or a GIF cut short after its first frame, is reported from its headers. A JPEG carrying more pictures in an MPF header is reported as a JPEG with one frame per picture.
 - WebP needs about 8 bytes of `max_memory_bytes` per pixel to open; a larger WebP fails as malformed.
-- Workers are non-dumpable, but a program a worker executes is dumpable again (`execve` resets the flag; `test_a_program_the_worker_executes_is_dumpable_again`). Running Tesseract or any other program on content therefore needs its own confinement, not the flag; D03 must provide it.
-- The worker refuses a page or region selection until a processor uses one.
+- Workers are non-dumpable, but a program a worker executes is dumpable again (`execve` resets the flag; `test_a_program_the_worker_executes_is_dumpable_again`). Tesseract therefore runs in process (tesserocr), never as a program; the `layout` fork server's children make themselves non-dumpable after the fork.
 - SVG is not inspected.
 - A DOCX has no page count: pages are decided when the document is laid out.
 - The worker's private `/tmp` and `/dev/shm` are 1 MiB each, whatever `max_temp_bytes` says.
 - PyMuPDF 1.28.2 uses `typing.ByteString`, which Python deprecates and removes in 3.17; a later PyMuPDF is needed before Grenslan moves to Python 3.17.
-- Tesseract is not yet installed in the image; `test_tesseract_in_the_worker_has_no_network` runs where the host has `/usr/bin/tesseract` and is skipped otherwise.
+- The OCR worker reads Tesseract's language data from the system's `/usr/share/tesseract-ocr`, read-only; a language directory elsewhere is refused (`test_the_ocr_worker_has_no_host_files`).
 
 - Uploads are refused with 503 `provider_unavailable` on a host where the parser worker cannot be confined. PRP-004 §4 allows an unconfined upload to be kept without format detection, its processing capabilities reported unavailable. Grenslan refuses it instead, so it never holds bytes whose format nothing has checked; the maintainer chose this when D02 was designed. `capabilities_get` reports `upload` as `unavailable` there.
 - A plain-text, Markdown, CSV or TSV upload is told apart by its label's extension (SERVICE-CONFIGURATION.md §7g); without one it is plain text. The capture records the chosen media type with the condition `format_from_label`.
 - `document_inspect`, `document_read` and `document_find` detect a stored original's format only when its media type names no text format. A capture whose server declared a text type but sent binary bytes is parsed as the declared type, and the disagreement is reported in coverage, as `web_read` does.
 - Selections of binary content are refused by `document_inspect` until a processor reads pages, sheets, slides or frames. `document_inspect` on binary content reports the D01 provider's facts with an empty structure.
 - `document_read` with `representation: "metadata"` returns the metadata as one JSON text item, because `document_read_result` has no metadata field; `document_open` and `document_inspect` return it as `metadata`.
-- Only literal search and the `auto` and `native` methods are available; regex, `layout`, `ocr`, the `image` and `html` representations, interpretation and model-assisted OCR are `unsupported_capability`.
+- Search is literal. For PDF the `auto`, `native`, `layout` and `ocr` methods are available, for the text formats `auto` and `native`; regex, the `image` and `html` representations, interpretation and model-assisted OCR are `unsupported_capability`.
 - The service keeps the last eight validated structured representations it read, within an estimated 128 MiB of memory (six bytes of objects per stored byte, measured at about 5.2 for a large CSV), so a repeated read reads and verifies the stored bytes without validating them again.
 - An upload keeps arriving for as long as each chunk comes within `uploads.stall_ms`; there is no total time limit, which PRP-004 does not set.
 - Overlapping HTML spans, and CSV or TSV rows cut at the 65,536-character block bound, are kept with their cells marked uncertain.
@@ -118,3 +158,11 @@ After the review of the branch and its fixes, the same command on the same host:
 
 The skips are the same browser tests. D-G07 now also times a section and a path selection: about 18 ms for 10 records of a 50,000-row CSV, 6 ms for one section of 5,000, and 12 ms for one path of 50,000 JSON values, each from the stored representation.
 
+
+Run 2026-12-17 on the same host, branch `prp004-d03` (PDF reading, layout, OCR, rendering and media), with the layout extra installed and the pinned models fetched to `.cache/grenslan-models`:
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow` (lint, format, types, then every test, with the layout extra) | 6037 passed, 318 skipped, 0 failed, in 19 min 48 s |
+
+The skips are the browser tests (`tests/integration/browser`); every PDF, layout and OCR test ran, through the real confined workers and the real Docling fork server. The image built from `docker/Dockerfile` (`grenslan:d03`, 3.36 GB) installs the layout extra, the models and Tesseract's English and script-detection data. Measuring the selective read through the real workers found three defects that the stand-in workers had hidden, now fixed and tested. Text PyMuPDF printed to standard output corrupted the worker's reply (`test_text_a_library_prints_does_not_corrupt_the_reply`). A render's image format was overwritten by the content's format (`test_render_through_the_worker.py`). And `pdf-layout` dropped page headers and footers. An earlier run of the same command failed three in-process host tests after the first fix, which wrote past their captured output; the fix was narrowed to the worker's own descriptor, and the run above is the one after. The D-G gates are run and reported together in the documents gate run (PRP-004 D06); this record is not that run.
