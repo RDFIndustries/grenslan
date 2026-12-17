@@ -233,3 +233,11 @@ After the review of the branch and its fixes, the same command on the same host:
 | `scripts/check.sh --run-slow` | 6229 passed, 318 skipped, 0 failed, in 20 min 26 s |
 
 The skips are the same browser tests.
+
+Run 2026-12-17 on the same host, branch `prp004-d05` (DOCX, XLSX and PPTX reading, tables and images):
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow` (lint, format, types, then every test) | 6424 passed, 318 skipped, 0 failed, in 21 min 57 s |
+
+Every skip is a browser test (`tests/integration/browser`) needing a browser runtime this host does not have; none is a document test. The Office tests ran in the confined parser worker (§3a). The run followed a whole-branch review, whose findings on hostile and unusual Office files (UTF-32 parts, non-finite numbers, wrong sheet dimensions, hidden content in images and tables, long sheet names, shapes without geometry) were each fixed with a test that failed first.
