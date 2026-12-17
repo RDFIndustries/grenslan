@@ -70,6 +70,8 @@ _T = TypeVar("_T")
 STRUCTURED_MEDIA_TYPE = "application/json"
 TEXT_MEDIA_TYPE = "text/plain"
 _CAPABILITY = "content.read"
+WHOLE_OFFICE = ("docx", "pptx")
+"""The Office formats read whole into one representation; a workbook is read one sheet at a time."""
 _RECOGNIZE = "ocr.recognize"
 LAYOUT_IMPLEMENTATION = "pdf-layout"
 LAYOUT_RETRY_SECONDS = 600
@@ -266,6 +268,14 @@ def page_processing(processing: dict[str, Any], page: int, method: str) -> dict[
     return {**processing, "material_configuration": material}
 
 
+def sheet_processing(processing: dict[str, Any], name: str) -> dict[str, Any]:
+    """The processing record of one sheet's representation: its workbook's, with the sheet's name added."""
+    return {
+        **processing,
+        "material_configuration": [*processing["material_configuration"], {"name": "sheet", "value": name}],
+    }
+
+
 def _timestamp(seconds: float) -> str:
     return datetime.fromtimestamp(seconds, UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -297,7 +307,7 @@ class Derivations:
         self._clock = clock
         self._wall = wall
         self._locks: dict[tuple[Owner, str], tuple[asyncio.Lock, list[int]]] = {}
-        self._records: dict[str, dict[str, Any]] = {}
+        self._records: dict[tuple[str, str | None], dict[str, Any]] = {}
         self._layout_failures: dict[tuple[Owner, str, int], tuple[float, Issue]] = {}
         """Pages ``pdf-layout`` failed on, by owner, original digest and page: when, and the failure."""
         self._page_records: dict[tuple[str, str], dict[str, Any]] = {}
@@ -305,13 +315,21 @@ class Derivations:
         self._parsed: OrderedDict[tuple[str, str], tuple[Document, Representation, int]] = OrderedDict()
         """Recently used validated documents by instance and digest: a reuse reads and verifies the stored bytes,
         but does not validate and index them again."""
-        """The processing record each provider instance last reported, by instance: what a reuse looks up.
+        """The processing record each provider instance last reported, by instance and, for a processor that reads
+        Office content, the format it read: what a reuse looks up. A sheet's record is its workbook's, with the
+        sheet's name added (``sheet_processing``).
 
         Artifacts do not outlive the process, and neither do the parser versions a process loaded, so a record
         stays current for every artifact it could find."""
 
-    async def representation(self, invocation: Invocation, artifact_id: str, *, timeout: float) -> Derived | Issue:
-        """The stored representations of the original ``artifact_id`` stands for, deriving them on first use."""
+    async def representation(
+        self, invocation: Invocation, artifact_id: str, *, timeout: float, format: str | None = None
+    ) -> Derived | Issue:
+        """The stored representations of the original ``artifact_id`` stands for, deriving them on first use.
+
+        With ``format`` a DOCX or PPTX, the processors that read it are asked, and it is read as that format;
+        otherwise the processors that read text formats whole are.
+        """
         context = invocation.context
         original_id = self._store.original_of(context, artifact_id)
         if original_id is None:
@@ -322,7 +340,7 @@ class Derivations:
         waiting[0] += 1
         try:
             async with lock:
-                return await self._representation(invocation, original_id, timeout)
+                return await self._representation(invocation, original_id, timeout, format)
         finally:
             waiting[0] -= 1
             if waiting[0] == 0:
@@ -336,22 +354,31 @@ class Derivations:
             if any(self._declares_format(provider_id, _CAPABILITY, format) for format in FORMATS)
         ]
 
-    async def _representation(self, invocation: Invocation, original_id: str, timeout: float) -> Derived | Issue:
-        candidates = self._text_readers(self._providers.eligible("content", _CAPABILITY))
-        # Reuse never calls the provider, so a stored representation is answered while its instance is
-        # unavailable; with none eligible, any enabled instance that declares the capability may have made one.
-        reusable = candidates[:1] or self._text_readers(self._providers.declaring("content", _CAPABILITY))
+    async def _representation(
+        self, invocation: Invocation, original_id: str, timeout: float, format: str | None
+    ) -> Derived | Issue:
+        if format in WHOLE_OFFICE:
+            eligible, declaring = self.serving(_CAPABILITY, format)
+            candidates = list(eligible)
+            reusable = candidates[:1] or list(declaring)
+        else:
+            candidates = self._text_readers(self._providers.eligible("content", _CAPABILITY))
+            # Reuse never calls the provider, so a stored representation is answered while its instance is
+            # unavailable; with none eligible, any enabled instance that declares the capability may have made one.
+            reusable = candidates[:1] or self._text_readers(self._providers.declaring("content", _CAPABILITY))
         context = invocation.context
         for provider_id in reusable:
-            record = self._records.get(provider_id)
+            record = self._records.get((provider_id, format))
             if record is None:
                 continue
             structured = self._store.derived_of(context, original_id, "structured", record)
             if structured is not None:
                 return await self._reuse(invocation, original_id, structured, provider_id)
         if not candidates:
+            if format in WHOLE_OFFICE and not reusable:
+                return _issue("unsupported_capability", f"no configured content processor reads {format} content")
             return _issue("provider_unavailable", "no content processor is available", retryable=True)
-        return await self._derive(invocation, original_id, candidates[0], timeout)
+        return await self._derive(invocation, original_id, candidates[0], timeout, format)
 
     async def _reuse(
         self, invocation: Invocation, original_id: str, structured: dict[str, Any], provider_id: str
@@ -387,7 +414,7 @@ class Derivations:
         return self._derived(context, original_id, structured, text, document, representation)
 
     async def _derive(
-        self, invocation: Invocation, original_id: str, provider_id: str, timeout: float
+        self, invocation: Invocation, original_id: str, provider_id: str, timeout: float, format: str | None = None
     ) -> Derived | Issue:
         context = invocation.context
         described = self._store.describe(context, original_id)
@@ -405,6 +432,7 @@ class Derivations:
             media_type=found["media_type"],
             size_bytes=found["size_bytes"],
             sha256=found["sha256"],
+            format=format,  # type: ignore[arg-type]
         )
         async with RequestStaging(max_temp_bytes=int(limits["max_temp_bytes"])) as staging:
             answer = await self._ask(
@@ -414,11 +442,13 @@ class Derivations:
                 return answer
             raw, record = answer
         document = self._validated(raw, provider_id)
-        if document is None:
+        if document is None or (format is not None and document.format != format):
             _LOGGER.warning("provider %s: the structured representation does not validate", provider_id)
             return _issue("internal_error", "the content processor returned an invalid result", provider_id)
         processing = _processing(record, provider_id, self._wall())
-        self._records[provider_id] = {name: value for name, value in processing.items() if name != "performed_at"}
+        self._records[(provider_id, format)] = {
+            name: value for name, value in processing.items() if name != "performed_at"
+        }
         published = await self._store.publish_derived(
             invocation,
             original_id,
@@ -666,6 +696,80 @@ class Derivations:
             else:
                 answers.update(await self._derive_pages(invocation, original_id, eligible[0], missing, method, timeout))
         return [answers[page] for page in pages]
+
+    async def sheets(
+        self, invocation: Invocation, artifact_id: str, names: Sequence[str], *, timeout: float
+    ) -> list[Derived | Issue]:
+        """The stored representations of the named sheets of the XLSX ``artifact_id`` stands for, in the order
+        asked: each sheet stored is reused, and each other is derived by its own read."""
+        context = invocation.context
+        original_id = self._store.original_of(context, artifact_id)
+        if original_id is None:
+            issue = self._store.describe(context, artifact_id).issue
+            missing = issue if issue is not None else _issue("not_found", "no artifact with this URI is available")
+            return [missing for _ in names]
+        key = (owner_of(context), original_id)
+        lock, waiting = self._locks.setdefault(key, (asyncio.Lock(), [0]))
+        waiting[0] += 1
+        try:
+            async with lock:
+                return [await self._sheet(invocation, original_id, name, timeout) for name in names]
+        finally:
+            waiting[0] -= 1
+            if waiting[0] == 0:
+                del self._locks[key]
+
+    async def _sheet(self, invocation: Invocation, original_id: str, name: str, timeout: float) -> Derived | Issue:
+        context = invocation.context
+        eligible, declaring = self.serving(_CAPABILITY, "xlsx")
+        for provider_id in eligible[:1] or declaring:
+            record = self._records.get((provider_id, "xlsx"))
+            if record is None:
+                continue
+            stored = self._store.derived_of(context, original_id, "structured", sheet_processing(record, name))
+            if stored is not None:
+                return await self._reuse(invocation, original_id, stored, provider_id)
+        if not eligible:
+            if declaring:
+                return _issue("provider_unavailable", "no content processor reads XLSX sheets now", retryable=True)
+            return _issue("unsupported_capability", "no configured content processor reads xlsx content")
+        provider_id = eligible[0]
+        described = self._store.describe(context, original_id)
+        found = described.artifact
+        if found is None or found["availability"] != "available":
+            ended = described.issue if found is None else refusal_issue(found["availability"])
+            return ended or _issue("artifact_unavailable", "the original is no longer available")
+        limits = self._providers.limits(provider_id)
+        resource = pc.InputResource(
+            handle="original_" + secrets.token_urlsafe(8),
+            media_type=found["media_type"],
+            size_bytes=found["size_bytes"],
+            sha256=found["sha256"],
+            format="xlsx",
+        )
+        content = pc.ContentRequest(resource=resource, selection=pc.Selection(sheet=name))
+        async with RequestStaging(max_temp_bytes=int(limits["max_temp_bytes"])) as staging:
+            answer = await self._ask(invocation, original_id, provider_id, resource, staging, timeout, content)
+        if isinstance(answer, Issue):
+            return answer
+        raw, made = answer
+        document = self._validated(raw, provider_id)
+        processing = _processing(made, provider_id, self._wall())
+        material = processing["material_configuration"]
+        if (
+            document is None
+            or document.format != "xlsx"
+            or not material
+            or material[-1] != {"name": "sheet", "value": name}
+            or any(block.sheet not in (None, name) for block in document.blocks)
+        ):
+            _LOGGER.warning("provider %s: the sheet's structured representation does not validate", provider_id)
+            return _issue("internal_error", "the content processor returned an invalid result", provider_id)
+        self._records[(provider_id, "xlsx")] = {
+            **{field: value for field, value in processing.items() if field != "performed_at"},
+            "material_configuration": material[:-1],
+        }
+        return await self._publish_page(invocation, original_id, provider_id, document, processing)
 
     def _is_layout(self, provider_id: str) -> bool:
         description = self._providers.description(provider_id)
@@ -1143,18 +1247,22 @@ class Derivations:
         *,
         timeout: float,
         max_items: int | None = None,
+        format: str = "pdf",
     ) -> MadeImages | Issue:
-        """The images the first eligible PDF processor for ``capability`` makes of the original, read back from
-        staging after their digests are verified.
+        """The images the first eligible processor of ``format`` content for ``capability`` makes of the original,
+        read back from staging after their digests are verified.
 
         ``request`` builds the processor's request from the original's content request; ``max_items`` lowers the
-        instance's item limit for it. Nothing is published.
+        instance's item limit for it. A PDF's images are located by page; an Office file's by slide, sheet or the
+        whole document. Nothing is published.
         """
-        eligible, declaring = self.serving(capability, "pdf")
+        name = "PDF" if format == "pdf" else format
+        eligible, declaring = self.serving(capability, format)
         if not eligible:
             if declaring:
-                return _issue("provider_unavailable", "no content processor for PDF is available", retryable=True)
-            return _issue("unsupported_capability", f"no configured content processor offers {capability} for PDF")
+                return _issue("provider_unavailable", f"no content processor for {name} is available", retryable=True)
+            return _issue("unsupported_capability", f"no configured content processor offers {capability} for {name}")
+        located = ("page",) if format == "pdf" else ("slide", "sheet", "whole")
         provider_id = eligible[0]
         found = self._store.describe(invocation.context, original_id).artifact
         if found is None:
@@ -1164,7 +1272,7 @@ class Derivations:
             media_type=found["media_type"],
             size_bytes=found["size_bytes"],
             sha256=found["sha256"],
-            format="pdf",
+            format=format,  # type: ignore[arg-type]
         )
         try:
             provider = self._providers.provider(provider_id)
@@ -1203,7 +1311,7 @@ class Derivations:
             images: list[DerivedImage] = []
             for item in result.value.items:
                 staged = item.staged
-                if staged.media_type not in IMAGE_MEDIA_TYPES or item.locator.type != "page":
+                if staged.media_type not in IMAGE_MEDIA_TYPES or item.locator.type not in located:
                     return invalid
                 try:
                     staging.verify(staged)

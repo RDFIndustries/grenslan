@@ -205,7 +205,11 @@ class Inspection:
             return self._timeout_seconds
         return max(0.0, invocation.deadline - time.monotonic())
 
-    async def open(self, invocation: Invocation, *, uri_argument: str = "resource_uri") -> Opened | ToolOutcome:
+    async def open(
+        self, invocation: Invocation, *, uri_argument: str = "resource_uri", format: str | None = None
+    ) -> Opened | ToolOutcome:
+        """The original's stored representations, read as ``format`` when it is a DOCX or PPTX, with the token
+        the call continues and its bounds."""
         context = invocation.context
         arguments = invocation.arguments
         if not self.store.fetchable(context):
@@ -225,7 +229,9 @@ class Inspection:
                 or state.original_id != self.store.original_of(context, state.structured_id)
             ):
                 return failed(TOKEN_REFUSED)
-        derived = await self._derivations.representation(invocation, artifact_id, timeout=self.timeout(invocation))
+        derived = await self._derivations.representation(
+            invocation, artifact_id, timeout=self.timeout(invocation), format=format
+        )
         if isinstance(derived, Issue):
             return failed(derived)
         if state is not None and state.structured_id != derived.structured["artifact_id"]:
@@ -268,6 +274,35 @@ class Inspection:
         if state is None or state.original_id != original_id or state.structured_id != original_id:
             return TOKEN_REFUSED
         return state
+
+    def resume_sheets(self, invocation: Invocation, original_id: str) -> ContinuationState | Issue | None:
+        """The state a workbook call's continuation resumes, None without one, or the refusal of a token that does
+        not belong to this original and request. The caller checks the sheet it resumes inside is still the one
+        stored when the token was issued."""
+        token = invocation.arguments.get("continuation")
+        if token is None:
+            return None
+        state = self._continuations.resolve(
+            token, owner_of(invocation.context), invocation.tool, fingerprint(invocation.arguments)
+        )
+        if state is None or state.original_id != original_id:
+            return TOKEN_REFUSED
+        return state
+
+    def sheet_token(self, invocation: Invocation, original_id: str, structured_id: str, index: int, offset: int) -> str:
+        """A token resuming a workbook at the ``index``-th selected sheet, ``offset`` into its text or items of the
+        sheet representation ``structured_id``; the original's own ID when it resumes at a sheet's start."""
+        return self._continuations.issue(
+            ContinuationState(
+                owner=owner_of(invocation.context),
+                tool=invocation.tool,
+                fingerprint=fingerprint(invocation.arguments),
+                original_id=original_id,
+                structured_id=structured_id,
+                position=index,
+                chain_start=offset,
+            )
+        )
 
     def page_token(self, invocation: Invocation, original_id: str, index: int, offset: int) -> str:
         """A token resuming a paged document at the ``index``-th selected page, ``offset`` into its text or items."""

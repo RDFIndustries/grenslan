@@ -1,4 +1,4 @@
-"""``document_media``: the images embedded in a PDF's pages, each once, with where it is first drawn (TC-030).
+"""``document_media``: the images embedded in a PDF's pages or placed in an Office file, each once (TC-030).
 
 A selection names pages, or none for every page. Images are listed in page
 order, at most ``max_items`` (and the item limit of the processor) per call,
@@ -9,6 +9,12 @@ extracted; a ``resource_limit`` issue names the pages it is drawn on. Each
 extracted image is checked by a confined worker and published as a derived
 ``image`` artifact of the original naming its page and placement. Extraction
 neither runs embedded content nor fetches anything it refers to.
+
+An Office file's images are selected by slide for a PPTX and by sheet for an
+XLSX, and a DOCX's are all its images; each is located by the object that
+places it and its slide or sheet. One the processor could not extract (over
+``max_pixels``, or a metafile) is named in a ``resource_limit`` issue, and a
+picture linked from outside the file is listed in the coverage, never fetched.
 """
 
 from __future__ import annotations
@@ -27,9 +33,19 @@ from grenslan.service.recheck import recheck
 from grenslan.service.representations import Derivations
 from grenslan.service.web_inspect import capped
 
+_SELECTORS = {"pdf": "pages", "pptx": "slides", "xlsx": "sheet"}
+"""The one selector each format's images are selected by; a DOCX's images take none."""
+
 
 def _invalid(message: str) -> Issue:
     return Issue(IssueCode.INVALID_REQUEST, message, retryable=False)
+
+
+def _placed(locator: pc.Locator) -> str:
+    """Where an Office file places an image, in words."""
+    where = f"slide {locator.slide}" if locator.slide is not None else f"sheet {locator.sheet}" if locator.sheet else ""
+    name = locator.object or "an image"
+    return f"{name} on {where}" if where else name
 
 
 class DocumentMedia:
@@ -39,15 +55,24 @@ class DocumentMedia:
         self._core = core
         self._derivations = derivations
 
-    async def __call__(self, invocation: Invocation, original_id: str, capture: dict[str, Any]) -> ToolOutcome:
+    async def __call__(
+        self, invocation: Invocation, original_id: str, capture: dict[str, Any], format: str = "pdf"
+    ) -> ToolOutcome:
         arguments = invocation.arguments
         selection = arguments.get("selection") or {}
-        others = sorted(name for name in selection if name != "pages")
+        selector = _SELECTORS.get(format)
+        others = sorted(name for name in selection if name != selector)
         if others:
-            return failed(_invalid(f"embedded images are selected by pages, not {', '.join(others)}"))
+            by = f"by {selector}" if selector else "all together"
+            return failed(_invalid(f"the images of {format} content are selected {by}, not by {', '.join(others)}"))
         timeout = self._core.timeout(invocation)
         pages: tuple[int, ...] = ()
-        if selection.get("pages"):
+        chosen: pc.Selection | None = None
+        if format == "pptx" and selection.get("slides"):
+            chosen = pc.Selection(slides=tuple(sorted({int(slide) for slide in selection["slides"]})))
+        elif format == "xlsx" and "sheet" in selection:
+            chosen = pc.Selection(sheet=str(selection["sheet"]))
+        if format == "pdf" and selection.get("pages"):
             inspected = await self._derivations.inspect(invocation, original_id, "pdf", timeout=timeout)
             if isinstance(inspected, Issue):
                 return failed(inspected)
@@ -60,10 +85,10 @@ class DocumentMedia:
         if isinstance(state, Issue):
             return failed(state)
         start = 0 if state is None else state.position
-        eligible, declaring = self._derivations.serving("content.media", "pdf")
+        eligible, declaring = self._derivations.serving("content.media", format)
         provider = next(iter(eligible or declaring), None)
         if provider is None:
-            message = "no configured content processor extracts images from PDF"
+            message = f"no configured content processor extracts images from {'PDF' if format == 'pdf' else format}"
             return failed(Issue(IssueCode.UNSUPPORTED_CAPABILITY, message, retryable=False))
         instance = self._core.instance_limits(provider)
         limit, _, max_items = self._core.bounds(invocation, provider)
@@ -74,7 +99,8 @@ class DocumentMedia:
             wanted = bound
             issues.append(capped("max_items", bound, "the processing item limit"))
         media_types = tuple(arguments.get("media_types", ()))
-        chosen = pc.Selection(pages=pages) if pages else None
+        if pages:
+            chosen = pc.Selection(pages=pages)
 
         def request(content: pc.ContentRequest) -> pc.MediaRequest:
             return pc.MediaRequest(
@@ -83,14 +109,18 @@ class DocumentMedia:
             )
 
         made = await self._derivations.images(
-            invocation, original_id, "content.media", request, timeout=timeout, max_items=wanted
+            invocation, original_id, "content.media", request, timeout=timeout, max_items=wanted, format=format
         )
         if isinstance(made, Issue):
             return failed(made)
-        if made.coverage.omitted:
+        if made.coverage.omitted and format == "pdf":
             where = sorted({locator.page for locator in made.coverage.omitted if locator.page is not None})
             message = "images larger than max_pixels were not extracted, on pages " + ", ".join(map(str, where))
             issues.append(Issue(IssueCode.RESOURCE_LIMIT, message, retryable=False))
+        elif made.coverage.omitted:
+            placed = sorted({_placed(locator) for locator in made.coverage.omitted})
+            message = "images larger than max_pixels, or not raster images, were not extracted: " + "; ".join(placed)
+            issues.append(Issue(IssueCode.RESOURCE_LIMIT, message[:1000], retryable=False))
         checked = await recheck(
             made.images,
             memory_bytes=int(instance["max_memory_bytes"]),
@@ -127,8 +157,13 @@ class DocumentMedia:
             "inspected": [entry["locator"] for entry in media],
             "omitted": [locator_wire(locator) for locator in made.coverage.omitted],
         }
+        notes = []
         if following is not None:
-            coverage["description"] = "More embedded images follow; continue to list them."
+            notes.append("More embedded images follow; continue to list them.")
+        if format != "pdf" and made.coverage.description:
+            notes.append(made.coverage.description)
+        if notes:
+            coverage["description"] = " ".join(notes)
         result: dict[str, Any] = {"capture": capture, "media": media, "coverage": coverage}
         if following is not None:
             result["omitted"] = True

@@ -10,7 +10,9 @@ The format is what the confined worker detects in the original's bytes, the
 same detection as an upload's, with the reported media type choosing among the
 text formats that content cannot tell apart. Text formats are answered from the
 original's stored representations; a binary format only by a content processor
-that inspects it.
+that inspects it. A DOCX or PPTX is read whole into stored representations and
+answered as the text formats are; a workbook is answered sheet by sheet
+(``document_sheets``), and a PDF page by page (``document_pages``).
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.document_media import DocumentMedia
 from grenslan.service.document_pages import PagedDocuments
 from grenslan.service.document_render import DocumentRenderer
+from grenslan.service.document_sheets import SheetDocuments
 from grenslan.service.documents import (
     NOT_FOUND,
     NOT_RECEIVED,
@@ -62,7 +65,7 @@ from grenslan.service.documents import (
     output_size,
     table_wire,
 )
-from grenslan.service.representations import Derivations
+from grenslan.service.representations import WHOLE_OFFICE, Derivations
 from grenslan.service.uploads import FORMAT_FROM_LABEL, MEDIA_TYPES, Uploads
 from grenslan.service.web_inspect import (
     DEFAULT_CONTEXT_CHARS,
@@ -387,6 +390,8 @@ def _coverage(
         NOTHING if not scope.blocks else None,
         TRUNCATED if document.truncated else None,
         mismatch(document, media_type),
+        *document.notes,
+        *scope.skipped,
     )
     if description := " ".join(note for note in notes if note):
         wire["description"] = description
@@ -434,6 +439,7 @@ class _DocumentTool:
         self._derivations = derivations
         self._uploads = uploads
         self._paged = PagedDocuments(core, derivations)
+        self._sheets = SheetDocuments(core, derivations)
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
         return ()
@@ -473,9 +479,10 @@ class _DocumentTool:
             binary = None if detected in FORMATS else detected
         return _Target(original_id, described.artifact, capture, binary)
 
-    async def _opened(self, invocation: Invocation) -> tuple[Opened, Scope] | ToolOutcome:
-        """The original's stored representations and the scope the call's selection names in them."""
-        opened = await self._core.open(invocation, uri_argument="artifact_uri")
+    async def _opened(self, invocation: Invocation, format: str | None = None) -> tuple[Opened, Scope] | ToolOutcome:
+        """The original's stored representations, read as ``format`` when it is a DOCX or PPTX, and the scope the
+        call's selection names in them."""
+        opened = await self._core.open(invocation, uri_argument="artifact_uri", format=format)
         if isinstance(opened, ToolOutcome):
             return opened
         representation = opened.derived.representation
@@ -594,8 +601,8 @@ class DocumentReadHandler(_DocumentTool):
 
     ``text`` and ``structured`` return the same passages; ``structured`` also references the stored structured
     representation. The ``image`` and ``html`` representations and interpretation are not available. PDF is read
-    page by page, by ``auto``, ``native`` or ``ocr``; other formats by ``auto`` or ``native``, and other binary
-    formats only as their original.
+    page by page, by ``auto``, ``native`` or ``ocr``; a workbook sheet by sheet; other formats by ``auto`` or
+    ``native``, and binary formats no processor reads only as their original.
     """
 
     async def __call__(self, invocation: Invocation) -> ToolOutcome:
@@ -626,11 +633,15 @@ class DocumentReadHandler(_DocumentTool):
             return await self._paged.read(
                 invocation, target.original_id, target.capture, structured=wanted_representation == "structured"
             )
-        if target.binary is not None:
+        if target.binary == "xlsx" and wanted_representation in ("text", "structured"):
+            return await self._sheets.read(
+                invocation, target.original_id, target.capture, structured=wanted_representation == "structured"
+            )
+        if target.binary is not None and target.binary not in WHOLE_OFFICE:
             return failed(
                 _unsupported(f"no configured content processor reads {target.binary} {wanted_representation}")
             )
-        answer = await self._opened(invocation)
+        answer = await self._opened(invocation, target.binary)
         if isinstance(answer, ToolOutcome):
             return answer
         opened, selected = answer
@@ -732,6 +743,13 @@ class DocumentRenderHandler(_DocumentTool):
         target = await self._target(invocation)
         if isinstance(target, ToolOutcome):
             return target
+        if target.binary in OFFICE_FORMATS:
+            return failed(
+                _unsupported(
+                    f"no configured content processor renders {target.binary} content; read it, or deliver the "
+                    "original with document_read representation original"
+                )
+            )
         if target.binary != "pdf":
             format = target.binary or reported_format(str(target.original["media_type"])) or "this"
             return failed(_unsupported(f"no configured content processor renders {format} content"))
@@ -745,6 +763,10 @@ class DocumentMediaHandler(_DocumentTool):
         target = await self._target(invocation)
         if isinstance(target, ToolOutcome):
             return target
+        if target.binary in OFFICE_FORMATS:
+            return await DocumentMedia(self._core, self._derivations)(
+                invocation, target.original_id, target.capture, target.binary
+            )
         if target.binary != "pdf":
             format = target.binary or reported_format(str(target.original["media_type"])) or "this"
             return failed(_unsupported(f"no configured content processor extracts images from {format} content"))
@@ -770,9 +792,11 @@ class DocumentFindHandler(_DocumentTool):
             return failed(issue)
         if target.binary == "pdf":
             return await self._paged.find(invocation, target.original_id, target.capture)
-        if target.binary is not None:
+        if target.binary == "xlsx":
+            return await self._sheets.find(invocation, target.original_id, target.capture)
+        if target.binary is not None and target.binary not in WHOLE_OFFICE:
             return failed(_unsupported(f"no configured content processor searches {target.binary} content yet"))
-        answer = await self._opened(invocation)
+        answer = await self._opened(invocation, target.binary)
         if isinstance(answer, ToolOutcome):
             return answer
         opened, selected = answer
@@ -850,8 +874,8 @@ class DocumentTablesHandler(_DocumentTool):
     """``document_tables``: the tables of a selection as typed cells, continued by cell (TC-029).
 
     ``max_items`` bounds the cells of one page, never more than the processing item limit. A table is in a
-    selection when its first row is; a CSV or TSV selection of records keeps the header row. Only HTML, XHTML,
-    Markdown, CSV and TSV have tables; other formats are unsupported.
+    selection when its first row is; a CSV or TSV selection of records keeps the header row. HTML, XHTML,
+    Markdown, CSV, TSV, PDF and the Office formats have tables; other formats are unsupported.
     """
 
     async def __call__(self, invocation: Invocation) -> ToolOutcome:
@@ -863,11 +887,13 @@ class DocumentTablesHandler(_DocumentTool):
             return failed(issue)
         if target.binary == "pdf":
             return await self._paged.tables(invocation, target.original_id, target.capture)
-        if target.binary is not None:
+        if target.binary == "xlsx":
+            return await self._sheets.tables(invocation, target.original_id, target.capture)
+        if target.binary is not None and target.binary not in WHOLE_OFFICE:
             return failed(
                 _unsupported(f"no configured content processor extracts tables from {target.binary} content yet")
             )
-        answer = await self._opened(invocation)
+        answer = await self._opened(invocation, target.binary)
         if isinstance(answer, ToolOutcome):
             return answer
         opened, scope = answer
