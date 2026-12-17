@@ -135,6 +135,11 @@ def _environment(python_path: Sequence[str]) -> dict[str, str]:
         "HOME": "/nonexistent",
         "TMPDIR": "/tmp",  # noqa: S108 - the worker's own private in-memory /tmp
         "PYTHONDONTWRITEBYTECODE": "1",
+        # A worker answers one request on one thread. A numeric library a parser imports (openpyxl imports numpy
+        # when it is installed) would otherwise size a thread pool to the host's cores, and its buffers alone can
+        # pass the worker's data limit.
+        "OPENBLAS_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
     }
     if python_path:
         environment["PYTHONPATH"] = os.pathsep.join(python_path)
