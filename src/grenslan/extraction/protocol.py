@@ -22,7 +22,7 @@ import struct
 from collections.abc import Mapping, Sequence
 from typing import BinaryIO, Literal
 
-PROTOCOL_VERSION = 7
+PROTOCOL_VERSION = 8
 METADATA_CHARS = 2048
 COLUMN_CHARS = 1024
 LINK_TEXT_CHARS = 1024
@@ -35,6 +35,8 @@ FAILURE_CODES = ("malformed", "unsupported", "limit", "invalid")
 FORMATS = ("html", "xhtml", "text", "markdown", "json", "xml", "csv", "tsv")
 PAGED_FORMATS = ("pdf",)
 """Binary formats a ``parse`` reads into page documents: each block names its page and region."""
+OFFICE_FORMATS = ("docx", "xlsx", "pptx")
+"""Office formats a ``parse`` reads: DOCX and PPTX whole, an XLSX one sheet at a time."""
 IMAGE_FORMATS = ("png", "jpeg", "webp", "tiff", "gif", "svg")
 """The image formats a worker reply names: an SVG's text, or the text recognized in an image."""
 MAX_NOTES = 8
@@ -76,7 +78,20 @@ BLOCK_KINDS = (
     "attribute",
     "header",
     "record",
+    "cell",
 )
+VALUE_TYPES = ("text", "number", "boolean", "date", "error")
+"""What a spreadsheet cell's stored value is; a cell that stores none has no type."""
+FORMULA_CHARS = 8192
+CELL_REFERENCE = re.compile(r"^[A-Z]{1,3}[1-9][0-9]{0,6}$")
+"""A single cell's A1 reference: column letters, then a row number."""
+CELL_RANGE = re.compile(r"^[A-Z]{1,3}[1-9][0-9]{0,6}(:[A-Z]{1,3}[1-9][0-9]{0,6})?$")
+"""A cell or a rectangle of cells in A1 form, such as ``B2`` or ``B2:D9``."""
+DOCUMENT_PARTS = ("header", "footer", "footnote", "endnote")
+"""The parts of a word-processing document read after its body, each as its own section."""
+SHEET_NAME_CHARS = 31
+"""The longest sheet name a spreadsheet application allows."""
+OBJECT_CHARS = 512
 NODE_TYPES = ("object", "array", "element")
 
 _HEADER = struct.Struct(">I")

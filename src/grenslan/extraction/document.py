@@ -19,12 +19,14 @@ from collections.abc import Iterable
 
 from grenslan.extraction.protocol import (
     COLUMN_CHARS,
+    FORMULA_CHARS,
     LINK_TEXT_CHARS,
     MAX_BLOCK_CHARS,
     MAX_BLOCKS,
     MAX_TABLE_EXTENT,
     MESSAGE_CHARS,
     METADATA_CHARS,
+    OBJECT_CHARS,
     PATH_CHARS,
     PROTOCOL_VERSION,
 )
@@ -124,6 +126,10 @@ class DocumentBuilder:
         source: str = "native",
         confidence: float | None = None,
         uncertain: bool = False,
+        slide: int | None = None,
+        shape: str | None = None,
+        part: str | None = None,
+        hidden: bool = False,
     ) -> bool:
         """Add a block; False once the reply is full. Text that is only whitespace adds nothing.
 
@@ -160,12 +166,91 @@ class DocumentBuilder:
                 block["confidence"] = confidence
             if uncertain or source != "native":
                 block["uncertain"] = True
+            if slide is not None:
+                block["slide"] = slide
+            if shape is not None:
+                block["object"] = self._cut(shape, OBJECT_CHARS) or "object"
+            if part is not None:
+                block["part"] = part
+            if hidden:
+                block["hidden"] = True
             if len(self._blocks) >= MAX_BLOCKS or not self._spend(block):
                 self.truncated = True
                 self._full = True
                 return False
             self._blocks.append(block)
         return True
+
+    def cell_block(
+        self,
+        sheet: str,
+        cell: str,
+        text: str,
+        *,
+        value_type: str | None,
+        formula: str | None,
+        cached: bool,
+        hidden: bool = False,
+    ) -> bool:
+        """Add a spreadsheet cell's block; False once the reply is full.
+
+        Unlike ``add``, a cell with no text is added: a formula whose file stores no value is still a cell. Text
+        longer than a block holds is cut.
+        """
+        text = CONTROL.sub(" ", text)
+        if len(text) > MAX_BLOCK_CHARS:
+            self.truncated = True
+            text = text[:MAX_BLOCK_CHARS]
+        block: dict[str, object] = {"kind": "cell", "text": text, "sheet": sheet, "cell": cell, "cached": cached}
+        if value_type is not None:
+            block["value_type"] = value_type
+        if formula:
+            formula = CONTROL.sub(" ", formula)
+            if len(formula) > FORMULA_CHARS:
+                self.truncated = True
+                formula = formula[:FORMULA_CHARS]
+            block["formula"] = formula
+        if hidden:
+            block["hidden"] = True
+        if len(self._blocks) >= MAX_BLOCKS or not self._spend(block):
+            self.truncated = True
+            self._full = True
+            return False
+        self._blocks.append(block)
+        return True
+
+    def sheet_table(
+        self, block: int, title: str, origin: tuple[int, int], rows: int, columns: int, merges: list[str]
+    ) -> None:
+        """A sheet's table: its cells are the ``cell`` blocks from block ``block`` (one-based) on.
+
+        ``origin`` is the sheet row and column of its top-left cell. Merges past ``max_items`` are left out, and the
+        listing is marked cut.
+        """
+        if not 0 < block <= len(self._blocks) or rows < 1 or columns < 1:
+            return
+        if rows > MAX_TABLE_EXTENT or columns > MAX_TABLE_EXTENT:
+            self.truncated = True
+            return
+        if len(merges) > self._max_items:
+            merges = merges[: self._max_items]
+            self.listing_truncated = True
+        table: dict[str, object] = {
+            "block": block,
+            "rows": rows,
+            "columns": columns,
+            "complete": True,
+            "records": False,
+            "uncertain_rows": [],
+            "cells": [],
+            "sheet": True,
+            "origin": list(origin),
+            "merges": merges,
+        }
+        if title := self._cut(title, METADATA_CHARS):
+            table["title"] = title
+        if self._spend(table):
+            self._tables.append(table)
 
     def page_failure(self, page: int, code: str, message: str) -> None:
         """A requested page that was not read: the reply still carries the pages that were."""

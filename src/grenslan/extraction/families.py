@@ -386,8 +386,17 @@ _WORKER_METHODS = {"native": "native"}
 DEFAULT_RENDER_DPI = 150
 
 
+def _page_locator(image: PlacedImage) -> Locator:
+    """Where a PDF's image is drawn: its page and its box on that page in points."""
+    # The provider checked both when it accepted the reply.
+    assert image.page is not None  # noqa: S101
+    assert image.region is not None  # noqa: S101
+    return Locator(type="page", page=image.page, region=Region("points", *image.region))
+
+
 def media_processing(image: PlacedImage) -> Processing:
     """How an embedded image was extracted: the extractor's versions, then the page and placement."""
+    assert image.region is not None  # noqa: S101 - a PDF's images are placed on pages
     x, y, width, height = image.region
     return Processing(
         method="media",
@@ -678,7 +687,11 @@ class PdfProvider(InspectingProvider):
         reply = await self._run(content, context, images=True, operation="media", fields=fields)
         if isinstance(reply, ProviderResult):
             return reply
-        if not isinstance(reply, Media) or len(reply.images) != len(reply.attachments):
+        if (
+            not isinstance(reply, Media)
+            or len(reply.images) != len(reply.attachments)
+            or any(image.page is None or image.region is None for image in (*reply.images, *reply.oversized))
+        ):
             return failed("failed", "extraction_failed", "the extractor answered with something other than images")
         items = []
         for image, attachment in zip(reply.images, reply.attachments, strict=True):
@@ -686,12 +699,10 @@ class PdfProvider(InspectingProvider):
                 staged = await context.resources.stage(_once(attachment.data), attachment.media_type)
             except Exception as error:  # noqa: BLE001 - any failure of the request's own staging is a result
                 return failed("failed", "resource_limit", f"an image could not be staged ({type(error).__name__})")
-            locator = Locator(type="page", page=image.page, region=Region("points", *image.region))
+            locator = _page_locator(image)
             processing = media_processing(image)
             items.append(Derived(staged, locator, processing, (content.resource,), image.name))
-        oversized = tuple(
-            Locator(type="page", page=image.page, region=Region("points", *image.region)) for image in reply.oversized
-        )
+        oversized = tuple(_page_locator(image) for image in reply.oversized)
         coverage = Coverage(
             complete=not oversized,
             inspected=tuple(item.locator for item in items),

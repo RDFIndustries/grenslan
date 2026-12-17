@@ -27,10 +27,14 @@ from grenslan.extraction.protocol import (
     BINARY_FORMATS,
     BLOCK_KINDS,
     BLOCK_SOURCES,
+    CELL_RANGE,
+    CELL_REFERENCE,
     COLUMN_CHARS,
     COUNTS,
+    DOCUMENT_PARTS,
     FAILURE_CODES,
     FORMATS,
+    FORMULA_CHARS,
     IMAGE_FORMATS,
     LINK_TEXT_CHARS,
     MAX_ATTACHMENTS,
@@ -46,11 +50,15 @@ from grenslan.extraction.protocol import (
     METADATA_VALUE_CHARS,
     NAME_CHARS,
     NODE_TYPES,
+    OBJECT_CHARS,
+    OFFICE_FORMATS,
     ORIENTATION_NAMES,
     PAGED_FORMATS,
     PATH_CHARS,
     PROTOCOL_VERSION,
+    SHEET_NAME_CHARS,
     UNSAFE_TEXT,
+    VALUE_TYPES,
     FailureCode,
     ProtocolViolation,
     split_reply,
@@ -64,6 +72,8 @@ MAX_DEPTH = 3
 _DEEPER = {"image": 1, "blocks": 1, "tables": 3, "attachments": 1, "oversized": 1}
 _UNSAFE = UNSAFE_TEXT
 _PATH_KINDS = frozenset({"value", "element", "attribute"})
+_CELL_FIELDS = ("cell", "value_type", "formula", "cached")
+_OFFICE_FIELDS = ("sheet", "cell", "slide", "object", "part", "value_type", "formula", "cached")
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +98,24 @@ class Block:
     """A measured certainty, 0 to 1, by the method ``CONFIDENCE_METHODS`` names."""
     uncertain: bool = False
     """Whether the text's characters may not be the source's own (TC-051)."""
+    sheet: str | None = None
+    """The spreadsheet sheet a ``cell`` block is in."""
+    cell: str | None = None
+    """A ``cell`` block's A1 reference in its sheet."""
+    slide: int | None = None
+    """The one-based slide the block is on, for a presentation."""
+    object: str | None = None
+    """The slide object or drawing the block comes from: its name and id, or ``notes`` for speaker notes."""
+    part: str | None = None
+    """For a word-processing document, the part read after the body that holds the block (``DOCUMENT_PARTS``)."""
+    hidden: bool = False
+    """Whether the block is on a hidden slide or sheet: the service leaves it out unless it is named."""
+    value_type: str | None = None
+    """A ``cell`` block's stored value's type (``VALUE_TYPES``); None when the cell stores no value."""
+    formula: str | None = None
+    """A ``cell`` block's formula as written, never evaluated."""
+    cached: bool | None = None
+    """Whether a ``cell`` block's file stores a value for it; the text is that value, or empty."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +168,12 @@ class DocTable:
     uncertain_rows: tuple[int, ...] = ()
     complete: bool = True
     """False when cells or uncertain rows stopped at the item limit; nothing after the last listed is described."""
+    sheet: bool = False
+    """A spreadsheet sheet's table, listing no cells: its cells are the ``cell`` blocks from ``block`` on."""
+    origin: tuple[int, int] = (1, 1)
+    """The sheet row and column of a sheet table's top-left cell."""
+    merges: tuple[str, ...] = ()
+    """A sheet table's merged ranges in A1 form, each spanning from its top-left cell."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,6 +262,8 @@ class Inspected:
     """Whether the page facts or outline stopped at the item limit."""
     svg: dict[str, object] | None = None
     """For an SVG, whether stylesheets shape it (``styled``) and how many external references it makes."""
+    office: dict[str, object] | None = None
+    """For an Office file, its structure (sections, sheets, slides, named ranges, tables) and inert content."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,11 +296,15 @@ class Transformed:
 
 @dataclass(frozen=True, slots=True)
 class PlacedImage:
-    """An embedded image: the page it is first drawn on, where on that page in points, and the PDF's own name."""
+    """An embedded image: a PDF's, by the page it is first drawn on, where on that page in points, and the PDF's own
+    name; an Office file's, by the object that places it and the sheet or slide that object is on."""
 
-    page: int
-    region: tuple[float, float, float, float]
+    page: int | None
+    region: tuple[float, float, float, float] | None
     name: str | None = None
+    sheet: str | None = None
+    slide: int | None = None
+    object: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -319,7 +359,7 @@ _OK: dict[str, Any] = _closed(
     {
         "protocol": {"const": PROTOCOL_VERSION},
         "status": {"const": "ok"},
-        "format": {"enum": [*FORMATS, *PAGED_FORMATS, *IMAGE_FORMATS]},
+        "format": {"enum": [*FORMATS, *PAGED_FORMATS, *IMAGE_FORMATS, *OFFICE_FORMATS]},
         "page": _PAGE,
         "metadata": _closed({name: _text(METADATA_CHARS) for name in METADATA_FIELDS}, []),
         "notes": {"type": "array", "maxItems": MAX_NOTES, "items": {**_text(MESSAGE_CHARS), "minLength": 1}},
@@ -337,6 +377,15 @@ _OK: dict[str, Any] = _closed(
                     "source": {"enum": list(BLOCK_SOURCES)},
                     "confidence": {"type": "number", "minimum": 0, "maximum": 1},
                     "uncertain": {"type": "boolean"},
+                    "sheet": {**_text(SHEET_NAME_CHARS), "minLength": 1},
+                    "cell": {"type": "string", "pattern": CELL_REFERENCE.pattern},
+                    "slide": _PAGE,
+                    "object": {**_text(OBJECT_CHARS), "minLength": 1},
+                    "part": {"enum": list(DOCUMENT_PARTS)},
+                    "hidden": {"type": "boolean"},
+                    "value_type": {"enum": list(VALUE_TYPES)},
+                    "formula": {**_text(FORMULA_CHARS), "minLength": 1},
+                    "cached": {"type": "boolean"},
                 },
                 ["kind", "text"],
             ),
@@ -375,6 +424,14 @@ _OK: dict[str, Any] = _closed(
                     "complete": {"type": "boolean"},
                     "records": {"type": "boolean"},
                     "uncertain_rows": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+                    "sheet": {"type": "boolean"},
+                    "origin": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "items": {"type": "integer", "minimum": 1, "maximum": MAX_TABLE_EXTENT},
+                    },
+                    "merges": {"type": "array", "items": {"type": "string", "pattern": CELL_RANGE.pattern}},
                     "cells": {
                         "type": "array",
                         "items": _closed(
@@ -598,7 +655,24 @@ _TRANSFORMED: dict[str, Any] = _closed(
     },
     ["protocol", "status", "operation", "attachments"],
 )
-_PLACED = {"page": _PAGE, "region": _REGION, "label": {**_text(NAME_CHARS), "minLength": 1}}
+_PLACED = {
+    "page": _PAGE,
+    "region": _REGION,
+    "label": {**_text(NAME_CHARS), "minLength": 1},
+    "sheet": {**_text(SHEET_NAME_CHARS), "minLength": 1},
+    "slide": _PAGE,
+    "object": {**_text(OBJECT_CHARS), "minLength": 1},
+}
+# A PDF's image is placed on a page; an Office file's by the object that holds it.
+_PLACEMENT = {
+    "oneOf": [
+        {
+            "required": ["page", "region"],
+            "not": {"anyOf": [{"required": [name]} for name in ("sheet", "slide", "object")]},
+        },
+        {"required": ["object"], "not": {"anyOf": [{"required": [name]} for name in ("page", "region")]}},
+    ]
+}
 _MEDIA: dict[str, Any] = _closed(
     {
         "protocol": {"const": PROTOCOL_VERSION},
@@ -607,9 +681,9 @@ _MEDIA: dict[str, Any] = _closed(
         "attachments": {
             "type": "array",
             "maxItems": MAX_ATTACHMENTS,
-            "items": _closed({**_ATTACHMENT, **_PLACED}, ["name", "media_type", "size", "page", "region"]),
+            "items": {**_closed({**_ATTACHMENT, **_PLACED}, ["name", "media_type", "size"]), **_PLACEMENT},
         },
-        "oversized": {"type": "array", "maxItems": MAX_ATTACHMENTS, "items": _closed(_PLACED, ["page", "region"])},
+        "oversized": {"type": "array", "maxItems": MAX_ATTACHMENTS, "items": {**_closed(_PLACED, []), **_PLACEMENT}},
         "following": {"type": ["integer", "null"], "minimum": 0, "maximum": 1 << 31},
     },
     ["protocol", "status", "operation", "attachments", "oversized", "following"],
@@ -728,12 +802,19 @@ def _too_many_items(value: object, max_items: int) -> bool:
     return cells > max_items
 
 
-def _table_problem(tables: list[dict[str, Any]], blocks: int) -> str | None:
+def _table_problem(tables: list[dict[str, Any]], block_list: list[dict[str, Any]]) -> str | None:
     """Why a table is inconsistent, if one is: a missing first block, or a cell or row outside its extent."""
+    blocks = len(block_list)
     for table in tables:
         rows, columns = table["rows"], table["columns"]
         if table["block"] > blocks:
             return "a table names a block the reply does not have"
+        if table.get("sheet") and (table["cells"] or table["records"]):
+            return "a sheet table lists cells"
+        if table.get("sheet") and block_list[table["block"] - 1]["kind"] != "cell":
+            return "a sheet table does not start at a cell"
+        if ("origin" in table or "merges" in table) and not table.get("sheet"):
+            return "an origin or merges are on a table that is not a sheet's"
         if table["records"] and table["cells"]:
             return "a records table lists cells"
         if any(row > rows for row in table["uncertain_rows"]):
@@ -757,6 +838,13 @@ def _block_problem(blocks: list[dict[str, Any]], links: list[dict[str, Any]]) ->
             return "a value, element or attribute block has no path"
         if ("record" in item) != (kind == "record"):
             return "a record number is missing or on a block that is not a record"
+        if kind == "cell":
+            if "sheet" not in item or "cell" not in item or "cached" not in item:
+                return "a cell block lacks its sheet, reference or stored state"
+        elif any(name in item for name in _CELL_FIELDS):
+            return "a cell's fields are on a block that is not a cell"
+        if "slide" in item and "sheet" in item:
+            return "a block is on both a slide and a sheet"
         if kind == "record":
             if item["record"] <= last_record:
                 return "record numbers do not increase"
@@ -803,6 +891,11 @@ def document_bytes(document: Document) -> bytes:
             item["confidence"] = block.confidence
         if block.uncertain:
             item["uncertain"] = True
+        for name in _OFFICE_FIELDS:
+            if (field := getattr(block, name)) is not None:
+                item[name] = field
+        if block.hidden:
+            item["hidden"] = True
         blocks.append(item)
     value = {
         "protocol": PROTOCOL_VERSION,
@@ -841,6 +934,10 @@ def _table_value(table: DocTable) -> dict[str, object]:
     }
     if table.title is not None:
         value["title"] = table.title
+    if table.sheet:
+        value["sheet"] = True
+        value["origin"] = list(table.origin)
+        value["merges"] = list(table.merges)
     return value
 
 
@@ -878,6 +975,15 @@ def _block(item: dict[str, Any]) -> Block:
         source=item.get("source", "native"),
         confidence=item.get("confidence"),
         uncertain=item.get("uncertain", False),
+        sheet=item.get("sheet"),
+        cell=item.get("cell"),
+        slide=item.get("slide"),
+        object=item.get("object"),
+        part=item.get("part"),
+        hidden=item.get("hidden", False),
+        value_type=item.get("value_type"),
+        formula=item.get("formula"),
+        cached=item.get("cached"),
     )
 
 
@@ -949,7 +1055,15 @@ def _checked(raw: bytes, max_items: int) -> tuple[Reply, Any]:
     if value.get("operation") == "media":
 
         def placed(item: dict[str, Any]) -> PlacedImage:
-            return PlacedImage(item["page"], cast(Any, tuple(item["region"])), item.get("label"))
+            region = cast(Any, tuple(item["region"])) if "region" in item else None
+            return PlacedImage(
+                item.get("page"),
+                region,
+                item.get("label"),
+                sheet=item.get("sheet"),
+                slide=item.get("slide"),
+                object=item.get("object"),
+            )
 
         return Media(
             tuple(placed(item) for item in value["attachments"]),
@@ -976,11 +1090,12 @@ def _checked(raw: bytes, max_items: int) -> tuple[Reply, Any]:
             outline=tuple(OutlineEntry(**item) for item in value.get("outline", ())),
             listing_truncated=value.get("listing_truncated", False),
             svg=dict(value["svg"]) if "svg" in value else None,
+            office=dict(value["office"]) if "office" in value else None,
         )
         return inspected, value
     if problem := _block_problem(value["blocks"], value["links"]):
         raise ProtocolViolation(f"the reply's blocks are inconsistent: {problem}")
-    if problem := _table_problem(value["tables"], len(value["blocks"])):
+    if problem := _table_problem(value["tables"], value["blocks"]):
         raise ProtocolViolation(f"the reply's tables are inconsistent: {problem}")
     document = Document(
         format=value["format"],
@@ -1001,6 +1116,9 @@ def _checked(raw: bytes, max_items: int) -> tuple[Reply, Any]:
                 records=item["records"],
                 uncertain_rows=tuple(item["uncertain_rows"]),
                 complete=item["complete"],
+                sheet=item.get("sheet", False),
+                origin=cast(Any, tuple(item.get("origin", (1, 1)))),
+                merges=tuple(item.get("merges", ())),
             )
             for item in value["tables"]
         ),
