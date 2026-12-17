@@ -41,11 +41,11 @@ The third milestone (PRP-003, extraction) is implemented and its gates pass ([`E
 The fourth milestone (PRP-004, documents, images and OCR) is in progress. So far it adds:
 
 - uploads over REST, owned by the context that uploaded them;
-- `document_open`, `document_inspect`, `document_read`, `document_find` and `document_tables` for the text formats and PDF, and `document_render` and `document_media` for PDF pages, regions and embedded images;
+- `document_open`, `document_inspect`, `document_read`, `document_find` and `document_tables` for the text formats, PDF, DOCX, XLSX and PPTX, `document_render` for PDF pages and regions, and `document_media` for the images in PDF and Office files;
 - PDF reading page by page, so long publications are read in bounded windows with continuations. Scanned pages are recognized by Tesseract OCR, and an optional layout provider (Docling's layout and table models) gives reading order, headings and table cells. Uncertain text, such as OCR output, is marked as uncertain;
 - `image_open`, `image_inspect`, `image_transform` and `image_ocr` for PNG, JPEG, WebP, TIFF, GIF and SVG: inspection with embedded metadata, crops, resizes, thumbnails, rotations and conversions that keep that metadata, and OCR frame by frame. SVG is drawn by MuPDF, which does not apply stylesheets; answers say when that applies.
 
-Office documents are next.
+- DOCX, XLSX and PPTX read as stored with python-docx, openpyxl and python-pptx: sections, headers and notes, sheets read one at a time with formulas and their stored values, and slides with their objects. Office files are not rendered; [`docs/guides/OFFICE-RENDERING.md`](docs/guides/OFFICE-RENDERING.md) describes converting them to PDF outside Grenslan.
 
 That makes 30 of the contract's 33 tools. The other 3 are not implemented yet: citation and verification (`citation_get`, `source_verify`, `quotation_verify`). Grenslan reports them as unsupported. The release image contains no browser: rendering and the browser session tools need the local browser image described under [Trying it](#trying-it). [`FOUNDATION-HANDOFF.md`](docs/implementation/FOUNDATION-HANDOFF.md) and [`RETRIEVAL-HANDOFF.md`](docs/implementation/RETRIEVAL-HANDOFF.md) summarize the milestones, [`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md) gives the status of each acceptance criterion, and [`FOUNDATION-VALIDATION.md`](docs/implementation/FOUNDATION-VALIDATION.md) and [`RETRIEVAL-VALIDATION.md`](docs/implementation/RETRIEVAL-VALIDATION.md) record how each part was validated.
 
@@ -56,7 +56,7 @@ That makes 30 of the contract's 33 tools. The other 3 are not implemented yet: c
 - **Browser image:** the browser binary is not yet cleared for redistribution, so the browser image may only be built and used locally, never published.
 - **Browser identity:** a browser profile can use only the engine's own user agent; alternative browsers are not evaluated.
 - **Render readiness:** a page whose content arrives after the chosen readiness point is answered `partial` with `complete: false`, never as complete.
-- **Formats:** text formats, PDF and images are processed. Office documents are only inspected until later in PRP-004. PDF layout analysis needs the image's optional `layout` extra and a worker memory limit of about 3 GiB. On a CPU it takes about 5 seconds a page.
+- **Formats:** text formats, PDF and images are processed. Office documents are read as stored and never rendered. PDF layout analysis needs the image's optional `layout` extra and a worker memory limit of about 3 GiB. On a CPU it takes about 5 seconds a page.
 - **Retry holds:** an origin held by a Retry-After is held in the service process's memory only, and a restart forgets it.
 - **Admission fairness:** limits apply per application, so users of one busy application can delay each other's work. Heavy work is bounded at admission; there is no end-to-end load test yet. EXECUTION-DESIGN.md E1 gives sizing guidance.
 - **Sample values:** the limits in the sample configuration are illustrative, not measured recommendations.

@@ -173,6 +173,10 @@ providers:
   #   enabled: true
   #   limits: {max_items: 10000, max_expansion_bytes: 268435456, max_memory_bytes: 1073741824, max_concurrency: 2}
   # (and add them to routing.content: [text, pdf, image, office])
+  # The office processor reads DOCX and PPTX whole and XLSX one sheet at a time,
+  # with python-docx, openpyxl and python-pptx; it never renders, so render a
+  # PDF converted outside Grenslan (docs/guides/OFFICE-RENDERING.md). Its
+  # max_items bounds archive entries and inspection listings.
   # OCR: Tesseract reads scanned PDF pages and regions, and image_ocr's images
   # and their frames, in the same confined worker. Its languages are Debian language codes whose data is installed in
   # the image (English by default; add others with the image's

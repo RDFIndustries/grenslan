@@ -141,6 +141,14 @@ The libraries were already in the page cache from the test suite, so the first r
 - Transformed images keep their embedded metadata, GPS location included; a format that cannot hold an item, as GIF holds no EXIF, drops it, and the processing record lists it. A TIFF's own storage tags are not carried as EXIF.
 - Image inspection's `interpretation` is `unsupported_capability`: no inference provider is configured.
 - A DOCX has no page count: pages are decided when the document is laid out.
+- Office files are read as stored, never laid out, recalculated or rendered; `document_render` refuses them and points to the original. Converting one to PDF outside Grenslan is described in `docs/guides/OFFICE-RENDERING.md`; a converter provider is only proposed (`PROPOSAL-OFFICE-CONVERTER.md`).
+- A formula is returned as written, with the value the file stored; a formula the file stores no value for has none, as files saved by some generators do. Charts, diagrams, pivot tables and comments are counted, not read. Tracked insertions are read as current text and deletions left out, and the coverage says so.
+- Hidden sheets, slides, rows and columns are left out unless a sheet or slide is named; hidden rows and columns are never read. Answers say what was left out.
+- A workbook is read one sheet at a time, at most four derived per call. A sheet larger than the reply bound is read in row order up to it, and the coverage names the last row read.
+- Macros, OLE objects, ActiveX controls, external links, data connections and embedded fonts are counted in `document_inspect`, never run, opened or followed. A picture linked from outside the file is listed by its address, never fetched.
+- An Office XML part that declares a document type is refused before any library reads it, whether the request reads, inspects or extracts images.
+- Sheet names that differ only in case cannot come from Excel; a crafted file that has them is read by the exact name only.
+- Each parser worker starts numeric libraries on one thread (`OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`): openpyxl imports numpy when it is installed, and OpenBLAS's per-core buffers alone passed a 512 MiB worker's data limit on a 16-core host.
 - The worker's private `/tmp` and `/dev/shm` are 1 MiB each, whatever `max_temp_bytes` says.
 - PyMuPDF 1.28.2 uses `typing.ByteString`, which Python deprecates and removes in 3.17; a later PyMuPDF is needed before Grenslan moves to Python 3.17.
 - The OCR worker reads Tesseract's language data from the system's `/usr/share/tesseract-ocr`, read-only; a language directory elsewhere is refused (`test_the_ocr_worker_has_no_host_files`).
@@ -148,12 +156,31 @@ The libraries were already in the page cache from the test suite, so the first r
 - Uploads are refused with 503 `provider_unavailable` on a host where the parser worker cannot be confined. PRP-004 §4 allows an unconfined upload to be kept without format detection, its processing capabilities reported unavailable. Grenslan refuses it instead, so it never holds bytes whose format nothing has checked; the maintainer chose this when D02 was designed. `capabilities_get` reports `upload` as `unavailable` there.
 - A plain-text, Markdown, CSV or TSV upload is told apart by its label's extension (SERVICE-CONFIGURATION.md §7g); without one it is plain text. The capture records the chosen media type with the condition `format_from_label`.
 - `document_inspect`, `document_read` and `document_find` detect a stored original's format only when its media type names no text format. A capture whose server declared a text type but sent binary bytes is parsed as the declared type, and the disagreement is reported in coverage, as `web_read` does.
-- Selections of binary content are refused by `document_inspect` until a processor reads pages, sheets, slides or frames. `document_inspect` on binary content reports the D01 provider's facts with an empty structure.
+- Selections of binary content are refused by `document_inspect`. `document_inspect` on Office content lists its headings, sheets with their hidden state, defined names, table parts and slides; on other binary content it reports the provider's facts.
 - `document_read` with `representation: "metadata"` returns the metadata as one JSON text item, because `document_read_result` has no metadata field; `document_open` and `document_inspect` return it as `metadata`.
-- Search is literal. For PDF the `auto`, `native`, `layout` and `ocr` methods are available, for the text formats `auto` and `native`; regex, the `image` and `html` representations, interpretation and model-assisted OCR are `unsupported_capability`.
+- Search is literal. For PDF the `auto`, `native`, `layout` and `ocr` methods are available, for the text and Office formats `auto` and `native`; regex, the `image` and `html` representations, interpretation and model-assisted OCR are `unsupported_capability`.
 - The service keeps the last eight validated structured representations it read, within an estimated 128 MiB of memory (six bytes of objects per stored byte, measured at about 5.2 for a large CSV), so a repeated read reads and verifies the stored bytes without validating them again.
 - An upload keeps arriving for as long as each chunk comes within `uploads.stall_ms`; there is no total time limit, which PRP-004 does not set.
 - Overlapping HTML spans, and CSV or TSV rows cut at the 65,536-character block bound, are kept with their cells marked uncertain.
+
+### 3a. Hostile Office files through the confined worker
+
+Run 2026-12-17 on WSL2 x86-64 (Linux 6.18, Python 3.15), `tests/integration/extraction/test_office_through_the_worker.py` with `--run-slow`: 19 passed in 13 s. Each request ran in a new confined worker with no network and ended within its 30 s deadline.
+
+| Input | Outcome |
+|---|---|
+| DOCX, XLSX by sheet, PPTX | read with sections and parts, cells with formulas and stored values, slides and objects |
+| A document type declaration in a main or custom XML part | refused, `unsupported`, for parse, inspect and media |
+| ZIP expanding past `max_expansion_bytes`; more entries than `max_items` | refused, `limit` |
+| Tables or groups nested past `max_recursion` | refused, `limit` |
+| `vbaProject.bin`, an OLE object, an external link | counted by inspection; the document is read, nothing is run or followed |
+| A linked picture | listed by its address; nothing fetched |
+| A picture claiming 30,000 × 30,000 pixels | listed as not extracted |
+| A 2,000 × 30 sheet past a 200 KB output bound | read partially, with the last row named |
+| A 20,000 × 50 sheet in a 256 MiB, 1 CPU-second worker | ended within the deadline as a bounded failure |
+| An XLSX in a 512 MiB worker | inspected and read (failed before the one-thread environment above) |
+
+No existing helper reports a worker's peak memory, so the memory bound is shown by the 256 MiB and 512 MiB cases rather than measured. The HTTPS round trip (`tests/integration/ingress/test_office_tools_http.py`) inspected, read by sheet, tabulated and searched an uploaded workbook over MCP and REST, had render refused and delivered the original.
 
 ## 5. Checks run
 
