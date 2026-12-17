@@ -167,7 +167,9 @@ class TesseractProvider:
             return failed("failed", "invalid_request", "OCR languages are Tesseract language codes, such as eng")
         if missing := missing_languages(languages, TESSDATA_DIRECTORIES):
             return failed(
-                "failed", "invalid_request", f"Tesseract language data is not installed for: {', '.join(missing)}"
+                "failed",
+                "unsupported_capability",
+                f"Tesseract language data is not installed for: {', '.join(missing)}",
             )
         tessdata = tessdata_directory(languages, TESSDATA_DIRECTORIES)
         if tessdata is None:

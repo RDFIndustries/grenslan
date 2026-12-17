@@ -15,7 +15,9 @@ from typing import Any
 
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.providers import contract as pc
+from grenslan.search.cursors import owner_of
 from grenslan.service.artifacts import artifact_id_from_uri
+from grenslan.service.continuations import ContinuationState, ContinuationStore, fingerprint
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.document_render import inline_images
 from grenslan.service.document_tools import acquire_original, claimed_media_type, format_mismatch
@@ -23,6 +25,7 @@ from grenslan.service.documents import (
     NOT_FOUND,
     NOT_RECEIVED,
     NOTHING_FITS,
+    TOKEN_REFUSED,
     TRUNCATED_ISSUE,
     Inspection,
     failed,
@@ -36,6 +39,8 @@ from grenslan.service.uploads import Uploads
 from grenslan.service.web_open import WebOpenHandler
 
 IMAGE_FORMATS = ("png", "jpeg", "webp", "tiff", "gif", "svg")
+OCR_FRAME_WINDOW = 8
+"""The most frames one ``image_ocr`` call reads; the rest are answered by its continuation."""
 IMAGE_TOOLS: Mapping[str, str] = {
     "image_inspect": "content.inspect",
     "image_transform": "content.transform",
@@ -401,3 +406,176 @@ class ImageTransformHandler:
             if "inline_base64" not in item:
                 del result["inline"]
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
+
+
+_OCR_SELECTION = frozenset({"frames", "region"})
+_NO_MODEL = Issue(
+    IssueCode.UNSUPPORTED_CAPABILITY,
+    "model-assisted OCR needs a model-assisted OCR provider, and none is configured",
+    retryable=False,
+)
+
+
+def _invalid(message: str) -> Issue:
+    return Issue(IssueCode.INVALID_REQUEST, message, retryable=False)
+
+
+def _block_locator(locator: pc.Locator, single: bool) -> dict[str, Any]:
+    """A recognized block's public locator: its frame and region, or for an image of one frame its region alone."""
+    wire = locator_wire(locator)
+    if single:
+        wire.pop("frame", None)
+        wire["type"] = "region" if "region" in wire else "whole"
+    return wire
+
+
+def _block(block: pc.OCRBlock, single: bool) -> dict[str, Any]:
+    wire: dict[str, Any] = {"text": block.text, "locator": _block_locator(block.locator, single)}
+    if block.reading_order is not None:
+        wire["reading_order"] = block.reading_order
+    if block.language:
+        wire["language"] = block.language
+    if block.confidence is not None and block.confidence_method:
+        wire["confidence"] = block.confidence
+        wire["confidence_method"] = block.confidence_method
+    return wire
+
+
+class ImageOcrHandler:
+    """``image_ocr``: the text an OCR processor recognizes in an image's frames, or in one region of each (TC-030).
+
+    Without named frames every frame is read. One call reads at most ``OCR_FRAME_WINDOW`` frames; the frames after
+    them are answered by a continuation bound to the caller, the request and the named artifact. Recognized text is
+    never the image's own: every block is the processor's reading of its pixels.
+    """
+
+    def __init__(
+        self, core: Inspection, derivations: Derivations, uploads: Uploads, continuations: ContinuationStore
+    ) -> None:
+        self._core = core
+        self._derivations = derivations
+        self._uploads = uploads
+        self._continuations = continuations
+
+    def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
+        return ()
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        arguments = invocation.arguments
+        if arguments.get("allow_model_assisted"):
+            return failed(_NO_MODEL)
+        selection = arguments.get("selection") or {}
+        if extra := sorted(set(selection) - _OCR_SELECTION):
+            return failed(_invalid(f"an image's OCR selects frames and a region, not {', '.join(extra)}"))
+        target = await image_target(self._core, self._uploads, invocation, str(arguments["artifact_uri"]))
+        if isinstance(target, ToolOutcome):
+            return target
+        format = target.format
+        if format is None:
+            return failed(target.detection or NOT_FOUND)
+        if format not in IMAGE_FORMATS:
+            return failed(not_an_image(format, "document_read with method ocr"))
+        state: ContinuationState | None = None
+        if (token := arguments.get("continuation")) is not None:
+            state = self._continuations.resolve(
+                token, owner_of(invocation.context), invocation.tool, fingerprint(arguments)
+            )
+            if state is None or state.original_id != target.named_id:
+                return failed(TOKEN_REFUSED)
+        timeout = self._core.timeout(invocation)
+        inspected = await self._derivations.inspected(invocation, target.named_id, format, timeout=timeout)
+        if isinstance(inspected, Issue):
+            return failed(inspected)
+        image = inspected[0].image
+        count = image.frame_count if image is not None and image.frame_count else 1
+        frames = [int(frame) for frame in selection.get("frames", range(1, count + 1))]
+        if beyond := [frame for frame in frames if frame > count]:
+            return failed(_invalid(f"the image has {count} frames; frame {beyond[0]} is not one of them"))
+        position = state.position if state is not None else 0
+        window = frames[position : position + OCR_FRAME_WINDOW]
+        if not window:
+            return failed(TOKEN_REFUSED)
+        recognized = await self._derivations.recognized_frames(
+            invocation,
+            target.named_id,
+            format,
+            window,
+            region=_region(selection.get("region")),
+            languages=tuple(arguments.get("languages", ())),
+            provider=state.structured_id if state is not None else arguments.get("provider"),
+            timeout=timeout,
+        )
+        if isinstance(recognized, Issue):
+            return failed(recognized)
+        result_value, issues, provider_id = recognized
+        following = position + len(window)
+        answer = self._answer(invocation, target, count, frames, window, following, result_value, provider_id)
+        if isinstance(answer, ToolOutcome):
+            return answer
+        result, omitted = answer
+        found = list(issues)
+        if omitted:
+            found.append(TRUNCATED_ISSUE)
+        if following < len(frames):
+            chain_start = state.chain_start if state is not None else 0
+            result["continuation"] = self._continuations.issue(
+                ContinuationState(
+                    owner_of(invocation.context),
+                    invocation.tool,
+                    fingerprint(arguments),
+                    target.named_id,
+                    provider_id,
+                    following,
+                    chain_start,
+                )
+            )
+        return ToolOutcome(Status.PARTIAL if found else Status.COMPLETED, result=result, issues=found)
+
+    def _answer(
+        self,
+        invocation: Invocation,
+        target: ImageTarget,
+        count: int,
+        frames: list[int],
+        window: list[int],
+        following: int,
+        recognized: pc.OCRResult,
+        provider_id: str,
+    ) -> tuple[dict[str, Any], bool] | ToolOutcome:
+        """The result for one window of frames, as many blocks as the item and output limits hold, and whether
+        any were left out."""
+        single = count == 1
+        blocks = [_block(block, single) for block in recognized.blocks]
+        limit, _, max_items = self._core.bounds(invocation, provider_id)
+        processing = self._derivations.processing_record(recognized.processing, provider_id)
+        inspected = [{"type": "whole"}] if single else [{"type": "frame", "frame": frame} for frame in window]
+        rest = [{"type": "frame", "frame": frame} for frame in frames[following:]]
+
+        def build(kept: int) -> dict[str, Any]:
+            cut = kept < len(blocks)
+            coverage: dict[str, Any] = {
+                "complete": not cut and not rest and recognized.coverage.complete,
+                "inspected": inspected,
+                "omitted": rest,
+            }
+            if description := recognized.coverage.description:
+                coverage["description"] = description
+            result: dict[str, Any] = {
+                "capture": target.capture,
+                "blocks": blocks[:kept],
+                "processing": processing,
+                "coverage": coverage,
+            }
+            if cut:
+                result["omitted"] = True
+            if rest:
+                result["continuation"] = "cnt_" + "x" * 32
+            return result
+
+        wanted = min(len(blocks), max_items)
+        answer = fitted(build, max(1, wanted), limit) if blocks else (build(0), 0)
+        if answer is None:
+            return failed(NOTHING_FITS)
+        result, kept = answer
+        result.pop("continuation", None)
+        return result, kept < len(blocks)

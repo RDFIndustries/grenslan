@@ -160,7 +160,7 @@ async def test_a_missing_language_is_refused(tessdata: Path, monkeypatch: pytest
     result = await create().recognize(request(languages=("fra", "eng")), execution())
     assert result.outcome == "failed"
     [issue] = result.issues
-    assert issue.code == "invalid_request"
+    assert issue.code == "unsupported_capability"
     assert "fra" in issue.message
     assert calls == []
 

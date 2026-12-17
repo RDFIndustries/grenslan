@@ -1028,6 +1028,10 @@ class Derivations:
             accept,
         )
 
+    def processing_record(self, record: pc.Processing, provider_id: str) -> dict[str, Any]:
+        """The public ``Processing`` of ``record``, made now by ``provider_id``."""
+        return _processing(record, provider_id, self._wall())
+
     def ocr_serving(self, format: str, provider: str | None = None) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """The OCR processors, or only ``provider``, that recognize ``format``: those eligible now, then all."""
         declaring = tuple(
