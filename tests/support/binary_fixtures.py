@@ -390,3 +390,70 @@ def xlsx_wide(rows: int, columns: int) -> bytes:
     for row in range(rows):
         sheet.append([row * columns + column for column in range(columns)])
     return _workbook_bytes(workbook)
+
+
+def _presentation_bytes(presentation: Any) -> bytes:
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+    return buffer.getvalue()
+
+
+def pptx_rich() -> bytes:
+    """A two-slide deck: slide 1 has a title, a two-paragraph text box, a table, a group holding a text box, a
+    picture, a chart and notes; slide 2 is hidden and titled ``Secret``."""
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.util import Inches
+
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[5])
+    slide.shapes.title.text = "Plan"
+    box = slide.shapes.add_textbox(Inches(1), Inches(2), Inches(4), Inches(1))
+    box.name = "Body"
+    box.text_frame.text = "First point"
+    box.text_frame.add_paragraph().text = "Second point"
+    table = slide.shapes.add_table(2, 2, Inches(1), Inches(3), Inches(4), Inches(1)).table
+    table.cell(0, 0).merge(table.cell(0, 1))
+    table.cell(0, 0).text = "Wide"
+    table.cell(1, 0).text = "Left"
+    table.cell(1, 1).text = "Right"
+    group = slide.shapes.add_group_shape()
+    group.name = "Group"
+    group.shapes.add_textbox(Inches(5), Inches(1), Inches(2), Inches(1)).text_frame.text = "Grouped"
+    slide.shapes.add_picture(io.BytesIO(image("PNG")), Inches(6), Inches(4))
+    data = CategoryChartData()  # type: ignore[no-untyped-call]
+    data.categories = ["A"]
+    data.add_series("S", (1,))  # type: ignore[no-untyped-call]
+    slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(5), Inches(2), Inches(1), data)
+    slide.notes_slide.notes_text_frame.text = "Speak slowly"
+    hidden = presentation.slides.add_slide(presentation.slide_layouts[5])
+    hidden.shapes.title.text = "Secret"
+    hidden._element.set("show", "0")
+    presentation.core_properties.title = "Deck"
+    return _presentation_bytes(presentation)
+
+
+def pptx_nested_groups(depth: int) -> bytes:
+    """A one-slide deck whose text box is inside ``depth`` nested groups."""
+    from pptx.util import Inches
+
+    presentation = pptx.Presentation()
+    shapes = presentation.slides.add_slide(presentation.slide_layouts[6]).shapes
+    for _ in range(depth):
+        shapes = shapes.add_group_shape().shapes
+    shapes.add_textbox(Inches(1), Inches(1), Inches(1), Inches(1)).text_frame.text = "Deep"
+    return _presentation_bytes(presentation)
+
+
+def pptm_file() -> bytes:
+    """A macro-enabled deck: its main part's content type says so, and it carries a ``vbaProject.bin``."""
+    return patch_zip(
+        pptx_file(),
+        {
+            "[Content_Types].xml": lambda data: data.replace(
+                b"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
+                b"application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml",
+            )
+        },
+        {"ppt/vbaProject.bin": b"\xd0\xcf\x11\xe0 not a real project"},
+    )
