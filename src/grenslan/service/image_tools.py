@@ -7,6 +7,8 @@ format is detected from those bytes, never taken from a media type or file name.
 
 from __future__ import annotations
 
+import math
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -15,6 +17,7 @@ from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.providers import contract as pc
 from grenslan.service.artifacts import artifact_id_from_uri
 from grenslan.service.dispatch import Invocation, ToolOutcome
+from grenslan.service.document_render import inline_images
 from grenslan.service.document_tools import acquire_original, claimed_media_type, format_mismatch
 from grenslan.service.documents import (
     NOT_FOUND,
@@ -24,8 +27,11 @@ from grenslan.service.documents import (
     Inspection,
     failed,
     fitted,
+    locator_wire,
+    output_size,
 )
-from grenslan.service.representations import Derivations
+from grenslan.service.recheck import recheck
+from grenslan.service.representations import Derivations, DerivedImage
 from grenslan.service.uploads import Uploads
 from grenslan.service.web_open import WebOpenHandler
 
@@ -288,3 +294,110 @@ class ImageInspectHandler:
         if document.truncated or count < len(blocks):
             issues.append(TRUNCATED_ISSUE)
         return None
+
+
+def _region(value: Mapping[str, Any] | None) -> pc.Region | None:
+    if value is None:
+        return None
+    return pc.Region(
+        value["coordinate_space"], float(value["x"]), float(value["y"]), float(value["width"]), float(value["height"])
+    )
+
+
+def _with_source(processing: Mapping[str, Any], target: ImageTarget) -> dict[str, Any]:
+    """``processing`` naming the artifact the image was made from, and how that one was made when it was derived."""
+    named: list[dict[str, Any]] = [{"name": "source_artifact_id", "value": target.named_id}]
+    source = target.artifact.get("processing")
+    if target.named_id != target.root_id and isinstance(source, Mapping):
+        named.append({"name": "source_method", "value": source.get("method")})
+        named.append({"name": "source_kind", "value": source.get("kind")})
+    return {**processing, "material_configuration": [*processing.get("material_configuration", ()), *named]}
+
+
+class ImageTransformHandler:
+    """``image_transform``: one image made by a crop, resize, thumbnail, rotation or conversion of the named image,
+    published as an image derived from the original it came from (TC-029).
+
+    The named artifact may itself be derived, such as a rendered page; its bytes are the ones transformed, and the
+    new image's processing record names it. The source is never changed.
+    """
+
+    def __init__(self, core: Inspection, derivations: Derivations, uploads: Uploads) -> None:
+        self._core = core
+        self._derivations = derivations
+        self._uploads = uploads
+
+    def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
+        return ()
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        arguments = invocation.arguments
+        target = await image_target(self._core, self._uploads, invocation, str(arguments["artifact_uri"]))
+        if isinstance(target, ToolOutcome):
+            return target
+        format = target.format
+        if format is None:
+            return failed(target.detection or NOT_FOUND)
+        if format not in IMAGE_FORMATS:
+            return failed(not_an_image(format, "document_render"))
+
+        def request(resource: pc.InputResource) -> pc.TransformRequest:
+            return pc.TransformRequest(
+                resource,
+                arguments["operation"],
+                region=_region(arguments.get("region")),
+                width=arguments.get("width"),
+                height=arguments.get("height"),
+                max_width=arguments.get("max_width"),
+                max_height=arguments.get("max_height"),
+                preserve_aspect_ratio=bool(arguments.get("preserve_aspect_ratio", True)),
+                degrees=arguments.get("degrees"),
+                format=arguments.get("format"),
+                frame=arguments.get("frame"),
+            )
+
+        timeout = self._core.timeout(invocation)
+        made = await self._derivations.transformed(invocation, target.named_id, format, request, timeout=timeout)
+        if isinstance(made, Issue):
+            return failed(made)
+        image, issues, provider_id = made
+        instance = self._core.instance_limits(provider_id)
+        [checked] = await recheck(
+            [image],
+            memory_bytes=int(instance["max_memory_bytes"]),
+            cpu_seconds=max(1, math.ceil(int(instance["max_cpu_ms"]) / 1000)),
+            max_pixels=int(instance["max_pixels"]),
+            deadline_monotonic=time.monotonic() + self._core.timeout(invocation),
+            cancellation=invocation.cancellation,
+        )
+        if isinstance(checked, Issue):
+            return failed(checked)
+        return await self._published(invocation, target, checked, list(issues), provider_id)
+
+    async def _published(
+        self, invocation: Invocation, target: ImageTarget, image: DerivedImage, issues: list[Issue], provider_id: str
+    ) -> ToolOutcome:
+        store = self._core.store
+        published = await store.publish_derived(
+            invocation,
+            target.root_id,
+            image.data,
+            representation="image",
+            media_type=image.media_type,
+            processing=_with_source(image.processing, target),
+        )
+        if published.artifact is None:
+            return failed(published.issue or NOT_FOUND)
+        artifact = published.artifact
+        limit, _, _ = self._core.bounds(invocation, provider_id)
+        result: dict[str, Any] = {"capture": target.capture, "artifact": artifact}
+        if output_size(result) > limit:
+            store.release(invocation.context, str(artifact["artifact_id"]))
+            return failed(NOTHING_FITS)
+        if invocation.arguments.get("delivery") == "inline":
+            item: dict[str, Any] = {"locator": locator_wire(image.locator), "processing": artifact["processing"]}
+            result["inline"] = item
+            inline_images(result, [item], [image], limit, issues)
+            if "inline_base64" not in item:
+                del result["inline"]
+        return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)

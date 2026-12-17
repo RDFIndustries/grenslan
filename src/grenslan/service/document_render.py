@@ -35,6 +35,23 @@ DEFAULT_DPI = 150
 MAX_DPI = 300
 
 
+def inline_images(
+    result: dict[str, Any], items: list[dict[str, Any]], images: list[DerivedImage], limit: int, issues: list[Issue]
+) -> None:
+    """Adds each image's bytes to its content item, one of ``result``'s, while ``result`` stays within ``limit``;
+    an issue says how many did not fit and are answered by their references alone."""
+    left_out = 0
+    for item, image in zip(items, images, strict=True):
+        item["inline_base64"] = base64.b64encode(image.data).decode("ascii")
+        item["media_type"] = image.media_type
+        if output_size(result) > limit:
+            del item["inline_base64"], item["media_type"]
+            left_out += 1
+    if left_out:
+        message = f"{left_out} images did not fit the output limit inline; their references are returned"
+        issues.append(Issue(IssueCode.RESOURCE_LIMIT, message, retryable=False))
+
+
 def _invalid(message: str) -> Issue:
     return Issue(IssueCode.INVALID_REQUEST, message, retryable=False)
 
@@ -215,21 +232,7 @@ class DocumentRenderer:
                 store.release(invocation.context, str(artifact["artifact_id"]))
             return failed(NOTHING_FITS)
         if invocation.arguments.get("delivery") == "inline":
-            self._inline(result, kept, limit, issues)
+            inline_images(result, result["content"], kept, limit, issues)
         if not artifacts:
             return ToolOutcome(Status.FAILED, issues=issues or [NOTHING_FITS])
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
-
-    @staticmethod
-    def _inline(result: dict[str, Any], images: list[DerivedImage], limit: int, issues: list[Issue]) -> None:
-        """Adds each image's bytes to its content item while the result stays within ``limit``."""
-        left_out = 0
-        for item, image in zip(result["content"], images, strict=True):
-            item["inline_base64"] = base64.b64encode(image.data).decode("ascii")
-            item["media_type"] = image.media_type
-            if output_size(result) > limit:
-                del item["inline_base64"], item["media_type"]
-                left_out += 1
-        if left_out:
-            message = f"{left_out} images did not fit the output limit inline; their references are returned"
-            issues.append(Issue(IssueCode.RESOURCE_LIMIT, message, retryable=False))

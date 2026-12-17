@@ -14,6 +14,7 @@ from grenslan.extraction import families, ocr_provider
 from grenslan.extraction.host import handle
 from grenslan.extraction.protocol import encode_reply
 from grenslan.extraction.replies import Detected, HostFailure, parse_frame
+from grenslan.service import recheck
 from grenslan.service.documents import Inspection
 from grenslan.service.representations import Derivations
 from grenslan.service.uploads import Uploads, UploadSettings
@@ -43,6 +44,7 @@ async def image_tools(
     ``tesseract`` an OCR instance named ``reader``."""
     monkeypatch.setattr(families, "run_extraction", in_process)
     monkeypatch.setattr(ocr_provider, "run_extraction", in_process)
+    monkeypatch.setattr(recheck, "run_extraction", in_process)
     data = provider_data(pdf=False, max_input_bytes=LIMIT, max_output_bytes=LIMIT, max_memory_bytes=1 << 30)
     if image:
         data["providers"]["image"] = {"family": "content", "implementation": "image", "enabled": True, "limits": {}}
