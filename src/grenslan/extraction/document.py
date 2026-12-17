@@ -64,8 +64,9 @@ def _size(value: object) -> int:
 class DocumentBuilder:
     """Collects one document for the reply, within the output and item limits."""
 
-    def __init__(self, format: str, *, output_bytes: int, max_items: int) -> None:
+    def __init__(self, format: str, *, output_bytes: int, max_items: int, page: int | None = None) -> None:
         self.format = format
+        self.page = page
         self._budget = max(0, output_bytes - _RESERVED_BYTES)
         self._max_items = max_items
         self._metadata: dict[str, str] = {}
@@ -111,10 +112,16 @@ class DocumentBuilder:
         path: str | None = None,
         record: int | None = None,
         split: bool = False,
+        page: int | None = None,
+        region: tuple[float, float, float, float] | None = None,
+        source: str = "native",
+        confidence: float | None = None,
+        uncertain: bool = False,
     ) -> bool:
         """Add a block; False once the reply is full. Text that is only whitespace adds nothing.
 
         A text longer than a block holds becomes several blocks when ``split``, and is cut otherwise.
+        Recognized text (``source="ocr"``) is always uncertain.
         """
         text = CONTROL.sub(" ", text)
         if path is not None:
@@ -136,6 +143,16 @@ class DocumentBuilder:
                 block["path"] = path
             if record is not None:
                 block["record"] = record
+            if page is not None:
+                block["page"] = page
+            if region is not None:
+                block["region"] = [round(value, 2) for value in region]
+            if source != "native":
+                block["source"] = source
+            if confidence is not None:
+                block["confidence"] = confidence
+            if uncertain or source != "native":
+                block["uncertain"] = True
             if len(self._blocks) >= MAX_BLOCKS or not self._spend(block):
                 self.truncated = True
                 self._full = True
@@ -255,8 +272,9 @@ class DocumentBuilder:
         row_span: int = 1,
         column_span: int = 1,
         uncertain: bool = False,
+        region: tuple[float, float, float, float] | None = None,
     ) -> dict[str, object]:
-        return {
+        cell: dict[str, object] = {
             "row": row,
             "column": column,
             "text": self._cut(text, MAX_BLOCK_CHARS),
@@ -265,6 +283,9 @@ class DocumentBuilder:
             "column_span": column_span,
             "uncertain": uncertain,
         }
+        if region is not None:
+            cell["region"] = [round(value, 2) for value in region]
+        return cell
 
     @property
     def cell_room(self) -> int:
@@ -281,7 +302,7 @@ class DocumentBuilder:
         return len(self._blocks)
 
     def reply(self) -> dict[str, object]:
-        return {
+        reply: dict[str, object] = {
             "protocol": PROTOCOL_VERSION,
             "status": "ok",
             "format": self.format,
@@ -294,3 +315,6 @@ class DocumentBuilder:
             "truncated": self.truncated,
             "listing_truncated": self.listing_truncated,
         }
+        if self.page is not None:
+            reply["page"] = self.page
+        return reply

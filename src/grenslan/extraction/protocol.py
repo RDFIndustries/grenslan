@@ -21,7 +21,7 @@ import struct
 from collections.abc import Mapping, Sequence
 from typing import BinaryIO, Literal
 
-PROTOCOL_VERSION = 5
+PROTOCOL_VERSION = 6
 METADATA_CHARS = 2048
 COLUMN_CHARS = 1024
 LINK_TEXT_CHARS = 1024
@@ -32,12 +32,19 @@ PATH_CHARS = 4096
 METADATA_FIELDS = ("title", "author", "date", "language", "site_name", "description", "canonical_url")
 FAILURE_CODES = ("malformed", "unsupported", "limit")
 FORMATS = ("html", "xhtml", "text", "markdown", "json", "xml", "csv", "tsv")
+PAGED_FORMATS = ("pdf",)
+"""Binary formats a ``parse`` reads into page documents: each block names its page and region."""
 BINARY_FORMATS = ("pdf", "docx", "xlsx", "pptx", "png", "jpeg", "webp", "tiff", "gif", "svg")
 OPERATIONS = ("parse", "inspect", "detect")
 COUNTS = ("pages", "sheets", "slides", "frames")
 ATTACHMENT_MEDIA_TYPES = ("image/png", "image/jpeg", "image/webp", "image/tiff", "image/gif")
 MAX_ATTACHMENTS = 64
 NAME_CHARS = 128
+MAX_PAGE_POINTS = 14400
+"""The largest page side, and so the largest region coordinate, in PDF points: PDF's own bound of 200 inches."""
+BLOCK_SOURCES = ("native", "ocr")
+CONFIDENCE_METHODS = ("tesseract-word-mean",)
+"""How a block's confidence was measured: the mean of Tesseract's word confidences, scaled to 0 to 1."""
 MAX_SPAN = 65534
 """The largest row or column span a cell may report: HTML's own bound on ``rowspan``."""
 MAX_TABLE_EXTENT = 1 << 20

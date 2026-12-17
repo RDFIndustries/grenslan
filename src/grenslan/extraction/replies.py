@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, replace
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from jsonschema import Draft202012Validator
 
@@ -27,6 +27,7 @@ from grenslan.extraction.protocol import (
     ATTACHMENT_MEDIA_TYPES,
     BINARY_FORMATS,
     BLOCK_KINDS,
+    BLOCK_SOURCES,
     COLUMN_CHARS,
     COUNTS,
     FAILURE_CODES,
@@ -35,6 +36,7 @@ from grenslan.extraction.protocol import (
     MAX_ATTACHMENTS,
     MAX_BLOCK_CHARS,
     MAX_BLOCKS,
+    MAX_PAGE_POINTS,
     MAX_SPAN,
     MAX_TABLE_EXTENT,
     MESSAGE_CHARS,
@@ -42,6 +44,7 @@ from grenslan.extraction.protocol import (
     METADATA_FIELDS,
     NAME_CHARS,
     NODE_TYPES,
+    PAGED_FORMATS,
     PATH_CHARS,
     PROTOCOL_VERSION,
     FailureCode,
@@ -50,9 +53,11 @@ from grenslan.extraction.protocol import (
 )
 from grenslan.search.urls import MAX_URL_CHARS
 
-# The deepest a valid reply nests its containers: the reply, a list, a list's object; its tables two deeper, for
-# a table's cells and each cell (``_shape_within``).
+# The deepest a valid reply nests its containers: the reply, a list, a list's object. Its blocks nest one deeper,
+# for a block's region, and its tables three deeper, for a table's cells, each cell and its region
+# (``_shape_within``).
 MAX_DEPTH = 3
+_DEEPER = {"blocks": 1, "tables": 3}
 # C0 and C1 controls other than tab and newline, unpaired surrogates (which
 # cannot be encoded again), and the bidirectional overrides and isolates that
 # can make displayed text differ from its content.
@@ -72,6 +77,16 @@ class Block:
     """A JSON Pointer or restricted XML path; absent only for a JSON document that is a bare scalar."""
     record: int | None = None
     """A CSV or TSV record's one-based number, the header row not counted."""
+    page: int | None = None
+    """The one-based page the block is on, for a paged format."""
+    region: tuple[float, float, float, float] | None = None
+    """The block's box on its page in PDF points, top-left origin: x, y, width, height."""
+    source: Literal["native", "ocr"] = "native"
+    """Whether the text is the source's own or was recognized from pixels."""
+    confidence: float | None = None
+    """A measured certainty, 0 to 1, by the method ``CONFIDENCE_METHODS`` names."""
+    uncertain: bool = False
+    """Whether the text's characters may not be the source's own (TC-051)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,7 +117,9 @@ class TableCell:
     row_span: int = 1
     column_span: int = 1
     uncertain: bool = False
-    """Whether the cell's position is not known to be its position in the source table."""
+    """Whether the cell's position or characters are not known to be the source table's."""
+    region: tuple[float, float, float, float] | None = None
+    """The cell's box on its page in PDF points, top-left origin: x, y, width, height."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +156,8 @@ class Document:
     listing_truncated: bool = False
     """Whether links, nodes, columns or table cells stopped at the item limit; the blocks are unaffected."""
     tables: tuple[DocTable, ...] = ()
+    page: int | None = None
+    """The one-based page this document holds, when it is one page of a paged format."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,11 +206,17 @@ def _closed(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
     return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
 
 
+_POINT = {"type": "number", "minimum": 0, "maximum": MAX_PAGE_POINTS}
+_REGION = {"type": "array", "items": _POINT, "minItems": 4, "maxItems": 4}
+_PAGE = {"type": "integer", "minimum": 1, "maximum": 1 << 31}
+
+
 _OK: dict[str, Any] = _closed(
     {
         "protocol": {"const": PROTOCOL_VERSION},
         "status": {"const": "ok"},
-        "format": {"enum": list(FORMATS)},
+        "format": {"enum": [*FORMATS, *PAGED_FORMATS]},
+        "page": _PAGE,
         "metadata": _closed({name: _text(METADATA_CHARS) for name in METADATA_FIELDS}, []),
         "blocks": {
             "type": "array",
@@ -202,6 +227,11 @@ _OK: dict[str, Any] = _closed(
                     "level": {"type": "integer", "minimum": 1, "maximum": 6},
                     "path": {**_text(PATH_CHARS), "minLength": 1},
                     "record": {"type": "integer", "minimum": 1},
+                    "page": _PAGE,
+                    "region": _REGION,
+                    "source": {"enum": list(BLOCK_SOURCES)},
+                    "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                    "uncertain": {"type": "boolean"},
                 },
                 ["kind", "text"],
             ),
@@ -251,6 +281,7 @@ _OK: dict[str, Any] = _closed(
                                 "row_span": {"type": "integer", "minimum": 1, "maximum": MAX_SPAN},
                                 "column_span": {"type": "integer", "minimum": 1, "maximum": MAX_SPAN},
                                 "uncertain": {"type": "boolean"},
+                                "region": _REGION,
                             },
                             ["row", "column", "text", "header", "row_span", "column_span", "uncertain"],
                         ),
@@ -366,8 +397,8 @@ def _signed(media_type: str, data: bytes) -> bool:
 def _shape_within(value: object, depth_limit: int, value_limit: int) -> bool:
     """Whether ``value`` nests no deeper than ``depth_limit`` and holds at most ``value_limit`` values.
 
-    A reply's ``tables`` may nest two levels deeper. Walked without recursion, and stopped at the value limit,
-    so a hostile reply costs no more to refuse than a valid one costs to accept.
+    A reply's ``blocks`` and ``tables`` may nest deeper, as ``_DEEPER`` says. Walked without recursion, and
+    stopped at the value limit, so a hostile reply costs no more to refuse than a valid one costs to accept.
     """
     pending: list[tuple[object, int, int]] = [(value, 1, depth_limit)]
     seen = 0
@@ -380,7 +411,7 @@ def _shape_within(value: object, depth_limit: int, value_limit: int) -> bool:
             if depth > limit:
                 return False
             if depth == 1 and isinstance(item, dict):
-                pending.extend((child, 2, limit + 2 if key == "tables" else limit) for key, child in item.items())
+                pending.extend((child, 2, limit + _DEEPER.get(key, 0)) for key, child in item.items())
                 continue
             children = item.values() if isinstance(item, dict) else item
             pending.extend((child, depth + 1, limit) for child in children)
@@ -448,6 +479,8 @@ def _block_problem(blocks: list[dict[str, Any]], links: list[dict[str, Any]]) ->
             if item["record"] <= last_record:
                 return "record numbers do not increase"
             last_record = item["record"]
+        if item.get("source") == "ocr" and not (item.get("uncertain") and "confidence" in item):
+            return "recognized text is not marked uncertain with its confidence"
     if any(link["block"] > len(blocks) for link in links):
         return "a link names a block the reply does not have"
     return None
@@ -478,6 +511,16 @@ def document_bytes(document: Document) -> bytes:
             item["path"] = block.path
         if block.record is not None:
             item["record"] = block.record
+        if block.page is not None:
+            item["page"] = block.page
+        if block.region is not None:
+            item["region"] = list(block.region)
+        if block.source != "native":
+            item["source"] = block.source
+        if block.confidence is not None:
+            item["confidence"] = block.confidence
+        if block.uncertain:
+            item["uncertain"] = True
         blocks.append(item)
     value = {
         "protocol": PROTOCOL_VERSION,
@@ -492,6 +535,8 @@ def document_bytes(document: Document) -> bytes:
         "truncated": document.truncated,
         "listing_truncated": document.listing_truncated,
     }
+    if document.page is not None:
+        value["page"] = document.page
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
@@ -503,22 +548,48 @@ def _table_value(table: DocTable) -> dict[str, object]:
         "complete": table.complete,
         "records": table.records,
         "uncertain_rows": list(table.uncertain_rows),
-        "cells": [
-            {
-                "row": cell.row,
-                "column": cell.column,
-                "text": cell.text,
-                "header": cell.header,
-                "row_span": cell.row_span,
-                "column_span": cell.column_span,
-                "uncertain": cell.uncertain,
-            }
-            for cell in table.cells
-        ],
+        "cells": [_cell_value(cell) for cell in table.cells],
     }
     if table.title is not None:
         value["title"] = table.title
     return value
+
+
+def _cell_value(cell: TableCell) -> dict[str, object]:
+    value: dict[str, object] = {
+        "row": cell.row,
+        "column": cell.column,
+        "text": cell.text,
+        "header": cell.header,
+        "row_span": cell.row_span,
+        "column_span": cell.column_span,
+        "uncertain": cell.uncertain,
+    }
+    if cell.region is not None:
+        value["region"] = list(cell.region)
+    return value
+
+
+def _region(value: list[float] | None) -> tuple[float, float, float, float] | None:
+    if value is None:
+        return None
+    x, y, width, height = value
+    return (x, y, width, height)
+
+
+def _block(item: dict[str, Any]) -> Block:
+    return Block(
+        item["kind"],
+        item["text"],
+        item.get("level"),
+        item.get("path"),
+        item.get("record"),
+        page=item.get("page"),
+        region=_region(item.get("region")),
+        source=item.get("source", "native"),
+        confidence=item.get("confidence"),
+        uncertain=item.get("uncertain", False),
+    )
 
 
 def parse_frame(frame: bytes, *, max_items: int) -> Document | Inspected | Detected | HostFailure:
@@ -594,10 +665,7 @@ def _checked(raw: bytes, max_items: int) -> tuple[Document | Inspected | Detecte
     document = Document(
         format=value["format"],
         metadata=dict(value["metadata"]),
-        blocks=tuple(
-            Block(item["kind"], item["text"], item.get("level"), item.get("path"), item.get("record"))
-            for item in value["blocks"]
-        ),
+        blocks=tuple(_block(item) for item in value["blocks"]),
         links=tuple(DocLink(item["url"], item["text"], item["block"]) for item in value["links"]),
         nodes=tuple(Node(item["path"], item["type"], item["count"]) for item in value["nodes"]),
         columns=tuple(value["columns"]),
@@ -608,7 +676,7 @@ def _checked(raw: bytes, max_items: int) -> tuple[Document | Inspected | Detecte
                 block=item["block"],
                 rows=item["rows"],
                 columns=item["columns"],
-                cells=tuple(TableCell(**cell) for cell in item["cells"]),
+                cells=tuple(TableCell(**{**cell, "region": _region(cell.get("region"))}) for cell in item["cells"]),
                 title=item.get("title"),
                 records=item["records"],
                 uncertain_rows=tuple(item["uncertain_rows"]),
@@ -616,5 +684,6 @@ def _checked(raw: bytes, max_items: int) -> tuple[Document | Inspected | Detecte
             )
             for item in value["tables"]
         ),
+        page=value.get("page"),
     )
     return document, value

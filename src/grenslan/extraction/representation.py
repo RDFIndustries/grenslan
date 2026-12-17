@@ -17,8 +17,9 @@ import re
 from dataclasses import dataclass
 
 from grenslan.extraction.detect import declared_format
+from grenslan.extraction.protocol import CONFIDENCE_METHODS
 from grenslan.extraction.replies import Block, Document
-from grenslan.providers.contract import Coverage, Locator, Range, Selection
+from grenslan.providers.contract import Coverage, Locator, Range, Region, Selection
 
 SEPARATOR = "\n\n"
 SECTIONED = frozenset({"html", "xhtml", "markdown"})
@@ -122,6 +123,9 @@ class Representation:
             return Locator(type="whole", paragraph=index + 1, character_range=characters)
         if block.record is not None:
             return Locator(type="record", record=block.record, paragraph=index + 1, character_range=characters)
+        if block.page is not None:
+            region = Region("points", *block.region) if block.region is not None else None
+            return Locator(type="page", page=block.page, region=region, paragraph=index + 1, character_range=characters)
         section = self._innermost[index]
         return Locator(
             type="paragraph",
@@ -130,6 +134,13 @@ class Representation:
             heading=section.heading if section else None,
             character_range=characters,
         )
+
+    def certainty(self, index: int) -> tuple[bool, float | None, str | None]:
+        """Block ``index``'s certainty (TC-051): whether it is uncertain, and its confidence and method if measured."""
+        block = self.blocks[index]
+        if block.confidence is None:
+            return block.uncertain, None, None
+        return block.uncertain, block.confidence, CONFIDENCE_METHODS[0]
 
     def _primary(self, selection: Selection) -> tuple[int, ...] | None:
         """The blocks the selection's one primary selector covers, or None when it has none."""
