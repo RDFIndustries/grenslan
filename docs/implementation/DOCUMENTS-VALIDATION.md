@@ -197,3 +197,11 @@ Run 2026-12-17 on the same host, branch `prp004-d04` (images: inspection, transf
 | `scripts/check.sh --run-slow` (lint, format, types, then every test, with the layout extra) | 6203 passed, 318 skipped, 0 failed, in 21 min 5 s |
 
 The skips are the browser tests (`tests/integration/browser`). Every image test ran, including the transforms, hostile SVGs, image OCR and the CPU-limit case through the real confined worker (`tests/integration/extraction/test_images_through_the_worker.py`) and the round trip over HTTPS through MCP and REST (`tests/integration/ingress/test_image_tools_http.py`). The documentation and the commented example configuration were edited after this run; no code changed. The D-G gates are run and reported together in the documents gate run (PRP-004 D06); this record is not that run.
+
+After the review of the branch and its fixes, the same command on the same host:
+
+| Command | Result |
+|---|---|
+| `scripts/check.sh --run-slow` | 6229 passed, 318 skipped, 0 failed, in 20 min 26 s |
+
+The skips are the same browser tests.
