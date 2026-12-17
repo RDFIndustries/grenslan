@@ -317,7 +317,7 @@ def _office_media(
     wanted = header.get("media_types", [])
     if not isinstance(wanted, list) or not all(isinstance(item, str) for item in wanted):
         return _failure("malformed", "media_types is a list of media types"), []
-    listed, following, oversized, external = office_media(
+    listed, following, oversized, external, notes = office_media(
         body,
         format,
         start=_bounded_int(header, "start", 0),
@@ -339,6 +339,7 @@ def _office_media(
         "oversized": oversized,
         "following": following,
         "external": external,
+        "notes": notes,
     }
     return reply, [data for _, data, _ in listed]
 

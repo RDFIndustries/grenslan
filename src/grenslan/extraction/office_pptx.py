@@ -54,7 +54,7 @@ def _is_chart(shape: Any) -> bool:
 
 def _shapes(shapes: Any, max_depth: int) -> Iterator[Any]:
     """The shapes in slide order, a group's contents in place of the group, no deeper than ``max_depth`` groups."""
-    from pptx.enum.shapes import MSO_SHAPE_TYPE
+    from pptx.shapes.group import GroupShape
 
     pending: list[Iterator[Any]] = [iter(shapes)]
     while pending:
@@ -62,7 +62,8 @@ def _shapes(shapes: Any, max_depth: int) -> Iterator[Any]:
         if shape is None:
             pending.pop()
             continue
-        if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+        # Asking a shape its type raises for a valid shape with no geometry, so a group is told by its class.
+        if isinstance(shape, GroupShape):
             if len(pending) > max_depth:
                 raise LimitExceeded(f"the slide's groups nest deeper than {max_depth} levels")
             pending.append(iter(shape.shapes))

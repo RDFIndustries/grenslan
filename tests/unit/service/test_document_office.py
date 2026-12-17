@@ -292,3 +292,49 @@ async def test_office_inspect_lists_sheets_with_their_state(harness: Harness, mo
     assert capabilities["document_read"] == "enabled"
     assert capabilities["document_media"] == "enabled"
     assert capabilities["document_render"] == "unsupported"
+
+
+async def test_pptx_tables_name_the_hidden_slides_they_skip(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    t, uri, _ = await office_setup(harness, monkeypatch, "pptx", pptx_rich())
+    tables = await call(t.tables, "document_tables", artifact_uri=uri)
+    assert tables.status.value == "completed", tables.issues
+    assert "Hidden slide 2 is not read" in tables.result["coverage"]["description"]
+
+
+async def test_office_media_resolves_a_sheet_name_as_reading_does(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pdf_support import checking
+
+    from grenslan.service import recheck
+
+    monkeypatch.setattr(recheck, "run_extraction", checking)
+    t, uri, _ = await office_setup(harness, monkeypatch, "xlsx", xlsx_rich())
+    outcome = await call(t.media, "document_media", artifact_uri=uri, selection={"sheet": "sales"})
+    assert outcome.status.value == "completed", outcome.issues
+    unknown = await call(t.media, "document_media", artifact_uri=uri, selection={"sheet": "Nope"})
+    assert codes(unknown) == ["invalid_request"]
+
+
+async def test_xlsx_sheets_the_listing_leaves_out_make_the_read_incomplete(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        body = workbook("Short", "x" * 300)
+    t, uri, _ = await office_setup(harness, monkeypatch, "xlsx", body)
+    outcome = await call(t.read, "document_read", artifact_uri=uri)
+    assert outcome.status.value in ("completed", "partial"), outcome.issues
+    coverage = outcome.result["coverage"]
+    assert coverage["complete"] is False
+    assert "1 of the workbook's 2 sheets is not listed" in coverage["description"]
+
+
+async def test_xlsx_unknown_sheet_message_names_the_sheet_count(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    t, uri, _ = await office_setup(harness, monkeypatch, "xlsx", xlsx_rich())
+    outcome = await call(t.read, "document_read", artifact_uri=uri, selection={"sheet": "Nope"})
+    assert "the workbook's 2 sheets" in outcome.issues[0].message

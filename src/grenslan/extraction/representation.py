@@ -85,7 +85,7 @@ class Scope:
     end: int
     locator: Locator
     skipped: tuple[str, ...] = ()
-    """Notes on hidden content the selection left out, and how to read it."""
+    """Notes on hidden content: what the selection left out and how to read it, and the hidden slides it reads."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,6 +256,10 @@ class Representation:
                 f"Hidden slide{'s' if plural else ''} {_numbers(left_slides)} {'are' if plural else 'is'} not read; "
                 f"name {'them' if plural else 'it'} in selection.slides to read {'them' if plural else 'it'}."
             )
+        read_slides = [number for number in self.hidden_slides if number in slides]
+        if read_slides:
+            plural = len(read_slides) > 1
+            notes.append(f"Slide{'s' if plural else ''} {_numbers(read_slides)} {'are' if plural else 'is'} hidden.")
         notes.extend(
             f"Hidden sheet {name!r} is not read; name it in selection.sheet to read it."
             for name in self.hidden_sheets

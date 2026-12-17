@@ -13,14 +13,14 @@ linked from outside the file is listed by its target and never fetched.
 from __future__ import annotations
 
 import io
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from xml.etree.ElementTree import Element
 
 from grenslan.extraction.document import InvalidRequest, clean
 from grenslan.extraction.image import check_image
 from grenslan.extraction.office import KIND, OfficePackage, parse_part
 from grenslan.extraction.ooxml import OfficeFormat
-from grenslan.extraction.protocol import OBJECT_CHARS
+from grenslan.extraction.protocol import OBJECT_CHARS, SHEET_NAME_CHARS
 from grenslan.search.urls import MAX_URL_CHARS
 
 _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -29,6 +29,8 @@ _WP = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
 _XDR = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
 _R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _EXTERNAL_LISTED = 64
+_HIDDEN_NAMED = 32
+"""How many hidden slides or sheets a note names before counting the rest."""
 _KEPT = frozenset({"image/png", "image/jpeg"})
 
 type Placement = tuple[dict[str, object], Element, str]
@@ -61,7 +63,15 @@ def _pictures(tree: Element, namespace: str) -> Iterator[tuple[str, Element]]:
             yield _object(element.find(f"{namespace}nvPicPr/{namespace}cNvPr")), blip
 
 
-def _pptx(package: OfficePackage, slides: Sequence[int] | None) -> Iterator[Placement]:
+def _named(items: Iterable[str]) -> str:
+    """At most ``_HIDDEN_NAMED`` names, cleaned and joined, then a count of the rest."""
+    every = [clean(item)[:SHEET_NAME_CHARS] for item in items]
+    more = f" and {len(every) - _HIDDEN_NAMED} more" if len(every) > _HIDDEN_NAMED else ""
+    return ", ".join(every[:_HIDDEN_NAMED]) + more
+
+
+def _pptx(package: OfficePackage, slides: Sequence[int] | None, notes: list[str]) -> Iterator[Placement]:
+    """A presentation's pictures, slide by slide; a hidden slide only when named, and named in ``notes`` either way."""
     presentation = package.main()
     targets = {rid: target for rid, _, target, external in package.relationships(presentation) if not external}
     order = [targets.get(item.get(f"{_R}id", "")) for item in parse_part(package.read(presentation)).iter(f"{_P}sldId")]
@@ -70,25 +80,46 @@ def _pptx(package: OfficePackage, slides: Sequence[int] | None) -> Iterator[Plac
         if not 1 <= number <= count:
             raise InvalidRequest(f"the presentation has {count} slides; slide {number} is not one of them")
     chosen = set(slides) if slides is not None else None
+    skipped: list[int] = []
+    named: list[int] = []
     for number, part in enumerate(order, start=1):
         if part is None or part not in package.names or (chosen is not None and number not in chosen):
             continue
-        for name, blip in _pictures(parse_part(package.read(part)), _P):
+        tree = parse_part(package.read(part))
+        if tree.get("show") in ("0", "false"):
+            if chosen is None:
+                skipped.append(number)
+                continue
+            named.append(number)
+        for name, blip in _pictures(tree, _P):
             yield {"slide": number, "object": name}, blip, part
+    if skipped:
+        notes.append(f"These hidden slides are left out unless named: slide {_named(map(str, skipped))}.")
+    if named:
+        notes.append(f"These slides are hidden: slide {_named(map(str, named))}.")
 
 
-def _xlsx(package: OfficePackage, sheet: str | None) -> Iterator[Placement]:
+def _xlsx(package: OfficePackage, sheet: str | None, notes: list[str]) -> Iterator[Placement]:
+    """A workbook's pictures, sheet by sheet; a hidden sheet only when named, and named in ``notes`` either way."""
     sheets = package.sheets()
     if sheet is not None and sheet not in {name for name, _, _ in sheets}:
-        raise InvalidRequest(f"the workbook has no sheet named {sheet!r}")
-    for name, _, part in sheets:
+        raise InvalidRequest(f"the workbook has no sheet named {sheet[:SHEET_NAME_CHARS]!r}")
+    skipped: list[str] = []
+    for name, hidden, part in sheets:
         if sheet is not None and name != sheet:
             continue
+        if hidden:
+            if sheet is None:
+                skipped.append(name)
+                continue
+            notes.append(f"Sheet {clean(name)[:SHEET_NAME_CHARS]} is hidden.")
         for _, kind, target, external in package.relationships(part):
             if kind != KIND + "drawing" or external or target not in package.names:
                 continue
             for label, blip in _pictures(parse_part(package.read(target)), _XDR):
                 yield {"sheet": name, "object": label}, blip, target
+    if skipped:
+        notes.append(f"These hidden sheets are left out unless named: {_named(skipped)}.")
 
 
 def _as_png(data: bytes) -> bytes:
@@ -112,23 +143,24 @@ def office_media(
     max_pixels: int,
     slides: Sequence[int] | None = None,
     sheet: str | None = None,
-) -> tuple[list[tuple[dict[str, object], bytes, str]], int | None, list[dict[str, object]], list[str]]:
+) -> tuple[list[tuple[dict[str, object], bytes, str]], int | None, list[dict[str, object]], list[str], list[str]]:
     """The images an Office file places, from the ``start``-th, at most ``max_items`` listed or not extracted.
 
     Returns the extracted images (their placement, bytes and media type), the index to continue from or None,
-    the placements of images not extracted, and the targets of linked images, which are never fetched. An image
-    filtered out by ``media_types`` counts but is not listed.
+    the placements of images not extracted, the targets of linked images, which are never fetched, and notes on
+    the hidden slides or sheets left out or read. An image filtered out by ``media_types`` counts but is not listed.
     """
     import zipfile
 
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
         package = OfficePackage(archive)
+        notes: list[str] = []
         if format == "docx":
             placements = _docx(package)
         elif format == "pptx":
-            placements = _pptx(package, slides)
+            placements = _pptx(package, slides, notes)
         else:
-            placements = _xlsx(package, sheet)
+            placements = _xlsx(package, sheet, notes)
         listed: list[tuple[dict[str, object], bytes, str]] = []
         oversized: list[dict[str, object]] = []
         external: list[str] = []
@@ -151,7 +183,7 @@ def office_media(
             if position < start:
                 continue
             if len(listed) + len(oversized) >= max_items:
-                return listed, position, oversized, external
+                return listed, position, oversized, [item for item in external if item], notes
             data = package.read(found[0])
             checked = check_image(data, max_pixels)
             media_type = checked["media_type"]
@@ -163,4 +195,4 @@ def office_media(
             if media_types and media_type not in media_types:
                 continue
             listed.append((place, data, media_type))
-    return listed, None, oversized, [item for item in external if item]
+    return listed, None, oversized, [item for item in external if item], notes

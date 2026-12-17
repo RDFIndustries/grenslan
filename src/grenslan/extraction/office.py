@@ -14,6 +14,7 @@ from __future__ import annotations
 import codecs
 import io
 import posixpath
+import re
 import zipfile
 from typing import IO, Any, cast
 from xml.etree.ElementTree import Element, ParseError
@@ -66,11 +67,27 @@ def _prolog_end(text: str) -> int | None:
             end = rest.find(closing, 2)
             if end < 0:
                 return None
+            if position == 0 and rest.startswith("<?xml"):
+                _check_encoding(rest[: end + len(closing)])
             position += end + len(closing)
             continue
         if rest.startswith("<!"):
             raise Unsupported("Office XML parts that declare a document type are not processed")
         return position
+
+
+_ENCODING = re.compile(r"""\bencoding\s*=\s*["']([^"']*)["']""")
+_ENCODINGS = frozenset({"utf-8", "utf8", "utf-16", "utf16", "utf-16le", "utf-16be"})
+_OTHER_ENCODING = "Office XML parts in encodings other than UTF-8 and UTF-16 are not processed"
+_UTF32 = (b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff", b"<\x00\x00\x00", b"\x00\x00\x00<")
+
+
+def _check_encoding(declaration: str) -> None:
+    """Refuse an XML declaration naming an encoding other than UTF-8 or UTF-16: OOXML allows only those, and a
+    parser reading another could see a declaration this scan did not."""
+    named = _ENCODING.search(declaration)
+    if named is not None and named.group(1).strip().lower() not in _ENCODINGS:
+        raise Unsupported(_OTHER_ENCODING)
 
 
 def _decoder(start: bytes) -> Any:
@@ -82,7 +99,12 @@ def _decoder(start: bytes) -> Any:
 
 
 def _is_markup(start: bytes) -> bool:
-    """Whether a part's first bytes start markup: an image or a macro project does not, and is not scanned."""
+    """Whether a part's first bytes start markup: an image or a macro project does not, and is not scanned.
+
+    A part encoded as UTF-32 is refused here, before it is taken for UTF-16 or for something that is not markup.
+    """
+    if start.startswith(_UTF32):
+        raise Unsupported(_OTHER_ENCODING)
     if start.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE, b"<\x00", b"\x00<")):
         return True
     return start.removeprefix(codecs.BOM_UTF8).lstrip(b" \t\r\n").startswith(b"<")
@@ -261,7 +283,10 @@ def _within(found: dict[str, object], max_items: int) -> tuple[dict[str, object]
         kept = []
         for item in items:
             sheet = item.get("sheet", item.get("name") if key == "sheets" else "")
-            if not isinstance(sheet, str) or len(sheet) > SHEET_NAME_CHARS or (key == "sheets" and not sheet):
+            if not isinstance(sheet, str) or (key == "sheets" and not sheet):
+                continue
+            if len(sheet) > SHEET_NAME_CHARS:
+                cut = True  # a sheet the listing cannot name is left out, and the listing says so
                 continue
             if key == "sheets" and not CELL_RANGE.match(str(item.get("dimension", "A1"))):
                 item = {name: value for name, value in item.items() if name != "dimension"}

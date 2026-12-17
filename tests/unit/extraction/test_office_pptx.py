@@ -92,3 +92,25 @@ def test_the_slide_listing_stops_at_the_item_limit() -> None:
 
 def test_a_pptm_is_read_and_its_macros_are_not() -> None:
     assert [block["text"] for block in _blocks(_read(pptm_file()))] == ["Slide 1", "Slide 2"]
+
+
+def test_a_shape_without_geometry_is_read_with_its_neighbors() -> None:
+    import io
+
+    import pptx
+    from pptx.enum.shapes import MSO_SHAPE
+    from pptx.util import Inches
+
+    presentation = pptx.Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    shape = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(1), Inches(1), Inches(2), Inches(1))
+    shape.text_frame.text = "No geometry"
+    geometry = shape._element.spPr.find("{http://schemas.openxmlformats.org/drawingml/2006/main}prstGeom")
+    shape._element.spPr.remove(geometry)
+    after = slide.shapes.add_textbox(Inches(1), Inches(3), Inches(2), Inches(1))
+    after.text_frame.text = "After"
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+    texts = [block["text"] for block in _blocks(_read(buffer.getvalue()))]
+    assert "No geometry" in texts
+    assert "After" in texts

@@ -318,6 +318,8 @@ class Media:
     attachments: tuple[Attachment, ...] = ()
     external: tuple[str, ...] = ()
     """The targets of pictures an Office file links from outside itself, listed and never fetched."""
+    notes: tuple[str, ...] = ()
+    """What the worker left out or found hidden, such as the hidden slides or sheets of an Office file."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -736,6 +738,7 @@ _MEDIA: dict[str, Any] = _closed(
         "oversized": {"type": "array", "maxItems": MAX_ATTACHMENTS, "items": {**_closed(_PLACED, []), **_PLACEMENT}},
         "following": {"type": ["integer", "null"], "minimum": 0, "maximum": 1 << 31},
         "external": {"type": "array", "maxItems": MAX_ATTACHMENTS, "items": {**_text(MAX_URL_CHARS), "minLength": 1}},
+        "notes": {"type": "array", "maxItems": MAX_NOTES, "items": {**_text(MESSAGE_CHARS), "minLength": 1}},
     },
     ["protocol", "status", "operation", "attachments", "oversized", "following"],
 )
@@ -1124,6 +1127,7 @@ def _checked(raw: bytes, max_items: int) -> tuple[Reply, Any]:
             tuple(placed(item) for item in value["oversized"]),
             value["following"],
             external=tuple(value.get("external", ())),
+            notes=tuple(value.get("notes", ())),
         ), value
     if value.get("operation") == "transform":
         facts = {

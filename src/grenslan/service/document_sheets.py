@@ -49,6 +49,10 @@ class SheetPlan:
     """The hidden sheets left out because none was named."""
     within: pc.Selection | None
     """``cells``, ``paragraphs`` or ``character_range`` within the single selected sheet."""
+    unlisted: int = 0
+    """How many of the workbook's sheets its inspection could not list, so a walk of every sheet misses them."""
+    total: int = 0
+    """How many sheets the workbook has, as its inspection counted them."""
 
     @property
     def pages(self) -> tuple[str, ...]:
@@ -56,7 +60,7 @@ class SheetPlan:
         return self.sheets
 
 
-def _resolve(name: str, sheets: list[str]) -> str | Issue:
+def _resolve(name: str, sheets: list[str], total: int) -> str | Issue:
     if name in sheets:
         return name
     folded = [sheet for sheet in sheets if sheet.casefold() == name.casefold()]
@@ -64,7 +68,7 @@ def _resolve(name: str, sheets: list[str]) -> str | Issue:
         return folded[0]
     if folded:
         return _invalid(f"several sheets are named {name!r} apart from case; name one exactly as it is written")
-    return _invalid(f"the workbook has no sheet named {name!r}")
+    return _invalid(f"none of the workbook's {total} sheets is named {name!r}")
 
 
 def sheet_scope(selection: Mapping[str, Any] | None, inspection: pc.Inspection) -> SheetPlan | Issue:
@@ -76,12 +80,13 @@ def sheet_scope(selection: Mapping[str, Any] | None, inspection: pc.Inspection) 
     ]
     names = [name for name, _ in listed]
     hidden = {name for name, is_hidden in listed if is_hidden}
+    total = max(inspection.metadata.sheet_count or 0, len(names))
     selection = selection or {}
     foreign = [name for name in _FOREIGN if name in selection]
     if foreign:
         return _invalid(f"xlsx content cannot be selected by {', '.join(foreign)}")
     if "sheet" in selection:
-        resolved = _resolve(str(selection["sheet"]), names)
+        resolved = _resolve(str(selection["sheet"]), names, total)
         if isinstance(resolved, Issue):
             return resolved
         chosen: tuple[str, ...] = (resolved,)
@@ -103,7 +108,8 @@ def sheet_scope(selection: Mapping[str, Any] | None, inspection: pc.Inspection) 
             paragraphs=pc.Range(int(paragraphs["start"]), int(paragraphs["end"])) if paragraphs else None,
             character_range=pc.Range(int(characters["start"]), int(characters["end"])) if characters else None,
         )
-    return SheetPlan(chosen, frozenset(name for name in chosen if name in hidden), skipped, within)
+    unlisted = 0 if "sheet" in selection else total - len(names)
+    return SheetPlan(chosen, frozenset(name for name in chosen if name in hidden), skipped, within, unlisted, total)
 
 
 class SheetDocuments(PagedDocuments):
@@ -181,8 +187,14 @@ class SheetDocuments(PagedDocuments):
         )
         if len(rest) > _OMITTED_LISTED:
             notes.append(f"{len(rest) - _OMITTED_LISTED} more selected sheets follow those listed as omitted.")
+        if plan.unlisted:
+            are = "is" if plan.unlisted == 1 else "are"
+            notes.append(
+                f"{plan.unlisted} of the workbook's {plan.total} sheets {are} not listed, because the listing reached "
+                "the processing item limit or a sheet's name is too long, and so not read."
+            )
         wire: dict[str, Any] = {
-            "complete": following is None and not failed_sheets and not truncated,
+            "complete": following is None and not failed_sheets and not truncated and not plan.unlisted,
             "inspected": read,
             "omitted": omitted,
         }

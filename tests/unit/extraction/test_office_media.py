@@ -94,3 +94,62 @@ def test_media_of_content_that_is_neither_pdf_nor_office_is_unsupported() -> Non
     found = media(image("PNG"))
     assert isinstance(found, HostFailure)
     assert found.code == "unsupported"
+
+
+def _png() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (4, 4), "red").save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+def _deck_with_a_hidden_picture() -> bytes:
+    import pptx
+    from pptx.util import Inches
+
+    presentation = pptx.Presentation()
+    for _ in range(2):
+        slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+        slide.shapes.add_picture(io.BytesIO(_png()), Inches(1), Inches(1))
+    presentation.slides[1]._element.set("show", "0")
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+    return buffer.getvalue()
+
+
+def _workbook_with_a_hidden_picture() -> bytes:
+    import openpyxl
+    from openpyxl.drawing.image import Image as Picture
+
+    workbook = openpyxl.Workbook()
+    workbook.active.title = "Shown"
+    workbook.active.add_image(Picture(io.BytesIO(_png())), "A1")
+    hidden = workbook.create_sheet("Back")
+    hidden.add_image(Picture(io.BytesIO(_png())), "A1")
+    hidden.sheet_state = "hidden"
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def test_a_hidden_slides_pictures_are_left_out_and_named() -> None:
+    found = extracted(_deck_with_a_hidden_picture(), media_type="pptx")
+    assert [image.slide for image in found.images] == [1]
+    assert any("slide 2" in note and "hidden" in note for note in found.notes)
+
+
+def test_a_hidden_slide_named_is_read_and_marked() -> None:
+    found = extracted(_deck_with_a_hidden_picture(), media_type="pptx", slides=[2])
+    assert [image.slide for image in found.images] == [2]
+    assert any("slide 2" in note and "hidden" in note for note in found.notes)
+
+
+def test_a_hidden_sheets_pictures_are_left_out_and_named() -> None:
+    found = extracted(_workbook_with_a_hidden_picture(), media_type="xlsx")
+    assert [image.sheet for image in found.images] == ["Shown"]
+    assert any("Back" in note and "hidden" in note for note in found.notes)
+
+
+def test_a_hidden_sheet_named_is_read_and_marked() -> None:
+    found = extracted(_workbook_with_a_hidden_picture(), media_type="xlsx", sheet="Back")
+    assert [image.sheet for image in found.images] == ["Back"]
+    assert any("Back" in note and "hidden" in note for note in found.notes)

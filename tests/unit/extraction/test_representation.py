@@ -283,7 +283,7 @@ def test_hidden_slides_are_skipped_unless_named() -> None:
     assert scope.skipped == ("Hidden slide 2 is not read; name it in selection.slides to read it.",)
     named = DECK.select(Selection(slides=(2,)))
     assert texts(DECK, named.blocks) == ["Secret"]
-    assert named.skipped == ()
+    assert named.skipped == ("Slide 2 is hidden.",)
     assert named.locator == Locator(type="slide", slide=2)
 
 

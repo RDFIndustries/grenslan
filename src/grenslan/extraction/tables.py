@@ -23,6 +23,7 @@ the first cell left out is returned for the caller's continuation.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator
 from dataclasses import replace
 
@@ -77,7 +78,13 @@ def _stored(block: Block) -> tuple[Scalar, str]:
         try:
             return int(block.text), "number"
         except ValueError:
-            return float(block.text), "number"
+            pass
+        try:
+            number = float(block.text)
+        except ValueError:
+            return block.text, "text"
+        # JSON holds no infinity or NaN, so such a value is kept as the text it came as.
+        return (number, "number") if math.isfinite(number) else (block.text, "text")
     if block.value_type == "boolean":
         return block.text == "TRUE", "boolean"
     return block.text, block.value_type

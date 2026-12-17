@@ -40,7 +40,7 @@ from grenslan.extraction.replies import (
     Transformed,
     document_bytes,
 )
-from grenslan.extraction.representation import Representation
+from grenslan.extraction.representation import Representation, Scope, SelectionError, foreign_selectors
 from grenslan.extraction.running import (
     HOST_FAILURES,
     WORKER_FAILURES,
@@ -88,6 +88,7 @@ from grenslan.providers.contract import (
     ReadResult,
     Region,
     RenderRequest,
+    Selection,
     StructureNode,
     TableResult,
     TransformRequest,
@@ -847,9 +848,16 @@ def office_processing(format: str, sheet: str | None = None) -> Processing:
     )
 
 
-def office_media_processing(format: str) -> Processing:
-    """How the ``office`` provider extracts an image: as the file stores it, or decoded and written as PNG."""
-    return replace(office_processing(format), method="embedded")
+def office_media_processing(format: str, image: PlacedImage) -> Processing:
+    """How the ``office`` provider extracted an image, as the file stores it or decoded and written as PNG, then
+    where the file places it: its slide or sheet, and the object."""
+    base = office_processing(format)
+    placement: tuple[tuple[str, str | int], ...] = tuple(
+        (name, value)
+        for name, value in (("slide", image.slide), ("sheet", image.sheet), ("object", image.object))
+        if value is not None
+    )
+    return replace(base, method="embedded", material_configuration=(*base.material_configuration, *placement))
 
 
 def _office_locator(image: PlacedImage) -> Locator:
@@ -859,6 +867,25 @@ def _office_locator(image: PlacedImage) -> Locator:
     if image.sheet is not None:
         return Locator(type="sheet", sheet=image.sheet, object=image.object)
     return Locator(type="whole", object=image.object)
+
+
+def _office_scope(representation: Representation, selection: Selection | None) -> Scope | ProviderResult[Any]:
+    """The part of an Office document a request selects, or why the selection is refused."""
+    format = representation.document.format
+    if selection is not None:
+        foreign = [name for name in foreign_selectors(format) if getattr(selection, name, None)]
+        if foreign:
+            return failed("failed", "invalid_request", f"{format} content cannot be selected by {', '.join(foreign)}")
+    try:
+        return representation.select(selection)
+    except SelectionError as error:
+        return failed("failed", "invalid_request", str(error))
+
+
+def _office_notes(reply: Document, scope: Scope, *more: str | None) -> str | None:
+    """The coverage description of an Office answer: the document's notes and what the selection left out."""
+    notes = (*more, *reply.notes, *scope.skipped)
+    return " ".join(note for note in notes if note)[:1000] or None
 
 
 class OfficeProvider(InspectingProvider):
@@ -917,8 +944,11 @@ class OfficeProvider(InspectingProvider):
             return parsed
         reply, _ = parsed
         representation = Representation.of(reply)
+        scope = _office_scope(representation, request.content.selection)
+        if isinstance(scope, ProviderResult):
+            return scope
         found, following = representation.find(
-            representation.select(None),
+            scope,
             request.query,
             request.case_sensitive,
             request.max_matches,
@@ -933,7 +963,7 @@ class OfficeProvider(InspectingProvider):
             )
             for item in found
         )
-        coverage = Coverage(complete=following is None and not reply.truncated)
+        coverage = Coverage(complete=following is None and not reply.truncated, description=_office_notes(reply, scope))
         return ProviderResult(outcome="completed", value=FindResult(matches=matches, coverage=coverage))
 
     async def extract_tables(
@@ -945,8 +975,14 @@ class OfficeProvider(InspectingProvider):
         reply, sheet = parsed
         representation = Representation.of(reply)
         processing = office_processing(reply.format, sheet)
-        result, _ = tables_of(representation, representation.select(None), processing, context.limits.max_items)
-        return ProviderResult(outcome="completed", value=result)
+        scope = _office_scope(representation, request.selection)
+        if isinstance(scope, ProviderResult):
+            return scope
+        result, _ = tables_of(representation, scope, processing, context.limits.max_items)
+        description = _office_notes(reply, scope, result.coverage.description)
+        return ProviderResult(
+            outcome="completed", value=replace(result, coverage=replace(result.coverage, description=description))
+        )
 
     async def extract_media(
         self, request: MediaRequest, context: ProviderExecutionContext
@@ -987,13 +1023,13 @@ class OfficeProvider(InspectingProvider):
             or any(image.object is None for image in (*reply.images, *reply.oversized))
         ):
             return failed("failed", "extraction_failed", "the extractor answered with something other than images")
-        processing = office_media_processing(format)
         items = []
         for image, attachment in zip(reply.images, reply.attachments, strict=True):
             try:
                 staged = await context.resources.stage(_once(attachment.data), attachment.media_type)
             except Exception as error:  # noqa: BLE001 - any failure of the request's own staging is a result
                 return failed("failed", "resource_limit", f"an image could not be staged ({type(error).__name__})")
+            processing = office_media_processing(format, image)
             items.append(Derived(staged, _office_locator(image), processing, (content.resource,), image.name))
         oversized = tuple(_office_locator(image) for image in reply.oversized)
         notes = []
@@ -1001,6 +1037,7 @@ class OfficeProvider(InspectingProvider):
             notes.append(
                 f"{len(oversized)} images are larger than max_pixels or are not raster images and were not extracted."
             )
+        notes.extend(reply.notes)  # ahead of the linked images, whose list may fill the description
         if reply.external:
             notes.append(f"Linked images are never fetched: {', '.join(reply.external)}.")
         coverage = Coverage(

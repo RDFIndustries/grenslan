@@ -920,7 +920,12 @@ class DocumentTablesHandler(_DocumentTool):
                 "inspected": _inspected(scope, scope.start, scope.end, whole=True),
                 "omitted": [],
             }
-            notes = (NOTHING if not scope.blocks else None, listed.coverage.description)
+            notes = (
+                NOTHING if not scope.blocks else None,
+                listed.coverage.description,
+                *representation.document.notes,
+                *scope.skipped,
+            )
             if description := " ".join(note for note in notes if note):
                 coverage["description"] = description
             result: dict[str, Any] = {

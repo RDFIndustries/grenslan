@@ -439,3 +439,64 @@ async def test_inert_content_is_described_without_marking_coverage_incomplete(mo
     assert coverage.description == (
         "The file holds a macro project (not run), 1 embedded object (not opened) and 2 external links (not followed)."
     )
+
+
+async def test_office_media_notes_reach_the_coverage(monkeypatch: pytest.MonkeyPatch) -> None:
+    from grenslan.extraction.replies import Media
+    from grenslan.providers.contract import MediaRequest
+
+    note = "These hidden slides are left out unless named: slide 2."
+    answering(monkeypatch, Media((), (), None, notes=(note,)))
+    context, _ = staging_execution()
+    result = await office().extract_media(MediaRequest(content=office_request("pptx")), context)
+    assert result.outcome == "completed"
+    assert note in (result.value.coverage.description or "")  # type: ignore[union-attr]
+
+
+def test_an_office_images_record_names_where_it_is_placed() -> None:
+    from grenslan.extraction.replies import PlacedImage
+
+    on_slide = families.office_media_processing("pptx", PlacedImage(None, None, slide=3, object="Picture #4"))
+    on_sheet = families.office_media_processing("xlsx", PlacedImage(None, None, sheet="Sales", object="Logo #2"))
+    in_document = families.office_media_processing("docx", PlacedImage(None, None, object="Figure #1"))
+    assert on_slide.material_configuration[-2:] == (("slide", 3), ("object", "Picture #4"))
+    assert on_sheet.material_configuration[-2:] == (("sheet", "Sales"), ("object", "Logo #2"))
+    assert in_document.material_configuration[-1:] == (("object", "Figure #1"),)
+
+
+def _deck() -> Document:
+    return Document(
+        "pptx",
+        {},
+        (
+            Block("paragraph", "Shown point", slide=1, object="Body #3"),
+            Block("paragraph", "Hidden point", slide=2, object="Body #3", hidden=True),
+        ),
+        (),
+        (),
+        (),
+        False,
+    )
+
+
+async def test_office_find_keeps_to_the_selection_and_names_what_it_skips(monkeypatch: pytest.MonkeyPatch) -> None:
+    from grenslan.providers.contract import FindRequest
+
+    answering(monkeypatch, _deck())
+    everywhere = await office().find(
+        FindRequest(office_request("pptx"), "point", False, "literal", 10, 20), execution(b"PK\x03\x04")
+    )
+    assert [match.text for match in everywhere.value.matches] == ["point"]  # type: ignore[union-attr]
+    assert "Hidden slide 2" in (everywhere.value.coverage.description or "")  # type: ignore[union-attr]
+    named = await office().find(
+        FindRequest(office_request("pptx", Selection(slides=(2,))), "Hidden", False, "literal", 10, 20),
+        execution(b"PK\x03\x04"),
+    )
+    assert [match.locator.slide for match in named.value.matches] == [2]  # type: ignore[union-attr]
+
+
+async def test_office_tables_keep_to_the_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    answering(monkeypatch, _deck())
+    refused = await office().extract_tables(office_request("pptx", Selection(sheet="Sales")), execution(b"PK\x03\x04"))
+    assert refused.outcome == "failed"
+    assert [issue.code for issue in refused.issues] == ["invalid_request"]

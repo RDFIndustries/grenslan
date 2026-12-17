@@ -221,6 +221,11 @@ class DocumentBuilder:
         self._blocks.append(block)
         return True
 
+    @property
+    def max_items(self) -> int:
+        """The most items any one listing in the reply holds."""
+        return self._max_items
+
     def hold(self, size: int) -> None:
         """Set ``size`` bytes of the reply aside for the sheet table added last, so a sheet cut short keeps it."""
         held = min(size, self._budget)
@@ -238,7 +243,10 @@ class DocumentBuilder:
         if not 0 < block <= len(self._blocks) or rows < 1 or columns < 1:
             return
         if rows > MAX_TABLE_EXTENT or columns > MAX_TABLE_EXTENT:
-            self.truncated = True
+            # The cells are all read; only their grid is too large to describe as one table.
+            self.notes.append(
+                f"The sheet spans more than {MAX_TABLE_EXTENT} rows or columns; it is not returned as a table."
+            )
             return
         if len(merges) > self._max_items:
             merges = merges[: self._max_items]

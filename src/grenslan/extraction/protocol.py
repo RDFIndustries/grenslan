@@ -89,8 +89,9 @@ CELL_RANGE = re.compile(r"^[A-Z]{1,3}[1-9][0-9]{0,6}(:[A-Z]{1,3}[1-9][0-9]{0,6})
 """A cell or a rectangle of cells in A1 form, such as ``B2`` or ``B2:D9``."""
 DOCUMENT_PARTS = ("header", "footer", "footnote", "endnote")
 """The parts of a word-processing document read after its body, each as its own section."""
-SHEET_NAME_CHARS = 31
-"""The longest sheet name a spreadsheet application allows."""
+SHEET_NAME_CHARS = 255
+"""The longest sheet name read. Excel allows 31 characters, but the file format sets no limit and some generators
+write longer ones; a sheet whose name is longer still is left out of listings, which are then marked cut."""
 OBJECT_CHARS = 512
 NODE_TYPES = ("object", "array", "element")
 

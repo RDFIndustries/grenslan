@@ -28,6 +28,7 @@ from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.extraction.protocol import MAX_ATTACHMENTS
 from grenslan.providers import contract as pc
 from grenslan.service.dispatch import Invocation, ToolOutcome
+from grenslan.service.document_sheets import sheet_scope
 from grenslan.service.documents import NOTHING_FITS, TOKEN_SIZE, Inspection, failed, locator_wire, output_size
 from grenslan.service.recheck import recheck
 from grenslan.service.representations import Derivations
@@ -71,7 +72,13 @@ class DocumentMedia:
         if format == "pptx" and selection.get("slides"):
             chosen = pc.Selection(slides=tuple(sorted({int(slide) for slide in selection["slides"]})))
         elif format == "xlsx" and "sheet" in selection:
-            chosen = pc.Selection(sheet=str(selection["sheet"]))
+            inspected = await self._derivations.inspect(invocation, original_id, "xlsx", timeout=timeout)
+            if isinstance(inspected, Issue):
+                return failed(inspected)
+            plan = sheet_scope({"sheet": selection["sheet"]}, inspected)  # matched as reading matches it
+            if isinstance(plan, Issue):
+                return failed(plan)
+            chosen = pc.Selection(sheet=plan.sheets[0])
         if format == "pdf" and selection.get("pages"):
             inspected = await self._derivations.inspect(invocation, original_id, "pdf", timeout=timeout)
             if isinstance(inspected, Issue):

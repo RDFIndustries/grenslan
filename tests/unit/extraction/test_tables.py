@@ -351,3 +351,9 @@ def test_a_plain_cell_has_no_formula_on_the_wire() -> None:
     (cell,) = sheet_cells(sheet_representation(sheet_cell("B2", "Pens")))
     assert "formula" not in cell_wire(cell)  # type: ignore[arg-type]
     assert "cached_value" not in cell_wire(cell)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("text", ["inf", "-inf", "nan", "1e999", "twelve"])
+def test_a_number_cell_that_is_not_a_finite_number_is_text(text: str) -> None:
+    (cell,) = sheet_cells(sheet_representation(sheet_cell("B2", text, value_type="number")))
+    assert (cell.value, cell.value_type) == (text, "text")  # type: ignore[attr-defined]

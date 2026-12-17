@@ -21,6 +21,7 @@ from __future__ import annotations
 import datetime
 import io
 import json
+import math
 import re
 import zipfile
 from collections.abc import Iterable
@@ -32,7 +33,7 @@ from defusedxml import DefusedXmlException
 
 from grenslan.extraction.document import DocumentBuilder, InvalidRequest, Malformed, Unsupported, clean
 from grenslan.extraction.office import KIND, OfficePackage, parse_part
-from grenslan.extraction.protocol import MESSAGE_CHARS, METADATA_CHARS, SHEET_NAME_CHARS
+from grenslan.extraction.protocol import CELL_RANGE, MESSAGE_CHARS, METADATA_CHARS, SHEET_NAME_CHARS
 
 _MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _R_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
@@ -116,6 +117,7 @@ def workbook_facts(body: bytes, max_items: int) -> dict[str, object]:
             raise Malformed("an XLSX sheet is not well-formed XML") from error
         names: list[dict[str, object]] = []
         others = 0
+        own = {name for name, _, _ in sheets}
         for defined in parse_part(package.read(package.main())).iter(f"{_MAIN}definedName"):
             name = defined.get("name", "")
             found = _NAMED.match((defined.text or "").strip())
@@ -123,6 +125,9 @@ def workbook_facts(body: bytes, max_items: int) -> dict[str, object]:
                 others += 1
                 continue
             sheet = found.group(1).replace("''", "'") if found.group(1) else found.group(2)
+            if sheet not in own:
+                others += 1  # another workbook's sheet, as [1]Sheet!A1, or one this workbook does not have
+                continue
             cells = f"{found.group(3)}{found.group(4)}"
             if found.group(5):
                 cells += f":{found.group(5)}{found.group(6)}"
@@ -175,11 +180,13 @@ def _hidden_note(name: str, rows: set[int], columns: set[int]) -> str | None:
     return note
 
 
-def _layout(stream: IO[bytes]) -> tuple[set[int], set[int], list[str]]:
-    """A sheet's hidden rows, hidden columns and merged ranges, from one pass over its XML."""
+def _layout(stream: IO[bytes]) -> tuple[set[int], set[int], list[str], set[str]]:
+    """A sheet's hidden rows, hidden columns, merged ranges in A1 form, and the formula cells that store no value
+    element at all, from one pass over its XML."""
     rows: set[int] = set()
     columns: set[int] = set()
     merges: list[str] = []
+    unstored: set[str] = set()
     try:
         for _, element in SafeTree.iterparse(stream, events=("end",), forbid_dtd=True):
             tag = element.tag
@@ -188,18 +195,20 @@ def _layout(stream: IO[bytes]) -> tuple[set[int], set[int], list[str]]:
                     rows.add(int(number))
                 element.clear()
             elif tag == f"{_MAIN}c":
+                if element.find(f"{_MAIN}f") is not None and element.find(f"{_MAIN}v") is None:
+                    unstored.add(element.get("r", ""))
                 element.clear()
             elif tag == f"{_MAIN}col" and element.get("hidden") in ("1", "true"):
                 low, high = element.get("min", ""), element.get("max", "")
                 if low.isdigit() and high.isdigit():
                     columns.update(range(int(low), min(int(high), 16384) + 1))
-            elif tag == f"{_MAIN}mergeCell" and (ref := element.get("ref")):
+            elif tag == f"{_MAIN}mergeCell" and (ref := element.get("ref")) and CELL_RANGE.match(ref):
                 merges.append(ref)
     except DefusedXmlException as error:
         raise Unsupported("Office XML parts that declare a document type are not processed") from error
     except ParseError as error:
         raise Malformed("an XLSX sheet is not well-formed XML") from error
-    return rows, columns, merges
+    return rows, columns, merges, unstored
 
 
 def _charts(package: OfficePackage, part: str) -> int:
@@ -214,22 +223,44 @@ def _number(value: float | int) -> str:
     return str(value) if isinstance(value, int) else repr(value)
 
 
+def _duration(value: datetime.timedelta) -> str:
+    """An ISO 8601 duration, such as ``P1DT2H`` or ``-PT30M``."""
+    seconds = value.total_seconds()
+    sign, seconds = ("-" if seconds < 0 else ""), abs(seconds)
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes, rest = divmod(rest, 60)
+    whole = f"{int(rest)}" if rest == int(rest) else f"{rest:g}"
+    time = "".join(
+        part
+        for part, amount in ((f"{int(hours)}H", hours), (f"{int(minutes)}M", minutes), (f"{whole}S", rest))
+        if amount
+    )
+    text = (f"{int(days)}D" if days else "") + (f"T{time}" if time else "")
+    return f"{sign}P{text or 'T0S'}"
+
+
 def _typed(value: object, data_type: str | None) -> tuple[str, str]:
-    """A stored value's text and its type."""
+    """A stored value's text and its type. A number beyond the float range is text, as JSON holds no infinity."""
     if isinstance(value, bool):
         return ("TRUE" if value else "FALSE"), "boolean"
     if data_type == "e":
         return str(value), "error"
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value), "text"
     if isinstance(value, int | float):
         return _number(value), "number"
+    if isinstance(value, datetime.timedelta):
+        return _duration(value), "date"
     if isinstance(value, datetime.datetime | datetime.date | datetime.time):
         return value.isoformat(), "date"
     return str(value), "text"
 
 
 def _formula(value: object) -> str | None:
+    """A formula cell's formula as written; a data table's has none to give."""
     if isinstance(value, str):
-        return value if value.startswith("=") else None
+        return value
     text = getattr(value, "text", None)
     return text if isinstance(text, str) and text else None
 
@@ -245,11 +276,14 @@ def read_sheet(body: bytes, name: str, builder: DocumentBuilder) -> None:
             raise InvalidRequest(f"the workbook has no sheet named {name[:SHEET_NAME_CHARS]!r}")
         hidden, part = found
         with archive.open(part) as stream:
-            hidden_rows, hidden_columns, merges = _layout(stream)
+            hidden_rows, hidden_columns, merges, unstored = _layout(stream)
         charts = _charts(package, part)
-    builder.hold(len(json.dumps(merges)) + 256)
+    builder.hold(len(json.dumps(merges[: builder.max_items])) + 256)
     formulas = openpyxl.load_workbook(io.BytesIO(body), read_only=True, keep_links=False, data_only=False)
     values = openpyxl.load_workbook(io.BytesIO(body), read_only=True, keep_links=False, data_only=True)
+    # A read-only sheet trusts its recorded dimension, which some generators write wrong; recount from the rows.
+    formulas[name].reset_dimensions()
+    values[name].reset_dimensions()
     first: int | None = None
     low_row = low_column = None
     high_row = high_column = 0
@@ -266,17 +300,19 @@ def read_sheet(body: bytes, name: str, builder: DocumentBuilder) -> None:
                 row_number = row
                 if row in hidden_rows or column in hidden_columns:
                     continue
-                formula = _formula(formula_cell.value)
-                stored_value = value_cell.value if formula is not None else formula_cell.value
-                stored_type = value_cell.data_type if formula is not None else formula_cell.data_type
+                is_formula = formula_cell.data_type == "f"
+                formula = _formula(formula_cell.value) if is_formula else None
+                stored_value = value_cell.value if is_formula else formula_cell.value
+                stored_type = value_cell.data_type if is_formula else formula_cell.data_type
+                reference = f"{column_letters(column)}{row}"
                 if stored_value is None:
-                    # A string result written with no characters is stored, as the empty string.
-                    cached = stored_type == "str"
+                    # A string result written with no characters is stored, as the empty string; a formula with no
+                    # value element stores nothing.
+                    cached = stored_type == "str" and reference not in unstored
                     text, value_type = "", "text" if cached else None
                 else:
                     cached = True
                     text, value_type = _typed(stored_value, stored_type)
-                reference = f"{column_letters(column)}{row}"
                 if not builder.cell_block(
                     name, reference, text, value_type=value_type, formula=formula, cached=cached, hidden=hidden
                 ):
