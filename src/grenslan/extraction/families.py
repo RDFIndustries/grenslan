@@ -377,6 +377,10 @@ class PdfProvider(InspectingProvider):
     ``extract_tables`` serve a caller of the provider interface directly, over the pages it selects.
     """
 
+    def _processing(self, method: str) -> Processing:
+        """The processing record of a representation this provider makes by ``method``."""
+        return pdf_processing(method)
+
     async def _pages(
         self, content: ContentRequest, context: ProviderExecutionContext
     ) -> Document | ProviderResult[Any]:
@@ -430,7 +434,7 @@ class PdfProvider(InspectingProvider):
             return parsed
         representation = Representation.of(parsed)
         method = "native" if request.method == "auto" else request.method
-        processing = pdf_processing(method)
+        processing = self._processing(method)
         result, _ = tables_of(representation, representation.select(None), processing, context.limits.max_items)
         return ProviderResult(outcome="completed", value=result)
 
@@ -543,7 +547,7 @@ class PdfProvider(InspectingProvider):
         except Exception as error:  # noqa: BLE001 - any failure of the request's own staging is a result
             return failed("failed", "resource_limit", f"the pages could not be staged ({type(error).__name__})")
         result = ReadResult(
-            passages=(Passage(locator=Locator(type="whole"), processing=pdf_processing(method), staged=staged),),
+            passages=(Passage(locator=Locator(type="whole"), processing=self._processing(method), staged=staged),),
             coverage=Coverage(complete=not reply.truncated and not reply.page_failures),
         )
         return ProviderResult(outcome="completed", value=result)
