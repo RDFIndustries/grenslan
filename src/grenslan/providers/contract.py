@@ -66,6 +66,16 @@ _DISPOSITIONS = frozenset({"provider_applied", "locally_applied", "partially_app
 _FRESHNESS = frozenset(get_args(Freshness))
 
 
+def _check_certainty(confidence: float | None, method: str | None) -> None:
+    """A measured confidence lies in [0, 1] and names its method; neither comes without the other."""
+    if (confidence is None) != (method is None):
+        raise ValueError("confidence and confidence_method are given together")
+    if confidence is not None and not 0 <= confidence <= 1:
+        raise ValueError("confidence must lie between 0 and 1")
+    if method is not None and not 1 <= len(method) <= 128:
+        raise ValueError("confidence_method must have 1 to 128 characters")
+
+
 def _require_tuple_of(value: object, kind: type, field: str) -> None:
     if not isinstance(value, tuple) or not all(isinstance(item, kind) for item in value):
         raise TypeError(f"{field} must be a tuple of {kind.__name__}")
@@ -396,6 +406,12 @@ class Passage:
     text: str | None = None
     staged: StagedResource | None = None
     token_estimate: int | None = None
+    uncertain: bool = False
+    confidence: float | None = None
+    confidence_method: str | None = None
+
+    def __post_init__(self) -> None:
+        _check_certainty(self.confidence, self.confidence_method)
 
 
 @dataclass(frozen=True, slots=True)
@@ -997,6 +1013,12 @@ class Match:
     locator: Locator
     context_before: str | None = None
     context_after: str | None = None
+    uncertain: bool = False
+    confidence: float | None = None
+    confidence_method: str | None = None
+
+    def __post_init__(self) -> None:
+        _check_certainty(self.confidence, self.confidence_method)
 
 
 @dataclass(frozen=True, slots=True)

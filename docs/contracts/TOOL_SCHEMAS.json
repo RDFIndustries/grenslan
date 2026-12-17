@@ -1059,6 +1059,19 @@
         "token_estimate": {
           "type": "integer",
           "minimum": 0
+        },
+        "uncertain": {
+          "type": "boolean"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "confidence_method": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
         }
       },
       "required": [
@@ -1082,7 +1095,15 @@
             "inline_base64"
           ]
         }
-      ]
+      ],
+      "dependentRequired": {
+        "confidence": [
+          "confidence_method"
+        ],
+        "confidence_method": [
+          "confidence"
+        ]
+      }
     },
     "Coverage": {
       "type": "object",
@@ -1128,13 +1149,34 @@
         },
         "citation": {
           "$ref": "#/$defs/Citation"
+        },
+        "uncertain": {
+          "type": "boolean"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "confidence_method": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
         }
       },
       "required": [
         "text",
         "locator"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "dependentRequired": {
+        "confidence": [
+          "confidence_method"
+        ],
+        "confidence_method": [
+          "confidence"
+        ]
+      }
     },
     "DiscoveryAttribution": {
       "type": "object",
@@ -11041,5 +11083,5 @@
       "$ref": "#/$defs/UploadResult"
     }
   },
-  "amendment": "TC-062 and TC-063 accepted: web_open routing, browser rendering permission and bot-detection challenge policy. Adds the optional challenges property (refuse or pass, default refuse) to web_open_input and the new references to the web_open tool record; no other definitions or tools changed. TC-061 accepted: browser capture provenance. Adds CaptureBrowser, Capture.browser and artifact_get_result.capture; no other definitions or tools changed. TC-058 accepted: explicit artifact release (artifact_release). Adds artifact_release_input, artifact_release_result, artifact_release_output and the artifact_release tool record, and adds released to Artifact availability; no other definitions or tools changed. TC-057 accepted: explicit optional translation and model-assisted OCR, material configuration attribution."
+  "amendment": "TC-051 amended (contract revision 22): certainty of text. Adds the optional uncertain, confidence and confidence_method properties to Content and Match, with confidence and confidence_method required together; no other definitions or tools changed. TC-062 and TC-063 accepted: web_open routing, browser rendering permission and bot-detection challenge policy. Adds the optional challenges property (refuse or pass, default refuse) to web_open_input and the new references to the web_open tool record; no other definitions or tools changed. TC-061 accepted: browser capture provenance. Adds CaptureBrowser, Capture.browser and artifact_get_result.capture; no other definitions or tools changed. TC-058 accepted: explicit artifact release (artifact_release). Adds artifact_release_input, artifact_release_result, artifact_release_output and the artifact_release tool record, and adds released to Artifact availability; no other definitions or tools changed. TC-057 accepted: explicit optional translation and model-assisted OCR, material configuration attribution."
 }

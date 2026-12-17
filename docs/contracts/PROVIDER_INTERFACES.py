@@ -372,6 +372,9 @@ class Passage:
     text: str | None = None
     staged: StagedResource | None = None
     token_estimate: int | None = None
+    uncertain: bool = False
+    confidence: float | None = None
+    confidence_method: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -865,6 +868,9 @@ class Match:
     locator: Locator
     context_before: str | None = None
     context_after: str | None = None
+    uncertain: bool = False
+    confidence: float | None = None
+    confidence_method: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

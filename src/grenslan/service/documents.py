@@ -72,6 +72,17 @@ def locator_wire(locator: pc.Locator) -> dict[str, Any]:
     return wire
 
 
+def certainty_wire(uncertain: bool, confidence: float | None, confidence_method: str | None) -> dict[str, Any]:
+    """Return a text item's certainty fields (TC-051): `uncertain` only when true, the measure only when set."""
+    wire: dict[str, Any] = {}
+    if uncertain:
+        wire["uncertain"] = True
+    if confidence is not None and confidence_method is not None:
+        wire["confidence"] = confidence
+        wire["confidence_method"] = confidence_method
+    return wire
+
+
 def coverage_wire(coverage: pc.Coverage) -> dict[str, Any]:
     wire: dict[str, Any] = {
         "complete": coverage.complete,

@@ -329,9 +329,11 @@ Support native text, layout-aware reading order/columns, tables, page/region ren
 
 ## PC-044: Technical material and table fidelity
 
-**Status:** Accepted. **Authority:** AD-383, AD-386, TC-029.
+**Status:** Accepted (amended by the maintainer, 2026-12-16, Provider Contract revision 21). **Authority:** AD-383, AD-386, TC-029, TC-051.
 
 Preserve table structure, headers, rows/columns, merged cells, units, mathematical notation, symbols, code and source locators as available. Mark uncertain/inferred structures and missing values; never invent cells. Internal table representations map to adopted public schema, which remains authoritative.
+
+A provider marks text whose characters may not be the source's own as uncertain: `Passage.uncertain` and `Match.uncertain` are true for all text recognized by OCR, and for native text whose characters could not be established, such as text from a font with no usable character map or a region whose boundary splits characters. A provider that measures its certainty sets `confidence`, between 0 and 1, and `confidence_method`, naming how it was measured; the two are set together, and confidences from different methods are not comparable.
 
 ## PC-045: Office processing
 
@@ -607,3 +609,5 @@ Revision 28 (Checkpoint 027, Provider Contract revision 18), approved by the mai
 Revision 32 (Checkpoint 031, Provider Contract revision 19), approved by the maintainer on 2026-12-14, amends PC-026 with an operator-selected browser executable pinned by SHA-256 in the reference implementation's `adapter_settings`, and PC-028, the browser profiles of the configuration schema and `BrowserProfile` in PROVIDER_INTERFACES.py with an optional engine-level `persona` (`BrowserPersona`: a seed and a platform), its configuration rules and its identity check, and adds acceptance criterion T-524. No architecture decision is added or changed, and the Tool Contract stays at revision 21.
 
 Revision 33 (Checkpoint 032, Provider Contract revision 20), approved by the maintainer on 2026-12-14, amends PC-026: it states that the executable pin is checked when the instance is created and before each launch, which starts the executable by its path, so the installation must not be writable by the service and the instance is unavailable while the check fails; and it adds `interact` to the reference implementation's `adapter_settings`, with which an operator declares that an executable cannot act on pages, so that its instance does not declare `browser.interact` and the core refuses interaction in its sessions. No decision or acceptance criterion is added or changed, and the Tool Contract stays at revision 21.
+
+Provider Contract revision 21, approved by the maintainer on 2026-12-16 with Tool Contract revision 22 (TC-051 amended with the certainty of text), amends PC-044: `Passage` and `Match` in PROVIDER_INTERFACES.py gain `uncertain`, `confidence` and `confidence_method`, and a provider marks uncertain text as TC-051 states. The configuration schema is unchanged, and no architecture decision or acceptance criterion is added or changed.

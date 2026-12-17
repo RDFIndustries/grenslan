@@ -152,7 +152,7 @@ Each package follows the PRP-003 workflow: a specification and plan, any needed 
 | `artifact_get`, `artifact_release`, HTTPS GET and MCP resource reads | Extended to uploads and binary derived artifacts, with unchanged authorization, expiry and release semantics |
 | `citation_get`, `source_verify`, `quotation_verify` | Deferred to PRP-005 |
 
-At most 30 public tools are enabled at the exit gate. No public schema change is expected. If a package finds that one is needed, it is proposed as a Revision for maintainer approval before implementation.
+At most 30 public tools are enabled at the exit gate. No public schema change is expected. If a package finds that one is needed, it is proposed as a Revision for maintainer approval before implementation. Tool Contract revision 22 (approved 2026-12-16) is such a Revision: it adds the optional `uncertain`, `confidence` and `confidence_method` to `Content` and `Match` so that OCR and other uncertain text is marked (TC-051).
 
 ## 7. Controlled fixtures and milestone acceptance gates
 
