@@ -333,3 +333,60 @@ def docx_nested_tables(depth: int) -> bytes:
     buffer = io.BytesIO()
     document.save(buffer)
     return buffer.getvalue()
+
+
+def _workbook_bytes(workbook: openpyxl.Workbook) -> bytes:
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def xlsx_rich() -> bytes:
+    """A workbook with a visible ``Sales`` sheet and a hidden ``Hidden`` one.
+
+    Sales holds text, numbers, a date and an error; a formula storing 5.5, one storing no value and one storing the
+    empty string; a merged range; a hidden row and a hidden column; a table part ``Items`` and a defined name
+    ``Total``. openpyxl computes nothing, so the stored values are written into the sheet's XML.
+    """
+    import datetime
+
+    from openpyxl.workbook.defined_name import DefinedName
+    from openpyxl.worksheet.table import Table
+
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Sales"
+    for reference, value in {
+        "A1": "Item", "B1": "Amount", "A2": "Pens", "B2": 3, "B3": 2.5, "B4": "=SUM(B2:B3)", "B5": "=B4*2",
+        "B6": '=""', "C2": datetime.date(2026, 1, 2), "C3": "#DIV/0!", "A7": "Merged", "A9": "hidden row",
+        "D2": "secret",
+    }.items():  # fmt: skip
+        sheet[reference] = value
+    sheet.merge_cells("A7:B8")
+    sheet.row_dimensions[9].hidden = True
+    sheet.column_dimensions["D"].hidden = True
+    sheet.add_table(Table(displayName="Items", ref="A1:B3"))
+    workbook.defined_names["Total"] = DefinedName("Total", attr_text="Sales!$B$4")
+    hidden = workbook.create_sheet("Hidden")
+    hidden["A1"] = "behind"
+    hidden.sheet_state = "hidden"
+    return patch_zip(
+        _workbook_bytes(workbook),
+        {
+            "xl/worksheets/sheet1.xml": lambda data: (
+                data.replace(b"<f>SUM(B2:B3)</f><v></v>", b"<f>SUM(B2:B3)</f><v>5.5</v>")
+                .replace(b"<f>B4*2</f><v></v>", b"<f>B4*2</f>")
+                .replace(b'<c r="B6"><f>""</f><v></v></c>', b'<c r="B6" t="str"><f>""</f><v></v></c>')
+            )
+        },
+        {},
+    )
+
+
+def xlsx_wide(rows: int, columns: int) -> bytes:
+    """A one-sheet workbook ``Wide`` filled with numbers, ``rows`` by ``columns``."""
+    workbook = openpyxl.Workbook(write_only=True)
+    sheet = workbook.create_sheet("Wide")
+    for row in range(rows):
+        sheet.append([row * columns + column for column in range(columns)])
+    return _workbook_bytes(workbook)

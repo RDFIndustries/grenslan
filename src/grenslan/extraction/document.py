@@ -86,6 +86,7 @@ class DocumentBuilder:
         self._page_failures: list[dict[str, object]] = []
         self.notes: list[str] = []
         self._cells = 0
+        self._held = 0
         self.truncated = False
         self.listing_truncated = False
         self._full = False
@@ -220,6 +221,12 @@ class DocumentBuilder:
         self._blocks.append(block)
         return True
 
+    def hold(self, size: int) -> None:
+        """Set ``size`` bytes of the reply aside for the sheet table added last, so a sheet cut short keeps it."""
+        held = min(size, self._budget)
+        self._budget -= held
+        self._held += held
+
     def sheet_table(
         self, block: int, title: str, origin: tuple[int, int], rows: int, columns: int, merges: list[str]
     ) -> None:
@@ -250,8 +257,14 @@ class DocumentBuilder:
         }
         if title := self._cut(title, METADATA_CHARS):
             table["title"] = title
-        if self._spend(table):
+        self._budget += self._held
+        self._held = 0
+        cost = _size(table)
+        if cost <= self._budget:
+            self._budget -= cost
             self._tables.append(table)
+        else:
+            self.truncated = True
 
     def page_failure(self, page: int, code: str, message: str) -> None:
         """A requested page that was not read: the reply still carries the pages that were."""
