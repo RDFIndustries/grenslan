@@ -361,7 +361,7 @@ def docx_outline(body: bytes, max_items: int) -> dict[str, object]:
     outline: dict[str, object] = {
         "sections": sections,
         "paragraphs": paragraphs,
-        "tables": sum(1 for _ in element.iter(_TBL)),
+        "table_count": sum(1 for _ in element.iter(_TBL)),
         "comments": _comment_count(document),
         "tracked_changes": next(element.iter(*_REVISIONS), None) is not None,
     }

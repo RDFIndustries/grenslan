@@ -21,24 +21,22 @@ from __future__ import annotations
 import datetime
 import io
 import json
-import posixpath
 import re
 import zipfile
 from collections.abc import Iterable
-from typing import IO, cast
-from xml.etree.ElementTree import Element, ParseError
+from typing import IO
+from xml.etree.ElementTree import ParseError
 
 import defusedxml.ElementTree as SafeTree
 from defusedxml import DefusedXmlException
 
 from grenslan.extraction.document import DocumentBuilder, InvalidRequest, Malformed, Unsupported, clean
+from grenslan.extraction.office import KIND, OfficePackage, parse_part
 from grenslan.extraction.protocol import MESSAGE_CHARS, METADATA_CHARS, SHEET_NAME_CHARS
 
 _MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
-_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _R_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 _TYPES = "{http://schemas.openxmlformats.org/package/2006/content-types}"
-_KIND = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
 _COUNTED = {
     "charts": "drawingml.chart+xml",
     "pivots": "spreadsheetml.pivotTable+xml",
@@ -66,64 +64,6 @@ def column_number(letters: str) -> int:
     return number
 
 
-def _parse(data: bytes) -> Element:
-    try:
-        return cast(Element, SafeTree.fromstring(data, forbid_dtd=True))
-    except DefusedXmlException as error:
-        raise Unsupported("Office XML parts that declare a document type are not processed") from error
-    except ParseError as error:
-        raise Malformed("an XLSX part is not well-formed XML") from error
-
-
-class _Package:
-    """The parts of an XLSX package by name, and where its workbook's relationships point."""
-
-    def __init__(self, archive: zipfile.ZipFile) -> None:
-        self.archive = archive
-        self.names = set(archive.namelist())
-
-    def read(self, name: str) -> bytes:
-        try:
-            return self.archive.read(name)
-        except (KeyError, zipfile.BadZipFile, OSError, ValueError, NotImplementedError) as error:
-            raise Malformed("an XLSX part could not be read") from error
-
-    def relationships(self, part: str) -> list[tuple[str, str, str, bool]]:
-        """``part``'s relationships: id, type, resolved target and whether the target is external."""
-        directory, name = posixpath.split(part)
-        rels = posixpath.join(directory, "_rels", f"{name}.rels")
-        if rels not in self.names:
-            return []
-        found = []
-        for item in _parse(self.read(rels)).iter(f"{_REL}Relationship"):
-            target = item.get("Target", "")
-            external = item.get("TargetMode") == "External"
-            if not external:
-                target = posixpath.normpath(
-                    target.lstrip("/") if target.startswith("/") else posixpath.join(directory, target)
-                )
-            found.append((item.get("Id", ""), item.get("Type", ""), target, external))
-        return found
-
-    def workbook(self) -> str:
-        for _, kind, target, external in self.relationships(""):
-            if kind == _KIND + "officeDocument" and not external:
-                return target
-        raise Malformed("the XLSX file has no workbook")
-
-    def sheets(self) -> list[tuple[str, bool, str]]:
-        """Each sheet's name, whether it is hidden, and its part, in workbook order."""
-        workbook = self.workbook()
-        targets = {rid: target for rid, _, target, external in self.relationships(workbook) if not external}
-        found = []
-        for sheet in _parse(self.read(workbook)).iter(f"{_MAIN}sheet"):
-            part = targets.get(sheet.get(_R_ID, ""))
-            if part is None or part not in self.names:
-                continue
-            found.append((sheet.get("name", ""), sheet.get("state", "visible") != "visible", part))
-        return found
-
-
 def _open(body: bytes) -> zipfile.ZipFile:
     try:
         return zipfile.ZipFile(io.BytesIO(body))
@@ -131,7 +71,7 @@ def _open(body: bytes) -> zipfile.ZipFile:
         raise Malformed("the XLSX file is not a readable archive") from error
 
 
-def _dimension(package: _Package, part: str) -> str | None:
+def _dimension(package: OfficePackage, part: str) -> str | None:
     with package.archive.open(part) as stream:
         for _, element in SafeTree.iterparse(stream, events=("start",), forbid_dtd=True):
             if element.tag == f"{_MAIN}dimension":
@@ -153,7 +93,7 @@ def workbook_facts(body: bytes, max_items: int) -> dict[str, object]:
         return items[:max_items]
 
     with _open(body) as archive:
-        package = _Package(archive)
+        package = OfficePackage(archive)
         sheets = package.sheets()
         listed: list[dict[str, object]] = []
         tables: list[dict[str, object]] = []
@@ -164,9 +104,9 @@ def workbook_facts(body: bytes, max_items: int) -> dict[str, object]:
                     item["dimension"] = dimension
                 listed.append(item)
                 for _, kind, target, external in package.relationships(part):
-                    if kind != _KIND + "table" or external or target not in package.names:
+                    if kind != KIND + "table" or external or target not in package.names:
                         continue
-                    table = _parse(package.read(target))
+                    table = parse_part(package.read(target))
                     tables.append({
                         "name": clean(table.get("displayName") or table.get("name"))[:METADATA_CHARS] or "table",
                         "sheet": name,
@@ -176,7 +116,7 @@ def workbook_facts(body: bytes, max_items: int) -> dict[str, object]:
             raise Malformed("an XLSX sheet is not well-formed XML") from error
         names: list[dict[str, object]] = []
         others = 0
-        for defined in _parse(package.read(package.workbook())).iter(f"{_MAIN}definedName"):
+        for defined in parse_part(package.read(package.main())).iter(f"{_MAIN}definedName"):
             name = defined.get("name", "")
             found = _NAMED.match((defined.text or "").strip())
             if name.startswith("_xlnm.") or found is None:
@@ -187,7 +127,7 @@ def workbook_facts(body: bytes, max_items: int) -> dict[str, object]:
             if found.group(5):
                 cells += f":{found.group(5)}{found.group(6)}"
             names.append({"name": clean(name)[:METADATA_CHARS], "sheet": sheet, "cells": cells})
-        types = _parse(package.read("[Content_Types].xml"))
+        types = parse_part(package.read("[Content_Types].xml"))
         counts = dict.fromkeys(_COUNTED, 0)
         for override in types.iter(f"{_TYPES}Override"):
             content_type = override.get("ContentType", "")
@@ -262,11 +202,11 @@ def _layout(stream: IO[bytes]) -> tuple[set[int], set[int], list[str]]:
     return rows, columns, merges
 
 
-def _charts(package: _Package, part: str) -> int:
+def _charts(package: OfficePackage, part: str) -> int:
     count = 0
     for _, kind, target, external in package.relationships(part):
-        if kind == _KIND + "drawing" and not external and target in package.names:
-            count += sum(1 for item in package.relationships(target) if item[1] == _KIND + "chart")
+        if kind == KIND + "drawing" and not external and target in package.names:
+            count += sum(1 for item in package.relationships(target) if item[1] == KIND + "chart")
     return count
 
 
@@ -299,7 +239,7 @@ def read_sheet(body: bytes, name: str, builder: DocumentBuilder) -> None:
     import openpyxl  # only XLSX requests pay for importing openpyxl
 
     with _open(body) as archive:
-        package = _Package(archive)
+        package = OfficePackage(archive)
         found = next(((hidden, part) for sheet, hidden, part in package.sheets() if sheet == name), None)
         if found is None:
             raise InvalidRequest(f"the workbook has no sheet named {name[:SHEET_NAME_CHARS]!r}")

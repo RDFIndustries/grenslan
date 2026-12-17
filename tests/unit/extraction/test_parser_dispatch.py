@@ -142,3 +142,33 @@ def test_text_content_is_not_inspected() -> None:
     found = run(b"hello", "text/plain", operation="inspect")
     assert isinstance(found, HostFailure)
     assert found.code == "unsupported"
+
+
+def test_an_office_parse_runs_the_doctype_guard_first() -> None:
+    import binary_fixtures as fixtures
+
+    found = failure(fixtures.with_doctype(fixtures.docx_rich(), "customXml/item1.xml"), "")
+    assert found.code == "unsupported"
+
+
+def test_an_xlsx_parse_without_a_sheet_is_malformed() -> None:
+    import binary_fixtures as fixtures
+
+    found = failure(fixtures.xlsx_rich(), "")
+    assert found.code == "malformed"
+    assert "names the sheet" in found.message
+
+
+def test_office_files_are_parsed_by_their_reader() -> None:
+    import binary_fixtures as fixtures
+
+    assert document(fixtures.docx_rich(), "").format == "docx"
+    assert document(fixtures.pptx_rich(), "").blocks[0].slide == 1
+    sheet = document(fixtures.xlsx_rich(), "", sheet="Sales")
+    assert (sheet.format, sheet.blocks[0].sheet) == ("xlsx", "Sales")
+
+
+def test_an_unknown_sheet_is_an_invalid_request() -> None:
+    import binary_fixtures as fixtures
+
+    assert failure(fixtures.xlsx_rich(), "", sheet="Nope").code == "invalid"

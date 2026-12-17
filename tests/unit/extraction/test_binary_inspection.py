@@ -234,3 +234,57 @@ def test_an_inspection_listing_more_metadata_than_max_items_is_refused() -> None
     image["metadata"] = [{"name": f"Tag{index}", "value": "x"} for index in range(11)]
     with pytest.raises(ProtocolViolation):
         parse_frame(encode_reply(reply, []), max_items=10)
+
+
+def test_office_inspection_lists_sheets_slides_and_sections() -> None:
+    workbook = inspected(fixtures.xlsx_rich())
+    assert workbook.office is not None
+    assert workbook.office["sheets"] == [
+        {"name": "Sales", "hidden": False, "dimension": "A1:D9"},
+        {"name": "Hidden", "hidden": True, "dimension": "A1:A1"},
+    ]
+    assert workbook.office["named_ranges"] == [{"name": "Total", "sheet": "Sales", "cells": "B4"}]
+    deck = inspected(fixtures.pptx_rich())
+    assert deck.office is not None
+    assert deck.office["slides"] == [
+        {"number": 1, "title": "Plan", "hidden": False},
+        {"number": 2, "title": "Secret", "hidden": True},
+    ]
+    document = inspected(fixtures.docx_rich())
+    assert document.office is not None
+    assert document.office["sections"][0] == {"level": 1, "title": "Annual plan"}  # type: ignore[index]
+    assert (document.office["comments"], document.office["tracked_changes"]) == (1, True)
+
+
+def test_inert_content_is_counted_never_opened() -> None:
+    found = inspected(fixtures.office_with_inert_content())
+    assert found.office is not None
+    assert found.office["inert"] == {
+        "macros": 1,
+        "ole_objects": 1,
+        "activex": 1,
+        "external_links": 1,
+        "data_connections": 1,
+        "embedded_fonts": 1,
+    }
+
+
+def test_an_office_listing_past_the_item_limit_is_cut() -> None:
+    import openpyxl
+    from openpyxl.workbook.defined_name import DefinedName
+
+    workbook = openpyxl.Workbook()
+    for number in range(50):
+        workbook.defined_names[f"Name{number}"] = DefinedName(f"Name{number}", attr_text=f"Sheet!$A${number + 1}")
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    found = inspected(buffer.getvalue(), max_items=30)
+    assert found.office is not None
+    assert len(found.office["named_ranges"]) == 30  # type: ignore[arg-type]
+    assert found.listing_truncated is True
+
+
+def test_an_office_inspection_runs_the_doctype_guard() -> None:
+    found = inspect(fixtures.with_doctype(fixtures.xlsx_file(), "docProps/app.xml"))
+    assert isinstance(found, HostFailure)
+    assert found.code == "unsupported"

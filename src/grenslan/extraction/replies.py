@@ -67,9 +67,9 @@ from grenslan.search.urls import MAX_URL_CHARS
 
 # The deepest a valid reply nests its containers: the reply, a list, a list's object. Its blocks nest one deeper,
 # for a block's region, and its tables three deeper, for a table's cells, each cell and its region
-# (``_shape_within``).
+# (``_shape_within``). An Office inspection's facts nest one deeper, for each listed sheet, slide or name.
 MAX_DEPTH = 3
-_DEEPER = {"image": 1, "blocks": 1, "tables": 3, "attachments": 1, "oversized": 1}
+_DEEPER = {"image": 1, "blocks": 1, "tables": 3, "attachments": 1, "oversized": 1, "office": 1}
 _UNSAFE = UNSAFE_TEXT
 _PATH_KINDS = frozenset({"value", "element", "attribute"})
 _CELL_FIELDS = ("cell", "value_type", "formula", "cached")
@@ -316,6 +316,8 @@ class Media:
     oversized: tuple[PlacedImage, ...]
     following: int | None
     attachments: tuple[Attachment, ...] = ()
+    external: tuple[str, ...] = ()
+    """The targets of pictures an Office file links from outside itself, listed and never fetched."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -476,6 +478,53 @@ _OK: dict[str, Any] = _closed(
         "listing_truncated",
     ],
 )
+_INERT = ("macros", "ole_objects", "activex", "external_links", "data_connections", "embedded_fonts")
+_COUNT = {"type": "integer", "minimum": 0, "maximum": 1 << 31}
+_SHEET_NAME = {**_text(SHEET_NAME_CHARS), "minLength": 1}
+_CELLS = {"type": "string", "pattern": CELL_RANGE.pattern}
+_NAMED_RANGE = _closed(
+    {"name": {**_text(METADATA_CHARS), "minLength": 1}, "sheet": _SHEET_NAME, "cells": _CELLS},
+    ["name", "sheet", "cells"],
+)
+_OFFICE: dict[str, Any] = _closed(
+    {
+        "sections": {
+            "type": "array",
+            "items": _closed(
+                {"level": {"type": "integer", "minimum": 1, "maximum": 6}, "title": _text(METADATA_CHARS)},
+                ["level", "title"],
+            ),
+        },
+        "paragraphs": _COUNT,
+        "table_count": _COUNT,
+        "comments": _COUNT,
+        "tracked_changes": {"type": "boolean"},
+        "sheets": {
+            "type": "array",
+            "items": _closed(
+                {"name": _SHEET_NAME, "hidden": {"type": "boolean"}, "dimension": _CELLS}, ["name", "hidden"]
+            ),
+        },
+        "named_ranges": {"type": "array", "items": _NAMED_RANGE},
+        "tables": {"type": "array", "items": _NAMED_RANGE},
+        "other_names": _COUNT,
+        "charts": _COUNT,
+        "pivots": _COUNT,
+        "connections": _COUNT,
+        "external_links": _COUNT,
+        "slides": {
+            "type": "array",
+            "items": _closed(
+                {"number": _PAGE, "title": _text(METADATA_CHARS), "hidden": {"type": "boolean"}}, ["number", "hidden"]
+            ),
+        },
+        "media": _COUNT,
+        "ole_objects": _COUNT,
+        "notes": _COUNT,
+        "inert": _closed({name: _COUNT for name in _INERT}, list(_INERT)),
+    },
+    ["inert"],
+)
 _INSPECTED: dict[str, Any] = _closed(
     {
         "protocol": {"const": PROTOCOL_VERSION},
@@ -544,6 +593,7 @@ _INSPECTED: dict[str, Any] = _closed(
             ),
         },
         "listing_truncated": {"type": "boolean"},
+        "office": _OFFICE,
         "attachments": {
             "type": "array",
             "maxItems": MAX_ATTACHMENTS,
@@ -685,6 +735,7 @@ _MEDIA: dict[str, Any] = _closed(
         },
         "oversized": {"type": "array", "maxItems": MAX_ATTACHMENTS, "items": {**_closed(_PLACED, []), **_PLACEMENT}},
         "following": {"type": ["integer", "null"], "minimum": 0, "maximum": 1 << 31},
+        "external": {"type": "array", "maxItems": MAX_ATTACHMENTS, "items": {**_text(MAX_URL_CHARS), "minLength": 1}},
     },
     ["protocol", "status", "operation", "attachments", "oversized", "following"],
 )
@@ -783,6 +834,9 @@ def _too_many_items(value: object, max_items: int) -> bool:
         return True
     image = value.get("image")
     if isinstance(image, dict) and isinstance(image.get("metadata"), list) and len(image["metadata"]) > max_items:
+        return True
+    office = value.get("office")
+    if isinstance(office, dict) and any(isinstance(item, list) and len(item) > max_items for item in office.values()):
         return True
     tables = value.get("tables")
     if not isinstance(tables, list):
@@ -1069,6 +1123,7 @@ def _checked(raw: bytes, max_items: int) -> tuple[Reply, Any]:
             tuple(placed(item) for item in value["attachments"]),
             tuple(placed(item) for item in value["oversized"]),
             value["following"],
+            external=tuple(value.get("external", ())),
         ), value
     if value.get("operation") == "transform":
         facts = {

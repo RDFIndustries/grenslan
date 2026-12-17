@@ -457,3 +457,57 @@ def pptm_file() -> bytes:
         },
         {"ppt/vbaProject.bin": b"\xd0\xcf\x11\xe0 not a real project"},
     )
+
+
+def docx_with_images() -> bytes:
+    """A DOCX with a small PNG, a JPEG, a PNG claiming 30000 by 30000 pixels, and a picture linked from outside."""
+    from docx.shared import Inches
+
+    document = docx.Document()
+    document.add_paragraph("Pictures follow.")
+    document.add_picture(io.BytesIO(image("PNG")), width=Inches(1))
+    document.add_picture(io.BytesIO(image("JPEG")), width=Inches(1))
+    document.add_picture(io.BytesIO(pixel_bomb()), width=Inches(1))
+    linked = document.add_picture(io.BytesIO(image("PNG", (8, 8))), width=Inches(1))
+    blip = linked._inline.xpath(".//a:blip")[0]
+    embedded = blip.get(f"{{{_R}}}embed")
+    del blip.attrib[f"{{{_R}}}embed"]
+    blip.set(f"{{{_R}}}link", "rIdLinked1")
+    document.part.drop_rel(embedded)
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return patch_zip(
+        buffer.getvalue(),
+        {
+            "word/_rels/document.xml.rels": lambda data: data.replace(
+                b"</Relationships>",
+                b'<Relationship Id="rIdLinked1" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+                b'relationships/image" Target="https://example.invalid/x.png" TargetMode="External"/>'
+                b"</Relationships>",
+            )
+        },
+        {},
+    )
+
+
+def office_with_inert_content() -> bytes:
+    """A macro-enabled DOCX with an OLE embedding, an ActiveX control, a data connection, an embedded font and a
+    link to an external file."""
+    return patch_zip(
+        docm_file(),
+        {
+            "word/_rels/document.xml.rels": lambda data: data.replace(
+                b"</Relationships>",
+                b'<Relationship Id="rIdAttached1" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+                b'relationships/attachedTemplate" Target="file:///templates/normal.dotm" TargetMode="External"/>'
+                b"</Relationships>",
+            )
+        },
+        {
+            "word/embeddings/oleObject1.bin": b"\xd0\xcf\x11\xe0 not a real object",
+            "word/activeX/activeX1.xml": b'<?xml version="1.0"?><ax:ocx xmlns:ax="urn:x"/>',
+            "word/activeX/activeX1.bin": b"\x00\x01",
+            "word/connections.xml": b'<?xml version="1.0"?><connections xmlns="urn:x"/>',
+            "word/fonts/font1.odttf": b"\x00\x01",
+        },
+    )

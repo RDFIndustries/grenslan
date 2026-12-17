@@ -101,7 +101,7 @@ def test_the_outline_lists_sections_and_counts() -> None:
         {"level": 1, "title": "Goals"},
         {"level": 2, "title": "Details"},
     ]
-    assert (outline["tables"], outline["comments"], outline["tracked_changes"]) == (2, 1, True)
+    assert (outline["table_count"], outline["comments"], outline["tracked_changes"]) == (2, 1, True)
 
 
 def test_the_outline_stops_at_the_item_limit() -> None:

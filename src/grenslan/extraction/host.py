@@ -16,14 +16,18 @@ import logging
 import os
 import sys
 import warnings
-from typing import BinaryIO
+from typing import TYPE_CHECKING, BinaryIO
 
 from grenslan.extraction.detect import declared_format, decode, detect
 from grenslan.extraction.document import DocumentBuilder, InvalidRequest, LimitExceeded, Malformed, Unsupported
+
+if TYPE_CHECKING:
+    from grenslan.extraction.ooxml import OfficeFormat
 from grenslan.extraction.protocol import (
     FORMATS,
     IMAGE_FORMATS,
     MAX_ATTACHMENTS,
+    OFFICE_FORMATS,
     OPERATIONS,
     PROTOCOL_VERSION,
     FailureCode,
@@ -257,10 +261,101 @@ def _transforming(header: dict[str, object], body: bytes) -> tuple[dict[str, obj
     return reply, [data]
 
 
+def _office(header: dict[str, object], body: bytes) -> OfficeFormat | None:
+    """The Office format of a ZIP ``body``, after the archive's bounds and its XML parts' prologs are checked;
+    None for any other archive. Raises the ``ParseProblem`` that refuses the package."""
+    from grenslan.extraction.office import check_archive, refuse_declarations
+    from grenslan.extraction.ooxml import office_format
+
+    max_items = _bounded_int(header, "max_items", 1000)
+    max_expansion = _bounded_int(header, "max_expansion", 64 << 20)
+    office = office_format(body, max_entries=max_items, max_part_bytes=min(max_expansion, 1 << 20))
+    if office is None:
+        return None
+    check_archive(body, max_entries=max_items, max_expansion=max_expansion)
+    refuse_declarations(body, max_part_bytes=min(max_expansion, 1 << 20))
+    return office
+
+
+def _office_document(header: dict[str, object], body: bytes, format: OfficeFormat) -> dict[str, object]:
+    """A DOCX or PPTX whole, or the one sheet of an XLSX the request names."""
+    max_items = _bounded_int(header, "max_items", 1000)
+    builder = DocumentBuilder(format, output_bytes=_bounded_int(header, "max_output", 1 << 20), max_items=max_items)
+    max_depth = _bounded_int(header, "max_recursion", 1000)
+    if format == "docx":
+        from grenslan.extraction.office_docx import read_docx
+
+        read_docx(body, builder, max_depth)
+    elif format == "pptx":
+        from grenslan.extraction.office_pptx import read_pptx
+
+        read_pptx(body, builder, max_depth)
+    else:
+        sheet = header.get("sheet")
+        if not isinstance(sheet, str) or not sheet:
+            return _failure("malformed", "an XLSX request names the sheet to read")
+        from grenslan.extraction.office_xlsx import read_sheet
+
+        read_sheet(body, sheet, builder)
+    return builder.reply()
+
+
+def _office_media(
+    header: dict[str, object], body: bytes, format: OfficeFormat
+) -> tuple[dict[str, object], list[bytes]]:
+    from grenslan.extraction.office_media import office_media
+
+    slides = header.get("slides")
+    if slides is not None and not (
+        isinstance(slides, list)
+        and all(isinstance(item, int) and not isinstance(item, bool) and item >= 1 for item in slides)
+    ):
+        return _failure("malformed", "a media request names its slides as one-based numbers"), []
+    sheet = header.get("sheet")
+    if sheet is not None and not isinstance(sheet, str):
+        return _failure("malformed", "a media request names its sheet"), []
+    wanted = header.get("media_types", [])
+    if not isinstance(wanted, list) or not all(isinstance(item, str) for item in wanted):
+        return _failure("malformed", "media_types is a list of media types"), []
+    listed, following, oversized, external = office_media(
+        body,
+        format,
+        start=_bounded_int(header, "start", 0),
+        max_items=min(_bounded_int(header, "max_items", 1000), MAX_ATTACHMENTS),
+        media_types=wanted,
+        max_pixels=_bounded_int(header, "max_pixels", 50_000_000),
+        slides=slides,
+        sheet=sheet,
+    )
+    attachments = [
+        {"name": f"image-{index + 1}.{media_type.split('/')[1]}", "media_type": media_type, "size": len(data), **facts}
+        for index, (facts, data, media_type) in enumerate(listed)
+    ]
+    reply = {
+        "protocol": PROTOCOL_VERSION,
+        "status": "ok",
+        "operation": "media",
+        "attachments": attachments,
+        "oversized": oversized,
+        "following": following,
+        "external": external,
+    }
+    return reply, [data for _, data, _ in listed]
+
+
 def _embedded(header: dict[str, object], body: bytes) -> tuple[dict[str, object], list[bytes]]:
-    """The images embedded in the requested pages of a PDF, or every page, from the requested index."""
+    """The images embedded in the requested pages of a PDF, or every page, or placed in an Office file, from the
+    requested index."""
     from grenslan.extraction.pdf import media
 
+    kind = detect(body, "").binary
+    if kind == "zip":
+        office = _office(header, body)
+        if office is None:
+            return unsupported("the archive is not a DOCX, XLSX or PPTX file"), []
+        return _office_media(header, body, office)
+    if kind != "pdf":
+        return unsupported(f"this worker does not extract images from {kind or 'text'} content"), []
     max_items = min(_bounded_int(header, "max_items", 1000), MAX_ATTACHMENTS)
     pages = None
     if "pages" in header:
@@ -321,6 +416,13 @@ def _document(header: dict[str, object], body: bytes) -> dict[str, object]:
     max_depth = _bounded_int(header, "max_recursion", 1000)
     max_output = _bounded_int(header, "max_output", 1 << 20)
     requested = header.get("format")
+    if requested in OFFICE_FORMATS or (requested is None and detect(body, media_type).binary == "zip"):
+        office = _office(header, body)
+        if office is None:
+            return unsupported("the archive is not a DOCX, XLSX or PPTX file")
+        if requested is not None and requested != office:
+            return unsupported(f"the content is {office}, not {requested}")
+        return _office_document(header, body, office)
     if "pages" in header and (requested == "pdf" or (requested is None and detect(body, media_type).binary == "pdf")):
         return _paged(header, body, max_items, max_output)
     if requested == "svg" or (requested is None and detect(body, media_type).binary == "svg"):
@@ -394,7 +496,6 @@ def _inspection(header: dict[str, object], body: bytes) -> tuple[dict[str, objec
     detection = detect(body, header.get("media_type") if isinstance(header.get("media_type"), str) else "")  # type: ignore[arg-type]
     kind = detection.binary
     max_items = _bounded_int(header, "max_items", 1000)
-    max_expansion = _bounded_int(header, "max_expansion", 64 << 20)
     if kind == "pdf":
         from grenslan.extraction.pdf import inspect_pdf
 
@@ -411,14 +512,12 @@ def _inspection(header: dict[str, object], body: bytes) -> tuple[dict[str, objec
     elif kind == "svg":
         facts = _svg_inspection(body, max_items, _bounded_int(header, "max_recursion", 1000))
     elif kind == "zip":
-        from grenslan.extraction.office import check_archive, inspect_office
-        from grenslan.extraction.ooxml import office_format
+        from grenslan.extraction.office import inspect_office
 
-        office = office_format(body, max_entries=max_items, max_part_bytes=min(max_expansion, 1 << 20))
+        office = _office(header, body)
         if office is None:
             return unsupported("the archive is not a DOCX, XLSX or PPTX file"), []
-        check_archive(body, max_entries=max_items, max_expansion=max_expansion)
-        facts = inspect_office(body, office)
+        facts = inspect_office(body, office, max_items)
     else:
         return unsupported(f"this worker does not inspect {kind or 'text'} content"), []
     return {"protocol": PROTOCOL_VERSION, "status": "ok", "operation": "inspect", "attachments": [], **facts}, []
