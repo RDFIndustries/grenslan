@@ -624,8 +624,8 @@ async def test_derivation_logs_name_no_owner_or_artifact(
     logged = caplog.text
     assert logged, "the derivations logged nothing to check"
     for context in (APP_A, OTHER_USER):
-        assert context.user_id not in logged
-        assert context.agent_id not in logged
+        assert str(context.user_id) not in logged
+        assert str(context.agent_id) not in logged
     for answer in answers:
         assert answer.structured["artifact_id"] not in logged
     for page in (mine, theirs, third):
