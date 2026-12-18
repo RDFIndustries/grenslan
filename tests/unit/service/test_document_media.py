@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from document_support import Detector, call, core, provider_data, upload
 from pdf_support import PdfWorker, checking
 
 from grenslan.config.provider_config import validate_provider_config
+from grenslan.contracts.envelope import Issue
 from grenslan.extraction import families
 from grenslan.extraction.replies import Detected
 from grenslan.network.backend import system_resolver
@@ -194,3 +196,29 @@ async def test_concurrent_identical_listings_extract_once(harness: Harness, monk
     one, two = await asyncio.gather(media(handler, uri), media(handler, uri))
     assert extractions(worker) == 1
     assert ids(one) == ids(two)
+
+
+def answered_by_another_instance(handler: DocumentMediaHandler, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Makes every image derivation report an instance other than the one serving when the request began, as when
+    the serving instance changes while a request waits for an identical one."""
+    derivations = handler._derivations
+    made = derivations.images
+
+    async def images(*args: Any, **kwargs: Any) -> Any:
+        value = await made(*args, **kwargs)
+        return value if isinstance(value, Issue) else dataclasses.replace(value, provider_id="another-instance")
+
+    monkeypatch.setattr(derivations, "images", images)
+
+
+@pytest.mark.gate("A-G03")
+async def test_a_listing_made_by_another_instance_is_not_kept(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = PdfWorker(3, embedded=EMBEDDED)
+    handler, uri = await setup(harness, monkeypatch, worker)
+    answered_by_another_instance(handler, monkeypatch)
+    await media(handler, uri)
+    await media(handler, uri)
+    assert extractions(worker) == 2
+    assert len(handler._derivations.reuse) == 0

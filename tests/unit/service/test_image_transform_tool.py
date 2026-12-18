@@ -279,3 +279,18 @@ async def test_another_owner_transforms_its_own(harness: Harness, monkeypatch: p
     theirs = await thumbnail(handler, await image_original(harness, data, "image/png", context=OTHER_USER), OTHER_USER)
     assert worker.transforms == 2
     assert artifact_id(theirs) != artifact_id(mine)
+
+
+@pytest.mark.gate("A-G03")
+async def test_a_kept_transform_whose_bytes_changed_is_an_integrity_error(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handler, _ = await counted(harness, monkeypatch)
+    uri = await image_original(harness, fx.png("RGB", (64, 32)), "image/png")
+    first = await thumbnail(handler, uri)
+    path = harness.store._live[artifact_id(first)].blob.path
+    path.chmod(0o600)
+    path.write_bytes(path.read_bytes() + b"tampered")
+    outcome = await thumbnail(handler, uri, delivery="inline")
+    assert outcome.status.value == "failed"
+    assert outcome.issues[0].code == "integrity_error"

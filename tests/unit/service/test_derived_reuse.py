@@ -156,8 +156,8 @@ async def test_concurrent_holders_of_one_key_run_one_at_a_time(harness: Harness)
 
     async def hold() -> None:
         nonlocal most
-        async with reuse.serialized(key("p"), 5) as held:
-            assert held
+        async with reuse.serialized(key("p"), 5) as left:
+            assert left is not None
             inside.append(1)
             most = max(most, len(inside))
             await asyncio.sleep(0.02)
@@ -182,8 +182,8 @@ async def test_different_keys_do_not_wait_on_each_other(harness: Harness) -> Non
     task = asyncio.create_task(first())
     await entered.wait()
     async with asyncio.timeout(1):
-        async with reuse.serialized(key("p", request=request_key({"page": 2})), 5) as held:
-            assert held
+        async with reuse.serialized(key("p", request=request_key({"page": 2})), 5) as left:
+            assert left is not None
     release.set()
     await task
 
@@ -202,9 +202,27 @@ async def test_a_lock_wait_ends_at_the_timeout(harness: Harness) -> None:
     task = asyncio.create_task(first())
     await entered.wait()
     started = time.monotonic()
-    async with reuse.serialized(key("p"), 0.05) as held:
-        assert not held
+    async with reuse.serialized(key("p"), 0.05) as left:
+        assert left is None
     assert time.monotonic() - started < 0.5
     release.set()
     await task
     assert reuse._locks == {}
+
+
+@pytest.mark.gate("A-G03")
+async def test_a_waiter_is_left_only_the_time_it_did_not_spend_waiting(harness: Harness) -> None:
+    reuse = DerivedReuse(harness.store)
+    entered = asyncio.Event()
+
+    async def first() -> None:
+        async with reuse.serialized(key("p"), 5):
+            entered.set()
+            await asyncio.sleep(0.3)
+
+    task = asyncio.create_task(first())
+    await entered.wait()
+    async with reuse.serialized(key("p"), 2) as left:
+        assert left is not None
+        assert left == pytest.approx(1.7, abs=0.15)
+    await task

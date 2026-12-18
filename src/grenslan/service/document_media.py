@@ -148,9 +148,10 @@ class DocumentMedia:
         }
         key = ReuseKey(owner_of(invocation.context), original_id, "media", provider, request_key(inputs))
         reuse = self._derivations.reuse
-        async with reuse.serialized(key, timeout) as held:
-            if not held:
+        async with reuse.serialized(key, timeout) as left:
+            if left is None:
                 return failed(STILL_DERIVING)
+            timeout = left
             found = reuse.find(invocation.context, key)
             if found is not None:
                 facts = found.facts
@@ -206,8 +207,9 @@ class DocumentMedia:
             outcome = self._result(
                 invocation, original_id, capture, format, media, facts, issues, limit, checked=len(checked), fresh=True
             )
-            if outcome.result is not None and len(media) == len(checked):
-                # Only a listing every image of which was published is kept: a missing one is extracted again later.
+            if outcome.result is not None and len(media) == len(checked) and made.provider_id == provider:
+                # Only a listing every image of which was published, by the instance the key names, is kept: a
+                # missing one is extracted again later.
                 reuse.keep(key, [str(entry["artifact"]["artifact_id"]) for entry in media], facts)
             return outcome
 

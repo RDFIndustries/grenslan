@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -399,9 +399,10 @@ class ImageTransformHandler:
         inputs["named"] = target.named_id
         key = ReuseKey(owner_of(invocation.context), target.root_id, "transform", eligible[0], request_key(inputs))
         reuse = self._derivations.reuse
-        async with reuse.serialized(key, timeout) as held:
-            if not held:
+        async with reuse.serialized(key, timeout) as left:
+            if left is None:
                 return failed(STILL_DERIVING)
+            timeout = left
             found = reuse.find(invocation.context, key)
             if found is not None:
                 return await self._reused(invocation, target, found.artifacts[0], found.facts, eligible[0])
@@ -453,8 +454,11 @@ class ImageTransformHandler:
         if output_size(result) > limit:
             return failed(NOTHING_FITS)
         if invocation.arguments.get("delivery") == "inline":
-            async with self._core.store.deliver(invocation.context, str(artifact["artifact_id"])) as delivery:
-                data = await delivery.read_all()
+            try:
+                async with self._core.store.deliver(invocation.context, str(artifact["artifact_id"])) as delivery:
+                    data = await delivery.read_all()
+            except ArtifactRefused as refused:
+                return failed(refused.issue)
             locator: pc.Locator = facts["locator"]
             image = DerivedImage(data, str(artifact["media_type"]), locator, dict(artifact["processing"]), None)
             item: dict[str, Any] = {"locator": locator_wire(locator), "processing": artifact["processing"]}
@@ -499,6 +503,12 @@ _NO_MODEL = Issue(
     "model-assisted OCR needs a model-assisted OCR provider, and none is configured",
     retryable=False,
 )
+
+
+def _in_reading_order(blocks: Iterable[pc.OCRBlock]) -> tuple[pc.OCRBlock, ...]:
+    """``blocks`` numbered in the order given, as one recognition of the whole window numbers them: frames
+    recognized by different calls each start their own count."""
+    return tuple(replace(block, reading_order=order) for order, block in enumerate(blocks))
 
 
 def _region_inputs(region: pc.Region | None) -> list[object] | None:
@@ -663,9 +673,10 @@ class ImageOcrHandler:
             return ReuseKey(owner, target.root_id, "image_ocr", provider_id, request_key(inputs))
 
         reuse = self._derivations.reuse
-        async with reuse.serialized(key(window), timeout) as held:
-            if not held:
+        async with reuse.serialized(key(window), timeout) as left:
+            if left is None:
                 return STILL_DERIVING
+            timeout = left
             stored: dict[int, tuple[tuple[pc.OCRBlock, ...], pc.Processing]] = {}
             for frame in window:
                 found = reuse.find(invocation.context, key([frame]))
@@ -678,7 +689,7 @@ class ImageOcrHandler:
             missing = [frame for frame in window if frame not in stored]
             if not missing:
                 first = stored[window[0]][1]
-                blocks = tuple(block for frame in window for block in stored[frame][0])
+                blocks = _in_reading_order(block for frame in window for block in stored[frame][0])
                 return pc.OCRResult(blocks, first, pc.Coverage(complete=True)), (), provider_id
             made = await self._derivations.recognized_frames(
                 invocation,
@@ -700,7 +711,7 @@ class ImageOcrHandler:
                 processing = self._derivations.processing_record(value.processing, made_by)
                 for frame in missing:
                     await self._keep_frame(invocation, target, key([frame]), frame, by_frame[frame], processing, value)
-            merged = tuple(
+            merged = _in_reading_order(
                 block for frame in window for block in (stored[frame][0] if frame in stored else tuple(by_frame[frame]))
             )
             return replace(value, blocks=merged), issues, made_by

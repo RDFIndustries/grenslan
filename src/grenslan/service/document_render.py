@@ -26,6 +26,7 @@ from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.extraction.protocol import MAX_ATTACHMENTS
 from grenslan.providers import contract as pc
 from grenslan.search.cursors import owner_of
+from grenslan.service.artifacts import ArtifactRefused
 from grenslan.service.derived_reuse import STILL_DERIVING, Found, ReuseKey, request_key
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.documents import NOTHING_FITS, Inspection, failed, locator_wire, output_size
@@ -146,13 +147,15 @@ class DocumentRenderer:
         }
         key = ReuseKey(owner_of(invocation.context), original_id, "render", provider, request_key(inputs))
         reuse = self._derivations.reuse
-        async with reuse.serialized(key, timeout) as held:
-            if not held:
+        async with reuse.serialized(key, timeout) as left:
+            if left is None:
                 return failed(STILL_DERIVING)
+            timeout = left
             found = reuse.find(invocation.context, key)
             if found is not None:
                 return await self._reused(invocation, capture, found, omitted, issues, limit)
             images: list[DerivedImage] = []
+            keep_under: ReuseKey | None = key
             for region, group in groups.items():
                 selected = pc.Selection(pages=tuple(group), region=pc.Region("points", *region) if region else None)
 
@@ -170,6 +173,10 @@ class DocumentRenderer:
                 )
                 if isinstance(made, Issue):
                     return failed(made)
+                if made.provider_id != provider:
+                    # Another instance answered (the serving one changed while this request waited): its images
+                    # are not kept under this instance's key.
+                    keep_under = None
                 images.extend(made.images)
             checked = await recheck(
                 images,
@@ -179,7 +186,7 @@ class DocumentRenderer:
                 deadline_monotonic=time.monotonic() + self._core.timeout(invocation),
                 cancellation=invocation.cancellation,
             )
-            return await self._answer(invocation, original_id, capture, checked, omitted, issues, limit, key)
+            return await self._answer(invocation, original_id, capture, checked, omitted, issues, limit, keep_under)
 
     async def _reused(
         self,
@@ -206,14 +213,23 @@ class DocumentRenderer:
         if output_size(result) > limit:
             return failed(NOTHING_FITS)
         if invocation.arguments.get("delivery") == "inline":
-            images = [await self._stored_image(invocation, artifact) for artifact in artifacts]
+            images: list[DerivedImage] = []
+            for artifact in artifacts:
+                image = await self._stored_image(invocation, artifact)
+                if isinstance(image, Issue):
+                    return failed(image)
+                images.append(image)
             inline_images(result, result["content"], images, limit, issues)
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
 
-    async def _stored_image(self, invocation: Invocation, artifact: dict[str, Any]) -> DerivedImage:
-        """A kept image read back through the store, which checks its digest."""
-        async with self._core.store.deliver(invocation.context, str(artifact["artifact_id"])) as delivery:
-            data = await delivery.read_all()
+    async def _stored_image(self, invocation: Invocation, artifact: dict[str, Any]) -> DerivedImage | Issue:
+        """A kept image read back through the store, which checks its digest; the store's refusal when it cannot
+        be read (changed, missing, ended or busy)."""
+        try:
+            async with self._core.store.deliver(invocation.context, str(artifact["artifact_id"])) as delivery:
+                data = await delivery.read_all()
+        except ArtifactRefused as refused:
+            return refused.issue
         locator = pc.Locator(type="page")
         return DerivedImage(data, str(artifact["media_type"]), locator, dict(artifact["processing"]), None)
 
@@ -249,7 +265,7 @@ class DocumentRenderer:
         omitted: list[int],
         issues: list[Issue],
         limit: int,
-        key: ReuseKey,
+        key: ReuseKey | None,
     ) -> ToolOutcome:
         store = self._core.store
         artifacts: list[dict[str, Any]] = []
@@ -291,7 +307,7 @@ class DocumentRenderer:
             inline_images(result, result["content"], kept, limit, issues)
         if not artifacts:
             return ToolOutcome(Status.FAILED, issues=issues or [NOTHING_FITS])
-        if len(kept) == len(checked):
+        if key is not None and len(kept) == len(checked):
             # Only an answer every image of which was published is kept: a missing one is rendered again later.
             items = [(entry["locator"], entry["processing"]) for entry in content]
             ids = [str(artifact["artifact_id"]) for artifact in artifacts]

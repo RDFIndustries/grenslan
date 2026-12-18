@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -121,19 +122,21 @@ class DerivedReuse:
             self._forget(oldest)
 
     @contextlib.asynccontextmanager
-    async def serialized(self, key: ReuseKey, timeout: float) -> AsyncIterator[bool]:
-        """Hold ``key``'s lock while the block runs; True once held, False when ``timeout`` passed first."""
+    async def serialized(self, key: ReuseKey, timeout: float) -> AsyncIterator[float | None]:
+        """Hold ``key``'s lock while the block runs. Yields the seconds of ``timeout`` the wait left, for the work
+        done under the lock, or None when ``timeout`` passed first."""
         lock, waiting = self._locks.setdefault(key, (asyncio.Lock(), [0]))
         waiting[0] += 1
         try:
+            ends = time.monotonic() + max(timeout, 0)
             try:
                 async with asyncio.timeout(max(timeout, 0)):
                     await lock.acquire()
             except TimeoutError:
-                yield False
+                yield None
                 return
             try:
-                yield True
+                yield max(0.0, ends - time.monotonic())
             finally:
                 lock.release()
         finally:

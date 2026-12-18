@@ -10,7 +10,7 @@ Criteria: T-399, T-412, T-437, T-438, T-446. Scope: PRP-005 A02. Sharing across 
 
 - **Reuse of derived results.** `document_render`, `document_media`, `image_transform` and `image_ocr` keep the artifacts they made for an owner and answer an identical later request with them instead of deriving again (`service/derived_reuse.py`). The key is the owner (application, user, agent and instance), the original, the producer, the provider instance and the request's processing inputs. An entry ends with any of its artifacts: a released, expired or revoked artifact is never reused. Nothing is reused across owners, including under `retrieval.cache_sharing`. Identical concurrent requests of one owner make one result. A waiter waits no longer than its own deadline and then answers a retryable `timeout`. The index is in memory, bounded to 4096 entries, and lost on restart.
 - **Recognized frames.** `image_ocr` keeps each frame it recognized completely as a `structured` artifact (`application/json`, `service/ocr_frames.py`). A later window answers stored frames from those artifacts and recognizes only the rest. A stored frame that fails its closed validation answers `integrity_error`. When the store refuses a frame, the text is still answered and nothing is kept.
-- **Bounded waits for representations.** The per-(owner, original) derivation lock of parsed text, pages and sheets is now bounded by the waiter's own deadline, which it previously was not.
+- **Bounded waits.** A request waiting for an identical one, on the per-(owner, original) lock of parsed text, pages and sheets or on a reuse key, waits no longer than its own deadline, and then derives only in the time the wait left.
 - **Serving record.** Reuse follows the serving instance's current processing record. A page made under an earlier record keeps delivering its bytes and record but is not answered for the current one.
 
 ### 1.2 Results
@@ -36,8 +36,7 @@ Branch `prp005-a02`, Python 3.15.2. Commits `52b4038` to `ee5338b`, with the doc
 
 ### 1.4 Limitations
 
-- Processing-setting variation is shown with one content provider instance per format, since the harness registers one. The instance is part of every key (`ReuseKey.provider_id`), and a result is kept only when the instance that served it is the one the key names.
+- Processing-setting variation is shown with one content provider instance per format, since the harness registers one. The instance is part of every key (`ReuseKey.provider_id`), and a result is kept only when the instance that served it is the one the key names (tested by making a derivation report another instance). An instance's processing record is fixed while the service runs, since provider configuration is not reloaded, so the instance stands for its record in the key.
 - The render size-bound variants (`max_width`, `max_height`) are shown to derive again, but not to differ in output, because the stand-in PDF worker ignores size bounds.
 - T-437's public-indexing clause has no path to test: Grenslan publishes no index.
-- A waiter that waited for an identical request and then derives itself gets its full deadline for the derivation, so a call can take up to about twice `execution.timeout_ms` in the worst case.
 - Reuse and the retrieval cache are in memory and lost on restart.

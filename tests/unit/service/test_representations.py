@@ -591,6 +591,21 @@ async def test_a_waiters_deadline_bounds_its_wait_for_the_lock(harness: Harness,
 
 
 @pytest.mark.gate("A-G03")
+async def test_a_waiter_derives_only_in_the_time_its_wait_left(harness: Harness, worker: Worker) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    worker.pause = 0.6
+    holder = asyncio.create_task(derived(service, page["artifact_id"]))
+    await asyncio.sleep(0.05)
+    waiter = asyncio.create_task(service.representation(invocation(), page["artifact_id"], timeout=0.9))
+    await asyncio.sleep(0.35)
+    holder.cancel()
+    answer = await waiter
+    assert not isinstance(answer, Derived)
+    assert answer.code is IssueCode.TIMEOUT
+
+
+@pytest.mark.gate("A-G03")
 async def test_another_owner_does_not_wait_on_the_derivation(harness: Harness, worker: Worker) -> None:
     service = await derivations(harness)
     mine = await original(harness)

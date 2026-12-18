@@ -352,26 +352,28 @@ class Derivations:
             issue = self._store.describe(context, artifact_id).issue
             return issue if issue is not None else _issue("not_found", "no artifact with this URI is available")
         key = (owner_of(context), original_id)
-        async with self._held(key, timeout) as held:
-            if not held:
+        async with self._held(key, timeout) as left:
+            if left is None:
                 return _STILL_DERIVING
-            return await self._representation(invocation, original_id, timeout, format)
+            return await self._representation(invocation, original_id, left, format)
 
     @contextlib.asynccontextmanager
-    async def _held(self, key: tuple[Owner, str], timeout: float) -> AsyncIterator[bool]:
-        """Hold the lock of one owner's original while the block runs: True once held, False when ``timeout``
-        passed first, so a request waits for an identical one no longer than its own deadline."""
+    async def _held(self, key: tuple[Owner, str], timeout: float) -> AsyncIterator[float | None]:
+        """Hold the lock of one owner's original while the block runs, so a request waits for an identical one no
+        longer than its own deadline. Yields the seconds of ``timeout`` the wait left, for the derivation, or None
+        when ``timeout`` passed first."""
         lock, waiting = self._locks.setdefault(key, (asyncio.Lock(), [0]))
         waiting[0] += 1
         try:
+            ends = time.monotonic() + max(timeout, 0)
             try:
                 async with asyncio.timeout(max(timeout, 0)):
                     await lock.acquire()
             except TimeoutError:
-                yield False
+                yield None
                 return
             try:
-                yield True
+                yield max(0.0, ends - time.monotonic())
             finally:
                 lock.release()
         finally:
@@ -685,10 +687,10 @@ class Derivations:
             missing = issue if issue is not None else _issue("not_found", "no artifact with this URI is available")
             return [missing for _ in pages]
         key = (owner_of(context), original_id)
-        async with self._held(key, timeout) as held:
-            if not held:
+        async with self._held(key, timeout) as left:
+            if left is None:
                 return [_STILL_DERIVING for _ in pages]
-            return await self._pages(invocation, original_id, list(pages), method, timeout, ocr_provider)
+            return await self._pages(invocation, original_id, list(pages), method, left, ocr_provider)
 
     async def _pages(
         self,
@@ -743,10 +745,10 @@ class Derivations:
             missing = issue if issue is not None else _issue("not_found", "no artifact with this URI is available")
             return [missing for _ in names]
         key = (owner_of(context), original_id)
-        async with self._held(key, timeout) as held:
-            if not held:
+        async with self._held(key, timeout) as left:
+            if left is None:
                 return [_STILL_DERIVING for _ in names]
-            return [await self._sheet(invocation, original_id, name, timeout) for name in names]
+            return [await self._sheet(invocation, original_id, name, left) for name in names]
 
     async def _sheet(self, invocation: Invocation, original_id: str, name: str, timeout: float) -> Derived | Issue:
         context = invocation.context

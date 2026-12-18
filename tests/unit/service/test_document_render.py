@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import io
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -16,6 +17,7 @@ from pdf_support import PdfWorker, checking
 from PIL import Image
 
 from grenslan.config.provider_config import validate_provider_config
+from grenslan.contracts.envelope import Issue
 from grenslan.extraction import families
 from grenslan.extraction.replies import Detected
 from grenslan.network.backend import system_resolver
@@ -294,3 +296,37 @@ async def test_another_owner_renders_its_own(harness: Harness, monkeypatch: pyte
     )
     assert renders(worker) == 2
     assert set(ids(mine)).isdisjoint(ids(theirs))
+
+
+@pytest.mark.gate("A-G03")
+async def test_a_kept_render_whose_bytes_changed_is_an_integrity_error(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = PdfWorker(1)
+    handler, uri = await setup(harness, monkeypatch, worker)
+    first = await render(handler, uri, selection={"pages": [1]}, dpi=72)
+    (kept,) = ids(first)
+    path = harness.store._live[kept].blob.path
+    path.chmod(0o600)
+    path.write_bytes(path.read_bytes() + b"tampered")
+    outcome = await render(handler, uri, selection={"pages": [1]}, dpi=72, delivery="inline")
+    assert outcome.status.value == "failed"
+    assert outcome.issues[0].code == "integrity_error"
+
+
+@pytest.mark.gate("A-G03")
+async def test_a_render_made_by_another_instance_is_not_kept(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = PdfWorker(1)
+    handler, uri = await setup(harness, monkeypatch, worker)
+    derivations = handler._derivations
+    made = derivations.images
+
+    async def images(*args: Any, **kwargs: Any) -> Any:
+        value = await made(*args, **kwargs)
+        return value if isinstance(value, Issue) else dataclasses.replace(value, provider_id="another-instance")
+
+    monkeypatch.setattr(derivations, "images", images)
+    await render(handler, uri, selection={"pages": [1]}, dpi=72)
+    await render(handler, uri, selection={"pages": [1]}, dpi=72)
+    assert renders(worker) == 2
+    assert len(handler_reuse(handler)) == 0

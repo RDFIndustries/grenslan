@@ -272,6 +272,26 @@ async def test_a_window_mixing_stored_and_new_frames_answers_in_order(
     assert texts(outcome) == [f"frame {n}" for n in range(1, 7)]
     assert outcome.result["coverage"]["complete"] is True
     assert outcome.result["coverage"]["inspected"] == [{"type": "frame", "frame": n} for n in range(1, 7)]
+    assert reading_orders(outcome) == list(range(6))
+
+
+@pytest.mark.gate("A-G03")
+async def test_frames_stored_by_different_calls_answer_one_reading_order(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handler, worker = await handler_with(harness, monkeypatch)
+    uri = await image_original(harness, animated(4), "image/gif")
+    await call(handler, "image_ocr", artifact_uri=uri, selection={"frames": [1, 2]})
+    await call(handler, "image_ocr", artifact_uri=uri, selection={"frames": [3, 4]})
+    outcome = await call(handler, "image_ocr", artifact_uri=uri)
+    assert recognized(worker) == [[1, 2], [3, 4]]
+    assert texts(outcome) == [f"frame {n}" for n in range(1, 5)]
+    assert reading_orders(outcome) == list(range(4))
+
+
+def reading_orders(outcome: Any) -> list[int]:
+    assert outcome.result is not None, (outcome.status, outcome.issues)
+    return [block["reading_order"] for block in outcome.result["blocks"]]
 
 
 class PartialWorker(FrameWorker):
