@@ -115,7 +115,9 @@ def sheet_scope(selection: Mapping[str, Any] | None, inspection: pc.Inspection) 
 class SheetDocuments(PagedDocuments):
     """Answers ``document_read``, ``document_find`` and ``document_tables`` for a workbook from its stored sheets."""
 
-    async def _call(self, invocation: Invocation, original_id: str, capture: dict[str, Any]) -> _Call | ToolOutcome:
+    async def _call(
+        self, invocation: Invocation, original_id: str, capture: dict[str, Any], *, start: int | None = None
+    ) -> _Call | ToolOutcome:
         timeout = self._core.timeout(invocation)
         inspected = await self._derivations.inspect(invocation, original_id, "xlsx", timeout=timeout)
         if isinstance(inspected, Issue):
@@ -123,10 +125,10 @@ class SheetDocuments(PagedDocuments):
         plan = sheet_scope(invocation.arguments.get("selection"), inspected)
         if isinstance(plan, Issue):
             return failed(plan)
-        state = self._core.resume_sheets(invocation, original_id)
+        state = self._core.resume_sheets(invocation, original_id) if start is None else None
         if isinstance(state, Issue):
             return failed(state)
-        index, offset = (0, 0) if state is None else (state.position, state.chain_start)
+        index, offset = (start or 0, 0) if state is None else (state.position, state.chain_start)
         if index > len(plan.sheets):
             return failed(_invalid("the continuation does not match this request"))
         window = plan.sheets[index : index + SHEETS_PER_CALL]

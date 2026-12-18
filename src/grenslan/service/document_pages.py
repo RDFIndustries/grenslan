@@ -17,7 +17,7 @@ other pages are still answered.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -227,7 +227,25 @@ class PagedDocuments:
         self._core = core
         self._derivations = derivations
 
-    async def _call(self, invocation: Invocation, original_id: str, capture: dict[str, Any]) -> _Call | ToolOutcome:
+    async def windows(
+        self, invocation: Invocation, original_id: str, capture: dict[str, Any]
+    ) -> AsyncIterator[_Call | ToolOutcome]:
+        """Each window of the selected pages in turn from the first, read as a read of that window is, while the
+        invocation has time left; a refused window ends the walk."""
+        start = 0
+        while True:
+            call = await self._call(invocation, original_id, capture, start=start)
+            yield call
+            if isinstance(call, ToolOutcome):
+                return
+            start = call.index + len(call.window)
+            if start >= len(call.plan.pages) or not call.window or self._core.timeout(invocation) <= 0:
+                return
+
+    async def _call(
+        self, invocation: Invocation, original_id: str, capture: dict[str, Any], *, start: int | None = None
+    ) -> _Call | ToolOutcome:
+        """The call's window: from its continuation, or from page ``start`` of the selection when given."""
         arguments = invocation.arguments
         method = str(arguments.get("method", "auto"))
         if method not in PAGED_METHODS:
@@ -245,10 +263,10 @@ class PagedDocuments:
         plan = paged_scope(arguments.get("selection"), inspected)
         if isinstance(plan, Issue):
             return failed(plan)
-        state = self._core.resume(invocation, original_id)
+        state = self._core.resume(invocation, original_id) if start is None else None
         if isinstance(state, Issue):
             return failed(state)
-        index, offset = (0, 0) if state is None else (state.position, state.chain_start)
+        index, offset = (start or 0, 0) if state is None else (state.position, state.chain_start)
         if index > len(plan.pages):
             return failed(_invalid("the continuation does not match this request"))
         layout = method in ("auto", "layout") and self._derivations.layout_reader() is not None

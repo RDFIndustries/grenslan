@@ -639,6 +639,15 @@ class ImageOcrHandler:
             )
         return ToolOutcome(Status.PARTIAL if found else Status.COMPLETED, result=result, issues=found)
 
+    async def recognized(
+        self, invocation: Invocation, target: ImageTarget, format: str, window: list[int], *, timeout: float
+    ) -> tuple[pc.OCRResult, tuple[Issue, ...], str, str | None] | Issue:
+        """The text recognized in the frames ``window`` of the whole image, in the default languages by the first
+        serving instance, as ``image_ocr`` recognizes it: stored frames reused and the rest recognized and kept."""
+        return await self._frames(
+            invocation, target, format, window, region=None, languages=(), provider=None, timeout=timeout
+        )
+
     async def _frames(
         self,
         invocation: Invocation,

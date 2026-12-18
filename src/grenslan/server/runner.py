@@ -112,6 +112,8 @@ from grenslan.service.image_tools import (
 from grenslan.service.operation_tools import OperationCancelHandler, OperationResultsHandler, OperationStatusHandler
 from grenslan.service.operations import OperationStore
 from grenslan.service.profiles import AUTHENTICATE_PERMISSION, UPLOAD_PERMISSION
+from grenslan.service.quotation_tool import QuotationVerifyHandler
+from grenslan.service.quotations import LIMITATION as QUOTATION_LIMITATION
 from grenslan.service.representations import Derivations
 from grenslan.service.retrieval_cache import build_retrieval_cache
 from grenslan.service.uploads import Uploads, UploadSettings
@@ -162,6 +164,7 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "image_transform": ("content.transform",),
     "image_ocr": ("content.inspect", "ocr.recognize"),
     "citation_get": (),
+    "quotation_verify": ("content.find",),
 }
 # The tools that process only some formats: an instance serves one only for those formats.
 TOOL_FORMATS: dict[str, frozenset[str]] = {
@@ -172,11 +175,14 @@ TOOL_FORMATS: dict[str, frozenset[str]] = {
 }
 CITATION_TOOL = "citation_get"
 # Service-level statements added to an enabled tool's limitations.
-TOOL_NOTES: dict[str, Callable[[], str]] = {"image_inspect": lambda: INTERPRETATION_NOTE}
+TOOL_NOTES: dict[str, Callable[[], str]] = {
+    "image_inspect": lambda: INTERPRETATION_NOTE,
+    "quotation_verify": lambda: QUOTATION_LIMITATION,
+}
 ASYNC_TOOLS = frozenset({
     "web_search", "image_search", "web_open", "web_read", "web_find", "web_links",
     "document_open", "document_inspect", "document_read", "document_find", "document_tables", "document_render",
-    "document_media", "image_open", "image_inspect", "image_transform", "image_ocr",
+    "document_media", "image_open", "image_inspect", "image_transform", "image_ocr", "quotation_verify",
 })  # fmt: skip
 # Synchronous tools that still take an admission slot, a deadline and drain tracking.
 ADMITTED_SYNC_TOOLS = frozenset({
@@ -410,6 +416,7 @@ async def run_service(
                 cites=lambda c: policy.permits(c, CITATION_TOOL) and CITATION_TOOL in profile,
             )
             web_search = WebSearchHandler(**search_settings, retriever=search_retriever(providers, web_open))
+            image_ocr = ImageOcrHandler(inspection, derivations, uploads, continuations)
             handlers: dict[str, ToolHandler] = {
                 "capabilities_get": capabilities,
                 "web_search": web_search,
@@ -440,7 +447,8 @@ async def run_service(
                 "image_open": ImageOpenHandler(inspection, derivations, uploads, web_open=web_open),
                 "image_inspect": ImageInspectHandler(inspection, derivations, uploads),
                 "image_transform": ImageTransformHandler(inspection, derivations, uploads),
-                "image_ocr": ImageOcrHandler(inspection, derivations, uploads, continuations),
+                "image_ocr": image_ocr,
+                "quotation_verify": QuotationVerifyHandler(inspection, derivations, uploads, image_ocr),
                 CITATION_TOOL: CitationGetHandler(inspection, derivations, citations),
             }
             if set(handlers) != set(TOOL_REQUIREMENTS):
