@@ -230,7 +230,9 @@ def test_a_reply_without_the_truncation_flag_is_refused() -> None:
 def refusal_cost(raw: bytes, max_items: int) -> float:
     """How many times longer refusing ``raw`` takes than decoding and freeing it, the least any check spends.
 
-    The best of three runs of each, so a garbage collection in either does not decide the result.
+    Measured in this process's CPU time, so other processes competing for the machine do not count, and the runs
+    alternate so a slow spell falls on both. The best of five runs of each, so a garbage collection in either does
+    not decide the result.
     """
 
     def decode() -> None:
@@ -240,15 +242,17 @@ def refusal_cost(raw: bytes, max_items: int) -> float:
         with pytest.raises(ProtocolViolation):
             parse_reply(raw, max_items=max_items)
 
-    def best(run: Callable[[], None]) -> float:
-        times = []
-        for _ in range(3):
-            started = time.perf_counter()
-            run()
-            times.append(time.perf_counter() - started)
-        return min(times)
+    def timed(run: Callable[[], None]) -> float:
+        started = time.process_time()
+        run()
+        return time.process_time() - started
 
-    return best(refuse) / best(decode)
+    refusals: list[float] = []
+    decodes: list[float] = []
+    for _ in range(5):
+        refusals.append(timed(refuse))
+        decodes.append(timed(decode))
+    return min(refusals) / min(decodes)
 
 
 def test_a_reply_with_many_items_is_refused_quickly() -> None:
