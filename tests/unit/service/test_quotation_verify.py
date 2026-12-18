@@ -3,6 +3,10 @@ pages, workbook sheets and recognized image frames (TC-041, TC-055, T-415)."""
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
+import time
+
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -13,7 +17,7 @@ from document_support import Detector
 from document_support import call as document_call
 from document_support import uploads as uploads_for
 from image_support import image_original
-from inspect_support import Worker, inspection, original
+from inspect_support import Worker, inspection, invocation_for, original
 from office_support import office_setup
 from pdf_support import PdfWorker
 from test_citation_get import CITER_A
@@ -195,3 +199,70 @@ async def test_wrong_context_quotation_verify(harness: Harness, monkeypatch: pyt
     assert foreign.result["finding"] == "unavailable"
     assert [issue.code.value for issue in foreign.issues] == ["not_found"]
     assert len(worker.calls) == before
+
+
+class SlowPdfWorker(PdfWorker):
+    """A PDF worker that takes ``delay`` seconds to read each window of pages, and signals each read it starts."""
+
+    def __init__(self, count: int, delay: float) -> None:
+        super().__init__(count)
+        self.delay = delay
+        self.reading = asyncio.Event()
+
+    async def __call__(self, media_type: str, format: str | None, body: bytes, **kwargs: Any) -> Any:
+        if kwargs.get("operation", "parse") == "parse":
+            self.reading.set()
+            await asyncio.sleep(self.delay)
+        return await super().__call__(media_type, format, body, **kwargs)
+
+
+async def pdf_handler(
+    h: Harness, monkeypatch: pytest.MonkeyPatch, worker: PdfWorker
+) -> tuple[QuotationVerifyHandler, str]:
+    tools, uri = await pdf_setup(h, monkeypatch, worker)
+    return QuotationVerifyHandler(tools.find._core, tools.find._derivations, tools.find._uploads), uri
+
+
+def page_numbers(locators: list[dict[str, Any]]) -> set[int]:
+    return {int(locator["page"]) for locator in locators if locator.get("type") == "page"}
+
+
+async def test_deadline_mid_document_is_inconclusive(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = SlowPdfWorker(20, delay=0.4)
+    handler, uri = await pdf_handler(harness, monkeypatch, worker)
+    arguments = {"artifact_uri": uri, "quotation": "Volt"}
+    invocation = dataclasses.replace(
+        invocation_for(CITER_A, "quotation_verify", **arguments), deadline=time.monotonic() + 0.6
+    )
+    outcome = await handler(invocation)
+    assert outcome.result["finding"] == "inconclusive"
+    coverage = outcome.result["coverage"]
+    assert coverage["complete"] is False
+    assert page_numbers(coverage["inspected"]) == set(range(1, 9))
+    assert set(range(9, 21)) <= page_numbers(coverage["omitted"])
+
+
+async def test_every_selected_page_is_read_when_time_allows(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = PdfWorker(20)
+    handler, uri = await pdf_handler(harness, monkeypatch, worker)
+    answer = await verify(handler, artifact_uri=uri, quotation="Body of page 19")
+    assert answer.result["finding"] == "exact_match"
+    assert answer.result["matches"][0]["locator"]["page"] == 19
+    assert sorted(page for pages in worker.parsed_pages for page in pages) == list(range(1, 21))
+    assert "continuation" not in answer.result
+    absent = await verify(handler, artifact_uri=uri, quotation="Volt")
+    assert absent.result["finding"] == "mismatch"
+    assert page_numbers(absent.result["coverage"]["inspected"]) == set(range(1, 21))
+
+
+async def test_cancellation_during_derivation_stops_work(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = SlowPdfWorker(20, delay=0.2)
+    handler, uri = await pdf_handler(harness, monkeypatch, worker)
+    task = asyncio.create_task(verify(handler, artifact_uri=uri, quotation="Volt"))
+    while len(worker.parsed_pages) < 2:
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.5)
+    assert len(worker.parsed_pages) == 2
