@@ -427,3 +427,56 @@ async def test_original_and_metadata_refuse_a_selection_or_continuation(harness:
             t.read, "document_read", artifact_uri=html, representation=representation, continuation="cnt_x"
         )
         assert codes(selected) == codes(continued) == ["invalid_request"], representation
+
+
+def no_content(outcome: Any) -> bool:
+    return outcome.result is None or not outcome.result.get("content")
+
+
+def artifact_id_of(uri: str) -> str:
+    return uri.rsplit("/", 1)[1]
+
+
+@pytest.mark.gate("A-G02")
+async def test_a_continuation_after_its_original_is_released_yields_no_content(
+    harness: Harness, worker: Worker
+) -> None:
+    t = await tools(harness)
+    html = await original(harness)
+    page = await call(t.read, "document_read", artifact_uri=html, max_chars=3)
+    token = page.result["continuation"]
+    harness.store.release(APP_A, artifact_id_of(html))
+    following = await call(t.read, "document_read", artifact_uri=html, max_chars=3, continuation=token)
+    assert no_content(following)
+    assert codes(following) == ["not_found"]
+
+
+@pytest.mark.gate("A-G02")
+async def test_a_continuation_presented_by_another_context_yields_no_content(harness: Harness, worker: Worker) -> None:
+    t = await tools(harness)
+    html = await original(harness)
+    page = await call(t.read, "document_read", artifact_uri=html, max_chars=3)
+    token = page.result["continuation"]
+    stolen = await call(t.read, "document_read", APP_B, artifact_uri=html, max_chars=3, continuation=token)
+    assert no_content(stolen)
+    assert codes(stolen) == ["not_found"]
+
+
+@pytest.mark.gate("A-G02")
+async def test_derived_artifacts_of_a_released_original_are_not_readable(harness: Harness, worker: Worker) -> None:
+    t = await tools(harness)
+    html = await original(harness)
+    await call(t.read, "document_read", artifact_uri=html)
+    derived = [record.artifact_id for record in harness.store._live.values() if record.parent is not None]
+    assert derived
+    harness.store.release(APP_A, artifact_id_of(html))
+    for artifact_id in derived:
+        uri = "grenslan://artifacts/" + artifact_id
+        for handler, tool, extra in (
+            (t.read, "document_read", {}),
+            (t.find, "document_find", {"query": "w"}),
+            (t.inspect, "document_inspect", {}),
+        ):
+            answer = await call(handler, tool, APP_A, artifact_uri=uri, **extra)
+            assert no_content(answer)
+            assert codes(answer) == ["not_found"], (tool, answer.issues)
