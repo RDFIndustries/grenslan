@@ -23,7 +23,7 @@ from grenslan.contracts.envelope import Issue, IssueCode
 from grenslan.extraction.representation import Representation, Scope
 from grenslan.providers import contract as pc
 from grenslan.service.dispatch import Invocation, ToolOutcome
-from grenslan.service.document_pages import PagedDocuments, _Call
+from grenslan.service.document_pages import PagedDocuments, UnitCall
 from grenslan.service.documents import TOKEN_REFUSED, failed
 from grenslan.service.representations import Derived
 
@@ -117,7 +117,7 @@ class SheetDocuments(PagedDocuments):
 
     async def _call(
         self, invocation: Invocation, original_id: str, capture: dict[str, Any], *, start: int | None = None
-    ) -> _Call | ToolOutcome:
+    ) -> UnitCall | ToolOutcome:
         timeout = self._core.timeout(invocation)
         inspected = await self._derivations.inspect(invocation, original_id, "xlsx", timeout=timeout)
         if isinstance(inspected, Issue):
@@ -154,24 +154,24 @@ class SheetDocuments(PagedDocuments):
                 Issue(IssueCode.UNSUPPORTED_CAPABILITY, "no configured content processor reads xlsx", retryable=False)
             )
         limit, caller_bound, max_items = self._core.bounds(invocation, provider)
-        return _Call(original_id, capture, plan, index, offset, window, answers, limit, caller_bound, max_items)
+        return UnitCall(original_id, capture, plan, index, offset, window, answers, limit, caller_bound, max_items)
 
-    def _scope(self, unit: Any, representation: Representation, within: pc.Selection | None) -> Scope:
+    def scope(self, unit: Any, representation: Representation, within: pc.Selection | None) -> Scope:
         # Naming the sheet reads it even when it is hidden: the plan only names a hidden sheet the caller named.
         return representation.select(within or pc.Selection(sheet=str(unit)))
 
-    def _where(self, unit: Any, **extra: Any) -> dict[str, Any]:
+    def where(self, unit: Any, **extra: Any) -> dict[str, Any]:
         return {"type": "sheet", "sheet": str(unit), **extra}
 
-    def _coverage(self, call: _Call, read: list[dict[str, Any]], following: tuple[int, int] | None) -> dict[str, Any]:
+    def coverage(self, call: UnitCall, read: list[dict[str, Any]], following: tuple[int, int] | None) -> dict[str, Any]:
         """What the call inspected, sheet by sheet, and what it left out: failed sheets and the sheets still to come,
         with the notes on the sheets it read and the hidden sheets it skipped."""
         plan = call.plan
         assert isinstance(plan, SheetPlan)  # noqa: S101 - a sheet call is planned by sheet
         failed_sheets = [sheet for sheet in call.window if isinstance(call.answers[sheet], Issue)]
         rest = list(plan.sheets[following[0] :]) if following is not None else []
-        omitted = [self._where(sheet) for sheet in failed_sheets]
-        omitted += [self._where(sheet) for sheet in rest[:_OMITTED_LISTED]]
+        omitted = [self.where(sheet) for sheet in failed_sheets]
+        omitted += [self.where(sheet) for sheet in rest[:_OMITTED_LISTED]]
         truncated = any(isinstance(answer, Derived) and answer.document.truncated for answer in call.answers.values())
         notes: list[str] = []
         if not plan.sheets:
@@ -204,7 +204,7 @@ class SheetDocuments(PagedDocuments):
             wire["description"] = " ".join(dict.fromkeys(notes))
         return wire
 
-    def _token(self, invocation: Invocation, call: _Call, following: tuple[int, int]) -> str:
+    def _token(self, invocation: Invocation, call: UnitCall, following: tuple[int, int]) -> str:
         index, offset = following
         structured_id = call.original_id
         if offset:

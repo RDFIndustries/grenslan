@@ -209,15 +209,17 @@ class Inspection:
         self._max_output_bytes = int(limits["max_output_bytes"])
         self._timeout_seconds = int(limits["timeout_ms"]) / 1000
 
-    def cite(self, invocation: Invocation, held: HeldText, match: dict[str, Any]) -> None:
+    def cite(self, invocation: Invocation, held: HeldText, match: dict[str, Any], *, preview: bool = False) -> None:
         """Add to ``match`` the citation of its locator in ``held``, when the caller may resolve citations and the
-        locator names text there (TC-038)."""
+        locator names text there (TC-038). A ``preview`` is the citation as it would be answered, the same size, but
+        made and kept by nothing: for measuring an answer before it is chosen."""
         if self.citations is None or not self.cites(invocation.context):
             return
         span = span_of(held, match["locator"])
         if span is None:
             return
-        citation = self.citations.mint(invocation.context, held, match["locator"], excerpt_of(held, span))
+        make = self.citations.preview if preview else self.citations.mint
+        citation = make(invocation.context, held, match["locator"], excerpt_of(held, span))
         if citation is not None:
             match["citation"] = citation
 

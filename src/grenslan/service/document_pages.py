@@ -168,7 +168,7 @@ def unread_images(answer: Derived, kind: str | None, *, recognizing: bool, layou
 
 
 @dataclass(frozen=True, slots=True)
-class _Call:
+class UnitCall:
     """What a paged call works on: the original, its selected pages, where it resumes and its bounds."""
 
     original_id: str
@@ -188,7 +188,7 @@ def _page(page: int, **extra: Any) -> dict[str, Any]:
     return {"type": "page", "page": page, **extra}
 
 
-def _page_issues(call: _Call) -> list[Issue]:
+def _page_issues(call: UnitCall) -> list[Issue]:
     issues: list[Issue] = []
     for page in call.window:
         answer = call.answers[page]
@@ -198,7 +198,7 @@ def _page_issues(call: _Call) -> list[Issue]:
     return issues
 
 
-def page_coverage(call: _Call, read: list[dict[str, Any]], following: tuple[int, int] | None) -> dict[str, Any]:
+def page_coverage(call: UnitCall, read: list[dict[str, Any]], following: tuple[int, int] | None) -> dict[str, Any]:
     """What the call inspected, page by page, and what it left out: failed pages and the pages still to come."""
     failed_pages = [page for page in call.window if isinstance(call.answers[page], Issue)]
     rest = [int(page) for page in call.plan.pages[following[0] :]] if following is not None else []
@@ -229,7 +229,7 @@ class PagedDocuments:
 
     async def windows(
         self, invocation: Invocation, original_id: str, capture: dict[str, Any]
-    ) -> AsyncIterator[_Call | ToolOutcome]:
+    ) -> AsyncIterator[UnitCall | ToolOutcome]:
         """Each window of the selected pages in turn from the first, read as a read of that window is, while the
         invocation has time left; a refused window ends the walk."""
         start = 0
@@ -244,7 +244,7 @@ class PagedDocuments:
 
     async def _call(
         self, invocation: Invocation, original_id: str, capture: dict[str, Any], *, start: int | None = None
-    ) -> _Call | ToolOutcome:
+    ) -> UnitCall | ToolOutcome:
         """The call's window: from its continuation, or from page ``start`` of the selection when given."""
         arguments = invocation.arguments
         method = str(arguments.get("method", "auto"))
@@ -344,26 +344,26 @@ class PagedDocuments:
                 Issue(IssueCode.UNSUPPORTED_CAPABILITY, "no configured content processor reads PDF", retryable=False)
             )
         limit, caller_bound, max_items = self._core.bounds(invocation, provider)
-        return _Call(original_id, capture, plan, index, offset, window, answers, limit, caller_bound, max_items)
+        return UnitCall(original_id, capture, plan, index, offset, window, answers, limit, caller_bound, max_items)
 
-    def _scope(self, unit: Any, representation: Representation, within: pc.Selection | None) -> Scope:
+    def scope(self, unit: Any, representation: Representation, within: pc.Selection | None) -> Scope:
         """The scope of ``within`` in the representation of ``unit``, one page or sheet."""
         return representation.select(within)
 
-    def _where(self, unit: Any, **extra: Any) -> dict[str, Any]:
+    def where(self, unit: Any, **extra: Any) -> dict[str, Any]:
         """The public locator of ``unit``, one page or sheet, with ``extra`` fields."""
         return _page(unit, **extra)
 
-    def _coverage(self, call: _Call, read: list[dict[str, Any]], following: tuple[int, int] | None) -> dict[str, Any]:
+    def coverage(self, call: UnitCall, read: list[dict[str, Any]], following: tuple[int, int] | None) -> dict[str, Any]:
         return page_coverage(call, read, following)
 
-    def _token(self, invocation: Invocation, call: _Call, following: tuple[int, int]) -> str:
+    def _token(self, invocation: Invocation, call: UnitCall, following: tuple[int, int]) -> str:
         return self._core.page_token(invocation, call.original_id, *following)
 
     def _finish(
         self,
         invocation: Invocation,
-        call: _Call,
+        call: UnitCall,
         build: Callable[[int], dict[str, Any]],
         wanted: int,
         name: str,
@@ -401,7 +401,7 @@ class PagedDocuments:
                 issues.append(capped("max_items", items, "the processing item limit"))
         try:
             scopes = {
-                page: self._scope(page, answer.representation, call.plan.within)
+                page: self.scope(page, answer.representation, call.plan.within)
                 for page, answer in call.answers.items()
                 if isinstance(answer, Derived)
             }
@@ -440,10 +440,10 @@ class PagedDocuments:
                 if structured:
                     artifacts.append(answer.structured)
                 if cut is not None:
-                    inspected.append(self._where(page, character_range={"start": begin, "end": cut}))
+                    inspected.append(self.where(page, character_range={"start": begin, "end": cut}))
                     following = (call.index + position, cut)
                     break
-                inspected.append(self._where(page))
+                inspected.append(self.where(page))
                 if remaining <= 0 and position + 1 < len(call.window):
                     following = (call.index + position + 1, 0)
                     break
@@ -453,7 +453,7 @@ class PagedDocuments:
             result: dict[str, Any] = {
                 "capture": call.capture,
                 "content": content,
-                "coverage": self._coverage(call, inspected, following),
+                "coverage": self.coverage(call, inspected, following),
             }
             if structured:
                 result["artifacts"] = artifacts
@@ -484,7 +484,7 @@ class PagedDocuments:
         case_sensitive = bool(arguments.get("case_sensitive", False))
         try:
             scopes = {
-                page: self._scope(page, answer.representation, call.plan.within)
+                page: self.scope(page, answer.representation, call.plan.within)
                 for page, answer in call.answers.items()
                 if isinstance(answer, Derived)
             }
@@ -518,17 +518,17 @@ class PagedDocuments:
                     self._core.cite(invocation, answer.held(), match)
                     matches.append(match)
                 if cut is not None:
-                    inspected.append(self._where(page, character_range={"start": begin, "end": cut}))
+                    inspected.append(self.where(page, character_range={"start": begin, "end": cut}))
                     following = (call.index + position, cut)
                     break
-                inspected.append(self._where(page))
+                inspected.append(self.where(page))
             else:
                 if call.index + len(call.window) < len(call.plan.pages):
                     following = (call.index + len(call.window), 0)
             result: dict[str, Any] = {
                 "capture": call.capture,
                 "matches": matches,
-                "coverage": self._coverage(call, inspected, following),
+                "coverage": self.coverage(call, inspected, following),
             }
             if following is not None:
                 result["omitted"] = True
@@ -550,7 +550,7 @@ class PagedDocuments:
             issues.append(capped("max_items", wanted, "the processing item limit"))
         try:
             scopes = {
-                page: self._scope(page, answer.representation, call.plan.within)
+                page: self.scope(page, answer.representation, call.plan.within)
                 for page, answer in call.answers.items()
                 if isinstance(answer, Derived)
             }
@@ -582,16 +582,16 @@ class PagedDocuments:
                     listed += len(table.cells)
                 if cut is not None:
                     following = (call.index + position, cut)
-                    inspected.append(self._where(page))
+                    inspected.append(self.where(page))
                     break
-                inspected.append(self._where(page))
+                inspected.append(self.where(page))
             else:
                 if call.index + len(call.window) < len(call.plan.pages):
                     following = (call.index + len(call.window), 0)
             result: dict[str, Any] = {
                 "capture": call.capture,
                 "tables": tables,
-                "coverage": self._coverage(call, inspected, following),
+                "coverage": self.coverage(call, inspected, following),
             }
             if following is not None:
                 result["omitted"] = True

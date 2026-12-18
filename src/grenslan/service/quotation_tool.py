@@ -11,17 +11,20 @@ resolve them, its citation. Matching itself is ``quotations``; no model is invol
 from __future__ import annotations
 
 import dataclasses
+import functools
 from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
+
+import anyio
 
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.extraction.protocol import IMAGE_FORMATS
 from grenslan.extraction.replies import Block, Document
 from grenslan.extraction.representation import SEPARATOR, Representation, SelectionError
 from grenslan.service.dispatch import Invocation, ToolOutcome
-from grenslan.service.document_pages import _Call
-from grenslan.service.document_tools import _coverage, _DocumentTool, claimed_media_type
+from grenslan.service.document_pages import UnitCall
+from grenslan.service.document_tools import DocumentTool, claimed_media_type, whole_coverage
 from grenslan.service.documents import (
     NOTHING_FITS,
     TRUNCATED_ISSUE,
@@ -29,10 +32,11 @@ from grenslan.service.documents import (
     failed,
     fitted,
     locator_wire,
+    output_size,
 )
 from grenslan.service.image_tools import OCR_FRAME_WINDOW, ImageOcrHandler, image_target
 from grenslan.service.locating import HeldText
-from grenslan.service.quotations import Normalization, Occurrence, Piece, finding, occurrences
+from grenslan.service.quotations import GAP, Normalization, Occurrence, Piece, finding, occurrences
 from grenslan.service.representations import WHOLE_OFFICE, Derivations, Derived
 
 __all__ = ["QuotationVerifyHandler"]
@@ -77,8 +81,15 @@ class _Gathered:
     """The descriptor answered as the result's ``artifact`` when no match names one."""
 
     def add(self, source: _Source, piece: Piece) -> None:
+        """Add ``source``; its text continues from the previous source's only for the next page of a PDF."""
+        previous = self.sources[-1] if self.sources else None
+        follows = (
+            previous is not None
+            and source.kind == previous.kind == "page"
+            and int(source.unit) == int(previous.unit) + 1
+        )
         self.sources.append(source)
-        self.pieces.append(dataclasses.replace(piece, key=len(self.pieces)))
+        self.pieces.append(dataclasses.replace(piece, key=len(self.pieces), follows=follows))
 
 
 def _source(
@@ -90,30 +101,35 @@ def _source(
     *,
     single_frame: bool = False,
 ) -> tuple[_Source, Piece]:
+    """The blocks read of one cited artifact, and their text, joined by ``GAP`` where blocks were left out."""
     pieces: list[tuple[int, int, int, int]] = []
     texts: list[str] = []
     position = 0
+    previous: int | None = None
     for block, start, end in scope_blocks:
+        if previous is not None:
+            texts.append(SEPARATOR if block == previous + 1 else GAP)
         pieces.append((block, start, end, position))
         texts.append(representation.text[start:end])
         position += end - start + len(SEPARATOR)
+        previous = block
     source = _Source(representation, held, tuple(pieces), kind, unit, single_frame)
     blocks = tuple((block, local, local + end - start) for block, start, end, local in pieces)
     uncertain = frozenset(block for block, *_ in pieces if representation.certainty(block)[0])
-    return source, Piece(len(texts), SEPARATOR.join(texts), blocks, uncertain)
+    return source, Piece(len(texts), "".join(texts), blocks, uncertain)
 
 
 def _global(source: _Source, local: int, *, end: bool) -> tuple[int, int]:
-    """The (block, offset in the representation's text) of a position in the piece's text."""
+    """The (block, offset in the representation's text) of a position in the piece's text: a start within a block,
+    or an end just past one of its characters, as every occurrence's parts are."""
     for block, start, stop, at in source.pieces:
         length = stop - start
-        if at <= local < at + length or (end and at < local <= at + length):
+        if (at < local <= at + length) if end else (at <= local < at + length):
             return block, start + local - at
-    block, start, stop, at = source.pieces[-1] if end else source.pieces[0]
-    return block, (stop if end else start)
+    raise ValueError("an occurrence starts or ends outside the blocks read")
 
 
-class QuotationVerifyHandler(_DocumentTool):
+class QuotationVerifyHandler(DocumentTool):
     """``quotation_verify``: where a quotation occurs in an artifact's stored text, and whether that settles it."""
 
     def __init__(self, core: Any, derivations: Derivations, uploads: Any, ocr: ImageOcrHandler | None = None) -> None:
@@ -131,7 +147,10 @@ class QuotationVerifyHandler(_DocumentTool):
                 return gathered
             return self._unavailable(gathered.issues, method)
         pieces = gathered.pieces
-        found = occurrences(pieces, str(arguments["quotation"]), steps)
+        # Matching and normalization run in a worker thread, so a long text does not hold up other requests.
+        found, more = await anyio.to_thread.run_sync(
+            functools.partial(occurrences, pieces, str(arguments["quotation"]), steps)
+        )
         any_uncertain = any(piece.uncertain for piece in pieces)
         verdict = finding(found, complete=gathered.complete, any_uncertain=any_uncertain)
         if any(len(occurrence.parts) > 1 for occurrence in found):
@@ -139,8 +158,9 @@ class QuotationVerifyHandler(_DocumentTool):
         entries = [(occurrence, index, part) for occurrence in found for index, part in enumerate(occurrence.parts)]
 
         def build(count: int) -> dict[str, Any]:
+            # Fitted with previews of the citations, so only the ones answered are made and kept.
             matches = [
-                self._match(invocation, gathered, pieces, occurrence, index, part)
+                self._match(invocation, gathered, pieces, occurrence, index, part, preview=True)
                 for occurrence, index, part in entries[:count]
             ]
             result: dict[str, Any] = {
@@ -156,12 +176,19 @@ class QuotationVerifyHandler(_DocumentTool):
                 result["normalization"] = list(steps or ())
             return result
 
-        answer = fitted(build, max(1, len(entries)), gathered.limit) if entries else (build(0), 0)
+        answer = fitted(build, len(entries), gathered.limit) if entries else None
         if answer is None:
-            return failed(NOTHING_FITS)
+            empty = build(0)
+            if output_size(empty) > gathered.limit:
+                return failed(NOTHING_FITS)
+            answer = (empty, 0)
         result, count = answer
+        for match, (_, _, (key, _, _)) in zip(result.get("matches", ()), entries, strict=False):
+            held = gathered.sources[int(cast(int, key))].held
+            if "citation" in match and held is not None:
+                self._core.cite(invocation, held, match)
         issues = list(gathered.issues)
-        if count < len(entries):
+        if more or count < len(entries):
             issues.append(TRUNCATED_ISSUE)
         self._identify(invocation, result, gathered, entries[:count])
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
@@ -190,7 +217,7 @@ class QuotationVerifyHandler(_DocumentTool):
         representation = derived.representation
         taken, _ = representation.read(scope, len(representation.text))
         gathered.add(*_source(representation, taken, derived.held(), "whole"))
-        coverage = _coverage(representation, scope, scope.start, None, claimed_media_type(derived.capture))
+        coverage = whole_coverage(representation, scope, scope.start, None, claimed_media_type(derived.capture))
         gathered.inspected += coverage["inspected"]
         gathered.complete = bool(coverage["complete"])
         if "description" in coverage:
@@ -204,7 +231,7 @@ class QuotationVerifyHandler(_DocumentTool):
     ) -> _Gathered | ToolOutcome:
         reader = self._paged if format == "pdf" else self._sheets
         kind = "page" if format == "pdf" else "sheet"
-        last: _Call | None = None
+        last: UnitCall | None = None
         async for call in reader.windows(invocation, original_id, capture):
             if isinstance(call, ToolOutcome):
                 return call
@@ -218,15 +245,15 @@ class QuotationVerifyHandler(_DocumentTool):
                     continue
                 gathered.issues.extend(issue for issue in answer.issues if issue not in gathered.issues)
                 try:
-                    scope = reader._scope(unit, answer.representation, call.plan.within)
+                    scope = reader.scope(unit, answer.representation, call.plan.within)
                 except SelectionError as error:
                     return failed(Issue(IssueCode.INVALID_REQUEST, str(error), retryable=False))
                 taken, _ = answer.representation.read(scope, len(answer.representation.text))
                 gathered.add(*_source(answer.representation, taken, answer.held(), kind, unit))
-                read.append(reader._where(unit))
+                read.append(reader.where(unit))
                 if gathered.first is None or gathered.first.get("representation") == "original":
                     gathered.first = answer.text
-            coverage = reader._coverage(call, read, None)
+            coverage = reader.coverage(call, read, None)
             gathered.inspected += coverage["inspected"]
             gathered.omitted += coverage["omitted"]
             gathered.complete = gathered.complete and bool(coverage["complete"])
@@ -238,7 +265,7 @@ class QuotationVerifyHandler(_DocumentTool):
             rest = list(last.plan.pages[following:])
             if rest:
                 gathered.complete = False
-                gathered.omitted += [reader._where(unit) for unit in rest[:OMITTED_LISTED]]
+                gathered.omitted += [reader.where(unit) for unit in rest[:OMITTED_LISTED]]
                 plural = "s" if len(rest) > 1 else ""
                 gathered.notes.append(f"{len(rest)} selected {kind}{plural} could not be read in the time allowed.")
         return gathered
@@ -280,15 +307,16 @@ class QuotationVerifyHandler(_DocumentTool):
                 gathered.omitted += [{"type": "frame", "frame": frame} for frame in window]
                 gathered.complete = False
                 continue
-            value, issues, provider_id, _ = recognized
+            value, issues, provider_id, kept = recognized
             gathered.issues.extend(issue for issue in issues if issue not in gathered.issues)
             gathered.complete = gathered.complete and value.coverage.complete and not issues
             gathered.limit = self._core.bounds(invocation, provider_id)[0]
             for frame in window:
                 blocks = tuple(block for block in value.blocks if int(block.locator.frame or 1) == frame)
                 held = None
-                if target.named_id == target.root_id:
-                    found = await self._derivations.held(invocation, target.root_id, {"type": "frame", "frame": frame})
+                if frame in kept:
+                    # The stored frame this text was read from or kept as, and no other recognition of it.
+                    found = await self._derivations.held(invocation, kept[frame], {"type": "frame", "frame": frame})
                     held = found if isinstance(found, HeldText) else None
                 if held is not None:
                     representation = held.representation
@@ -319,7 +347,7 @@ class QuotationVerifyHandler(_DocumentTool):
     def _locator(self, source: _Source, start: int, end: int) -> dict[str, Any]:
         """The locator of the characters ``start`` to ``end`` of ``source``'s representation text."""
         representation = source.representation
-        first = next(block for block, low, high, _ in source.pieces if low <= start < high or start == high)
+        first = next(block for block, low, high, _ in source.pieces if low <= start < high)
         last = next(block for block, low, high, _ in reversed(source.pieces) if low < end <= high)
         characters = {"start": start, "end": end}
         if source.kind == "frame":
@@ -351,6 +379,8 @@ class QuotationVerifyHandler(_DocumentTool):
         occurrence: Occurrence,
         index: int,
         part: tuple[Hashable, int, int],
+        *,
+        preview: bool = False,
     ) -> dict[str, Any]:
         key, low, high = part
         source = gathered.sources[int(cast(int, key))]
@@ -371,7 +401,7 @@ class QuotationVerifyHandler(_DocumentTool):
         if index == len(occurrence.parts) - 1 and (after := piece.text[high : high + CONTEXT_CHARS]):
             match["context_after"] = after
         if source.held is not None:
-            self._core.cite(invocation, source.held, match)
+            self._core.cite(invocation, source.held, match, preview=preview)
         return match
 
     def _coverage(self, gathered: _Gathered) -> dict[str, Any]:

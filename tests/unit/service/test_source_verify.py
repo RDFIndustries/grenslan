@@ -17,6 +17,7 @@ from test_web_open_handler import BASE, STATIC_URL, Page, Rig, items, rig, until
 from grenslan.providers import contract as pc
 from grenslan.server.runner import TOOL_NOTES
 from grenslan.service.context import InvocationContext
+from grenslan.service.documents import output_size
 from grenslan.service.evidence_tools import INTEGRITY_LIMITATION, SourceVerifyHandler
 from grenslan.service.profiles import RENDER_PERMISSION
 
@@ -334,3 +335,44 @@ async def test_source_id_and_capture_wrong_context(tmp_path: Path) -> None:
     assert foreign_source.result == unknown_source.result
     assert foreign_capture.result == unknown_capture.result
     assert [issue.code.value for issue in (*foreign_source.issues, *foreign_capture.issues)] == ["not_found"] * 2
+
+
+async def test_compare_uses_the_reference_page_not_its_screenshot(tmp_path: Path) -> None:
+    async with verifying(tmp_path) as (r, handler):
+        (item,) = items(await r.open(VERIFIER, url=STATIC_URL, route="browser", representation="image"))
+        page, screenshot = item["retrieval"]["artifacts"]
+        assert screenshot["media_type"] == "image/png"
+        r.artifacts.store.release(VERIFIER, page["artifact_id"])
+        answer = await call(
+            handler,
+            "source_verify",
+            VERIFIER,
+            mode="compare",
+            url=STATIC_URL,
+            reference_capture_id=item["retrieval"]["capture"]["capture_id"],
+        )
+    assert answer.result["finding"] == "identical"
+    assert any("compared by its recorded digest" in issue.message for issue in answer.issues)
+
+
+async def test_differences_fit_the_whole_answer_to_the_output_limit(tmp_path: Path) -> None:
+    before = [f"Paragraph {index} as it was first published." for index in range(200)]
+    after = [f"Paragraph {index} as it reads now, rewritten." for index in range(200)]
+    async with verifying(tmp_path) as (r, handler):
+        r.site.pages[STATIC_URL] = Page(body=article(*before))
+        reference = await captured(r)
+        r.site.pages[STATIC_URL] = Page(body=article(*after))
+        answer = await call(
+            handler,
+            "source_verify",
+            VERIFIER,
+            mode="compare",
+            url=STATIC_URL,
+            reference_capture_id=reference["capture_id"],
+            include_differences=True,
+            execution={"max_output_bytes": 8192},
+        )
+    assert answer.result["finding"] == "changed"
+    assert 0 < len(answer.result["differences"]) < 200
+    assert output_size(answer.result) <= 8192
+    assert "resource_limit" in [issue.code.value for issue in answer.issues]

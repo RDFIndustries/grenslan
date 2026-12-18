@@ -13,7 +13,9 @@ from document_support import call as document_call
 from image_support import image_original
 from inspect_support import Worker, inspection, invocation_for, original
 from inspect_support import call as web_call
+from office_support import office_setup
 from pdf_support import PdfWorker
+from test_document_office import workbook
 from test_document_pdf import setup as pdf_setup
 from test_image_ocr import animated, handler_with
 
@@ -94,6 +96,10 @@ async def test_held_pdf_page_by_page_locator(harness: Harness, monkeypatch: pyte
     never = await derivations.held(invocation_for(tool="document_find"), original_id, {"type": "page", "page": 3})
     assert isinstance(never, Issue)
     assert never.code is IssueCode.ARTIFACT_UNAVAILABLE
+    assert span_of(held, locator) is not None
+    assert span_of(held, {**locator, "page": 99}) is None
+    whole = await derivations.held(invocation_for(tool="document_find"), original_id, {"type": "whole"})
+    assert isinstance(whole, Issue)
 
 
 async def test_held_never_calls_a_provider(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -169,3 +175,18 @@ async def test_held_ocr_frame_and_span(harness: Harness, monkeypatch: pytest.Mon
     span = span_of(held, locator)
     assert span is not None
     assert excerpt_of(held, span) == "fra"
+
+
+async def test_held_workbook_whole_never_reads_a_sheet(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    tools, uri, _ = await office_setup(harness, monkeypatch, "xlsx", workbook("Data", "Notes"))
+    found = await document_call(tools.find, "document_find", artifact_uri=uri, query="Notes text")
+    assert found.status.value == "completed", found.issues
+    original_id = uri.rsplit("/", 1)[1]
+    derivations = tools.derivations
+    sheet = await derivations.held(
+        invocation_for(tool="document_find"), original_id, {"type": "sheet", "sheet": "Notes"}
+    )
+    assert isinstance(sheet, HeldText)
+    assert span_of(sheet, {"type": "sheet", "sheet": "Data"}) is None
+    whole = await derivations.held(invocation_for(tool="document_find"), original_id, {"type": "whole"})
+    assert isinstance(whole, Issue)

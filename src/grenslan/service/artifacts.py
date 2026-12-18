@@ -1233,17 +1233,23 @@ class ArtifactStore:
 
     def capture_record(
         self, context: InvocationContext, capture_id: str
-    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
-        """The public ``Capture`` with ``capture_id`` and its original's descriptor, for ``context``'s own original,
-        live or remembered; None for anyone else's, an unknown ID, or when ``context`` may not fetch artifacts."""
+    ) -> tuple[dict[str, Any], tuple[dict[str, Any], ...]] | None:
+        """The public ``Capture`` with ``capture_id`` and the descriptors of every original it kept (a browser
+        observation keeps its page, frames and screenshot), live ones first, each in the order published, for
+        ``context``'s own capture, live or remembered; None for anyone else's, an unknown ID, or when ``context``
+        may not fetch artifacts. The capture reports the first one's media type."""
         if not self._fetchable(context):
             return None
         self.expire()
         owner = owner_of(context)
-        for record in (*self._live.values(), *self._expired.values()):
-            if record.parent is None and record.owner == owner and record.capture.capture_id == capture_id:
-                return record.capture.to_wire(media_type=record.media_type), record.descriptor()
-        return None
+        kept = [
+            record
+            for record in (*self._live.values(), *self._expired.values())
+            if record.parent is None and record.owner == owner and record.capture.capture_id == capture_id
+        ]
+        if not kept:
+            return None
+        return kept[0].capture.to_wire(media_type=kept[0].media_type), tuple(record.descriptor() for record in kept)
 
     def source_url(self, context: InvocationContext, source_id: str) -> str | None:
         """The final URL ``context``'s owner was given ``source_id`` for, while it is remembered; None otherwise."""

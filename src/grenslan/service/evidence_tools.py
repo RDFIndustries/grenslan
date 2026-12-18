@@ -14,6 +14,7 @@ from typing import Any
 
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.service.artifacts import artifact_id_from_uri
+from grenslan.service.browser_capture import FRAME_DOM_METADATA
 from grenslan.service.citations import CitationIndex
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.document_tools import wire_issues
@@ -174,19 +175,26 @@ class SourceVerifyHandler:
         pages.settle([item])
         result: dict[str, Any] = {"mode": mode, "finding": "observed", "observation": retrieval}
         if reference is not None:
-            reference_capture, reference_original = reference
+            reference_capture, reference_original = reference[0], _page_of(reference[1])
             result["reference_capture"] = reference_capture
             changed = original["sha256"] != reference_original["sha256"]
             result["finding"] = "changed" if changed else "identical"
             issues += self._compared(retrieval["capture"], reference_capture, reference_original)
             if arguments.get("include_differences"):
-                limit = self._inspection.output_limit(invocation)
-                differences, found = await self._differences(
-                    invocation, original, reference_original, changed=changed, limit=limit
-                )
+                differences, found = await self._differences(invocation, original, reference_original, changed=changed)
                 issues += found
                 if differences is not None:
-                    result["differences"] = differences
+                    fitting = fitted(
+                        lambda count: {**result, "differences": differences[:count]},
+                        len(differences),
+                        self._inspection.output_limit(invocation),
+                    )
+                    if fitting is None:
+                        issues.append(NOTHING_FITS)
+                    else:
+                        result, count = fitting
+                        if count < len(differences):
+                            issues.append(TRUNCATED_ISSUE)
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
 
     @staticmethod
@@ -213,18 +221,18 @@ class SourceVerifyHandler:
         reference_original: Mapping[str, Any],
         *,
         changed: bool,
-        limit: int,
     ) -> tuple[list[dict[str, Any]] | None, list[Issue]]:
         """The new observation's blocks that differ from the reference's, and an issue for each run of reference
         blocks no longer present; every difference is listed, none suppressed as insignificant."""
-        timeout = self._inspection.timeout(invocation)
-        new = await self._derivations.representation(invocation, str(original["artifact_id"]), timeout=timeout)
+        new = await self._derivations.representation(
+            invocation, str(original["artifact_id"]), timeout=self._inspection.timeout(invocation)
+        )
         if isinstance(new, Issue):
             return None, [new]
         old: Derived | Issue = _TEXT_NOT_HELD
         if reference_original.get("availability") == "available":
             old = await self._derivations.representation(
-                invocation, str(reference_original["artifact_id"]), timeout=timeout
+                invocation, str(reference_original["artifact_id"]), timeout=self._inspection.timeout(invocation)
             )
         if isinstance(old, Issue):
             return None, [_TEXT_NOT_HELD]
@@ -250,13 +258,7 @@ class SourceVerifyHandler:
                 issues.append(Issue(IssueCode.NOT_FOUND, message, retryable=False))
         if changed and not changes and before == after:
             issues.append(_SAME_TEXT)
-        fitting = fitted(lambda count: {"differences": changes[:count]}, len(changes), limit) if changes else None
-        if fitting is None:
-            return ([], issues) if not changes else (None, [*issues, NOTHING_FITS])
-        kept, count = fitting
-        if count < len(changes):
-            issues.append(TRUNCATED_ISSUE)
-        return list(kept["differences"]), issues
+        return changes, issues
 
     async def _integrity(self, invocation: Invocation) -> ToolOutcome:
         """The artifact's retained bytes hashed now and compared with the caller's digest, else the recorded one."""
@@ -285,9 +287,26 @@ class SourceVerifyHandler:
         return ToolOutcome(Status.COMPLETED, result=result)
 
 
-def _original_of(retrieval: Mapping[str, Any]) -> dict[str, Any] | None:
-    """The artifact a capture's bytes were kept as: its original, or for a rendered page its HTML."""
-    artifacts = retrieval.get("artifacts", ())
-    return next((a for a in artifacts if a["representation"] == "original"), None) or next(
-        (a for a in artifacts if a["representation"] == "html"), None
+def _is_page(artifact: Mapping[str, Any]) -> bool:
+    """Whether ``artifact`` holds the page itself: not a frame's DOM, nor a screenshot of a rendered page."""
+    metadata = artifact.get("metadata") or {}
+    return (
+        "frame_url" not in metadata
+        and metadata != FRAME_DOM_METADATA
+        and not str(artifact.get("media_type", "")).startswith("image/")
     )
+
+
+def _original_of(retrieval: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The artifact a new observation's page was kept as: its original, or for a rendered page its HTML, the page
+    rather than a frame or screenshot when there is one."""
+    artifacts = [a for a in retrieval.get("artifacts", ()) if a["representation"] in ("original", "html")]
+    pages = [a for a in artifacts if _is_page(a)] or artifacts
+    return next((a for a in pages if a["representation"] == "original"), None) or next(iter(pages), None)
+
+
+def _page_of(originals: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Of a reference capture's originals, live first, the one holding the page, as ``_original_of`` chooses for
+    the new observation; its digest is recorded even after its bytes ended."""
+    pages = [original for original in originals if _is_page(original)] or list(originals)
+    return dict(pages[0])

@@ -321,6 +321,19 @@ def _region(value: Mapping[str, Any] | None) -> pc.Region | None:
     )
 
 
+def _frame_key(
+    invocation: Invocation,
+    target: ImageTarget,
+    provider_id: str,
+    region: pc.Region | None,
+    languages: tuple[str, ...],
+    frames: object,
+) -> ReuseKey:
+    """The reuse key of the text recognized in ``frames`` of ``target`` for the caller, by one instance."""
+    inputs = {"named": target.named_id, "region": _region_inputs(region), "languages": languages, "frames": frames}
+    return ReuseKey(owner_of(invocation.context), target.root_id, "image_ocr", provider_id, request_key(inputs))
+
+
 def _with_source(processing: Mapping[str, Any], target: ImageTarget) -> dict[str, Any]:
     """``processing`` naming the artifact the image was made from, and how that one was made when it was derived."""
     named: list[dict[str, Any]] = [{"name": "source_artifact_id", "value": target.named_id}]
@@ -641,12 +654,24 @@ class ImageOcrHandler:
 
     async def recognized(
         self, invocation: Invocation, target: ImageTarget, format: str, window: list[int], *, timeout: float
-    ) -> tuple[pc.OCRResult, tuple[Issue, ...], str, str | None] | Issue:
+    ) -> tuple[pc.OCRResult, tuple[Issue, ...], str, dict[int, str]] | Issue:
         """The text recognized in the frames ``window`` of the whole image, in the default languages by the first
-        serving instance, as ``image_ocr`` recognizes it: stored frames reused and the rest recognized and kept."""
-        return await self._frames(
+        serving instance, as ``image_ocr`` recognizes it: stored frames reused and the rest recognized and kept.
+        Also, by frame, the ID of the stored frame this text is kept as, for the frames that are kept."""
+        answered = await self._frames(
             invocation, target, format, window, region=None, languages=(), provider=None, timeout=timeout
         )
+        if isinstance(answered, Issue):
+            return answered
+        value, issues, provider_id, _ = answered
+        kept: dict[int, str] = {}
+        for frame in window:
+            found = self._derivations.reuse.find(
+                invocation.context, _frame_key(invocation, target, provider_id, None, (), [frame])
+            )
+            if found is not None:
+                kept[frame] = str(found.artifacts[0]["artifact_id"])
+        return value, issues, provider_id, kept
 
     async def _frames(
         self,
@@ -678,12 +703,9 @@ class ImageOcrHandler:
             )
             return answered if isinstance(answered, Issue) else (*answered, None)
         provider_id = eligible[0]
-        owner = owner_of(invocation.context)
-        shared = {"named": target.named_id, "region": _region_inputs(region), "languages": languages}
 
         def key(frames: object) -> ReuseKey:
-            inputs = {**shared, "frames": frames}
-            return ReuseKey(owner, target.root_id, "image_ocr", provider_id, request_key(inputs))
+            return _frame_key(invocation, target, provider_id, region, languages, frames)
 
         reuse = self._derivations.reuse
         async with reuse.serialized(key(window), timeout) as left:

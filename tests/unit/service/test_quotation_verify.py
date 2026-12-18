@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -22,11 +23,12 @@ from pdf_support import PdfWorker
 from test_citation_get import CITER_A
 from test_document_office import workbook
 from test_document_pdf import setup as pdf_setup
-from test_image_ocr import animated, handler_with
+from test_image_ocr import FrameWorker, animated, handler_with
 
-from grenslan.extraction import families
+from grenslan.extraction import families, ocr_provider
 from grenslan.extraction.replies import Detected
 from grenslan.extraction.representation import SEPARATOR
+from grenslan.service import quotation_tool, quotations
 from grenslan.service.citations import CitationIndex
 from grenslan.service.documents import Inspection
 from grenslan.service.quotation_tool import QuotationVerifyHandler
@@ -267,3 +269,80 @@ async def test_cancellation_during_derivation_stops_work(harness: Harness, monke
         await task
     await asyncio.sleep(0.5)
     assert len(worker.parsed_pages) == 2
+
+
+@pytest.mark.parametrize(
+    ("quotation", "mode"),
+    [
+        ("Water runs downhill. Rivers carry it to the sea." + SEPARATOR, "exact"),
+        (SEPARATOR + "Details", "exact"),
+        ("Rivers carry it to the sea. ", "normalized"),
+        (" Details", "normalized"),
+    ],
+)
+async def test_quotation_at_a_block_boundary_reports_only_block_text(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, quotation: str, mode: str
+) -> None:
+    handler, uri, _ = await web_setup(harness, monkeypatch)
+    extra: dict[str, Any] = (
+        {"match_mode": "normalized", "normalization": ["whitespace"]} if mode == "normalized" else {}
+    )
+    answer = await verify(handler, artifact_uri=uri, quotation=quotation, **extra)
+    assert answer.status.value == "completed", answer.issues
+    (match,) = answer.result["matches"]
+    assert match["text"] == quotation.strip()
+    assert match["citation"]["excerpt"] == match["text"]
+
+
+async def test_no_occurrence_across_pages_left_out(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    handler, uri = await pdf_handler(harness, monkeypatch, PdfWorker(3))
+    across = "names Ohm Ω." + SEPARATOR + "Page 3"
+    skipped = await verify(handler, artifact_uri=uri, quotation=across, selection={"pages": [1, 3]})
+    assert skipped.result["finding"] == "mismatch"
+    adjacent = await verify(handler, artifact_uri=uri, quotation=across, selection={"pages": [2, 3]})
+    assert adjacent.result["finding"] == "exact_match"
+
+
+async def test_occurrences_past_the_bound_are_reported_cut(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    handler, uri, _ = await web_setup(harness, monkeypatch)
+    monkeypatch.setattr(quotation_tool, "occurrences", functools.partial(quotations.occurrences, limit=2))
+    answer = await verify(handler, artifact_uri=uri, quotation="e")
+    assert answer.status.value == "partial"
+    assert len(answer.result["matches"]) == 2
+    assert [issue.code.value for issue in answer.issues] == ["resource_limit"]
+
+
+class RenamingWorker(FrameWorker):
+    """Recognizes ``frame N`` in frame N, or ``word N`` once ``renamed`` is set."""
+
+    renamed = False
+
+    async def __call__(self, media_type: str, format: str | None, body: bytes, **kwargs: Any) -> Any:
+        document = await super().__call__(media_type, format, body, **kwargs)
+        if not self.renamed:
+            return document
+        blocks = tuple(
+            dataclasses.replace(block, text=block.text.replace("frame", "word")) for block in document.blocks
+        )
+        return dataclasses.replace(document, blocks=blocks)
+
+
+async def test_image_quotation_cites_the_default_reading_not_another(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ocr, _ = await handler_with(harness, monkeypatch)
+    worker = RenamingWorker()
+    monkeypatch.setattr(ocr_provider, "run_extraction", worker)
+    citing(ocr._core)
+    handler = QuotationVerifyHandler(ocr._core, ocr._derivations, ocr._uploads, ocr)
+    uri = await image_original(harness, animated(2), "image/gif")
+    first = await verify(handler, artifact_uri=uri, quotation="frame 2")
+    assert first.result["matches"][0]["citation"]["excerpt"] == "frame 2"
+    worker.renamed = True
+    other = await document_call(ocr, "image_ocr", APP_A, artifact_uri=uri, languages=["eng"])
+    assert other.result is not None, other.issues
+    assert other.result["blocks"][0]["text"] == "word 1"
+    again = await verify(handler, artifact_uri=uri, quotation="frame 2")
+    (match,) = again.result["matches"]
+    assert match["citation"]["excerpt"] == "frame 2"
+    assert match["citation"]["citation_id"] == first.result["matches"][0]["citation"]["citation_id"]

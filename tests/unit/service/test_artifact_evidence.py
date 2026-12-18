@@ -81,7 +81,7 @@ async def test_capture_record_finds_own_capture_only(h: Harness) -> None:
     assert derived.artifact is not None
     found = h.store.capture_record(APP_A, artifact["capture_id"])
     assert found is not None
-    capture, descriptor = found
+    capture, (descriptor,) = found
     assert capture["capture_id"] == artifact["capture_id"]
     assert descriptor["artifact_id"] == artifact["artifact_id"]
     assert descriptor["representation"] == "original"
@@ -94,8 +94,8 @@ async def test_capture_record_survives_expiry_while_remembered(h: Harness) -> No
     h.clock.advance(LIFETIME_SECONDS + 1)
     found = h.store.capture_record(APP_A, artifact["capture_id"])
     assert found is not None
-    assert found[1]["availability"] == "expired"
-    assert found[1]["sha256"] == artifact["sha256"]
+    assert found[1][0]["availability"] == "expired"
+    assert found[1][0]["sha256"] == artifact["sha256"]
 
 
 async def test_source_url_is_owner_scoped(h: Harness) -> None:

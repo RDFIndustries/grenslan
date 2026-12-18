@@ -1450,14 +1450,21 @@ class Derivations:
             return _NOTHING_HELD
         page, sheet = locator.get("page"), locator.get("sheet")
         texts = [child for child in children if child["representation"] == "text"]
-        exact = [
-            child
-            for child in texts
-            if _material(child).get("page") == page and (sheet is None or _material(child).get("sheet") == sheet)
-        ]
-        whole = [child for child in texts if "page" not in _material(child) and "sheet" not in _material(child)]
-        for child in exact or ([] if page is not None else whole):
-            return await self._held_from(invocation, child)
+        if page is not None or sheet is not None:
+            # A page's or sheet's own text; a locator naming one never reads another's, nor the whole text.
+            candidates = [
+                child
+                for child in texts
+                if _material(child).get("page") == page and _material(child).get("sheet") == sheet
+            ]
+        else:
+            candidates = [
+                child for child in texts if "page" not in _material(child) and "sheet" not in _material(child)
+            ]
+        for child in candidates:
+            held = await self._held_from(invocation, child)
+            if isinstance(held, HeldText):
+                return held
         return _NOTHING_HELD
 
     async def _held_from(self, invocation: Invocation, descriptor: dict[str, Any]) -> HeldText | Issue:

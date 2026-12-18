@@ -62,8 +62,11 @@ def span_of(held: HeldText, locator: Mapping[str, Any]) -> tuple[int, int] | Non
 
     A ``character_range`` is taken as it is, within the text and within the block ``paragraph`` names when it
     names one; otherwise ``paragraph`` names one block, a sheet, slide, path or record locator the blocks it
-    selects, and any other locator the whole text. An empty span names nothing.
+    selects, and any other locator the whole text. An empty span names nothing, and so does a locator naming a
+    page, sheet or frame other than the one ``held`` holds.
     """
+    if _elsewhere(held, locator):
+        return None
     representation = held.representation
     text = representation.text
     paragraph = locator.get("paragraph")
@@ -91,6 +94,17 @@ def span_of(held: HeldText, locator: Mapping[str, Any]) -> tuple[int, int] | Non
             return None
         return _blocks_span(representation, scope.blocks)
     return (0, len(text)) if text else None
+
+
+def _elsewhere(held: HeldText, locator: Mapping[str, Any]) -> bool:
+    """Whether ``locator`` names a page, sheet or frame other than the one ``held``'s artifact holds."""
+    processing = held.artifact.get("processing") or {}
+    material = {item["name"]: item["value"] for item in processing.get("material_configuration", ())}
+    if "page" in locator and "page" in material and int(locator["page"]) != int(material["page"]):
+        return True
+    if "sheet" in locator and "sheet" in material and str(locator["sheet"]) != str(material["sheet"]):
+        return True
+    return "frame" in locator and held.frame is not None and int(locator["frame"]) != held.frame
 
 
 def excerpt_of(held: HeldText, span: tuple[int, int]) -> str:

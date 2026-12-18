@@ -6,7 +6,8 @@ from __future__ import annotations
 import pytest
 
 from grenslan.extraction.representation import SEPARATOR
-from grenslan.service.quotations import Occurrence, Piece, finding, normalize, occurrences
+from grenslan.service import quotations
+from grenslan.service.quotations import GAP, Occurrence, Piece, finding, normalize
 
 pytestmark = pytest.mark.gate("A-G04")
 
@@ -17,6 +18,12 @@ def piece(key: str, *texts: str, uncertain: frozenset[int] = frozenset()) -> Pie
         blocks.append((index, position, position + len(text)))
         position += len(text) + len(SEPARATOR)
     return Piece(key, SEPARATOR.join(texts), tuple(blocks), uncertain)
+
+
+def occurrences(pieces: list[Piece], quotation: str, steps: list[quotations.Normalization] | None) -> list[Occurrence]:
+    found, more = quotations.occurrences(pieces, quotation, steps)
+    assert not more
+    return found
 
 
 def test_exact_occurrence_in_one_piece() -> None:
@@ -106,3 +113,40 @@ def test_incomplete_scope_never_mismatch() -> None:
 def test_mismatch_only_when_complete_and_certain() -> None:
     assert occurrences([piece("a", "Water")], "Fire", ["whitespace", "unicode_nfc"]) == []
     assert finding([], complete=True, any_uncertain=False) == "mismatch"
+
+
+@pytest.mark.parametrize(
+    ("quotation", "steps", "expected"),
+    [
+        ("Rivers carry it." + SEPARATOR, None, (22, 38)),
+        (SEPARATOR + "Evaporation", None, (40, 51)),
+        ("Rivers carry it. ", ["whitespace"], (22, 38)),
+        (" Evaporation", ["whitespace"], (40, 51)),
+    ],
+)
+def test_occurrence_never_starts_or_ends_in_a_separator(
+    quotation: str, steps: list[quotations.Normalization] | None, expected: tuple[int, int]
+) -> None:
+    (found,) = occurrences(
+        [piece("a", "Water runs downhill.", "Rivers carry it.", "Evaporation lifts.")], quotation, steps
+    )
+    assert found.parts == (("a", *expected),)
+
+
+def test_separator_alone_is_no_occurrence() -> None:
+    assert occurrences([piece("a", "One", "Two")], SEPARATOR, None) == []
+
+
+def test_no_occurrence_crosses_a_gap() -> None:
+    text = "Water runs downhill." + GAP + "Evaporation lifts."
+    gapped = Piece("a", text, ((0, 0, 20), (2, 22, 40)), frozenset())
+    assert occurrences([gapped], "downhill. Evaporation", ["whitespace"]) == []
+    assert occurrences([gapped], "downhill." + GAP + "Evaporation", None) == []
+    later = Piece("b", "Evaporation lifts.", ((0, 0, 18),), frozenset(), follows=False)
+    assert occurrences([piece("a", "Water runs downhill."), later], "downhill. Evaporation", ["whitespace"]) == []
+
+
+def test_occurrences_are_capped() -> None:
+    found, more = quotations.occurrences([piece("a", "a" * 1000)], "a", None, limit=10)
+    assert len(found) == 10
+    assert more

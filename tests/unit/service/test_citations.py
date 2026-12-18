@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+import json
 from pathlib import Path
 from typing import Any
 
@@ -190,3 +192,37 @@ async def test_per_artifact_bound_drops_the_oldest(h: Harness, monkeypatch: pyte
     cite(index, held, {"type": "whole"}, "c")
     assert index.resolve(APP_A, first["citation_id"]) == unknown_issue(index)
     assert len(index) == 2
+
+
+async def test_total_bound_drops_the_least_recently_used(h: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(citations_module, "MAX_CITATIONS", 2)
+    index = CitationIndex(h.store)
+    held = await held_text(h)
+    first = cite(index, held, {"type": "paragraph", "paragraph": 1}, "a")
+    second = cite(index, held, {"type": "paragraph", "paragraph": 2}, "b")
+    assert not isinstance(index.resolve(APP_A, first["citation_id"]), Issue)
+    cite(index, held, {"type": "whole"}, "c")
+    assert index.resolve(APP_A, second["citation_id"]) == unknown_issue(index)
+    assert not isinstance(index.resolve(APP_A, first["citation_id"]), Issue)
+    assert len(index) == 2
+
+
+async def test_preview_is_the_same_size_and_keeps_nothing(h: Harness) -> None:
+    index = CitationIndex(h.store)
+    held = await held_text(h)
+    previewed = index.preview(APP_A, held, LOCATOR, "Water")
+    assert previewed is not None
+    assert len(index) == 0
+    made = cite(index, held, LOCATOR, "Water")
+    assert len(json.dumps(previewed)) == len(json.dumps(made))
+    assert index.preview(APP_A, held, LOCATOR, "Water") == made
+
+
+async def test_mint_refused_for_one_context_keeps_the_owners_citation(h: Harness) -> None:
+    index = CitationIndex(h.store)
+    held = await held_text(h)
+    made = cite(index, held, LOCATOR, "Water")
+    unfetching = dataclasses.replace(APP_A, permissions=APP_A.permissions - {"artifact_get"})
+    assert index.mint(unfetching, held, {"type": "whole"}, "x") is None
+    assert index.mint(unfetching, held, LOCATOR, "Water") is None
+    assert index.resolve(APP_A, made["citation_id"]) == made

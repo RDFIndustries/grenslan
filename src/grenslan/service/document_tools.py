@@ -374,7 +374,7 @@ def _offset(start: int, end: int) -> dict[str, Any]:
     return {"type": "offset", "character_range": {"start": start, "end": end}}
 
 
-def _coverage(
+def whole_coverage(
     representation: Representation, scope: Scope, chain_start: int, following: int | None, media_type: str
 ) -> dict[str, Any]:
     """What a read or find of ``scope`` has inspected over its chain of pages, and what it left out."""
@@ -431,7 +431,7 @@ _LISTING_CONTINUES = "The structure listing continues on the next page."
 _LISTING_CUT = "The content has more structure than the processing item limit; the rest is not listed."
 
 
-class _DocumentTool:
+class DocumentTool:
     """What the document tools share: the original a call names, and which source answers for its format."""
 
     def __init__(self, core: Inspection, derivations: Derivations, uploads: Uploads) -> None:
@@ -499,7 +499,7 @@ class _DocumentTool:
             return failed(_invalid(str(error)))
 
 
-class DocumentInspectHandler(_DocumentTool):
+class DocumentInspectHandler(DocumentTool):
     """``document_inspect``: a document's structure, metadata and sub-capabilities, in bounded pages (TC-026)."""
 
     async def __call__(self, invocation: Invocation) -> ToolOutcome:
@@ -596,7 +596,7 @@ class DocumentInspectHandler(_DocumentTool):
         return ToolOutcome(Status.PARTIAL, result=result, issues=[issue])
 
 
-class DocumentReadHandler(_DocumentTool):
+class DocumentReadHandler(DocumentTool):
     """``document_read``: a selection's text in bounded pages, the original by reference, or the metadata (TC-027).
 
     ``text`` and ``structured`` return the same passages; ``structured`` also references the stored structured
@@ -710,7 +710,7 @@ class DocumentReadHandler(_DocumentTool):
             result: dict[str, Any] = {
                 "capture": derived.capture,
                 "content": content,
-                "coverage": _coverage(representation, selected, chain_start, following, media_type),
+                "coverage": whole_coverage(representation, selected, chain_start, following, media_type),
             }
             if structured:
                 result["artifacts"] = [derived.structured]
@@ -736,7 +736,7 @@ class DocumentReadHandler(_DocumentTool):
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
 
 
-class DocumentRenderHandler(_DocumentTool):
+class DocumentRenderHandler(DocumentTool):
     """``document_render``: images of a PDF's selected pages or regions (TC-030); other formats are unsupported."""
 
     async def __call__(self, invocation: Invocation) -> ToolOutcome:
@@ -756,7 +756,7 @@ class DocumentRenderHandler(_DocumentTool):
         return await DocumentRenderer(self._core, self._derivations)(invocation, target.original_id, target.capture)
 
 
-class DocumentMediaHandler(_DocumentTool):
+class DocumentMediaHandler(DocumentTool):
     """``document_media``: the images embedded in a PDF's pages (TC-030); other formats are unsupported."""
 
     async def __call__(self, invocation: Invocation) -> ToolOutcome:
@@ -773,7 +773,7 @@ class DocumentMediaHandler(_DocumentTool):
         return await DocumentMedia(self._core, self._derivations)(invocation, target.original_id, target.capture)
 
 
-class DocumentFindHandler(_DocumentTool):
+class DocumentFindHandler(DocumentTool):
     """``document_find``: literal matches in a selection of a document's text, with the search's coverage (TC-028)."""
 
     def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
@@ -834,7 +834,7 @@ class DocumentFindHandler(_DocumentTool):
             result: dict[str, Any] = {
                 "capture": derived.capture,
                 "matches": matches,
-                "coverage": _coverage(representation, selected, chain_start, following, media_type),
+                "coverage": whole_coverage(representation, selected, chain_start, following, media_type),
             }
             if following is not None:
                 result["omitted"] = True
@@ -871,7 +871,7 @@ _INCOMPLETE_TABLE = Issue(
 )
 
 
-class DocumentTablesHandler(_DocumentTool):
+class DocumentTablesHandler(DocumentTool):
     """``document_tables``: the tables of a selection as typed cells, continued by cell (TC-029).
 
     ``max_items`` bounds the cells of one page, never more than the processing item limit. A table is in a
