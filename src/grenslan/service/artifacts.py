@@ -143,6 +143,7 @@ __all__ = [
     "CaptureRecord",
     "Delivery",
     "Published",
+    "Rehashed",
     "artifact_id_from_uri",
     "processing_key",
     "refusal_issue",
@@ -413,6 +414,16 @@ class Published:
             raise ValueError("an answer carries exactly one of an artifact and an issue")
 
 
+@dataclass(frozen=True, slots=True)
+class Rehashed:
+    """A re-hash of retained bytes: the artifact's descriptor afterwards and the digest its bytes have now, or the
+    issue that stopped them being read."""
+
+    descriptor: dict[str, Any] | None
+    actual_sha256: str | None
+    issue: Issue | None
+
+
 @dataclass(eq=False)
 class _Blob:
     """Published bytes, kept once for every owner that holds a record of them."""
@@ -638,6 +649,8 @@ class ArtifactStore:
         """Records out of the live index whose file and bytes wait for their last reader."""
         self._end_listeners: list[Callable[[str], None]] = []
         """Called with an artifact's ID when it ends, however it ends."""
+        self._forget_listeners: list[Callable[[str], None]] = []
+        """Called with an artifact's ID when no record of it is kept any longer, live or remembered."""
         self._blobs: dict[str, _Blob] = {}
         """Bytes on disk, by internal handle, until no record holds them."""
         self._blob_listeners: list[Callable[[str], None]] = []
@@ -1200,6 +1213,36 @@ class ArtifactStore:
         source = record if record.parent is None else record.parent
         return record.capture.to_wire(media_type=source.media_type)
 
+    def record_of(self, context: InvocationContext, artifact_id: str) -> dict[str, Any] | None:
+        """The descriptor of ``context``'s own record, live or remembered, released included; None for anyone
+        else's, for an unknown ID, or when ``context`` may not fetch artifacts."""
+        record = self._owned(context, artifact_id)
+        if record is None or not self._fetchable(context):
+            return None
+        return record.descriptor()
+
+    def capture_record(
+        self, context: InvocationContext, capture_id: str
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """The public ``Capture`` with ``capture_id`` and its original's descriptor, for ``context``'s own original,
+        live or remembered; None for anyone else's, an unknown ID, or when ``context`` may not fetch artifacts."""
+        if not self._fetchable(context):
+            return None
+        self.expire()
+        owner = owner_of(context)
+        for record in (*self._live.values(), *self._expired.values()):
+            if record.parent is None and record.owner == owner and record.capture.capture_id == capture_id:
+                return record.capture.to_wire(media_type=record.media_type), record.descriptor()
+        return None
+
+    def source_url(self, context: InvocationContext, source_id: str) -> str | None:
+        """The final URL ``context``'s owner was given ``source_id`` for, while it is remembered; None otherwise."""
+        owner = owner_of(context)
+        for (holder, final_url), known in self._sources.items():
+            if holder == owner and known == source_id:
+                return final_url
+        return None
+
     def _access(self, context: InvocationContext, artifact_id: str) -> _Artifact | None:
         """The shared access check: the exact owner's unreleased record, when that context may fetch artifacts."""
         record = self._owned(context, artifact_id)
@@ -1267,17 +1310,34 @@ class ArtifactStore:
         if record.availability != "available":
             raise ArtifactRefused(_REFUSALS[record.availability])
         found = record.descriptor()
-        # Counted before the first await, so nothing removes the file while it is opened and hashed.
+        async with self._measured(record) as (fd, size, sha256):
+            if (size, sha256) != (record.size, record.sha256):
+                self._damaged(record.blob, "corrupt")
+                raise ArtifactRefused(_CORRUPT)
+            delivery = Delivery(record, fd, lambda: self._delivered(record), found)
+            try:
+                yield delivery
+            finally:
+                delivery._close()
+
+    @asynccontextmanager
+    async def _measured(self, record: _Artifact) -> AsyncIterator[tuple[int, int, str]]:
+        """``record``'s file, open, with the size and SHA-256 it reads now, while the context is open.
+
+        The record counts as a reader from before the first await until the context closes, so cleanup waits for
+        it. A file that cannot be opened or read is remembered as unavailable, with every other record of its
+        bytes, and refused; one that cannot be opened only because the service is short of descriptors or memory is
+        refused, retryable, and every record is left as it was.
+        """
         record.readers += 1
         self._readers += 1
         fd: int | None = None
-        delivery: Delivery | None = None
         try:
             try:
                 fd = os.open(record.blob.path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
             except OSError as error:
                 if error.errno in _TRANSIENT_OPEN_ERRORS:
-                    _LOGGER.warning("an artifact could not be opened for delivery (%s)", errno.errorcode[error.errno])
+                    _LOGGER.warning("an artifact could not be opened for reading (%s)", errno.errorcode[error.errno])
                     raise ArtifactRefused(_BUSY) from None
                 self._damaged(record.blob, "unavailable")
                 raise ArtifactRefused(_MISSING) from None
@@ -1287,19 +1347,33 @@ class ArtifactStore:
                 _LOGGER.warning("an artifact could not be read for verification (%s)", type(error).__name__)
                 self._damaged(record.blob, "unavailable")
                 raise ArtifactRefused(_MISSING) from None
-            if (size, sha256) != (record.size, record.sha256):
-                self._damaged(record.blob, "corrupt")
-                raise ArtifactRefused(_CORRUPT)
-            delivery = Delivery(record, fd, lambda: self._delivered(record), found)
-            yield delivery
+            yield fd, size, sha256
         finally:
-            if delivery is not None:
-                delivery._close()
             if fd is not None:
                 os.close(fd)
             record.readers -= 1
             self._readers -= 1
             self._remove_unread(record)
+
+    async def rehash(self, context: InvocationContext, artifact_id: str) -> Rehashed:
+        """The digest ``context``'s live artifact's retained bytes have now (TC-040).
+
+        Bytes that no longer match their recorded digest end every live record of them as corrupt, as a delivery
+        would. An artifact that is not found, has ended or cannot be read answers the issue a delivery would be
+        refused with, and no digest.
+        """
+        record = self._access(context, artifact_id)
+        if record is None:
+            return Rehashed(None, None, _NOT_FOUND)
+        if record.availability != "available":
+            return Rehashed(record.descriptor(), None, _REFUSALS[record.availability])
+        try:
+            async with self._measured(record) as (_, size, sha256):
+                if (size, sha256) != (record.size, record.sha256):
+                    self._damaged(record.blob, "corrupt")
+        except ArtifactRefused as refused:
+            return Rehashed(record.descriptor(), None, refused.issue)
+        return Rehashed(record.descriptor(), sha256, None)
 
     def delivery_refusal(self, context: InvocationContext, delivery: Delivery) -> Issue | None:
         """What stops ``delivery`` from going on now, or None when its verified bytes may still be sent.
@@ -1354,7 +1428,8 @@ class ArtifactStore:
         record.forget_at = now + self._settings.lifetime_seconds
         self._expired[record.artifact_id] = record
         while len(self._expired) > EXPIRED_KEPT:
-            self._expired.popitem(last=False)
+            forgotten, _ = self._expired.popitem(last=False)
+            self._forgotten(forgotten)
         # Derived records end with their original: released or expired as it was, otherwise unavailable.
         for child in list(record.children):
             if availability == "released":
@@ -1372,6 +1447,7 @@ class ArtifactStore:
         for artifact_id, record in list(self._expired.items()):
             if record.forget_at is not None and now >= record.forget_at:
                 del self._expired[artifact_id]
+                self._forgotten(artifact_id)
 
     def _discard(self, record: _Artifact) -> None:
         """Take a live artifact out of the index; its file and bytes go once nobody is reading it.
@@ -1398,6 +1474,15 @@ class ArtifactStore:
     def add_end_listener(self, listener: Callable[[str], None]) -> None:
         """Call ``listener`` with the ID of each live artifact that leaves the index, for whatever reason."""
         self._end_listeners.append(listener)
+
+    def add_forget_listener(self, listener: Callable[[str], None]) -> None:
+        """Call ``listener`` with an artifact's ID once no record of it is kept, live or remembered: its remembered
+        record passed its keeping time or the bound on remembered records, or revocation removed it."""
+        self._forget_listeners.append(listener)
+
+    def _forgotten(self, artifact_id: str) -> None:
+        for listener in self._forget_listeners:
+            listener(artifact_id)
 
     def _remove_unread(self, record: _Artifact) -> None:
         """Release a retired record's share once its last reader has gone, and with the last holder of its bytes,
@@ -1448,6 +1533,7 @@ class ArtifactStore:
                 self._discard(record)
             else:
                 del self._expired[record.artifact_id]
+            self._forgotten(record.artifact_id)
 
     # Shutdown
 
