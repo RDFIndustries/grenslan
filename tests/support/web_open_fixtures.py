@@ -40,6 +40,12 @@ without reproducing a real interstitial.
 - ``/empty``: a 200 with an empty body, a genuine empty result.
 - ``/slow``: answers only after ``SLOW_SECONDS``.
 - ``/large-a``, ``/large-b``: ``LARGE_BYTES`` each, for the shared allowance.
+- ``/changing``: an article whose body names how many times it was requested, so each observation differs.
+- ``/etag``: the static article with the validator ``ETag: "v1"``, answered ``304`` with no body when a
+  request carries ``If-None-Match: "v1"``.
+- ``/private``: the static article marked ``Cache-Control: private``; ``/no-store``: marked ``no-store``.
+- ``/held``, ``/held-again``: the static article after ``HELD_SECONDS``, long enough for identical requests
+  to overlap.
 """
 
 from __future__ import annotations
@@ -51,6 +57,8 @@ from outbound_fixtures import Generated, Routes
 HTML = [("Content-Type", "text/html; charset=utf-8")]
 SLOW_SECONDS = 30.0
 LARGE_BYTES = 48 * 1024
+HELD_SECONDS = 1.0
+ETAG = '"v1"'
 
 STATIC = (
     b"<!doctype html><html><head><title>Static article</title></head><body><h1>Static article</h1><p>"
@@ -142,6 +150,10 @@ PAGES: dict[str, tuple[int, list[tuple[str, str]], bytes]] = {
     "/slow": (200, HTML, STATIC),
     "/large-a": (200, [("Content-Type", "application/octet-stream")], b"a" * LARGE_BYTES),
     "/large-b": (200, [("Content-Type", "application/octet-stream")], b"b" * LARGE_BYTES),
+    "/private": (200, [*HTML, ("Cache-Control", "private")], STATIC),
+    "/no-store": (200, [*HTML, ("Cache-Control", "no-store")], STATIC),
+    "/held": (200, HTML, STATIC),
+    "/held-again": (200, HTML, STATIC),
 }
 
 
@@ -157,8 +169,38 @@ def _flaky(routes: Routes) -> Callable[[str], Generated]:
     return answer
 
 
+def changing_body(count: int) -> bytes:
+    """The body ``/changing`` answers its ``count``-th request with."""
+    return (
+        b"<!doctype html><html><body><h1>Changing</h1><p>Observation %d of a changing page.</p></body></html>" % count
+    )
+
+
+def _changing(routes: Routes) -> Callable[[str], Generated]:
+    def answer(path: str) -> Generated:
+        body = changing_body(sum(1 for seen in routes.seen if seen.path == path))
+        return 200, HTML, len(body), [body]
+
+    return answer
+
+
+def _validated(routes: Routes) -> Callable[[str], Generated]:
+    def answer(path: str) -> Generated:
+        # The server records each request before answering it, so the last one seen is this one.
+        request = [seen for seen in routes.seen if seen.path == path][-1]
+        if request.headers.get("if-none-match") == ETAG:
+            return 304, [("ETag", ETAG)], 0, []
+        return 200, [*HTML, ("ETag", ETAG)], len(STATIC), [STATIC]
+
+    return answer
+
+
 def install(routes: Routes) -> None:
     """Serve every page of this module from ``routes``."""
     routes.responses.update(PAGES)
     routes.slow["/slow"] = (SLOW_SECONDS, 0.0)
     routes.generated["/flaky-503"] = _flaky(routes)
+    routes.generated["/changing"] = _changing(routes)
+    routes.generated["/etag"] = _validated(routes)
+    routes.slow["/held"] = (HELD_SECONDS, 0.0)
+    routes.slow["/held-again"] = (HELD_SECONDS, 0.0)

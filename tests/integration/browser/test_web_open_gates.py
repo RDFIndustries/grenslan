@@ -99,6 +99,16 @@ def credentials(tools: tuple[str, ...] = ()) -> dict[str, Any]:
             "identity": {"user_id": "user", "agent_id": "agent"},
         }
         for caller, permissions in CALLERS.items()
+    } | {
+        # Another user of ``plain``'s application, and another application, each with ``plain``'s permissions.
+        caller: {
+            "application_id": application,
+            "token_sha256": token_digest(token(caller)).hex(),
+            "permissions": [*BASE, *tools],
+            "delegation": False,
+            "identity": {"user_id": user, "agent_id": "agent"},
+        }
+        for caller, application, user in (("neighbor", "app-plain", "neighbor"), ("outsider", "app-outsider", "user"))
     }
 
 
