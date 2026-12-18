@@ -60,6 +60,7 @@ from grenslan.retrieval.staging import RequestStaging, StagingIntegrityError
 from grenslan.search.cursors import Owner, owner_of
 from grenslan.service.artifacts import ArtifactRefused, ArtifactStore, Published, refusal_issue
 from grenslan.service.context import InvocationContext
+from grenslan.service.derived_reuse import DerivedReuse
 from grenslan.service.dispatch import Invocation
 
 __all__ = ["Derivations", "Derived"]
@@ -307,6 +308,8 @@ class Derivations:
         self._clock = clock
         self._wall = wall
         store.add_blob_end_listener(self._bytes_ended)
+        self.reuse = DerivedReuse(store)
+        """The answers of the render, media, transform and image OCR producers each owner may have again."""
         self._locks: dict[tuple[Owner, str], tuple[asyncio.Lock, list[int]]] = {}
         self._records: dict[tuple[str, str | None], dict[str, Any]] = {}
         self._layout_failures: dict[tuple[Owner, str, int], tuple[float, Issue]] = {}
