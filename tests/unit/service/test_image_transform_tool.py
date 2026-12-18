@@ -3,6 +3,7 @@ it came from, with its source named in its processing record (TC-032, PC-046).""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -12,11 +13,13 @@ from typing import Any
 
 import image_fixtures as fx
 import pytest
-from artifact_support import APP_A, Harness, make_harness
+from artifact_support import APP_A, OTHER_USER, Harness, make_harness
 from document_support import call
 from image_support import derived_image, image_original, image_tools
+from in_process_worker import in_process
 from PIL import Image
 
+from grenslan.extraction import families
 from grenslan.extraction.svg import STYLESHEETS_NOT_APPLIED
 from grenslan.service.image_tools import ImageTransformHandler
 
@@ -157,3 +160,122 @@ async def test_a_region_of_another_artifact_is_refused(harness: Harness, monkeyp
     assert outcome.status.value == "failed"
     assert outcome.issues[0].code.value == "unsupported_capability"
     assert len(harness.store._live) == live
+
+
+class Counted:
+    """The in-process worker, counting the transforms it is asked for."""
+
+    def __init__(self) -> None:
+        self.transforms = 0
+
+    async def __call__(self, media_type: str, format: str | None, body: bytes, **kwargs: Any) -> Any:
+        if kwargs.get("operation") == "transform":
+            self.transforms += 1
+        return await in_process(media_type, format, body, **kwargs)
+
+
+async def counted(h: Harness, monkeypatch: pytest.MonkeyPatch) -> tuple[ImageTransformHandler, Counted]:
+    handler = await transformer(h, monkeypatch)
+    worker = Counted()
+    monkeypatch.setattr(families, "run_extraction", worker)
+    return handler, worker
+
+
+async def thumbnail(handler: ImageTransformHandler, uri: str, context: Any = APP_A, **changes: Any) -> Any:
+    arguments: dict[str, Any] = {"operation": "thumbnail", "max_width": 16, "max_height": 16, **changes}
+    return await call(handler, "image_transform", context, artifact_uri=uri, **arguments)
+
+
+def artifact_id(outcome: Any) -> str:
+    assert outcome.status.value == "completed", outcome.issues
+    return str(outcome.result["artifact"]["artifact_id"])
+
+
+@pytest.mark.gate("A-G03")
+async def test_the_same_transform_is_reused(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    handler, worker = await counted(harness, monkeypatch)
+    uri = await image_original(harness, fx.png("RGB", (64, 32)), "image/png")
+    first = await thumbnail(handler, uri)
+    second = await thumbnail(handler, uri)
+    assert worker.transforms == 1
+    assert artifact_id(second) == artifact_id(first)
+    inline = await thumbnail(handler, uri, delivery="inline")
+    assert worker.transforms == 1
+    assert base64.b64decode(inline.result["inline"]["inline_base64"]) == await bytes_of(harness, artifact_id(first))
+
+
+THUMBNAIL: dict[str, Any] = {"operation": "thumbnail", "max_width": 16, "max_height": 16}
+RESIZE: dict[str, Any] = {"operation": "resize", "width": 10, "height": 10}
+
+
+@pytest.mark.gate("A-G03")
+@pytest.mark.parametrize(
+    ("base", "varied"),
+    [
+        (THUMBNAIL, {**THUMBNAIL, "max_width": 8}),
+        (THUMBNAIL, {**THUMBNAIL, "max_height": 8}),
+        (THUMBNAIL, {**THUMBNAIL, "format": "jpeg"}),
+        (THUMBNAIL, RESIZE),
+        (RESIZE, {**RESIZE, "preserve_aspect_ratio": False}),
+        (THUMBNAIL, {"operation": "rotate", "degrees": 90}),
+    ],
+)
+async def test_each_transform_argument_changes_the_result(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, base: dict[str, Any], varied: dict[str, Any]
+) -> None:
+    handler, worker = await counted(harness, monkeypatch)
+    uri = await image_original(harness, fx.png("RGB", (64, 32)), "image/png")
+    first = await call(handler, "image_transform", artifact_uri=uri, **base)
+    second = await call(handler, "image_transform", artifact_uri=uri, **varied)
+    assert worker.transforms == 2
+    assert artifact_id(second) != artifact_id(first)
+
+
+@pytest.mark.gate("A-G03")
+async def test_a_transform_of_another_derived_image_is_not_reused(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handler, worker = await counted(harness, monkeypatch)
+    root = await image_original(harness, fx.png("RGB", (64, 32)), "image/png")
+    wide = await derived_image(harness, root, fx.png("RGB", (40, 20)))
+    tall = await derived_image(harness, root, fx.png("RGB", (20, 40)))
+    of_wide = await thumbnail(handler, wide["uri"])
+    of_tall = await thumbnail(handler, tall["uri"])
+    assert worker.transforms == 2
+    assert artifact_id(of_wide) != artifact_id(of_tall)
+    sizes = [
+        Image.open(io.BytesIO(await bytes_of(harness, artifact_id(outcome)))).size for outcome in (of_wide, of_tall)
+    ]
+    assert sizes == [(16, 8), (8, 16)]
+
+
+@pytest.mark.gate("A-G02")
+@pytest.mark.gate("A-G03")
+async def test_a_released_transform_is_made_again(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    handler, worker = await counted(harness, monkeypatch)
+    uri = await image_original(harness, fx.png("RGB", (64, 32)), "image/png")
+    first = await thumbnail(handler, uri)
+    harness.store.release(APP_A, artifact_id(first))
+    second = await thumbnail(handler, uri)
+    assert worker.transforms == 2
+    assert artifact_id(second) != artifact_id(first)
+    assert Image.open(io.BytesIO(await bytes_of(harness, artifact_id(second)))).size == (16, 8)
+
+
+@pytest.mark.gate("A-G03")
+async def test_concurrent_identical_transforms_run_once(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    handler, worker = await counted(harness, monkeypatch)
+    uri = await image_original(harness, fx.png("RGB", (64, 32)), "image/png")
+    one, two = await asyncio.gather(thumbnail(handler, uri), thumbnail(handler, uri))
+    assert worker.transforms == 1
+    assert artifact_id(one) == artifact_id(two)
+
+
+@pytest.mark.gate("A-G03")
+async def test_another_owner_transforms_its_own(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    handler, worker = await counted(harness, monkeypatch)
+    data = fx.png("RGB", (64, 32))
+    mine = await thumbnail(handler, await image_original(harness, data, "image/png"))
+    theirs = await thumbnail(handler, await image_original(harness, data, "image/png", context=OTHER_USER), OTHER_USER)
+    assert worker.transforms == 2
+    assert artifact_id(theirs) != artifact_id(mine)

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,6 +19,7 @@ from grenslan.providers import contract as pc
 from grenslan.search.cursors import owner_of
 from grenslan.service.artifacts import artifact_id_from_uri
 from grenslan.service.continuations import ContinuationState, ContinuationStore, fingerprint
+from grenslan.service.derived_reuse import STILL_DERIVING, ReuseKey, request_key
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.document_render import inline_images
 from grenslan.service.document_tools import acquire_original, claimed_media_type, format_mismatch
@@ -329,6 +330,20 @@ def _with_source(processing: Mapping[str, Any], target: ImageTarget) -> dict[str
     return {**processing, "material_configuration": [*processing.get("material_configuration", ()), *named]}
 
 
+_TRANSFORM_INPUTS = (
+    "operation",
+    "region",
+    "width",
+    "height",
+    "max_width",
+    "max_height",
+    "degrees",
+    "format",
+    "frame",
+)
+"""The arguments of ``image_transform`` that can change the image it makes."""
+
+
 class ImageTransformHandler:
     """``image_transform``: one image made by a crop, resize, thumbnail, rotation or conversion of the named image,
     published as an image derived from the original it came from (TC-032, PC-046).
@@ -374,6 +389,32 @@ class ImageTransformHandler:
             )
 
         timeout = self._core.timeout(invocation)
+        eligible, _ = self._derivations.serving("content.transform", format)
+        if not eligible:
+            # Answered as the processor's absence: nothing to reuse or keep.
+            return await self._transformed(invocation, target, format, request, timeout, None)
+        inputs = {name: arguments.get(name) for name in _TRANSFORM_INPUTS}
+        inputs["preserve_aspect_ratio"] = bool(arguments.get("preserve_aspect_ratio", True))
+        inputs["named"] = target.named_id
+        key = ReuseKey(owner_of(invocation.context), target.root_id, "transform", eligible[0], request_key(inputs))
+        reuse = self._derivations.reuse
+        async with reuse.serialized(key, timeout) as held:
+            if not held:
+                return failed(STILL_DERIVING)
+            found = reuse.find(invocation.context, key)
+            if found is not None:
+                return await self._reused(invocation, target, found.artifacts[0], found.facts, eligible[0])
+            return await self._transformed(invocation, target, format, request, timeout, key)
+
+    async def _transformed(
+        self,
+        invocation: Invocation,
+        target: ImageTarget,
+        format: str,
+        request: Callable[[pc.InputResource], pc.TransformRequest],
+        timeout: float,
+        key: ReuseKey | None,
+    ) -> ToolOutcome:
         made = await self._derivations.transformed(invocation, target.named_id, format, request, timeout=timeout)
         if isinstance(made, Issue):
             return failed(made)
@@ -389,7 +430,38 @@ class ImageTransformHandler:
         )
         if isinstance(checked, Issue):
             return failed(checked)
-        return await self._published(invocation, target, checked, list(issues), provider_id)
+        outcome = await self._published(invocation, target, checked, list(issues), provider_id)
+        if key is not None and outcome.result is not None and key.provider_id == provider_id:
+            artifact = outcome.result["artifact"]
+            facts = {"issues": tuple(issues), "locator": checked.locator}
+            self._derivations.reuse.keep(key, [str(artifact["artifact_id"])], facts)
+        return outcome
+
+    async def _reused(
+        self,
+        invocation: Invocation,
+        target: ImageTarget,
+        artifact: dict[str, Any],
+        facts: Mapping[str, Any],
+        provider_id: str,
+    ) -> ToolOutcome:
+        """The image kept for this transform, delivered as this call asks."""
+        issues = list(facts["issues"])
+        limit, _, _ = self._core.bounds(invocation, provider_id)
+        result: dict[str, Any] = {"capture": target.capture, "artifact": artifact}
+        if output_size(result) > limit:
+            return failed(NOTHING_FITS)
+        if invocation.arguments.get("delivery") == "inline":
+            async with self._core.store.deliver(invocation.context, str(artifact["artifact_id"])) as delivery:
+                data = await delivery.read_all()
+            locator: pc.Locator = facts["locator"]
+            image = DerivedImage(data, str(artifact["media_type"]), locator, dict(artifact["processing"]), None)
+            item: dict[str, Any] = {"locator": locator_wire(locator), "processing": artifact["processing"]}
+            result["inline"] = item
+            inline_images(result, [item], [image], limit, issues)
+            if "inline_base64" not in item:
+                del result["inline"]
+        return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
 
     async def _published(
         self, invocation: Invocation, target: ImageTarget, image: DerivedImage, issues: list[Issue], provider_id: str
