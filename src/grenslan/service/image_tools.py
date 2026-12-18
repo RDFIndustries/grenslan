@@ -11,13 +11,13 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.providers import contract as pc
 from grenslan.search.cursors import owner_of
-from grenslan.service.artifacts import artifact_id_from_uri
+from grenslan.service.artifacts import ArtifactRefused, artifact_id_from_uri
 from grenslan.service.continuations import ContinuationState, ContinuationStore, fingerprint
 from grenslan.service.derived_reuse import STILL_DERIVING, ReuseKey, request_key
 from grenslan.service.dispatch import Invocation, ToolOutcome
@@ -35,6 +35,7 @@ from grenslan.service.documents import (
     locator_wire,
     output_size,
 )
+from grenslan.service.ocr_frames import OCR_FRAME_MEDIA_TYPE, frame_bytes, parse_frame
 from grenslan.service.recheck import recheck
 from grenslan.service.representations import Derivations, DerivedImage
 from grenslan.service.uploads import Uploads
@@ -500,6 +501,13 @@ _NO_MODEL = Issue(
 )
 
 
+def _region_inputs(region: pc.Region | None) -> list[object] | None:
+    """A region as a request's input: its space and box."""
+    if region is None:
+        return None
+    return [region.coordinate_space, region.x, region.y, region.width, region.height]
+
+
 def _invalid(message: str) -> Issue:
     return Issue(IssueCode.INVALID_REQUEST, message, retryable=False)
 
@@ -583,9 +591,9 @@ class ImageOcrHandler:
         window = frames[position : position + OCR_FRAME_WINDOW]
         if not window:
             return failed(TOKEN_REFUSED)
-        recognized = await self._derivations.recognized_frames(
+        recognized = await self._frames(
             invocation,
-            target.named_id,
+            target,
             format,
             window,
             region=_region(selection.get("region")),
@@ -618,6 +626,123 @@ class ImageOcrHandler:
                 )
             )
         return ToolOutcome(Status.PARTIAL if found else Status.COMPLETED, result=result, issues=found)
+
+    async def _frames(
+        self,
+        invocation: Invocation,
+        target: ImageTarget,
+        format: str,
+        window: list[int],
+        *,
+        region: pc.Region | None,
+        languages: tuple[str, ...],
+        provider: str | None,
+        timeout: float,
+    ) -> tuple[pc.OCRResult, tuple[Issue, ...], str] | Issue:
+        """The text recognized in ``window``: each frame this owner had recognized completely before, under the
+        same image, region, languages and instance, read back from its stored form; the rest recognized now in one
+        call, and kept when the processor read them completely."""
+        eligible, _ = self._derivations.ocr_serving(format, provider)
+        if not eligible:
+            return await self._derivations.recognized_frames(
+                invocation,
+                target.named_id,
+                format,
+                window,
+                region=region,
+                languages=languages,
+                provider=provider,
+                timeout=timeout,
+            )
+        provider_id = eligible[0]
+        owner = owner_of(invocation.context)
+        shared = {"named": target.named_id, "region": _region_inputs(region), "languages": languages}
+
+        def key(frames: object) -> ReuseKey:
+            inputs = {**shared, "frames": frames}
+            return ReuseKey(owner, target.root_id, "image_ocr", provider_id, request_key(inputs))
+
+        reuse = self._derivations.reuse
+        async with reuse.serialized(key(window), timeout) as held:
+            if not held:
+                return STILL_DERIVING
+            stored: dict[int, tuple[tuple[pc.OCRBlock, ...], pc.Processing]] = {}
+            for frame in window:
+                found = reuse.find(invocation.context, key([frame]))
+                if found is None:
+                    continue
+                blocks = await self._stored_frame(invocation, found.artifacts[0], frame)
+                if isinstance(blocks, Issue):
+                    return blocks
+                stored[frame] = (blocks, found.facts["processing"])
+            missing = [frame for frame in window if frame not in stored]
+            if not missing:
+                first = stored[window[0]][1]
+                blocks = tuple(block for frame in window for block in stored[frame][0])
+                return pc.OCRResult(blocks, first, pc.Coverage(complete=True)), (), provider_id
+            made = await self._derivations.recognized_frames(
+                invocation,
+                target.named_id,
+                format,
+                missing,
+                region=region,
+                languages=languages,
+                provider=provider_id,
+                timeout=timeout,
+            )
+            if isinstance(made, Issue):
+                return made
+            value, issues, made_by = made
+            by_frame: dict[int, list[pc.OCRBlock]] = {frame: [] for frame in missing}
+            for block in value.blocks:
+                by_frame[int(block.locator.frame or 0)].append(block)
+            if value.coverage.complete and not issues and made_by == provider_id:
+                processing = self._derivations.processing_record(value.processing, made_by)
+                for frame in missing:
+                    await self._keep_frame(invocation, target, key([frame]), frame, by_frame[frame], processing, value)
+            merged = tuple(
+                block for frame in window for block in (stored[frame][0] if frame in stored else tuple(by_frame[frame]))
+            )
+            return replace(value, blocks=merged), issues, made_by
+
+    async def _stored_frame(
+        self, invocation: Invocation, artifact: Mapping[str, Any], frame: int
+    ) -> tuple[pc.OCRBlock, ...] | Issue:
+        """A kept frame's blocks, read back through the store, which checks the digest, and checked again."""
+        try:
+            async with self._core.store.deliver(invocation.context, str(artifact["artifact_id"])) as delivery:
+                raw = await delivery.read_all()
+        except ArtifactRefused as refused:
+            return refused.issue
+        blocks = parse_frame(raw, frame)
+        if blocks is None:
+            return Issue(IssueCode.INTEGRITY_ERROR, "a stored recognized frame no longer validates", retryable=False)
+        return blocks
+
+    async def _keep_frame(
+        self,
+        invocation: Invocation,
+        target: ImageTarget,
+        key: ReuseKey,
+        frame: int,
+        blocks: Sequence[pc.OCRBlock],
+        processing: Mapping[str, Any],
+        value: pc.OCRResult,
+    ) -> None:
+        """Store one completely recognized frame for its owner; a refused store keeps nothing, and the frame is
+        recognized again next time."""
+        published = await self._core.store.publish_derived(
+            invocation,
+            target.root_id,
+            frame_bytes(frame, blocks),
+            representation="structured",
+            media_type=OCR_FRAME_MEDIA_TYPE,
+            processing=_with_source(processing, target),
+        )
+        if published.artifact is not None:
+            self._derivations.reuse.keep(
+                key, [str(published.artifact["artifact_id"])], {"processing": value.processing}
+            )
 
     def _answer(
         self,

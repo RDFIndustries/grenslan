@@ -3,19 +3,22 @@ service's continuation (TC-033, TC-034, PC-047)."""
 
 from __future__ import annotations
 
+import asyncio
 import io
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from artifact_support import Harness, make_harness
+from artifact_support import APP_A, OTHER_USER, Harness, make_harness
 from document_support import call
 from image_support import image_original, image_tools
 from PIL import Image, ImageDraw, ImageFont
 
+from grenslan.contracts.envelope import Issue, IssueCode
 from grenslan.extraction import ocr_provider
 from grenslan.extraction.replies import Block, Document
+from grenslan.service.artifacts import Published
 from grenslan.service.continuations import ContinuationStore
 from grenslan.service.image_tools import ImageOcrHandler
 
@@ -208,3 +211,161 @@ async def test_a_region_of_another_artifact_is_refused(harness: Harness, monkeyp
     assert outcome.status.value == "failed"
     assert outcome.issues[0].code.value == "unsupported_capability"
     assert worker.calls == []
+
+
+def recognized(worker: FrameWorker) -> list[list[int]]:
+    return [list(fields["frames"]) for fields in worker.calls]
+
+
+def texts(outcome: Any) -> list[str]:
+    assert outcome.status.value == "completed", outcome.issues
+    return [block["text"] for block in outcome.result["blocks"]]
+
+
+def stored_frames(h: Harness, root_uri: str) -> list[dict[str, Any]]:
+    """The structured artifacts the store holds for the original ``root_uri`` names."""
+    record = h.store._live[root_uri.rsplit("/", 1)[1]]
+    return [child.descriptor() for child in record.children if child.representation == "structured"]
+
+
+@pytest.mark.gate("A-G03")
+async def test_recognized_frames_are_reused_without_the_provider(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handler, worker = await handler_with(harness, monkeypatch)
+    uri = await image_original(harness, animated(3), "image/gif")
+    first = await call(handler, "image_ocr", artifact_uri=uri)
+    second = await call(handler, "image_ocr", artifact_uri=uri)
+    assert recognized(worker) == [[1, 2, 3]]
+    assert second.result == first.result
+    assert texts(second) == ["frame 1", "frame 2", "frame 3"]
+    assert len(stored_frames(harness, uri)) == 3
+
+
+@pytest.mark.gate("A-G03")
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"languages": ["osd"]},
+        {"selection": {"region": {"coordinate_space": "pixels", "x": 0, "y": 0, "width": 10, "height": 10}}},
+    ],
+)
+async def test_languages_or_region_change_recognizes_again(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, changed: dict[str, Any]
+) -> None:
+    handler, worker = await handler_with(harness, monkeypatch)
+    uri = await image_original(harness, animated(2), "image/gif")
+    await call(handler, "image_ocr", artifact_uri=uri)
+    await call(handler, "image_ocr", artifact_uri=uri, **changed)
+    assert recognized(worker) == [[1, 2], [1, 2]]
+
+
+@pytest.mark.gate("A-G03")
+async def test_a_window_mixing_stored_and_new_frames_answers_in_order(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handler, worker = await handler_with(harness, monkeypatch)
+    uri = await image_original(harness, animated(6), "image/gif")
+    await call(handler, "image_ocr", artifact_uri=uri, selection={"frames": [2, 1, 3]})
+    outcome = await call(handler, "image_ocr", artifact_uri=uri)
+    assert recognized(worker) == [[2, 1, 3], [4, 5, 6]]
+    assert texts(outcome) == [f"frame {n}" for n in range(1, 7)]
+    assert outcome.result["coverage"]["complete"] is True
+    assert outcome.result["coverage"]["inspected"] == [{"type": "frame", "frame": n} for n in range(1, 7)]
+
+
+class PartialWorker(FrameWorker):
+    """Recognizes every frame but the last, which it reports as not read."""
+
+    async def __call__(self, media_type: str, format: str | None, body: bytes, **kwargs: Any) -> Document:
+        document = await super().__call__(media_type, format, body, **kwargs)
+        return Document(document.format, {}, document.blocks[:-1], (), (), (), True)
+
+
+@pytest.mark.gate("A-G03")
+async def test_a_partial_recognition_is_not_kept(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = PartialWorker()
+    handler, _ = await handler_with(harness, monkeypatch, worker)
+    monkeypatch.setattr(ocr_provider, "run_extraction", worker)
+    uri = await image_original(harness, animated(2), "image/gif")
+    first = await call(handler, "image_ocr", artifact_uri=uri)
+    await call(handler, "image_ocr", artifact_uri=uri)
+    assert first.result is not None, (first.status, first.issues)
+    assert first.result["coverage"]["complete"] is False
+    assert recognized(worker) == [[1, 2], [1, 2]]
+    assert stored_frames(harness, uri) == []
+
+
+@pytest.mark.gate("A-G02")
+@pytest.mark.gate("A-G03")
+async def test_a_full_store_still_answers_the_text_and_keeps_nothing(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handler, worker = await handler_with(harness, monkeypatch)
+    uri = await image_original(harness, animated(2), "image/gif")
+    publish = harness.store.publish_derived
+
+    async def refused(*args: Any, **kwargs: Any) -> Published:
+        if kwargs.get("representation") == "structured":
+            return Published(None, Issue(IssueCode.RESOURCE_LIMIT, "the artifact store is full", retryable=True))
+        return await publish(*args, **kwargs)
+
+    monkeypatch.setattr(harness.store, "publish_derived", refused)
+    first = await call(handler, "image_ocr", artifact_uri=uri)
+    assert texts(first) == ["frame 1", "frame 2"]
+    assert first.issues == []
+    monkeypatch.setattr(harness.store, "publish_derived", publish)
+    await call(handler, "image_ocr", artifact_uri=uri)
+    assert recognized(worker) == [[1, 2], [1, 2]]
+
+
+@pytest.mark.gate("A-G02")
+@pytest.mark.gate("A-G03")
+async def test_a_corrupt_stored_frame_is_an_integrity_error(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    handler, worker = await handler_with(harness, monkeypatch)
+    uri = await image_original(harness, animated(1), "image/gif")
+    await call(handler, "image_ocr", artifact_uri=uri)
+    (frame,) = stored_frames(harness, uri)
+    path = harness.store._live[frame["artifact_id"]].blob.path
+    path.chmod(0o600)
+    path.write_bytes(path.read_bytes().replace(b"frame 1", b"frame 9"))
+    outcome = await call(handler, "image_ocr", artifact_uri=uri)
+    assert outcome.status.value == "failed"
+    assert outcome.issues[0].code == "integrity_error"
+    assert recognized(worker) == [[1]]
+
+
+@pytest.mark.gate("A-G02")
+@pytest.mark.gate("A-G03")
+async def test_a_released_frame_is_recognized_again(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    handler, worker = await handler_with(harness, monkeypatch)
+    uri = await image_original(harness, animated(2), "image/gif")
+    await call(handler, "image_ocr", artifact_uri=uri)
+    first, _ = sorted(stored_frames(harness, uri), key=lambda artifact: artifact["artifact_id"])
+    harness.store.release(APP_A, first["artifact_id"])
+    again = await call(handler, "image_ocr", artifact_uri=uri)
+    assert texts(again) == ["frame 1", "frame 2"]
+    assert len(recognized(worker)) == 2
+    assert len(recognized(worker)[1]) == 1
+
+
+@pytest.mark.gate("A-G03")
+async def test_concurrent_identical_ocr_recognizes_once(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    handler, worker = await handler_with(harness, monkeypatch)
+    uri = await image_original(harness, animated(2), "image/gif")
+    one, two = await asyncio.gather(
+        call(handler, "image_ocr", artifact_uri=uri), call(handler, "image_ocr", artifact_uri=uri)
+    )
+    assert recognized(worker) == [[1, 2]]
+    assert one.result == two.result
+
+
+@pytest.mark.gate("A-G03")
+async def test_another_owner_recognizes_its_own(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    handler, worker = await handler_with(harness, monkeypatch)
+    data = animated(2)
+    await call(handler, "image_ocr", artifact_uri=await image_original(harness, data, "image/gif"))
+    theirs = await image_original(harness, data, "image/gif", context=OTHER_USER)
+    outcome = await call(handler, "image_ocr", OTHER_USER, artifact_uri=theirs)
+    assert texts(outcome) == ["frame 1", "frame 2"]
+    assert recognized(worker) == [[1, 2], [1, 2]]
