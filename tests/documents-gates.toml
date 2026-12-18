@@ -30,7 +30,7 @@ asserts = "every format's unsupported cells in the matrix are exactly the capabi
 
 [[D-G02.negative]]
 test = "tests/unit/extraction/test_family_providers.py::test_another_familys_format_is_unsupported"
-asserts = "content of another family's format is unsupported_capability and is never processed"
+asserts = "content of another family's format fails as unsupported_capability"
 
 [[D-G02.negative]]
 test = "tests/unit/extraction/test_binary_inspection.py::test_other_zip_is_unsupported"
@@ -65,8 +65,8 @@ title = "Image discovery through processing keeps media type and origin; Office 
 t_refs = ["T-407", "T-408"]
 
 [[D-G04.negative]]
-test = "tests/unit/service/test_image_chain.py::test_an_image_keeps_its_media_type_and_origin_from_url_to_ocr"
-asserts = "an image captured from a URL keeps image/png and its web origin through opening, inspection, a crop and OCR; the crop names its parent"
+test = "tests/unit/service/test_image_chain.py::test_a_web_captured_image_keeps_its_media_type_and_origin_through_ocr"
+asserts = "an image captured from the web is image/png when opened and cropped, keeps its web origin through opening, inspection, a crop and OCR, and the crop names its parent"
 
 [[D-G04.negative]]
 test = "tests/unit/service/test_image_open_inspect.py::test_cross_context_is_not_found"
@@ -90,15 +90,15 @@ t_refs = ["T-409", "T-410"]
 
 [[D-G05.negative]]
 test = "tests/integration/extraction/test_office_through_the_worker.py::test_a_document_type_declaration_is_refused"
-asserts = "an Office XML part declaring a document type is refused in the confined worker before any library reads it"
+asserts = "an Office XML part declaring a document type is refused as unsupported in the confined worker"
 
 [[D-G05.negative]]
-test = "tests/integration/extraction/test_office_through_the_worker.py::test_an_external_workbook_link_is_never_followed"
-asserts = "an external workbook link is counted and never followed"
+test = "tests/integration/extraction/test_office_through_the_worker.py::test_inspection_lists_structure_and_inert_content"
+asserts = "macros, embedded objects and external links are counted by the confined worker, which has no network to follow them"
 
 [[D-G05.negative]]
 test = "tests/integration/extraction/test_office_through_the_worker.py::test_a_zip_bomb_by_ratio_is_refused"
-asserts = "a ZIP expanding past max_expansion_bytes is a limit, refused before parsing"
+asserts = "a ZIP expanding past max_expansion_bytes ends in a limit"
 
 [[D-G05.negative]]
 test = "tests/integration/extraction/test_office_through_the_worker.py::test_a_wide_sheet_past_the_output_bound_is_read_partially"
@@ -118,7 +118,7 @@ asserts = "a text-format document declaring entities is refused in the worker"
 
 [[D-G05.negative]]
 test = "tests/integration/extraction/test_parser_worker.py::test_memory_blow_up_is_contained"
-asserts = "a memory blow-up in the worker ends that request with a resource limit"
+asserts = "a memory blow-up kills only that worker: the request fails as crashed and no worker is left running"
 
 [D-G06]
 title = "An authorized upload processed offline and labeled supplied; arbitrary host paths and cross-context URIs refused; searches progress under a large document workload"
@@ -134,11 +134,15 @@ asserts = "another context's upload is not found by document_open"
 
 [[D-G06.negative]]
 test = "tests/integration/ingress/test_uploads_http.py::test_without_upload_permission_is_403"
-asserts = "a credential without the upload permission is refused 403 and nothing is kept"
+asserts = "a credential without the upload permission is refused 403"
 
 [[D-G06.negative]]
-test = "tests/unit/service/test_uploads.py::test_ingest_publishes_only_after_detection"
-asserts = "an upload is published only after detection completes"
+test = "tests/unit/service/test_uploads.py::test_cancellation_during_detection_leaves_nothing"
+asserts = "an upload canceled during detection keeps nothing and charges nothing to the store"
+
+[[D-G06.negative]]
+test = "tests/unit/service/test_uploads.py::test_an_unsupported_upload_is_415_and_leaves_nothing"
+asserts = "an unsupported upload is refused 415, keeps nothing and charges nothing to the store"
 
 [[D-G06.negative]]
 test = "tests/unit/service/test_pdf_routing.py::test_searches_progress_under_a_pdf_workload"

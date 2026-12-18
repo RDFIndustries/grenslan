@@ -4,7 +4,7 @@ This is the handoff for the documents milestone (PRP-004 ยง9). It summarizes wha
 
 ## 1. Outcome
 
-**Gate status: not yet run.** The documents gate run (`scripts/gate-evidence.sh --milestone documents --require-demonstrated`) has not been executed on this commit; no documents criterion is marked verified. The work is on `main`. Nothing is released.
+**Gate status: not yet run.** The documents gate run (`scripts/gate-evidence.sh --milestone documents --require-demonstrated`) has not been executed on this commit; no documents criterion is marked verified. Nothing is released.
 
 ## 2. Changes by work package
 
@@ -36,8 +36,8 @@ What each format supports and refuses: the format matrix, DOCUMENTS-VALIDATION ย
 ## 4. Representations, methods and locators
 
 - **Representations.** An original (web capture or upload) has derived `structured` and `text` representations, each an artifact naming its parent, its processing record and the original's capture. A PDF is derived per page window and method; a workbook per sheet; a DOCX or PPTX whole. Renders, extracted images and transforms are `image` artifacts derived from the artifact they were made from. A stored representation is digest-checked on every use.
-- **Processing methods.** `native` (the parser's own reading), `layout` (Docling), `ocr` (Tesseract), `embedded` (an image as the file stores it), `media` (a PDF's embedded image), render and transform records. Each record names the provider instance, the library versions and the request's material settings (pages, region, dpi, sheet, slide, object, operation).
-- **Locators.** `page` with an optional `region` in points; `region` in pixels for images, with `frame`; `sheet` with `cells` in A1 form; `slide` with `object`; `paragraph` with `section` and `heading` (a DOCX's headers, footers, footnotes and endnotes are sections of those names); `path`, `record` and `whole` as in PRP-003. Several pages or slides together are located by their character offsets.
+- **Processing methods.** `native` (the parser's own reading), `layout` (Docling), `ocr` (Tesseract), `render` (a PDF page or region drawn by MuPDF), `media` (an image a PDF holds), `embedded` (an image an Office file holds, with where it is placed), `pillow-transform` and, for an SVG, `mupdf-svg+pillow-transform`. Each record names the provider instance, the library versions and the request's material settings (pages, region, dpi, sheet, slide, object, operation).
+- **Locators.** `page` with an optional `region` in points; `region` in displayed pixels for images, and `frame` for a frame of an animated or multipage image; `sheet` with `cells` in A1 form; `slide` with `object`; `section` for a PDF outline entry or a DOCX heading in an inspection's structure, `paragraph` with `section` and `heading` (a DOCX's headers, footers, footnotes and endnotes are sections of those names); `path`, `record` and `whole` as in PRP-003; `offset` for a span across several pages or slides, by its character range. (`element` is the browser sessions' locator.)
 - **Uncertainty.** OCR text, and layout cells or blocks a region cuts through, carry `uncertain`, with `confidence` and `confidence_method` where the recognizer gives one. Nothing invented is reported exact.
 
 ## 5. Security decisions and runtime constraints

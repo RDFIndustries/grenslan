@@ -557,12 +557,12 @@ Every parser, renderer and recognizer runs in a confined worker: no network, a p
 
 | Profile | Used by | Lifetime | Memory that works (instance `max_memory_bytes`) |
 |---|---|---|---|
-| Parser worker | `native-text`, `pdf`, `image`, `office`; upload detection; the service's re-check of worker-made images | one process per request | 512 MiB for text and Office; 1 GiB for PDF and for images up to 50,000,000 pixels, 2 GiB to 100,000,000 |
+| Parser worker | `native-text`, `pdf`, `image`, `office`; upload detection; the service's re-check of worker-made images | one process per request | 512 MiB for text; 1 GiB for Office, for PDF and for images up to 50,000,000 pixels; 2 GiB for PDFs of several hundred megabytes (a 370 MB PDF was read within it) and for images up to 100,000,000 pixels |
 | OCR | `tesseract`, inside the parser worker (tesserocr in process; language data read-only from `/usr/share/tesseract-ocr`) | one process per request | 1 GiB |
 | Layout, CPU | `pdf-layout` with `device: cpu`: a template loads the models once and forks a child per call, which lowers its own limits | template for the service's life; child per call | about 3 GiB |
 | Layout, GPU | `pdf-layout` with `device` other than `cpu`: one worker converts one call at a time and is replaced after each | one process per call | about 3 GiB, and about 6 GB of GPU memory |
 
-Numeric libraries run on one thread in every worker (`OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`), so their buffers do not grow with the host's cores. Keep the sum of `max_concurrency × max_memory_bytes` over the content and OCR instances, plus the layout templates, within the container's memory.
+Numeric libraries run on one thread in every worker (`OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`, and `MKL_NUM_THREADS=1` for layout), so their buffers do not grow with the host's cores. Keep the sum of `max_concurrency × max_memory_bytes` over the content and OCR instances, plus the layout templates, within the container's memory.
 
 ## 8. Commands
 

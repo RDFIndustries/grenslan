@@ -322,9 +322,13 @@ async def test_a_layout_child_has_no_network_files_or_sockets(models: str) -> No
     with tempfile.TemporaryDirectory(dir=Path.home(), prefix=".grenslan-layout-probe-") as directory:
         outside = Path(directory)
         (outside / "secret").write_text("secret")
-        with socket.socket(socket.AF_UNIX) as listener:
+        with socket.socket(socket.AF_UNIX) as listener, socket.socket(socket.AF_INET) as loopback:
             listener.bind(str(outside / "service.sock"))
             listener.listen()
+            loopback.bind(("127.0.0.1", 0))
+            loopback.listen()
+            # a port listening on the host's loopback, and an address reserved for documentation (TEST-NET-1)
+            tcp = [["127.0.0.1", loopback.getsockname()[1]], ["192.0.2.1", 443]]
             paths = [
                 str(outside / "secret"),
                 str(outside / "service.sock"),
@@ -336,7 +340,7 @@ async def test_a_layout_child_has_no_network_files_or_sockets(models: str) -> No
             ]
             target = pool(models)
             try:
-                found = facts(await converted(target, action="probe", paths=paths, sockets=[paths[1]]))
+                found = facts(await converted(target, action="probe", paths=paths, sockets=[paths[1]], tcp=tcp))
             finally:
                 await target.close()
     assert found["tcp"] == ["ConnectionRefusedError", "OSError"]  # an empty network namespace, as the parser worker

@@ -52,7 +52,7 @@ def same_origin(capture: dict[str, Any]) -> None:
 
 
 @pytest.mark.gate("D-G04")
-async def test_an_image_keeps_its_media_type_and_origin_from_url_to_ocr(
+async def test_a_web_captured_image_keeps_its_media_type_and_origin_through_ocr(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pytest.importorskip("tesserocr")

@@ -435,6 +435,7 @@ def fake_run(
         **load_manifest(MANIFEST),
         **load_manifest(RETRIEVAL_MANIFEST, MILESTONES["retrieval"]),
         **load_manifest(EXTRACTION_MANIFEST, MILESTONES["extraction"]),
+        **load_manifest(DOCUMENTS_MANIFEST, MILESTONES["documents"]),
     }
 
     def run_tests(gate_id: str, directory: Path) -> tuple[list[TestResult], str]:
@@ -471,7 +472,8 @@ def test_require_demonstrated_fails_a_retrieval_run_with_a_failing_gate(
 
 
 @pytest.mark.parametrize(
-    ("milestone", "gate_id"), [("foundation", "R-G05"), ("retrieval", "F-G05"), ("extraction", "R-G05")]
+    ("milestone", "gate_id"),
+    [("foundation", "R-G05"), ("retrieval", "F-G05"), ("extraction", "R-G05"), ("documents", "E-G05")],
 )
 def test_gate_from_another_milestone_is_rejected(
     milestone: str, gate_id: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -481,6 +483,18 @@ def test_gate_from_another_milestone_is_rejected(
     assert raised.value.code != 0
     assert f"{gate_id} is not a {milestone} gate" in capsys.readouterr().err
     assert list(tmp_path.iterdir()) == []
+
+
+def test_documents_milestone_is_demonstrated_only_when_its_nested_run_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arguments = ["--milestone", "documents", "--output", str(tmp_path), "--require-demonstrated"]
+    fake_run(monkeypatch, lambda name: PASS)
+    assert gate_evidence.main(arguments) == 0
+    [report] = tmp_path.glob("DOCUMENTS-GATES-*.md")
+    assert report.read_text(encoding="utf-8").startswith("# Documents milestone gate evidence")
+    fake_run(monkeypatch, lambda name: FAIL if name == "extraction gate run" else PASS)
+    assert gate_evidence.main(arguments) == 1
 
 
 def test_cli_writes_a_new_report_beside_an_existing_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -504,6 +518,22 @@ def test_portion_detail_names_the_report_a_nested_run_wrote(tmp_path: Path) -> N
     assert part.outcome is PASS
     assert "FOUNDATION-GATES-2026-11-29-2.md" in part.detail
     assert "F-G20 PASS" in part.detail
+
+
+def test_a_failed_nested_run_names_the_gates_that_did_not_pass(tmp_path: Path) -> None:
+    """A nested run whose last line is a passing gate still names, in the portion's detail, the gates that failed."""
+    lines = "E-G02  PASS", "E-G03  FAIL", "E-G04  NOT RUN", "E-G05  BLOCKED", "E-G08  PASS"
+    command = ("sh", "-c", "printf '%s\\n' " + " ".join(f"'{line}'" for line in lines) + "; exit 1")
+    part = gate_evidence._run_portion(ExternalPortion("nested", command, "none"), _NoDocker(tmp_path), tmp_path)
+    assert part.outcome is FAIL
+    assert "not passed: E-G03 FAIL, E-G04 NOT RUN, E-G05 BLOCKED" in part.detail
+
+
+def test_a_passing_nested_run_lists_no_failed_gates(tmp_path: Path) -> None:
+    command = ("sh", "-c", "printf 'E-G02  PASS\\nE-G03  PASS\\n'")
+    part = gate_evidence._run_portion(ExternalPortion("nested", command, "none"), _NoDocker(tmp_path), tmp_path)
+    assert part.outcome is PASS
+    assert "not passed" not in part.detail
 
 
 def test_report_is_never_overwritten_even_if_the_name_appears_late(
@@ -748,6 +778,7 @@ def test_documents_manifest_lists_exactly_the_eight_gates() -> None:
     manifest = load_manifest(DOCUMENTS_MANIFEST, MILESTONES["documents"])
     assert list(manifest) == list(DOCUMENTS_GATE_IDS)
     assert all(spec.title and spec.t_refs for spec in manifest.values())
+    assert [gate_id for gate_id, spec in manifest.items() if not spec.negative] == ["D-G01"]
 
 
 def test_d_g01_runs_the_whole_extraction_gate_run() -> None:

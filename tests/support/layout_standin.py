@@ -55,7 +55,7 @@ class Standin:
             "cpu_limit": resource.getrlimit(resource.RLIMIT_CPU)[0],
         }
         if action == "probe":
-            facts["tcp"] = [_connect(socket.AF_INET, address) for address in (("127.0.0.1", 3128), ("1.1.1.1", 443))]
+            facts["tcp"] = [_connect(socket.AF_INET, (str(host), int(port))) for host, port in header.get("tcp", [])]  # type: ignore[attr-defined]
             facts["unix"] = [_connect(socket.AF_UNIX, str(path)) for path in header.get("sockets", [])]  # type: ignore[attr-defined]
             facts["visible"] = [str(path) for path in header.get("paths", []) if os.path.exists(str(path))]  # type: ignore[attr-defined]
         builder = layout_server.document_builder(header)

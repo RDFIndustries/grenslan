@@ -44,6 +44,7 @@ import importlib.metadata
 import itertools
 import json
 import platform
+import re
 import shlex
 import subprocess
 import sys
@@ -524,9 +525,23 @@ def _run_portion(portion: ExternalPortion, docker: _Docker, directory: Path) -> 
     except (OSError, subprocess.TimeoutExpired) as error:
         return Portion(portion.name, Outcome.FAIL, f"could not complete: {type(error).__name__}", command)
     outcome = Outcome.PASS if completed.returncode == 0 else Outcome.FAIL
-    detail = _last_line(log)
-    nested = _nested_report(log)
-    return Portion(portion.name, outcome, f"{nested}; {detail}" if nested else detail, command)
+    parts = [part for part in (_nested_report(log), _nested_shortfall(log)) if part]
+    parts.append(_last_line(log))
+    return Portion(portion.name, outcome, "; ".join(parts), command)
+
+
+_GATE_LINE = re.compile(r"^([A-Z]-G\d\d)\s+(FAIL|BLOCKED|NOT RUN)$")
+
+
+def _nested_shortfall(log: Path) -> str | None:
+    """The gates a nested gate run's summary reports as not passed, or ``None`` when it names none."""
+    found: dict[str, str] = {}
+    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+        if matched := _GATE_LINE.match(line.strip()):
+            found[matched.group(1)] = matched.group(2)
+    if not found:
+        return None
+    return "not passed: " + ", ".join(f"{gate} {outcome}" for gate, outcome in found.items())
 
 
 def _nested_report(log: Path) -> str | None:
