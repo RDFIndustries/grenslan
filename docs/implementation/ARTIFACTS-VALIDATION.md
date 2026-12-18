@@ -15,11 +15,11 @@ Criteria: T-399, T-412, T-437, T-438, T-446. Scope: PRP-005 A02. Sharing across 
 
 ### 1.2 Results
 
-Branch `prp005-a02`, Python 3.15.2. Commits `52b4038` to `ee5338b`, with the documentation commit that adds this section.
+Branch `prp005-a02`, Python 3.15.2. Commits `52b4038` to `d19e25d`. The browser rows ran at `ee5338b`; the later commits change no browser-lab code or fixture.
 
 | Check | Command | Environment | Outcome |
 |---|---|---|---|
-| Repository check (lint, types, suite) | `scripts/check.sh -q` | host, WSL2, no browser runtime | 6440 passed, 412 skipped (browser runtime not installed: 162 lines; slow: 36 lines; absent alternative browsers and seccomp variants: the rest), exit 0, 18 min 28 s |
+| Repository check (lint, types, suite) | `scripts/check.sh -q` | host, WSL2, no browser runtime | 6447 passed, 412 skipped (browser runtime not installed: 162 lines; slow: 36 lines; absent alternative browsers and seccomp variants: the rest), exit 0, 20 min 42 s, at `d19e25d` |
 | Slow tests | `uv run --locked --extra layout pytest --run-slow -m slow -q` | host | 88 passed, 2 skipped (browser runtime not installed), exit 0 |
 | End-to-end cache scenarios | `pytest -p no:cacheprovider --gate=A-G03 --run-slow -q tests/integration/browser/test_cache_gates.py` in `grenslan:browser-test`, run with the container flags of `scripts/browser-gates.sh` | browser test image, `--network none`, read-only, seccomp `docker/seccomp.json` | 6 passed (each of three scenarios over REST and MCP), 33 s |
 | Browser regression | the same container, `--gate=R-G03` … `--gate=R-G25 --gate=A-G03 --run-slow` over the whole suite | browser test image | 1293 passed, 1 skipped (runs only under the no-browser-sandbox seccomp profile), exit 0, 33 min 13 s |
