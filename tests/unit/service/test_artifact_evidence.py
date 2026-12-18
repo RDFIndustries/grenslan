@@ -6,12 +6,14 @@ from __future__ import annotations
 import asyncio
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 from artifact_support import APP_A, APP_B, LIFETIME_SECONDS, NO_FETCH, Harness, chunks, facts, invocation, make_harness
 
 from grenslan.service import artifacts as artifacts_module
 from grenslan.service.artifacts import ArtifactRefused
+from grenslan.service.context import InvocationContext
 
 pytestmark = pytest.mark.gate("A-G04")
 
@@ -23,7 +25,12 @@ def h(tmp_path: Path) -> Harness:
     return make_harness(tmp_path)
 
 
-async def original(h: Harness, data: bytes = b"<p>hello</p>", context=APP_A, url: str = "https://example.test/page"):
+async def original(
+    h: Harness,
+    data: bytes = b"<p>hello</p>",
+    context: InvocationContext = APP_A,
+    url: str = "https://example.test/page",
+) -> dict[str, Any]:
     capture = h.store.open_capture(context, facts(url))
     published = await h.store.publish(invocation(context), capture, chunks([data]), media_type="text/html")
     assert published.artifact is not None
@@ -44,11 +51,13 @@ async def test_record_of_answers_released_and_expired_own_records(h: Harness) ->
     released = await original(h)
     h.store.release(APP_A, released["artifact_id"])
     record = h.store.record_of(APP_A, released["artifact_id"])
-    assert record is not None and record["availability"] == "released"
+    assert record is not None
+    assert record["availability"] == "released"
     expiring = await original(h)
     h.clock.advance(LIFETIME_SECONDS + 1)
     record = h.store.record_of(APP_A, expiring["artifact_id"])
-    assert record is not None and record["availability"] == "expired"
+    assert record is not None
+    assert record["availability"] == "expired"
 
 
 async def test_record_of_refuses_other_owners_and_unfetchable(h: Harness) -> None:
@@ -62,7 +71,11 @@ async def test_record_of_refuses_other_owners_and_unfetchable(h: Harness) -> Non
 async def test_capture_record_finds_own_capture_only(h: Harness) -> None:
     artifact = await original(h)
     derived = await h.store.publish_derived(
-        invocation(), artifact["artifact_id"], b"hello", representation="text", media_type="text/plain",
+        invocation(),
+        artifact["artifact_id"],
+        b"hello",
+        representation="text",
+        media_type="text/plain",
         processing=PROCESSING,
     )
     assert derived.artifact is not None
@@ -80,7 +93,8 @@ async def test_capture_record_survives_expiry_while_remembered(h: Harness) -> No
     artifact = await original(h)
     h.clock.advance(LIFETIME_SECONDS + 1)
     found = h.store.capture_record(APP_A, artifact["capture_id"])
-    assert found is not None and found[1]["availability"] == "expired"
+    assert found is not None
+    assert found[1]["availability"] == "expired"
     assert found[1]["sha256"] == artifact["sha256"]
 
 
@@ -98,7 +112,8 @@ async def test_rehash_matches_recorded_digest(h: Harness) -> None:
     rehashed = await h.store.rehash(APP_A, artifact["artifact_id"])
     assert rehashed.issue is None
     assert rehashed.actual_sha256 == artifact["sha256"]
-    assert rehashed.descriptor is not None and rehashed.descriptor["availability"] == "available"
+    assert rehashed.descriptor is not None
+    assert rehashed.descriptor["availability"] == "available"
 
 
 async def test_rehash_of_changed_bytes_marks_corrupt(h: Harness) -> None:
@@ -106,9 +121,11 @@ async def test_rehash_of_changed_bytes_marks_corrupt(h: Harness) -> None:
     tamper(path_of(h, artifact["artifact_id"]), b"<p>changed</p>")
     rehashed = await h.store.rehash(APP_A, artifact["artifact_id"])
     assert rehashed.issue is None
-    assert rehashed.actual_sha256 is not None and rehashed.actual_sha256 != artifact["sha256"]
+    assert rehashed.actual_sha256 is not None
+    assert rehashed.actual_sha256 != artifact["sha256"]
     record = h.store.record_of(APP_A, artifact["artifact_id"])
-    assert record is not None and record["availability"] == "corrupt"
+    assert record is not None
+    assert record["availability"] == "corrupt"
 
 
 async def test_rehash_of_missing_file_answers_issue(h: Harness, tmp_path: Path) -> None:
@@ -131,10 +148,12 @@ async def test_rehash_of_other_owner_or_released_answers_issue(h: Harness) -> No
     artifact = await original(h)
     foreign = await h.store.rehash(APP_B, artifact["artifact_id"])
     unknown = await h.store.rehash(APP_B, "art_unknown")
-    assert foreign.issue == unknown.issue and foreign.descriptor is None
+    assert foreign.issue == unknown.issue
+    assert foreign.descriptor is None
     h.store.release(APP_A, artifact["artifact_id"])
     released = await h.store.rehash(APP_A, artifact["artifact_id"])
-    assert released.issue is not None and released.actual_sha256 is None
+    assert released.issue is not None
+    assert released.actual_sha256 is None
 
 
 async def test_rehash_holds_the_file_against_cleanup(h: Harness, monkeypatch: pytest.MonkeyPatch) -> None:

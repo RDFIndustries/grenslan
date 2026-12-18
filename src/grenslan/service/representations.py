@@ -46,11 +46,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import secrets
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime
 from typing import Any, TypeVar, cast
@@ -71,8 +72,21 @@ from grenslan.service.context import InvocationContext
 from grenslan.service.derived_reuse import STILL_DERIVING as _STILL_DERIVING
 from grenslan.service.derived_reuse import DerivedReuse
 from grenslan.service.dispatch import Invocation
+from grenslan.service.locating import HeldText
+from grenslan.service.ocr_frames import parse_frame
 
 __all__ = ["Derivations", "Derived"]
+
+_NOTHING_HELD = Issue(
+    IssueCode.ARTIFACT_UNAVAILABLE, "no stored text of this artifact is held; read or find it first", retryable=False
+)
+
+
+def _material(descriptor: Mapping[str, Any]) -> dict[str, Any]:
+    """A derived descriptor's material configuration, by name."""
+    processing = descriptor.get("processing") or {}
+    return {item["name"]: item["value"] for item in processing.get("material_configuration", ())}
+
 
 _LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -1397,6 +1411,108 @@ class Derivations:
         with staging.open(staged.handle) as stream:
             raw = stream.read(max_output_bytes + 1)
         return raw, passage.processing
+
+    async def held(self, invocation: Invocation, artifact_id: str, locator: Mapping[str, Any]) -> HeldText | Issue:
+        """The stored text ``artifact_id`` holds or stands for, as far as ``locator`` names it, never asking a
+        processor (TC-038): a ``text`` artifact or its ``structured`` sibling, a recognized image frame, or for an
+        original, its newest held text for the locator's page or sheet, or the frame it names, or else its whole
+        text. Nothing held answers ``artifact_unavailable``."""
+        context = invocation.context
+        descriptor = self._store.record_of(context, artifact_id)
+        if descriptor is None or descriptor["availability"] == "released":
+            issue = self._store.describe(context, artifact_id).issue
+            return issue if issue is not None else _issue("not_found", "no artifact with this URI is available")
+        if descriptor["availability"] != "available":
+            refused = refusal_issue(str(descriptor["availability"]))
+            return refused if refused is not None else _NOTHING_HELD
+        if descriptor["representation"] == "original":
+            return await self._held_of_original(invocation, descriptor, locator)
+        return await self._held_from(invocation, descriptor)
+
+    async def _held_of_original(
+        self, invocation: Invocation, original: dict[str, Any], locator: Mapping[str, Any]
+    ) -> HeldText | Issue:
+        context = invocation.context
+        original_id = str(original["artifact_id"])
+        children = self._store.children_of(context, original_id)
+        if str(original["media_type"]).startswith("image/"):
+            wanted = int(locator.get("frame", 1))
+            for child in children:
+                if _material(child).get("source_artifact_id") != original_id:
+                    continue
+                held = await self._held_from(invocation, child)
+                if isinstance(held, HeldText) and held.frame == wanted:
+                    return held
+            return _NOTHING_HELD
+        page, sheet = locator.get("page"), locator.get("sheet")
+        texts = [child for child in children if child["representation"] == "text"]
+        exact = [
+            child
+            for child in texts
+            if _material(child).get("page") == page and (sheet is None or _material(child).get("sheet") == sheet)
+        ]
+        whole = [child for child in texts if "page" not in _material(child) and "sheet" not in _material(child)]
+        for child in exact or ([] if page is not None else whole):
+            return await self._held_from(invocation, child)
+        return _NOTHING_HELD
+
+    async def _held_from(self, invocation: Invocation, descriptor: dict[str, Any]) -> HeldText | Issue:
+        """The stored text of the derived artifact ``descriptor`` names, read back through the store."""
+        context = invocation.context
+        original_id = str(descriptor["parent_artifact_ids"][0])
+        capture = self._store.capture_of(context, original_id)
+        processing = descriptor.get("processing") or {}
+        if capture is None:
+            return _NOTHING_HELD
+        if descriptor["representation"] == "structured" and "source_artifact_id" in _material(descriptor):
+            return await self._held_frame(invocation, descriptor, capture)
+        cited: dict[str, Any] | None
+        structured: dict[str, Any] | None
+        if descriptor["representation"] == "text":
+            cited, structured = descriptor, self._store.derived_of(context, original_id, "structured", processing)
+        else:
+            cited, structured = self._store.derived_of(context, original_id, "text", processing), descriptor
+        if cited is None or structured is None:
+            return _NOTHING_HELD
+        try:
+            async with self._store.deliver(context, structured["artifact_id"]) as delivery:
+                raw = await delivery.read_all()
+        except ArtifactRefused as refused:
+            return refused.issue
+        handle = self._store.blob_of(context, structured["artifact_id"])
+        parsed = self._parsed_of(raw, str(processing.get("provider")), str(structured["sha256"]), handle)
+        if parsed is None:
+            return _issue("integrity_error", "the stored structured representation no longer validates")
+        return HeldText(cited, capture, parsed[1])
+
+    async def _held_frame(
+        self, invocation: Invocation, descriptor: dict[str, Any], capture: dict[str, Any]
+    ) -> HeldText | Issue:
+        try:
+            async with self._store.deliver(invocation.context, descriptor["artifact_id"]) as delivery:
+                raw = await delivery.read_all()
+        except ArtifactRefused as refused:
+            return refused.issue
+        try:
+            frame = json.loads(raw)["frame"]
+        except ValueError, KeyError, TypeError:
+            frame = None
+        blocks = parse_frame(raw, frame) if isinstance(frame, int) else None
+        if blocks is None:
+            return _issue("integrity_error", "a stored recognized frame no longer validates")
+        document = Document(
+            "text",
+            {},
+            tuple(
+                Block("paragraph", block.text, source="ocr", confidence=block.confidence, uncertain=True)
+                for block in blocks
+            ),
+            (),
+            (),
+            (),
+            False,
+        )
+        return HeldText(descriptor, capture, Representation.of(document), blocks, frame)
 
     def _parsed_of(
         self, raw: bytes, provider_id: str, sha256: str, handle: str | None

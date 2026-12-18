@@ -1062,6 +1062,16 @@ class ArtifactStore:
                 return child.descriptor()
         return None
 
+    def children_of(self, context: InvocationContext, original_id: str) -> list[dict[str, Any]]:
+        """The descriptors of the live derived records of ``context``'s live original ``original_id``, newest
+        first; empty for anyone else's original, an unknown or ended one, or when ``context`` may not fetch."""
+        self.expire()
+        parent = self._live.get(original_id)
+        if parent is None or parent.owner != owner_of(context) or not self._fetchable(context):
+            return []
+        children = sorted(parent.children, key=lambda child: child.created_wall, reverse=True)
+        return [child.descriptor() for child in children]
+
     def original_of(self, context: InvocationContext, artifact_id: str) -> str | None:
         """The ID of the original ``context``'s artifact was made from: its own for an original, its parent's for a
         derived record; None when the artifact is not one ``context`` may access."""
