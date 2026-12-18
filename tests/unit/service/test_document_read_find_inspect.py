@@ -455,11 +455,15 @@ async def test_a_continuation_after_its_original_is_released_yields_no_content(
 async def test_a_continuation_presented_by_another_context_yields_no_content(harness: Harness, worker: Worker) -> None:
     t = await tools(harness)
     html = await original(harness)
+    # The other context holds an identical document of its own, so only the token's binding can refuse it.
+    theirs = await original(harness, context=APP_B)
     page = await call(t.read, "document_read", artifact_uri=html, max_chars=3)
     token = page.result["continuation"]
-    stolen = await call(t.read, "document_read", APP_B, artifact_uri=html, max_chars=3, continuation=token)
+    stolen = await call(t.read, "document_read", APP_B, artifact_uri=theirs, max_chars=3, continuation=token)
     assert no_content(stolen)
-    assert codes(stolen) == ["not_found"]
+    assert codes(stolen) == ["invalid_request"]
+    own = await call(t.read, "document_read", APP_B, artifact_uri=theirs, max_chars=3)
+    assert texts(own) == texts(page)
 
 
 @pytest.mark.gate("A-G02")

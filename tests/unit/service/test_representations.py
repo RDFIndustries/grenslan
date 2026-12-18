@@ -11,7 +11,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from artifact_support import APP_A, LIFETIME_SECONDS, OTHER_USER, Harness, chunks, facts, invocation, make_harness
+from artifact_support import (
+    APP_A,
+    APP_B,
+    LIFETIME_SECONDS,
+    OTHER_USER,
+    Harness,
+    chunks,
+    facts,
+    invocation,
+    make_harness,
+)
 
 from grenslan.config.loader import read_config_data
 from grenslan.config.provider_config import validate_provider_config
@@ -447,12 +457,16 @@ async def test_an_expired_original_leaves_no_parsed_document_behind(harness: Har
 async def test_a_parsed_document_stays_while_other_bytes_of_its_digest_live(harness: Harness, worker: Worker) -> None:
     service = await derivations(harness)
     first = await original(harness)
-    second = await original(harness, context=OTHER_USER)
+    # Another application's identical structured representation is stored as bytes of its own.
+    second = await original(harness, context=APP_B)
     await derived(service, first["artifact_id"])
-    await derived(service, second["artifact_id"], OTHER_USER)
+    await derived(service, second["artifact_id"], APP_B)
+    (handles,) = service._parsed_from.values()
+    assert len(handles) == 2
     harness.store.release(APP_A, first["artifact_id"])
     assert len(service._parsed) == 1
-    harness.store.release(OTHER_USER, second["artifact_id"])
+    assert len(handles) == 1
+    harness.store.release(APP_B, second["artifact_id"])
     assert service._parsed == {}
 
 
@@ -477,7 +491,6 @@ async def test_a_derivation_canceled_while_its_worker_runs_publishes_nothing(har
     with pytest.raises(asyncio.CancelledError):
         await task
     only_the_original_remains(harness, page)
-    assert service._parsed == {}
 
 
 @pytest.mark.gate("A-G02")

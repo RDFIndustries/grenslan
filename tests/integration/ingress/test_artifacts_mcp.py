@@ -541,8 +541,13 @@ async def test_references_from_before_a_restart_are_not_found(tmp_path: Path) ->
         async with mcp(service, "owner") as client:
             (item,) = (await client.read_resource(uri, cache_mode="bypass")).contents
             assert isinstance(item, TextResourceContents)
-    assert not before.exists()
     async with service.running():
+        # The new process's store starts empty: no earlier directory or file, and nothing charged to its budget.
+        store = service.artifacts
+        assert store is not None
+        assert store._budget.used == 0
+        assert store._live == {}
+        assert not before.parent.exists()
         after = not_found_answer(await read_error(service, "owner", uri), uri)
         missing = not_found_answer(await read_error(service, "owner", unknown), unknown)
         async with mcp(service, "owner") as client:

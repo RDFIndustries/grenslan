@@ -15,7 +15,7 @@ import pytest
 from artifact_support import APP_A, APP_B, LIFETIME_SECONDS, OTHER_USER, WALL, Harness, facts, invocation, make_harness
 
 from grenslan.contracts.envelope import IssueCode
-from grenslan.service.artifacts import ArtifactStore, Published, Staged
+from grenslan.service.artifacts import ArtifactRefused, ArtifactStore, Published, Staged
 from grenslan.service.context import InvocationContext
 
 CONTEXTS = (APP_A, APP_B, OTHER_USER)
@@ -44,7 +44,8 @@ def assert_consistent(h: Harness) -> None:
     charged: Counter[str] = Counter()
     for record in holding:
         charged[record.owner[0]] += record.size
-    assert +store._application_bytes == +charged
+    # Compared whole, so a share released twice (left negative) or never released (left at zero) is caught.
+    assert dict(store._application_bytes) == dict(+charged)
     for record in store._live.values():
         assert record.blob in blobs
         assert record.blob.path.stat().st_size == record.size
@@ -64,6 +65,10 @@ class Producers:
         self.random = random.Random(seed)  # noqa: S311 - a reproducible schedule, not a secret
         self.adopted = 0
         self.refused = 0
+        self.reads_across_release = 0
+        self.attached = 0
+        self.readers: list[asyncio.Task[None]] = []
+        self.checked = asyncio.Event()
 
     @property
     def store(self) -> ArtifactStore:
@@ -142,6 +147,59 @@ class Producers:
         with contextlib.suppress(asyncio.CancelledError):
             self.count(await task)
 
+    async def read(self, context: InvocationContext) -> None:
+        """Open a delivery, release its artifact and keep reading until the step's check is done, so the store is
+        checked while the released bytes are still retiring."""
+        owned = [
+            record.artifact_id
+            for record in self.store._live.values()
+            if record.owner[:3] == (context.application_id, context.user_id, context.agent_id)
+        ]
+        if not owned:
+            return
+        chosen = self.random.choice(owned)
+        opened = asyncio.Event()
+
+        async def reading() -> None:
+            try:
+                async with self.store.deliver(context, chosen) as delivery:
+                    self.store.release(context, chosen)
+                    opened.set()
+                    await self.checked.wait()
+                    await delivery.read_all()
+            except ArtifactRefused:
+                opened.set()  # it ended before the read began
+
+        self.readers.append(asyncio.create_task(reading()))
+        await opened.wait()
+
+    async def settle(self) -> None:
+        """Check the store with the open reads still holding their bytes, then let them finish and check again."""
+        assert_consistent(self.h)
+        if self.store._retiring:
+            self.reads_across_release += 1
+        self.checked.set()
+        await asyncio.gather(*self.readers)
+        self.readers.clear()
+        self.checked = asyncio.Event()
+        assert_consistent(self.h)
+
+    async def attach(self, context: InvocationContext) -> None:
+        """Attach the caller to another application's published bytes, as a shared retrieval would."""
+        others = [
+            record.blob.handle
+            for record in self.store._live.values()
+            if record.owner[0] != context.application_id and record.parent is None and record.blob.origin is not None
+        ]
+        if not others:
+            return
+        answer, _ = self.store.attach(invocation(context), self.random.choice(others))
+        if answer.issue is not None and answer.issue.code is IssueCode.NOT_FOUND:
+            return  # its bytes ended meanwhile
+        if answer.artifact is not None:
+            self.attached += 1
+        self.count(answer)
+
     def step(self, shared: bytes) -> Awaitable[None]:
         context = self.random.choice(CONTEXTS)
         choices: list[Callable[[], Awaitable[None]]] = [
@@ -151,6 +209,8 @@ class Producers:
             lambda: self.derived(context, shared),
             lambda: self.release(context),
             lambda: self.canceled(context),
+            lambda: self.read(context),
+            lambda: self.attach(context),
         ]
         return self.random.choice(choices)()
 
@@ -169,20 +229,23 @@ async def test_interleaved_producers_keep_budget_share_and_files_consistent(harn
     shared = producers.random.randbytes(3000)
     for _ in range(40):
         await asyncio.gather(*(producers.step(shared) for _ in range(producers.random.randint(1, 8))))
-        assert_consistent(harness)
+        await producers.settle()
         if producers.random.random() < 0.2:
             harness.clock.advance(producers.random.uniform(0, LIFETIME_SECONDS / 3))
             harness.store.expire()
             assert_consistent(harness)
-    # Both outcomes occurred: the budgets were reached, and work was adopted.
+    # Every kind of interleaving occurred: the budgets were reached, work was adopted, bytes were read while
+    # retiring and shared across applications.
     assert producers.adopted > 0
     assert producers.refused > 0
+    assert producers.reads_across_release > 0
+    assert producers.attached > 0
     harness.clock.advance(LIFETIME_SECONDS)
     harness.store.expire()
     assert_consistent(harness)
     assert harness.budget.used == 0
     assert files_of(harness) == set()
-    assert not +harness.store._application_bytes
+    assert harness.store._application_bytes == {}
 
 
 @pytest.mark.gate("A-G02")
