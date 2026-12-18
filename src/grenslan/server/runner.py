@@ -99,7 +99,12 @@ from grenslan.service.document_tools import (
     DocumentRenderHandler,
     DocumentTablesHandler,
 )
-from grenslan.service.evidence_tools import CitationGetHandler
+from grenslan.service.evidence_tools import (
+    INTEGRITY_LIMITATION,
+    OBSERVATION_LIMITATION,
+    CitationGetHandler,
+    SourceVerifyHandler,
+)
 from grenslan.service.image_tools import (
     IMAGE_FORMATS,
     IMAGE_TOOLS,
@@ -165,6 +170,7 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "image_ocr": ("content.inspect", "ocr.recognize"),
     "citation_get": (),
     "quotation_verify": ("content.find",),
+    "source_verify": (),
 }
 # The tools that process only some formats: an instance serves one only for those formats.
 TOOL_FORMATS: dict[str, frozenset[str]] = {
@@ -178,11 +184,13 @@ CITATION_TOOL = "citation_get"
 TOOL_NOTES: dict[str, Callable[[], str]] = {
     "image_inspect": lambda: INTERPRETATION_NOTE,
     "quotation_verify": lambda: QUOTATION_LIMITATION,
+    "source_verify": lambda: f"{INTEGRITY_LIMITATION} {OBSERVATION_LIMITATION}",
 }
 ASYNC_TOOLS = frozenset({
     "web_search", "image_search", "web_open", "web_read", "web_find", "web_links",
     "document_open", "document_inspect", "document_read", "document_find", "document_tables", "document_render",
     "document_media", "image_open", "image_inspect", "image_transform", "image_ocr", "quotation_verify",
+    "source_verify",
 })  # fmt: skip
 # Synchronous tools that still take an admission slot, a deadline and drain tracking.
 ADMITTED_SYNC_TOOLS = frozenset({
@@ -450,6 +458,7 @@ async def run_service(
                 "image_ocr": image_ocr,
                 "quotation_verify": QuotationVerifyHandler(inspection, derivations, uploads, image_ocr),
                 CITATION_TOOL: CitationGetHandler(inspection, derivations, citations),
+                "source_verify": SourceVerifyHandler(inspection, web_open, derivations),
             }
             if set(handlers) != set(TOOL_REQUIREMENTS):
                 raise RuntimeError("every implemented tool must declare its provider requirements")

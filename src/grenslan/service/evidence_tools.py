@@ -18,7 +18,13 @@ from grenslan.service.documents import NOT_FOUND, NOT_RECEIVED, Inspection, fail
 from grenslan.service.locating import HeldText, excerpt_of, span_of
 from grenslan.service.representations import Derivations
 
-__all__ = ["CitationGetHandler"]
+__all__ = ["INTEGRITY_LIMITATION", "OBSERVATION_LIMITATION", "CitationGetHandler", "SourceVerifyHandler"]
+
+INTEGRITY_LIMITATION = "Integrity compares bytes with a digest; it does not show that the content is authentic or true."
+OBSERVATION_LIMITATION = (
+    "An independent observation shows what the source returned at that time; it does not show which observation is "
+    "correct."
+)
 
 _NOWHERE = Issue(
     IssueCode.INVALID_REQUEST, "the locator names no text in this artifact's stored representation", retryable=False
@@ -62,3 +68,49 @@ class CitationGetHandler:
             return _NOWHERE
         citation = self._citations.mint(invocation.context, held, locator, excerpt_of(held, span))
         return NOT_FOUND if citation is None else citation
+
+
+class SourceVerifyHandler:
+    """``source_verify``: retained bytes checked against a digest (``integrity``, TC-040), or the source observed
+    again independently (``fresh``) and compared with an earlier capture (``compare``) (TC-039, TC-055)."""
+
+    def __init__(self, inspection: Inspection, web_open: Any, derivations: Derivations) -> None:
+        self._inspection = inspection
+        self._web_open = web_open
+        self._derivations = derivations
+
+    def semantic_issues(self, arguments: Mapping[str, Any]) -> Sequence[Issue]:
+        return ()
+
+    async def __call__(self, invocation: Invocation) -> ToolOutcome:
+        mode = str(invocation.arguments.get("mode", "fresh"))
+        if mode == "integrity":
+            return await self._integrity(invocation)
+        message = f"source_verify {mode} mode is not available"
+        return failed(Issue(IssueCode.UNSUPPORTED_CAPABILITY, message, retryable=False))
+
+    async def _integrity(self, invocation: Invocation) -> ToolOutcome:
+        """The artifact's retained bytes hashed now and compared with the caller's digest, else the recorded one."""
+        context = invocation.context
+        store = self._inspection.store
+        if not store.fetchable(context):
+            return failed(NOT_RECEIVED)
+        artifact_id = artifact_id_from_uri(str(invocation.arguments["artifact_uri"]))
+        rehashed = await store.rehash(context, artifact_id) if artifact_id is not None else None
+        if rehashed is None or rehashed.issue is not None or rehashed.actual_sha256 is None:
+            issue = NOT_FOUND if rehashed is None or rehashed.issue is None else rehashed.issue
+            unavailable: dict[str, Any] = {"mode": "integrity", "finding": "unavailable"}
+            if rehashed is not None and rehashed.descriptor is not None:
+                unavailable["artifact"] = rehashed.descriptor
+            return ToolOutcome(Status.PARTIAL, result=unavailable, issues=[issue])
+        descriptor = rehashed.descriptor
+        assert descriptor is not None  # noqa: S101 - a re-hash with a digest describes its artifact
+        expected = str(invocation.arguments.get("expected_sha256") or descriptor["sha256"])
+        result = {
+            "mode": "integrity",
+            "finding": "match" if rehashed.actual_sha256 == expected else "mismatch",
+            "artifact": descriptor,
+            "expected_sha256": expected,
+            "actual_sha256": rehashed.actual_sha256,
+        }
+        return ToolOutcome(Status.COMPLETED, result=result)
