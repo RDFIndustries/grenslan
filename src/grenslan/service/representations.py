@@ -45,6 +45,7 @@ artifact. Nothing is overwritten: an earlier artifact keeps resolving to its own
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import secrets
 import time
@@ -67,6 +68,7 @@ from grenslan.retrieval.staging import RequestStaging, StagingIntegrityError
 from grenslan.search.cursors import Owner, owner_of
 from grenslan.service.artifacts import ArtifactRefused, ArtifactStore, Published, refusal_issue
 from grenslan.service.context import InvocationContext
+from grenslan.service.derived_reuse import STILL_DERIVING as _STILL_DERIVING
 from grenslan.service.derived_reuse import DerivedReuse
 from grenslan.service.dispatch import Invocation
 
@@ -350,11 +352,28 @@ class Derivations:
             issue = self._store.describe(context, artifact_id).issue
             return issue if issue is not None else _issue("not_found", "no artifact with this URI is available")
         key = (owner_of(context), original_id)
+        async with self._held(key, timeout) as held:
+            if not held:
+                return _STILL_DERIVING
+            return await self._representation(invocation, original_id, timeout, format)
+
+    @contextlib.asynccontextmanager
+    async def _held(self, key: tuple[Owner, str], timeout: float) -> AsyncIterator[bool]:
+        """Hold the lock of one owner's original while the block runs: True once held, False when ``timeout``
+        passed first, so a request waits for an identical one no longer than its own deadline."""
         lock, waiting = self._locks.setdefault(key, (asyncio.Lock(), [0]))
         waiting[0] += 1
         try:
-            async with lock:
-                return await self._representation(invocation, original_id, timeout, format)
+            try:
+                async with asyncio.timeout(max(timeout, 0)):
+                    await lock.acquire()
+            except TimeoutError:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                lock.release()
         finally:
             waiting[0] -= 1
             if waiting[0] == 0:
@@ -666,15 +685,10 @@ class Derivations:
             missing = issue if issue is not None else _issue("not_found", "no artifact with this URI is available")
             return [missing for _ in pages]
         key = (owner_of(context), original_id)
-        lock, waiting = self._locks.setdefault(key, (asyncio.Lock(), [0]))
-        waiting[0] += 1
-        try:
-            async with lock:
-                return await self._pages(invocation, original_id, list(pages), method, timeout, ocr_provider)
-        finally:
-            waiting[0] -= 1
-            if waiting[0] == 0:
-                del self._locks[key]
+        async with self._held(key, timeout) as held:
+            if not held:
+                return [_STILL_DERIVING for _ in pages]
+            return await self._pages(invocation, original_id, list(pages), method, timeout, ocr_provider)
 
     async def _pages(
         self,
@@ -729,15 +743,10 @@ class Derivations:
             missing = issue if issue is not None else _issue("not_found", "no artifact with this URI is available")
             return [missing for _ in names]
         key = (owner_of(context), original_id)
-        lock, waiting = self._locks.setdefault(key, (asyncio.Lock(), [0]))
-        waiting[0] += 1
-        try:
-            async with lock:
-                return [await self._sheet(invocation, original_id, name, timeout) for name in names]
-        finally:
-            waiting[0] -= 1
-            if waiting[0] == 0:
-                del self._locks[key]
+        async with self._held(key, timeout) as held:
+            if not held:
+                return [_STILL_DERIVING for _ in names]
+            return [await self._sheet(invocation, original_id, name, timeout) for name in names]
 
     async def _sheet(self, invocation: Invocation, original_id: str, name: str, timeout: float) -> Derived | Issue:
         context = invocation.context

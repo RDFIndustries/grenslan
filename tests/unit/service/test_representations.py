@@ -6,6 +6,7 @@ import asyncio
 import copy
 import dataclasses
 import hashlib
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -502,3 +503,100 @@ async def test_a_derivation_past_its_timeout_publishes_nothing(harness: Harness,
     assert not isinstance(answer, Derived)
     assert answer.code is IssueCode.TIMEOUT
     only_the_original_remains(harness, page)
+
+
+@pytest.mark.gate("A-G03")
+async def test_concurrent_first_uses_attribute_one_derivation(harness: Harness, worker: Worker) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    worker.pause = 0.05
+    answers = await asyncio.gather(*(derived(service, page["artifact_id"]) for _ in range(3)))
+    assert len(worker.calls) == 1
+    assert {answer.structured["artifact_id"] for answer in answers} == {answers[0].structured["artifact_id"]}
+    assert all(answer.structured["processing"]["provider"] == "text" for answer in answers)
+    assert await content_of(harness, answers[0].text["artifact_id"]) == Representation.of(DOCUMENT).text.encode()
+
+
+@pytest.mark.gate("A-G03")
+async def test_canceling_the_deriving_caller_lets_the_next_derive(harness: Harness, worker: Worker) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    worker.pause = 0.2
+    holder = asyncio.create_task(derived(service, page["artifact_id"]))
+    await asyncio.sleep(0.05)
+    waiters = [asyncio.create_task(derived(service, page["artifact_id"])) for _ in range(2)]
+    await asyncio.sleep(0.01)
+    holder.cancel()
+    one, two = await asyncio.gather(*waiters)
+    assert holder.cancelled()
+    assert len(worker.calls) == 2
+    assert one.structured["artifact_id"] == two.structured["artifact_id"]
+
+
+@pytest.mark.gate("A-G03")
+async def test_canceling_a_waiter_leaves_the_derivation(harness: Harness, worker: Worker) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    worker.pause = 0.1
+    holder = asyncio.create_task(derived(service, page["artifact_id"]))
+    await asyncio.sleep(0.02)
+    waiter = asyncio.create_task(derived(service, page["artifact_id"]))
+    await asyncio.sleep(0.01)
+    waiter.cancel()
+    answer = await holder
+    assert waiter.cancelled()
+    assert len(worker.calls) == 1
+    assert answer.document == DOCUMENT
+
+
+@pytest.mark.gate("A-G03")
+async def test_a_failed_derivation_is_not_given_to_a_waiter(harness: Harness, worker: Worker) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    worker.pause = 0.05
+    worker.document = HostFailure("malformed", "the content is not valid HTML")
+
+    def recover() -> None:
+        # Only the first call fails: the next answers the document.
+        worker.during = lambda: setattr(worker, "document", DOCUMENT)
+
+    worker.during = recover
+    first = asyncio.create_task(service.representation(invocation(), page["artifact_id"], timeout=30))
+    await asyncio.sleep(0.01)
+    second = asyncio.create_task(derived(service, page["artifact_id"]))
+    failed_answer = await first
+    assert not isinstance(failed_answer, Derived)
+    assert (await second).document == DOCUMENT
+    assert len(worker.calls) == 2
+
+
+@pytest.mark.gate("A-G03")
+async def test_a_waiters_deadline_bounds_its_wait_for_the_lock(harness: Harness, worker: Worker) -> None:
+    service = await derivations(harness)
+    page = await original(harness)
+    worker.pause = 2.0
+    holder = asyncio.create_task(derived(service, page["artifact_id"]))
+    await asyncio.sleep(0.05)
+    started = time.monotonic()
+    answer = await service.representation(invocation(), page["artifact_id"], timeout=0.2)
+    assert time.monotonic() - started < 1.0
+    assert not isinstance(answer, Derived)
+    assert answer.code is IssueCode.TIMEOUT
+    assert answer.retryable
+    holder.cancel()
+
+
+@pytest.mark.gate("A-G03")
+async def test_another_owner_does_not_wait_on_the_derivation(harness: Harness, worker: Worker) -> None:
+    service = await derivations(harness)
+    mine = await original(harness)
+    theirs = await original(harness, context=OTHER_USER)
+    worker.pause = 0.5
+    holder = asyncio.create_task(derived(service, mine["artifact_id"]))
+    await asyncio.sleep(0.05)
+    started = time.monotonic()
+    worker.pause = 0.0
+    answer = await derived(service, theirs["artifact_id"], OTHER_USER)
+    assert time.monotonic() - started < 0.4
+    assert answer.structured["parent_artifact_ids"] == [theirs["artifact_id"]]
+    await holder
