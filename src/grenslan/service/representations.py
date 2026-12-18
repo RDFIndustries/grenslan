@@ -306,6 +306,7 @@ class Derivations:
         self._providers = providers
         self._clock = clock
         self._wall = wall
+        store.add_blob_end_listener(self._bytes_ended)
         self._locks: dict[tuple[Owner, str], tuple[asyncio.Lock, list[int]]] = {}
         self._records: dict[tuple[str, str | None], dict[str, Any]] = {}
         self._layout_failures: dict[tuple[Owner, str, int], tuple[float, Issue]] = {}
@@ -315,6 +316,9 @@ class Derivations:
         self._parsed: OrderedDict[tuple[str, str], tuple[Document, Representation, int]] = OrderedDict()
         """Recently used validated documents by instance and digest: a reuse reads and verifies the stored bytes,
         but does not validate and index them again."""
+        self._parsed_from: dict[tuple[str, str], set[str]] = {}
+        """The handles of the stored bytes each kept document was read from: it is forgotten when the last of
+        them ends, so released or expired content does not stay in memory."""
         """The processing record each provider instance last reported, by instance and, for a processor that reads
         Office content, the format it read: what a reuse looks up. A sheet's record is its workbook's, with the
         sheet's name added (``sheet_processing``).
@@ -393,7 +397,8 @@ class Derivations:
             return refused.issue
         # Delivery verified the bytes against the recorded digest, so a document parsed from that digest before
         # is this one.
-        parsed = self._parsed_of(raw, provider_id, str(structured["sha256"]))
+        handle = self._store.blob_of(context, structured["artifact_id"])
+        parsed = self._parsed_of(raw, provider_id, str(structured["sha256"]), handle)
         if parsed is None:
             return _issue("integrity_error", "the stored structured representation no longer validates")
         document, representation = parsed
@@ -461,7 +466,12 @@ class Derivations:
         if isinstance(structured, Issue):
             return structured
         representation = Representation.of(document)
-        self._keep((provider_id, str(structured["sha256"])), (document, representation), len(raw))
+        self._keep(
+            (provider_id, str(structured["sha256"])),
+            (document, representation),
+            len(raw),
+            self._store.blob_of(context, structured["artifact_id"]),
+        )
         text: dict[str, Any] | Issue | None = self._store.derived_of(context, original_id, "text", processing)
         if text is None:
             published = await self._store.publish_derived(
@@ -942,7 +952,12 @@ class Derivations:
         if isinstance(structured, Issue):
             return structured
         representation = Representation.of(document)
-        self._keep((provider_id, str(structured["sha256"])), (document, representation), len(raw))
+        self._keep(
+            (provider_id, str(structured["sha256"])),
+            (document, representation),
+            len(raw),
+            self._store.blob_of(context, structured["artifact_id"]),
+        )
         text: dict[str, Any] | Issue | None = self._store.derived_of(context, original_id, "text", processing)
         if text is None:
             published = await self._store.publish_derived(
@@ -1362,27 +1377,46 @@ class Derivations:
             raw = stream.read(max_output_bytes + 1)
         return raw, passage.processing
 
-    def _parsed_of(self, raw: bytes, provider_id: str, sha256: str) -> tuple[Document, Representation] | None:
-        """The validated document ``raw`` holds and its representation, from the recently used ones when present."""
+    def _parsed_of(
+        self, raw: bytes, provider_id: str, sha256: str, handle: str | None
+    ) -> tuple[Document, Representation] | None:
+        """The validated document ``raw`` holds and its representation, from the recently used ones when present.
+
+        ``handle`` names the stored bytes ``raw`` was read from."""
         key = (provider_id, sha256)
         kept = self._parsed.get(key)
         if kept is not None:
             self._parsed.move_to_end(key)
+            if handle is not None:
+                self._parsed_from[key].add(handle)
             return kept[0], kept[1]
         document = self._validated(raw, provider_id)
         if document is None:
             return None
         parsed = (document, Representation.of(document))
-        self._keep(key, parsed, len(raw))
+        self._keep(key, parsed, len(raw), handle)
         return parsed
 
-    def _keep(self, key: tuple[str, str], parsed: tuple[Document, Representation], size: int) -> None:
+    def _keep(
+        self, key: tuple[str, str], parsed: tuple[Document, Representation], size: int, handle: str | None
+    ) -> None:
+        """Keep ``parsed`` as read from the stored bytes ``handle``; nothing is kept without live bytes."""
         budget = _PARSED_MEMORY // _RESIDENT_PER_BYTE
-        if size > budget:
+        if size > budget or handle is None:
             return
         self._parsed[key] = (*parsed, size)
+        self._parsed_from.setdefault(key, set()).add(handle)
         while len(self._parsed) > _PARSED_KEPT or sum(item[2] for item in self._parsed.values()) > budget:
-            self._parsed.popitem(last=False)
+            dropped, _ = self._parsed.popitem(last=False)
+            del self._parsed_from[dropped]
+
+    def _bytes_ended(self, handle: str) -> None:
+        """Forget every kept document whose last stored bytes were ``handle``."""
+        for key, handles in list(self._parsed_from.items()):
+            handles.discard(handle)
+            if not handles:
+                del self._parsed_from[key]
+                self._parsed.pop(key, None)
 
     def _validated(self, raw: bytes, provider_id: str) -> Document | None:
         """The document ``raw`` holds when it passes the closed reply validator, under the instance's item limit."""
