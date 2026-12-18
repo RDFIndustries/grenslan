@@ -311,3 +311,32 @@ async def test_a_timeout_after_a_cold_start_is_not_the_pages(models: str, tmp_pa
         assert warm.value.code == "timeout"
     finally:
         await target.close()
+
+
+@pytest.mark.gate("D-G08")
+async def test_a_layout_child_has_no_network_files_or_sockets(models: str) -> None:
+    import tempfile
+
+    with tempfile.TemporaryDirectory(dir=Path.home(), prefix=".grenslan-layout-probe-") as directory:
+        outside = Path(directory)
+        (outside / "secret").write_text("secret")
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(outside / "service.sock"))
+            listener.listen()
+            paths = [
+                str(outside / "secret"),
+                str(outside / "service.sock"),
+                str(ROOT / "pyproject.toml"),
+                "/var/run/docker.sock",
+                "/run/secrets",
+                "/etc/shadow",
+                str(Path.home() / ".ssh"),
+            ]
+            target = pool(models)
+            try:
+                found = facts(await converted(target, action="probe", paths=paths, sockets=[paths[1]]))
+            finally:
+                await target.close()
+    assert found["tcp"] == ["ConnectionRefusedError", "OSError"]  # an empty network namespace, as the parser worker
+    assert found["unix"] == ["FileNotFoundError"]
+    assert found["visible"] == []

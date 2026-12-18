@@ -2,7 +2,8 @@
 
 Each reply reports, from the process that converted, its process ID, whether it is dumpable, its data and CPU
 limits, and the token its template drew as it loaded, so tests can tell children and templates apart. A request's
-``action`` makes the conversion fail on purpose; a ``load-seconds`` file in the models directory slows loading.
+``action`` makes the conversion fail on purpose, or with ``probe`` reports what the child can reach: TCP and Unix
+connections and which of the named ``paths`` exist. A ``load-seconds`` file in the models directory slows loading.
 """
 
 from __future__ import annotations
@@ -12,12 +13,23 @@ import json
 import os
 import resource
 import signal
+import socket
 import sys
 import time
 
 from grenslan.extraction import layout_server
 
 _PR_GET_DUMPABLE = 3
+
+
+def _connect(family: socket.AddressFamily, address: tuple[str, int] | str) -> str:
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as connection:
+            connection.settimeout(2)
+            connection.connect(address)
+        return "connected"
+    except OSError as error:
+        return type(error).__name__
 
 
 class Standin:
@@ -35,13 +47,17 @@ class Standin:
             time.sleep(5)
         if action == "sleep":
             time.sleep(float(header.get("seconds", 30)))  # type: ignore[arg-type]
-        facts = {
+        facts: dict[str, object] = {
             "pid": os.getpid(),
             "token": self.token,
             "dumpable": ctypes.CDLL(None).prctl(_PR_GET_DUMPABLE, 0, 0, 0, 0),
             "data_limit": resource.getrlimit(resource.RLIMIT_DATA)[0],
             "cpu_limit": resource.getrlimit(resource.RLIMIT_CPU)[0],
         }
+        if action == "probe":
+            facts["tcp"] = [_connect(socket.AF_INET, address) for address in (("127.0.0.1", 3128), ("1.1.1.1", 443))]
+            facts["unix"] = [_connect(socket.AF_UNIX, str(path)) for path in header.get("sockets", [])]  # type: ignore[attr-defined]
+            facts["visible"] = [str(path) for path in header.get("paths", []) if os.path.exists(str(path))]  # type: ignore[attr-defined]
         builder = layout_server.document_builder(header)
         builder.metadata(title=json.dumps(facts))
         builder.add("paragraph", body.decode() or "empty")

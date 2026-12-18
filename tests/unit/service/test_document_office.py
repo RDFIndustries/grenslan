@@ -338,3 +338,17 @@ async def test_xlsx_unknown_sheet_message_names_the_sheet_count(
     t, uri, _ = await office_setup(harness, monkeypatch, "xlsx", xlsx_rich())
     outcome = await call(t.read, "document_read", artifact_uri=uri, selection={"sheet": "Nope"})
     assert "the workbook's 2 sheets" in outcome.issues[0].message
+
+
+@pytest.mark.gate("D-G07")
+async def test_the_original_is_delivered_when_an_office_parse_fails(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = patch_zip(docx_rich(), {"word/document.xml": lambda data: data[: len(data) // 2]}, {})
+    t, uri, _ = await office_setup(harness, monkeypatch, "docx", broken)
+    failed = await call(t.read, "document_read", artifact_uri=uri)
+    assert failed.status.value == "failed"
+    assert codes(failed) == ["extraction_failed"]
+    original = await call(t.read, "document_read", artifact_uri=uri, representation="original")
+    assert original.status.value == "completed", original.issues
+    assert [artifact["uri"] for artifact in original.result["artifacts"]] == [uri]

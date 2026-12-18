@@ -179,3 +179,18 @@ async def test_a_region_off_the_page_is_an_invalid_request(harness: Harness, mon
     region = {"coordinate_space": "points", "x": 700.0, "y": 10.0, "width": 50.0, "height": 50.0}
     outcome = await render(handler, uri, selection={"pages": [1], "region": region})
     assert codes(outcome) == ["invalid_request"]
+
+
+@pytest.mark.gate("D-G07")
+async def test_a_render_is_a_reference_unless_inline_is_asked(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A text-oriented client gets a reference and no image bytes; an image-capable one asks for them inline."""
+    handler, uri = await setup(harness, monkeypatch, PdfWorker(3))
+    by_default = await render(handler, uri, selection={"pages": [1]}, dpi=10)
+    (item,) = by_default.result["content"]
+    assert "inline_base64" not in item
+    assert item["artifact"]["uri"].startswith("grenslan://")
+    inline = await render(handler, uri, selection={"pages": [1]}, dpi=10, delivery="inline")
+    (shown,) = inline.result["content"]
+    assert base64.b64decode(shown["inline_base64"]).startswith(b"\x89PNG")
