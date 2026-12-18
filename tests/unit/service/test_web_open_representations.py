@@ -190,6 +190,7 @@ async def test_the_original_representation_is_untouched(tmp_path: Path, worker: 
     assert worker.calls == []
 
 
+@pytest.mark.gate("A-G03")
 async def test_a_cache_hit_derives_for_its_caller_and_keeps_only_the_original(tmp_path: Path, worker: Worker) -> None:
     async with opener(tmp_path, cached=True) as handler:
         first = await opened(handler, representation="text")

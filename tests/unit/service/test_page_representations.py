@@ -46,6 +46,7 @@ def material(derived: Derived | Issue) -> dict[str, object]:
     return {item["name"]: item["value"] for item in derived.structured["processing"]["material_configuration"]}
 
 
+@pytest.mark.gate("A-G03")
 async def test_a_page_is_derived_once(harness: Harness, worker: PdfWorker) -> None:
     service = Derivations(harness.store, await pdf_providers())
     original = await pdf_original(harness)
@@ -59,6 +60,7 @@ async def test_a_page_is_derived_once(harness: Harness, worker: PdfWorker) -> No
     assert first.document.page == 4
 
 
+@pytest.mark.gate("A-G03")
 async def test_pages_are_stored_apart(harness: Harness, worker: PdfWorker) -> None:
     service = Derivations(harness.store, await pdf_providers())
     original = await pdf_original(harness)
@@ -82,6 +84,7 @@ async def test_only_missing_pages_are_asked_for(harness: Harness, worker: PdfWor
     assert [answer.document.page for answer in answers if isinstance(answer, Derived)] == [4, 5, 6]
 
 
+@pytest.mark.gate("A-G03")
 async def test_another_contexts_page_is_not_reused(harness: Harness, worker: PdfWorker) -> None:
     service = Derivations(harness.store, await pdf_providers())
     mine = await pdf_original(harness)
@@ -95,6 +98,7 @@ async def test_another_contexts_page_is_not_reused(harness: Harness, worker: Pdf
     assert refused.code is IssueCode.NOT_FOUND
 
 
+@pytest.mark.gate("A-G03")
 async def test_methods_are_stored_apart(harness: Harness, worker: PdfWorker) -> None:
     service = Derivations(harness.store, await pdf_providers(ocr=True))
     original = await pdf_original(harness)

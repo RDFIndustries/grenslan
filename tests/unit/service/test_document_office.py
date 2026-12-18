@@ -230,6 +230,7 @@ async def test_xlsx_token_for_a_released_sheet_is_refused(harness: Harness, monk
     assert codes(refused) == ["invalid_request"]
 
 
+@pytest.mark.gate("A-G03")
 async def test_xlsx_sheet_is_derived_once_and_reused(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     t, uri, worker = await office_setup(harness, monkeypatch, "xlsx", xlsx_rich())
     await call(t.read, "document_read", artifact_uri=uri)

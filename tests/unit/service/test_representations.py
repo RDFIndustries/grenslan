@@ -150,6 +150,7 @@ async def test_first_use_publishes_structured_and_text(harness: Harness, worker:
     assert worker.calls[0]["body"] == PAGE
 
 
+@pytest.mark.gate("A-G03")
 async def test_later_use_reuses_without_calling_the_provider(harness: Harness, worker: Worker) -> None:
     service = await derivations(harness)
     page = await original(harness)
@@ -186,6 +187,7 @@ async def test_a_derived_id_resolves_to_its_original(harness: Harness, worker: W
     assert len(worker.calls) == 1
 
 
+@pytest.mark.gate("A-G03")
 async def test_concurrent_first_uses_publish_once(harness: Harness, worker: Worker) -> None:
     service = await derivations(harness)
     page = await original(harness)
@@ -312,6 +314,7 @@ async def test_a_parent_released_during_derivation_publishes_nothing(harness: Ha
     assert harness.store._live == {}
 
 
+@pytest.mark.gate("A-G03")
 async def test_another_owner_is_not_found(harness: Harness, worker: Worker) -> None:
     service = await derivations(harness)
     page = await original(harness)

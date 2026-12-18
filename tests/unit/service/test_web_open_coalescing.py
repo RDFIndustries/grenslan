@@ -16,7 +16,7 @@ from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.execution import CancelReason
 
-pytestmark = pytest.mark.gate("R-G18")
+pytestmark = [pytest.mark.gate("R-G18"), pytest.mark.gate("A-G03")]
 
 
 def call(request_id: str, context: InvocationContext = RENDERER, **arguments: Any) -> Invocation:

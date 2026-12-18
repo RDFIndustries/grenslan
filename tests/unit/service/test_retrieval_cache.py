@@ -10,7 +10,7 @@ import pytest
 from grenslan.search.cursors import Owner
 from grenslan.service.retrieval_cache import CacheEntry, CacheKey, Flight, RetrievalCache, sharing_scope
 
-pytestmark = pytest.mark.gate("R-G18")
+pytestmark = [pytest.mark.gate("R-G18"), pytest.mark.gate("A-G03")]
 
 OWNER: Owner = ("app", "user", "agent", "instance")
 

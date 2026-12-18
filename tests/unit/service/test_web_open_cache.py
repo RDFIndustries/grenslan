@@ -36,7 +36,7 @@ from grenslan.service.browser_sessions import RENDERED_TEXT_CUT
 from grenslan.service.context import InvocationContext
 from grenslan.service.dispatch import Invocation
 
-pytestmark = pytest.mark.gate("R-G18")
+pytestmark = [pytest.mark.gate("R-G18"), pytest.mark.gate("A-G03")]
 
 NO_COPY = "no retained copy of this page is available"
 

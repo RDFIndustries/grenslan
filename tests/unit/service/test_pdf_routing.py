@@ -246,6 +246,7 @@ async def test_layout_is_tried_again_after_ten_minutes(
     assert texts(again) == ["Layout heading 2", "Layout body 2"]
 
 
+@pytest.mark.gate("A-G03")
 async def test_both_results_keep_resolving(harness: Harness, monkeypatch: pytest.MonkeyPatch, layout: Layout) -> None:
     tools, uri = await setup(harness, monkeypatch)
     layout.failures = {2: "limit"}

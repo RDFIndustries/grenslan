@@ -386,6 +386,8 @@ retrieval:
 
 [RETRIEVAL-VALIDATION.md](RETRIEVAL-VALIDATION.md) §23 and §24 record the behavior and its known limitations.
 
+**Reuse of derived results.** Representations made from a caller's original are kept for that caller and reused instead of being made again. This covers parsed text and structure, PDF pages, sheets, `document_render` images, `document_media` images, `image_transform` images and the frames `image_ocr` recognized. Reuse is per owner, which means the exact application, user, agent and instance; nothing derived is shared with another owner, even under `retrieval.cache_sharing` and even when that owner holds the same bytes through a shared `web_open` answer. A result is reused only for a request with the same inputs (pages, region, dpi, format, media selection, transform arguments, frames, OCR languages) served by the same provider instance under the same processing record. It ends with its artifact: once released, expired or revoked, it is made again on the next request. Identical concurrent requests of one owner make one result. A request waits for an identical one no longer than its own `execution.timeout_ms`, then answers a retryable `timeout`. `image_ocr` keeps each frame it recognized completely as a `structured` artifact of the image's original, which counts against the application's artifact share like any other derived artifact; when the store is full, the text is still answered and nothing is kept. Like the retrieval cache, reuse is held in memory and lost on restart.
+
 ## 7d. Bundled SearXNG: contact value and engine availability
 
 These settings are in the provider file (PROVIDER_CONTRACT.md PC-013, Revision 18).
