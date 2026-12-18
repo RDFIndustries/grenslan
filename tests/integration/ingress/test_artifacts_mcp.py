@@ -529,3 +529,54 @@ async def test_release_during_hashing_still_returns_the_verified_bytes(
     assert isinstance(item, TextResourceContents)
     assert item.text.encode("utf-8") == MARKDOWN
     assert later == (INVALID_PARAMS, "resource not found", {"uri": uri})
+
+
+@pytest.mark.gate("A-G02")
+async def test_references_from_before_a_restart_are_not_found(tmp_path: Path) -> None:
+    service = deployment(tmp_path)
+    unknown = "grenslan://artifacts/art_" + "A" * 43
+    async with service.running():
+        uri = await publish(service, "owner", MARKDOWN, "text/markdown")
+        before = stored_file(MARKDOWN)
+        async with mcp(service, "owner") as client:
+            (item,) = (await client.read_resource(uri, cache_mode="bypass")).contents
+            assert isinstance(item, TextResourceContents)
+    assert not before.exists()
+    async with service.running():
+        after = not_found_answer(await read_error(service, "owner", uri), uri)
+        missing = not_found_answer(await read_error(service, "owner", unknown), unknown)
+        async with mcp(service, "owner") as client:
+            earlier = await client.call_tool("artifact_get", {"artifact_uri": uri})
+            never = await client.call_tool("artifact_get", {"artifact_uri": unknown})
+    assert after[:2] == missing[:2]
+    for answer in (earlier, never):
+        assert answer.is_error is True
+        assert answer.structured_content is not None
+        assert [issue["code"] for issue in answer.structured_content["issues"]] == ["not_found"]
+    assert str(earlier.structured_content["issues"]) == str(never.structured_content["issues"])
+    assert MARKDOWN.decode() not in str(earlier.structured_content)
+
+
+@pytest.mark.gate("A-G02")
+async def test_revocation_of_the_reader_during_a_resource_read_returns_no_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = "resource text that a revoked reader never receives"
+    held = hold_measure(monkeypatch)
+    service = deployment(tmp_path)
+    twin = credential("app-x", name="twin")
+    async with service.running():
+        await reload_credentials(service, {**CREDENTIALS, "twin": twin}, "twin")
+        uri = await publish(service, "owner", text.encode(), "text/plain")
+        reading = asyncio.create_task(read_error(service, "owner", uri))
+        await until(held.measuring.is_set)
+        # The reader's credential is revoked; the twin keeps the artifact reachable, so it is not deleted.
+        await reload_credentials(service, {"twin": twin}, "twin")
+        held.resume.set()
+        error = await asyncio.wait_for(reading, 10)
+        async with mcp(service, "twin") as client:
+            (item,) = (await client.read_resource(uri, cache_mode="bypass")).contents
+    assert text not in str(error.data)
+    assert error.code == INVALID_REQUEST
+    assert isinstance(item, TextResourceContents)
+    assert item.text == text

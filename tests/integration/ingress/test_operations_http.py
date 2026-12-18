@@ -138,3 +138,33 @@ async def test_revoked_credential_operation_reads_as_not_found_for_its_replaceme
         answer = await post(http, "ops-x2", "operation_status", {"operation_id": operation_id})
         assert answer.status_code == 404
         gate.set()
+
+
+@pytest.mark.gate("A-G02")
+async def test_an_operation_from_before_a_restart_is_not_found_never_completed(material: TlsMaterial) -> None:
+    gate = asyncio.Event()
+    async with (
+        running_server(material, gate=gate, operations=True, extra_credentials=CALLERS) as server,
+        client(material, server.base_url) as http,
+    ):
+        accepted = await post(http, "ops-x", "web_search", {"query": "q", "execution": {"mode": "async"}})
+        operation_id = accepted.json()["operation"]["operation_id"]
+        await asyncio.wait_for(server.handler.started.wait(), 5)
+    # The service stops with the operation still running, then starts again.
+    async with (
+        running_server(material, operations=True, extra_credentials=CALLERS) as server,
+        client(material, server.base_url) as http,
+    ):
+        answers = {}
+        for tool in ("operation_status", "operation_results"):
+            earlier = await post(http, "ops-x", tool, {"operation_id": operation_id})
+            unknown = await post(http, "ops-x", tool, {"operation_id": "op_" + "Z" * 43})
+            answers[tool] = (
+                earlier.status_code,
+                earlier.json()["issues"],
+                unknown.status_code,
+                unknown.json()["issues"],
+            )
+    for earlier_status, earlier_issues, unknown_status, unknown_issues in answers.values():
+        assert (earlier_status, earlier_issues) == (unknown_status, unknown_issues)
+        assert [issue["code"] for issue in earlier_issues] == ["not_found"]
