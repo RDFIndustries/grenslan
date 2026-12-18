@@ -551,6 +551,19 @@ SVG is drawn by MuPDF, which does not apply stylesheets: a `<style>` element or 
 
 The image instance's `max_pixels` also bounds each transform's output and each SVG drawing, and its `max_memory_bytes` bounds the worker that decodes and encodes them: a transform holds the source frame and the output together. Measured, 1 GiB draws an SVG at about 50 million pixels and 2 GiB at 100 million (DOCUMENTS-VALIDATION.md §2d); a worker short of memory refuses the call with `resource_limit`, and the original stays deliverable. Animated and multi-frame images are transformed one frame at a time; only that frame is decoded.
 
+## 7j. Worker profiles at a glance
+
+Every parser, renderer and recognizer runs in a confined worker: no network, a private read-only root, its own user, PID and mount namespaces, memory and CPU limits from the instance's `limits`, 1 MiB `/tmp` and `/dev/shm`, and no dumpable memory. Nothing is parsed in the service process. A host that cannot confine a worker makes its provider `unavailable`.
+
+| Profile | Used by | Lifetime | Memory that works (instance `max_memory_bytes`) |
+|---|---|---|---|
+| Parser worker | `native-text`, `pdf`, `image`, `office`; upload detection; the service's re-check of worker-made images | one process per request | 512 MiB for text and Office; 1 GiB for PDF and for images up to 50,000,000 pixels, 2 GiB to 100,000,000 |
+| OCR | `tesseract`, inside the parser worker (tesserocr in process; language data read-only from `/usr/share/tesseract-ocr`) | one process per request | 1 GiB |
+| Layout, CPU | `pdf-layout` with `device: cpu`: a template loads the models once and forks a child per call, which lowers its own limits | template for the service's life; child per call | about 3 GiB |
+| Layout, GPU | `pdf-layout` with `device` other than `cpu`: one worker converts one call at a time and is replaced after each | one process per call | about 3 GiB, and about 6 GB of GPU memory |
+
+Numeric libraries run on one thread in every worker (`OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`), so their buffers do not grow with the host's cores. Keep the sum of `max_concurrency × max_memory_bytes` over the content and OCR instances, plus the layout templates, within the container's memory.
+
 ## 8. Commands
 
 **D6.**

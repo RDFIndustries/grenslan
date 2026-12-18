@@ -2,6 +2,8 @@
 
 Validation record for document processing (PRP-004): the format matrix, the processor preflight, worker measurements and the checks run. Authority: PRP-004 §4 and §5; AD-380–389, AD-403, AD-419–420, AD-437; PC-039–047, PC-050; TC-024–029, TC-052; T-400, T-418.
 
+The milestone's summary, open limitations and what PRP-005 can build on are in [`DOCUMENTS-HANDOFF.md`](DOCUMENTS-HANDOFF.md).
+
 ## 1. Format matrix
 
 What each format offers, per sub-capability, and which provider offers it. `supported` means a registered implementation declares it today; `planned (Dnn)` names the PRP-004 deliverable that adds it; `n/a` means the sub-capability has no meaning for the format. `tests/unit/extraction/test_format_matrix.py` checks the inspect, read, find and tables columns against the implementations' declarations.
