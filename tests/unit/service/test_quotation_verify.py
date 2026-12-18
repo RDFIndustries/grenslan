@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import time
-
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -235,8 +234,10 @@ async def test_deadline_mid_document_is_inconclusive(harness: Harness, monkeypat
         invocation_for(CITER_A, "quotation_verify", **arguments), deadline=time.monotonic() + 0.6
     )
     outcome = await handler(invocation)
-    assert outcome.result["finding"] == "inconclusive"
-    coverage = outcome.result["coverage"]
+    result = outcome.result
+    assert result is not None
+    assert result["finding"] == "inconclusive"
+    coverage = result["coverage"]
     assert coverage["complete"] is False
     assert page_numbers(coverage["inspected"]) == set(range(1, 9))
     assert set(range(9, 21)) <= page_numbers(coverage["omitted"])
