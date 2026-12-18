@@ -80,6 +80,7 @@ async def test_render_lowers_dpi_to_fit_the_pixel_bound(harness: Harness, monkey
 
 @pytest.mark.gate("D-G03")
 @pytest.mark.gate("D-G03")
+@pytest.mark.gate("D-G07")
 async def test_a_region_renders_only_that_region(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     worker = PdfWorker(3)
     handler, uri = await setup(harness, monkeypatch, worker)

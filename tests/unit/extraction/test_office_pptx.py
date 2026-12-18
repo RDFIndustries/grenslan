@@ -19,6 +19,7 @@ def _blocks(reply: dict[str, object]) -> list[dict[str, object]]:
     return reply["blocks"]  # type: ignore[return-value]
 
 
+@pytest.mark.gate("D-G04")
 def test_slide_title_then_objects_in_shape_order() -> None:
     first = [(block["kind"], block["text"]) for block in _blocks(_read(pptx_rich())) if block["slide"] == 1]
     assert first == [

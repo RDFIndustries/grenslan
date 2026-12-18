@@ -24,26 +24,174 @@ timeout_seconds = 21600
 title = "Every adopted format and its supported and unsupported sub-capabilities enumerated and reported by capabilities_get and document_open"
 t_refs = ["T-400"]
 
+[[D-G02.negative]]
+test = "tests/unit/extraction/test_format_matrix.py::test_format_matrix_matches_the_declarations"
+asserts = "every format's unsupported cells in the matrix are exactly the capabilities no registered provider declares for it"
+
+[[D-G02.negative]]
+test = "tests/unit/extraction/test_family_providers.py::test_another_familys_format_is_unsupported"
+asserts = "content of another family's format is unsupported_capability and is never processed"
+
+[[D-G02.negative]]
+test = "tests/unit/extraction/test_binary_inspection.py::test_other_zip_is_unsupported"
+asserts = "a ZIP that is not an Office package is unsupported, not read as one"
+
+[[D-G02.negative]]
+test = "tests/unit/service/test_pdf_routing.py::test_capabilities_report_layout_unavailable_without_models"
+asserts = "without its models, layout is reported unavailable rather than enabled"
+
 [D-G03]
 title = "Native, scanned, mixed, multicolumn and tabular PDFs: page locators, region rendering, OCR, symbol and cell fidelity or marked uncertainty"
 t_refs = ["T-405", "T-406"]
+
+[[D-G03.negative]]
+test = "tests/unit/extraction/test_reconcile.py::test_unmapped_characters_are_never_exact"
+asserts = "a character with no Unicode mapping is never reported as exact text"
+
+[[D-G03.negative]]
+test = "tests/integration/extraction/test_pdf_layout.py::test_layout_keeps_the_pdfs_own_characters"
+asserts = "U+2212 minus, superscripts, Ω, ± and µ keep the PDF's own characters where Docling substitutes"
+
+[[D-G03.negative]]
+test = "tests/unit/service/test_pdf_ocr_routing.py::test_without_ocr_a_scanned_page_reports_its_text_unread"
+asserts = "without an OCR provider a scanned page's image text is reported unread, never invented or claimed complete"
+
+[[D-G03.negative]]
+test = "tests/unit/service/test_pdf_routing.py::test_without_tesseract_an_empty_scanned_page_is_not_complete"
+asserts = "a scanned page layout found nothing on is not complete without Tesseract"
 
 [D-G04]
 title = "Image discovery through processing keeps media type and origin; Office structure, formulas, cached values and slide objects match fixtures"
 t_refs = ["T-407", "T-408"]
 
+[[D-G04.negative]]
+test = "tests/unit/service/test_image_chain.py::test_an_image_keeps_its_media_type_and_origin_from_url_to_ocr"
+asserts = "an image captured from a URL keeps image/png and its web origin through opening, inspection, a crop and OCR; the crop names its parent"
+
+[[D-G04.negative]]
+test = "tests/unit/service/test_image_open_inspect.py::test_cross_context_is_not_found"
+asserts = "another context's image is not found"
+
+[[D-G04.negative]]
+test = "tests/unit/search/test_image_search.py::test_no_thumbnail_artifact_is_claimed_and_nothing_is_fetched"
+asserts = "image search claims no thumbnail artifact and fetches nothing"
+
+[[D-G04.negative]]
+test = "tests/unit/extraction/test_office_xlsx.py::test_a_formula_without_a_stored_value_invents_none"
+asserts = "a formula the file stores no value for has no value and no type"
+
+[[D-G04.negative]]
+test = "tests/unit/extraction/test_office_xlsx.py::test_literal_text_starting_with_equals_has_no_formula"
+asserts = "literal text starting with '=' is given no formula"
+
 [D-G05]
 title = "Active content inert, external access denied, expansion, memory and time bounded, partial output labeled, for binary formats and again for the text formats"
 t_refs = ["T-409", "T-410"]
+
+[[D-G05.negative]]
+test = "tests/integration/extraction/test_office_through_the_worker.py::test_a_document_type_declaration_is_refused"
+asserts = "an Office XML part declaring a document type is refused in the confined worker before any library reads it"
+
+[[D-G05.negative]]
+test = "tests/integration/extraction/test_office_through_the_worker.py::test_an_external_workbook_link_is_never_followed"
+asserts = "an external workbook link is counted and never followed"
+
+[[D-G05.negative]]
+test = "tests/integration/extraction/test_office_through_the_worker.py::test_a_zip_bomb_by_ratio_is_refused"
+asserts = "a ZIP expanding past max_expansion_bytes is a limit, refused before parsing"
+
+[[D-G05.negative]]
+test = "tests/integration/extraction/test_office_through_the_worker.py::test_a_wide_sheet_past_the_output_bound_is_read_partially"
+asserts = "a sheet past the output bound is partial, naming the last row read"
+
+[[D-G05.negative]]
+test = "tests/integration/extraction/test_images_through_the_worker.py::test_an_entity_bomb_is_unsupported"
+asserts = "an SVG declaring entities is unsupported, never expanded"
+
+[[D-G05.negative]]
+test = "tests/unit/extraction/test_pdf_parse.py::test_an_object_loop_or_bomb_ends_in_a_limit"
+asserts = "a PDF object loop or bomb ends in a limit"
+
+[[D-G05.negative]]
+test = "tests/integration/extraction/test_formats_through_the_worker.py::test_entity_declarations_are_refused_in_the_worker"
+asserts = "a text-format document declaring entities is refused in the worker"
+
+[[D-G05.negative]]
+test = "tests/integration/extraction/test_parser_worker.py::test_memory_blow_up_is_contained"
+asserts = "a memory blow-up in the worker ends that request with a resource limit"
 
 [D-G06]
 title = "An authorized upload processed offline and labeled supplied; arbitrary host paths and cross-context URIs refused; searches progress under a large document workload"
 t_refs = ["T-418", "T-442"]
 
+[[D-G06.negative]]
+test = "tests/unit/service/test_document_open.py::test_a_host_path_is_refused"
+asserts = "a host path is refused as input"
+
+[[D-G06.negative]]
+test = "tests/unit/service/test_document_open.py::test_another_contexts_upload_is_not_found"
+asserts = "another context's upload is not found by document_open"
+
+[[D-G06.negative]]
+test = "tests/integration/ingress/test_uploads_http.py::test_without_upload_permission_is_403"
+asserts = "a credential without the upload permission is refused 403 and nothing is kept"
+
+[[D-G06.negative]]
+test = "tests/unit/service/test_uploads.py::test_ingest_publishes_only_after_detection"
+asserts = "an upload is published only after detection completes"
+
+[[D-G06.negative]]
+test = "tests/unit/service/test_pdf_routing.py::test_searches_progress_under_a_pdf_workload"
+asserts = "layout and OCR reads are heavy and never take the slots kept for searches"
+
 [D-G07]
 title = "Selective page and region work measured; originals preserved after complex failures; suitable outputs for image-capable and text-oriented clients"
 t_refs = ["T-455", "T-456", "T-488"]
 
+[[D-G07.negative]]
+test = "tests/unit/service/test_document_pdf.py::test_the_original_is_delivered_when_parsing_fails"
+asserts = "a PDF whose parse fails is still delivered unchanged as the original"
+
+[[D-G07.negative]]
+test = "tests/unit/service/test_document_office.py::test_the_original_is_delivered_when_an_office_parse_fails"
+asserts = "an Office file whose parse fails is still delivered unchanged as the original"
+
+[[D-G07.negative]]
+test = "tests/unit/service/test_document_pdf.py::test_reading_pages_reads_only_those_pages"
+asserts = "reading selected pages parses no other page"
+
+[[D-G07.negative]]
+test = "tests/unit/service/test_document_render.py::test_a_render_is_a_reference_unless_inline_is_asked"
+asserts = "a render carries no image bytes unless inline delivery is asked for"
+
 [D-G08]
 title = "Inside each worker profile: no network, files, secrets or sockets; a crash, hang or memory blow-up ends one request with an explicit issue while others complete; malformed worker replies refused"
 t_refs = ["T-409", "T-410"]
+
+[[D-G08.negative]]
+test = "tests/integration/extraction/test_parser_worker.py::test_worker_has_no_network"
+asserts = "the parser worker cannot connect over TCP or to a service Unix socket"
+
+[[D-G08.negative]]
+test = "tests/integration/extraction/test_parser_worker.py::test_worker_sees_no_service_files_or_sockets"
+asserts = "the parser worker sees no service files, secrets or sockets"
+
+[[D-G08.negative]]
+test = "tests/integration/extraction/test_parser_worker.py::test_a_crash_or_hang_ends_only_its_own_request"
+asserts = "a crash or hang ends only its own request"
+
+[[D-G08.negative]]
+test = "tests/integration/extraction/test_parser_worker.py::test_malformed_reply_is_a_protocol_failure"
+asserts = "a malformed worker reply is refused as a protocol failure"
+
+[[D-G08.negative]]
+test = "tests/integration/extraction/test_ocr_through_the_worker.py::test_the_ocr_worker_has_no_host_files"
+asserts = "the OCR worker reads only the system's language data and no other host file"
+
+[[D-G08.negative]]
+test = "tests/unit/extraction/test_layout_pool.py::test_a_layout_child_has_no_network_files_or_sockets"
+asserts = "a layout child cannot connect out and sees no service files, secrets or sockets"
+
+[[D-G08.negative]]
+test = "tests/unit/extraction/test_layout_pool.py::test_a_child_memory_blowup_fails_one_request"
+asserts = "a layout child's memory blow-up fails only its own request"

@@ -99,6 +99,7 @@ async def test_released_source_is_not_found_and_nothing_published(
     assert len(harness.store._live) == live
 
 
+@pytest.mark.gate("D-G07")
 async def test_inline_delivery_fits_or_falls_back(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     handler = await transformer(harness, monkeypatch)
     uri = await image_original(harness, fx.png("RGB", (64, 32)), "image/png")

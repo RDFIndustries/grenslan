@@ -29,12 +29,14 @@ def test_workbook_facts_list_sheets_hidden_names_and_tables() -> None:
     assert facts["tables"] == [{"name": "Items", "sheet": "Sales", "cells": "A1:B3"}]
 
 
+@pytest.mark.gate("D-G04")
 def test_a_cell_keeps_its_formula_and_stored_value() -> None:
     cell = _cells(_read(xlsx_rich(), "Sales"))["B4"]
     assert (cell["formula"], cell["text"], cell["cached"], cell["value_type"]) == ("=SUM(B2:B3)", "5.5", True, "number")
     assert cell["sheet"] == "Sales"
 
 
+@pytest.mark.gate("D-G04")
 def test_a_formula_without_a_stored_value_invents_none() -> None:
     cell = _cells(_read(xlsx_rich(), "Sales"))["B5"]
     assert (cell["formula"], cell["text"], cell["cached"]) == ("=B4*2", "", False)
@@ -60,6 +62,7 @@ def test_dates_are_iso_and_errors_are_typed() -> None:
     assert (cells["C3"]["text"], cells["C3"]["value_type"]) == ("#DIV/0!", "error")
 
 
+@pytest.mark.gate("D-G04")
 def test_merges_become_the_tables_merges() -> None:
     reply = _read(xlsx_rich(), "Sales")
     tables: list[dict[str, object]] = reply["tables"]  # type: ignore[assignment]
@@ -139,6 +142,7 @@ def test_a_number_past_the_float_range_is_not_a_number() -> None:
     assert cell["value_type"] != "number"
 
 
+@pytest.mark.gate("D-G04")
 def test_literal_text_starting_with_equals_has_no_formula() -> None:
     data = '<row r="1"><c r="A1" t="inlineStr"><is><t>==== Totals</t></is></c></row>'
     cell = _cells(_read(_raw_sheet(data), "Raw"))["A1"]
@@ -153,6 +157,7 @@ def test_a_data_table_formula_keeps_its_stored_value_and_no_object_text() -> Non
     assert "object at" not in str(cell.get("formula", ""))
 
 
+@pytest.mark.gate("D-G04")
 def test_a_text_formula_with_no_stored_value_invents_none() -> None:
     data = '<row r="1"><c r="A1" t="str"><f>B1</f></c><c r="B1" t="str"><f>C1</f><v></v></c></row>'
     cells = _cells(_read(_raw_sheet(data, dimension="A1:B1"), "Raw"))

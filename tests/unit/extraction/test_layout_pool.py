@@ -130,6 +130,7 @@ async def test_a_child_memory_blowup_fails_one_request(models: str) -> None:
         await target.close()
 
 
+@pytest.mark.gate("D-G08")
 async def test_a_crashed_child_fails_one_request(models: str) -> None:
     target = pool(models)
     try:
@@ -153,6 +154,7 @@ async def test_a_crashed_template_is_restarted(models: str) -> None:
         await target.close()
 
 
+@pytest.mark.gate("D-G08")
 async def test_concurrent_requests_fork_separate_children(models: str) -> None:
     target = pool(models)
     try:
