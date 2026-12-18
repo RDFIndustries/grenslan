@@ -3,7 +3,9 @@ caller names, original or derived (D-G03, PC-046, PC-047)."""
 
 from __future__ import annotations
 
+import asyncio
 import io
+import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -154,3 +156,39 @@ async def test_recognized_frames_refuses_an_unknown_provider(
     )
     assert isinstance(found, Issue)
     assert found.code == code
+
+
+@pytest.mark.gate("A-G02")
+async def test_a_transform_canceled_while_its_processor_runs_leaves_no_staging_or_bytes(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    made = await derivations(harness, monkeypatch)
+    original = id_of(await upload(harness, fx.png("RGB", (100, 50)), media_type="image/png"))
+    used = harness.budget.used
+    temporary = tmp_path / "temporary"
+    temporary.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temporary))
+    called = asyncio.Event()
+
+    async def held(*args: Any, **kwargs: Any) -> Any:
+        called.set()
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(families, "run_extraction", held)
+    task = asyncio.create_task(
+        made.transformed(
+            invocation_for(APP_A, "image_transform"),
+            original,
+            "png",
+            lambda resource: pc.TransformRequest(resource, "convert", format="webp"),
+            timeout=60,
+        )
+    )
+    await asyncio.wait_for(called.wait(), 10)
+    assert any(path.name.startswith("grenslan-staging") for path in temporary.iterdir())
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert [path for path in temporary.iterdir() if path.name.startswith("grenslan-staging")] == []
+    assert harness.budget.used == used
+    assert list(harness.store._live) == [original]
