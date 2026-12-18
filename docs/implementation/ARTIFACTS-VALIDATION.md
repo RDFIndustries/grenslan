@@ -40,3 +40,47 @@ Branch `prp005-a02`, Python 3.15.2. Commits `52b4038` to `ffaba2d`. The browser 
 - The render size-bound variants (`max_width`, `max_height`) are shown to derive again, but not to differ in output, because the stand-in PDF worker ignores size bounds.
 - T-437's public-indexing clause has no path to test: Grenslan publishes no index.
 - Reuse and the retrieval cache are in memory and lost on restart.
+
+## 2. Citations, quotation verification and source verification (A03, gate A-G04)
+
+Criteria: T-413, T-414, T-415, T-416. Scope: PRP-005 A03. Contract: TC-038, TC-039, TC-040, TC-041, TC-055.
+
+### 2.1 What was added
+
+- **`citation_get`** (`service/evidence_tools.py`, `service/citations.py`, `service/locating.py`). It resolves a `citation_id`, or makes a citation for a locator in text Grenslan already holds, without calling a processor. Citations are scoped to their owner, made once per artifact and locator, and kept in memory: at most 4096 per artifact and 65,536 in all. A citation's identity and availability are read from the artifact store on every resolve. The excerpt is returned only while the artifact is `available`. An ended artifact's citation reports `expired`, `corrupt` or `unavailable` (released included) while the store remembers the artifact, and is then forgotten. Another owner's ID, a forgotten ID and an unknown ID give the same answer. A locator that names a page, sheet or frame other than the cited text's is refused.
+- **Citations on matches.** `web_find`, `document_find` and `quotation_verify` add a citation to each match when the caller may use `citation_get`.
+- **`quotation_verify`** (`service/quotation_tool.py`, `service/quotations.py`). It checks the stored representation of a web page or document, each selected PDF page and workbook sheet, or each recognized image frame.
+  - Matching is exact, or after `whitespace`, `line_breaks` and `unicode_nfc` normalization, which the answer reports.
+  - An occurrence may run across blocks and across consecutive PDF pages, but never across text left out of the scope (hidden slides or sheets, unselected pages or frames). It never starts or ends inside the separator between blocks.
+  - Every selected page, sheet and frame is read within the caller's time. Anything not read in time is listed as omitted, and the finding is then `inconclusive`.
+  - `mismatch` is answered only after the whole scope was read and all of it is certain. OCR text makes the finding `inconclusive` both when the quotation is found and when it is not.
+  - At most 256 occurrences are reported; more add a `resource_limit` issue. Matching runs in a worker thread, and citations are created only for the matches returned.
+- **`source_verify`.**
+  - `integrity` re-hashes retained bytes against the recorded digest or a supplied one, and marks changed bytes `corrupt`.
+  - `fresh` acquires the source live with `fresh_independent`, bypassing the retrieval cache and any identical acquisition in flight.
+  - `compare` does the same over the reference capture's route and compares the originals' SHA-256, using the reference's recorded digest once its bytes have ended. `include_differences` lists every changed block with its locator, and reports removed blocks as issues.
+  - The limitation notes say that neither mode shows authenticity, truth or which observation is correct.
+- **Capabilities.** `source_verify.fresh`, `source_verify.compare`, `source_verify.integrity` and `quotation_verify.normalized` are reported with their tools. All 33 public tools are implemented.
+
+### 2.2 Results
+
+Branch `prp005-a03`, Python 3.15.2. The checks ran on the working tree at `2b7fe8f` plus the review fixes committed with this record.
+
+| Check | Command | Environment | Outcome |
+|---|---|---|---|
+| Repository check (lint, types, suite) | `scripts/check.sh -q` | host, WSL2, no browser runtime | 6558 passed, 412 skipped (browser runtime not installed, slow tests, absent alternative browsers and seccomp variants), exit 0, 19 min 10 s |
+| Slow tests | `uv run --locked --extra layout pytest --run-slow -m slow -q` | host | 88 passed, 2 skipped (browser runtime not installed), exit 0, 4 min 30 s |
+| Evidence tools over HTTPS | `uv run --locked --extra layout pytest tests/integration/ingress/test_evidence_tools_http.py -q` (also in the repository check) | host, real confined parser worker | 5 passed: find → `citation_get` → `quotation_verify` over REST and MCP; a citation after `artifact_release`; `source_verify` integrity over MCP; no public tool reported unsupported |
+
+The unit evidence is in `tests/unit/service/test_citations.py`, `test_citation_get.py`, `test_locating.py`, `test_quotations.py`, `test_quotation_verify.py`, `test_source_verify.py`, `test_artifact_evidence.py` and `test_capabilities.py::test_verification_modes_are_reported`, all marked `A-G04`.
+
+### 2.3 Limitations
+
+- `source_verify` `fresh` and `compare` are shown with the fixture retrieval and browser providers (`test_web_open_handler.Rig`). The end-to-end run against the outbound fixture server in the browser test image belongs to the milestone gate run.
+- The contract has no informational issue code, so qualifications of a comparison are reported with existing codes, each making the status `partial`:
+  - `artifact_expired` or `artifact_unavailable` when the reference's bytes have ended;
+  - `conflict` when the final URL differs;
+  - `not_found` for each run of reference blocks no longer present;
+  - `unsupported_capability` when the bytes changed but the extracted text is the same (checked only with `include_differences`, since the new observation's text is extracted only then).
+- An image frame's `character_range` counts across the frame's blocks joined by the representation separator.
+- Citations, like artifacts, live in memory and are lost on restart.
