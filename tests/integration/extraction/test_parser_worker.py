@@ -25,7 +25,7 @@ from grenslan.extraction.replies import Block, Document, Reply
 from grenslan.extraction.worker import ExtractionFailed, ExtractionUnavailable, WorkerLimits, run_extraction
 from grenslan.workers.confine import NAMESPACE_UNAVAILABLE
 
-pytestmark = pytest.mark.gate("E-G08")
+pytestmark = pytest.mark.gate("E-G08", "D-G08")  # the parse, detect and check operations share this worker
 
 SUPPORT = Path(__file__).resolve().parents[2] / "support"
 PAGES = Path(__file__).resolve().parents[2] / "unit" / "extraction" / "pages"
@@ -149,12 +149,14 @@ async def test_worker_sees_no_service_files_or_sockets(outside: Path) -> None:
     assert facts.metadata["title"] == "[]"
 
 
+@pytest.mark.gate("D-G05")
 async def test_crash_is_reported() -> None:
     with pytest.raises(ExtractionFailed) as raised:
         await run("crash")
     assert raised.value.code == "crashed"
 
 
+@pytest.mark.gate("D-G05")
 async def test_hang_times_out() -> None:
     started = time.monotonic()
     with pytest.raises(ExtractionFailed) as raised:
@@ -164,6 +166,7 @@ async def test_hang_times_out() -> None:
     assert hosts_running() == []
 
 
+@pytest.mark.gate("D-G05")
 async def test_a_crash_or_hang_ends_only_its_own_request() -> None:
     golden = (PAGES / "golden-article.html").read_bytes()
     crash, hang, normal = await asyncio.gather(
@@ -188,6 +191,7 @@ def _with(**changes: int) -> WorkerLimits:
 
 
 @pytest.mark.slow
+@pytest.mark.gate("D-G05")
 async def test_spin_hits_the_cpu_limit() -> None:
     with pytest.raises(ExtractionFailed) as raised:
         await run("spin", limits=_with(cpu_seconds=1), seconds=20)
@@ -195,6 +199,7 @@ async def test_spin_hits_the_cpu_limit() -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.gate("D-G05")
 async def test_memory_blow_up_is_contained() -> None:
     """The host allocates until the data-segment limit refuses it; the worker dies, the service does not."""
     with pytest.raises(ExtractionFailed) as raised:
@@ -203,6 +208,7 @@ async def test_memory_blow_up_is_contained() -> None:
     assert hosts_running() == []
 
 
+@pytest.mark.gate("D-G05")
 async def test_flood_is_a_resource_limit() -> None:
     with pytest.raises(ExtractionFailed) as raised:
         await run("flood", limits=_with(output_bytes=4096), flood_bytes=1 << 20)
@@ -210,6 +216,7 @@ async def test_flood_is_a_resource_limit() -> None:
     assert hosts_running() == []
 
 
+@pytest.mark.gate("D-G05")
 async def test_output_then_hang_times_out() -> None:
     with pytest.raises(ExtractionFailed) as raised:
         await run("partial_hang", seconds=2)
@@ -229,6 +236,7 @@ async def test_cancellation_leaves_no_process() -> None:
     assert hosts_running() == []
 
 
+@pytest.mark.gate("D-G05")
 async def test_good_extraction_completes_beside_a_hanging_one() -> None:
     golden = (PAGES / "golden-article.html").read_bytes()
     hanging, good = await asyncio.gather(run("hang", seconds=4), run(None, golden), return_exceptions=True)
@@ -236,6 +244,7 @@ async def test_good_extraction_completes_beside_a_hanging_one() -> None:
     assert isinstance(good, Document)
 
 
+@pytest.mark.gate("D-G05")
 async def test_oversize_input_is_refused_before_starting() -> None:
     with pytest.raises(ExtractionFailed) as raised:
         await run(None, b"x" * 2048, limits=_with(input_bytes=1024))
@@ -285,7 +294,6 @@ async def test_the_worker_temporary_directories_are_small() -> None:
     assert result.metadata["title"] == "OSError OSError"
 
 
-@pytest.mark.gate("D-G08")
 async def test_a_worker_cannot_read_another_workers_memory() -> None:
     """A non-dumpable worker's memory is closed to every process of its own user, whatever the host's Yama setting."""
     guarded = await run("sibling", undumpable=True)
@@ -297,7 +305,6 @@ async def test_a_worker_cannot_read_another_workers_memory() -> None:
     assert exposed.metadata["title"] == "readable"
 
 
-@pytest.mark.gate("D-G08")
 async def test_a_program_the_worker_executes_is_dumpable_again() -> None:
     """The flag does not survive ``execve``: a program run on content needs its own confinement, not the flag."""
     result = await run("exec_dumpable")
@@ -305,14 +312,12 @@ async def test_a_program_the_worker_executes_is_dumpable_again() -> None:
     assert result.metadata["title"] == "1"
 
 
-@pytest.mark.gate("D-G08")
 async def test_make_undumpable_clears_the_flag_in_the_worker() -> None:
     result = await run("dumpable")
     assert isinstance(result, Document)
     assert result.metadata["title"] == "0"
 
 
-@pytest.mark.gate("D-G08")
 @pytest.mark.skipif(not Path("/usr/bin/tesseract").exists(), reason="Tesseract is not installed on this host")
 async def test_tesseract_in_the_worker_has_no_network() -> None:
     result = await run("tesseract")
@@ -322,7 +327,6 @@ async def test_tesseract_in_the_worker_has_no_network() -> None:
     assert network == "OSError"
 
 
-@pytest.mark.gate("D-G08")
 async def test_temp_bytes_bounds_the_worker_tmpfs() -> None:
     result = await run("tmp_size", limits=dataclasses.replace(LIMITS, temp_bytes=4 << 20))
     assert isinstance(result, Document)

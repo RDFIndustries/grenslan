@@ -25,7 +25,7 @@ from fixture_providers import FixtureSet, fixture_config
 from independent_client import IndependentClient
 from service_fixtures import service_data
 
-pytestmark = [pytest.mark.integration, pytest.mark.gate("D-G03")]
+pytestmark = [pytest.mark.integration, pytest.mark.gate("D-G04")]
 
 REGISTRY = ToolRegistry.load()
 TOKEN = "image-tools-test-token-" + "a" * 32

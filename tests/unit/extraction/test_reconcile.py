@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from typing import cast
 
+import pytest
+
 from grenslan.extraction.reconcile import characters, differs
+
+pytestmark = pytest.mark.gate("D-G03")
 
 
 def row(text: str, x: float = 100.0, y: float = 100.0, width: float = 6.0) -> list[tuple[str, tuple[float, ...]]]:

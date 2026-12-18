@@ -163,6 +163,7 @@ def codes(outcome: Any) -> list[str]:
     return [issue.code.value for issue in outcome.issues]
 
 
+@pytest.mark.gate("D-G03")
 async def test_auto_prefers_layout(harness: Harness, monkeypatch: pytest.MonkeyPatch, layout: Layout) -> None:
     tools, uri = await setup(harness, monkeypatch)
     outcome = await tools.pages(uri, [1, 2])
@@ -282,6 +283,7 @@ async def test_with_tesseract_layout_recognizes_in_its_languages(
     assert layout.languages == [("eng", "deu")]
 
 
+@pytest.mark.gate("D-G03")
 async def test_recognized_text_in_a_layout_page_says_so_item_by_item(
     harness: Harness, monkeypatch: pytest.MonkeyPatch, layout: Layout
 ) -> None:
@@ -306,6 +308,7 @@ async def test_an_unavailable_layout_worker_is_tried_again_next_call(
     assert texts(second) == ["Layout heading 1", "Layout body 1"]
 
 
+@pytest.mark.gate("D-G03")
 async def test_a_scanned_page_layout_found_nothing_on_is_recognized(
     harness: Harness, monkeypatch: pytest.MonkeyPatch, layout: Layout
 ) -> None:
@@ -317,6 +320,7 @@ async def test_a_scanned_page_layout_found_nothing_on_is_recognized(
     assert [call["pages"] for call in tools.worker.calls if call.get("operation") == "ocr"] == [[2]]
 
 
+@pytest.mark.gate("D-G03")
 async def test_without_tesseract_an_empty_scanned_page_is_not_complete(
     harness: Harness, monkeypatch: pytest.MonkeyPatch, layout: Layout
 ) -> None:

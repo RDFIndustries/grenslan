@@ -161,6 +161,7 @@ async def test_a_section_reads_its_outline_pages(harness: Harness, monkeypatch: 
     assert unknown.result["content"] == []
 
 
+@pytest.mark.gate("D-G03")
 async def test_find_reports_page_locators(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     t, uri = await setup(harness, monkeypatch, PdfWorker())
     outcome = await call(t.find, "document_find", artifact_uri=uri, query="ohm", selection={"pages": [1, 2]})
@@ -171,6 +172,7 @@ async def test_find_reports_page_locators(harness: Harness, monkeypatch: pytest.
     assert matches[0]["context_before"].endswith("names ")
 
 
+@pytest.mark.gate("D-G03")
 async def test_tables_of_a_page_carry_cell_regions(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     t, uri = await setup(harness, monkeypatch, PdfWorker(tables=frozenset({2})))
     outcome = await call(t.tables, "document_tables", artifact_uri=uri, selection={"pages": [1, 2]})

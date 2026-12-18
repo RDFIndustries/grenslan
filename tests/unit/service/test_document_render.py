@@ -79,6 +79,7 @@ async def test_render_lowers_dpi_to_fit_the_pixel_bound(harness: Harness, monkey
 
 
 @pytest.mark.gate("D-G03")
+@pytest.mark.gate("D-G03")
 async def test_a_region_renders_only_that_region(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     worker = PdfWorker(3)
     handler, uri = await setup(harness, monkeypatch, worker)
@@ -104,6 +105,7 @@ async def test_a_region_renders_only_that_region(harness: Harness, monkeypatch: 
     assert asked[2] == [0.0, 0.0, 144.0, 72.0]
 
 
+@pytest.mark.gate("D-G03")
 async def test_a_render_names_its_parent_page_region_and_dpi(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     handler, uri = await setup(harness, monkeypatch, PdfWorker(3))
     outcome = await render(handler, uri, selection={"pages": [1, 3]}, dpi=72, format="jpeg")

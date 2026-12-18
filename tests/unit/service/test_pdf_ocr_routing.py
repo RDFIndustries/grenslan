@@ -79,6 +79,7 @@ def recognized(outcome: Any) -> str:
     return " ".join(item["text"] for item in outcome.result["content"] if item["processing"]["kind"] == "ocr")
 
 
+@pytest.mark.gate("D-G03")
 async def test_the_ocr_method_recognizes_a_scanned_page(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     read = await reader(harness, monkeypatch, tesseract=True)
     uri = await upload(harness, scanned(), label="scan.pdf", media_type="application/pdf")
@@ -90,6 +91,7 @@ async def test_the_ocr_method_recognizes_a_scanned_page(harness: Harness, monkey
     assert item.get("uncertain") is True
 
 
+@pytest.mark.gate("D-G03")
 async def test_auto_recognizes_a_scanned_page_without_layout(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     read = await reader(harness, monkeypatch, tesseract=True)
     uri = await upload(harness, mixed(), label="mixed.pdf", media_type="application/pdf")
@@ -114,6 +116,7 @@ async def test_ocr_provider_names_the_instance(harness: Harness, monkeypatch: py
     assert [issue.code.value for issue in unknown.issues] == ["unsupported_capability"]
 
 
+@pytest.mark.gate("D-G03")
 async def test_without_ocr_a_scanned_page_reports_its_text_unread(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -128,6 +131,7 @@ async def test_without_ocr_a_scanned_page_reports_its_text_unread(
     assert [issue.code.value for issue in explicit.issues] == ["unsupported_capability"]
 
 
+@pytest.mark.gate("D-G03")
 async def test_auto_keeps_a_mixed_pages_native_text(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     read = await reader(harness, monkeypatch, tesseract=True)
     uri = await upload(harness, mixed_kind(), label="figure.pdf", media_type="application/pdf")

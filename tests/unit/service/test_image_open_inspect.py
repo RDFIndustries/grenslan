@@ -80,6 +80,7 @@ def statuses(result: dict[str, Any]) -> dict[str, str]:
     return {item["name"]: item["status"] for item in result["capabilities"]}
 
 
+@pytest.mark.gate("D-G04")
 async def test_open_by_artifact_and_url(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     uri = await image_original(harness, fx.png("RGB", (64, 32)), "image/png", label="chart.png")
     handler = await opener(harness, monkeypatch, _WebOpen(uri.rsplit("/", 1)[1]))
@@ -106,6 +107,7 @@ async def test_open_non_image_points_to_document_open(harness: Harness, monkeypa
     assert issue.message == "The content is pdf, not an image; document_open processes it."
 
 
+@pytest.mark.gate("D-G04")
 async def test_open_derived_image_reports_named_artifact_and_root_capture(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -120,6 +122,7 @@ async def test_open_derived_image_reports_named_artifact_and_root_capture(
     assert result["metadata"]["description"] == "16\N{MULTIPLICATION SIGN}8 px, 1 frame, rgb"
 
 
+@pytest.mark.gate("D-G04")
 async def test_cross_context_is_not_found(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     handler = await opener(harness, monkeypatch)
     inspect = await inspector(harness, monkeypatch)

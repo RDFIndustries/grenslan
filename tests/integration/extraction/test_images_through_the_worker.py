@@ -22,7 +22,7 @@ from grenslan.extraction.replies import Document, HostFailure, Inspected, Transf
 from grenslan.extraction.worker import ExtractionFailed, WorkerLimits, run_extraction
 from grenslan.workers.confine import NAMESPACE_UNAVAILABLE
 
-pytestmark = [pytest.mark.slow, pytest.mark.gate("D-G03")]
+pytestmark = [pytest.mark.slow, pytest.mark.gate("D-G04")]
 
 LIMITS = WorkerLimits(
     memory_bytes=1 << 30,
@@ -125,6 +125,7 @@ async def test_a_styled_svg_converts_and_says_its_styles_were_not_applied() -> N
     assert inspected.svg["styled"] is True
 
 
+@pytest.mark.gate("D-G05")
 async def test_an_entity_bomb_is_unsupported() -> None:
     laughs = (
         '<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;">]>'
@@ -135,6 +136,7 @@ async def test_an_entity_bomb_is_unsupported() -> None:
     assert found.code == "unsupported"
 
 
+@pytest.mark.gate("D-G05")
 async def test_use_fan_out_is_refused_quickly() -> None:
     groups = "".join(
         f'<g id="g{level}">' + "".join(f'<use xlink:href="#g{level - 1}"/>' for _ in range(10)) + "</g>"
@@ -149,6 +151,7 @@ async def test_use_fan_out_is_refused_quickly() -> None:
     assert time.monotonic() - started < 5
 
 
+@pytest.mark.gate("D-G05")
 async def test_a_huge_svg_is_scaled_within_max_pixels() -> None:
     svg = f'<svg {NS} width="1000000" height="1000000"><rect width="10" height="10"/></svg>'
     found = await transformed(svg.encode(), "image/svg+xml", operation="convert", format="png")
@@ -172,6 +175,7 @@ async def test_image_ocr_reads_a_drawn_png() -> None:
     assert {block.page for block in found.blocks} == {1}
 
 
+@pytest.mark.gate("D-G05")
 async def test_a_pathological_transform_ends_within_its_deadline() -> None:
     body = fx.encode(Image.effect_noise((6000, 6000), 64).convert("RGB"), "PNG")
     tight = WorkerLimits(

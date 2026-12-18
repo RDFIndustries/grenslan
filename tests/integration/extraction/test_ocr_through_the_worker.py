@@ -62,6 +62,7 @@ async def recognized(tessdata: Path) -> object:
     )
 
 
+@pytest.mark.gate("D-G03")
 async def test_a_scanned_page_is_recognized_in_the_confined_worker() -> None:
     assert TESSDATA is not None
     found = await recognized(TESSDATA)

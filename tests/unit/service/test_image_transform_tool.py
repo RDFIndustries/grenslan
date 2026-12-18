@@ -51,6 +51,7 @@ def id_of(uri: str) -> str:
     return uri.rsplit("/", 1)[1]
 
 
+@pytest.mark.gate("D-G04")
 async def test_crop_of_upload_is_derived_of_the_root(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     handler = await transformer(harness, monkeypatch)
     uri = await image_original(harness, fx.png("RGB", (64, 32)), "image/png")
@@ -65,6 +66,7 @@ async def test_crop_of_upload_is_derived_of_the_root(harness: Harness, monkeypat
     assert Image.open(io.BytesIO(await bytes_of(harness, artifact["artifact_id"]))).size == (16, 8)
 
 
+@pytest.mark.gate("D-G04")
 async def test_crop_of_a_render_names_the_render(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     handler = await transformer(harness, monkeypatch)
     root = await image_original(harness, fx.png("RGB", (64, 32)), "image/png")
@@ -126,6 +128,7 @@ async def test_styled_svg_convert_is_partial(harness: Harness, monkeypatch: pyte
     assert outcome.result["artifact"]["media_type"] == "image/png"
 
 
+@pytest.mark.gate("D-G04")
 async def test_original_is_unchanged(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     handler = await transformer(harness, monkeypatch)
     body = fx.jpeg_with_exif(orientation=6, gps=(45.5, -122.6))

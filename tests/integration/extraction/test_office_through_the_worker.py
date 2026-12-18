@@ -21,7 +21,7 @@ from grenslan.extraction.replies import Document, HostFailure, Inspected, Media
 from grenslan.extraction.worker import ExtractionFailed, WorkerLimits, run_extraction
 from grenslan.workers.confine import NAMESPACE_UNAVAILABLE
 
-pytestmark = [pytest.mark.slow, pytest.mark.gate("D-G03")]
+pytestmark = [pytest.mark.slow, pytest.mark.gate("D-G04")]
 
 LIMITS = WorkerLimits(
     memory_bytes=1 << 30,
@@ -101,6 +101,7 @@ async def test_a_pptx_is_read_by_slide_and_object() -> None:
     assert any(block.hidden and block.slide == 2 for block in document.blocks)
 
 
+@pytest.mark.gate("D-G05")
 async def test_inspection_lists_structure_and_inert_content() -> None:
     found = await worker(fx.office_with_inert_content(), "inspect")
     assert isinstance(found, Inspected), found
@@ -110,11 +111,13 @@ async def test_inspection_lists_structure_and_inert_content() -> None:
     assert found.office["inert"]["external_links"] == 1  # type: ignore[index]
 
 
+@pytest.mark.gate("D-G05")
 async def test_a_macro_enabled_document_is_read_without_running_anything() -> None:
     document = await parsed(fx.docm_file())
     assert document.format == "docx"
 
 
+@pytest.mark.gate("D-G05")
 async def test_images_are_extracted_and_linked_ones_only_listed() -> None:
     found = await worker(fx.docx_with_images(), "media", start=0, media_types=[])
     assert isinstance(found, Media), found
@@ -123,22 +126,26 @@ async def test_images_are_extracted_and_linked_ones_only_listed() -> None:
     assert found.external == ("https://example.invalid/x.png",)
 
 
+@pytest.mark.gate("D-G05")
 async def test_an_external_workbook_link_is_never_followed() -> None:
     document = await parsed(fx.with_external_link(fx.xlsx_file()), sheet="Sheet 1")
     assert document.format == "xlsx"
 
 
 @pytest.mark.parametrize("part", ["word/document.xml", "customXml/item1.xml"])
+@pytest.mark.gate("D-G05")
 async def test_a_document_type_declaration_is_refused(part: str) -> None:
     assert (await refused(fx.with_doctype(fx.docx_rich(), part))).code == "unsupported"
 
 
 @pytest.mark.parametrize("operation", ["inspect", "media"])
+@pytest.mark.gate("D-G05")
 async def test_a_document_type_declaration_is_refused_before_inspection_and_media(operation: str) -> None:
     found = await refused(fx.with_doctype(fx.pptx_rich(), "ppt/presentation.xml"), operation, start=0, media_types=[])
     assert found.code == "unsupported"
 
 
+@pytest.mark.gate("D-G05")
 async def test_a_zip_bomb_by_ratio_is_refused() -> None:
     limits = dataclasses.replace(LIMITS, expansion_bytes=4 << 20)
     found = await worker(fx.zip_bomb_docx(expanded_bytes=32 << 20), limits=limits)
@@ -146,6 +153,7 @@ async def test_a_zip_bomb_by_ratio_is_refused() -> None:
     assert found.code == "limit"
 
 
+@pytest.mark.gate("D-G05")
 async def test_too_many_entries_are_refused() -> None:
     limits = dataclasses.replace(LIMITS, items=200)
     found = await worker(fx.zip_bomb_docx(entries=400), limits=limits)
@@ -153,6 +161,7 @@ async def test_too_many_entries_are_refused() -> None:
     assert found.code == "limit"
 
 
+@pytest.mark.gate("D-G05")
 async def test_tables_nested_past_the_recursion_bound_are_refused() -> None:
     limits = dataclasses.replace(LIMITS, recursion=8)
     found = await worker(fx.docx_nested_tables(12), limits=limits)
@@ -160,6 +169,7 @@ async def test_tables_nested_past_the_recursion_bound_are_refused() -> None:
     assert found.code == "limit"
 
 
+@pytest.mark.gate("D-G05")
 async def test_groups_nested_past_the_recursion_bound_are_refused() -> None:
     limits = dataclasses.replace(LIMITS, recursion=8)
     found = await worker(fx.pptx_nested_groups(12), limits=limits)
@@ -167,6 +177,7 @@ async def test_groups_nested_past_the_recursion_bound_are_refused() -> None:
     assert found.code == "limit"
 
 
+@pytest.mark.gate("D-G05")
 async def test_a_wide_sheet_past_the_output_bound_is_read_partially() -> None:
     limits = dataclasses.replace(LIMITS, output_bytes=200_000)
     document = await parsed(fx.xlsx_wide(2000, 30), limits=limits, sheet="Wide")
@@ -174,6 +185,7 @@ async def test_a_wide_sheet_past_the_output_bound_is_read_partially() -> None:
     assert any("read through row" in note for note in document.notes)
 
 
+@pytest.mark.gate("D-G05")
 async def test_a_squeezed_worker_ends_within_its_deadline() -> None:
     limits = dataclasses.replace(LIMITS, cpu_seconds=1, memory_bytes=256 << 20)
     started = time.monotonic()
@@ -187,6 +199,7 @@ async def test_a_squeezed_worker_ends_within_its_deadline() -> None:
 
 
 @pytest.mark.parametrize("operation", ["inspect", "parse"])
+@pytest.mark.gate("D-G05")
 async def test_a_workbook_is_read_within_a_512_mib_worker(operation: str) -> None:
     limits = dataclasses.replace(LIMITS, memory_bytes=512 << 20)
     found = await worker(fx.xlsx_rich(), operation, limits=limits, sheet="Sales")

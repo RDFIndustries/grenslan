@@ -116,6 +116,7 @@ async def test_json_served_as_html_is_detected() -> None:
     ],
     ids=["pdf as html", "png", "bad json", "bad xml", "undecodable text"],
 )
+@pytest.mark.gate("D-G05")
 async def test_unsupported_and_malformed_content_is_explicit(body: bytes, media_type: str, code: str) -> None:
     result = await extract(body, media_type)
     assert isinstance(result, HostFailure)
@@ -124,6 +125,7 @@ async def test_unsupported_and_malformed_content_is_explicit(body: bytes, media_
 
 @pytest.mark.gate("E-G08")
 @pytest.mark.parametrize("name", ["laughs.xml", "external-entity.xml"])
+@pytest.mark.gate("D-G05")
 async def test_entity_declarations_are_refused_in_the_worker(name: str) -> None:
     result = await extract((PAGES / name).read_bytes(), "application/xml")
     assert isinstance(result, HostFailure)
@@ -136,6 +138,7 @@ async def test_entity_declarations_are_refused_in_the_worker(name: str) -> None:
     [(b"[" * 5000 + b"]" * 5000, "application/json"), (b"<a>" * 5000 + b"</a>" * 5000, "application/xml")],
     ids=["json", "xml"],
 )
+@pytest.mark.gate("D-G05")
 async def test_deep_nesting_is_a_limit(body: bytes, media_type: str) -> None:
     result = await extract(body, media_type)
     assert isinstance(result, HostFailure)
@@ -143,12 +146,14 @@ async def test_deep_nesting_is_a_limit(body: bytes, media_type: str) -> None:
 
 
 @pytest.mark.gate("E-G08")
+@pytest.mark.gate("D-G05")
 async def test_deep_markdown_is_truncated_not_lost_silently() -> None:
     found = await document(b">" * 5000 + b" deep\n\nafter\n", "text/markdown")
     assert found.truncated
 
 
 @pytest.mark.gate("E-G08")
+@pytest.mark.gate("D-G05")
 async def test_a_huge_csv_field_stays_within_the_output_limit() -> None:
     found = await document(b"a,b\n1," + b"x" * 3_000_000 + b"\n", "text/csv")
     assert found.truncated
@@ -156,6 +161,7 @@ async def test_a_huge_csv_field_stays_within_the_output_limit() -> None:
 
 
 @pytest.mark.gate("E-G08")
+@pytest.mark.gate("D-G05")
 async def test_text_larger_than_the_output_limit_is_cut_at_a_block() -> None:
     found = await document(b"A paragraph of text.\n\n" * 200_000, "text/plain")
     assert found.truncated

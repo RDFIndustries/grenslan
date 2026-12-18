@@ -49,6 +49,7 @@ def local(envelope: dict[str, Any], name: str) -> dict[str, Any]:
     return dict(found)
 
 
+@pytest.mark.gate("D-G04")
 async def test_image_records_carry_discovery_properties_only() -> None:
     item = img(
         1,
@@ -86,6 +87,7 @@ async def test_image_records_carry_discovery_properties_only() -> None:
     assert search.calls["alpha"].requests[0].category == "images"
 
 
+@pytest.mark.gate("D-G04")
 async def test_no_thumbnail_artifact_is_claimed_and_nothing_is_fetched() -> None:
     search = await images(
         {"alpha": FixtureBehavior(results=(img(1, "a", thumbnail_url="https://cdn.test/t.jpg"),), categories=IMAGES)}
@@ -139,6 +141,7 @@ async def test_results_without_any_usable_url_are_dropped() -> None:
 
 
 @pytest.mark.gate("F-G08")
+@pytest.mark.gate("D-G04")
 async def test_the_same_image_from_two_providers_is_merged_by_image_url() -> None:
     alpha = FixtureBehavior(results=(img(1, "a"), img(2, "b")), categories=IMAGES)
     beta = FixtureBehavior(results=(img(1, "a", source_page_url="https://elsewhere.test/a"),), categories=IMAGES)
