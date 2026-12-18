@@ -1,10 +1,14 @@
 # Documents handoff (PRP-004)
 
-This is the handoff for the documents milestone (PRP-004 §9). It summarizes what was built, how it was validated, what remains open and what the next milestone needs. The details are in [`DOCUMENTS-VALIDATION.md`](DOCUMENTS-VALIDATION.md); configuration is in [`SERVICE-CONFIGURATION.md`](SERVICE-CONFIGURATION.md) §7e to §7j; dependencies and their licenses are in [`DEPENDENCIES.md`](DEPENDENCIES.md); the status of every architecture acceptance criterion is in [`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md).
+This is the handoff for the documents milestone (PRP-004 §9). It summarizes what was built, how it was validated, what remains open and what the next milestone needs. The details are in [`DOCUMENTS-VALIDATION.md`](DOCUMENTS-VALIDATION.md); the executed gate evidence is in [`evidence/DOCUMENTS-GATES-2026-12-18.md`](evidence/DOCUMENTS-GATES-2026-12-18.md); configuration is in [`SERVICE-CONFIGURATION.md`](SERVICE-CONFIGURATION.md) §7e to §7j; dependencies and their licenses are in [`DEPENDENCIES.md`](DEPENDENCIES.md); the status of every architecture acceptance criterion is in [`ACCEPTANCE-STATUS.md`](ACCEPTANCE-STATUS.md).
 
 ## 1. Outcome
 
-**Gate status: not yet run.** The documents gate run (`scripts/gate-evidence.sh --milestone documents --require-demonstrated`) has not been executed on this commit; no documents criterion is marked verified. Nothing is released.
+The documents milestone gate is demonstrated. On 2026-12-18, `scripts/gate-evidence.sh --milestone documents --require-demonstrated` ran on commit `d97c82e` with a clean tree. D-G01 to D-G08 passed, including D-G01's full rerun of the extraction gates, the retrieval gates with their browser runs and the foundation gates ([`evidence/DOCUMENTS-GATES-2026-12-18.md`](evidence/DOCUMENTS-GATES-2026-12-18.md); DOCUMENTS-VALIDATION §6). `scripts/check.sh --run-slow` on the same commit passed 6,437 tests and skipped 318, the browser tests, which run in the browser image under D-G01. No test failed.
+
+PRP-004 owns twelve acceptance criteria, and all twelve are now verified: T-400, T-405 to T-410, T-418, T-442, T-455, T-456 and T-488. T-425, which PRP-002 owns, is verified as well: its only remaining portion was the parser workers. ACCEPTANCE-STATUS.md now counts 49 verified, 79 partial and 13 unverified, of 141.
+
+Nothing is released.
 
 ## 2. Changes by work package
 
@@ -15,7 +19,7 @@ This is the handoff for the documents milestone (PRP-004 §9). It summarizes wha
 | D03 | PDF reading, finding, tables, rendering and images by page and region; `tesseract` OCR; `pdf-layout` (Docling in a confined fork server, the PDF's own characters); uncertainty on the wire (Tool Contract revision 22) | §2a to §2c |
 | D04 | `image_open`, `image_inspect`, `image_transform` and `image_ocr` for PNG, JPEG, WebP, TIFF, GIF and SVG; metadata kept on transforms; SVG behind a linear pre-scan | §2d |
 | D05 | DOCX, XLSX (sheet by sheet) and PPTX reading, finding, tables and images with python-docx, openpyxl and python-pptx; a pre-scan refusing DTDs and non-UTF encodings in every XML part; hidden content left out unless named | §3a |
-| D06 | The documents milestone in the gate tooling (`tests/documents-gates.toml`), the gates' missing evidence, this handoff | — |
+| D06 | The documents milestone in the gate tooling (`tests/documents-gates.toml`), the gates' missing evidence, the gate run, this handoff | §6 |
 
 ## 3. Enabled tools and providers
 

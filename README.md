@@ -38,7 +38,7 @@ The second milestone (PRP-002, retrieval) is implemented and handed off for revi
 
 The third milestone (PRP-003, extraction) is implemented and its gates pass ([`EXTRACTION-HANDOFF.md`](docs/implementation/EXTRACTION-HANDOFF.md)). It adds `web_read`, `web_find` and `web_links`, which read, search and list the links of a retrieved page in HTML, XHTML, plain text, Markdown, JSON, XML, CSV and TSV, parsed in a confined worker with no network access.
 
-The fourth milestone (PRP-004, documents, images and OCR) is implemented; its gate run is pending ([`DOCUMENTS-HANDOFF.md`](docs/implementation/DOCUMENTS-HANDOFF.md)). It adds:
+The fourth milestone (PRP-004, documents, images and OCR) is implemented and its gates pass ([`DOCUMENTS-HANDOFF.md`](docs/implementation/DOCUMENTS-HANDOFF.md)). It adds:
 
 - uploads over REST, owned by the context that uploaded them;
 - `document_open`, `document_inspect`, `document_read`, `document_find` and `document_tables` for the text formats, PDF, DOCX, XLSX and PPTX, `document_render` for PDF pages and regions, and `document_media` for the images in PDF and Office files;

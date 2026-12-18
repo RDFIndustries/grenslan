@@ -243,3 +243,22 @@ Run 2026-12-17 on the same host, branch `prp004-d05` (DOCX, XLSX and PPTX readin
 | `scripts/check.sh --run-slow` (lint, format, types, then every test) | 6424 passed, 318 skipped, 0 failed, in 21 min 57 s |
 
 Every skip is a browser test (`tests/integration/browser`) needing a browser runtime this host does not have; none is a document test. The Office tests ran in the confined parser worker (§3a). The run followed a whole-branch review, whose findings on hostile and unusual Office files (UTF-32 parts, non-finite numbers, wrong sheet dimensions, hidden content in images and tables, long sheet names, shapes without geometry) were each fixed with a test that failed first.
+
+## 6. Documents milestone gate run
+
+`scripts/gate-evidence.sh --milestone documents --require-demonstrated` ran on commit `d97c82e` with a clean tree, from 01:03 to 02:54 UTC on 2026-12-18, on the WSL2 x86-64 host (Linux 6.18, Python 3.15.2). The milestone gate is demonstrated: [`evidence/DOCUMENTS-GATES-2026-12-18.md`](evidence/DOCUMENTS-GATES-2026-12-18.md).
+
+| Gate | Outcome | Tests passed | Criteria |
+|---|---|---|---|
+| D-G01 | PASS | nested run | PRP-003 regressions: the extraction gates ([`EXTRACTION-GATES-2026-12-18.md`](evidence/EXTRACTION-GATES-2026-12-18.md), 8 of 8), the retrieval gates with their browser runs ([`RETRIEVAL-GATES-2026-12-18.md`](evidence/RETRIEVAL-GATES-2026-12-18.md), 25 of 25) and the foundation gates ([`FOUNDATION-GATES-2026-12-18.md`](evidence/FOUNDATION-GATES-2026-12-18.md), 20 of 20) |
+| D-G02 | PASS | 108 | T-400 |
+| D-G03 | PASS | 32 | T-405, T-406 |
+| D-G04 | PASS | 70 | T-407, T-408 |
+| D-G05 | PASS | 77 | T-409, T-410 |
+| D-G06 | PASS | 105 | T-418, T-442 |
+| D-G07 | PASS | 9 | T-455, T-456, T-488 |
+| D-G08 | PASS | 35 | T-409, T-410 |
+
+The pytest gates ran with the `layout` extra, so the layout tests ran against the pinned Docling models rather than skipping; no test in the run skipped or failed. Each gate's negative assertions, listed in `tests/documents-gates.toml`, ran and passed. T-442 is shown at the service's admission: a search is admitted from the light reserve while heavy PDF reads hold and queue for the heavy slots (`test_searches_progress_under_a_pdf_workload`), not by an end-to-end load test.
+
+`scripts/check.sh --run-slow` on the same commit passed 6,437 tests and skipped 318, the browser tests, which ran in the browser image under D-G01's nested retrieval run.
