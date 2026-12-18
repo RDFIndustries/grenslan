@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 from collections.abc import AsyncIterator
@@ -9,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from artifact_support import OTHER_USER, Harness, make_harness
+from artifact_support import APP_A, OTHER_USER, Harness, make_harness
 from document_support import Detector, call, core, provider_data, upload
 from pdf_support import PdfWorker, checking
 from PIL import Image
@@ -194,3 +195,102 @@ async def test_a_render_is_a_reference_unless_inline_is_asked(
     inline = await render(handler, uri, selection={"pages": [1]}, dpi=10, delivery="inline")
     (shown,) = inline.result["content"]
     assert base64.b64decode(shown["inline_base64"]).startswith(b"\x89PNG")
+
+
+def handler_reuse(handler: DocumentRenderHandler) -> Any:
+    return handler._derivations.reuse
+
+
+def renders(worker: PdfWorker) -> int:
+    return sum(1 for entry in worker.calls if entry.get("operation") == "render")
+
+
+def ids(outcome: Any) -> list[str]:
+    return [str(artifact["artifact_id"]) for artifact in outcome.result["artifacts"]]
+
+
+@pytest.mark.gate("A-G03")
+async def test_the_same_render_is_reused_without_the_provider(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = PdfWorker(3)
+    handler, uri = await setup(harness, monkeypatch, worker)
+    first = await render(handler, uri, selection={"pages": [1, 2]}, dpi=72)
+    second = await render(handler, uri, selection={"pages": [2, 1]}, dpi=72)
+    assert renders(worker) == 1
+    assert ids(second) == ids(first)
+    assert second.result["content"] == first.result["content"]
+    inline = await render(handler, uri, selection={"pages": [1, 2]}, dpi=72, delivery="inline")
+    assert renders(worker) == 1
+    assert base64.b64decode(inline.result["content"][0]["inline_base64"]).startswith(b"\x89PNG")
+
+
+@pytest.mark.gate("A-G03")
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"selection": {"pages": [2]}},
+        {
+            "selection": {
+                "pages": [1],
+                "region": {"coordinate_space": "points", "x": 0, "y": 0, "width": 50, "height": 50},
+            }
+        },
+        {"dpi": 100},
+        {"format": "jpeg"},
+        {"max_width": 40},
+    ],
+)
+async def test_a_render_differing_in_page_region_dpi_or_format_derives_again(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, changed: dict[str, Any]
+) -> None:
+    worker = PdfWorker(3)
+    handler, uri = await setup(harness, monkeypatch, worker)
+    first = await render(handler, uri, selection={"pages": [1]}, dpi=72)
+    second = await render(handler, uri, **{"selection": {"pages": [1]}, "dpi": 72, **changed})
+    assert renders(worker) == 2
+    assert set(ids(first)).isdisjoint(ids(second))
+    if "max_width" not in changed:
+        # The stand-in worker does not lower the dpi for a size bound, so only the other inputs show in the record.
+        assert material(second.result["content"][0]) != material(first.result["content"][0])
+
+
+@pytest.mark.gate("A-G02")
+@pytest.mark.gate("A-G03")
+async def test_a_released_render_is_rendered_again(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = PdfWorker(3)
+    handler, uri = await setup(harness, monkeypatch, worker)
+    first = await render(handler, uri, selection={"pages": [1, 2]}, dpi=72)
+    harness.store.release(APP_A, ids(first)[1])
+    second = await render(handler, uri, selection={"pages": [1, 2]}, dpi=72)
+    assert renders(worker) == 2
+    assert ids(first)[1] not in ids(second)
+    async with harness.store.deliver(APP_A, ids(second)[1]) as delivery:
+        assert (await delivery.read_all()).startswith(b"\x89PNG")
+
+
+@pytest.mark.gate("A-G03")
+async def test_concurrent_identical_renders_render_once(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = PdfWorker(3)
+    handler, uri = await setup(harness, monkeypatch, worker)
+    one, two = await asyncio.gather(
+        render(handler, uri, selection={"pages": [1]}, dpi=72), render(handler, uri, selection={"pages": [1]}, dpi=72)
+    )
+    assert renders(worker) == 1
+    assert ids(one) == ids(two)
+    assert handler_reuse(handler)._locks == {}
+
+
+@pytest.mark.gate("A-G03")
+async def test_another_owner_renders_its_own(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = PdfWorker(3)
+    handler, uri = await setup(harness, monkeypatch, worker)
+    mine = await render(handler, uri, selection={"pages": [1]}, dpi=72)
+    theirs_uri = await upload(
+        harness, b"%PDF-1.7 stand-in", label="report.pdf", context=OTHER_USER, media_type="application/pdf"
+    )
+    theirs = await call(
+        handler, "document_render", OTHER_USER, artifact_uri=theirs_uri, selection={"pages": [1]}, dpi=72
+    )
+    assert renders(worker) == 2
+    assert set(ids(mine)).isdisjoint(ids(theirs))

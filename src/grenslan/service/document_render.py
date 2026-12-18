@@ -25,6 +25,8 @@ from typing import Any
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.extraction.protocol import MAX_ATTACHMENTS
 from grenslan.providers import contract as pc
+from grenslan.search.cursors import owner_of
+from grenslan.service.derived_reuse import STILL_DERIVING, Found, ReuseKey, request_key
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.documents import NOTHING_FITS, Inspection, failed, locator_wire, output_size
 from grenslan.service.recheck import recheck
@@ -135,32 +137,85 @@ class DocumentRenderer:
         if isinstance(groups, Issue):
             return failed(groups)
         format = str(arguments.get("format", "png"))
-        images: list[DerivedImage] = []
-        for region, group in groups.items():
-            selected = pc.Selection(pages=tuple(group), region=pc.Region("points", *region) if region else None)
+        inputs = {
+            "groups": [[region, group] for region, group in groups.items()],
+            "dpi": dpi,
+            "format": format,
+            "max_width": arguments.get("max_width"),
+            "max_height": arguments.get("max_height"),
+        }
+        key = ReuseKey(owner_of(invocation.context), original_id, "render", provider, request_key(inputs))
+        reuse = self._derivations.reuse
+        async with reuse.serialized(key, timeout) as held:
+            if not held:
+                return failed(STILL_DERIVING)
+            found = reuse.find(invocation.context, key)
+            if found is not None:
+                return await self._reused(invocation, capture, found, omitted, issues, limit)
+            images: list[DerivedImage] = []
+            for region, group in groups.items():
+                selected = pc.Selection(pages=tuple(group), region=pc.Region("points", *region) if region else None)
 
-            def request(content: pc.ContentRequest, selected: pc.Selection = selected) -> pc.RenderRequest:
-                return pc.RenderRequest(
-                    content=replace(content, selection=selected),
-                    format=format,  # type: ignore[arg-type]
-                    dpi=dpi,
-                    max_width=arguments.get("max_width"),
-                    max_height=arguments.get("max_height"),
+                def request(content: pc.ContentRequest, selected: pc.Selection = selected) -> pc.RenderRequest:
+                    return pc.RenderRequest(
+                        content=replace(content, selection=selected),
+                        format=format,  # type: ignore[arg-type]
+                        dpi=dpi,
+                        max_width=arguments.get("max_width"),
+                        max_height=arguments.get("max_height"),
+                    )
+
+                made = await self._derivations.images(
+                    invocation, original_id, "content.render", request, timeout=timeout
                 )
+                if isinstance(made, Issue):
+                    return failed(made)
+                images.extend(made.images)
+            checked = await recheck(
+                images,
+                memory_bytes=int(instance["max_memory_bytes"]),
+                cpu_seconds=max(1, math.ceil(int(instance["max_cpu_ms"]) / 1000)),
+                max_pixels=int(instance["max_pixels"]),
+                deadline_monotonic=time.monotonic() + self._core.timeout(invocation),
+                cancellation=invocation.cancellation,
+            )
+            return await self._answer(invocation, original_id, capture, checked, omitted, issues, limit, key)
 
-            made = await self._derivations.images(invocation, original_id, "content.render", request, timeout=timeout)
-            if isinstance(made, Issue):
-                return failed(made)
-            images.extend(made.images)
-        checked = await recheck(
-            images,
-            memory_bytes=int(instance["max_memory_bytes"]),
-            cpu_seconds=max(1, math.ceil(int(instance["max_cpu_ms"]) / 1000)),
-            max_pixels=int(instance["max_pixels"]),
-            deadline_monotonic=time.monotonic() + self._core.timeout(invocation),
-            cancellation=invocation.cancellation,
-        )
-        return await self._answer(invocation, original_id, capture, checked, omitted, issues, limit)
+    async def _reused(
+        self,
+        invocation: Invocation,
+        capture: dict[str, Any],
+        found: Found,
+        omitted: list[int],
+        issues: list[Issue],
+        limit: int,
+    ) -> ToolOutcome:
+        """The answer kept for this render, with this call's omissions, issues and delivery."""
+        artifacts = list(found.artifacts)
+        items: list[tuple[dict[str, Any], dict[str, Any]]] = list(found.facts["items"])
+        content = [
+            {"locator": locator, "processing": processing, "artifact": artifact}
+            for (locator, processing), artifact in zip(items, artifacts, strict=True)
+        ]
+        coverage: dict[str, Any] = {
+            "complete": not omitted,
+            "inspected": [locator for locator, _ in items],
+            "omitted": [{"type": "page", "page": page} for page in omitted],
+        }
+        result: dict[str, Any] = {"capture": capture, "artifacts": artifacts, "content": content, "coverage": coverage}
+        if output_size(result) > limit:
+            return failed(NOTHING_FITS)
+        if invocation.arguments.get("delivery") == "inline":
+            images = [await self._stored_image(invocation, artifact) for artifact in artifacts]
+            inline_images(result, result["content"], images, limit, issues)
+        return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
+
+    async def _stored_image(self, invocation: Invocation, artifact: dict[str, Any]) -> DerivedImage:
+        """A kept image read back through the store, which checks its digest."""
+        async with self._core.store.deliver(invocation.context, str(artifact["artifact_id"])) as delivery:
+            data = await delivery.read_all()
+        locator = pc.Locator(type="page")
+        return DerivedImage(data, str(artifact["media_type"]), locator, dict(artifact["processing"]), None)
 
     @staticmethod
     def _groups(
@@ -194,6 +249,7 @@ class DocumentRenderer:
         omitted: list[int],
         issues: list[Issue],
         limit: int,
+        key: ReuseKey,
     ) -> ToolOutcome:
         store = self._core.store
         artifacts: list[dict[str, Any]] = []
@@ -235,4 +291,9 @@ class DocumentRenderer:
             inline_images(result, result["content"], kept, limit, issues)
         if not artifacts:
             return ToolOutcome(Status.FAILED, issues=issues or [NOTHING_FITS])
+        if len(kept) == len(checked):
+            # Only an answer every image of which was published is kept: a missing one is rendered again later.
+            items = [(entry["locator"], entry["processing"]) for entry in content]
+            ids = [str(artifact["artifact_id"]) for artifact in artifacts]
+            self._derivations.reuse.keep(key, ids, {"items": items})
         return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)

@@ -26,6 +26,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from grenslan.contracts.envelope import Issue, IssueCode
 from grenslan.search.cursors import Owner, owner_of
 
 if TYPE_CHECKING:
@@ -35,6 +36,11 @@ if TYPE_CHECKING:
 Producer = Literal["render", "media", "transform", "image_ocr"]
 
 MAX_ENTRIES = 4096
+
+STILL_DERIVING = Issue(
+    IssueCode.TIMEOUT, "an identical request is still being answered; try again shortly", retryable=True
+)
+"""Why a request that waited for an identical one until its own deadline is answered with nothing."""
 
 
 def _plain(value: Any) -> Any:
