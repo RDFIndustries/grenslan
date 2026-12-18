@@ -86,6 +86,7 @@ from grenslan.service.browser_tools import (
 )
 from grenslan.service.budget import ByteBudget
 from grenslan.service.capabilities import CapabilitiesHandler, public_limits
+from grenslan.service.citations import CitationIndex
 from grenslan.service.context import InvocationContext
 from grenslan.service.continuations import ContinuationStore
 from grenslan.service.dispatch import ToolDispatcher, ToolHandler
@@ -98,6 +99,7 @@ from grenslan.service.document_tools import (
     DocumentRenderHandler,
     DocumentTablesHandler,
 )
+from grenslan.service.evidence_tools import CitationGetHandler
 from grenslan.service.image_tools import (
     IMAGE_FORMATS,
     IMAGE_TOOLS,
@@ -159,6 +161,7 @@ TOOL_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "image_inspect": ("content.inspect",),
     "image_transform": ("content.transform",),
     "image_ocr": ("content.inspect", "ocr.recognize"),
+    "citation_get": (),
 }
 # The tools that process only some formats: an instance serves one only for those formats.
 TOOL_FORMATS: dict[str, frozenset[str]] = {
@@ -167,6 +170,7 @@ TOOL_FORMATS: dict[str, frozenset[str]] = {
     # The web tools read whole text formats only; a page or image reader does not serve them.
     **dict.fromkeys(("web_read", "web_find", "web_links"), frozenset(TEXT_FORMATS)),
 }
+CITATION_TOOL = "citation_get"
 # Service-level statements added to an enabled tool's limitations.
 TOOL_NOTES: dict[str, Callable[[], str]] = {"image_inspect": lambda: INTERPRETATION_NOTE}
 ASYNC_TOOLS = frozenset({
@@ -177,7 +181,7 @@ ASYNC_TOOLS = frozenset({
 # Synchronous tools that still take an admission slot, a deadline and drain tracking.
 ADMITTED_SYNC_TOOLS = frozenset({
     "browser_session_create", "browser_session_close", "browser_navigate", "browser_observe", "browser_interact",
-    "browser_screenshot", "artifact_get", "artifact_release", "web_traverse",
+    "browser_screenshot", "artifact_get", "artifact_release", "web_traverse", "citation_get",
 })  # fmt: skip
 
 
@@ -395,7 +399,16 @@ async def run_service(
             continuations = ContinuationStore(
                 lifetime_seconds=int(validated.providers.data["cache"]["cursor_lifetime_ms"]) / 1000
             )
-            inspection = Inspection(artifacts, derivations, continuations, providers, limits)
+            citations = CitationIndex(artifacts)
+            inspection = Inspection(
+                artifacts,
+                derivations,
+                continuations,
+                providers,
+                limits,
+                citations=citations,
+                cites=lambda c: policy.permits(c, CITATION_TOOL) and CITATION_TOOL in profile,
+            )
             web_search = WebSearchHandler(**search_settings, retriever=search_retriever(providers, web_open))
             handlers: dict[str, ToolHandler] = {
                 "capabilities_get": capabilities,
@@ -428,6 +441,7 @@ async def run_service(
                 "image_inspect": ImageInspectHandler(inspection, derivations, uploads),
                 "image_transform": ImageTransformHandler(inspection, derivations, uploads),
                 "image_ocr": ImageOcrHandler(inspection, derivations, uploads, continuations),
+                CITATION_TOOL: CitationGetHandler(inspection, derivations, citations),
             }
             if set(handlers) != set(TOOL_REQUIREMENTS):
                 raise RuntimeError("every implemented tool must declare its provider requirements")

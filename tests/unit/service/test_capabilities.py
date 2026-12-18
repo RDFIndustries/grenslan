@@ -811,8 +811,8 @@ async def test_document_tools_are_enabled_with_native_text(monkeypatch: pytest.M
 
 
 @pytest.mark.gate("D-G02")
-def test_thirty_tools_are_implemented() -> None:
-    assert len(TOOL_REQUIREMENTS) == 30
+def test_implemented_tools() -> None:
+    assert len(TOOL_REQUIREMENTS) == 31
     assert set(DOCUMENT_TOOLS) <= set(TOOL_REQUIREMENTS)
     assert set(IMAGE_TOOLS) <= set(TOOL_REQUIREMENTS)
 

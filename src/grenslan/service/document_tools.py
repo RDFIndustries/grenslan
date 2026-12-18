@@ -829,6 +829,7 @@ class DocumentFindHandler(_DocumentTool):
                     match["context_before"] = item.before
                 if item.after:
                     match["context_after"] = item.after
+                self._core.cite(invocation, derived.held(), match)
                 matches.append(match)
             result: dict[str, Any] = {
                 "capture": derived.capture,

@@ -139,6 +139,10 @@ class Derived:
     issues: tuple[Issue, ...] = ()
     """Why the page was answered other than asked: a layout failure that ``pdf`` answered for."""
 
+    def held(self) -> HeldText:
+        """The stored text these representations hold, cited as the ``text`` artifact."""
+        return HeldText(self.text, self.capture, self.representation)
+
 
 IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 TRANSFORM_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/tiff", "image/gif"})

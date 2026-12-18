@@ -211,6 +211,7 @@ class WebFindHandler:
                     match["context_before"] = item.before
                 if item.after:
                     match["context_after"] = item.after
+                self.inspection.cite(invocation, derived.held(), match)
                 matches.append(match)
             end = whole.end if following is None else following
             whole_chain = chain_start == whole.start and following is None

@@ -497,6 +497,7 @@ class PagedDocuments:
                         match["context_before"] = item.before
                     if item.after:
                         match["context_after"] = item.after
+                    self._core.cite(invocation, answer.held(), match)
                     matches.append(match)
                 if cut is not None:
                     inspected.append(self._where(page, character_range={"start": begin, "end": cut}))

@@ -28,8 +28,11 @@ from grenslan.providers import contract as pc
 from grenslan.providers.runtime import ProviderSet
 from grenslan.search.cursors import owner_of
 from grenslan.service.artifacts import ArtifactStore, artifact_id_from_uri
+from grenslan.service.citations import CitationIndex
+from grenslan.service.context import InvocationContext
 from grenslan.service.continuations import ContinuationState, ContinuationStore, fingerprint
 from grenslan.service.dispatch import Invocation, ToolOutcome
+from grenslan.service.locating import HeldText, excerpt_of, span_of
 from grenslan.service.representations import Derivations, Derived
 
 NOT_FOUND = Issue(IssueCode.NOT_FOUND, "no artifact with this URI is available to this context", retryable=False)
@@ -190,14 +193,33 @@ class Inspection:
         continuations: ContinuationStore,
         providers: ProviderSet,
         limits: Mapping[str, Any],
+        *,
+        citations: CitationIndex | None = None,
+        cites: Callable[[InvocationContext], bool] | None = None,
     ) -> None:
-        """``limits`` is the operator's global provider limits."""
+        """``limits`` is the operator's global provider limits. ``cites`` says whether a context may resolve
+        citations (``citation_get`` permitted and in its profile); find matches carry citations only for such a
+        context, made in ``citations``."""
         self.store = store
+        self.citations = citations
+        self.cites: Callable[[InvocationContext], bool] = cites or (lambda context: False)
         self._derivations = derivations
         self._continuations = continuations
         self._providers = providers
         self._max_output_bytes = int(limits["max_output_bytes"])
         self._timeout_seconds = int(limits["timeout_ms"]) / 1000
+
+    def cite(self, invocation: Invocation, held: HeldText, match: dict[str, Any]) -> None:
+        """Add to ``match`` the citation of its locator in ``held``, when the caller may resolve citations and the
+        locator names text there (TC-038)."""
+        if self.citations is None or not self.cites(invocation.context):
+            return
+        span = span_of(held, match["locator"])
+        if span is None:
+            return
+        citation = self.citations.mint(invocation.context, held, match["locator"], excerpt_of(held, span))
+        if citation is not None:
+            match["citation"] = citation
 
     def timeout(self, invocation: Invocation) -> float:
         """The seconds left for ``invocation``: its own deadline, or the operator's timeout."""
