@@ -771,3 +771,17 @@ async def test_a_304_private_to_its_visitor_stops_sharing_the_entry(
         r.site.pages[STATIC_URL] = Page(metadata=ETAGGED)
         reused = only(await r.open(url=STATIC_URL))
         assert (capture(reused)["cache_status"] == "hit") is maker_hits
+
+
+@pytest.mark.gate("A-G03")
+@pytest.mark.parametrize("sharing", [{}, SHARED])
+async def test_an_absent_entry_and_another_contexts_entry_answer_alike(tmp_path: Path, sharing: dict[str, str]) -> None:
+    """Whether another context holds a private copy of a page is never told by how a miss is answered."""
+    async with rig(tmp_path, cached=True, retrieval=sharing) as r:
+        await r.open(url=STATIC_URL, route="http", representation="metadata")
+        stranger = other(RENDERER, application_id="app-other")
+        held_elsewhere = only(await r.open(stranger, url=STATIC_URL, freshness="cache_only"))
+        never_held = only(await r.open(stranger, url=SHELL_URL, freshness="cache_only"))
+    for item in (held_elsewhere, never_held):
+        item.pop("requested_url")
+    assert held_elsewhere == never_held

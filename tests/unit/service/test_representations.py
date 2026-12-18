@@ -6,6 +6,7 @@ import asyncio
 import copy
 import dataclasses
 import hashlib
+import logging
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -600,3 +601,33 @@ async def test_another_owner_does_not_wait_on_the_derivation(harness: Harness, w
     assert time.monotonic() - started < 0.4
     assert answer.structured["parent_artifact_ids"] == [theirs["artifact_id"]]
     await holder
+
+
+@pytest.mark.gate("A-G03")
+async def test_derivation_logs_name_no_owner_or_artifact(
+    harness: Harness, worker: Worker, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = await derivations(harness)
+    mine = await original(harness)
+    theirs = await original(harness, context=OTHER_USER)
+    caplog.set_level(logging.DEBUG)
+    worker.pause = 0.02
+    answers = await asyncio.gather(
+        derived(service, mine["artifact_id"]),
+        derived(service, mine["artifact_id"]),
+        derived(service, theirs["artifact_id"], OTHER_USER),
+    )
+    # A reply that does not validate is logged: the log line names the provider, never the caller or content.
+    monkeypatch.setattr(native_text, "document_bytes", lambda document: b'{"protocol":3}')
+    third = await original(harness, b"<p>other</p>")
+    await service.representation(invocation(), third["artifact_id"], timeout=30)
+    logged = caplog.text
+    assert logged, "the derivations logged nothing to check"
+    for context in (APP_A, OTHER_USER):
+        assert context.user_id not in logged
+        assert context.agent_id not in logged
+    for answer in answers:
+        assert answer.structured["artifact_id"] not in logged
+    for page in (mine, theirs, third):
+        assert page["artifact_id"] not in logged
+        assert page["source_id"] not in logged
