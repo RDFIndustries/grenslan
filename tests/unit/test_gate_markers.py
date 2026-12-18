@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from gate_ids import (
+    ARTIFACTS_GATE_IDS,
     DOCUMENTS_GATE_IDS,
     EXTRACTION_GATE_IDS,
     FOUNDATION_GATE_IDS,
@@ -130,7 +131,10 @@ def test_gate_ids_cover_every_milestone() -> None:
     assert tuple(f"R-G{n:02d}" for n in range(1, 26)) == RETRIEVAL_GATE_IDS
     assert tuple(f"E-G{n:02d}" for n in range(1, 9)) == EXTRACTION_GATE_IDS
     assert tuple(f"D-G{n:02d}" for n in range(1, 9)) == DOCUMENTS_GATE_IDS
-    assert GATE_IDS == FOUNDATION_GATE_IDS + RETRIEVAL_GATE_IDS + EXTRACTION_GATE_IDS + DOCUMENTS_GATE_IDS
+    assert tuple(f"A-G{n:02d}" for n in range(1, 9)) == ARTIFACTS_GATE_IDS
+    assert GATE_IDS == (
+        FOUNDATION_GATE_IDS + RETRIEVAL_GATE_IDS + EXTRACTION_GATE_IDS + DOCUMENTS_GATE_IDS + ARTIFACTS_GATE_IDS
+    )
     assert MILESTONE_GATE_IDS == {
         "foundation": FOUNDATION_GATE_IDS,
         "retrieval": RETRIEVAL_GATE_IDS,
