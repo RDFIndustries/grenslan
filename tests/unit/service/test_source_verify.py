@@ -3,20 +3,27 @@ compare observations of a source (TC-039, TC-055, T-416)."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from artifact_support import APP_A, APP_B, Harness, make_harness
+from artifact_support import APP_A, APP_B, LIFETIME_SECONDS, Harness, make_harness
 from inspect_support import call, inspection, original
+from test_web_open_handler import BASE, STATIC_URL, Page, Rig, items, rig, until
 
+from grenslan.providers import contract as pc
 from grenslan.server.runner import TOOL_NOTES
+from grenslan.service.context import InvocationContext
 from grenslan.service.evidence_tools import INTEGRITY_LIMITATION, SourceVerifyHandler
+from grenslan.service.profiles import RENDER_PERMISSION
 
 pytestmark = pytest.mark.gate("A-G04")
 
 OTHER_DIGEST = "0" * 64
+REFUSED = pc.Issue("network_error", "the connection was refused")
 
 
 @pytest.fixture
@@ -100,3 +107,230 @@ async def test_integrity_never_claims_truth(harness: Harness) -> None:
     answer = await integrity(handler, artifact_uri=uri)
     assert set(answer.result) == {"mode", "finding", "artifact", "expected_sha256", "actual_sha256"}
     assert INTEGRITY_LIMITATION in TOOL_NOTES["source_verify"]()
+
+
+VERIFIER = InvocationContext(
+    "app-a", "user-1", "agent-1", "i-1", permissions=BASE | {RENDER_PERMISSION, "source_verify"}
+)
+DIRECT = InvocationContext("app-a", "user-1", "agent-1", "i-1", permissions=BASE | {"source_verify"})
+OUTSIDER = InvocationContext(
+    "app-b", "user-1", "agent-1", "i-1", permissions=BASE | {RENDER_PERMISSION, "source_verify"}
+)
+PARAGRAPHS = ("One", "Two", "Three", "Four", "Five")
+
+
+def article(*paragraphs: str) -> bytes:
+    return b"<html><body>" + b"".join(f"<p>{text}</p>".encode() for text in paragraphs) + b"</body></html>"
+
+
+@contextlib.asynccontextmanager
+async def verifying(tmp_path: Path, **options: Any) -> AsyncIterator[tuple[Rig, SourceVerifyHandler]]:
+    async with rig(tmp_path, **options) as r:
+        core = await inspection(r.artifacts)
+        yield r, SourceVerifyHandler(core, r.handler, core._derivations)
+
+
+async def captured(r: Rig, context: InvocationContext = VERIFIER, **arguments: Any) -> dict[str, Any]:
+    (item,) = items(await r.open(context, url=STATIC_URL, **arguments))
+    return dict(item["retrieval"]["capture"])
+
+
+async def test_fresh_observes_and_records_conditions(tmp_path: Path) -> None:
+    async with verifying(tmp_path) as (r, handler):
+        answer = await call(handler, "source_verify", VERIFIER, url=STATIC_URL)
+    assert answer.status.value == "completed", answer.issues
+    assert answer.result["finding"] == "observed"
+    assert answer.result["observation"]["capture"]["cache_status"] == "live"
+    assert r.site.requested == [STATIC_URL]
+
+
+async def test_fresh_requests_the_site_despite_cache_and_flight(tmp_path: Path) -> None:
+    async with verifying(tmp_path, cached=True) as (r, handler):
+        await captured(r)
+        assert len(r.site.requested) == 1
+        cached = await captured(r)
+        assert cached["cache_status"] == "hit"
+        assert len(r.site.requested) == 1
+        answer = await call(handler, "source_verify", VERIFIER, url=STATIC_URL)
+        assert answer.result["finding"] == "observed"
+        assert len(r.site.requested) == 2
+        gate = asyncio.Event()
+        r.site.pages["https://example.org/held"] = Page(gate=gate)
+        opening = asyncio.create_task(r.open(VERIFIER, url="https://example.org/held"))
+        await until(lambda: r.site.requested.count("https://example.org/held") == 1)
+        observing = asyncio.create_task(call(handler, "source_verify", VERIFIER, url="https://example.org/held"))
+        await until(lambda: r.site.requested.count("https://example.org/held") == 2)
+        gate.set()
+        await opening
+        assert (await observing).result["finding"] == "observed"
+
+
+async def test_compare_identical_and_changed(tmp_path: Path) -> None:
+    async with verifying(tmp_path) as (r, handler):
+        reference = await captured(r)
+        same = await call(
+            handler,
+            "source_verify",
+            VERIFIER,
+            mode="compare",
+            url=STATIC_URL,
+            reference_capture_id=reference["capture_id"],
+        )
+        r.site.pages[STATIC_URL] = Page(body=article("Changed"))
+        changed = await call(
+            handler,
+            "source_verify",
+            VERIFIER,
+            mode="compare",
+            source_id=reference["source_id"],
+            reference_capture_id=reference["capture_id"],
+        )
+    assert same.status.value == "completed", same.issues
+    assert same.result["finding"] == "identical"
+    assert changed.result["finding"] == "changed"
+    assert changed.result["reference_capture"]["capture_id"] == reference["capture_id"]
+    assert changed.result["observation"]["capture"]["capture_id"] != reference["capture_id"]
+
+
+async def test_compare_after_reference_expired_uses_recorded_digest(tmp_path: Path) -> None:
+    async with verifying(tmp_path) as (r, handler):
+        reference = await captured(r)
+        r.artifacts.clock.advance(LIFETIME_SECONDS + 1)
+        same = await call(
+            handler,
+            "source_verify",
+            VERIFIER,
+            mode="compare",
+            url=STATIC_URL,
+            reference_capture_id=reference["capture_id"],
+        )
+        r.site.pages[STATIC_URL] = Page(body=article("Changed"))
+        changed = await call(
+            handler,
+            "source_verify",
+            VERIFIER,
+            mode="compare",
+            url=STATIC_URL,
+            reference_capture_id=reference["capture_id"],
+            include_differences=True,
+        )
+    assert same.result["finding"] == "identical"
+    assert changed.result["finding"] == "changed"
+    messages = [issue.message for issue in same.issues]
+    assert any("no longer held; it is compared by its recorded digest" in message for message in messages)
+    assert "differences" not in changed.result
+    assert any("reference capture's text is no longer held" in issue.message for issue in changed.issues)
+
+
+async def test_compare_uses_the_reference_route(tmp_path: Path) -> None:
+    async with verifying(tmp_path) as (r, handler):
+        reference = await captured(r, route="browser")
+        assert reference["method"] == "browser"
+        rendered = await call(
+            handler,
+            "source_verify",
+            VERIFIER,
+            mode="compare",
+            url=STATIC_URL,
+            reference_capture_id=reference["capture_id"],
+        )
+        assert rendered.result["observation"]["capture"]["method"] == "browser"
+        assert rendered.result["finding"] == "identical"
+        navigations = len(r.browser.handles)
+        refused = await call(
+            handler,
+            "source_verify",
+            DIRECT,
+            mode="compare",
+            url=STATIC_URL,
+            reference_capture_id=reference["capture_id"],
+        )
+        assert refused.result["finding"] == "inconclusive"
+        assert "captured over the browser route" in refused.issues[0].message
+        assert len(r.browser.handles) == navigations
+        assert r.site.requested == []
+
+
+async def test_differences_list_changed_blocks_without_suppression(tmp_path: Path) -> None:
+    async with verifying(tmp_path) as (r, handler):
+        r.site.pages[STATIC_URL] = Page(body=article(*PARAGRAPHS))
+        reference = await captured(r)
+        r.site.pages[STATIC_URL] = Page(body=article("One", "Two!", "Three", "Four", "Five."))
+        edited = await call(
+            handler,
+            "source_verify",
+            VERIFIER,
+            mode="compare",
+            url=STATIC_URL,
+            reference_capture_id=reference["capture_id"],
+            include_differences=True,
+        )
+        r.site.pages[STATIC_URL] = Page(body=article("One", "Two", "Four", "Five"))
+        removed = await call(
+            handler,
+            "source_verify",
+            VERIFIER,
+            mode="compare",
+            url=STATIC_URL,
+            reference_capture_id=reference["capture_id"],
+            include_differences=True,
+        )
+    assert edited.status.value == "completed", edited.issues
+    assert [(item["text"], item["locator"]["paragraph"]) for item in edited.result["differences"]] == [
+        ("Two!", 2),
+        ("Five.", 5),
+    ]
+    assert removed.result["differences"] == []
+    assert [issue.message for issue in removed.issues] == [
+        "the reference capture's paragraph 3 no longer appear in the source"
+    ]
+
+
+@pytest.mark.parametrize(
+    "gone",
+    [
+        Page(body=None, outcome="failed", issues=(REFUSED,)),
+        Page(body=b"gone", status=404, outcome="failed", issues=(pc.Issue("retrieval_failed", "not found"),)),
+    ],
+    ids=["refused", "404"],
+)
+async def test_disappeared_source_is_unavailable(tmp_path: Path, gone: Page) -> None:
+    async with verifying(tmp_path) as (r, handler):
+        reference = await captured(r)
+        r.site.pages[STATIC_URL] = gone
+        answer = await call(
+            handler,
+            "source_verify",
+            VERIFIER,
+            mode="compare",
+            url=STATIC_URL,
+            reference_capture_id=reference["capture_id"],
+        )
+    assert answer.result["finding"] == "unavailable"
+    assert answer.result["reference_capture"]["capture_id"] == reference["capture_id"]
+    assert answer.issues
+
+
+async def test_source_id_and_capture_wrong_context(tmp_path: Path) -> None:
+    async with verifying(tmp_path) as (r, handler):
+        reference = await captured(r)
+        before = list(r.site.requested)
+        foreign_source = await call(handler, "source_verify", OUTSIDER, source_id=reference["source_id"])
+        unknown_source = await call(handler, "source_verify", OUTSIDER, source_id="src_neverissued")
+        foreign_capture = await call(
+            handler,
+            "source_verify",
+            OUTSIDER,
+            mode="compare",
+            url=STATIC_URL,
+            reference_capture_id=reference["capture_id"],
+        )
+        unknown_capture = await call(
+            handler, "source_verify", OUTSIDER, mode="compare", url=STATIC_URL, reference_capture_id="cap_neverissued"
+        )
+        assert r.site.requested == before
+    assert foreign_source.issues == unknown_source.issues
+    assert foreign_capture.issues == unknown_capture.issues
+    assert foreign_source.result == unknown_source.result
+    assert foreign_capture.result == unknown_capture.result
+    assert [issue.code.value for issue in (*foreign_source.issues, *foreign_capture.issues)] == ["not_found"] * 2

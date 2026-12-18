@@ -206,7 +206,7 @@ def _inspected_metadata(metadata: pc.Metadata, label: str | None) -> dict[str, A
     return wire
 
 
-def _wire_issues(items: Sequence[Mapping[str, Any]]) -> list[Issue]:
+def wire_issues(items: Sequence[Mapping[str, Any]]) -> list[Issue]:
     return [
         Issue(IssueCode(item["code"]), item["message"], retryable=item.get("retryable"))
         for item in items
@@ -232,7 +232,7 @@ async def acquire_original(web_open: WebOpenHandler | None, invocation: Invocati
         # Nothing the answer could name was acquired, so what was is released rather than kept unreachable.
         pages.release([item])
         pages.settle(None)
-        return ToolOutcome(Status.FAILED, issues=_wire_issues(item.get("issues", ())) or [_NOT_ACQUIRED])
+        return ToolOutcome(Status.FAILED, issues=wire_issues(item.get("issues", ())) or [_NOT_ACQUIRED])
     pages.settle([item])
     return str(chosen["artifact_id"])
 

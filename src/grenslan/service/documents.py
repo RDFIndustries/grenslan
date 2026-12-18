@@ -280,6 +280,12 @@ class Inspection:
         limit = operator if requested is None else min(int(requested), operator)
         return limit, requested is not None and int(requested) < operator, int(instance["max_items"])
 
+    def output_limit(self, invocation: Invocation) -> int:
+        """The call's output limit for an answer no processor instance bounds: the operator's, or the caller's
+        lower one."""
+        requested = invocation.arguments.get("execution", {}).get("max_output_bytes")
+        return self._max_output_bytes if requested is None else min(int(requested), self._max_output_bytes)
+
     def instance_limits(self, provider_id: str) -> Mapping[str, Any]:
         """The effective limits of the processor instance ``provider_id``."""
         return self._providers.limits(provider_id)

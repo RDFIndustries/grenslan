@@ -789,6 +789,15 @@ class WebOpenHandler:
         allows it. Another tool that acquires URLs as ``web_open`` does asks this first."""
         return self._holds(invocation, "web_open")
 
+    def offers(self, invocation: Invocation, route: str) -> bool:
+        """Whether the ``route`` (``http`` or ``browser``) can acquire pages for the caller of ``invocation``: a
+        direct HTTP provider serves it, or a browser serves it and the caller may have pages rendered."""
+        if route == "browser":
+            return self._holds(invocation, RENDER_PERMISSION) and bool(
+                self._providers.eligible("browser", "browser.session")
+            )
+        return bool(self._providers.eligible("retrieval", "retrieval.http"))
+
     @property
     def refusal(self) -> Issue:
         """The issue a caller that may not fetch artifacts is refused with, before anything is acquired."""

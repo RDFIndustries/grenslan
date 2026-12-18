@@ -7,6 +7,8 @@ only text the service already holds and never asks a processor.
 
 from __future__ import annotations
 
+import dataclasses
+import difflib
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -14,9 +16,19 @@ from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.service.artifacts import artifact_id_from_uri
 from grenslan.service.citations import CitationIndex
 from grenslan.service.dispatch import Invocation, ToolOutcome
-from grenslan.service.documents import NOT_FOUND, NOT_RECEIVED, Inspection, failed
+from grenslan.service.document_tools import wire_issues
+from grenslan.service.documents import (
+    NOT_FOUND,
+    NOT_RECEIVED,
+    NOTHING_FITS,
+    TRUNCATED_ISSUE,
+    Inspection,
+    failed,
+    fitted,
+    locator_wire,
+)
 from grenslan.service.locating import HeldText, excerpt_of, span_of
-from grenslan.service.representations import Derivations
+from grenslan.service.representations import Derivations, Derived
 
 __all__ = ["INTEGRITY_LIMITATION", "OBSERVATION_LIMITATION", "CitationGetHandler", "SourceVerifyHandler"]
 
@@ -26,6 +38,24 @@ OBSERVATION_LIMITATION = (
     "correct."
 )
 
+_NO_SOURCE = Issue(IssueCode.NOT_FOUND, "no source with this ID is available to this context", retryable=False)
+_NO_REFERENCE = Issue(IssueCode.NOT_FOUND, "no capture with this ID is available to this context", retryable=False)
+_NOT_OPENED = Issue(
+    IssueCode.ACCESS_RESTRICTED,
+    "this context may not acquire URLs (web_open), so it cannot observe a source; nothing was acquired",
+    retryable=False,
+)
+_NOT_OBSERVED = Issue(IssueCode.RETRIEVAL_FAILED, "the source could not be observed", retryable=False)
+_TEXT_NOT_HELD = Issue(
+    IssueCode.ARTIFACT_UNAVAILABLE,
+    "differences are unavailable: the reference capture's text is no longer held",
+    retryable=False,
+)
+_SAME_TEXT = Issue(
+    IssueCode.UNSUPPORTED_CAPABILITY,
+    "the original bytes changed but the extracted text is identical, so the change cannot be shown as text",
+    retryable=False,
+)
 _NOWHERE = Issue(
     IssueCode.INVALID_REQUEST, "the locator names no text in this artifact's stored representation", retryable=False
 )
@@ -86,8 +116,147 @@ class SourceVerifyHandler:
         mode = str(invocation.arguments.get("mode", "fresh"))
         if mode == "integrity":
             return await self._integrity(invocation)
-        message = f"source_verify {mode} mode is not available"
-        return failed(Issue(IssueCode.UNSUPPORTED_CAPABILITY, message, retryable=False))
+        return await self._observe(invocation, mode)
+
+    async def _observe(self, invocation: Invocation, mode: str) -> ToolOutcome:
+        """The source acquired again live, bypassing the retrieval cache and any shared acquisition in flight, and
+        for ``compare`` set against the reference capture by the digest of each one's original bytes."""
+        web_open = self._web_open
+        if web_open is None or not web_open.receives(invocation):
+            return failed(web_open.refusal if web_open is not None else NOT_RECEIVED)
+        if not web_open.may_open(invocation):
+            return failed(_NOT_OPENED)
+        context = invocation.context
+        store = self._inspection.store
+        arguments = invocation.arguments
+        url = arguments.get("url")
+        if url is None:
+            url = store.source_url(context, str(arguments["source_id"]))
+            if url is None:
+                return failed(_NO_SOURCE)
+        reference = None
+        route = "auto"
+        if mode == "compare":
+            reference = store.capture_record(context, str(arguments["reference_capture_id"]))
+            if reference is None:
+                return failed(_NO_REFERENCE)
+            method = str(reference[0].get("method", "http"))
+            route = "browser" if method == "browser" else "http"
+            if not web_open.offers(invocation, route):
+                message = (
+                    f"the reference was captured over the {method} route, which is not available to this call; "
+                    "captures over different routes are not compared"
+                )
+                inconclusive = {"mode": mode, "finding": "inconclusive", "reference_capture": reference[0]}
+                issue = Issue(IssueCode.UNSUPPORTED_CAPABILITY, message, retryable=False)
+                return ToolOutcome(Status.PARTIAL, result=inconclusive, issues=[issue])
+        acquiring = dataclasses.replace(
+            invocation,
+            arguments={
+                "url": url,
+                "freshness": "fresh_independent",
+                "route": route,
+                "execution": arguments.get("execution", {}),
+            },
+        )
+        async with web_open.open_pages(acquiring) as pages:
+            item = await pages.open(0, str(url))
+        retrieval = item.get("retrieval") or {}
+        issues = wire_issues(item.get("issues", ()))
+        original = _original_of(retrieval)
+        if not retrieval.get("capture") or original is None:
+            pages.release([item])
+            pages.settle(None)
+            unavailable: dict[str, Any] = {"mode": mode, "finding": "unavailable"}
+            if reference is not None:
+                unavailable["reference_capture"] = reference[0]
+            return ToolOutcome(Status.PARTIAL, result=unavailable, issues=issues or [_NOT_OBSERVED])
+        pages.settle([item])
+        result: dict[str, Any] = {"mode": mode, "finding": "observed", "observation": retrieval}
+        if reference is not None:
+            reference_capture, reference_original = reference
+            result["reference_capture"] = reference_capture
+            changed = original["sha256"] != reference_original["sha256"]
+            result["finding"] = "changed" if changed else "identical"
+            issues += self._compared(retrieval["capture"], reference_capture, reference_original)
+            if arguments.get("include_differences"):
+                limit = self._inspection.output_limit(invocation)
+                differences, found = await self._differences(
+                    invocation, original, reference_original, changed=changed, limit=limit
+                )
+                issues += found
+                if differences is not None:
+                    result["differences"] = differences
+        return ToolOutcome(Status.PARTIAL if issues else Status.COMPLETED, result=result, issues=issues)
+
+    @staticmethod
+    def _compared(
+        capture: Mapping[str, Any], reference_capture: Mapping[str, Any], reference_original: Mapping[str, Any]
+    ) -> list[Issue]:
+        """What qualifies a comparison: a reference whose bytes are gone, or a different final URL."""
+        issues = []
+        availability = reference_original.get("availability")
+        if availability != "available":
+            code = IssueCode.ARTIFACT_EXPIRED if availability == "expired" else IssueCode.ARTIFACT_UNAVAILABLE
+            message = "the reference capture's bytes are no longer held; it is compared by its recorded digest"
+            issues.append(Issue(code, message, retryable=False))
+        before, after = reference_capture.get("final_url"), capture.get("final_url")
+        if before is not None and after is not None and before != after:
+            message = f"the source now ends at {after}; the reference capture ended at {before}"
+            issues.append(Issue(IssueCode.CONFLICT, message, retryable=False))
+        return issues
+
+    async def _differences(
+        self,
+        invocation: Invocation,
+        original: Mapping[str, Any],
+        reference_original: Mapping[str, Any],
+        *,
+        changed: bool,
+        limit: int,
+    ) -> tuple[list[dict[str, Any]] | None, list[Issue]]:
+        """The new observation's blocks that differ from the reference's, and an issue for each run of reference
+        blocks no longer present; every difference is listed, none suppressed as insignificant."""
+        timeout = self._inspection.timeout(invocation)
+        new = await self._derivations.representation(invocation, str(original["artifact_id"]), timeout=timeout)
+        if isinstance(new, Issue):
+            return None, [new]
+        old: Derived | Issue = _TEXT_NOT_HELD
+        if reference_original.get("availability") == "available":
+            old = await self._derivations.representation(
+                invocation, str(reference_original["artifact_id"]), timeout=timeout
+            )
+        if isinstance(old, Issue):
+            return None, [_TEXT_NOT_HELD]
+        before = [block.text for block in old.representation.blocks]
+        after = [block.text for block in new.representation.blocks]
+        changes: list[dict[str, Any]] = []
+        issues: list[Issue] = []
+        matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
+        for tag, first, last, start, end in matcher.get_opcodes():
+            if tag in ("replace", "insert"):
+                changes += [
+                    {
+                        "text": after[index],
+                        "locator": locator_wire(new.representation.locator(index)),
+                        "processing": new.text["processing"],
+                    }
+                    for index in range(start, end)
+                ]
+            if tag in ("replace", "delete") and last - first > (end - start if tag == "replace" else 0):
+                removed = range(first + 1 + (end - start if tag == "replace" else 0), last + 1)
+                named = f"paragraph {removed[0]}" if len(removed) == 1 else f"paragraphs {removed[0]}-{removed[-1]}"
+                message = f"the reference capture's {named} no longer appear in the source"
+                issues.append(Issue(IssueCode.NOT_FOUND, message, retryable=False))
+        if changed and not changes and before == after:
+            issues.append(_SAME_TEXT)
+        fitting = fitted(lambda count: {"differences": changes[:count]}, len(changes), limit) if changes else None
+        if fitting is None:
+            return ([], issues) if not changes else (None, [*issues, NOTHING_FITS])
+        kept, count = fitting
+        if count < len(changes):
+            issues.append(TRUNCATED_ISSUE)
+        return list(kept["differences"]), issues
 
     async def _integrity(self, invocation: Invocation) -> ToolOutcome:
         """The artifact's retained bytes hashed now and compared with the caller's digest, else the recorded one."""
@@ -114,3 +283,11 @@ class SourceVerifyHandler:
             "actual_sha256": rehashed.actual_sha256,
         }
         return ToolOutcome(Status.COMPLETED, result=result)
+
+
+def _original_of(retrieval: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The artifact a capture's bytes were kept as: its original, or for a rendered page its HTML."""
+    artifacts = retrieval.get("artifacts", ())
+    return next((a for a in artifacts if a["representation"] == "original"), None) or next(
+        (a for a in artifacts if a["representation"] == "html"), None
+    )

@@ -39,6 +39,14 @@ which an upload could never be read, the caller also gets ``upload`` (TC-024):
 formats cannot run on this host, and ``disabled`` otherwise. It can also be
 requested by that name.
 
+When ``source_verify`` is visible, the caller also gets its modes:
+``source_verify.fresh`` and ``source_verify.compare``, reported as
+``web_search.retrieve`` is (they acquire as ``web_open`` does), and
+``source_verify.integrity``, ``enabled`` when it can use ``artifact_get`` and
+otherwise ``disabled``. When ``quotation_verify`` is visible, it also gets
+``quotation_verify.normalized``, ``enabled``. Each can also be requested by
+name.
+
 Tools the caller cannot see are omitted. Requested by name, they are reported
 as ``disabled`` with no further detail, so the response reveals no more than
 an invocation would; unknown names are ``unsupported``. Provider instance and
@@ -74,6 +82,16 @@ UPLOAD_CAPABILITY = "upload"
 AUTO_RENDER_CAPABILITY = "web_open.auto_render"
 CACHE_CAPABILITY = "web_open.cache"
 RETRIEVE_CAPABILITY = "web_search.retrieve"
+FRESH_CAPABILITY = "source_verify.fresh"
+COMPARE_CAPABILITY = "source_verify.compare"
+INTEGRITY_CAPABILITY = "source_verify.integrity"
+NORMALIZED_CAPABILITY = "quotation_verify.normalized"
+_MODE_CAPABILITIES = {
+    FRESH_CAPABILITY: "source_verify",
+    COMPARE_CAPABILITY: "source_verify",
+    INTEGRITY_CAPABILITY: "source_verify",
+    NORMALIZED_CAPABILITY: "quotation_verify",
+}
 _RETRIEVAL_CAPABILITIES = (RENDER_CAPABILITY, CHALLENGE_CAPABILITY, AUTO_RENDER_CAPABILITY)
 _INTERACT = "browser_interact"
 _WEB_OPEN = "web_open"
@@ -167,6 +185,7 @@ class CapabilitiesHandler:
                 entries.append(self._retrieve_entry(visible))
             if self._upload_problem is not None and _ARTIFACT_GET in visible:
                 entries.append(self._upload_entry(invocation))
+            entries += [self._mode_entry(name, visible) for name, tool in _MODE_CAPABILITIES.items() if tool in visible]
         else:
             entries = []
             for name in dict.fromkeys(requested):
@@ -178,6 +197,8 @@ class CapabilitiesHandler:
                     entries.append(self._cache_entry(visible))
                 elif name == RETRIEVE_CAPABILITY:
                     entries.append(self._retrieve_entry(visible))
+                elif name in _MODE_CAPABILITIES:
+                    entries.append(self._mode_entry(name, visible))
                 elif name == UPLOAD_CAPABILITY and self._upload_problem is not None:
                     entries.append(self._upload_entry(invocation))
                 elif name in visible:
@@ -246,6 +267,20 @@ class CapabilitiesHandler:
         else:
             status = "disabled"
         return {"name": RETRIEVE_CAPABILITY, "status": status}
+
+    def _mode_entry(self, name: str, visible: Sequence[str]) -> dict[str, Any]:
+        """A verification tool's mode, reported only with the tool itself; ``disabled`` when it is not visible."""
+        if _MODE_CAPABILITIES[name] not in visible:
+            status = "disabled"
+        elif name == NORMALIZED_CAPABILITY:
+            status = "enabled"
+        elif name == INTEGRITY_CAPABILITY:
+            status = "enabled" if _ARTIFACT_GET in visible else "disabled"
+        elif not self.advertised(_WEB_OPEN):
+            status = "unavailable"
+        else:
+            status = "enabled" if _WEB_OPEN in visible and _ARTIFACT_GET in visible else "disabled"
+        return {"name": name, "status": status}
 
     def _renderable(self, visible: Sequence[str]) -> bool:
         if _WEB_OPEN not in visible or not self.advertised(_WEB_OPEN):

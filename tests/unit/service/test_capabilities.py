@@ -918,3 +918,36 @@ async def test_image_limitations_go_with_the_capability_they_describe(monkeypatc
         assert not any("Transformed images" in item for item in entries[tool]["limitations"]), tool
     assert any("Transformed images" in item for item in entries["image_transform"]["limitations"])
     assert not any("reported from what its headers say" in item for item in entries["image_transform"]["limitations"])
+
+
+VERIFICATION_MODES = (
+    "source_verify.fresh",
+    "source_verify.compare",
+    "source_verify.integrity",
+    "quotation_verify.normalized",
+)
+
+
+@pytest.mark.gate("A-G04")
+async def test_verification_modes_are_reported() -> None:
+    implemented = (*WEB_OPEN_TOOLS, "source_verify", "quotation_verify")
+    everything = await rendering(context(EVERYTHING), implemented=implemented)
+    assert {name: everything[name]["status"] for name in VERIFICATION_MODES} == dict.fromkeys(
+        VERIFICATION_MODES, "enabled"
+    )
+    unreceived = await rendering(
+        context(frozenset({"capabilities_get", "source_verify", "web_open"})), implemented=implemented
+    )
+    assert {name: unreceived[name]["status"] for name in VERIFICATION_MODES[:3]} == dict.fromkeys(
+        VERIFICATION_MODES[:3], "disabled"
+    )
+    assert "quotation_verify.normalized" not in unreceived
+    without_open = await rendering(context(EVERYTHING), implemented=("source_verify", "quotation_verify"))
+    assert without_open["source_verify.fresh"]["status"] == "unavailable"
+    assert without_open["source_verify.integrity"]["status"] == "enabled"
+    hidden = await rendering(context(frozenset({"capabilities_get"})), implemented=implemented)
+    assert not set(VERIFICATION_MODES) & set(hidden)
+    named = await rendering(
+        context(frozenset({"capabilities_get"})), implemented=implemented, arguments={"tools": ["source_verify.fresh"]}
+    )
+    assert named == {"source_verify.fresh": {"name": "source_verify.fresh", "status": "disabled"}}
