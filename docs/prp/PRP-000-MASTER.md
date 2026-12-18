@@ -234,8 +234,8 @@ This PRP is a coordination document for the adopted baseline named in its header
 | PRP-002 | Adopted by maintainer, 2026-11-28; milestone gate demonstrated 2026-12-15 (`RETRIEVAL-GATES-2026-12-15.md`) |
 | PRP-003 | Adopted by maintainer, 2026-12-15; milestone gate demonstrated 2026-12-16 (`EXTRACTION-GATES-2026-12-16.md`) |
 | PRP-004 | Adopted by maintainer, 2026-12-16; milestone gate demonstrated 2026-12-18 (`DOCUMENTS-GATES-2026-12-18.md`) |
-| PRP-005 | Refreshed draft for maintainer review, 2026-12-17 |
+| PRP-005 | Adopted by maintainer, 2026-12-17 |
 | PRP-006 | Draft, pending |
 | Runtime conformance | 49 verified, 79 partial, 13 unverified, of 141 (`ACCEPTANCE-STATUS.md`) |
 
-**Next:** Review and adopt PRP-005-ARTIFACTS, then implement it, starting with A01. Preserve all adopted contracts and acceptance criteria.
+**Next:** Implement PRP-005-ARTIFACTS, starting with A01. Preserve all adopted contracts and acceptance criteria.

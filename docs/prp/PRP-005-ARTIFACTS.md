@@ -12,7 +12,7 @@
 | Tool Contract | Revision 22; wire 1.0; TC-001 through TC-063 |
 | Provider Contract | Revision 21; internal 1.0; PC-001 through PC-067 |
 | Prerequisite | PRP-004 documents milestone demonstrated (`DOCUMENTS-GATES-2026-12-18.md`, D-G01 to D-G08) and its handoff, `DOCUMENTS-HANDOFF.md` |
-| Status | Draft for maintainer review |
+| Status | Adopted by maintainer, 2026-12-17 |
 | Scope | Completion of the artifact lifecycle and cache; `citation_get`, `source_verify` and `quotation_verify`; optional intelligence through Ollama and OpenAI-compatible adapters |
 | Date | 2026-12-17 (Pacific) |
 
@@ -63,7 +63,7 @@ All five capabilities and both adapters are in scope, as the contracts adopt the
 
 Model output is untrusted data: it never becomes instructions, execution authority or source text. Every generated output is a separate derived representation of kind `generated` (or `ocr` with `model_assisted` for model-assisted OCR) naming the provider, model, material configuration, method, target language where applicable, and the source artifact and locator it was made from (TC-057, PC-051). Original-language content is always returned alongside a translation.
 
-### 3.3 Persistence (proposed, for confirmation)
+### 3.3 Persistence (maintainer ruling, 2026-12-17)
 
 Nothing survives a restart. Artifacts, representations, cache entries, continuation tokens and citation records live in the bounded temporary store; after a restart their references answer as unavailable, never as a different artifact, and work in flight is reported as interrupted (AD-406, AD-411, AD-414). No database is introduced. A persistence choice under AD-406 and AD-407 is proposed for approval only if an acceptance criterion or a consumer requirement turns out to need one.
 
