@@ -137,3 +137,22 @@ def test_a_blank_page_in_a_cut_reply_is_blank_not_unfitted() -> None:
     assert parts[3].truncated
     assert isinstance(parts[4], Issue)
     assert parts[4].code is IssueCode.RESOURCE_LIMIT
+
+
+@pytest.mark.gate("A-G03")
+async def test_a_later_method_leaves_the_earlier_page_delivering(harness: Harness, worker: PdfWorker) -> None:
+    service = Derivations(harness.store, await pdf_providers(ocr=True))
+    original = await pdf_original(harness)
+    (native,) = await pages_of(service, original["artifact_id"], [2])
+    assert isinstance(native, Derived)
+    async with harness.store.deliver(APP_A, native.structured["artifact_id"]) as delivery:
+        before = await delivery.read_all()
+    (recognized,) = await pages_of(service, original["artifact_id"], [2], method="ocr")
+    assert isinstance(recognized, Derived)
+    assert recognized.structured["artifact_id"] != native.structured["artifact_id"]
+    async with harness.store.deliver(APP_A, native.structured["artifact_id"]) as delivery:
+        assert await delivery.read_all() == before
+    (again,) = await pages_of(service, original["artifact_id"], [2])
+    assert isinstance(again, Derived)
+    assert again.structured["artifact_id"] == native.structured["artifact_id"]
+    assert material(again)["method"] == "native"

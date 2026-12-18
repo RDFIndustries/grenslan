@@ -384,3 +384,30 @@ async def test_capabilities_report_layout_unavailable_without_models(monkeypatch
     assert entry["status"] == "enabled"
     assert "pdf" in entry["formats"]
     assert any("configured for pdf is unavailable" in item for item in entry["limitations"])
+
+
+def languages_of(item: dict[str, Any]) -> object:
+    named = {entry["name"]: entry["value"] for entry in item["processing"]["material_configuration"]}
+    return named.get("languages")
+
+
+@pytest.mark.gate("A-G03")
+async def test_after_the_serving_record_changes_earlier_pages_keep_resolving(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, layout: Layout
+) -> None:
+    """Layout with and without OCR languages are different representations. Once the serving record changes, a
+    page made under the earlier one keeps resolving to its own bytes and record, and a new request for it is
+    answered under the current record."""
+    tools, uri = await setup(harness, monkeypatch, tesseract=True)
+    before = (await tools.pages(uri, [1])).result["content"][0]
+    assert languages_of(before) == "eng+deu"
+    monkeypatch.setattr(tools.derivations, "ocr_languages", lambda: None)
+    await tools.pages(uri, [2])
+    after = (await tools.pages(uri, [1])).result["content"][0]
+    assert languages_of(after) is None
+    assert after["artifact"]["artifact_id"] != before["artifact"]["artifact_id"]
+    assert layout.calls == [[1], [2], [1]]
+    kept = harness.store.describe(APP_A, before["artifact"]["artifact_id"]).artifact
+    assert kept is not None
+    assert kept["availability"] == "available"
+    assert kept["processing"] == before["artifact"]["processing"]

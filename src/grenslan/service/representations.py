@@ -33,6 +33,13 @@ material configuration, so a page is derived once per method and reused
 apart from the others. One provider call reads every page a request still
 lacks; its reply is split by page, and a page the worker could not read is
 answered with an issue for that page alone.
+
+Reuse follows the serving instance's current record. Each instance's most recent processing record, per format
+or page method, is what a lookup matches, so a representation made under any other record (another method,
+page, sheet, provider version or set of OCR languages) is never answered for it. When the record changes, as when
+``pdf-layout`` starts recognizing in other languages because another OCR instance serves, the first derivation
+under the new record replaces it; a page made earlier is then derived again under the current record, as a new
+artifact. Nothing is overwritten: an earlier artifact keeps resolving to its own bytes and record until it ends.
 """
 
 from __future__ import annotations

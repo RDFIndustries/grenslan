@@ -221,3 +221,18 @@ async def test_a_reader_of_its_own_text_gets_no_derivation(tmp_path: Path, worke
 
 def test_the_stand_in_document_is_the_shared_one() -> None:
     assert DOCUMENT.blocks[0].text == "Intro"
+
+
+@pytest.mark.gate("A-G03")
+async def test_a_cache_hit_answers_text_the_caller_derived_from_its_own_original(
+    tmp_path: Path, worker: Worker
+) -> None:
+    async with opener(tmp_path, cached=True) as handler:
+        first = await opened(handler, representation="text")
+        second = await opened(handler, OTHER_USER, representation="text")
+    mine = {artifact.get("representation", "original"): artifact for artifact in first["retrieval"]["artifacts"]}
+    theirs = {artifact.get("representation", "original"): artifact for artifact in second["retrieval"]["artifacts"]}
+    assert theirs["text"]["artifact_id"] != mine["text"]["artifact_id"]
+    assert theirs["text"]["parent_artifact_ids"] == [theirs["original"]["artifact_id"]]
+    assert theirs["original"]["artifact_id"] != mine["original"]["artifact_id"]
+    assert len(worker.calls) == 2
