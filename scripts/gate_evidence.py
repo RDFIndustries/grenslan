@@ -2,8 +2,9 @@
 
 The foundation milestone's gates (PRP-001 §8) are listed in
 ``tests/gates.toml``, the retrieval milestone's (PRP-002 §7) in
-``tests/retrieval-gates.toml`` and the extraction milestone's (PRP-003 §7) in
-``tests/extraction-gates.toml``. Each gate is run as its own pytest selection
+``tests/retrieval-gates.toml``, the extraction milestone's (PRP-003 §7) in
+``tests/extraction-gates.toml`` and the documents milestone's (PRP-004 §7) in
+``tests/documents-gates.toml``. Each gate is run as its own pytest selection
 (``--gate ID``), and its non-pytest portions are run when their precondition
 holds. The report in ``docs/implementation/evidence/`` follows the
 milestone's evidence format (PRP-001 §8.1, PRP-002 §7.1 or PRP-003 §7.1) and is
@@ -57,11 +58,17 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "tests" / "support") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests" / "support"))
 
-from gate_ids import EXTRACTION_GATE_IDS, FOUNDATION_GATE_IDS, RETRIEVAL_GATE_IDS  # noqa: E402 - needs the path above
+from gate_ids import (  # noqa: E402 - needs the path above
+    DOCUMENTS_GATE_IDS,
+    EXTRACTION_GATE_IDS,
+    FOUNDATION_GATE_IDS,
+    RETRIEVAL_GATE_IDS,
+)
 
 MANIFEST = ROOT / "tests" / "gates.toml"
 RETRIEVAL_MANIFEST = ROOT / "tests" / "retrieval-gates.toml"
 EXTRACTION_MANIFEST = ROOT / "tests" / "extraction-gates.toml"
+DOCUMENTS_MANIFEST = ROOT / "tests" / "documents-gates.toml"
 EVIDENCE = ROOT / "docs" / "implementation" / "evidence"
 IMAGE = "grenslan:gate"
 BUILD = ("docker", "build", "-f", "docker/Dockerfile", "-t", IMAGE, ".")
@@ -97,6 +104,8 @@ class Milestone:
     source: str
     citable: frozenset[str]
     require_tests: bool
+    extras: tuple[str, ...] = ()
+    """The project's optional dependency groups its gates' tests need installed, such as ``layout``."""
 
 
 MILESTONES: dict[str, Milestone] = {
@@ -129,6 +138,17 @@ MILESTONES: dict[str, Milestone] = {
         "PRP-003 §7",
         frozenset(),
         require_tests=False,
+    ),
+    "documents": Milestone(
+        "documents",
+        DOCUMENTS_GATE_IDS,
+        DOCUMENTS_MANIFEST,
+        "DOCUMENTS-GATES",
+        "Documents milestone gate evidence",
+        "PRP-004 §7",
+        frozenset(),
+        require_tests=False,
+        extras=("layout",),
     ),
 }
 
@@ -422,7 +442,13 @@ def _searxng_build() -> str:
 
 
 def _pytest_command(gate_id: str, results: Path) -> list[str]:
-    return ["uv", "run", "--locked", "pytest", "--gate", gate_id, "--run-slow", "-q", "--gate-results", str(results)]
+    """The pytest run of one gate, with the dependency groups its milestone's tests need, so none of them skips."""
+    milestone = next(item for item in MILESTONES.values() if gate_id in item.gate_ids)
+    extras = [argument for extra in milestone.extras for argument in ("--extra", extra)]
+    return [
+        "uv", "run", "--locked", *extras,
+        "pytest", "--gate", gate_id, "--run-slow", "-q", "--gate-results", str(results),
+    ]  # fmt: skip
 
 
 def _run_gate_tests(gate_id: str, directory: Path) -> tuple[list[TestResult], str]:

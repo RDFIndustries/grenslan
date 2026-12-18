@@ -27,7 +27,7 @@ from gate_evidence import (
     render_report,
     report_path,
 )
-from gate_ids import EXTRACTION_GATE_IDS, FOUNDATION_GATE_IDS, RETRIEVAL_GATE_IDS
+from gate_ids import DOCUMENTS_GATE_IDS, EXTRACTION_GATE_IDS, FOUNDATION_GATE_IDS, RETRIEVAL_GATE_IDS
 
 MANIFEST = Path(__file__).resolve().parents[1] / "gates.toml"
 CONFTEST = Path(__file__).resolve().parents[1] / "conftest.py"
@@ -739,3 +739,42 @@ def test_r_g23_holds_no_criterion_unverified() -> None:
         "tests/unit/packaging/test_debian_locks.py::test_check_packages_names_a_package_whose_version_differs"
         in negatives
     )
+
+
+DOCUMENTS_MANIFEST = Path(__file__).resolve().parents[1] / "documents-gates.toml"
+
+
+def test_documents_manifest_lists_exactly_the_eight_gates() -> None:
+    manifest = load_manifest(DOCUMENTS_MANIFEST, MILESTONES["documents"])
+    assert list(manifest) == list(DOCUMENTS_GATE_IDS)
+    assert all(spec.title and spec.t_refs for spec in manifest.values())
+
+
+def test_d_g01_runs_the_whole_extraction_gate_run() -> None:
+    spec = load_manifest(DOCUMENTS_MANIFEST, MILESTONES["documents"])["D-G01"]
+    assert spec.external == (
+        ExternalPortion(
+            "extraction gate run",
+            ("scripts/gate-evidence.sh", "--milestone", "extraction", "--require-demonstrated"),
+            "none",
+            timeout_seconds=21600.0,
+        ),
+    )
+
+
+def test_documents_report_names_its_milestone() -> None:
+    spec = GateSpec("D-G03", "PDFs", ("T-405",))
+    text = render_report({}, [GateReport(spec, [], [], "c", require_tests=False)], MILESTONES["documents"])
+    assert text.startswith("# Documents milestone gate evidence")
+    assert "PRP-004 §7" in text
+
+
+def test_documents_gates_run_with_the_layout_extra() -> None:
+    command = gate_evidence._pytest_command("D-G03", Path("r.json"))
+    assert command[: command.index("pytest")] == ["uv", "run", "--locked", "--extra", "layout"]
+
+
+def test_other_milestones_run_without_extras() -> None:
+    for gate_id in ("F-G05", "R-G05", "E-G05"):
+        command = gate_evidence._pytest_command(gate_id, Path("r.json"))
+        assert "--extra" not in command

@@ -1,0 +1,49 @@
+# Documents milestone gates (PRP-004 §7) and the evidence that is not a pytest test.
+#
+# title and t_refs are copied from the PRP-004 §7 gate table. The format is that of
+# tests/extraction-gates.toml: each [[D-Gnn.external]] entry is a portion run by
+# scripts/gate-evidence.sh outside pytest; a gate with marked tests must list at least
+# one [[D-Gnn.negative]] assertion or it fails. The gates' tests run with the layout
+# extra installed, so the layout and OCR tests run rather than skip; a skipped test
+# leaves its gate NOT RUN. No documents gate may cite earlier evidence instead of
+# running it.
+
+[D-G01]
+title = "Extraction handoff verified; PRP-003 provenance, derived-representation, inspection, continuation and resource tests re-run with the extraction gates"
+t_refs = ["PRP-003 regressions"]
+
+# The extraction gate run nests the retrieval gate run (browser images included), which
+# nests the foundation gate run; each writes its own dated report.
+[[D-G01.external]]
+name = "extraction gate run"
+command = ["scripts/gate-evidence.sh", "--milestone", "extraction", "--require-demonstrated"]
+precondition = "none"
+timeout_seconds = 21600
+
+[D-G02]
+title = "Every adopted format and its supported and unsupported sub-capabilities enumerated and reported by capabilities_get and document_open"
+t_refs = ["T-400"]
+
+[D-G03]
+title = "Native, scanned, mixed, multicolumn and tabular PDFs: page locators, region rendering, OCR, symbol and cell fidelity or marked uncertainty"
+t_refs = ["T-405", "T-406"]
+
+[D-G04]
+title = "Image discovery through processing keeps media type and origin; Office structure, formulas, cached values and slide objects match fixtures"
+t_refs = ["T-407", "T-408"]
+
+[D-G05]
+title = "Active content inert, external access denied, expansion, memory and time bounded, partial output labeled, for binary formats and again for the text formats"
+t_refs = ["T-409", "T-410"]
+
+[D-G06]
+title = "An authorized upload processed offline and labeled supplied; arbitrary host paths and cross-context URIs refused; searches progress under a large document workload"
+t_refs = ["T-418", "T-442"]
+
+[D-G07]
+title = "Selective page and region work measured; originals preserved after complex failures; suitable outputs for image-capable and text-oriented clients"
+t_refs = ["T-455", "T-456", "T-488"]
+
+[D-G08]
+title = "Inside each worker profile: no network, files, secrets or sockets; a crash, hang or memory blow-up ends one request with an explicit issue while others complete; malformed worker replies refused"
+t_refs = ["T-409", "T-410"]
