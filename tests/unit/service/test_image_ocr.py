@@ -4,6 +4,7 @@ service's continuation (TC-033, TC-034, PC-047)."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import io
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -389,3 +390,40 @@ async def test_another_owner_recognizes_its_own(harness: Harness, monkeypatch: p
     outcome = await call(handler, "image_ocr", OTHER_USER, artifact_uri=theirs)
     assert texts(outcome) == ["frame 1", "frame 2"]
     assert recognized(worker) == [[1, 2], [1, 2]]
+
+
+@pytest.mark.gate("A-G03")
+async def test_an_answer_from_stored_frames_tells_when_they_were_recognized(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handler, _ = await handler_with(harness, monkeypatch)
+    uri = await image_original(harness, animated(2), "image/gif")
+    first = await call(handler, "image_ocr", artifact_uri=uri)
+    monkeypatch.setattr(handler._derivations, "_wall", lambda: 4_102_444_800.0)
+    again = await call(handler, "image_ocr", artifact_uri=uri)
+    assert again.result["processing"]["performed_at"] == first.result["processing"]["performed_at"]
+
+
+@pytest.mark.gate("A-G03")
+async def test_an_answer_from_stored_frames_keeps_the_coverage_description(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handler, worker = await handler_with(harness, monkeypatch)
+    derivations = handler._derivations
+    made = derivations.recognized_frames
+
+    async def described(*args: Any, **kwargs: Any) -> Any:
+        value = await made(*args, **kwargs)
+        if isinstance(value, Issue):
+            return value
+        result, issues, provider_id = value
+        coverage = dataclasses.replace(result.coverage, description="Read at twice its size.")
+        return dataclasses.replace(result, coverage=coverage), issues, provider_id
+
+    monkeypatch.setattr(derivations, "recognized_frames", described)
+    uri = await image_original(harness, animated(2), "image/gif")
+    first = await call(handler, "image_ocr", artifact_uri=uri)
+    again = await call(handler, "image_ocr", artifact_uri=uri)
+    assert recognized(worker) == [[1, 2]]
+    assert first.result["coverage"]["description"] == "Read at twice its size."
+    assert again.result["coverage"] == first.result["coverage"]

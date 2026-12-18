@@ -613,9 +613,11 @@ class ImageOcrHandler:
         )
         if isinstance(recognized, Issue):
             return failed(recognized)
-        result_value, issues, provider_id = recognized
+        result_value, issues, provider_id, performed_at = recognized
         following = position + len(window)
-        answer = self._answer(invocation, target, count, frames, window, following, result_value, provider_id)
+        answer = self._answer(
+            invocation, target, count, frames, window, following, result_value, provider_id, performed_at
+        )
         if isinstance(answer, ToolOutcome):
             return answer
         result, omitted = answer
@@ -648,13 +650,14 @@ class ImageOcrHandler:
         languages: tuple[str, ...],
         provider: str | None,
         timeout: float,
-    ) -> tuple[pc.OCRResult, tuple[Issue, ...], str] | Issue:
+    ) -> tuple[pc.OCRResult, tuple[Issue, ...], str, str | None] | Issue:
         """The text recognized in ``window``: each frame this owner had recognized completely before, under the
         same image, region, languages and instance, read back from its stored form; the rest recognized now in one
-        call, and kept when the processor read them completely."""
+        call, and kept when the processor read them completely. Also when the text was recognized, if every frame
+        was recognized by earlier calls; None when some are recognized now."""
         eligible, _ = self._derivations.ocr_serving(format, provider)
         if not eligible:
-            return await self._derivations.recognized_frames(
+            answered = await self._derivations.recognized_frames(
                 invocation,
                 target.named_id,
                 format,
@@ -664,6 +667,7 @@ class ImageOcrHandler:
                 provider=provider,
                 timeout=timeout,
             )
+            return answered if isinstance(answered, Issue) else (*answered, None)
         provider_id = eligible[0]
         owner = owner_of(invocation.context)
         shared = {"named": target.named_id, "region": _region_inputs(region), "languages": languages}
@@ -677,7 +681,7 @@ class ImageOcrHandler:
             if left is None:
                 return STILL_DERIVING
             timeout = left
-            stored: dict[int, tuple[tuple[pc.OCRBlock, ...], pc.Processing]] = {}
+            stored: dict[int, tuple[tuple[pc.OCRBlock, ...], Mapping[str, Any]]] = {}
             for frame in window:
                 found = reuse.find(invocation.context, key([frame]))
                 if found is None:
@@ -685,12 +689,16 @@ class ImageOcrHandler:
                 blocks = await self._stored_frame(invocation, found.artifacts[0], frame)
                 if isinstance(blocks, Issue):
                     return blocks
-                stored[frame] = (blocks, found.facts["processing"])
+                stored[frame] = (blocks, found.facts)
             missing = [frame for frame in window if frame not in stored]
             if not missing:
-                first = stored[window[0]][1]
+                facts = [stored[frame][1] for frame in window]
                 blocks = _in_reading_order(block for frame in window for block in stored[frame][0])
-                return pc.OCRResult(blocks, first, pc.Coverage(complete=True)), (), provider_id
+                notes = list(dict.fromkeys(str(fact["description"]) for fact in facts if fact["description"]))
+                coverage = pc.Coverage(complete=True, description=" ".join(notes) or None)
+                # Recognized by earlier calls: the answer is as old as its earliest frame.
+                performed_at = min(str(fact["performed_at"]) for fact in facts)
+                return pc.OCRResult(blocks, facts[0]["processing"], coverage), (), provider_id, performed_at
             made = await self._derivations.recognized_frames(
                 invocation,
                 target.named_id,
@@ -714,7 +722,7 @@ class ImageOcrHandler:
             merged = _in_reading_order(
                 block for frame in window for block in (stored[frame][0] if frame in stored else tuple(by_frame[frame]))
             )
-            return replace(value, blocks=merged), issues, made_by
+            return replace(value, blocks=merged), issues, made_by, None
 
     async def _stored_frame(
         self, invocation: Invocation, artifact: Mapping[str, Any], frame: int
@@ -751,9 +759,12 @@ class ImageOcrHandler:
             processing=_with_source(processing, target),
         )
         if published.artifact is not None:
-            self._derivations.reuse.keep(
-                key, [str(published.artifact["artifact_id"])], {"processing": value.processing}
-            )
+            facts = {
+                "processing": value.processing,
+                "performed_at": processing["performed_at"],
+                "description": value.coverage.description,
+            }
+            self._derivations.reuse.keep(key, [str(published.artifact["artifact_id"])], facts)
 
     def _answer(
         self,
@@ -765,6 +776,7 @@ class ImageOcrHandler:
         following: int,
         recognized: pc.OCRResult,
         provider_id: str,
+        performed_at: str | None = None,
     ) -> tuple[dict[str, Any], bool] | ToolOutcome:
         """The result for one window of frames, as many blocks as the item and output limits hold, and whether
         any were left out."""
@@ -772,6 +784,8 @@ class ImageOcrHandler:
         blocks = [_block(block, single) for block in recognized.blocks]
         limit, _, max_items = self._core.bounds(invocation, provider_id)
         processing = self._derivations.processing_record(recognized.processing, provider_id)
+        if performed_at is not None:
+            processing["performed_at"] = performed_at
         inspected = [{"type": "whole"}] if single else [{"type": "frame", "frame": frame} for frame in window]
         remaining = frames[following:]
         rest = [{"type": "frame", "frame": frame} for frame in remaining[:OMITTED_LISTED]]
