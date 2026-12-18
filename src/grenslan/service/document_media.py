@@ -19,14 +19,18 @@ picture linked from outside the file is listed in the coverage, never fetched.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import time
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
 from grenslan.contracts.envelope import Issue, IssueCode, Status
 from grenslan.extraction.protocol import MAX_ATTACHMENTS
 from grenslan.providers import contract as pc
+from grenslan.search.cursors import owner_of
+from grenslan.service.derived_reuse import STILL_DERIVING, ReuseKey, request_key
 from grenslan.service.dispatch import Invocation, ToolOutcome
 from grenslan.service.document_sheets import sheet_scope
 from grenslan.service.documents import NOTHING_FITS, TOKEN_SIZE, Inspection, failed, locator_wire, output_size
@@ -40,6 +44,26 @@ _SELECTORS = {"pdf": "pages", "pptx": "slides", "xlsx": "sheet"}
 
 def _invalid(message: str) -> Issue:
     return Issue(IssueCode.INVALID_REQUEST, message, retryable=False)
+
+
+def _omission_issues(format: str, omitted: Sequence[pc.Locator]) -> list[Issue]:
+    """Why the processor left images out: too large, or not raster images."""
+    if not omitted:
+        return []
+    if format == "pdf":
+        where = sorted({locator.page for locator in omitted if locator.page is not None})
+        message = "images larger than max_pixels were not extracted, on pages " + ", ".join(map(str, where))
+        return [Issue(IssueCode.RESOURCE_LIMIT, message, retryable=False)]
+    placed = sorted({_placed(locator) for locator in omitted})
+    message = "images larger than max_pixels, or not raster images, were not extracted: " + "; ".join(placed)
+    return [Issue(IssueCode.RESOURCE_LIMIT, message[:1000], retryable=False)]
+
+
+def _entry(artifact: dict[str, Any], locator: dict[str, Any], name: str | None) -> dict[str, Any]:
+    entry: dict[str, Any] = {"artifact": artifact, "locator": locator}
+    if name:
+        entry["name"] = name
+    return entry
 
 
 def _placed(locator: pc.Locator) -> str:
@@ -115,60 +139,105 @@ class DocumentMedia:
                 media_types=media_types,
             )
 
-        made = await self._derivations.images(
-            invocation, original_id, "content.media", request, timeout=timeout, max_items=wanted, format=format
-        )
-        if isinstance(made, Issue):
-            return failed(made)
-        if made.coverage.omitted and format == "pdf":
-            where = sorted({locator.page for locator in made.coverage.omitted if locator.page is not None})
-            message = "images larger than max_pixels were not extracted, on pages " + ", ".join(map(str, where))
-            issues.append(Issue(IssueCode.RESOURCE_LIMIT, message, retryable=False))
-        elif made.coverage.omitted:
-            placed = sorted({_placed(locator) for locator in made.coverage.omitted})
-            message = "images larger than max_pixels, or not raster images, were not extracted: " + "; ".join(placed)
-            issues.append(Issue(IssueCode.RESOURCE_LIMIT, message[:1000], retryable=False))
-        checked = await recheck(
-            made.images,
-            memory_bytes=int(instance["max_memory_bytes"]),
-            cpu_seconds=max(1, math.ceil(int(instance["max_cpu_ms"]) / 1000)),
-            max_pixels=int(instance["max_pixels"]),
-            deadline_monotonic=time.monotonic() + self._core.timeout(invocation),
-            cancellation=invocation.cancellation,
-        )
-        store = self._core.store
-        media: list[dict[str, Any]] = []
-        for item in checked:
-            if isinstance(item, Issue):
-                issues.append(item)
-                continue
-            published = await store.publish_derived(
-                invocation,
-                original_id,
-                item.data,
-                representation="image",
-                media_type=item.media_type,
-                processing=item.processing,
+        inputs = {
+            "format": format,
+            "selection": dataclasses.asdict(chosen) if chosen is not None else None,
+            "start": start,
+            "max_items": wanted,
+            "media_types": media_types,
+        }
+        key = ReuseKey(owner_of(invocation.context), original_id, "media", provider, request_key(inputs))
+        reuse = self._derivations.reuse
+        async with reuse.serialized(key, timeout) as held:
+            if not held:
+                return failed(STILL_DERIVING)
+            found = reuse.find(invocation.context, key)
+            if found is not None:
+                facts = found.facts
+                media = [
+                    _entry(artifact, locator, name)
+                    for artifact, (locator, name) in zip(found.artifacts, facts["entries"], strict=True)
+                ]
+                issues.extend(_omission_issues(format, facts["omitted"]))
+                return self._result(
+                    invocation, original_id, capture, format, media, facts, issues, limit, checked=len(media)
+                )
+            made = await self._derivations.images(
+                invocation, original_id, "content.media", request, timeout=timeout, max_items=wanted, format=format
             )
-            if published.artifact is None:
-                if published.issue is not None:
-                    issues.append(published.issue)
-                continue
-            entry: dict[str, Any] = {"artifact": published.artifact, "locator": locator_wire(item.locator)}
-            if item.name:
-                entry["name"] = item.name
-            media.append(entry)
-        following = made.continuation
+            if isinstance(made, Issue):
+                return failed(made)
+            issues.extend(_omission_issues(format, made.coverage.omitted))
+            checked = await recheck(
+                made.images,
+                memory_bytes=int(instance["max_memory_bytes"]),
+                cpu_seconds=max(1, math.ceil(int(instance["max_cpu_ms"]) / 1000)),
+                max_pixels=int(instance["max_pixels"]),
+                deadline_monotonic=time.monotonic() + self._core.timeout(invocation),
+                cancellation=invocation.cancellation,
+            )
+            store = self._core.store
+            media = []
+            names: list[str | None] = []
+            for item in checked:
+                if isinstance(item, Issue):
+                    issues.append(item)
+                    continue
+                published = await store.publish_derived(
+                    invocation,
+                    original_id,
+                    item.data,
+                    representation="image",
+                    media_type=item.media_type,
+                    processing=item.processing,
+                )
+                if published.artifact is None:
+                    if published.issue is not None:
+                        issues.append(published.issue)
+                    continue
+                media.append(_entry(published.artifact, locator_wire(item.locator), item.name))
+                names.append(item.name)
+            facts = {
+                "entries": [(entry["locator"], name) for entry, name in zip(media, names, strict=True)],
+                "omitted": made.coverage.omitted,
+                "description": made.coverage.description,
+                "following": made.continuation,
+            }
+            outcome = self._result(
+                invocation, original_id, capture, format, media, facts, issues, limit, checked=len(checked), fresh=True
+            )
+            if outcome.result is not None and len(media) == len(checked):
+                # Only a listing every image of which was published is kept: a missing one is extracted again later.
+                reuse.keep(key, [str(entry["artifact"]["artifact_id"]) for entry in media], facts)
+            return outcome
+
+    def _result(
+        self,
+        invocation: Invocation,
+        original_id: str,
+        capture: dict[str, Any],
+        format: str,
+        media: list[dict[str, Any]],
+        facts: dict[str, Any] | Any,
+        issues: list[Issue],
+        limit: int,
+        *,
+        checked: int,
+        fresh: bool = False,
+    ) -> ToolOutcome:
+        """The listing's answer; a fresh listing's images are released again when it does not fit."""
+        omitted: Sequence[pc.Locator] = facts["omitted"]
+        following = facts["following"]
         coverage: dict[str, Any] = {
-            "complete": following is None and not made.coverage.omitted and len(media) == len(checked),
+            "complete": following is None and not omitted and len(media) == checked,
             "inspected": [entry["locator"] for entry in media],
-            "omitted": [locator_wire(locator) for locator in made.coverage.omitted],
+            "omitted": [locator_wire(locator) for locator in omitted],
         }
         notes = []
         if following is not None:
             notes.append("More embedded images follow; continue to list them.")
-        if format != "pdf" and made.coverage.description:
-            notes.append(made.coverage.description)
+        if format != "pdf" and facts["description"]:
+            notes.append(facts["description"])
         if notes:
             coverage["description"] = " ".join(notes)
         result: dict[str, Any] = {"capture": capture, "media": media, "coverage": coverage}
@@ -176,8 +245,9 @@ class DocumentMedia:
             result["omitted"] = True
             result["continuation"] = TOKEN_SIZE
         if output_size(result) > limit:
-            for entry in media:
-                store.release(invocation.context, str(entry["artifact"]["artifact_id"]))
+            if fresh:
+                for entry in media:
+                    self._core.store.release(invocation.context, str(entry["artifact"]["artifact_id"]))
             return failed(NOTHING_FITS)
         if following is not None:
             result["continuation"] = self._core.page_token(invocation, original_id, int(following), 0)

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from artifact_support import OTHER_USER, Harness, make_harness
+from artifact_support import APP_A, OTHER_USER, Harness, make_harness
 from document_support import Detector, call, core, provider_data, upload
 from pdf_support import PdfWorker, checking
 
@@ -123,3 +124,73 @@ async def test_media_refuses_other_selectors(harness: Harness, monkeypatch: pyte
     handler, uri = await setup(harness, monkeypatch, PdfWorker(3, embedded=EMBEDDED))
     assert codes(await media(handler, uri, selection={"section": "1"})) == ["invalid_request"]
     assert codes(await media(handler, uri, selection={"pages": [9]})) == ["invalid_request"]
+
+
+def extractions(worker: PdfWorker) -> int:
+    return sum(1 for entry in worker.calls if entry.get("operation") == "media")
+
+
+def ids(outcome: Any) -> list[str]:
+    return [str(entry["artifact"]["artifact_id"]) for entry in outcome.result["media"]]
+
+
+@pytest.mark.gate("A-G03")
+async def test_the_same_media_listing_is_reused(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = PdfWorker(3, embedded=EMBEDDED)
+    handler, uri = await setup(harness, monkeypatch, worker)
+    first = await media(handler, uri)
+    second = await media(handler, uri)
+    assert extractions(worker) == 1
+    assert ids(second) == ids(first)
+    assert second.result["coverage"] == first.result["coverage"]
+    assert codes(second) == codes(first) == ["resource_limit"]
+    assert [entry.get("name") for entry in second.result["media"]] == [
+        entry.get("name") for entry in first.result["media"]
+    ]
+
+
+@pytest.mark.gate("A-G03")
+@pytest.mark.parametrize("changed", [{"selection": {"pages": [3]}}, {"media_types": ["image/jpeg"]}, {"max_items": 1}])
+async def test_a_different_selection_or_start_extracts_again(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, changed: dict[str, Any]
+) -> None:
+    worker = PdfWorker(3, embedded=EMBEDDED)
+    handler, uri = await setup(harness, monkeypatch, worker)
+    await media(handler, uri, selection={"pages": [1, 3]})
+    await media(handler, uri, **{"selection": {"pages": [1, 3]}, **changed})
+    assert extractions(worker) == 2
+
+
+@pytest.mark.gate("A-G03")
+async def test_a_reused_listing_still_continues(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = PdfWorker(3, embedded=EMBEDDED)
+    handler, uri = await setup(harness, monkeypatch, worker)
+    await media(handler, uri, selection={"pages": [1, 3]}, max_items=2)
+    again = await media(handler, uri, selection={"pages": [1, 3]}, max_items=2)
+    assert extractions(worker) == 1
+    rest = await media(
+        handler, uri, selection={"pages": [1, 3]}, max_items=2, continuation=again.result["continuation"]
+    )
+    assert [entry["locator"]["page"] for entry in rest.result["media"]] == [3]
+    assert extractions(worker) == 2
+
+
+@pytest.mark.gate("A-G02")
+@pytest.mark.gate("A-G03")
+async def test_a_released_media_artifact_is_extracted_again(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = PdfWorker(3, embedded=EMBEDDED)
+    handler, uri = await setup(harness, monkeypatch, worker)
+    first = await media(handler, uri, selection={"pages": [1]})
+    harness.store.release(APP_A, ids(first)[0])
+    second = await media(handler, uri, selection={"pages": [1]})
+    assert extractions(worker) == 2
+    assert ids(first)[0] not in ids(second)
+
+
+@pytest.mark.gate("A-G03")
+async def test_concurrent_identical_listings_extract_once(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = PdfWorker(3, embedded=EMBEDDED)
+    handler, uri = await setup(harness, monkeypatch, worker)
+    one, two = await asyncio.gather(media(handler, uri), media(handler, uri))
+    assert extractions(worker) == 1
+    assert ids(one) == ids(two)
