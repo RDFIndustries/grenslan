@@ -1,0 +1,37 @@
+{
+  "manifest_version": "1.0",
+  "manifest_id": "image",
+  "implementation_id": "image",
+  "implementation_version": "0.1.0",
+  "family": "content",
+  "contract_version": "1.0",
+  "supported_platforms": [
+    "linux-x86_64",
+    "linux-aarch64"
+  ],
+  "distributions": [
+    {
+      "name": "pillow",
+      "version": "13.0.0",
+      "license": "MIT-CMU"
+    },
+    {
+      "name": "pymupdf",
+      "version": "1.28.2",
+      "license": "AGPL-3.0"
+    }
+  ],
+  "files": [],
+  "license_notices": [],
+  "known_limitations": [
+    "SVG is rendered by MuPDF without its stylesheets: colors and visibility may differ from a browser's.",
+    "Animated and multi-frame images are transformed one frame at a time.",
+    "An SVG that declares entities, nests deeper than max_recursion or expands too many <use> references is not processed; external files and addresses it names are never loaded.",
+    "Transformed images keep their embedded metadata, including location; a format that cannot hold an item drops it and says so.",
+    "Only an SVG's text is read; a raster image's text is read by OCR.",
+    "An image claiming more pixels than max_pixels is refused before it is decoded.",
+    "Resolution is reported only where the file states it.",
+    "Inspection reads headers, not pixel data: a file cut short inside its pixel data, or a GIF cut short after its first frame, is reported from what its headers say.",
+    "WebP needs about 8 bytes of max_memory_bytes per pixel to open; a larger image fails as malformed."
+  ]
+}

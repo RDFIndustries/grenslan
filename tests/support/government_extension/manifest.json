@@ -1,0 +1,13 @@
+{
+  "manifest_version": "1.0",
+  "manifest_id": "example_government_records",
+  "implementation_id": "example_government_records",
+  "implementation_version": "0-synthetic",
+  "family": "search",
+  "contract_version": "1.0",
+  "supported_platforms": ["any"],
+  "distributions": [],
+  "files": [],
+  "license_notices": ["notice.txt"],
+  "known_limitations": ["Synthetic test extension; returns generated records and contacts no service."]
+}

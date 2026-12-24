@@ -1,0 +1,316 @@
+# Integration milestone gates (PRP-006 §7) and the evidence that is not a pytest test.
+#
+# title and t_refs are copied from the PRP-006 §7 gate table. The format is that of
+# tests/artifacts-gates.toml: each [[I-Gnn.external]] entry is a portion run by
+# scripts/gate-evidence.sh outside pytest; a gate with marked tests must list at least
+# one [[I-Gnn.negative]] assertion or it fails. The gates' tests run with the layout
+# extra installed; a skipped test leaves its gate NOT RUN. No integration gate may cite
+# earlier evidence instead of running it.
+
+[I-G01]
+title = "Artifacts handoff verified; the artifacts gates re-run, nesting every earlier milestone's"
+t_refs = ["PRP-001 to PRP-005 regressions"]
+
+# The artifacts gate run nests the documents, extraction, retrieval and foundation gate
+# runs; each writes its own dated report.
+[[I-G01.external]]
+name = "artifacts gate run"
+command = ["scripts/gate-evidence.sh", "--milestone", "artifacts", "--require-demonstrated"]
+precondition = "none"
+timeout_seconds = 36000
+
+[I-G02]
+title = "Each open portion I01 completes, with its negative paths"
+t_refs = ["T-386", "T-390", "T-397", "T-398", "T-423", "T-426", "T-428", "T-431", "T-438", "T-439", "T-441", "T-458", "T-470", "T-472", "T-475", "T-504", "T-505", "T-506", "T-507", "T-520", "T-521", "T-522"]
+
+[[I-G02.negative]]
+test = "tests/unit/service/test_provider_fallback.py::test_an_answer_from_the_source_never_moves_the_item"
+asserts = "an HTTP status, an empty page or a network error from the source never moves an item to another instance"
+
+[[I-G02.negative]]
+test = "tests/unit/service/test_provider_fallback.py::test_an_instance_under_another_network_scope_is_never_tried"
+asserts = "fallback never reaches an instance under another network scope"
+
+[[I-G02.negative]]
+test = "tests/unit/service/test_provider_fallback.py::test_a_render_never_falls_back_to_another_network_scope"
+asserts = "a render never falls back to a browser instance under another network scope"
+
+[[I-G02.negative]]
+test = "tests/unit/service/test_provider_fallback.py::test_a_render_that_failed_after_its_session_opened_is_not_retried_elsewhere"
+asserts = "a render whose session opened is never moved to another browser instance"
+
+[[I-G02.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_a_named_browser_provider_is_never_replaced"
+asserts = "an explicitly named browser provider is never replaced by another"
+
+[[I-G02.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_session_creation_never_falls_back_to_another_network_scope"
+asserts = "a browser session is never created by an instance under another network scope"
+
+[[I-G02.negative]]
+test = "tests/unit/service/test_source_verify.py::test_fresh_verification_never_reaches_a_prohibited_address"
+asserts = "a fresh verification never contacts a loopback, metadata, mapped or private address"
+
+[[I-G02.negative]]
+test = "tests/unit/intelligence/test_transport_boundaries.py::test_a_model_endpoint_at_a_private_address_needs_the_scope_to_allow_it"
+asserts = "a model endpoint at a private address is refused unless its scope allows private addresses"
+
+[[I-G02.negative]]
+test = "tests/unit/service/test_browser_tools.py::test_a_configured_model_endpoint_is_refused_to_the_browser"
+asserts = "the browser never reaches the deployment's model endpoint"
+
+[[I-G02.negative]]
+test = "tests/integration/ingress/test_evidence_tools_http.py::test_a_document_that_reads_as_instructions_is_data_and_grants_nothing"
+asserts = "a document written as commands grants nothing and changes no permission"
+
+[[I-G02.negative]]
+test = "tests/unit/service/test_document_render.py::test_two_instances_of_one_format_never_reuse_each_others_renders"
+asserts = "a render made by one instance is never reused for another instance of the same format"
+
+[[I-G02.negative]]
+test = "tests/integration/browser/test_web_open_gates.py::test_marked_401_407_and_429_and_a_plain_407_never_escalate"
+asserts = "a marked 401, 407 or 429 and a plain 407 never reach the browser and publish nothing"
+
+[[I-G02.negative]]
+test = "tests/integration/browser/test_real_browser_sessions.py::test_outputs_the_store_refuses_each_get_one_issue_of_the_core"
+asserts = "an output the store refuses gets exactly one issue and keeps no bytes"
+
+[I-G03]
+title = "Built image: profiles, bundled and external SearXNG, offline processing, nonprivileged ingress only, backup and restore, upgrade, replacement, shutdown, certificate replacement, provider recovery"
+t_refs = ["T-384", "T-435", "T-436", "T-445", "T-447", "T-448", "T-449", "T-465", "T-466", "T-473", "T-474", "T-477", "T-478", "T-503", "T-525", "T-527", "T-528"]
+
+[[I-G03.negative]]
+test = "tests/unit/config/test_backup.py::test_a_damaged_archive_or_wrong_passphrase_is_reported_and_nothing_is_written"
+asserts = "a damaged archive or a wrong passphrase is reported and no file is written"
+
+[[I-G03.negative]]
+test = "tests/unit/config/test_backup.py::test_a_secret_link_leading_out_of_the_directory_is_refused"
+asserts = "a secrets-directory link leading out of the directory is never backed up"
+
+[[I-G03.negative]]
+test = "tests/unit/config/test_backup.py::test_a_backup_of_an_unsupported_configuration_version_is_not_restored"
+asserts = "a backup of a configuration version the release does not read is not restored"
+
+[[I-G03.negative]]
+test = "tests/unit/test_cli.py::test_check_config_names_each_files_unsupported_version_and_the_version_it_reads"
+asserts = "check-config names each file whose version the release does not read"
+
+[[I-G03.negative]]
+test = "tests/unit/retrieval/test_http_private_ca.py::test_the_reference_admits_no_destination_the_scope_does_not"
+asserts = "a private CA admits no destination the network scope does not"
+
+[[I-G03.negative]]
+test = "tests/unit/retrieval/test_http_private_ca.py::test_an_unusable_reference_leaves_the_instance_unavailable_and_retrieving_nothing"
+asserts = "an unusable private CA leaves the retrieval instance unavailable, never trusting less or more"
+
+[[I-G03.negative]]
+test = "tests/unit/config/test_example_profiles.py::test_an_isolated_profile_refuses_a_public_web_scope"
+asserts = "the offline and internal-only profiles refuse a public web scope"
+
+[[I-G03.negative]]
+test = "tests/unit/providers/test_provider_recovery.py::test_a_repeated_initialization_that_fails_or_overruns_is_contained"
+asserts = "a repeated initialization that raises or overruns leaves its instance unavailable and the others serving"
+
+[[I-G03.negative]]
+test = "tests/unit/providers/test_provider_recovery.py::test_no_cycle_makes_a_call_after_shutdown"
+asserts = "no lifecycle call is made on an instance after shutdown"
+
+[[I-G03.negative]]
+test = "tests/integration/service/test_health.py::test_a_wrong_credential_is_refused_and_not_answered_as_healthy"
+asserts = "a wrong credential on the health path is refused, never answered as healthy"
+
+[[I-G03.negative]]
+test = "tests/integration/service/test_health.py::test_instance_states_are_given_only_to_a_credential_that_holds_the_permission"
+asserts = "instance names and states are withheld from a caller without the health permission, and no answer names private detail"
+
+[[I-G03.negative]]
+test = "tests/integration/service/test_health.py::test_health_is_refused_for_a_host_the_ingress_does_not_allow_and_for_other_methods"
+asserts = "the health path is refused for a host the ingress does not allow and for other methods"
+
+[[I-G03.negative]]
+test = "tests/integration/service/test_health.py::test_the_command_fails_when_nothing_serves_and_when_the_service_is_not_running"
+asserts = "the health command fails when nothing serves and when the service does not answer"
+
+[[I-G03.negative]]
+test = "tests/unit/test_cli.py::test_credential_new_refuses_an_unknown_option_on_standard_error"
+asserts = "an invalid credential command writes to standard error and prints nothing on standard output"
+
+[[I-G03.external]]
+name = "image smoke test"
+command = ["docker/smoke-test.sh", "grenslan:gate"]
+precondition = "docker-image"
+timeout_seconds = 1800
+
+[[I-G03.external]]
+name = "deployment profiles"
+command = ["docker/profiles-test.sh", "grenslan:gate"]
+precondition = "docker-image"
+timeout_seconds = 3600
+
+[[I-G03.external]]
+name = "backup restore upgrade and shutdown"
+command = ["docker/operations-test.sh", "grenslan:gate"]
+precondition = "docker-image"
+timeout_seconds = 3600
+
+[[I-G03.external]]
+name = "container replacement"
+command = ["docker/container-replacement-test.sh", "grenslan:gate"]
+precondition = "docker-image"
+timeout_seconds = 1800
+
+[[I-G03.external]]
+name = "certificate replacement"
+command = ["docker/certificate-restart-test.sh", "grenslan:gate"]
+precondition = "docker-image"
+timeout_seconds = 1800
+
+[[I-G03.external]]
+name = "provider recovery"
+command = ["docker/recovery-test.sh", "grenslan:gate"]
+precondition = "docker-image"
+timeout_seconds = 1800
+
+[[I-G03.external]]
+name = "offline installation"
+command = ["docker/offline-install-test.sh"]
+precondition = "none"
+timeout_seconds = 7200
+
+[[I-G03.external]]
+name = "offline image build"
+command = ["docker/offline-build-test.sh", "grenslan:gate"]
+precondition = "docker-image"
+timeout_seconds = 10800
+
+[I-G04]
+title = "SDK and CLI through public interfaces only, refusing untrusted certificates"
+t_refs = ["T-385", "T-483", "T-502"]
+
+[[I-G04.negative]]
+test = "tests/integration/clients/test_sdk.py::test_an_untrusted_certificate_is_refused_and_never_retried_otherwise"
+asserts = "the SDK refuses a certificate its profile does not trust and never retries unverified"
+
+[[I-G04.negative]]
+test = "tests/integration/clients/test_sdk.py::test_a_plaintext_url_is_refused_before_any_connection"
+asserts = "a plaintext or credential-bearing URL is refused before any connection"
+
+[[I-G04.negative]]
+test = "tests/integration/clients/test_sdk.py::test_another_identity_cannot_read_an_artifact"
+asserts = "another user or application cannot read an artifact through the SDK"
+
+[[I-G04.negative]]
+test = "tests/integration/clients/test_sdk.py::test_an_unknown_token_is_refused"
+asserts = "an unknown credential is refused"
+
+[[I-G04.negative]]
+test = "tests/unit/client/test_client_core.py::test_the_client_imports_nothing_from_the_service"
+asserts = "the SDK and CLI import nothing from the service, so they cannot bypass its interface"
+
+[[I-G04.negative]]
+test = "tests/unit/client/test_client_core.py::test_the_credential_is_never_sent_to_another_origin"
+asserts = "the credential is never sent to a download URL on another origin"
+
+[[I-G04.negative]]
+test = "tests/unit/client/test_client_core.py::test_a_download_that_does_not_match_is_refused"
+asserts = "a download whose length or digest does not match is not kept"
+
+[[I-G04.negative]]
+test = "tests/unit/client/test_client_core.py::test_a_token_file_others_can_reach_is_refused"
+asserts = "a token file other users can read or write is refused"
+
+[[I-G04.external]]
+name = "consumer CLI in the image"
+command = ["docker/client-test.sh", "grenslan:gate"]
+precondition = "docker-image"
+timeout_seconds = 1800
+
+[I-G05]
+title = "Transport: HTTPS only on every consumer path, deprecated transports refused, private trust, outbound hybrid in the image"
+t_refs = ["T-481", "T-499", "T-500", "T-501", "T-517"]
+
+[[I-G05.negative]]
+test = "tests/integration/ingress/test_artifacts_http.py::test_the_artifact_route_is_not_served_over_plaintext_http"
+asserts = "a GET of an artifact sent without TLS gets no status line, headers or bytes of it"
+
+[[I-G05.negative]]
+test = "tests/integration/ingress/test_artifacts_mcp.py::test_mcp_resource_reads_are_not_served_over_plaintext_http"
+asserts = "an MCP resources/read sent without TLS gets no JSON-RPC answer and none of the artifact"
+
+[[I-G05.negative]]
+test = "tests/integration/ingress/test_hybrid_tls.py::test_a_classical_only_client_is_refused_at_the_handshake"
+asserts = "a client offering no hybrid group is refused at the handshake"
+
+[[I-G05.negative]]
+test = "tests/integration/ingress/test_hybrid_tls.py::test_a_tls_1_2_client_is_refused_at_the_handshake"
+asserts = "a TLS 1.2 client is refused at the handshake"
+
+[[I-G05.negative]]
+test = "tests/integration/ingress/test_mcp.py::test_legacy_initialize_is_not_served"
+asserts = "a legacy initialize gets no session"
+
+[[I-G05.negative]]
+test = "tests/integration/ingress/test_mcp.py::test_handshake_era_versions_are_rejected"
+asserts = "a request naming a protocol revision before 2026-07-28 is refused"
+
+[[I-G05.external]]
+name = "transport and private trust in the image"
+command = ["docker/transport-test.sh", "grenslan:gate"]
+precondition = "docker-image"
+timeout_seconds = 2400
+
+[I-G06]
+title = "Independent consumers and multi-application isolation against the built image"
+t_refs = ["T-420", "T-450", "T-482", "T-491", "T-492", "T-494", "T-495", "T-475"]
+
+[[I-G06.negative]]
+test = "tests/integration/ingress/test_oauth_artifacts.py::test_oauth_tokens_keep_artifacts_to_their_application_and_user"
+asserts = "an OAuth token of another application or user reads and releases nothing of an artifact, as for an unknown one"
+
+[[I-G06.external]]
+name = "independent consumers and three applications in the image"
+command = ["docker/consumers-test.sh", "grenslan:gate"]
+precondition = "docker-image"
+timeout_seconds = 2400
+
+[I-G07]
+title = "Platform and licensing: the evidence host run, inventory and notices in the repository and the image, SearXNG traffic inspection"
+t_refs = ["T-460", "T-467", "T-476", "T-479", "T-480"]
+
+[[I-G07.negative]]
+test = "tests/unit/extraction/test_tesseract_provider.py::test_recognitions_hold_at_most_max_concurrency_slots"
+asserts = "six concurrent OCR recognitions on a provider limited to two never run more than two workers"
+
+[[I-G07.negative]]
+test = "tests/unit/extraction/test_layout_provider.py::test_conversions_hold_at_most_max_concurrency_slots"
+asserts = "six concurrent layout conversions on a provider limited to two never run more than two"
+
+[[I-G07.external]]
+name = "licenses, notices, inventory and source in the image"
+command = ["docker/notices-test.sh", "grenslan:gate"]
+precondition = "docker-image"
+timeout_seconds = 900
+
+[[I-G07.external]]
+name = "core functional and isolation tests of the image on the evidence host"
+command = ["docker/core-test.sh", "grenslan:gate"]
+precondition = "docker-image"
+timeout_seconds = 7200
+
+[[I-G07.external]]
+name = "network inspection of the bundled SearXNG's live traffic"
+command = ["docker/searxng-traffic-test.sh", "grenslan:gate"]
+precondition = "docker-image"
+timeout_seconds = 1800
+
+[I-G08]
+title = "Full conformance: every active criterion has a ledger row with executed evidence or a recorded condition"
+t_refs = ["T-384 to T-528"]
+
+[[I-G08.negative]]
+test = "tests/unit/test_acceptance_status.py::test_only_recorded_conditions_remain_open"
+asserts = "every criterion is verified except those whose open condition is recorded: T-468 and T-469 by PRP-006 §3.2, T-521's challenges never met live"
+
+[[I-G08.negative]]
+test = "tests/unit/test_acceptance_status.py::test_cited_files_and_reports_exist"
+asserts = "every test, script and gate report the ledger cites as evidence exists"

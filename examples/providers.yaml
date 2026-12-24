@@ -1,0 +1,395 @@
+# Reviewed sample provider configuration: bundled SearXNG with two engines, and
+# the specialized discovery providers, disabled until the operator enables them.
+# Specification: docs/contracts/PROVIDER_CONTRACT.md and PROVIDER_CONFIG_SCHEMA.json;
+# the searxng settings are described in src/grenslan/searxng/provider.py and the
+# specialized providers' in src/grenslan/discovery/.
+# Limits are illustrative, not recommendations.
+config_version: "1.0"
+deployment_mode: connected
+limits:
+  max_input_bytes: 1048576
+  max_download_bytes: 52428800
+  max_output_bytes: 1048576
+  max_temp_bytes: 268435456
+  max_memory_bytes: 3221225472
+  max_cpu_ms: 60000
+  max_pixels: 50000000
+  max_expansion_bytes: 104857600
+  max_recursion: 16
+  max_items: 100
+  timeout_ms: 30000
+  max_concurrency: 8
+  max_redirects: 5
+  max_retries: 2
+providers:
+  searxng_bundled:
+    family: search
+    implementation: searxng
+    enabled: true
+    network_scope: searxng_engines
+    disclosure_scope: search_queries
+    limits:
+      timeout_ms: 10000
+      max_concurrency: 4
+    search:
+      deployment: internal
+      # Only these engines are loaded. Each needs its hosts in the network scope.
+      upstream_engines: [bing, yahoo, google]
+      # SearXNG loads wikipedia, wikidata and openstreetmap only with a contact
+      # value, which it sends in their User-Agent. Any value you choose is
+      # accepted; without one those engines are reported unavailable
+      # (SERVICE-CONFIGURATION.md §7d).
+      # contact_url: <a value of your choosing>
+    adapter_settings:
+      categories: [general]
+      engine_timeout_ms: 3000
+      install_prefix: /opt/grenslan/searxng
+      # A start takes about 3-5 s; a loaded host can take several times that. A start
+      # that runs out of time leaves search unavailable until a later provider check
+      # starts it again (health, below).
+      startup_timeout_ms: 30000
+      # Sent with every search that does not set its own value.
+      default_safe_search: "off"
+      default_language: auto
+  # An approved external instance instead (needs no install_prefix):
+  #
+  # searxng_external:
+  #   family: search
+  #   implementation: searxng
+  #   enabled: true
+  #   endpoint: {url: "https://search.example.org"}
+  #   # Optional, both read from the secrets directory (SERVICE-CONFIGURATION.md D6):
+  #   # endpoint: {url: "https://search.example.org", private_ca_ref: searxng_ca}
+  #   # credential_ref: searxng_token  (with disclosure_scope: search_queries_with_credentials)
+  #   network_scope: external_searxng
+  #   disclosure_scope: search_queries
+  #   limits: {timeout_ms: 10000}
+  #   search: {deployment: external, upstream_engines: [duckduckgo, brave]}
+  #   adapter_settings: {categories: [general], engine_timeout_ms: 3000}
+  # Specialized discovery over hosted APIs. Each sends the query to its API.
+  arxiv:
+    family: search
+    implementation: arxiv
+    enabled: false
+    network_scope: arxiv_api
+    disclosure_scope: search_queries
+    limits: {timeout_ms: 15000}
+  crossref:
+    family: search
+    implementation: crossref
+    enabled: false
+    network_scope: crossref_api
+    disclosure_scope: search_queries
+    limits: {timeout_ms: 15000}
+    # An operator contact address places requests in Crossref's polite pool:
+    # adapter_settings: {mailto: ops@example.org}
+  pubmed:
+    family: search
+    implementation: pubmed
+    enabled: false
+    network_scope: ncbi_api
+    disclosure_scope: search_queries
+    limits: {timeout_ms: 15000}
+    # NCBI asks that tool and email be registered with it:
+    # adapter_settings: {tool: grenslan, email: ops@example.org}
+  openalex:
+    family: search
+    implementation: openalex
+    enabled: false
+    network_scope: openalex_api
+    disclosure_scope: search_queries
+    limits: {timeout_ms: 15000}
+  github:
+    family: search
+    implementation: github
+    enabled: false
+    network_scope: github_api
+    disclosure_scope: search_queries
+    limits: {timeout_ms: 15000}
+    # With a token (also enables code search, category technical), read from
+    # the secrets directory; credentials need a scope that allows them:
+    # credential_ref: github_token
+    # disclosure_scope: search_queries_with_credentials
+  # A browser provider: one confined Chromium worker per session. It needs
+  # Playwright and the pinned browser listed in
+  # src/grenslan/browser/browser.manifest.json (Debian's chromium-headless-shell,
+  # installed by docker/Dockerfile); without them, enabling it fails
+  # registration. Its network scope admits the pages it may load, and its
+  # profiles are defined under browser_profiles below.
+  #
+  # browser:
+  #   family: browser
+  #   implementation: browser
+  #   enabled: true
+  #   network_scope: browser_web
+  #   disclosure_scope: browser_pages
+  #   limits: {timeout_ms: 30000, max_temp_bytes: 268435456}
+  #   browser:
+  #     engine: chromium
+  #     controller: playwright
+  #     max_sessions: 4
+  #     max_sessions_per_context: 2   # optional; open sessions per application, user, agent and instance
+  #     session_lifetime_ms: 300000
+  #     max_interactions: 50
+  #     max_pages: 10
+  #     max_screenshot_pixels: 10000000
+  #     profile_selection: default
+  #     allowed_profiles: [default, desktop_wide]
+  #     default_profile: default
+  #     # Optional: hosts whose refused writes are counted, not reported as
+  #     # issues (analytics a site sends to its own site). Applied at restart;
+  #     # docs/guides/BACKGROUND-WRITE-HOSTS.md says how to choose them.
+  #     background_write_hosts:
+  #       - a1.api.bbc.com   # BBC analytics
+  #   # Optional: the longest a browser worker may take to start, 30000 unless set
+  #   # (1000 to 600000). It bounds the start-up probe and every session's worker;
+  #   # a session's worker also ends at its request's deadline (limits.timeout_ms).
+  #   adapter_settings:
+  #     startup_timeout_ms: 30000
+  # (and add it to routing.browser)
+  # Content processors: native text, then PDF, image and Office inspection. Each
+  # runs its content in a confined parser worker with no network; its limits are
+  # that worker's bounds (docs/implementation/SERVICE-CONFIGURATION.md §7e, §7f).
+  # The image processor serves image_open, image_inspect and image_transform for
+  # PNG, JPEG, WebP, TIFF, GIF and SVG; an SVG is drawn by MuPDF without its
+  # stylesheets, and its max_recursion bounds an SVG's nesting depth. Drawing
+  # or transforming at 50,000,000 pixels fits in 1 GiB; 100,000,000 needs 2 GiB.
+  # An instance limit may not exceed the global one: before enabling these,
+  # raise the global limits above to at least theirs (max_input_bytes for pdf;
+  # max_items and max_expansion_bytes for office).
+  #
+  # text:
+  #   family: content
+  #   implementation: native-text
+  #   enabled: true
+  #   limits: {max_memory_bytes: 536870912, max_concurrency: 4}
+  # pdf:
+  #   family: content
+  #   implementation: pdf
+  #   enabled: true
+  #   limits: {max_input_bytes: 104857600, max_memory_bytes: 1073741824, max_concurrency: 2}
+  # image:
+  #   family: content
+  #   implementation: image
+  #   enabled: true
+  #   limits: {max_pixels: 50000000, max_memory_bytes: 1073741824, max_concurrency: 4}
+  # office:
+  #   family: content
+  #   implementation: office
+  #   enabled: true
+  #   limits: {max_items: 10000, max_expansion_bytes: 268435456, max_memory_bytes: 1073741824, max_concurrency: 2}
+  # (and add them to routing.content: [text, pdf, image, office])
+  # The office processor reads DOCX and PPTX whole and XLSX one sheet at a time,
+  # with python-docx, openpyxl and python-pptx; it never renders, so render a
+  # PDF converted outside Grenslan (docs/guides/OFFICE-RENDERING.md). Its
+  # max_items bounds archive entries and inspection listings.
+  # OCR: Tesseract reads scanned PDF pages and regions, and image_ocr's images
+  # and their frames, in the same confined worker. Its languages are Debian language codes whose data is installed in
+  # the image (English by default; add others with the image's
+  # TESSERACT_LANGUAGES build argument). It needs the image's layout extra.
+  #
+  # tesseract:
+  #   family: ocr
+  #   implementation: tesseract
+  #   enabled: true
+  #   ocr: {languages: [eng], model_assisted: false}
+  #   limits: {max_memory_bytes: 1073741824, max_cpu_ms: 120000, max_concurrency: 2}
+  # (and add it to routing.ocr: [tesseract])
+  # PDF layout: Docling's layout and table models, with the PDF's own
+  # characters, for reading, finding and tables; pdf answers when it cannot.
+  # It needs the image's layout extra and its models, and a worker memory
+  # limit of about 3 GiB, which the global max_memory_bytes above allows.
+  # Raise the other global limits first (max_cpu_ms: 300000, timeout_ms:
+  # 60000, max_input_bytes as large as the PDFs to read). Instance limits
+  # may only lower them, so each other content instance sets its own
+  # smaller memory limit.
+  #
+  # layout:
+  #   family: content
+  #   implementation: pdf-layout
+  #   enabled: true
+  #   adapter_settings: {device: cpu}
+  #   limits: {max_concurrency: 2}
+  # (and add it to routing.content after pdf: [text, pdf, layout, image, office])
+  # Optional intelligence (off by default; set optional_intelligence_enabled:
+  # true at the end of this file). Grenslan bundles no model: an instance
+  # names an operator-run endpoint, either Ollama's native API or an
+  # OpenAI-compatible chat API, reached over plain HTTP(S) within its network
+  # scope. Its disclosure scope says what may be sent: allow_document_content
+  # for text, allow_images for images and pages, allow_query for a caller's
+  # prompt, and allow_external unless the endpoint is localhost or a private
+  # or loopback IP address (any host name counts as external). Callers also
+  # need the intelligence permission. Output is attributed as generated and
+  # is never used as source text. A local model often needs more than the
+  # global timeout_ms above: raise it first, as instance limits only lower it.
+  #
+  # local_ollama:
+  #   family: intelligence
+  #   implementation: ollama
+  #   enabled: true
+  #   endpoint: {url: "http://127.0.0.1:11434"}
+  #   network_scope: local_models
+  #   disclosure_scope: local_models
+  #   intelligence:
+  #     model: "qwen3.5:9b"
+  #     capabilities: [document_interpretation, summarization, translation, vision, model_ocr]
+  #     material_configuration: {temperature: 0.0, seed: 7}
+  #   limits: {max_concurrency: 1}
+  # hosted_model:
+  #   family: intelligence
+  #   implementation: openai-compatible
+  #   enabled: true
+  #   endpoint: {url: "https://models.example.org/v1"}
+  #   credential_ref: hosted_model_token
+  #   network_scope: hosted_models
+  #   disclosure_scope: hosted_models
+  #   intelligence:
+  #     model: "example-model"
+  #     capabilities: [summarization, translation]
+  #     material_configuration: {temperature: 0.0}
+  #   limits: {}
+  # (and add them to routing.intelligence: [local_ollama, hosted_model])
+  # Model-assisted OCR reads through an intelligence instance that declares
+  # model_ocr, only when a call opts in (allow_model_assisted,
+  # allow_model_assisted_ocr); conventional OCR stays the default.
+  #
+  # model_reader:
+  #   family: ocr
+  #   implementation: model-ocr
+  #   enabled: true
+  #   ocr: {model_assisted: true, intelligence_provider: local_ollama}
+  #   limits: {max_concurrency: 1}
+  # (and add it to routing.ocr after tesseract: [tesseract, model_reader])
+routing:
+  search: [searxng_bundled, arxiv, crossref, pubmed, openalex, github]
+  retrieval: []
+  browser: []
+  content: []
+  ocr: []
+  intelligence: []
+network_scopes:
+  # The hosts the engines above contact when searching. Another engine needs its
+  # own hosts here; some engines (duckduckgo, brave) refuse SearXNG's client
+  # outright (docs/implementation/SEARXNG-EGRESS.md).
+  searxng_engines:
+    public_web: false
+    allow_outbound_http: false
+    destinations:
+      - {scheme: https, host: www.bing.com, port: 443}
+      - {scheme: https, host: search.yahoo.com, port: 443}
+      - {scheme: https, host: www.google.com, port: 443}
+  arxiv_api:
+    public_web: false
+    allow_outbound_http: false
+    destinations: [{scheme: https, host: export.arxiv.org, port: 443}]
+  crossref_api:
+    public_web: false
+    allow_outbound_http: false
+    destinations: [{scheme: https, host: api.crossref.org, port: 443}]
+  ncbi_api:
+    public_web: false
+    allow_outbound_http: false
+    destinations: [{scheme: https, host: eutils.ncbi.nlm.nih.gov, port: 443}]
+  openalex_api:
+    public_web: false
+    allow_outbound_http: false
+    destinations: [{scheme: https, host: api.openalex.org, port: 443}]
+  github_api:
+    public_web: false
+    allow_outbound_http: false
+    destinations: [{scheme: https, host: api.github.com, port: 443}]
+  # For the intelligence instances above: Ollama on this host, and a hosted
+  # OpenAI-compatible API.
+  # local_models:
+  #   public_web: false
+  #   allow_outbound_http: true
+  #   destinations: [{scheme: http, host: 127.0.0.1, port: 11434, allow_private_address: true}]
+  # hosted_models:
+  #   public_web: false
+  #   allow_outbound_http: false
+  #   destinations: [{scheme: https, host: models.example.org, port: 443}]
+  # For the browser provider: the public web over HTTPS. Private and internal
+  # addresses stay denied unless a destination explicitly allows them.
+  # browser_web: {public_web: true, allow_outbound_http: false, destinations: []}
+disclosure_scopes:
+  search_queries:
+    allow_query: true
+    allow_document_content: false
+    allow_images: false
+    allow_credentials: false
+    allow_external: true
+  search_queries_with_credentials:
+    allow_query: true
+    allow_document_content: false
+    allow_images: false
+    allow_credentials: true
+    allow_external: true
+  # local_models:
+  #   allow_query: true
+  #   allow_document_content: true
+  #   allow_images: true
+  #   allow_credentials: false
+  #   allow_external: false
+  # hosted_models:
+  #   allow_query: true
+  #   allow_document_content: true
+  #   allow_images: false
+  #   allow_credentials: true
+  #   allow_external: true
+  # browser_pages:
+  #   allow_query: false
+  #   allow_document_content: false
+  #   allow_images: false
+  #   allow_credentials: false
+  #   allow_external: true
+# A secret_ref names a file in the secrets directory (service configuration
+# secrets.directory, by default /run/secrets).
+credential_refs: {}
+#  github_token: {secret_ref: github_token, network_scope: github_api, purpose: search}
+#  hosted_model_token: {secret_ref: hosted_model_token, network_scope: hosted_models, purpose: intelligence}
+browser_profiles: {}
+# Profiles for the browser provider above. A profile presents the browser as a
+# desktop Chrome of its own version on Linux (user agent, client hints and
+# navigator.webdriver), so sites see an ordinary browser; leave user_agent
+# unset. Set locale and timezone to those of the people the service works for:
+# without them the browser reports its build's language and UTC. With
+# identity: engine a profile keeps the engine's own identity instead, which
+# names HeadlessChrome and which many sites refuse. The provider checks every
+# allowed profile when it starts and is unavailable if one is not presented
+# consistently. A timezone must be a known IANA zone name.
+#  default:
+#    engine: chromium
+#    viewport: {width: 1280, height: 800}
+#    locale: en-US
+#    timezone: America/New_York
+#  desktop_wide:
+#    engine: chromium
+#    viewport: {width: 1366, height: 768}
+#    screen: {width: 1920, height: 1080}
+#    locale: en-US
+#    timezone: America/New_York
+#  announced_automation:
+#    engine: chromium
+#    viewport: {width: 1280, height: 800}
+#    identity: engine
+optional_intelligence_enabled: false
+# Optional. While Grenslan runs, each serving provider is asked for its health
+# and each unavailable one is initialized again, every check_interval_ms (60000
+# unless set; 0 turns the checks off, at least 5000 otherwise). After a failed
+# initialization the wait doubles, up to max_retry_interval_ms (600000 unless
+# set). Checks of an external SearXNG or a model endpoint send it one request.
+# health:
+#   check_interval_ms: 60000
+#   max_retry_interval_ms: 600000
+cache:
+  max_bytes: 1073741824
+  # Retained artifacts are written to the system temporary directory (TMPDIR):
+  # size this to the free space of the disk or tmpfs that holds it.
+  max_artifact_bytes: 1073741824
+  artifact_lifetime_ms: 3600000
+  operation_lifetime_ms: 3600000
+  cursor_lifetime_ms: 900000
+  default_freshness_ms: 0
+  share_eligible_public_content: false
+  artifact_retain_after_delivery_ms: 300000
+  max_artifact_bytes_per_application: 536870912

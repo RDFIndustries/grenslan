@@ -1,0 +1,21 @@
+Grenslan
+Copyright 2026 RDF Industries, Inc.
+
+This product includes software developed at RDF Industries, Inc.
+
+Grenslan's own code is licensed under the Apache License, Version 2.0
+(see LICENSE).
+
+This repository also contains files from other projects, each under its
+own license:
+
+- docker/seccomp-docker-default.json and docker/apparmor-template.go are
+  from the Moby project's profiles (github.com/moby/profiles), Copyright
+  The Moby Authors, licensed under the Apache License, Version 2.0.
+- packaging/notices/ holds the license texts and notices of third-party
+  components that an image built from this repository contains.
+
+An image built from docker/Dockerfile contains third-party components,
+several of them licensed under the GNU AGPL, GPL or LGPL. docker/NOTICE.md
+lists their notices, and docs/implementation/DEPENDENCIES.md lists every
+component with its version and license.

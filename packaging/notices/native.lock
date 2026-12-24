@@ -1,0 +1,125 @@
+# Notices for compiled code in Grenslan's and SearXNG's environments.
+#
+# "native" lines: a native library compiled into one or more wheels, the
+# source archive its license files come from, and the wheels (exact
+# versions) that embed it. notices.py collect copies the listed members
+# into native/<archive>/.
+#   native  archive  sha256  url  members  embedded-in
+#
+# "own-code" lines: wheels whose compiled modules contain only their own code
+# (and the system C library), so their own license files are their notices.
+#   own-code  name==version
+#
+# "self-noticed" lines: wheels whose own license files carry the notices for
+# every third-party component compiled into them, as reviewed by reading them.
+#   self-noticed  name==version
+#
+# "license" lines: a package whose dist-info ships no license file, the
+# project's own source archive, and the license files in it. notices.py
+# collect copies the listed members into native/<archive>/, and copy-python
+# copies them as the package's license files.
+#   license  archive  sha256  url  members  name==version
+#
+# Wheels with a Rust SBOM are covered by crates.txt. notices.py check fails
+# when an installed wheel with compiled code is not accounted for at its
+# exact version, so updating any such wheel requires reviewing this file.
+#
+# The SearXNG hashes match packaging/searxng/sources.lock. OpenSSL's comes
+# from the SBOM in cryptography's wheel. The rest were computed from the
+# upstream archive (see DEPENDENCIES.md).
+
+native  openssl-4.0.3.tar.gz  325b5c806167c13b40b1ffeadfe0248197c00eccc4cf123ec1e28d2d2fd216d9  https://github.com/openssl/openssl/releases/download/openssl-4.0.3/openssl-4.0.3.tar.gz  LICENSE.txt  cryptography==50.0.2
+
+native  curl-impersonate-2.3.1.tar.gz  7ba6eb87aefa6fb5c0974945e84783bf55faed0d08c70972e3f2807125264451  https://github.com/lexiforest/curl-impersonate/archive/refs/tags/v2.3.1.tar.gz  LICENSE  curl_cffi==0.17.0
+native  curl-curl-8_23_0.tar.gz  d0605d5883124ef5ae64c6d2b307e1417c482b362583b57491fdf37d9a99a792  https://github.com/curl/curl/archive/curl-8_23_0.tar.gz  COPYING  curl_cffi==0.17.0
+native  boringssl-156c7b75ae9b8c3b3f847acf264f17594c3859fb.zip  450e169b284697c6eafe523cb7679f4221fbe1a0993f773a566c33b188762844  https://github.com/google/boringssl/archive/156c7b75ae9b8c3b3f847acf264f17594c3859fb.zip  LICENSE  curl_cffi==0.17.0
+native  nghttp2-1.63.0.tar.bz2  607b174554d22a828bc532d1d734fe0f729b5d5ed207f2f12e96a62e83f29c55  https://github.com/nghttp2/nghttp2/releases/download/v1.63.0/nghttp2-1.63.0.tar.bz2  COPYING  curl_cffi==0.17.0
+native  ngtcp2-1.20.0.tar.bz2  871ec97ad86803cf312901b0c393b0ee70163e25a87c9b2894d1234341ce4e97  https://github.com/ngtcp2/ngtcp2/releases/download/v1.20.0/ngtcp2-1.20.0.tar.bz2  COPYING  curl_cffi==0.17.0
+native  nghttp3-1.15.0.tar.bz2  c6c491a52804814098e446630e6efc459afc0d3da7952ffe6cbdc0b3f99b2b62  https://github.com/ngtcp2/nghttp3/releases/download/v1.15.0/nghttp3-1.15.0.tar.bz2  COPYING  curl_cffi==0.17.0
+native  brotli-1.2.1.tar.gz  98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f  https://github.com/google/brotli/archive/refs/tags/v1.2.1.tar.gz  LICENSE  curl_cffi==0.17.0
+native  zstd-1.5.7.tar.gz  eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3  https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz  LICENSE,COPYING  curl_cffi==0.17.0
+native  zlib-1.3.1.tar.gz  9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23  https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz  LICENSE  curl_cffi==0.17.0
+native  c-ares-1.34.9.tar.gz  9364b70a12eb59a06830fb488d9357f90100dff0d98b23ea3593a183d43e6f2f  https://github.com/c-ares/c-ares/releases/download/v1.34.9/c-ares-1.34.9.tar.gz  LICENSE.md  curl_cffi==0.17.0
+native  libidn2-2.3.7.tar.gz  4c21a791b610b9519b9d0e12b8097bf2f359b12f8dd92647611a929e6bfd7d64  https://ftp.gnu.org/gnu/libidn/libidn2-2.3.7.tar.gz  COPYING,COPYING.LESSERv3,COPYINGv2,COPYING.unicode  curl_cffi==0.17.0
+
+native  libxml2-2.14.6.tar.xz  7ce458a0affeb83f0b55f1f4f9e0e55735dbfc1a9de124ee86fb4a66b597203a  https://download.gnome.org/sources/libxml2/2.14/libxml2-2.14.6.tar.xz  Copyright  lxml==6.1.3
+native  libxslt-1.1.43.tar.xz  5a3d6b383ca5afc235b171118e90f5ff6aa27e9fea3303065231a6d403f0183a  https://download.gnome.org/sources/libxslt/1.1/libxslt-1.1.43.tar.xz  Copyright  lxml==6.1.3
+native  zlib-1.3.2.tar.gz  bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16  https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz  LICENSE  lxml==6.1.3,torchvision==0.29.1+cpu
+native  libiconv-1.18.tar.gz  3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8  https://ftp.gnu.org/gnu/libiconv/libiconv-1.18.tar.gz  COPYING.LIB  lxml==6.1.3
+
+native  libyaml-0.2.6.tar.gz  d872e14e3439245919bc0ec2793182e89b4dc6dcc156ef7db47fe3510dee8bc7  https://github.com/yaml/libyaml/archive/refs/tags/0.2.6.tar.gz  License  pyyaml==6.0.4
+native  libffi-3.4.6.tar.gz  9ac790464c1eb2f5ab5809e978a1683e9393131aede72d1b0a0703771d3c6cda  https://github.com/libffi/libffi/archive/v3.4.6.tar.gz  LICENSE  cffi==2.1.1
+
+own-code  markupsafe==3.0.4
+own-code  msgspec==0.22.0
+own-code  setproctitle==1.3.8
+# Grenslan's environment: the regular-expression engine Trafilatura's dependencies use, and the charset
+# detector's compiled modules, which carry no runtime library of another project.
+own-code  regex==2026.12.10
+own-code  charset-normalizer==3.5.3
+
+# Playwright's driver bundles the official Node.js binary; its LICENSE covers the libraries compiled into it.
+# The hash is from nodejs.org's SHASUMS256.txt for the release.
+native  node-v26.13.1.tar.gz  60c6cdf11c3e9d5932fccd0eafae77f1152661584e129047684cb8646f228d3e  https://nodejs.org/dist/v26.13.1/node-v26.13.1.tar.gz  LICENSE  playwright==1.65.2
+
+own-code  greenlet==3.5.6
+# Pillow's wheels bundle the libraries its wheels/dependency_licenses lists (pillow.libs and static code);
+# MuPDF, inside PyMuPDF's wheel, compiles in the third-party code listed (not curl or freeglut).
+native  pillow-13.0.0.tar.gz  edf59ba26a21ea6d7e6a3755fe139a57297704591c4113ad470dac9ac2ccaf5e  https://github.com/python-pillow/Pillow/archive/refs/tags/13.0.0.tar.gz  LICENSE,wheels/dependency_licenses/AOM.txt,wheels/dependency_licenses/BROTLI.txt,wheels/dependency_licenses/BZIP2.txt,wheels/dependency_licenses/DAV1D.txt,wheels/dependency_licenses/FREETYPE2.txt,wheels/dependency_licenses/HARFBUZZ.txt,wheels/dependency_licenses/LCMS2.txt,wheels/dependency_licenses/LIBAVIF.txt,wheels/dependency_licenses/LIBJPEG.txt,wheels/dependency_licenses/LIBLZMA.txt,wheels/dependency_licenses/LIBPNG.txt,wheels/dependency_licenses/LIBTIFF.txt,wheels/dependency_licenses/LIBWEBP.txt,wheels/dependency_licenses/LIBYUV.txt,wheels/dependency_licenses/OPENJPEG.txt,wheels/dependency_licenses/RAQM.txt,wheels/dependency_licenses/TCL_TK.txt,wheels/dependency_licenses/XAU.txt,wheels/dependency_licenses/XCB.txt,wheels/dependency_licenses/XDMCP.txt,wheels/dependency_licenses/ZLIB.txt,wheels/dependency_licenses/ZSTD.txt  pillow==13.0.0
+native  mupdf-1.28.2-source.tar.gz  44075a84e329db55b9bef5f342a70fd26d69e48ad1d33cb89d9664581c641156  https://mupdf.com/downloads/archive/mupdf-1.28.2-source.tar.gz  COPYING,thirdparty/brotli/LICENSE,thirdparty/cmark-gfm/COPYING,thirdparty/extract/COPYING,thirdparty/freetype/LICENSE.TXT,thirdparty/freetype/docs/FTL.TXT,thirdparty/gumbo-parser/COPYING,thirdparty/harfbuzz/COPYING,thirdparty/jbig2dec/COPYING,thirdparty/lcms2/LICENSE,thirdparty/leptonica/leptonica-license.txt,thirdparty/libjpeg/README,thirdparty/mujs/COPYING,thirdparty/openjpeg/LICENSE,thirdparty/tesseract/LICENSE,thirdparty/zint/LICENSE,thirdparty/zlib/LICENSE,thirdparty/zxing-cpp/LICENSE  pymupdf==1.28.2
+
+# The layout extra. NumPy's and SciPy's license files append the notices for the OpenBLAS, LAPACK and GCC
+# runtime libraries their wheels bundle; pandas's carry those of the code it vendors.
+self-noticed  numpy==2.5.5
+self-noticed  scipy==1.18.1
+self-noticed  pandas==3.1.2
+own-code  psutil==7.2.2
+
+# PyTorch links Intel oneMKL 2026.2 statically into libtorch_cpu.so (its license and third-party notices come from
+# Intel's matching mkl-include wheel, whose texts are those of mkl-static), and ships AlmaLinux 8's GCC 8.5.0
+# libgomp and libgfortran. OpenCV's wheel adds AlmaLinux 8's OpenBLAS 0.3.15 with GCC 8.5.0's libgfortran and
+# libquadmath, and libaom; its LICENSE-3RD-PARTY.txt covers the rest it bundles (FFmpeg, libvpx, dav1d, libavif,
+# libpng, IPP and the code compiled into cv2).
+native  mkl_include-2026.2.0-py2.py3-none-manylinux_2_28_x86_64.whl  889cc72057a1671fee1e9a8beb2fc4e0d222ba78c08b6d69584dae03fbec4822  https://files.pythonhosted.org/packages/79/76/92504b3f0e1caa52c5dd1422a5f0ddac111b6339ccd2a3a87a657900553c/mkl_include-2026.2.0-py2.py3-none-manylinux_2_28_x86_64.whl  mkl_include-2026.2.0.dist-info/LICENSE.txt,mkl_include-2026.2.0.data/data/share/doc/mkl/licensing/third-party-programs.txt  torch==2.16.0+cpu
+native  gcc-8.5.0.tar.xz  d308841a511bb830a6100397b0042db24ce11f642dab6ea6ee44842e5325ed50  https://ftp.gnu.org/gnu/gcc/gcc-8.5.0/gcc-8.5.0.tar.xz  COPYING3,COPYING.RUNTIME,libquadmath/COPYING.LIB  torch==2.16.0+cpu,opencv-python-headless==5.1.0.95
+native  OpenBLAS-0.3.15.tar.gz  30a99dec977594b387a17f49904523e6bc8dd88bd247266e83485803759e4bbe  https://github.com/OpenMathLib/OpenBLAS/releases/download/v0.3.15/OpenBLAS-0.3.15.tar.gz  LICENSE,lapack-netlib/LICENSE  opencv-python-headless==5.1.0.95
+native  libaom-3.15.3.tar.gz  12c01dc731ed7b5a999e28120b45bf58a002ba3435a4ba2cfbc1e084a27c9c04  https://storage.googleapis.com/aom-releases/libaom-3.15.3.tar.gz  LICENSE,PATENTS  opencv-python-headless==5.1.0.95
+
+# torchvision.libs: libjpeg-turbo, libpng, libwebp (with libsharpyuv) and zlib (above).
+native  libjpeg-turbo-3.2.0.tar.gz  6f30092cef9fb839779646608f4ee14ae3cbac989c47fa05e841b0841f09878e  https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.0/libjpeg-turbo-3.2.0.tar.gz  LICENSE.md,README.ijg  torchvision==0.29.1+cpu
+native  libpng-1.6.58.tar.gz  a9d4df463d36a6e5f9c29bd6f4967312d17e996c1854f3511f833924eb1993cf  https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.58.tar.gz  LICENSE  torchvision==0.29.1+cpu
+native  libwebp-1.6.0.tar.gz  93a852c2b3efafee3723efd4636de855b46f9fe1efddd607e1f42f60fc8f2136  https://github.com/webmproject/libwebp/archive/refs/tags/v1.6.0.tar.gz  COPYING,PATENTS  torchvision==0.29.1+cpu
+
+# rtree.libs: libspatialindex.
+native  libspatialindex-2.1.0.tar.gz  a04513cea04dd20ab2c9d153c14cc45692805ee496b30619103f7929f6fb81bf  https://github.com/libspatialindex/libspatialindex/archive/refs/tags/2.1.0.tar.gz  COPYING  rtree==1.4.1
+
+# tesserocr.libs: Tesseract and Leptonica built for the wheel, and the image libraries of AlmaLinux 8 that its
+# auditwheel SBOM lists (libjpeg-turbo 1.5.3, libpng 1.6.34, libtiff 4.0.9, libwebp 1.0.0, jbigkit 2.1).
+native  tesseract-5.5.4.tar.gz  a8dbf8b8c8ee427ff6ad1d99116502feaf59440af1adb893caf60a6576826cf4  https://github.com/tesseract-ocr/tesseract/archive/refs/tags/5.5.4.tar.gz  LICENSE  tesserocr==2.13.0
+native  leptonica-1.87.0.tar.gz  c73363397f96eb1295602bf44d708a994ad42046c791bf03ea0505d829bdb6a7  https://github.com/DanBloomberg/leptonica/releases/download/1.87.0/leptonica-1.87.0.tar.gz  leptonica-license.txt  tesserocr==2.13.0
+native  libjpeg-turbo-1.5.3.tar.gz  1a17020f859cb12711175a67eab5c71fc1904e04b587046218e36106e07eabde  https://github.com/libjpeg-turbo/libjpeg-turbo/archive/refs/tags/1.5.3.tar.gz  LICENSE.md,README.ijg  tesserocr==2.13.0
+native  libpng-1.6.34.tar.gz  e45ce5f68b1d80e2cb9a2b601605b374bdf51e1798ef1c2c2bd62131dfcf9eef  https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.34.tar.gz  LICENSE  tesserocr==2.13.0
+native  tiff-4.0.9.tar.gz  6e7bdeec2c310734e734d19aae3a71ebe37a4d842e0e23dbb1b8921c0026cfcd  https://download.osgeo.org/libtiff/tiff-4.0.9.tar.gz  COPYRIGHT  tesserocr==2.13.0
+native  libwebp-1.0.0.tar.gz  c5c5ebf979543ac1f3348df8f6245262abd787a147b9632c880d92bfc38dbbeb  https://github.com/webmproject/libwebp/archive/refs/tags/v1.0.0.tar.gz  COPYING,PATENTS  tesserocr==2.13.0
+native  jbigkit-2.1.tar.gz  de7106b6bfaf495d6865c7dd7ac6ca1381bd12e0d81405ea81e7f2167263d932  https://www.cl.cam.ac.uk/~mgk25/jbigkit/download/jbigkit-2.1.tar.gz  COPYING,ANNOUNCE  tesserocr==2.13.0
+
+# docling-parse compiles in the libraries its cmake/extlib_*.cmake fetch at the pinned tags and commits, pybind11
+# (3.1.0, the release whose internals version 12 the module records) and PDFium's JBIG2 decoder, which it vendors
+# without PDFium's LICENSE (taken here from the chromium/pdfium mirror; the vendored commit is not recorded).
+native  qpdf-12.4.2.tar.gz  8a58af5b6141319287c1883bec8bd1bd545b7567b7fc5e6ce5d25a1c85f36397  https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2.tar.gz  LICENSE.txt,NOTICE.md  docling-parse==7.29.1
+native  libjpeg-turbo-3.1.1.tar.gz  aadc97ea91f6ef078b0ae3a62bba69e008d9a7db19b34e4ac973b19b71b4217c  https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.1/libjpeg-turbo-3.1.1.tar.gz  LICENSE.md,README.ijg  docling-parse==7.29.1
+native  openjpeg-d33cbecc148d3affcdf403211fddc2cc5d442379.tar.gz  96a2536da72b7878ce628aa567809123f53de858ed886344ea0af0cd5e487675  https://github.com/uclouvain/openjpeg/archive/d33cbecc148d3affcdf403211fddc2cc5d442379.tar.gz  LICENSE  docling-parse==7.29.1
+native  lcms2-2.19.1.tar.gz  267705e278e2f7c2fb886c259dadcbaeb2be52748bcbc71c79f08aacacb7a709  https://github.com/mm2/Little-CMS/archive/refs/tags/lcms2.19.1.tar.gz  LICENSE  docling-parse==7.29.1
+native  freetype-2.14.3.tar.xz  36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f  https://download.savannah.gnu.org/releases/freetype/freetype-2.14.3.tar.xz  LICENSE.TXT,docs/FTL.TXT  docling-parse==7.29.1
+native  blend2d-408cec025e6fc36a7bbd7f641968cc7584600dc5.tar.gz  0731b0cabe892882dd8a934952cda6f6259086c9e478af712d2912863de68d6f  https://github.com/PeterStaar-IBM/blend2d/archive/408cec025e6fc36a7bbd7f641968cc7584600dc5.tar.gz  LICENSE.md  docling-parse==7.29.1
+native  asmjit-0bd5787b54b575ed94bf32ac452153b34385c514.tar.gz  8d642612b05d0fd932beee8bdb8c9559c675cb4d2db2946b9636a1fef32b3fb9  https://github.com/asmjit/asmjit/archive/0bd5787b54b575ed94bf32ac452153b34385c514.tar.gz  LICENSE.md  docling-parse==7.29.1
+native  json-3.12.0.tar.gz  4b92eb0c06d10683f7447ce9406cb97cd4b453be18d7279320f7b2f025c10187  https://github.com/nlohmann/json/archive/refs/tags/v3.12.0.tar.gz  LICENSE.MIT  docling-parse==7.29.1
+native  utfcpp-4.0.6.tar.gz  6920a6a5d6a04b9a89b2a89af7132f8acefd46e0c2a7b190350539e9213816c0  https://github.com/nemtrif/utfcpp/archive/refs/tags/v4.0.6.tar.gz  LICENSE  docling-parse==7.29.1
+native  loguru-4adaa185883e3c04da25913579c451d3c32cfac1.tar.gz  1424f3ce814fa413e5fbdf2949994d455e3914560f958d2931ba869349a686a8  https://github.com/emilk/loguru/archive/4adaa185883e3c04da25913579c451d3c32cfac1.tar.gz  LICENSE  docling-parse==7.29.1
+native  pybind11-3.1.0.tar.gz  a1cc06b524ab3edca51f8ad3895f9c4fa20b8b19283173dff4ae781449dc9639  https://files.pythonhosted.org/packages/76/f3/95b0f40b31df41dbfe6bb0857419c9442c15839cbac4796f1c26ae0b6081/pybind11-3.1.0.tar.gz  LICENSE  docling-parse==7.29.1
+native  pdfium-a84323421e94f484faca52dd9d027934eba42ab8.tar.gz  ac65d3c284327cfac6e30fb7a4f3b06d01a1ff232dd98076778e7a9556211770  https://github.com/chromium/pdfium/archive/a84323421e94f484faca52dd9d027934eba42ab8.tar.gz  LICENSE  docling-parse==7.29.1
+
+# Packages whose dist-info ships no license file. The tokenizers hash is PyPI's for its source distribution.
+license  tokenizers-0.23.3.tar.gz  cded33237c77caeef62944d32aa9a7ef42bdce2b3497e18d137e072a8c4be438  https://files.pythonhosted.org/packages/e0/7c/2cabb2174e772636683008f2c5621949b645da7d303c596589e84516a184/tokenizers-0.23.3.tar.gz  tokenizers/LICENSE  tokenizers==0.23.3
+license  kernels-0.19.3.tar.gz  e5571de52714b0257040f3708d1a26a9889166e28fd93a2fba19e327727c3fb3  https://github.com/huggingface/kernels/archive/refs/tags/v0.19.3.tar.gz  LICENSE  kernels==0.19.3
+license  latex2mathml-3.81.1.tar.gz  12c836d6f64764ca5cc81ef8581e40109508ac0300677469d23123d6f6c16136  https://github.com/roniemartinez/latex2mathml/archive/refs/tags/3.81.1.tar.gz  LICENSE  latex2mathml==3.81.1

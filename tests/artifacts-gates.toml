@@ -1,0 +1,195 @@
+# Artifacts milestone gates (PRP-005 §7) and the evidence that is not a pytest test.
+#
+# title and t_refs are copied from the PRP-005 §7 gate table. The format is that of
+# tests/documents-gates.toml: each [[A-Gnn.external]] entry is a portion run by
+# scripts/gate-evidence.sh outside pytest; a gate with marked tests must list at least
+# one [[A-Gnn.negative]] assertion or it fails. The gates' tests run with the layout
+# extra installed; a skipped test leaves its gate NOT RUN. Every artifacts gate test
+# runs on the host: the cache and verification scenarios use the outbound fixture
+# server over direct HTTP and need no browser. No artifacts gate may cite earlier
+# evidence instead of running it.
+
+[A-G01]
+title = "Documents handoff verified; the documents gates re-run, nesting the extraction, retrieval and foundation gates"
+t_refs = ["PRP-001 to PRP-004 regressions"]
+
+# The documents gate run nests the extraction gate run, which nests the retrieval gate
+# run (browser images included), which nests the foundation gate run; each writes its
+# own dated report.
+[[A-G01.external]]
+name = "documents gate run"
+command = ["scripts/gate-evidence.sh", "--milestone", "documents", "--require-demonstrated"]
+precondition = "none"
+timeout_seconds = 28800
+
+[A-G02]
+title = "Guessed and expired references, scoped revocation, concurrent publication, release and cleanup, storage exhaustion, interrupted writes, restart"
+t_refs = ["T-421", "T-422", "T-439", "T-440", "T-490"]
+
+[[A-G02.negative]]
+test = "tests/integration/ingress/test_artifacts_mcp.py::test_references_from_before_a_restart_are_not_found"
+asserts = "artifact references from before a restart are not found after it"
+
+[[A-G02.negative]]
+test = "tests/integration/ingress/test_operations_http.py::test_an_operation_from_before_a_restart_is_not_found_never_completed"
+asserts = "an operation from before a restart is not found, never reported completed"
+
+[[A-G02.negative]]
+test = "tests/integration/ingress/test_artifacts_mcp.py::test_revocation_of_the_reader_during_a_resource_read_returns_no_bytes"
+asserts = "a reader revoked during an MCP resource read receives no bytes"
+
+[[A-G02.negative]]
+test = "tests/unit/service/test_artifact_lifecycle.py::test_a_publish_canceled_mid_stream_leaves_no_record_file_or_bytes"
+asserts = "a publication interrupted mid-stream leaves no record, file or charged bytes"
+
+[[A-G02.negative]]
+test = "tests/unit/service/test_artifact_lifecycle.py::test_refusals_for_storage_never_end_a_live_artifact"
+asserts = "a store refusing for lack of space never ends an artifact that is live"
+
+[[A-G02.negative]]
+test = "tests/unit/service/test_image_ocr.py::test_a_full_store_still_answers_the_text_and_keeps_nothing"
+asserts = "with the store full, recognized text is still answered and nothing is kept"
+
+[[A-G02.negative]]
+test = "tests/unit/service/test_document_read_find_inspect.py::test_a_continuation_presented_by_another_context_yields_no_content"
+asserts = "a continuation presented by another context yields no content"
+
+[[A-G02.negative]]
+test = "tests/unit/service/test_document_read_find_inspect.py::test_derived_artifacts_of_a_released_original_are_not_readable"
+asserts = "derived artifacts of a released original are not readable"
+
+[[A-G02.negative]]
+test = "tests/unit/service/test_representations.py::test_a_derivation_past_its_timeout_publishes_nothing"
+asserts = "a derivation past its timeout publishes nothing"
+
+[A-G03]
+title = "Cache hit, live, revalidation, offline and independent captures distinguished; cache-key variation; private-cache isolation; coalescing attribution, cancellation and independence"
+t_refs = ["T-399", "T-412", "T-437", "T-438", "T-446"]
+
+[[A-G03.negative]]
+test = "tests/integration/browser/test_cache_gates.py::test_public_pages_are_shared_within_the_application_and_private_ones_are_not"
+asserts = "a private or no-store page is acquired live for another user, and another application's cache_only call is not_found"
+
+[[A-G03.negative]]
+test = "tests/unit/service/test_derived_reuse.py::test_another_owner_never_finds_it"
+asserts = "a derived result kept for one owner is never found by another"
+
+[[A-G03.negative]]
+test = "tests/unit/service/test_derived_reuse.py::test_keys_differing_in_any_field_do_not_match"
+asserts = "reuse keys differing in any field do not match"
+
+[[A-G03.negative]]
+test = "tests/unit/service/test_document_render.py::test_a_render_made_by_another_instance_is_not_kept"
+asserts = "a render made by another provider instance than the key names is not kept"
+
+[[A-G03.negative]]
+test = "tests/unit/service/test_web_open_cache.py::test_a_page_private_to_its_visitor_is_not_shared"
+asserts = "a page private to its visitor is not shared"
+
+[[A-G03.negative]]
+test = "tests/unit/service/test_representations.py::test_canceling_a_waiter_leaves_the_derivation"
+asserts = "canceling a waiting caller does not cancel the derivation it waits for"
+
+[A-G04]
+title = "Citations resolve while available and answer unavailable after expiry or release; quotations exact, normalized, mismatched, inconclusive and unavailable; fresh, compare and integrity verification against changed, unchanged, corrupt and missing fixtures"
+t_refs = ["T-413", "T-414", "T-415", "T-416"]
+
+[[A-G04.negative]]
+test = "tests/integration/browser/test_verification_gates.py::test_fresh_and_compare_against_unchanged_changed_and_missing_sources"
+asserts = "a fresh verification is never a kept copy, a missing source is a failed live observation, and another application's capture is not_found"
+
+[[A-G04.negative]]
+test = "tests/unit/service/test_citations.py::test_foreign_and_forgotten_ids_answer_as_unknown"
+asserts = "another owner's and a forgotten citation ID answer as an unknown one"
+
+[[A-G04.negative]]
+test = "tests/unit/service/test_citations.py::test_an_ended_artifact_answers_without_excerpt"
+asserts = "a citation of an ended artifact answers without its excerpt"
+
+[[A-G04.negative]]
+test = "tests/unit/service/test_quotations.py::test_mismatch_only_when_complete_and_certain"
+asserts = "mismatch is answered only when the whole scope was read and is certain"
+
+[[A-G04.negative]]
+test = "tests/unit/service/test_quotations.py::test_no_occurrence_crosses_a_gap"
+asserts = "no occurrence runs across text left out of the scope"
+
+[[A-G04.negative]]
+test = "tests/unit/service/test_artifact_evidence.py::test_rehash_of_changed_bytes_marks_corrupt"
+asserts = "changed retained bytes are marked corrupt by integrity verification"
+
+[[A-G04.negative]]
+test = "tests/unit/service/test_artifact_evidence.py::test_rehash_of_missing_file_answers_issue"
+asserts = "a missing retained file answers an issue, never a match"
+
+[A-G05]
+title = "Large binaries delivered by reference out of model context with decision-useful metadata, excerpts, scoped access and integrity; originals delivered with explicit limitations when processing is unavailable"
+t_refs = ["T-417", "T-463", "T-487", "T-497", "T-498"]
+
+[[A-G05.negative]]
+test = "tests/integration/ingress/test_large_documents_http.py::test_a_large_document_is_delivered_by_reference"
+asserts = "no answer about a 33 MiB document carries inline bytes or exceeds 64 KiB, and another application gets not_found and HTTP 404 on every path"
+
+[[A-G05.negative]]
+test = "tests/integration/ingress/test_large_documents_http.py::test_without_a_pdf_processor_the_original_is_delivered_with_its_limitation"
+asserts = "without a PDF processor every document capability is reported unsupported and no contents are claimed"
+
+[A-G06]
+title = "Each intelligence capability through the stand-in server: separate attributed representations, original language preserved, inference disabled or replaced by configuration with deterministic work unaffected, provider failure falling back with explicit limitations"
+t_refs = ["T-387", "T-403", "T-457", "T-464"]
+
+[[A-G06.negative]]
+test = "tests/unit/service/test_document_interpretation.py::test_find_never_matches_generated_text"
+asserts = "document_find never matches a model's generated text"
+
+[[A-G06.negative]]
+test = "tests/unit/service/test_document_interpretation.py::test_generated_output_is_never_reused"
+asserts = "generated output is never reused as source text"
+
+[[A-G06.negative]]
+test = "tests/unit/service/test_document_interpretation.py::test_when_every_instance_fails_the_text_is_returned_with_each_failure"
+asserts = "when every instance fails, the text is returned with each failure stated"
+
+[[A-G06.negative]]
+test = "tests/unit/service/test_intelligence_gate.py::test_a_failure_that_is_not_retryable_does_not_fall_back"
+asserts = "a failure that is not retryable does not fall back to another instance"
+
+[[A-G06.negative]]
+test = "tests/unit/service/test_intelligence_capabilities.py::test_without_intelligence_no_tool_speaks_of_generated_output"
+asserts = "with intelligence off, no tool describes generated output"
+
+[A-G07]
+title = "Release permissions, indistinguishable unknown answers, transfers in progress, repeated release, budget reclamation and inline availability re-run with generated and document artifacts"
+t_refs = ["T-508", "T-509", "T-510", "T-511", "T-512", "T-513"]
+
+[[A-G07.negative]]
+test = "tests/integration/ingress/test_release_derived_http.py::test_only_the_owner_releases_and_it_is_then_unknown_everywhere"
+asserts = "another user or application releasing an upload, a render or a generated reading gets the unknown artifact's answer, and after release artifact_get, HTTPS and MCP answer it as unknown"
+
+[[A-G07.negative]]
+test = "tests/integration/ingress/test_release_derived_http.py::test_a_large_document_released_while_it_streams_is_delivered_whole"
+asserts = "a release during an HTTPS transfer neither cuts nor changes the bytes sent"
+
+[A-G08]
+title = "Disclosure scopes refuse content before any byte is sent, on retry and fallback too; endpoints outside the instance's network scope unreachable; model output treated as data; another consumer's content never sent"
+t_refs = ["T-430", "T-458"]
+
+[[A-G08.negative]]
+test = "tests/unit/service/test_intelligence_gate.py::test_a_disclosure_scope_that_refuses_sends_nothing"
+asserts = "a disclosure scope that refuses sends nothing"
+
+[[A-G08.negative]]
+test = "tests/unit/service/test_intelligence_gate.py::test_fallback_checks_disclosure_again_for_each_instance"
+asserts = "fallback checks the next instance's disclosure scope again before sending"
+
+[[A-G08.negative]]
+test = "tests/unit/intelligence/test_chat_adapters.py::test_an_endpoint_outside_the_network_scope_is_never_contacted"
+asserts = "an endpoint outside the instance's network scope is never contacted"
+
+[[A-G08.negative]]
+test = "tests/unit/intelligence/test_prompts.py::test_text_that_closes_the_delimiter_stays_inside_the_material"
+asserts = "material that tries to close its delimiter stays inside the material"
+
+[[A-G08.negative]]
+test = "tests/integration/ingress/test_intelligence_http.py::test_another_applications_artifact_is_never_sent"
+asserts = "another application's artifact is not_found and nothing is sent to the model"

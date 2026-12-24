@@ -1,0 +1,30 @@
+{
+  "manifest_version": "1.0",
+  "manifest_id": "pdf",
+  "implementation_id": "pdf",
+  "implementation_version": "0.1.0",
+  "family": "content",
+  "contract_version": "1.0",
+  "supported_platforms": [
+    "linux-x86_64",
+    "linux-aarch64"
+  ],
+  "distributions": [
+    {
+      "name": "pymupdf",
+      "version": "1.28.2",
+      "license": "AGPL-3.0"
+    }
+  ],
+  "files": [],
+  "license_notices": [],
+  "known_limitations": [
+    "Text is the PDF's own text layer in its content order; text a font does not map is marked uncertain.",
+    "Only ruled tables are found; a table without rules is read as text.",
+    "Sections are the PDF's outline entries; a PDF without an outline has no sections.",
+    "A page larger than 14,400 points on a side, or whose content expands past max_expansion_bytes, is not read.",
+    "A PDF that needs a password is not processed.",
+    "A damaged PDF is reported as far as MuPDF can repair it as it opens, with incomplete coverage.",
+    "Title, author and language are the document's own claims, as its metadata states them."
+  ]
+}

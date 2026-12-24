@@ -1,0 +1,1219 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Grenslan provider and execution configuration 1.0 (adopted)",
+  "description": "Provider configuration portion of operator YAML, represented as JSON. Cross-field, adapter-specific, authorization and deployment checks are mandatory. No secrets or executable code.",
+  "$defs": {
+    "Limits": {
+      "type": "object",
+      "properties": {
+        "max_input_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_download_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_output_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_temp_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_memory_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_cpu_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_pixels": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_expansion_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_recursion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_items": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_concurrency": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_redirects": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_retries": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "RequiredLimits": {
+      "type": "object",
+      "properties": {
+        "max_input_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_download_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_output_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_temp_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_memory_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_cpu_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_pixels": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_expansion_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_recursion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_items": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_concurrency": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_redirects": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_retries": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "max_input_bytes",
+        "max_download_bytes",
+        "max_output_bytes",
+        "max_temp_bytes",
+        "max_memory_bytes",
+        "max_cpu_ms",
+        "max_pixels",
+        "max_expansion_bytes",
+        "max_recursion",
+        "max_items",
+        "timeout_ms",
+        "max_concurrency",
+        "max_redirects",
+        "max_retries"
+      ],
+      "additionalProperties": false
+    },
+    "Endpoint": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://"
+        },
+        "private_ca_ref": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    },
+    "NetworkScope": {
+      "type": "object",
+      "properties": {
+        "destinations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "scheme": {
+                "enum": [
+                  "http",
+                  "https"
+                ]
+              },
+              "host": {
+                "type": "string",
+                "minLength": 1
+              },
+              "port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "allow_private_address": {
+                "type": "boolean",
+                "description": "Permits connections to local network addresses. A plain http destination must set it, except that a public plain http destination is accepted in a network scope used by retrieval providers alone."
+              }
+            },
+            "required": [
+              "scheme",
+              "host",
+              "port"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "public_web": {
+          "type": "boolean"
+        },
+        "allow_outbound_http": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "public_web",
+        "allow_outbound_http",
+        "destinations"
+      ],
+      "additionalProperties": false
+    },
+    "DisclosureScope": {
+      "type": "object",
+      "properties": {
+        "allow_query": {
+          "type": "boolean"
+        },
+        "allow_document_content": {
+          "type": "boolean"
+        },
+        "allow_images": {
+          "type": "boolean"
+        },
+        "allow_credentials": {
+          "type": "boolean"
+        },
+        "allow_external": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "allow_query",
+        "allow_document_content",
+        "allow_images",
+        "allow_credentials",
+        "allow_external"
+      ],
+      "additionalProperties": false
+    },
+    "CredentialReference": {
+      "type": "object",
+      "properties": {
+        "secret_ref": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        },
+        "network_scope": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        },
+        "purpose": {
+          "enum": [
+            "search",
+            "retrieval",
+            "browser",
+            "intelligence"
+          ]
+        }
+      },
+      "required": [
+        "secret_ref",
+        "network_scope",
+        "purpose"
+      ],
+      "additionalProperties": false
+    },
+    "BrowserProfile": {
+      "type": "object",
+      "properties": {
+        "engine": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        },
+        "viewport": {
+          "type": "object",
+          "properties": {
+            "width": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "width",
+            "height"
+          ],
+          "additionalProperties": false
+        },
+        "screen": {
+          "type": "object",
+          "properties": {
+            "width": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "width",
+            "height"
+          ],
+          "additionalProperties": false
+        },
+        "user_agent": {
+          "type": "string",
+          "minLength": 1
+        },
+        "locale": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1
+        },
+        "device_scale_factor": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "persona": {
+          "$ref": "#/$defs/BrowserPersona"
+        },
+        "identity": {
+          "type": "string",
+          "enum": [
+            "desktop",
+            "engine"
+          ],
+          "default": "desktop"
+        }
+      },
+      "required": [
+        "engine",
+        "viewport"
+      ],
+      "additionalProperties": false
+    },
+    "BrowserPersona": {
+      "type": "object",
+      "description": "An engine-level identity the engine applies at launch (PC-028): a seed and a platform, used only on a browser instance whose adapter_settings.personas is true.",
+      "properties": {
+        "seed": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "platform": {
+          "enum": [
+            "windows",
+            "macos",
+            "linux"
+          ]
+        }
+      },
+      "required": [
+        "seed"
+      ],
+      "additionalProperties": false
+    },
+    "SearchSettings": {
+      "type": "object",
+      "properties": {
+        "deployment": {
+          "enum": [
+            "internal",
+            "external"
+          ]
+        },
+        "upstream_engines": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "contact_url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[\\x20-\\x7e]{1,512}$",
+          "not": {
+            "pattern": "[^\\x20-\\x7e]"
+          },
+          "description": "A value of the operator's choosing that the bundled SearXNG adds to the User-Agent of requests from engines that use SearXNG's own User-Agent. It need not identify anyone or be reachable. Because it is sent in an HTTP header, it is printable ASCII and space only, with no other character anywhere, including a trailing line break. Only a bundled (internal) deployment accepts it."
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "if": {
+        "not": {
+          "properties": {
+            "deployment": {
+              "const": "internal"
+            }
+          },
+          "required": [
+            "deployment"
+          ]
+        }
+      },
+      "then": {
+        "properties": {
+          "contact_url": {
+            "not": {}
+          }
+        }
+      }
+    },
+    "BrowserSettings": {
+      "type": "object",
+      "properties": {
+        "engine": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        },
+        "controller": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        },
+        "max_sessions": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_sessions_per_application": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_sessions_per_context": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "session_lifetime_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_interactions": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_pages": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_screenshot_pixels": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "profile_selection": {
+          "enum": [
+            "default",
+            "randomized"
+          ]
+        },
+        "allowed_profiles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+          },
+          "uniqueItems": true
+        },
+        "default_profile": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        },
+        "private_ca_ref": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        },
+        "max_downloads_per_action": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_action_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "background_write_hosts": {
+          "type": "array",
+          "maxItems": 1000,
+          "uniqueItems": true,
+          "description": "Hosts whose requests the write guard refuses as background writes (Tool Contract TC-059) in addition to beacons and requests to other sites: refused, recorded as a capture condition, not reported as issues. Exact lower-case DNS host names of at least two labels, with no scheme, port, path or wildcard; an IP address is refused. Applied when the provider starts. docs/guides/BACKGROUND-WRITE-HOSTS.md says how to choose them.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
+          }
+        }
+      },
+      "required": [
+        "engine",
+        "controller",
+        "max_sessions",
+        "session_lifetime_ms",
+        "max_interactions",
+        "max_pages",
+        "max_screenshot_pixels",
+        "profile_selection",
+        "allowed_profiles",
+        "default_profile"
+      ],
+      "additionalProperties": false
+    },
+    "IntelligenceSettings": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "vision",
+              "document_interpretation",
+              "summarization",
+              "translation",
+              "model_ocr"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "material_configuration": {
+          "type": "object",
+          "properties": {
+            "temperature": {
+              "type": "number",
+              "minimum": 0
+            },
+            "top_p": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "seed": {
+              "type": "integer"
+            },
+            "max_output_tokens": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "model",
+        "capabilities"
+      ],
+      "additionalProperties": false
+    },
+    "OCRSettings": {
+      "type": "object",
+      "properties": {
+        "languages": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "model_assisted": {
+          "type": "boolean"
+        },
+        "intelligence_provider": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        }
+      },
+      "required": [
+        "model_assisted"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "model_assisted": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "intelligence_provider"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "intelligence_provider"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "ProviderInstance": {
+      "type": "object",
+      "properties": {
+        "family": {
+          "enum": [
+            "search",
+            "retrieval",
+            "browser",
+            "content",
+            "ocr",
+            "intelligence"
+          ]
+        },
+        "implementation": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "endpoint": {
+          "$ref": "#/$defs/Endpoint"
+        },
+        "credential_ref": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        },
+        "network_scope": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        },
+        "disclosure_scope": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits"
+        },
+        "search": {
+          "$ref": "#/$defs/SearchSettings"
+        },
+        "browser": {
+          "$ref": "#/$defs/BrowserSettings"
+        },
+        "intelligence": {
+          "$ref": "#/$defs/IntelligenceSettings"
+        },
+        "ocr": {
+          "$ref": "#/$defs/OCRSettings"
+        },
+        "adapter_settings": {
+          "type": "object",
+          "description": "Validated against the approved installed adapter's closed configuration schema before initialization."
+        }
+      },
+      "required": [
+        "family",
+        "implementation",
+        "enabled",
+        "limits"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "family": {
+                "const": "browser"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "browser"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "browser"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "family": {
+                "const": "intelligence"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "intelligence"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "intelligence"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "family": {
+                "const": "ocr"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "ocr"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "ocr"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "family": {
+                "const": "search"
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "search"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "implementation": {
+                "const": "searxng"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "family": {
+                "const": "search"
+              },
+              "search": {
+                "required": [
+                  "deployment"
+                ]
+              }
+            },
+            "required": [
+              "search"
+            ],
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "search": {
+                      "properties": {
+                        "deployment": {
+                          "const": "external"
+                        }
+                      }
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "endpoint",
+                    "network_scope",
+                    "disclosure_scope"
+                  ]
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "endpoint"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "family": {
+                "const": "intelligence"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "endpoint",
+              "network_scope",
+              "disclosure_scope"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "endpoint"
+            ]
+          },
+          "then": {
+            "required": [
+              "network_scope",
+              "disclosure_scope"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "credential_ref"
+            ]
+          },
+          "then": {
+            "required": [
+              "network_scope",
+              "disclosure_scope"
+            ]
+          }
+        }
+      ]
+    },
+    "Routing": {
+      "type": "object",
+      "properties": {
+        "search": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+          },
+          "uniqueItems": true
+        },
+        "retrieval": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+          },
+          "uniqueItems": true
+        },
+        "browser": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+          },
+          "uniqueItems": true
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+          },
+          "uniqueItems": true
+        },
+        "ocr": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+          },
+          "uniqueItems": true
+        },
+        "intelligence": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "search",
+        "retrieval",
+        "browser",
+        "content",
+        "ocr",
+        "intelligence"
+      ],
+      "additionalProperties": false
+    },
+    "Cache": {
+      "type": "object",
+      "properties": {
+        "max_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "artifact_lifetime_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "operation_lifetime_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cursor_lifetime_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "default_freshness_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "share_eligible_public_content": {
+          "type": "boolean"
+        },
+        "artifact_retain_after_delivery_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_artifact_bytes_per_application": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_artifact_bytes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "max_bytes",
+        "max_artifact_bytes",
+        "artifact_lifetime_ms",
+        "operation_lifetime_ms",
+        "cursor_lifetime_ms",
+        "default_freshness_ms",
+        "share_eligible_public_content"
+      ],
+      "additionalProperties": false
+    },
+    "HealthChecks": {
+      "type": "object",
+      "description": "Operator settings for the core's recurring provider checks (PC-010). Every setting is optional; an absent setting takes its default.",
+      "properties": {
+        "check_interval_ms": {
+          "type": "integer",
+          "anyOf": [
+            {
+              "const": 0
+            },
+            {
+              "minimum": 5000,
+              "maximum": 86400000
+            }
+          ],
+          "default": 60000,
+          "description": "Time between checks: a serving instance is asked for its health, and an unavailable one is initialized again. 0 turns the checks off, so an unavailable instance stays unavailable until the service restarts."
+        },
+        "max_retry_interval_ms": {
+          "type": "integer",
+          "minimum": 5000,
+          "maximum": 86400000,
+          "default": 600000,
+          "description": "Longest wait between two initializations of one instance. The wait doubles from check_interval_ms after each failed initialization and starts over once the instance serves. Not below check_interval_ms."
+        }
+      },
+      "additionalProperties": false
+    },
+    "RetrievalSettings": {
+      "type": "object",
+      "description": "Operator settings for web acquisition (Tool Contract TC-062 and TC-063). Every setting is optional; an absent setting takes its default.",
+      "properties": {
+        "max_batch_urls": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 10,
+          "description": "Most URLs one web_open call may request; a longer batch is rejected as invalid_request. Reported as limits.max_batch_items."
+        },
+        "batch_concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2,
+          "description": "Most items of one web_open batch acquired at the same time."
+        },
+        "auto_render": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether route auto may send an item to a browser render at all: both the escalation of a script-only HTML page and the browser route for representation image. When off, auto items stay on direct HTTP."
+        },
+        "auto_render_max_text_chars": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 200,
+          "description": "An HTML page with at least one script element and fewer visible text characters than this is treated as needing rendering."
+        },
+        "auto_render_inspect_bytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "default": 1048576,
+          "description": "Leading bytes of an HTTP original inspected for the auto rule and for challenge markers."
+        },
+        "challenges": {
+          "enum": [
+            "refuse",
+            "allow_passive",
+            "allow_checkbox"
+          ],
+          "default": "refuse",
+          "description": "Bot-detection challenge policy (AD-436). refuse: a detected challenge ends the item as access_restricted. allow_passive: a browser render may wait for a check to clear itself. allow_checkbox: accepted; web_open treats it as allow_passive."
+        },
+        "challenge_wait_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 10000,
+          "description": "Longest wait, within the item's deadline, for a challenge to clear itself under allow_passive."
+        },
+        "max_origin_hold_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 600000,
+          "description": "Longest time a 429 or 503 Retry-After holds its origin for every web_open retrieval of the process (TC-062). A longer Retry-After still governs the item that received it. 0 turns origin holds off."
+        },
+        "max_origin_holds": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 4096,
+          "description": "Most origins held at once; when the table is full the hold ending soonest is evicted (TC-062). 0 turns origin holds off."
+        },
+        "reuse_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 600000,
+          "description": "How long a retained web_open answer is reused by freshness default, in milliseconds (TC-062 Freshness). 0 means default never reuses and identical requests in flight are not shared."
+        },
+        "cache_max_entries": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 1000,
+          "description": "Most retained web_open answers kept for reuse; when full, the oldest entry of the context holding the most is dropped (TC-062 Freshness). 0 turns the retrieval cache off."
+        },
+        "cache_sharing": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "application",
+            "all_applications"
+          ],
+          "default": "owner",
+          "description": "Which contexts a retained web_open answer that may be shared can answer (TC-062 Freshness, Sharing): owner, only the exact context that acquired it; application, every context of its application; all_applications, every context of every application, the operator's authorization to pool across organizations (AD-408)."
+        },
+        "robots": {
+          "type": "string",
+          "enum": [
+            "ignore",
+            "respect"
+          ],
+          "default": "ignore",
+          "description": "Whether web_traverse applies robots.txt (Tool Contract TC-018): ignore never fetches it; respect fetches each origin's robots.txt once per call and applies RFC 9309 to the links a traversal discovers, never to its starting URL."
+        },
+        "max_traverse_pages": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 50,
+          "description": "Most pages one web_traverse call may request with max_pages; a larger value is rejected as invalid_request."
+        },
+        "max_traverse_depth": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 5,
+          "description": "Greatest max_depth one web_traverse call may request; a larger value is rejected as invalid_request."
+        },
+        "traverse_read_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2097152,
+          "description": "Most bytes of each page web_traverse reads for its text and links; links beyond are counted as links_omitted."
+        },
+        "traverse_text_chars": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 100000,
+          "description": "Text budget of one web_traverse call, shared evenly among its pages and lowered as far as the output limit requires."
+        },
+        "max_traverse_documents": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 200,
+          "description": "Most documents one web_traverse result lists; the rest are counted as documents_omitted."
+        },
+        "max_traverse_links_per_page": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2000,
+          "description": "Most links web_traverse reads from one page; the rest are counted as links_omitted."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "properties": {
+    "config_version": {
+      "const": "1.0"
+    },
+    "deployment_mode": {
+      "enum": [
+        "connected",
+        "restricted",
+        "internal_only",
+        "offline"
+      ]
+    },
+    "limits": {
+      "$ref": "#/$defs/RequiredLimits"
+    },
+    "providers": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/ProviderInstance"
+      }
+    },
+    "routing": {
+      "$ref": "#/$defs/Routing"
+    },
+    "network_scopes": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/NetworkScope"
+      }
+    },
+    "disclosure_scopes": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/DisclosureScope"
+      }
+    },
+    "credential_refs": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/CredentialReference"
+      }
+    },
+    "browser_profiles": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_.-]{0,127}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/BrowserProfile"
+      }
+    },
+    "optional_intelligence_enabled": {
+      "type": "boolean"
+    },
+    "cache": {
+      "$ref": "#/$defs/Cache"
+    },
+    "retrieval": {
+      "$ref": "#/$defs/RetrievalSettings"
+    },
+    "health": {
+      "$ref": "#/$defs/HealthChecks"
+    }
+  },
+  "required": [
+    "config_version",
+    "deployment_mode",
+    "limits",
+    "providers",
+    "routing",
+    "network_scopes",
+    "disclosure_scopes",
+    "credential_refs",
+    "browser_profiles",
+    "optional_intelligence_enabled",
+    "cache"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,182 @@
+# Restricted profile: the network, but only approved destinations. Search, discovery,
+# retrieval and the browser reach only the hosts each network scope lists; every other
+# destination, including redirects and page subrequests to unlisted hosts, is refused
+# (AD-426). Replace research_sources with the sites your installation may use. Private,
+# loopback, link-local and metadata addresses stay denied unless a destination allows them.
+# Specification: docs/contracts/PROVIDER_CONTRACT.md, PROVIDER_CONFIG_SCHEMA.json and
+# docs/implementation/SERVICE-CONFIGURATION.md. Limits are illustrative.
+config_version: "1.0"
+deployment_mode: restricted
+limits:
+  max_input_bytes: 104857600
+  max_download_bytes: 104857600
+  max_output_bytes: 1048576
+  max_temp_bytes: 1073741824
+  max_memory_bytes: 3221225472
+  max_cpu_ms: 300000
+  max_pixels: 50000000
+  max_expansion_bytes: 268435456
+  max_recursion: 16
+  max_items: 10000
+  timeout_ms: 120000
+  max_concurrency: 8
+  max_redirects: 5
+  max_retries: 2
+providers:
+  searxng_bundled:
+    family: search
+    implementation: searxng
+    enabled: true
+    network_scope: searxng_engines
+    disclosure_scope: search_queries
+    limits: {timeout_ms: 10000, max_concurrency: 4}
+    search: {deployment: internal, upstream_engines: [bing, yahoo, google]}
+    adapter_settings:
+      categories: [general]
+      engine_timeout_ms: 3000
+      install_prefix: /opt/grenslan/searxng
+      startup_timeout_ms: 30000
+      default_safe_search: "off"
+      default_language: auto
+  arxiv:
+    family: search
+    implementation: arxiv
+    enabled: true
+    network_scope: arxiv_api
+    disclosure_scope: search_queries
+    limits: {timeout_ms: 15000}
+  crossref:
+    family: search
+    implementation: crossref
+    enabled: true
+    network_scope: crossref_api
+    disclosure_scope: search_queries
+    limits: {timeout_ms: 15000}
+  openalex:
+    family: search
+    implementation: openalex
+    enabled: true
+    network_scope: openalex_api
+    disclosure_scope: search_queries
+    limits: {timeout_ms: 15000}
+  direct:
+    family: retrieval
+    implementation: direct-http
+    enabled: true
+    network_scope: research_sources
+    disclosure_scope: pages
+    limits: {}
+    adapter_settings: {decode_content: true, max_expansion_ratio: 200}
+  browser:
+    family: browser
+    implementation: browser
+    enabled: true
+    network_scope: research_sources
+    disclosure_scope: pages
+    limits: {timeout_ms: 30000, max_temp_bytes: 268435456}
+    browser:
+      engine: chromium
+      controller: playwright
+      max_sessions: 4
+      session_lifetime_ms: 300000
+      max_interactions: 50
+      max_pages: 10
+      max_screenshot_pixels: 10000000
+      profile_selection: default
+      allowed_profiles: [default]
+      default_profile: default
+  text:
+    family: content
+    implementation: native-text
+    enabled: true
+    limits: {max_memory_bytes: 536870912, max_concurrency: 4}
+  pdf:
+    family: content
+    implementation: pdf
+    enabled: true
+    limits: {max_memory_bytes: 1073741824, max_concurrency: 2}
+  layout:
+    family: content
+    implementation: pdf-layout
+    enabled: true
+    adapter_settings: {device: cpu}
+    limits: {max_concurrency: 1}
+  image:
+    family: content
+    implementation: image
+    enabled: true
+    limits: {max_memory_bytes: 1073741824, max_concurrency: 4}
+  office:
+    family: content
+    implementation: office
+    enabled: true
+    limits: {max_memory_bytes: 1073741824, max_concurrency: 2}
+  tesseract:
+    family: ocr
+    implementation: tesseract
+    enabled: true
+    ocr: {languages: [eng], model_assisted: false}
+    limits: {max_memory_bytes: 1073741824, max_cpu_ms: 120000, max_concurrency: 2}
+routing:
+  search: [searxng_bundled, arxiv, crossref, openalex]
+  retrieval: [direct]
+  browser: [browser]
+  content: [text, pdf, layout, image, office]
+  ocr: [tesseract]
+  intelligence: []
+network_scopes:
+  # The hosts these engines contacted when searching (docs/implementation/SEARXNG-EGRESS.md).
+  searxng_engines:
+    public_web: false
+    allow_outbound_http: false
+    destinations:
+      - {scheme: https, host: www.bing.com, port: 443}
+      - {scheme: https, host: search.yahoo.com, port: 443}
+      - {scheme: https, host: www.google.com, port: 443}
+  arxiv_api:
+    public_web: false
+    allow_outbound_http: false
+    destinations: [{scheme: https, host: export.arxiv.org, port: 443}]
+  crossref_api:
+    public_web: false
+    allow_outbound_http: false
+    destinations: [{scheme: https, host: api.crossref.org, port: 443}]
+  openalex_api:
+    public_web: false
+    allow_outbound_http: false
+    destinations: [{scheme: https, host: api.openalex.org, port: 443}]
+  # The sites retrieval and the browser may load; an example list.
+  research_sources:
+    public_web: false
+    allow_outbound_http: false
+    destinations:
+      - {scheme: https, host: arxiv.org, port: 443}
+      - {scheme: https, host: export.arxiv.org, port: 443}
+      - {scheme: https, host: www.ncbi.nlm.nih.gov, port: 443}
+      - {scheme: https, host: pmc.ncbi.nlm.nih.gov, port: 443}
+      - {scheme: https, host: en.wikipedia.org, port: 443}
+disclosure_scopes:
+  search_queries: {allow_query: true, allow_document_content: false, allow_images: false, allow_credentials: false, allow_external: true}
+  pages: {allow_query: false, allow_document_content: false, allow_images: false, allow_credentials: false, allow_external: true}
+credential_refs: {}
+browser_profiles:
+  # Presented as a desktop Chrome of the browser's own version. Set the language and
+  # time zone of the people the service works for.
+  default:
+    engine: chromium
+    viewport: {width: 1280, height: 800}
+    locale: en-US
+    timezone: America/New_York
+optional_intelligence_enabled: false
+cache:
+  max_bytes: 1073741824
+  # Uploads and every derived artifact are kept in the system temporary directory
+  # (TMPDIR): size the container's /tmp to hold this.
+  max_artifact_bytes: 1073741824
+  artifact_lifetime_ms: 3600000
+  operation_lifetime_ms: 3600000
+  cursor_lifetime_ms: 900000
+  default_freshness_ms: 0
+  share_eligible_public_content: false
+  artifact_retain_after_delivery_ms: 300000
+  max_artifact_bytes_per_application: 536870912

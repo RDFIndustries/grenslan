@@ -1,0 +1,120 @@
+# Grenslan service configuration sample (docs/implementation/SERVICE-CONFIGURATION.md).
+# Every value is a starting point to review for your deployment; none is a default.
+# Validate with: GRENSLAN_SERVICE_CONFIG=/path/to/service.yaml grenslan check-config
+config_version: "1.0"
+
+listen:
+  host: 0.0.0.0            # inside the container; publish the port only where intended
+  port: 8443
+
+tls:
+  certificate_file: /run/secrets/grenslan_tls_cert.pem
+  private_key_file: /run/secrets/grenslan_tls_key.pem
+
+ingress:
+  allowed_hosts: [grenslan, localhost]
+  allowed_origins: []      # browser page origins allowed to call Grenslan, for example https://zygos.lan
+  max_request_bytes: 1048576
+  argument_limits:
+    max_string_chars: 65536
+    max_array_items: 1000
+    max_depth: 32
+
+tools:
+  profile: full            # basic | technical | advanced | full | a custom profile name
+  custom_profiles:
+    search_only: [web_search, image_search]
+
+# One entry per consumer. Run "grenslan credential new" for each, give the
+# printed token to the consumer, and replace the placeholder digest with the
+# printed token_sha256. No token matches the placeholders below.
+credentials:
+  qor:
+    application_id: qor
+    token_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    permissions: [web_search, image_search, capabilities_get]
+    delegation: true
+  zygos:
+    application_id: zygos
+    token_sha256: "1111111111111111111111111111111111111111111111111111111111111111"
+    permissions: [web_search, image_search, capabilities_get]
+    delegation: false
+    profile: search_only
+    identity:
+      user_id: zygos-owner
+
+# Optional: where provider secrets (credential_refs in the provider file) are read
+# from. Without this section, /run/secrets.
+# secrets:
+#   directory: /run/secrets
+
+# Optional: a newer ClearURLs rules file, written by
+#   grenslan tracker-rules update --output /srv/grenslan/tracker-rules.json
+# Without it, the bundled rules remove tracking parameters. SIGHUP reloads it.
+# tracker_rules_file: /srv/grenslan/tracker-rules.json
+
+# Optional: accept OAuth access tokens from a trusted issuer. Remove the section
+# to accept only the credentials above.
+oauth:
+  resource: https://grenslan:8443/mcp
+  leeway_seconds: 30
+  max_token_lifetime_seconds: 3600
+  issuers:
+    qor_oidc:
+      issuer: https://qor.lan/
+      application_id: qor
+      jwks_file: /etc/grenslan/keys/qor-jwks.json
+      scopes:
+        grenslan.search: [web_search, image_search]
+      user_claim: sub
+
+# Optional: the resolver for every outbound name (SERVICE-CONFIGURATION.md D9).
+# Without this section, the host's system resolver is used. Servers are IP
+# addresses, never looked up; tls_name is the identity the certificate must
+# show. Plain DNS is accepted only in a route to a non-public address. The
+# hosts file (default /etc/hosts; null turns it off) is answered first.
+# resolver:
+#   timeout_ms: 2000
+#   cache:
+#     max_entries: 4096      # 0 turns the cache off
+#     max_ttl_seconds: 300
+#   default:
+#     protocol: dot          # dot or doh
+#     address: 9.9.9.9
+#     port: 853
+#     tls_name: dns.quad9.net
+#   routes:
+#     - domain: searxng      # a container name, sent to Docker's embedded DNS
+#       protocol: plain
+#       address: 127.0.0.11
+#       port: 53
+
+security_events:
+  max_events_per_window: 100
+  window_seconds: 60
+
+# Admission, operation and shutdown limits (EXECUTION-DESIGN.md E8). The
+# running-work cap across all applications is limits.max_concurrency in the
+# provider file; max_concurrent_per_application may not exceed it. These are
+# starting values, not measured recommendations.
+execution:
+  max_concurrent_per_application: 8
+  max_waiting: 32
+  max_wait_ms: 5000
+  max_operations: 256
+  max_operations_per_application: 64
+  max_retained_bytes: 33554432
+  operation_lifetime_ms: 600000
+  cancel_grace_ms: 2000
+  shutdown_grace_ms: 10000
+  # Running slots kept for light work such as searches, which heavy work (pages fetched, rendered or
+  # traversed) may not take. Omitted: a quarter of limits.max_concurrency, at least one.
+  # reserved_light: 4
+# Direct uploads over POST /api/v1/uploads (optional; these are the defaults). A credential needs the
+# upload permission, and the profile must allow it.
+uploads:
+  max_bytes: 104857600              # the largest body accepted; a larger Content-Length is refused unread
+  stall_ms: 30000                   # the longest gap between received chunks before the upload is aborted
+  detect_memory_bytes: 268435456    # the format detection worker's data-segment limit
+  detect_timeout_ms: 10000          # how long one format detection may run
+  max_concurrent_detections: 2      # detection workers running at once; others wait

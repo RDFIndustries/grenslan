@@ -1,0 +1,56 @@
+# Historical local documentation
+/docs/archive/
+
+# Python bytecode and test/tool caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Local virtual environments and packaging outputs
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+
+# Local environment and deployment secrets
+.env
+.env.*
+!.env.example
+/secrets/
+
+# Local editor and operating-system files
+*.code-workspace
+.DS_Store
+Thumbs.db
+
+# Local working notes, never committed
+/local/
+
+# Local machine notes
+/fix_docker.md
+
+# Local agent planning workspaces and plans; never published.
+.superpowers/
+docs/superpowers/
+
+# Raw output of scripts/browser-gates.sh; the gate report is the durable record.
+/evidence/
+
+# Model files fetched for local tests (scripts/fetch_layout_models.py)
+.cache/
+
+# Development records kept out of the public repository
+/AGENTS.md
+/docs/implementation/PROPOSAL-*.md
+/docs/implementation/*-HANDOFF.md
+/docs/implementation/preflight/
+/docs/implementation/FOUNDATION-PREFLIGHT.py
+
+# Browser automation scratch output
+.playwright-mcp/

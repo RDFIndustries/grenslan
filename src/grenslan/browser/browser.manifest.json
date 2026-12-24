@@ -1,0 +1,35 @@
+{
+  "manifest_version": "1.0",
+  "manifest_id": "browser",
+  "implementation_id": "browser",
+  "implementation_version": "0.1.0",
+  "family": "browser",
+  "contract_version": "1.0",
+  "supported_platforms": [
+    "linux-x86_64"
+  ],
+  "distributions": [
+    {
+      "name": "playwright",
+      "version": "1.65.2",
+      "license": "Apache-2.0"
+    }
+  ],
+  "files": [
+    {
+      "path": "/usr/lib/chromium/chromium-headless-shell",
+      "sha256": "fc1b1029f02f013697f519fe9b525dd97bda3114cceecabc955191223f30cd11",
+      "license": "BSD-3-Clause AND LicenseRef-Debian-chromium-headless-shell-copyright",
+      "role": "binary"
+    }
+  ],
+  "license_notices": [],
+  "known_limitations": [
+    "Profiles may set only these properties: viewport, screen, device_scale_factor, user_agent, locale, timezone, identity.",
+    "A profile presents the engine as a desktop Chrome of its own version on Linux: the user agent, the client hints and navigator.webdriver. Graphics, fonts and other measurable traits stay those of a headless engine.",
+    "A profile with identity engine keeps the engine's own user agent, which names HeadlessChrome.",
+    "Destinations whose certificates chain to a private CA are not trusted unless the operator approves that CA with browser.private_ca_ref; otherwise browsers trust only Chromium's built-in public roots.",
+    "max_memory_bytes is not enforced for browser workers (G13); each browser process is limited to a 2 GiB data segment and a 512 MB JavaScript heap.",
+    "A session whose browser is lost ends interrupted and is never relaunched."
+  ]
+}

@@ -1,0 +1,172 @@
+[project]
+name = "grenslan"
+version = "0.1.0"
+description = "Self-hosted research service providing attributable discovery, retrieval and processing over MCP and REST."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "RDF Industries, Inc." }]
+requires-python = ">=3.15,<3.16"
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.15",
+    "Typing :: Typed",
+]
+# Direct runtime dependencies are pinned exactly; versions and licenses are
+# recorded in docs/implementation/FOUNDATION-VALIDATION.md. Transitive pins
+# live in uv.lock.
+dependencies = [
+    "mcp==2.3.0",
+    "mcp-types==2.3.0",
+    "starlette==1.10.0",
+    "uvicorn==0.54.0",
+    "httpcore2==2.16.2",
+    # The Python SDK's HTTP client (grenslan.client); already installed with the MCP SDK at this version.
+    "httpx2==2.16.2",
+    "anyio==4.16.0",
+    # format-nongpl avoids the GPL-licensed rfc3987 pulled in by the "format" extra.
+    "jsonschema[format-nongpl]==4.26.0",
+    "pyyaml==6.0.4",
+    # Local validation of MCP-compatible OAuth access tokens; "crypto" provides RS256 and ES256.
+    "pyjwt[crypto]==2.15.1",
+    # Issues a private CA and server certificate for "grenslan tls new".
+    "cryptography==50.0.2",
+    # DNS messages for the AD-434 resolver; ISC, no dependencies. No extras: DoH runs over Grenslan's own client.
+    "dnspython==2.9.2",
+    # Host names as browsers send them: UTS #46 mapping and IDNA 2008 A-labels (WHATWG URL host parsing).
+    "idna==3.20",
+    # Drives the browser worker's Chromium (PC-026). Its driver bundles Node.js; the release image installs no
+    # Playwright browser download but Debian's chromium-headless-shell (docs/implementation/DEPENDENCIES.md).
+    "playwright==1.65.2",
+    # The reference HTML extractor (AD-382), run only inside the confined parser worker on captured bytes.
+    "trafilatura==2.4.0",
+    # The version bundled SearXNG already uses, whose compiled libraries' notices are verified (packaging/notices).
+    "lxml==6.1.3",
+    # Restricted XML parsing: no DTDs, entities or external references (PC-052).
+    "defusedxml==0.7.1",
+    # Markdown structure (headings, links, code) for the native text processor (PC-040).
+    "markdown-it-py==4.3.0",
+    # PDF inspection, rendering and exact characters (PC-043). AGPL-3.0: users build the image themselves.
+    "pymupdf==1.28.2",
+    # Image inspection and transformations (PC-046), with its decompression-bomb pixel limit.
+    "pillow==13.0.0",
+    # Office processing (PC-045): XLSX cells, formulas and cached values; DOCX structure; PPTX slides.
+    "openpyxl==3.1.5",
+    "python-docx==1.2.0",
+    "python-pptx==1.0.2",
+]
+
+[project.optional-dependencies]
+# Layout analysis, table structure and OCR for PDF (PC-043, PC-047), run only in the confined layout worker.
+# torch comes from the PyTorch CPU index; the models are fetched at build time from pinned revisions
+# (scripts/fetch_layout_models.py).
+layout = [
+    # Only what a PDF conversion with layout and TableFormer needs: Docling's full install adds OCR engines,
+    # formats and tools that pull in OpenCV with FFmpeg, none of which Grenslan runs.
+    "docling-slim[convert-core,format-pdf-docling,models-local]==2.159.1",
+    "torch==2.16.0",
+    # The CPU build to match torch: PyPI's build registers its operators against a different torch build.
+    "torchvision==0.29.1",
+    "tesserocr==2.13.0",
+    # TableFormer's image handling. Its wheel links FFmpeg's LGPL libraries dynamically (docker/NOTICE.md).
+    "opencv-python-headless==5.1.0.95",
+]
+
+[project.scripts]
+grenslan = "grenslan.cli:main"
+
+[project.urls]
+Source = "https://github.com/RDFIndustries/grenslan"
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "ruff==0.17.6",
+    "mypy==2.4.1",
+    "types-jsonschema==4.26.0.20261006",
+    "types-pyyaml==6.0.12.20261122",
+    # Test-only use of a package already locked transitively: the HTTPS and MCP test client.
+    "httpx2==2.16.2",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv]
+required-version = ">=0.13.10,<0.14"
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests/support", "scripts", "examples/clients"]
+addopts = ["--strict-markers", "--strict-config", "-ra", "-p", "pytester"]
+markers = [
+    "integration: starts a real local HTTPS server",
+    "gate(*ids): evidence for milestone gates (PRP-001 §8, PRP-002 §7, PRP-003 §7); select with --gate",
+    "slow: long-running; skipped unless --run-slow is given",
+    "browser: needs the pinned headless browser; runs in the browser test image",
+    "alternative: evaluates alternative browsers; runs only through scripts/alternative-browsers.sh",
+    "live_inference: calls a real model endpoint; skipped unless --run-live-inference is given",
+]
+# Trafilatura imports urllib3's SOCKS module, which warns that PySocks is absent; Grenslan never fetches through it.
+filterwarnings = ["ignore:SOCKS support in urllib3:urllib3.exceptions.DependencyWarning"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+xfail_strict = true
+
+[tool.ruff]
+line-length = 120
+target-version = "py315"
+src = ["src", "tests"]
+# docs/ holds adopted declaration files and disposable preflight scripts, not package code.
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "BLE", "RUF", "PT", "SIM"]
+
+[tool.ruff.lint.isort]
+known-local-folder = ["minimal_requests", "config_fixtures", "tls_fixtures", "ingress_fixtures", "jwt_fixtures", "fixture_providers", "service_fixtures", "example_launcher", "search_fixtures", "discovery_fixtures", "gate_ids", "gate_evidence", "independent_client", "independent_fixtures", "government_extension", "websocket_fixtures", "browser_fixtures", "model_fixtures", "intelligence_fixtures"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+# TypeAlias form is required: the aliases must compare equal to the adopted declarations.
+"src/grenslan/providers/contract.py" = ["UP040"]
+
+[tool.mypy]
+python_version = "3.15"
+strict = true
+files = ["src", "tests", "scripts", "examples"]
+
+# lxml ships no type information; only grenslan.extraction.html uses it, to read Trafilatura's own XML output.
+[[tool.mypy.overrides]]
+module = ["lxml", "lxml.*"]
+ignore_missing_imports = true
+
+# defusedxml ships no type information; only grenslan.extraction.structured uses it, to parse XML captures.
+[[tool.mypy.overrides]]
+module = ["defusedxml", "defusedxml.*"]
+ignore_missing_imports = true
+
+# PyMuPDF's annotations are partial and openpyxl ships none; both are used only by the parser worker's
+# inspection modules and the tests' fixtures, which treat them as untyped.
+[[tool.mypy.overrides]]
+module = ["pymupdf", "pymupdf.*", "openpyxl", "openpyxl.*"]
+follow_imports = "skip"
+ignore_missing_imports = true
+
+# tesserocr ships no type information; only the parser worker's OCR module uses it. Docling is in the
+# layout extra, which an environment without PDF layout does not install.
+[[tool.mypy.overrides]]
+module = ["tesserocr", "docling.*", "docling_core.*"]
+ignore_missing_imports = true

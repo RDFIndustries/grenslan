@@ -1,0 +1,134 @@
+# Extraction milestone gates (PRP-003 §7) and the evidence that is not a pytest test.
+#
+# title and t_refs are copied from the PRP-003 §7 gate table. The format is that of
+# tests/retrieval-gates.toml: each [[E-Gnn.external]] entry is a portion run by
+# scripts/gate-evidence.sh outside pytest; a gate with marked tests must list at least
+# one [[E-Gnn.negative]] assertion or it fails. A criterion this milestone covers only
+# in part (T-409 and T-410: the native text formats here, the remaining formats in
+# PRP-004) is scoped by its t_refs entry and recorded as partial in
+# docs/implementation/ACCEPTANCE-STATUS.md.
+# No extraction gate may cite earlier evidence instead of running it.
+
+[E-G01]
+title = "Retrieval handoff verified; artifact release, resource reads, delivery authorization, capture records, traversal and search-and-retrieve regressions re-run"
+t_refs = ["PRP-002 regressions"]
+
+# The browser gate run builds the images, runs the browser gates in the test image and
+# then every retrieval gate on the host; R-G01 nests the whole foundation gate run.
+[[E-G01.external]]
+name = "retrieval gate run"
+command = ["scripts/browser-gates.sh"]
+precondition = "none"
+timeout_seconds = 14400
+
+[E-G02]
+title = "Canonical URL duplication, byte identity and syndicated or related sources are distinguished; none implies corroboration"
+t_refs = ["T-391"]
+
+[[E-G02.negative]]
+test = "tests/integration/extraction/test_provenance_through_the_worker.py::test_identical_bytes_at_two_urls_keep_distinct_identities"
+asserts = "identical bytes captured at two URLs share a digest but no identity; their derived text has the same digest, distinct identities and each its own parent"
+
+[[E-G02.negative]]
+test = "tests/integration/extraction/test_provenance_through_the_worker.py::test_nothing_counts_or_claims_agreement"
+asserts = "no field of two identical captures, their derived representations, capture records or metadata names corroboration, agreement, confirmation, duplication or consensus"
+
+[E-G03]
+title = "Golden HTML preserves headings, links, lists, tables and code with attribution; each native format exposes its structure; mislabeled, malformed and unsupported fixtures have explicit, bounded outcomes"
+t_refs = ["T-401", "T-402"]
+
+[[E-G03.negative]]
+test = "tests/integration/extraction/test_formats_through_the_worker.py::test_unsupported_and_malformed_content_is_explicit"
+asserts = "a PDF declared as HTML and a PNG are unsupported; broken JSON, broken XML and undecodable text are malformed; none yields a document"
+
+[[E-G03.negative]]
+test = "tests/integration/extraction/test_formats_through_the_worker.py::test_json_served_as_html_is_detected"
+asserts = "JSON declared as text/html is parsed as JSON, not as HTML"
+
+[E-G04]
+title = "Exact finding returns stable locators that web_read resolves, surrounding text and bounded continuation, without embeddings"
+t_refs = ["T-404"]
+
+[[E-G04.negative]]
+test = "tests/unit/service/test_web_find.py::test_a_truncated_document_never_proves_absence"
+asserts = "a find with no match over a document the worker truncated is partial with resource_limit and incomplete coverage, never a complete absence"
+
+[[E-G04.negative]]
+test = "tests/unit/service/test_web_find.py::test_regex_is_unsupported_and_reads_nothing"
+asserts = "regex matching fails unsupported_capability and the worker is never called"
+
+[E-G05]
+title = "Results distinguish discovery snippets from captures and carry the required acquisition metadata"
+t_refs = ["T-411"]
+
+[[E-G05.negative]]
+test = "tests/unit/service/test_search_retrieval.py::test_a_search_snippet_is_not_a_capture"
+asserts = "a search result carries its snippet and no capture or capture time; a retrieved item carries the capture record and no snippet"
+
+[E-G06]
+title = "A capped multi-section read identifies omitted content, resumes, and keeps source attribution on every part"
+t_refs = ["T-489"]
+
+[[E-G06.negative]]
+test = "tests/unit/service/test_web_read.py::test_an_operator_output_limit_is_disclosed"
+asserts = "a read cut by the operator's output limit is partial with resource_limit and a continuation, not completed"
+
+[[E-G06.negative]]
+test = "tests/unit/service/test_web_read.py::test_a_truncated_document_is_partial"
+asserts = "a read of a document the worker truncated is partial with resource_limit"
+
+[E-G07]
+title = "Cross-context and cross-application access, forged and mismatched continuations, released and expired captures, unavailable representations and artifact integrity"
+t_refs = ["T-401 (negative paths)", "T-402 (negative paths)", "T-411 (negative paths)"]
+
+[[E-G07.negative]]
+test = "tests/unit/service/test_web_read.py::test_unknown_foreign_and_released_artifacts_are_not_found"
+asserts = "an unknown artifact, another user's capture and a released capture are not_found and nothing is parsed"
+
+[[E-G07.negative]]
+test = "tests/unit/service/test_web_read.py::test_another_applications_capture_and_token_are_refused"
+asserts = "another application's capture is not_found and its continuation token is refused, and nothing is parsed"
+
+[[E-G07.negative]]
+test = "tests/unit/service/test_web_read.py::test_tokens_outside_their_scope_are_refused_alike"
+asserts = "a forged token, a token used by another user and a token with changed arguments are refused with the same message"
+
+[[E-G07.negative]]
+test = "tests/unit/service/test_web_read.py::test_an_expired_capture_is_reported_and_never_reacquired"
+asserts = "an expired capture fails artifact_expired and is not acquired again"
+
+[[E-G07.negative]]
+test = "tests/unit/service/test_representations.py::test_changed_stored_bytes_are_an_integrity_error_not_a_reparse"
+asserts = "a stored representation whose bytes changed is an integrity_error, not a silent reparse"
+
+[[E-G07.negative]]
+test = "tests/unit/service/test_representations.py::test_an_unavailable_provider_with_nothing_stored_is_provider_unavailable"
+asserts = "with no content provider and nothing stored, a representation is provider_unavailable and nothing is parsed"
+
+[E-G08]
+title = "Inside the parser worker: no network, files, secrets or sockets; entity, expansion, nesting and output limits hold; a crash, hang or memory blow-up ends one request with an explicit issue while others complete; malformed worker messages are refused"
+t_refs = ["T-409 (text-format portions)", "T-410 (text-format portions)"]
+
+[[E-G08.negative]]
+test = "tests/integration/extraction/test_parser_worker.py::test_worker_has_no_network"
+asserts = "inside the worker a TCP connection is refused and the service's Unix socket does not exist"
+
+[[E-G08.negative]]
+test = "tests/integration/extraction/test_parser_worker.py::test_worker_sees_no_service_files_or_sockets"
+asserts = "the worker sees none of a secret file, the service socket, the repository, the Docker socket, /run/secrets, /etc/shadow or ~/.ssh"
+
+[[E-G08.negative]]
+test = "tests/integration/extraction/test_parser_worker.py::test_memory_blow_up_is_contained"
+asserts = "a host that allocates without bound dies at the memory limit as crashed and leaves no process"
+
+[[E-G08.negative]]
+test = "tests/integration/extraction/test_parser_worker.py::test_a_crash_or_hang_ends_only_its_own_request"
+asserts = "a crashing and a hanging extraction running beside a normal one fail crashed and timeout, while the normal one completes"
+
+[[E-G08.negative]]
+test = "tests/integration/extraction/test_formats_through_the_worker.py::test_entity_declarations_are_refused_in_the_worker"
+asserts = "XML with entity expansion or an external entity is refused as unsupported inside the worker"
+
+[[E-G08.negative]]
+test = "tests/unit/extraction/test_extraction_protocol.py::test_unknown_key_is_refused"
+asserts = "a worker reply with an unknown key is refused as a protocol violation"

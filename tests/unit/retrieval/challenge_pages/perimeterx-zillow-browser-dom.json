@@ -1,0 +1,23 @@
+{
+ "vendor": "perimeterx",
+ "site": "www.zillow.com",
+ "path": "/",
+ "route": "browser-dom",
+ "captured_on": "2026-12-09",
+ "http_status": 403,
+ "content_type": "text/html",
+ "signal_headers": [
+  [
+   "x-px-blocked",
+   "1"
+  ]
+ ],
+ "headers_captured": true,
+ "user_agent": "engine-default",
+ "markers_version_at_capture": "2",
+ "expected_markers": [
+  "perimeterx.captcha",
+  "perimeterx.header"
+ ],
+ "kind": "challenge"
+}

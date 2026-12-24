@@ -1,0 +1,55 @@
+{
+  "manifest_version": "1.0",
+  "manifest_id": "pdf-layout",
+  "implementation_id": "pdf-layout",
+  "implementation_version": "0.1.0",
+  "family": "content",
+  "contract_version": "1.0",
+  "supported_platforms": [
+    "linux-x86_64",
+    "linux-aarch64"
+  ],
+  "distributions": [
+    {
+      "name": "docling-slim",
+      "version": "2.159.1",
+      "license": "MIT"
+    },
+    {
+      "name": "torch",
+      "version": "2.16.0+cpu",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "torchvision",
+      "version": "0.29.1+cpu",
+      "license": "BSD-3-Clause"
+    },
+    {
+      "name": "opencv-python-headless",
+      "version": "5.1.0.95",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "tesserocr",
+      "version": "2.13.0",
+      "license": "MIT"
+    },
+    {
+      "name": "pymupdf",
+      "version": "1.28.2",
+      "license": "AGPL-3.0"
+    }
+  ],
+  "files": [],
+  "license_notices": [],
+  "known_limitations": [
+    "Blocks, reading order, headings and tables are Docling's layout; their characters are the PDF's own.",
+    "A block or cell whose region cuts through characters is marked uncertain.",
+    "Regions with no text of the PDF's own are recognized by Tesseract and marked uncertain, with a confidence.",
+    "Without a tesseract instance, a page with no text of its own is reported as not read.",
+    "A merged cell is kept as a span where the table model finds it; row spans are often read as one row.",
+    "At most 8 pages are converted in one call on a CPU, 32 on a GPU.",
+    "A PDF that needs a password is not processed."
+  ]
+}

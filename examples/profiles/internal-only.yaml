@@ -1,0 +1,144 @@
+# Internal-only profile: no internet. Search goes to the organization's own SearXNG
+# instance, and retrieval and the browser load only internal sites; each is a listed
+# destination that explicitly allows a private address (AD-426). The public discovery APIs
+# are absent. The certificates of the internal SearXNG and sites are checked against the
+# organization's CA, which each private_ca_ref names: a file in the secrets directory.
+# SearXNG trusts only that CA; retrieval and the browser trust it in addition to the
+# public roots. Replace the host names with your
+# own. Specification: docs/contracts/PROVIDER_CONTRACT.md, PROVIDER_CONFIG_SCHEMA.json and
+# docs/implementation/SERVICE-CONFIGURATION.md §7a. Limits are illustrative.
+config_version: "1.0"
+deployment_mode: internal_only
+limits:
+  max_input_bytes: 104857600
+  max_download_bytes: 104857600
+  max_output_bytes: 1048576
+  max_temp_bytes: 1073741824
+  max_memory_bytes: 3221225472
+  max_cpu_ms: 300000
+  max_pixels: 50000000
+  max_expansion_bytes: 268435456
+  max_recursion: 16
+  max_items: 10000
+  timeout_ms: 120000
+  max_concurrency: 8
+  max_redirects: 5
+  max_retries: 2
+providers:
+  searxng_internal:
+    family: search
+    implementation: searxng
+    enabled: true
+    endpoint: {url: "https://searxng.internal.example", private_ca_ref: internal_ca.pem}
+    network_scope: internal_search
+    disclosure_scope: internal_search
+    limits: {timeout_ms: 10000, max_concurrency: 4}
+    search: {deployment: external, upstream_engines: [duckduckgo]}
+    adapter_settings: {categories: [general], engine_timeout_ms: 3000}
+  direct:
+    family: retrieval
+    implementation: direct-http
+    enabled: true
+    network_scope: internal_sites
+    disclosure_scope: internal
+    limits: {}
+    # The organization's CA, trusted in addition to the public roots (PC-019).
+    adapter_settings: {decode_content: true, max_expansion_ratio: 200, private_ca_ref: internal_ca.pem}
+  browser:
+    family: browser
+    implementation: browser
+    enabled: true
+    network_scope: internal_sites
+    disclosure_scope: internal
+    limits: {timeout_ms: 30000, max_temp_bytes: 268435456}
+    browser:
+      engine: chromium
+      controller: playwright
+      max_sessions: 4
+      session_lifetime_ms: 300000
+      max_interactions: 50
+      max_pages: 10
+      max_screenshot_pixels: 10000000
+      profile_selection: default
+      allowed_profiles: [default]
+      default_profile: default
+      private_ca_ref: internal_ca.pem
+  text:
+    family: content
+    implementation: native-text
+    enabled: true
+    limits: {max_memory_bytes: 536870912, max_concurrency: 4}
+  pdf:
+    family: content
+    implementation: pdf
+    enabled: true
+    limits: {max_memory_bytes: 1073741824, max_concurrency: 2}
+  layout:
+    family: content
+    implementation: pdf-layout
+    enabled: true
+    adapter_settings: {device: cpu}
+    limits: {max_concurrency: 1}
+  image:
+    family: content
+    implementation: image
+    enabled: true
+    limits: {max_memory_bytes: 1073741824, max_concurrency: 4}
+  office:
+    family: content
+    implementation: office
+    enabled: true
+    limits: {max_memory_bytes: 1073741824, max_concurrency: 2}
+  tesseract:
+    family: ocr
+    implementation: tesseract
+    enabled: true
+    ocr: {languages: [eng], model_assisted: false}
+    limits: {max_memory_bytes: 1073741824, max_cpu_ms: 120000, max_concurrency: 2}
+routing:
+  search: [searxng_internal]
+  retrieval: [direct]
+  browser: [browser]
+  content: [text, pdf, layout, image, office]
+  ocr: [tesseract]
+  intelligence: []
+network_scopes:
+  internal_search:
+    public_web: false
+    allow_outbound_http: false
+    destinations: [{scheme: https, host: searxng.internal.example, port: 443, allow_private_address: true}]
+  # The internal sites retrieval and the browser may load.
+  internal_sites:
+    public_web: false
+    allow_outbound_http: false
+    destinations:
+      - {scheme: https, host: docs.internal.example, port: 443, allow_private_address: true}
+      - {scheme: https, host: wiki.internal.example, port: 443, allow_private_address: true}
+disclosure_scopes:
+  # A destination named by a host name counts as external to the disclosure check, even
+  # when it resolves to a private address, so the search scope allows external disclosure;
+  # the network scopes above are what keep every request inside the organization.
+  internal_search: {allow_query: true, allow_document_content: false, allow_images: false, allow_credentials: false, allow_external: true}
+  internal: {allow_query: false, allow_document_content: false, allow_images: false, allow_credentials: false, allow_external: true}
+credential_refs: {}
+browser_profiles:
+  # Presented as a desktop Chrome of the browser's own version. Set the language and
+  # time zone of the people the service works for.
+  default:
+    engine: chromium
+    viewport: {width: 1280, height: 800}
+    locale: en-US
+    timezone: America/New_York
+optional_intelligence_enabled: false
+cache:
+  max_bytes: 1073741824
+  # Uploads and every derived artifact are kept in the system temporary directory
+  # (TMPDIR): size the container's /tmp to hold this.
+  max_artifact_bytes: 1073741824
+  artifact_lifetime_ms: 3600000
+  operation_lifetime_ms: 3600000
+  cursor_lifetime_ms: 900000
+  default_freshness_ms: 0
+  share_eligible_public_content: false
+  artifact_retain_after_delivery_ms: 300000
+  max_artifact_bytes_per_application: 536870912

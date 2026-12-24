@@ -1,0 +1,17 @@
+{
+ "vendor": "datadome",
+ "site": "www.leboncoin.fr",
+ "path": "/",
+ "route": "http",
+ "captured_on": "2026-12-09",
+ "http_status": 403,
+ "content_type": "text/html;charset=utf-8",
+ "signal_headers": [],
+ "headers_captured": false,
+ "user_agent": "grenslan",
+ "markers_version_at_capture": "2",
+ "expected_markers": [
+  "datadome.captcha"
+ ],
+ "kind": "challenge"
+}

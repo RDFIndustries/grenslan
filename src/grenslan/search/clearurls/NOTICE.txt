@@ -1,0 +1,13 @@
+ClearURLs Rules
+
+data.min.json is an unmodified copy of the ClearURLs rules database
+(https://github.com/ClearURLs/Rules), commit
+7c30a16c37c13526bd43eead3135459e79975585, recorded with its SHA-256 in
+SOURCE.json. It is licensed under the GNU Lesser General Public License,
+version 3 (LICENSE), which supplements the GNU General Public License,
+version 3 (COPYING).
+
+The file is its own source: it is distributed as published, and the same
+commit is available from the repository above. Grenslan reads it as data
+to remove tracking parameters from search result URLs. An operator may
+replace it with a newer copy (service configuration tracker_rules_file).

@@ -1,0 +1,83 @@
+# Offline profile: no network at all. Grenslan reads, finds, inspects, renders and
+# recognizes documents and images the consumer uploads; public search, retrieval and the
+# browser are absent, and the tools that need them are reported unavailable
+# (ARCHITECTURE.md §16.5). Run the container with --network none, or on a network with no
+# route out, and with the service configuration's ingress reachable from the consumers.
+# Everything it needs is in the image: the parser worker, Tesseract's data and the pinned
+# layout models; nothing is downloaded at startup.
+# Specification: docs/contracts/PROVIDER_CONTRACT.md, PROVIDER_CONFIG_SCHEMA.json and
+# docs/implementation/SERVICE-CONFIGURATION.md §7e-§7j. Limits are illustrative.
+config_version: "1.0"
+deployment_mode: offline
+limits:
+  max_input_bytes: 104857600
+  max_download_bytes: 104857600
+  max_output_bytes: 1048576
+  max_temp_bytes: 1073741824
+  max_memory_bytes: 3221225472
+  max_cpu_ms: 300000
+  max_pixels: 50000000
+  max_expansion_bytes: 268435456
+  max_recursion: 16
+  max_items: 10000
+  timeout_ms: 120000
+  max_concurrency: 8
+  max_redirects: 5
+  max_retries: 2
+providers:
+  text:
+    family: content
+    implementation: native-text
+    enabled: true
+    limits: {max_memory_bytes: 536870912, max_concurrency: 4}
+  pdf:
+    family: content
+    implementation: pdf
+    enabled: true
+    limits: {max_memory_bytes: 1073741824, max_concurrency: 2}
+  layout:
+    family: content
+    implementation: pdf-layout
+    enabled: true
+    adapter_settings: {device: cpu}
+    limits: {max_concurrency: 1}
+  image:
+    family: content
+    implementation: image
+    enabled: true
+    limits: {max_memory_bytes: 1073741824, max_concurrency: 4}
+  office:
+    family: content
+    implementation: office
+    enabled: true
+    limits: {max_memory_bytes: 1073741824, max_concurrency: 2}
+  tesseract:
+    family: ocr
+    implementation: tesseract
+    enabled: true
+    ocr: {languages: [eng], model_assisted: false}
+    limits: {max_memory_bytes: 1073741824, max_cpu_ms: 120000, max_concurrency: 2}
+routing:
+  search: []
+  retrieval: []
+  browser: []
+  content: [text, pdf, layout, image, office]
+  ocr: [tesseract]
+  intelligence: []
+network_scopes: {}
+disclosure_scopes: {}
+credential_refs: {}
+browser_profiles: {}
+optional_intelligence_enabled: false
+cache:
+  max_bytes: 1073741824
+  # Uploads and every derived artifact are kept in the system temporary directory
+  # (TMPDIR): size the container's /tmp to hold this.
+  max_artifact_bytes: 1073741824
+  artifact_lifetime_ms: 3600000
+  operation_lifetime_ms: 3600000
+  cursor_lifetime_ms: 900000
+  default_freshness_ms: 0
+  share_eligible_public_content: false
+  artifact_retain_after_delivery_ms: 300000
+  max_artifact_bytes_per_application: 536870912
