@@ -16,7 +16,7 @@ from typing import Any, Literal
 from grenslan.providers.contract import BrowserPersona, BrowserProfile
 
 # A Chromium user agent for Linux x86_64. Its version is either the reduced ``<major>.0.0.0`` or the
-# engine's full version, which the headless shell reports in its own user agent.
+# engine's full version, which some headless builds report in their own user agent.
 USER_AGENT_PATTERN = re.compile(
     r"^Mozilla/5\.0 \(X11; Linux x86_64\) AppleWebKit/537\.36 \(KHTML, like Gecko\) "
     r"(HeadlessChrome|Chrome)/((\d+)\.\d+\.\d+\.\d+) Safari/537\.36$"
@@ -57,6 +57,7 @@ def profile_from_config(profile_id: str, data: Mapping[str, Any]) -> BrowserProf
 
 # With this Blink feature off, ``navigator.webdriver`` is false, as in a browser nobody automates.
 DESKTOP_IDENTITY_SWITCH = "--disable-blink-features=AutomationControlled"
+DESKTOP_USER_AGENT_SWITCH = "--user-agent="
 HEADLESS_BRAND = "HeadlessChrome"
 DESKTOP_BRAND = "Google Chrome"
 
@@ -110,11 +111,20 @@ def launch_key(profile: BrowserProfile) -> tuple[tuple[str, ...], int | None]:
     return (identity_arguments(profile), presented_processors(profile))
 
 
-def identity_arguments(profile: BrowserProfile) -> tuple[str, ...]:
-    """The engine switches a profile's identity needs at launch: its persona's, or the desktop identity's."""
+def identity_arguments(profile: BrowserProfile, engine_version: str | None = None) -> tuple[str, ...]:
+    """The engine switches a profile's identity needs at launch: its persona's, or the desktop identity's.
+
+    With the engine's version known, a desktop profile also starts the browser with the desktop user agent of
+    that version. A user agent set at launch is the one every frame, worker and request of the browser carries,
+    a cross-site frame's included, which a page-level override does not reach in every engine.
+    """
     if profile.persona is not None:
         return persona_arguments(profile)
-    return (DESKTOP_IDENTITY_SWITCH,) if is_desktop(profile) else ()
+    if not is_desktop(profile):
+        return ()
+    if engine_version is None:
+        return (DESKTOP_IDENTITY_SWITCH,)
+    return (DESKTOP_IDENTITY_SWITCH, DESKTOP_USER_AGENT_SWITCH + desktop_user_agent(engine_version))
 
 
 def _desktop_brands(brands: object) -> list[dict[str, str]]:
@@ -248,8 +258,10 @@ def identity_problem(expected_user_agent: str, observed: ObservedIdentity) -> st
     major = match.group(3)
     if not any(version.split(".", 1)[0] == major for _, version in observed.brands):
         return f"no userAgentData brand carries major version {major}"
-    headless_brand = any(name == "HeadlessChrome" for name, _ in observed.brands)
-    if headless_brand != (match.group(1) == "HeadlessChrome"):
+    # A headless build may name HeadlessChrome in its user agent alone; a brand that names it under a user agent
+    # that does not is the contradiction a page can see.
+    headless_brand = any(name == HEADLESS_BRAND for name, _ in observed.brands)
+    if headless_brand and match.group(1) != HEADLESS_BRAND:
         return "the HeadlessChrome brand disagrees with the user agent's product token"
     return None
 

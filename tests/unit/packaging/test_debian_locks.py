@@ -18,7 +18,7 @@ pytestmark = pytest.mark.gate("R-G23")
 ROOT = Path(__file__).resolve().parents[3]
 DEBIAN = ROOT / "packaging" / "debian"
 BASH = shutil.which("bash") or "/bin/bash"
-SHELL_ROW = "chromium-headless-shell 156.0.8078.159-1~deb13u1 chromium 156.0.8078.159-1~deb13u1"
+BROWSER_ROW = "chromium 156.0.8078.159-1~deb13u1 chromium 156.0.8078.159-1~deb13u1"
 
 
 def _load() -> ModuleType:
@@ -39,8 +39,8 @@ def rows(path: Path) -> list[list[str]]:
     return [line.split() for line in lines if line.strip() and not line.startswith("#")]
 
 
-def test_the_lock_pins_the_headless_shell() -> None:
-    assert SHELL_ROW.split() in rows(DEBIAN / "packages.lock")
+def test_the_lock_pins_the_browser() -> None:
+    assert BROWSER_ROW.split() in rows(DEBIAN / "packages.lock")
 
 
 def test_every_locked_package_s_source_is_locked() -> None:
@@ -201,12 +201,8 @@ def test_fetch_sources_leaves_nothing_unverified_when_a_refetch_fails(tmp_path: 
     assert list(out.iterdir()) == []
 
 
-def test_the_release_image_installs_the_locked_shell() -> None:
+def test_the_release_image_installs_the_locked_browser() -> None:
     dockerfile = (ROOT / "docker" / "Dockerfile").read_text(encoding="utf-8")
-    (version,) = [
-        line.split("=", 1)[1]
-        for line in dockerfile.splitlines()
-        if line.startswith("ARG CHROMIUM_HEADLESS_SHELL_VERSION=")
-    ]
-    assert SHELL_ROW.split()[1] == version
+    (version,) = [line.split("=", 1)[1] for line in dockerfile.splitlines() if line.startswith("ARG CHROMIUM_VERSION=")]
+    assert BROWSER_ROW.split()[1] == version
     assert "check-packages.sh /tmp/browser/before /tmp/browser/packages.lock" in dockerfile

@@ -126,6 +126,20 @@ def test_a_worker_accepts_the_desktop_switch_whole_and_nothing_like_it() -> None
             WorkerSettings(trust_anchors=(), extra_arguments=(argument,))
 
 
+def test_a_desktop_profile_launches_with_the_desktop_user_agent_once_the_version_is_known() -> None:
+    assert identity_arguments(PROFILE, VERSION) == (DESKTOP_IDENTITY_SWITCH, "--user-agent=" + CHROME)
+    assert identity_arguments(dataclasses.replace(PROFILE, identity="engine"), VERSION) == ()
+    persona = dataclasses.replace(PROFILE, persona=BrowserPersona(7, "windows"))
+    assert not any(argument.startswith("--user-agent=") for argument in identity_arguments(persona, VERSION))
+
+
+def test_a_worker_accepts_only_a_desktop_chrome_user_agent_at_launch() -> None:
+    WorkerSettings(trust_anchors=(), extra_arguments=("--user-agent=" + CHROME,))
+    for user_agent in (CHROME.replace("Chrome/", "HeadlessChrome/"), "curl/8", CHROME + " --no-sandbox", ""):
+        with pytest.raises(ValueError, match="desktop Chrome user agent"):
+            WorkerSettings(trust_anchors=(), extra_arguments=("--user-agent=" + user_agent,))
+
+
 def test_the_desktop_user_agent_is_chrome_of_the_engine_s_major_version() -> None:
     assert desktop_user_agent(VERSION) == CHROME
 

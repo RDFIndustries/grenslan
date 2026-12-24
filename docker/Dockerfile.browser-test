@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 #
 # Browser test images for LOCAL use only, built on the release image from
-# docker/Dockerfile, which already holds Playwright and Debian's Chromium
-# headless shell. Neither image is to be published: the alternative browsers
+# docker/Dockerfile, which already holds Playwright and Debian's Chromium.
+# Neither image is to be published: the alternative browsers
 # they may add are installed for evaluation on the operator's own machine.
 #
 # Two stages:
@@ -45,7 +45,7 @@ RUN if [ "${INSTALL_CLEARCOTE}${INSTALL_BRAVE_ORIGIN}" != 00 ]; then \
         apt-get update && apt-get install -y --no-install-recommends curl ca-certificates xz-utils; \
     fi \
     && if [ "${INSTALL_CLEARCOTE}" = 1 ]; then \
-        # Libraries Clearcote's build links that Debian's headless shell does not pull in.
+        # Libraries Clearcote's build links that Debian's Chromium does not pull in.
         apt-get install -y --no-install-recommends libatk-bridge2.0-0t64 libcairo2 libcups2t64 libpango-1.0-0 \
         && curl -fsSL -o /tmp/clearcote.tar.xz "${CLEARCOTE_URL}" \
         && echo "${CLEARCOTE_ARCHIVE_SHA256}  /tmp/clearcote.tar.xz" | sha256sum --check - \

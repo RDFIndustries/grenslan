@@ -74,6 +74,8 @@ class WorkerConnection:
     reader: asyncio.StreamReader
     writer: asyncio.StreamWriter
     browser_version: str
+    # What the browser reports of itself, when the worker was started to tell it (``report_identity``).
+    native_identity: Mapping[str, Any] | None = None
 
 
 class ProtocolViolation(Exception):

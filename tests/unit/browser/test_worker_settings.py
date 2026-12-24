@@ -36,8 +36,8 @@ def worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local_data_bytes: in
     browsers = tmp_path / "browsers"
     browsers.mkdir(exist_ok=True)
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(browsers))
-    # A stand-in for the headless shell, which this host does not install.
-    shell = browsers / "chromium-headless-shell"
+    # A stand-in for the browser, which this host does not install.
+    shell = browsers / "chromium"
     shell.write_bytes(b"")
     monkeypatch.setattr(worker_module, "DEFAULT_EXECUTABLE", shell)
     return BrowserWorker(
@@ -122,6 +122,8 @@ FIXED_ARGUMENTS = [
     "--proxy-bypass-list=<-loopback>",
     "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
     "--js-flags=--max-old-space-size=512",
+    # The component updater is pointed at an address where nothing answers.
+    "--component-updater=url-source=http://127.0.0.1:9/none",
 ]
 
 
@@ -140,16 +142,16 @@ def launch_options(subject: BrowserWorker) -> dict[str, object]:
     return subject._launch_options(time.monotonic() + 30)
 
 
-def test_default_settings_launch_the_manifest_s_headless_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_default_settings_launch_the_manifest_s_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     options_ = launch_options(alternative(tmp_path, monkeypatch))
-    assert options_["executablePath"] == "/usr/lib/chromium/chromium-headless-shell"
+    assert options_["executablePath"] == "/usr/lib/chromium/chromium"
     assert options_["args"] == FIXED_ARGUMENTS
 
 
 def test_without_a_configured_executable_the_manifest_s_is_launched() -> None:
     settings = WorkerSettings(trust_anchors=())
-    assert settings.launch_executable() == DEFAULT_EXECUTABLE == Path("/usr/lib/chromium/chromium-headless-shell")
-    assert settings.browser_executable_name() == "chromium-headless-shell"
+    assert settings.launch_executable() == DEFAULT_EXECUTABLE == Path("/usr/lib/chromium/chromium")
+    assert settings.browser_executable_name() == "chromium"
 
 
 def test_an_executable_is_passed_and_its_directory_bound_read_only(

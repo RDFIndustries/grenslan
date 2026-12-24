@@ -31,7 +31,7 @@ Some of these components are licensed under the GNU AGPL, GPL or LGPL. Their ful
 
 ## Browser
 
-The browser worker runs Debian's `chromium-headless-shell` (`/usr/lib/chromium/chromium-headless-shell`), installed with the Debian packages it needs; `packaging/debian/packages.lock` in Grenslan's source lists each one at its exact version. Each package's notices are in `/usr/share/doc/<package>/copyright`; Chromium's, for example, in `/usr/share/doc/chromium-headless-shell/copyright`, which the browser manifest names `LicenseRef-Debian-chromium-headless-shell-copyright`. Playwright drives it; Playwright's license and the notices of the Node.js runtime and JavaScript it bundles are in `python/grenslan/playwright-*/`.
+The browser worker runs Debian's `chromium` (`/usr/lib/chromium/chromium`), installed with the Debian packages it needs; `packaging/debian/packages.lock` in Grenslan's source lists each one at its exact version. Each package's notices are in `/usr/share/doc/<package>/copyright`; Chromium's, for example, in `/usr/share/doc/chromium/copyright`, which the browser manifest names `LicenseRef-Debian-chromium-copyright`. Playwright drives it; Playwright's license and the notices of the Node.js runtime and JavaScript it bundles are in `python/grenslan/playwright-*/`.
 
 `docker/Dockerfile.browser-test` builds a local test image on top of this one, which may add alternative browsers for evaluation. That image is not to be published, and this notice set does not cover what it adds.
 

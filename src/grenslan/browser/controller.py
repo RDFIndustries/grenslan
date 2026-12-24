@@ -223,9 +223,11 @@ SUPPORTED_PROFILE_PROPERTIES = (
 )
 
 # navigator.userAgentData exists only in a secure context, which about:blank is not. Identity is therefore read
-# on an https page under a reserved name (RFC 6761) that the browser serves to itself, so no request leaves it.
-IDENTITY_URL = "https://identity.invalid/"
-_IDENTITY_PAGE = "<!doctype html><title>identity</title>"
+# on a page under a loopback name (RFC 6761), which is a secure context without TLS, that the browser serves to
+# itself. No request leaves it: for an https name a browser may open a connection before the page is served.
+IDENTITY_URL = "http://identity.localhost/"
+# The empty icon keeps the browser from asking the reserved name for a favicon, a request no route can answer.
+_IDENTITY_PAGE = '<!doctype html><title>identity</title><link rel="icon" href="data:,">'
 
 logger = logging.getLogger(__name__)
 
@@ -1175,7 +1177,7 @@ async def _serve_identity_page(route: Route) -> None:
     await route.fulfill(status=200, content_type="text/html", body=_IDENTITY_PAGE)
 
 
-async def _native_identity(browser: Browser) -> dict[str, Any]:
+async def native_identity(browser: Browser) -> dict[str, Any]:
     """What the engine reports of itself in a context of its own with no override, which is then closed."""
     context = await browser.new_context(service_workers="block")
     try:
@@ -1542,7 +1544,11 @@ class PlaywrightController:
         override: dict[str, Any] | None = None
         try:
             if is_desktop(request.profile):
-                override = desktop_override(request.profile, browser.version, await _native_identity(browser))
+                # A browser started with a user agent of its own no longer tells its client hints; the service
+                # then supplies what the browser reported when started without one.
+                known = getattr(self._engine, "native_identity", None)
+                native = known if known is not None else await native_identity(browser)
+                override = desktop_override(request.profile, browser.version, native)
             options = context_options(request.profile)
             created = await browser.new_context(**cast("dict[str, Any]", options))
         except Exception as error:  # noqa: BLE001 - a failing context creation is reported, never raised

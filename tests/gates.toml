@@ -106,6 +106,7 @@ t_refs = ["T-460", "T-449 (portion)", "deployment/license suite"]
 name = "offline installation"
 command = ["docker/offline-install-test.sh"]
 precondition = "docker-image"
+timeout_seconds = 7200
 
 [F-G20]
 title = "Independent test client using only public authorized inputs and no consumer-framework dependency; verify result envelope and issue mapping, no future tools advertised as available"

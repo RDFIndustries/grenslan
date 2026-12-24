@@ -84,7 +84,7 @@ import signal
 import sys
 import tempfile
 import time
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -94,7 +94,7 @@ import anyio
 
 import grenslan
 from grenslan import temp_directories
-from grenslan.browser.profiles import DESKTOP_IDENTITY_SWITCH
+from grenslan.browser.profiles import DESKTOP_IDENTITY_SWITCH, DESKTOP_USER_AGENT_SWITCH, USER_AGENT_PATTERN
 from grenslan.browser.protocol import PROTOCOL_VERSION, ProtocolViolation, WorkerConnection, read_frame
 from grenslan.browser.sandbox import browser_group, read_processes, sandbox_problems
 from grenslan.network.backend import Resolver
@@ -148,7 +148,7 @@ class WorkerSettings:
     the egress proxy's first allowance, in bytes both ways.
 
     ``executable`` runs another Chromium-family browser in place of the
-    headless shell the browser manifest names (``DEFAULT_EXECUTABLE``); a
+    browser the browser manifest names (``DEFAULT_EXECUTABLE``); a
     directory outside those already bound is bound read-only into the
     confinement. ``extra_arguments`` follow the worker's own Chromium
     arguments and may carry only the persona switches ``PERSONA_SWITCH`` admits
@@ -173,6 +173,8 @@ class WorkerSettings:
     executable: Path | None = None
     extra_arguments: tuple[str, ...] = ()
     cpu_count: int | None = None
+    report_identity: bool = False
+    native_identity: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.executable is not None and not self.executable.is_absolute():
@@ -181,11 +183,16 @@ class WorkerSettings:
             name = argument.split("=", 1)[0]
             if argument == DESKTOP_IDENTITY_SWITCH:
                 continue
+            if name == DESKTOP_USER_AGENT_SWITCH.rstrip("="):
+                presented = USER_AGENT_PATTERN.match(argument.removeprefix(DESKTOP_USER_AGENT_SWITCH))
+                if presented is None or presented.group(1) != "Chrome":
+                    raise ValueError("extra_arguments may set only a desktop Chrome user agent")
+                continue
             if PERSONA_SWITCH.fullmatch(argument) is None or name in EXCLUDED_PERSONA_SWITCHES:
                 raise ValueError(f"extra_arguments may carry only identity switches, not {name}")
 
     def launch_executable(self) -> Path:
-        """The browser executable the worker starts: the configured one, or the manifest's headless shell."""
+        """The browser executable the worker starts: the configured one, or the manifest's."""
         return DEFAULT_EXECUTABLE if self.executable is None else self.executable
 
     def browser_executable_name(self) -> str:
@@ -200,8 +207,14 @@ class WorkerSettings:
         return {"tmp": tmp, "home": self.local_data_bytes - tmp}
 
 
+# A browser makes requests of its own, apart from any page: its component updater asks an update service for
+# components. That is not wanted here, and the egress proxy would refuse it. The updater has no switch that turns
+# it off, so it is given an address at which nothing answers.
+QUIET_ARGUMENTS = ("--component-updater=url-source=http://127.0.0.1:9/none",)
+
+
 def _manifest_executable() -> Path:
-    """The browser manifest's binary: the headless shell the release image installs."""
+    """The browser manifest's binary: the Chromium the release image installs."""
     manifest = json.loads(Path(__file__).with_name("browser.manifest.json").read_text(encoding="utf-8"))
     (binary,) = [entry["path"] for entry in manifest["files"] if entry["role"] == "binary"]
     return Path(binary)
@@ -399,6 +412,7 @@ class BrowserWorker:
             "--proxy-bypass-list=<-loopback>",
             "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
             f"--js-flags=--max-old-space-size={self._settings.js_heap_mb}",
+            *QUIET_ARGUMENTS,
             *self._settings.extra_arguments,
         ]
 
@@ -524,7 +538,11 @@ class BrowserWorker:
         ):
             writer.close()
             raise BrowserWorkerUnavailable("the controller host does not speak this protocol version")
-        self._connection = WorkerConnection(reader, writer, version)
+        native = hello.get("native_identity")
+        if native is not None and not isinstance(native, dict):
+            writer.close()
+            raise BrowserWorkerUnavailable("the controller host reported a malformed browser identity")
+        self._connection = WorkerConnection(reader, writer, version, native)
         return self._connection
 
     async def _before_deadline[T](self, deadline: float, step: Coroutine[Any, Any, T], name: str) -> T:
@@ -541,6 +559,8 @@ class BrowserWorker:
             "launch": self._launch_options(deadline),
             "control_port": self._control_port,
             "downloads": str(self.downloads_directory),
+            "report_identity": self._settings.report_identity,
+            "native_identity": self._settings.native_identity,
         }
 
     def _launch_options(self, deadline: float) -> dict[str, object]:

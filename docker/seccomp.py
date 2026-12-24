@@ -23,7 +23,7 @@ Private worker root (``grenslan.workers.confine --private-root``):
   private root, with a fresh procfs, in its own mount namespace and enters it.
 
 Chromium's own sandbox (RETRIEVAL-VALIDATION.md S5.3 lists the calls
-measured from Chrome Headless Shell):
+measured from Chromium's headless shell and unchanged for the full browser):
 
 - ``clone(CLONE_NEWUSER | SIGCHLD)``: probe for user namespace support.
 - ``clone(CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET | SIGCHLD)``: the zygote

@@ -65,7 +65,7 @@ def test_the_runtime_is_unavailable_when_the_executable_is_missing(
 def test_the_runtime_is_unavailable_when_the_executable_differs_from_the_pinned_build(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    executable = tmp_path / "chromium-headless-shell"
+    executable = tmp_path / "chromium"
     executable.write_bytes(b"not the pinned browser")
     monkeypatch.setattr(browser_fixtures, "browser_executable", lambda: executable)
     assert len(CHROMIUM_SHA256) == 64

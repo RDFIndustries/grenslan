@@ -40,7 +40,7 @@ dockerfile=$root/docker/Dockerfile
 argument() { sed -n "s/^ARG $1=//p" "$dockerfile"; }
 python_image=$(argument PYTHON_IMAGE)
 uv_image=$(argument UV_IMAGE)
-chromium=$(argument CHROMIUM_HEADLESS_SHELL_VERSION)
+chromium=$(argument CHROMIUM_VERSION)
 tesseract=$(argument TESSERACT_DATA_VERSION)
 languages=${TESSERACT_LANGUAGES:-}
 fonts=("fonts-dejavu-core=$(argument FONTS_DEJAVU_VERSION)" "fonts-dejavu-mono=$(argument FONTS_DEJAVU_VERSION)"
@@ -80,7 +80,7 @@ debian() {
     echo "debian/$step: $(find "$bundle/debian/$step" -name '*.deb' | wc -l) packages"
 }
 debian tools git ca-certificates
-debian runtime libatomic1 libnss3-tools "chromium-headless-shell=$chromium" \
+debian runtime libatomic1 libnss3-tools "chromium=$chromium" \
     "tesseract-ocr-eng=$tesseract" "tesseract-ocr-osd=$tesseract" "${fonts[@]}"
 if [[ -n $languages ]]; then
     packages=()

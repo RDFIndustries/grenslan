@@ -49,7 +49,7 @@ from outbound_fixtures import Generated, Routes, add_redirect
 from playwright.async_api import Browser, Error, Playwright, async_playwright
 
 from grenslan.browser import worker as worker_module
-from grenslan.browser.controller import PlaywrightController
+from grenslan.browser.controller import PlaywrightController, native_identity
 from grenslan.browser.engine import ChromiumEngine
 from grenslan.browser.host import ControllerHost
 from grenslan.browser.protocol import WorkerConnection, read_frame
@@ -61,7 +61,7 @@ from grenslan.network.backend import Resolver
 from grenslan.network.policy import NetworkPolicy
 from grenslan.providers.contract import InputResource, StagedResource
 
-# The headless shell the release image installs, as the browser manifest names it.
+# The browser the release image installs, as the browser manifest names it.
 _BINARY = next(
     entry for entry in json.loads(MANIFEST.read_text(encoding="utf-8"))["files"] if entry["role"] == "binary"
 )
@@ -69,7 +69,7 @@ CHROMIUM_SHA256: str = _BINARY["sha256"]
 
 
 def browser_executable() -> Path:
-    """The headless shell's path, as the browser manifest names it."""
+    """The browser's path, as the browser manifest names it."""
     return Path(_BINARY["path"])
 
 
@@ -435,13 +435,24 @@ class HostedWorker(BrowserWorker):
         def close_self_test() -> None:
             asyncio.get_running_loop().create_task(self_test.close())
 
-        self.host = ControllerHost(browser, self.downloads_directory, browser.version, on_configured=close_self_test)
+        # As the confined host does: report the browser's own identity when asked, and pass on a known one.
+        reported = None
+        if self._settings.report_identity:
+            reported = await self._before_deadline(deadline, native_identity(browser), "identity report")
+        self.host = ControllerHost(
+            browser,
+            self.downloads_directory,
+            browser.version,
+            on_configured=close_self_test,
+            reported_identity=reported,
+            native_identity=self._settings.native_identity,
+        )
         self._serving = asyncio.create_task(self.host.serve(host_reader, host_writer))
         # A browser that disconnects ends the host's side, as the confined host exits.
         browser.on("disconnected", lambda _browser: host_writer.close())
         reader, writer = await asyncio.open_connection(sock=service_socket)
         hello = await read_frame(reader, deadline)
-        self._connection = WorkerConnection(reader, writer, str(hello["browser_version"]))
+        self._connection = WorkerConnection(reader, writer, str(hello["browser_version"]), hello.get("native_identity"))
         return self._connection
 
     async def _stop(self) -> None:

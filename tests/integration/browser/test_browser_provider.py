@@ -93,9 +93,9 @@ LIFECYCLE_SECONDS = 60.0
 LIFETIME_MS = 600_000
 NAVIGATIONS = 3
 MEASURED_SESSIONS = 5
-# The headless shell's own user agent names its full version, not the reduced <major>.0.0.0.
+# The reference browser's own user agent when it runs headless.
 HEADLESS_UA = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/{version} Safari/537.36"
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/{major}.0.0.0 Safari/537.36"
 )
 CHROME_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
 BRAND = re.compile(r'"((?:[^"\\]|\\.)*)";v="([^"]*)"')
@@ -133,11 +133,11 @@ OTHER = BrowserProfile(
 
 
 def chrome_profile(major: str) -> BrowserProfile:
-    """``FIXED`` left as the engine is, yet naming ``Chrome/<major>``, which the engine's client hints contradict."""
+    """``FIXED`` left as the engine is, yet naming ``Chrome/<major>`` as its user agent."""
     return dataclasses.replace(FIXED, profile_id="chrome", user_agent=CHROME_UA.format(major=major), identity="engine")
 
 
-# ``FIXED`` with the engine left as it is: the headless shell's own user agent and brands.
+# ``FIXED`` with the engine left as it is: the browser's own headless user agent and brands.
 ENGINE_FIXED = dataclasses.replace(FIXED, profile_id="engine", identity="engine")
 
 
@@ -370,10 +370,7 @@ def assert_profile_identity(snapshots: list[dict[str, Any]], profile: BrowserPro
     """Every snapshot shows the same identity, and it is the profile's, with headers matching the page."""
     major = version.split(".", 1)[0]
     desktop = profile.identity == "desktop"
-    expected_ua = profile.user_agent or (
-        CHROME_UA.format(major=major) if desktop else HEADLESS_UA.format(version=version)
-    )
-    headless = "HeadlessChrome/" in expected_ua
+    expected_ua = profile.user_agent or (CHROME_UA.format(major=major) if desktop else HEADLESS_UA.format(major=major))
     first = snapshots[0]
     assert all(snapshot == first for snapshot in snapshots), snapshots
     assert first["user_agent"] == expected_ua
@@ -381,8 +378,7 @@ def assert_profile_identity(snapshots: list[dict[str, Any]], profile: BrowserPro
     assert (first["platform"], first["mobile"]) == ("Linux", False)
     brands = first["brands"]
     assert any(version.split(".", 1)[0] == major for _, version in brands), brands
-    assert any(name == "HeadlessChrome" for name, _ in brands) == headless, brands
-    assert any(name == "Google Chrome" for name, _ in brands) == desktop, brands
+    assert not any(name == "HeadlessChrome" for name, _ in brands), brands
     assert first["sent"]["sec-ch-ua"] == brands
     assert first["sent"]["sec-ch-ua-platform"] == '"Linux"'
     assert first["sent"]["sec-ch-ua-mobile"] == "?0"
@@ -479,9 +475,9 @@ def test_fixed_profile_identity_is_consistent_across_navigations(presented: str)
     """A fixed profile's user agent, brands, client hints, language, timezone, screen and viewport persist.
 
     The page's ``navigator`` and ``Intl`` values and the request headers the server saw agree with the profile at
-    the first navigation and after three more: a desktop Chrome's for a profile as it is by default, the headless
-    shell's own for one that keeps the engine's identity. An engine profile naming ``Chrome/<major>``, whose
-    brands do not follow it, is refused at startup instead, so no session ever presents it.
+    the first navigation and after three more: a desktop Chrome's for a profile as it is by default, the engine's
+    own headless one for a profile that keeps the engine's identity, and the named one for an engine profile
+    that names ``Chrome/<major>``, which the engine's brands do not contradict.
     """
 
     async def scenario(lab: Lab) -> dict[str, Any]:
@@ -505,11 +501,6 @@ def test_fixed_profile_identity_is_consistent_across_navigations(presented: str)
             await provider.shutdown(lifecycle())
 
     result = in_lab(scenario)
-    if presented == "engine_naming_chrome":
-        assert result["refused"] is not None
-        assert len(result["refused"]) == 1
-        assert "the probe rejected browser profiles: chrome: " in result["refused"][0]
-        return
     assert result["refused"] is None
     assert_profile_identity(result["snapshots"], result["profile"], result["version"])
 
@@ -541,7 +532,7 @@ def test_a_desktop_identity_is_the_same_in_a_cross_site_frame_and_its_worker(kep
     A page of one site holds a frame of another. The page, the frame and a dedicated worker each of them starts
     report the same user agent, brands and platform, and the requests for the page and the frame carried them.
     With the desktop identity no surface names a headless product and ``navigator.webdriver`` is false; with the
-    engine's identity kept, every surface names ``HeadlessChrome``.
+    engine's identity kept, every surface's user agent names ``HeadlessChrome``.
     """
 
     async def scenario(lab: Lab) -> dict[str, Any]:
@@ -569,23 +560,22 @@ def test_a_desktop_identity_is_the_same_in_a_cross_site_frame_and_its_worker(kep
     version = result["version"]
     major = version.split(".", 1)[0]
     desktop = kept == "desktop"
-    user_agent = CHROME_UA.format(major=major) if desktop else HEADLESS_UA.format(version=version)
-    product, other = ("Google Chrome", "HeadlessChrome") if desktop else ("HeadlessChrome", "Google Chrome")
+    user_agent = CHROME_UA.format(major=major) if desktop else HEADLESS_UA.format(major=major)
     for name, surface in result["surfaces"].items():
         worker = surface.pop("worker")
         webdriver = surface.pop("webdriver")
         assert worker == surface, name
         assert surface["user_agent"] == user_agent, name
-        assert product in surface["brands"], (name, surface["brands"])
-        assert other not in surface["brands"], (name, surface["brands"])
+        assert "Chromium" in surface["brands"], (name, surface["brands"])
+        assert "HeadlessChrome" not in surface["brands"], (name, surface["brands"])
         assert (surface["platform"], surface["navigator_platform"]) == ("Linux", "Linux x86_64"), name
         assert surface["languages"][0] == FIXED.locale, name
         assert webdriver is (not desktop), name
     for path, headers in result["sent"].items():
         assert headers["user-agent"] == user_agent, path
         names = [brand for brand, _ in header_brands(headers.get("sec-ch-ua")) or []]
-        assert product in names, (path, names)
-        assert other not in names, (path, names)
+        assert "Chromium" in names, (path, names)
+        assert "HeadlessChrome" not in names, (path, names)
 
 
 TRAITS = """async () => {

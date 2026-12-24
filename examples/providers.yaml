@@ -112,7 +112,7 @@ providers:
     # disclosure_scope: search_queries_with_credentials
   # A browser provider: one confined Chromium worker per session. It needs
   # Playwright and the pinned browser listed in
-  # src/grenslan/browser/browser.manifest.json (Debian's chromium-headless-shell,
+  # src/grenslan/browser/browser.manifest.json (Debian's chromium,
   # installed by docker/Dockerfile); without them, enabling it fails
   # registration. Its network scope admits the pages it may load, and its
   # profiles are defined under browser_profiles below.

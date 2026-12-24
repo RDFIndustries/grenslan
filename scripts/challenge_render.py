@@ -80,7 +80,7 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
 def engine_version() -> str:
     """The installed engine's version in the reduced form Chrome reports: ``<major>.0.0.0``."""
     found = subprocess.run(
-        ["/usr/bin/dpkg-query", "-W", "-f=${Version}", "chromium-headless-shell"],
+        ["/usr/bin/dpkg-query", "-W", "-f=${Version}", "chromium"],
         capture_output=True,
         text=True,
         check=True,

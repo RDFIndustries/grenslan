@@ -462,11 +462,11 @@ async def test_identity_reads_the_client_hints_of_a_real_page_and_closes_it() ->
         worker_agrees=True,
     )
     page = browser.contexts[0].pages[0]
-    # navigator.userAgentData exists only in a secure context, so the page is an https one served by the browser.
+    # navigator.userAgentData exists only in a secure context, so the page has a loopback name, served by the browser.
     assert page.routes == [IDENTITY_URL]
     assert page.visited == [IDENTITY_URL]
-    assert IDENTITY_URL.startswith("https://")
-    assert IDENTITY_URL.split("/")[2].endswith(".invalid")
+    assert IDENTITY_URL.startswith("http://")
+    assert IDENTITY_URL.split("/")[2].endswith(".localhost")
     fulfilled = FakeRoute()
     await page.handlers[0](fulfilled)
     assert fulfilled.fulfilled[0]["status"] == 200

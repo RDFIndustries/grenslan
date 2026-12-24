@@ -35,7 +35,7 @@ From the repository root:
 docker build -f docker/Dockerfile -t grenslan:dev .
 ```
 
-The build fetches SearXNG's pinned source, the hash-locked Python packages (with the `layout` extra: Docling, CPU PyTorch from PyTorch's index, and Tesseract through `tesserocr`), Debian's `chromium-headless-shell` with its runtime packages, Tesseract's English and script-detection data, and the layout and table-structure models, about 385 MB, from the commits `src/grenslan/extraction/layout_models.json` pins. It fails if the committed notices (`packaging/notices/`) no longer match the packages it installed (its `notices.py check` step), if the installed Debian packages differ from `packaging/debian/packages.lock` or lack their copyright files, if the browser executable's SHA-256 is not the one `src/grenslan/browser/browser.manifest.json` pins, or if a model file's SHA-256 or size is not the pinned one. The running image downloads nothing.
+The build fetches SearXNG's pinned source, the hash-locked Python packages (with the `layout` extra: Docling, CPU PyTorch from PyTorch's index, and Tesseract through `tesserocr`), Debian's `chromium` with its runtime packages, Tesseract's English and script-detection data, and the layout and table-structure models, about 385 MB, from the commits `src/grenslan/extraction/layout_models.json` pins. It fails if the committed notices (`packaging/notices/`) no longer match the packages it installed (its `notices.py check` step), if the installed Debian packages differ from `packaging/debian/packages.lock` or lack their copyright files, if the browser executable's SHA-256 is not the one `src/grenslan/browser/browser.manifest.json` pins, or if a model file's SHA-256 or size is not the pinned one. The running image downloads nothing.
 
 Tesseract reads English by default. To add other languages, name their Debian language codes (the suffix of Debian's `tesseract-ocr-<code>` packages, for example `deu`, `fra` or `chi_sim`):
 
@@ -147,7 +147,7 @@ Hosts with `user.max_user_namespaces=0` fail closed the same way.
 
 ## Browser
 
-The image includes the browser the browser provider runs: Debian's `chromium-headless-shell`, driven by Playwright, in a confined worker per session. Without a `browser` provider enabled, `web_open` renders, `route: auto` escalations and the browser session tools are unavailable.
+The image includes the browser the browser provider runs: Debian's `chromium`, the full browser run headless and driven by Playwright, in a confined worker per session. It starts without contacting any update or other service of its own. Without a `browser` provider enabled, `web_open` renders, `route: auto` escalations and the browser session tools are unavailable.
 
 ### Alternative browsers
 
@@ -165,6 +165,8 @@ docker build -f docker/Dockerfile.browser-test --target local \
 An operator selects one with the browser provider's `adapter_settings` (SERVICE-CONFIGURATION.md §7c-1a). **Do not publish or distribute an image built with either argument:** its notices do not cover the alternatives, and Grenslan does not redistribute them.
 
 ### Running with the browser
+
+Allow about 1.1 GB of memory for each open browser session (`max_sessions`), beside the rest of the service.
 
 Run the image as above, with a larger `/tmp` and shared memory for the browser:
 

@@ -108,7 +108,7 @@ RUN python3 -I packaging/notices/notices.py check --site-packages \
     && cp docker/NOTICE.md $doc/NOTICE.md
 
 FROM ${PYTHON_IMAGE}
-# Debian's Chromium headless shell for the browser worker, and Tesseract's English and script-detection data, at the
+# Debian's Chromium for the browser worker, and Tesseract's English and script-detection data, at the
 # versions packaging/debian/packages.lock pins with every package they bring; updating either is a change to that
 # lock and to its version here. The build fails when Debian no longer offers a version, when the installed packages
 # differ from the lock or lack their copyright files, or when the executable's SHA-256 is not the browser manifest's.
@@ -117,7 +117,7 @@ FROM ${PYTHON_IMAGE}
 # The fonts are what pages are drawn with: DejaVu, Liberation (the metrics of Arial, Times New Roman and Courier New),
 # Noto for other scripts and Noto Color Emoji. BROWSER_CJK_FONTS=0 leaves out the Chinese, Japanese and Korean
 # fonts (about 90 MB); pages in those scripts are then drawn as empty boxes.
-ARG CHROMIUM_HEADLESS_SHELL_VERSION=156.0.8078.159-1~deb13u1
+ARG CHROMIUM_VERSION=156.0.8078.159-1~deb13u1
 ARG TESSERACT_DATA_VERSION=1:4.1.0-2
 ARG TESSERACT_LANGUAGES=
 ARG FONTS_DEJAVU_VERSION=2.37-8
@@ -139,7 +139,7 @@ RUN --mount=type=bind,from=bundle,target=/bundle \
     else \
         apt-get update \
         && apt-get install -y --no-install-recommends libatomic1 libnss3-tools \
-            "chromium-headless-shell=${CHROMIUM_HEADLESS_SHELL_VERSION}" \
+            "chromium=${CHROMIUM_VERSION}" \
             "tesseract-ocr-eng=${TESSERACT_DATA_VERSION}" "tesseract-ocr-osd=${TESSERACT_DATA_VERSION}" \
             "fonts-dejavu-core=${FONTS_DEJAVU_VERSION}" "fonts-dejavu-mono=${FONTS_DEJAVU_VERSION}" \
             "fonts-liberation=${FONTS_LIBERATION_VERSION}" "fonts-noto-core=${FONTS_NOTO_VERSION}" \

@@ -112,8 +112,7 @@ SUPPORTED_PLATFORMS = ("linux-x86_64",)
 KNOWN_LIMITATIONS = (
     "Profiles may set only these properties: " + ", ".join(SUPPORTED_PROFILE_PROPERTIES) + ".",
     "A profile presents the engine as a desktop Chrome of its own version on Linux: the user agent, the client "
-    "hints and navigator.webdriver. Pages are drawn in software and without the plugins of a desktop browser, "
-    "which a page can measure.",
+    "hints and navigator.webdriver. Pages are drawn in software, which a page can measure.",
     "A profile with identity engine keeps the engine's own user agent, which names HeadlessChrome.",
     "Destinations whose certificates chain to a private CA are not trusted unless the operator approves that CA "
     "with browser.private_ca_ref; otherwise browsers trust only Chromium's built-in public roots.",
@@ -162,7 +161,7 @@ SCREENSHOT_LIMITATIONS = (
 )
 # The implementation's adapter_settings (PC-026): an operator-installed Chromium executable pinned by SHA-256,
 # whether it applies engine-level personas (PC-028) and whether it can carry out page interaction. Without them the
-# pinned headless shell is launched. ``startup_timeout_ms`` is the longest a browser worker may take to start, for
+# pinned browser is launched. ``startup_timeout_ms`` is the longest a browser worker may take to start, for
 # the start-up probe and for every session; a session's worker also ends at its request's deadline.
 SETTINGS_SCHEMA: dict[str, Any] = {
     "type": "object",

@@ -106,7 +106,7 @@ async def configured(lab: Lab, browser: str, data: dict[str, Any], *, personas: 
     """``data`` running ``browser``: its pinned executable; for Clearcote, declared unable to act on pages
     (RETRIEVAL-VALIDATION §38); for Brave Origin, a Chrome user agent.
 
-    ``reference`` leaves ``data`` on the pinned headless shell, as a control for the same steps.
+    ``reference`` leaves ``data`` on the pinned reference browser, as a control for the same steps.
     """
     if browser == "reference":
         return data

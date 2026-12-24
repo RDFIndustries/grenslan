@@ -21,13 +21,14 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 from grenslan.browser.executable import PinnedExecutable
-from grenslan.browser.profiles import identity_arguments, presented_processors
+from grenslan.browser.profiles import identity_arguments, is_desktop, presented_processors
 from grenslan.providers.contract import (
     MAX_ISSUE_MESSAGE_CHARS,
     Cancellation,
@@ -157,6 +158,10 @@ class ChromiumEngine:
         self._worker_factory: WorkerFactory = worker_factory or _browser_worker
         self._sessions: dict[str, _Session] = {}
         self._starting: dict[str, _Launch] = {}
+        # The browser's version, known once a worker has started; the executable is pinned, so it does not change.
+        self._browser_version: str | None = None
+        # What the browser reports of itself when started with no identity, read once for desktop profiles.
+        self._native_identity: Mapping[str, Any] | None = None
         self._closed = False
 
     def trust(self, anchors: tuple[Path, ...]) -> None:
@@ -188,12 +193,26 @@ class ChromiumEngine:
         remaining = deadline_monotonic - time.monotonic()
         if remaining <= 0:
             return _issue_result("timed_out", "timeout", "the deadline passed before the browser worker was started")
+        profile = request.validated_profile
+        desktop = is_desktop(profile)
+        if desktop and self._native_identity is None:
+            # The desktop user agent names the browser's version, and the client hints that go with it are the
+            # browser's own; both are read from a browser started with no identity.
+            refused = await self._learn_identity(deadline_monotonic, cancellation)
+            if refused is not None:
+                return refused
+            remaining = deadline_monotonic - time.monotonic()
+            if remaining <= 0:
+                return _issue_result(
+                    "timed_out", "timeout", "the deadline passed before the browser worker was started"
+                )
         # An identity is partly fixed at launch, so each launch carries its own profile's switches and processors.
         settings = dataclasses.replace(
             self._settings,
             startup_timeout_s=min(self._settings.startup_timeout_s, remaining),
-            extra_arguments=identity_arguments(request.validated_profile),
-            cpu_count=presented_processors(request.validated_profile),
+            extra_arguments=identity_arguments(profile, self._browser_version if desktop else None),
+            native_identity=self._native_identity if desktop else None,
+            cpu_count=presented_processors(profile),
         )
         worker = self._worker_factory(settings, self._policy, self._resolver)
         starting = self._starting[handle] = _Launch()
@@ -253,8 +272,40 @@ class ChromiumEngine:
             await _stop_shielded(worker)
             return _issue_result("cancelled", "cancelled", "the browser launch was canceled")
 
+        self._browser_version = connection.browser_version
         self._sessions[handle] = _Session(worker, connection)
         return ProviderResult("completed", EngineHandle(handle))
+
+    async def _learn_identity(self, deadline: float, cancellation: Cancellation) -> ProviderResult[EngineHandle] | None:
+        """Start a browser only to read its version and what it reports of itself, and stop it.
+
+        That browser opens no page but the one it serves itself. Returns why the start failed, or None.
+        """
+        handle = secrets.token_hex(16)
+        settings = dataclasses.replace(
+            self._settings,
+            startup_timeout_s=min(self._settings.startup_timeout_s, deadline - time.monotonic()),
+            report_identity=True,
+        )
+        worker = self._worker_factory(settings, self._policy, self._resolver)
+        starting = self._starting[handle] = _Launch()
+        try:
+            started = await self._start(handle, worker, deadline, cancellation, starting.terminate)
+        except BaseException:
+            await _stop_shielded(worker)
+            raise
+        finally:
+            del self._starting[handle]
+            starting.ended.set()
+        if started.outcome != "completed":
+            return started
+        session = self._sessions.pop(handle)
+        await _stop_shielded(session.worker)
+        native = getattr(session.connection, "native_identity", None)
+        if native is None:
+            return _issue_result("failed", "provider_unavailable", "the browser did not report its identity")
+        self._native_identity = native
+        return None
 
     def lose(self, handle: str, kind: str) -> None:
         """Stop the handle's worker, which ended or broke the protocol (``kind``), and call ``on_lost`` once.

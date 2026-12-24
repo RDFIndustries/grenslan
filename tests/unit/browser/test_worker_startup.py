@@ -56,8 +56,8 @@ async def test_a_hanging_certutil_fails_the_start_within_the_startup_timeout(
     browsers = tmp_path / "browsers"
     browsers.mkdir()
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(browsers))
-    # A stand-in for the headless shell, which this host does not install; the start ends before it runs.
-    shell = browsers / "chromium-headless-shell"
+    # A stand-in for the browser, which this host does not install; the start ends before it runs.
+    shell = browsers / "chromium"
     shell.write_bytes(b"")
     monkeypatch.setattr(worker_module, "DEFAULT_EXECUTABLE", shell)
     worker = BrowserWorker(

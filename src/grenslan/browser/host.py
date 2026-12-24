@@ -226,7 +226,15 @@ class HostEngine:
     A worker serves one engine handle, the first the controller asks for; any other is unknown.
     """
 
-    def __init__(self, browser: Browser, downloads: Path, link: _Link | None) -> None:
+    def __init__(
+        self,
+        browser: Browser,
+        downloads: Path,
+        link: _Link | None,
+        native_identity: Mapping[str, Any] | None = None,
+    ) -> None:
+        # What the browser reports of itself when started without an identity of its own, if the service knows it.
+        self.native_identity = native_identity
         self._browser = browser
         self._downloads = downloads
         self._link = link
@@ -294,7 +302,11 @@ class ControllerHost:
         *,
         controller_factory: ControllerFactory = playwright_controller,
         on_configured: Callable[[], None] | None = None,
+        reported_identity: Mapping[str, Any] | None = None,
+        native_identity: Mapping[str, Any] | None = None,
     ) -> None:
+        self._reported_identity = reported_identity
+        self._native_identity = native_identity
         self._browser = browser
         self._downloads = downloads
         self._browser_version = browser_version
@@ -306,7 +318,14 @@ class ControllerHost:
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         link = _Link(writer)
         try:
-            await link.send({"kind": "hello", "version": PROTOCOL_VERSION, "browser_version": self._browser_version})
+            hello: dict[str, Any] = {
+                "kind": "hello",
+                "version": PROTOCOL_VERSION,
+                "browser_version": self._browser_version,
+            }
+            if self._reported_identity is not None:
+                hello["native_identity"] = dict(self._reported_identity)
+            await link.send(hello)
             while True:
                 frame = await read_frame(reader, time.monotonic() + IDLE_SECONDS)
                 self._receive(frame, link)
@@ -322,7 +341,9 @@ class ControllerHost:
     def _receive(self, frame: Mapping[str, Any], link: _Link) -> None:
         kind = frame.get("kind")
         if kind == "configure" and self._controller is None and isinstance(frame.get("settings"), dict):
-            self._controller = self._factory(HostEngine(self._browser, self._downloads, link), frame["settings"])
+            self._controller = self._factory(
+                HostEngine(self._browser, self._downloads, link, self._native_identity), frame["settings"]
+            )
             if self._on_configured is not None:
                 self._on_configured()
         elif kind == "request" and self._controller is not None:
@@ -451,7 +472,19 @@ async def _run_host(options: Mapping[str, Any]) -> int:
         def close_self_test() -> None:
             asyncio.get_running_loop().create_task(self_test.close())
 
-        host = ControllerHost(browser, downloads, browser.version, on_configured=close_self_test)
+        reported = None
+        if options.get("report_identity"):
+            from grenslan.browser.controller import native_identity
+
+            reported = await native_identity(browser)
+        host = ControllerHost(
+            browser,
+            downloads,
+            browser.version,
+            on_configured=close_self_test,
+            reported_identity=reported,
+            native_identity=options.get("native_identity"),
+        )
         # A browser that disconnects ends the host, so the service sees its connection end and loses the worker.
         browser.on("disconnected", lambda _browser: done.set())
         connections: list[asyncio.StreamWriter] = []

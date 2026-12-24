@@ -47,6 +47,7 @@ class FakeConnection:
 
     def __init__(self, version: str = "141.0.7390.37") -> None:
         self.browser_version = version
+        self.native_identity = {"platform": "Linux", "brands": [{"brand": "Chromium", "version": "141"}]}
 
 
 class FakeWorker:
@@ -140,6 +141,42 @@ async def test_launch_returns_the_requested_handle_and_exposes_its_connection() 
         chromium.connection("unknown")
     with pytest.raises(KeyError):
         chromium.version("unknown")
+
+
+async def test_a_desktop_profile_s_browser_starts_with_the_user_agent_of_the_browser_s_version() -> None:
+    """The version and the browser's own identity are read from a browser started only for that, once."""
+    factory = Factory()
+    chromium = engine(factory)
+    desktop = dataclasses.replace(PROFILE, identity="desktop")
+    chrome = (
+        "--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/141.0.0.0 Safari/537.36"
+    )
+    for handle in ("h1", "h2"):
+        result = await chromium.launch_within(EngineLaunch(ENGINE_ID, handle, desktop), time.monotonic() + 10, Cancel())
+        assert result.outcome == "completed"
+    first, second, third = factory.workers
+    assert first.settings.extra_arguments == ()
+    assert first.settings.report_identity is True
+    assert first.stops == 1
+    assert second.settings.native_identity == first.connection.native_identity
+    assert second.settings.report_identity is False
+    assert chrome in second.settings.extra_arguments
+    assert chrome in third.settings.extra_arguments
+    assert (second.stops, third.stops) == (0, 0)
+
+
+async def test_a_browser_that_does_not_start_to_tell_its_identity_fails_the_launch() -> None:
+    factory = Factory(error=BrowserWorkerUnavailable("no namespaces"))
+    chromium = engine(factory)
+    desktop = dataclasses.replace(PROFILE, identity="desktop")
+    result = await chromium.launch_within(EngineLaunch(ENGINE_ID, "h1", desktop), time.monotonic() + 10, Cancel())
+    assert result.outcome == "failed"
+    assert result.issues[0].code == "provider_unavailable"
+    assert len(factory.workers) == 1
+    assert factory.workers[0].stops >= 1
+    with pytest.raises(KeyError):
+        chromium.connection("h1")
 
 
 async def test_the_startup_timeout_never_exceeds_the_worker_setting() -> None:

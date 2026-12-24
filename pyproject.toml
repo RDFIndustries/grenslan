@@ -37,7 +37,7 @@ dependencies = [
     # Host names as browsers send them: UTS #46 mapping and IDNA 2008 A-labels (WHATWG URL host parsing).
     "idna==3.20",
     # Drives the browser worker's Chromium (PC-026). Its driver bundles Node.js; the release image installs no
-    # Playwright browser download but Debian's chromium-headless-shell (docs/implementation/DEPENDENCIES.md).
+    # Playwright browser download but Debian's chromium (docs/implementation/DEPENDENCIES.md).
     "playwright==1.65.2",
     # The reference HTML extractor (AD-382), run only inside the confined parser worker on captured bytes.
     "trafilatura==2.4.0",

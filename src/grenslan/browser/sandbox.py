@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-BROWSER_EXECUTABLE = "chromium-headless-shell"
+BROWSER_EXECUTABLE = "chromium"
 NO_SANDBOX = "--no-sandbox"
 
 

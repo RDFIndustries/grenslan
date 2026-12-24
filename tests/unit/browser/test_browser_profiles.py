@@ -29,7 +29,7 @@ def test_user_agent_matching_engine_major_is_accepted() -> None:
 
 
 def test_user_agent_naming_the_engine_s_full_version_is_accepted() -> None:
-    """The headless shell's own user agent carries its full version rather than the reduced ``.0.0.0``."""
+    """A headless shell's own user agent carries its full version rather than the reduced ``.0.0.0``."""
     full = CHROME_141.replace("Chrome/141.0.0.0", "HeadlessChrome/141.0.7390.37")
     assert user_agent_problem(full, "141.0.7390.37") is None
     assert identity_problem(full, ObservedIdentity(full, (("HeadlessChrome", "141"),), "Linux", False)) is None
@@ -62,9 +62,9 @@ def test_identity_matching_user_agent_and_brands_is_consistent() -> None:
     assert identity_problem(CHROME_141, ObservedIdentity(CHROME_141, GOOD_BRANDS, "Linux", False)) is None
 
 
-def test_headless_user_agent_requires_the_headless_brand() -> None:
+def test_a_headless_user_agent_passes_with_or_without_the_headless_brand() -> None:
     headless = CHROME_141.replace("Chrome/", "HeadlessChrome/")
-    assert identity_problem(headless, ObservedIdentity(headless, GOOD_BRANDS, "Linux", False)) is not None
+    assert identity_problem(headless, ObservedIdentity(headless, GOOD_BRANDS, "Linux", False)) is None
     with_brand = ObservedIdentity(headless, (("HeadlessChrome", "141"),), "Linux", False)
     assert identity_problem(headless, with_brand) is None
 

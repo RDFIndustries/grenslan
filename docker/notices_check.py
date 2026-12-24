@@ -88,7 +88,7 @@ def main() -> None:
     )
     uncopyrighted = sorted(name for name in packages if not Path(f"/usr/share/doc/{name}/copyright").is_file())
     check(not uncopyrighted, "every Debian package carries its copyright file", uncopyrighted)
-    for name in ("chromium-headless-shell", "tesseract-ocr-eng"):
+    for name in ("chromium", "tesseract-ocr-eng"):
         check(name in packages, f"{name} is installed and noticed")
 
     import grenslan

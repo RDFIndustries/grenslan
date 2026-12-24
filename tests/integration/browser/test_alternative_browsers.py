@@ -1,6 +1,6 @@
 """Alternative Chromium-family browsers in the confined worker (RETRIEVAL-VALIDATION §37).
 
-Each test runs once with Playwright's pinned headless shell (``reference``,
+Each test runs once with the pinned reference browser (``reference``,
 the control) and once for each alternative the image installed
 (``alternative_browsers.installed()``). Only the executable changes: the
 worker's confinement, seccomp profile, egress proxy and launch options are
@@ -265,7 +265,10 @@ def test_forbidden_channels_are_refused(browser: str) -> None:
 @pytest.mark.skipif(VARIANT is not None, reason="runs under the shipped seccomp profile")
 @pytest.mark.parametrize("browser", BROWSERS)
 def test_startup_and_idle_traffic_is_only_refused(browser: str) -> None:
-    """Whatever the browser sends on its own while starting and idling is refused; the lab checks the sentinel."""
+    """What a browser sends on its own while starting and idling is refused; the reference browser sends nothing.
+
+    The lab checks the sentinel.
+    """
 
     async def scenario(lab: Lab) -> dict[str, Any]:
         async with lab.worker(**overrides(browser)):
@@ -279,6 +282,9 @@ def test_startup_and_idle_traffic_is_only_refused(browser: str) -> None:
     result = in_lab(scenario)
     record("startup_and_idle_traffic_is_only_refused", browser, result)
     assert result["fixture_requests"] == 0
+    if browser == "reference":
+        # The worker's own arguments keep the reference browser from asking for anything on its own.
+        assert result["refused"] == {}
 
 
 @pytest.mark.skipif(VARIANT is not None, reason="runs under the shipped seccomp profile")
@@ -307,22 +313,7 @@ def test_install_directory_is_read_only_inside(browser: str) -> None:
 
 
 @pytest.mark.skipif(VARIANT is not None, reason="runs under the shipped seccomp profile")
-@pytest.mark.parametrize(
-    "browser",
-    [
-        pytest.param(
-            name,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="headless Brave Origin reports HeadlessChrome in its user agent but Brave, not"
-                " HeadlessChrome, among its userAgentData brands",
-            ),
-        )
-        if name == "brave-origin"
-        else name
-        for name in BROWSERS
-    ],
-)
+@pytest.mark.parametrize("browser", BROWSERS)
 def test_engine_only_identity_passes_the_profile_checks(browser: str) -> None:
     """The browser's own identity passes the provider's user-agent and identity checks unchanged."""
 
@@ -351,21 +342,7 @@ def test_engine_only_identity_passes_the_profile_checks(browser: str) -> None:
 
 
 @pytest.mark.skipif(VARIANT is not None, reason="runs under the shipped seccomp profile")
-@pytest.mark.parametrize(
-    "browser",
-    [
-        pytest.param(
-            name,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="the headless shell carries a HeadlessChrome brand, so only its own user agent is consistent",
-            ),
-        )
-        if name == "reference"
-        else name
-        for name in BROWSERS
-    ],
-)
+@pytest.mark.parametrize("browser", BROWSERS)
 def test_a_chrome_user_agent_profile_passes_the_profile_checks(browser: str) -> None:
     """A profile user agent of ``Chrome/<major>.0.0.0`` for the engine passes both checks in a context using it."""
 
