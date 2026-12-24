@@ -176,6 +176,16 @@ def test_rlimit_data_is_applied_to_the_child(tmp_path: Path) -> None:
     assert result.stdout.strip() == "(2147483648, 2147483648)", result.stderr
 
 
+@pytest.mark.gate("R-G05")
+def test_cpu_count_limits_the_processors_the_child_may_run_on(tmp_path: Path) -> None:
+    allowed = len(os.sched_getaffinity(0))
+    child = "import os; print(len(os.sched_getaffinity(0)))"
+    limited = launch(tmp_path / "none", sys.executable, "-c", child, extra=["--cpu-count", "1"])
+    assert limited.stdout.strip() == "1", limited.stderr
+    generous = launch(tmp_path / "none", sys.executable, "-c", child, extra=["--cpu-count", str(allowed + 8)])
+    assert generous.stdout.strip() == str(allowed), generous.stderr
+
+
 @pytest.mark.gate("R-G15")
 def test_child_shares_the_launchers_process_group(tmp_path: Path) -> None:
     child = "import os; print(os.getpgid(0) == os.getpgid(os.getppid()))"

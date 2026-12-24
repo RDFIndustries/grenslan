@@ -8,7 +8,7 @@
 | Product target | v0.1, milestone 2 of 6 |
 | Architecture | v0.1, Revision 33, Documentation Checkpoint 032 |
 | Architecture decisions | AD-365 through AD-438 (74) |
-| Architecture acceptance criteria | T-384 through T-528 (145) |
+| Architecture acceptance criteria | T-384 through T-529 (146) |
 | Tool Contract | Revision 12; wire 1.0; TC-001 through TC-064 |
 | Provider Contract | Revision 20; internal 1.0; PC-001 through PC-067 |
 | Prerequisite | PRP-001-FOUNDATION adopted; supplied handoff reports all 20 foundation gates passed on selected host; formal implementation acceptance and raw evidence review remain prerequisites |
@@ -266,7 +266,7 @@ The following R-G labels are milestone evidence labels, not new architecture acc
 | R-G02 | Controlled static HTTP and HTTPS source via direct RetrievalProvider; actual captured bytes, requested/final URLs, media type, time, method and hash match fixture; TLS certificate trust/identity failures explicit | T-392, T-411–413, T-429, T-453 |
 | R-G03 | JS-dependent fixture: direct route differs from rendered DOM; authorized Chromium/Playwright browser rendering produces actual observed script-generated elements; auto selects route transparently, explicit HTTP/browser respected; challenge handling follows the deployment's policy | T-392, T-396–397, T-453, T-521, T-522 |
 | R-G04 | Single/batch web_open partial item failures (success, timeout, denial, access challenge, provider failure); source snippets not captured evidence; batch cannot multiply download/time budgets | T-386 (portion), T-397, T-411, T-444, T-493 |
-| R-G05 | Authorized fixed and randomized-approved profiles remain consistent within session lifetime; different independently created sessions maintain isolated identity and state; unsupported options explicit | T-393, T-424, T-526 |
+| R-G05 | Authorized fixed and randomized-approved profiles remain consistent within session lifetime; different independently created sessions maintain isolated identity and state; unsupported options explicit | T-393, T-424, T-526, T-529 |
 | R-G06 | Create/navigate/observe/close; bounded load/dom_ready/selector fixtures including perpetual background work; explicit incomplete observation; independent context/session IDs and lifecycle expiry | T-394, T-396, T-420, T-424, T-514, T-520 |
 | R-G07 | Dynamic mutation/navigation invalidates relevant page/element state; stale/forged handles and wrong session/context rejected; conflicting same-session actions serialized/rejected without applying to wrong element | T-394, T-420–421 |
 | R-G08 | Read-only scroll/expand/search fixture permitted only with scoped effect/disclosure; actions whose effect the write guard bounds (TC-059: GET search and filter forms, cookie banners, "load more", download buttons) permitted under ordinary interaction permission; other form submissions, purchase, message, comment, external write and unknown effect the guard cannot bound denied; authentication denied without separate `browser_authenticate` permission and a login supplied for the page's origin; sentinel confirms no state change through a data-changing request; arbitrary script rejected. Writes a site makes through a plain GET request are the accepted, documented risk of TC-059. | T-395, T-431 |

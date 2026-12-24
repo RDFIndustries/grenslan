@@ -51,6 +51,15 @@ def options(arguments: list[str], name: str) -> list[str]:
     return [arguments[index + 1] for index, argument in enumerate(arguments) if argument == name]
 
 
+def test_a_processor_limit_reaches_the_confinement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    subject = worker(tmp_path, monkeypatch)
+    assert options(subject.confinement_arguments(), "--cpu-count") == []
+    limited = BrowserWorker(
+        WorkerSettings(trust_anchors=(), runtime_parent=tmp_path, cpu_count=8), POLICY, resolver=StaticResolver({})
+    )
+    assert options(limited.confinement_arguments(), "--cpu-count") == ["8"]
+
+
 def test_local_data_directories_are_sized_tmpfs_mounts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     subject = worker(tmp_path, monkeypatch, local_data_bytes=64 * 1024**2)
     arguments = subject.confinement_arguments()

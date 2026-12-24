@@ -125,11 +125,19 @@ asserts = "a caller without artifact access is refused even for a page the cache
 
 [R-G05]
 title = "Authorized fixed and randomized-approved profiles remain consistent within session lifetime; different independently created sessions maintain isolated identity and state; unsupported options explicit"
-t_refs = ["T-393", "T-424", "T-526"]
+t_refs = ["T-393", "T-424", "T-526", "T-529"]
 
 [[R-G05.negative]]
 test = "tests/integration/browser/test_browser_provider.py::test_probe_rejects_a_user_agent_that_chromium_does_not_present_consistently"
 asserts = "a profile that keeps the engine's identity yet names Chrome/<major>, so that its userAgentData brands and client hints do not follow its user agent, is never offered: the provider is unavailable at startup, naming that profile"
+
+[[R-G05.negative]]
+test = "tests/unit/browser/test_desktop_identity.py::test_the_probe_refuses_a_browser_that_reports_more_processors_than_the_profile_allows"
+asserts = "a desktop profile whose page reports more processors than its limit, or none, is refused by the start-up probe"
+
+[[R-G05.negative]]
+test = "tests/integration/browser/test_browser_provider.py::test_a_desktop_profile_has_common_fonts_a_desktop_screen_and_a_limited_processor_count"
+asserts = "a page and a worker of it never report more processors than the profile allows, and a font the image does not install is not reported"
 
 [[R-G05.negative]]
 test = "tests/integration/browser/test_browser_provider.py::test_a_desktop_identity_is_the_same_in_a_cross_site_frame_and_its_worker"

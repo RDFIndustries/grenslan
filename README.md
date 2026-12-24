@@ -21,7 +21,7 @@ Reaching the open web is the riskiest thing an agent does. Pages, scripts, PDFs 
 
 ## Status
 
-Version 0.1 is tagged in this repository as `v0.1`. All 33 tools of the public contract are implemented, and 142 of the 145 acceptance criteria are verified by executed and recorded tests ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)).
+Version 0.1 is tagged in this repository as `v0.1`. All 33 tools of the public contract are implemented, and 142 of the 146 acceptance criteria are verified by executed and recorded tests ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)).
 
 - **Validated on one platform:** Docker Engine 29.8.2 on WSL2, Linux x86-64. ARM64 Linux, Docker on Windows and macOS, and rootless Docker are not validated.
 - **You build the image.** No package or built image is published.
@@ -197,7 +197,7 @@ To report a vulnerability, see [`SECURITY.md`](SECURITY.md).
 - **Ubuntu 23.10 and later:** bundled SearXNG and browser workers are expected to be unavailable there, because of the AppArmor restriction on unprivileged user namespaces. They fail closed rather than running unconfined. The AppArmor profile in `docker/` has never been loaded on an AppArmor host. An external SearXNG instance is not affected.
 - **Live search engines:** the example profiles search Bing, Yahoo and Google through the bundled SearXNG. An engine may refuse a host that searches often, and Google does so intermittently. Grenslan reports each engine's refusal and never works around it.
 - **Alternative browsers:** images built with an alternative browser for evaluation are local only and must not be published (`docker/README.md`, "Alternative browsers").
-- **Browser identity:** a browser profile presents the engine as a desktop Chrome of its own version on Linux unless the operator sets `identity: engine`. Graphics and font fingerprints are the engine's own, and the release image carries no alternative browser.
+- **Browser identity:** a browser profile presents the engine as a desktop Chrome of its own version on Linux unless the operator sets `identity: engine`, with ordinary fonts, a desktop screen and at most eight processors reported. Pages are drawn in software and the engine is a headless build without a desktop browser's plugins; a site that measures those can tell. The release image carries no alternative browser.
 - **Render readiness:** a page whose content arrives after the chosen readiness point is answered `partial` with `complete: false`, never as complete.
 - **Formats:** text formats, PDF and images are processed. Office documents are read as stored and never rendered. PDF layout analysis needs the image's optional `layout` extra and a worker memory limit of about 3 GiB. On a CPU it takes about 5 seconds a page.
 - **Retry holds:** an origin held by a Retry-After is held in the service process's memory only, and a restart forgets it.
@@ -218,9 +218,9 @@ To report a vulnerability, see [`SECURITY.md`](SECURITY.md).
 | See what was tested and how | [`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md), the `*-VALIDATION.md` records and gate reports under [`docs/implementation/`](docs/implementation/) |
 | Work on the code | [`CONTRIBUTING.md`](CONTRIBUTING.md), [`DEVELOPMENT.md`](docs/implementation/DEVELOPMENT.md) |
 
-The adopted architecture is **Revision 40**, with Tool Contract revision 26 and Provider Contract revision 26. `docs/ARCHITECTURE.md` and `docs/DECISION_REGISTER.md` define the v0.1 baseline; earlier revisions are historical and impose no requirement.
+The adopted architecture is **Revision 41**, with Tool Contract revision 26 and Provider Contract revision 27. `docs/ARCHITECTURE.md` and `docs/DECISION_REGISTER.md` define the v0.1 baseline; earlier revisions are historical and impose no requirement.
 
-The baseline defines 145 acceptance criteria. Conformance is established only through executed and recorded tests. The current counts are 142 verified, 1 partly demonstrated and 2 not yet tested ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)). Conformance is claimed only for what was executed on the validated platform. `scripts/check.sh` runs the test suite and `scripts/gate-evidence.sh` regenerates the gate evidence.
+The baseline defines 146 acceptance criteria. Conformance is established only through executed and recorded tests. The current counts are 142 verified, 1 partly demonstrated and 3 not yet tested ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)). Conformance is claimed only for what was executed on the validated platform. `scripts/check.sh` runs the test suite and `scripts/gate-evidence.sh` regenerates the gate evidence.
 
 [`docs/implementation/README.md`](docs/implementation/README.md) explains how to read the development records: the milestone documents under `docs/prp/`, the validation records and the gate reports. They mention development documents and commits that are not part of this repository.
 

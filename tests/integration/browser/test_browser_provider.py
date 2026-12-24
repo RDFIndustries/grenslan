@@ -588,6 +588,98 @@ def test_a_desktop_identity_is_the_same_in_a_cross_site_frame_and_its_worker(kep
         assert other not in names, (path, names)
 
 
+TRAITS = """async () => {
+  const context = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+  const generic = ['monospace', 'sans-serif', 'serif'];
+  const probe = 'mmmmmmmmmmlli';
+  const width = (font) => { context.font = '72px ' + font; return context.measureText(probe).width; };
+  const present = (family) => generic.some((fallback) => width('"' + family + '",' + fallback) !== width(fallback));
+  const families = ['Arial', 'Times New Roman', 'Courier New', 'Liberation Sans', 'Noto Sans', 'Noto Sans CJK JP',
+    'DejaVu Sans', 'Segoe UI'];
+  context.clearRect(0, 0, 300, 150);
+  context.font = '64px sans-serif';
+  context.fillStyle = '#000';
+  context.fillText(String.fromCodePoint(0x1F600), 10, 80);
+  const pixels = context.getImageData(0, 0, 120, 120).data;
+  let colored = 0;
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i + 3] > 0 && Math.max(pixels[i], pixels[i + 1], pixels[i + 2]) > 60) colored += 1;
+  }
+  const gl = document.createElement('canvas').getContext('webgl');
+  const info = gl && gl.getExtension('WEBGL_debug_renderer_info');
+  const started = new Worker(URL.createObjectURL(
+    new Blob(['postMessage(navigator.hardwareConcurrency)'], {type: 'text/javascript'})));
+  const worker = await new Promise((done) => {
+    started.onmessage = (event) => done(event.data);
+    started.onerror = () => done(null);
+    setTimeout(() => done(null), 5000);
+  });
+  return {
+    fonts: families.filter(present),
+    emoji_colored_pixels: colored,
+    screen: [screen.width, screen.height],
+    window: [innerWidth, innerHeight],
+    processors: navigator.hardwareConcurrency,
+    worker_processors: worker,
+    device_memory: navigator.deviceMemory,
+    plugins: navigator.plugins.length,
+    pdf_viewer: navigator.pdfViewerEnabled,
+    chrome_object: typeof window.chrome,
+    notification: Notification.permission,
+    webgl_renderer: info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : null,
+  };
+}"""
+PLAIN = BrowserProfile("plain", "chromium", (1280, 720), locale="en-GB", timezone="Europe/Stockholm")
+TWO_PROCESSORS = dataclasses.replace(PLAIN, profile_id="two", hardware_concurrency=2)
+CJK_FONTS = Path("/usr/share/fonts/opentype/noto")
+
+
+@pytest.mark.gate("R-G05")
+def test_a_desktop_profile_has_common_fonts_a_desktop_screen_and_a_limited_processor_count(
+    pytestconfig: pytest.Config,
+) -> None:
+    """What a page can measure of a default profile is that of an ordinary desktop, where the image provides it.
+
+    Arial resolves to an installed font with its metrics, Liberation and Noto are present, an emoji is drawn in
+    color, and Chinese, Japanese and Korean fonts are present when the image was built with them. The screen is a
+    desktop's and larger than the window. The page and a worker of it report the same processor count, at most
+    eight, or the number the profile names. The measured traits are recorded, the ones this test does not judge
+    included.
+    """
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        provider, _, controller = lab.hosted_provider([PLAIN, TWO_PROCESSORS])
+        measured = {}
+        try:
+            started = await provider.initialize(lifecycle())
+            assert started.outcome == "completed", started.issues
+            for profile in (PLAIN, TWO_PROCESSORS):
+                session = await open_session(provider, profile)
+                page = await controller.page(session.handle)
+                await page.goto(lab.page(f"/headers/traits-{profile.profile_id}"))
+                measured[profile.profile_id] = await page.evaluate(TRAITS)
+                await page.close()
+            return measured
+        finally:
+            await provider.shutdown(lifecycle())
+
+    result = in_lab(scenario)
+    write_record(pytestconfig, "browser-traits.json", result)
+    plain = result["plain"]
+    assert {"Arial", "Times New Roman", "Courier New", "Liberation Sans", "Noto Sans", "DejaVu Sans"} <= set(
+        plain["fonts"]
+    )
+    assert "Segoe UI" not in plain["fonts"]
+    assert plain["emoji_colored_pixels"] > 0
+    if CJK_FONTS.is_dir():
+        assert "Noto Sans CJK JP" in plain["fonts"]
+    assert plain["screen"] == [1920, 1080]
+    assert plain["window"] == [1280, 720]
+    available = len(os.sched_getaffinity(0))
+    assert plain["processors"] == plain["worker_processors"] == min(8, available)
+    assert result["two"]["processors"] == result["two"]["worker_processors"] == min(2, available)
+
+
 @pytest.mark.gate("R-G05")
 def test_randomized_profile_stays_the_one_selected_for_the_session_lifetime() -> None:
     """A randomized selection comes from the allowed profiles, and the session keeps it after navigations.

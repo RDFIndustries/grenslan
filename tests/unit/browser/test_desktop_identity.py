@@ -15,6 +15,9 @@ from grenslan.browser.profiles import (
     desktop_user_agent,
     identity_arguments,
     is_desktop,
+    launch_key,
+    presented_processors,
+    presented_screen,
     profile_from_config,
 )
 from grenslan.browser.worker import WorkerSettings
@@ -57,6 +60,7 @@ OBSERVED = ObservedIdentity(
     webdriver=False,
     sent_user_agent=CHROME,
     sent_brands=SENT_BRANDS,
+    processors=8,
 )
 
 
@@ -70,6 +74,42 @@ def test_profile_from_config_reads_the_identity() -> None:
     entry = {"engine": "chromium", "viewport": {"width": 800, "height": 600}}
     assert profile_from_config("p", entry).identity == "desktop"
     assert profile_from_config("p", {**entry, "identity": "engine"}).identity == "engine"
+
+
+def test_profile_from_config_reads_the_hardware_concurrency() -> None:
+    entry = {"engine": "chromium", "viewport": {"width": 800, "height": 600}}
+    assert profile_from_config("p", entry).hardware_concurrency is None
+    assert profile_from_config("p", {**entry, "hardware_concurrency": 4}).hardware_concurrency == 4
+
+
+def test_a_desktop_profile_reports_a_desktop_screen_unless_it_sets_one_or_its_window_is_larger() -> None:
+    assert presented_screen(PROFILE) == (1920, 1080)
+    assert presented_screen(dataclasses.replace(PROFILE, screen=(1366, 768))) == (1366, 768)
+    assert presented_screen(dataclasses.replace(PROFILE, viewport=(1920, 1200))) is None
+    assert presented_screen(dataclasses.replace(PROFILE, identity="engine")) is None
+    assert presented_screen(BrowserProfile("p", "chromium", (800, 600), persona=BrowserPersona(1, "linux"))) is None
+
+
+def test_a_desktop_profile_is_limited_to_eight_processors_unless_it_names_a_number() -> None:
+    assert presented_processors(PROFILE) == 8
+    assert presented_processors(dataclasses.replace(PROFILE, hardware_concurrency=4)) == 4
+    assert presented_processors(dataclasses.replace(PROFILE, identity="engine")) is None
+    assert presented_processors(dataclasses.replace(PROFILE, identity="engine", hardware_concurrency=2)) == 2
+    assert presented_processors(BrowserProfile("p", "chromium", (800, 600), persona=BrowserPersona(1, "linux"))) is None
+
+
+def test_profiles_share_a_worker_only_when_switches_and_processors_agree() -> None:
+    assert launch_key(PROFILE) == launch_key(dataclasses.replace(PROFILE, locale="de-DE"))
+    assert launch_key(PROFILE) != launch_key(dataclasses.replace(PROFILE, hardware_concurrency=4))
+    assert launch_key(PROFILE) != launch_key(dataclasses.replace(PROFILE, identity="engine"))
+
+
+def test_the_probe_refuses_a_browser_that_reports_more_processors_than_the_profile_allows() -> None:
+    assert desktop_identity_problem(PROFILE, dataclasses.replace(OBSERVED, processors=4), VERSION) is None
+    for processors in (16, None):
+        problem = desktop_identity_problem(PROFILE, dataclasses.replace(OBSERVED, processors=processors), VERSION)
+        assert problem is not None
+        assert "hardwareConcurrency" in problem
 
 
 def test_only_a_desktop_profile_launches_without_the_automation_flag() -> None:

@@ -16,6 +16,8 @@
 #   models/         the pinned layout and table-structure models (digests checked)
 #
 # Set TESSERACT_LANGUAGES as for the image build to include those languages' data.
+# Set BROWSER_CJK_FONTS=0 to leave out the Chinese, Japanese and Korean fonts; the image must then be built
+# with BUILD_ARGS="--build-arg BROWSER_CJK_FONTS=0".
 # Copy DIR to the offline machine together with this source tree; the build checks
 # each part again: package versions against packaging/debian/packages.lock, wheel
 # hashes against uv.lock and the SearXNG lock, the SearXNG commit, and model digests.
@@ -41,6 +43,10 @@ uv_image=$(argument UV_IMAGE)
 chromium=$(argument CHROMIUM_HEADLESS_SHELL_VERSION)
 tesseract=$(argument TESSERACT_DATA_VERSION)
 languages=${TESSERACT_LANGUAGES:-}
+fonts=("fonts-dejavu-core=$(argument FONTS_DEJAVU_VERSION)" "fonts-dejavu-mono=$(argument FONTS_DEJAVU_VERSION)"
+    "fonts-liberation=$(argument FONTS_LIBERATION_VERSION)" "fonts-noto-core=$(argument FONTS_NOTO_VERSION)"
+    "fonts-noto-color-emoji=$(argument FONTS_NOTO_COLOR_EMOJI_VERSION)")
+if [[ ${BROWSER_CJK_FONTS:-1} == 1 ]]; then fonts+=("fonts-noto-cjk=$(argument FONTS_NOTO_CJK_VERSION)"); fi
 tools=grenslan-offline-tools:$$
 
 cleanup() { docker image rm -f "$tools" >/dev/null 2>&1 || true; }
@@ -75,7 +81,7 @@ debian() {
 }
 debian tools git ca-certificates
 debian runtime libatomic1 libnss3-tools "chromium-headless-shell=$chromium" \
-    "tesseract-ocr-eng=$tesseract" "tesseract-ocr-osd=$tesseract"
+    "tesseract-ocr-eng=$tesseract" "tesseract-ocr-osd=$tesseract" "${fonts[@]}"
 if [[ -n $languages ]]; then
     packages=()
     for language in $languages; do

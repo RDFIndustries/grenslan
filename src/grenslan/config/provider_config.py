@@ -348,7 +348,7 @@ class _Checker:
 
     def browser_profile(self, base: str, profile: Mapping[str, Any]) -> None:
         if "persona" in profile:
-            for field in ("user_agent", "screen", "device_scale_factor"):
+            for field in ("user_agent", "screen", "device_scale_factor", "hardware_concurrency"):
                 if field in profile:
                     self.problem(f"{base}/{field}", "a persona profile leaves this to the persona")
         screen = profile.get("screen")

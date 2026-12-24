@@ -7,6 +7,7 @@ that records the options it creates contexts with.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import subprocess
 import sys
@@ -307,6 +308,7 @@ def test_the_controller_identifies_itself_and_the_engines_it_drives() -> None:
         "locale",
         "timezone",
         "identity",
+        "hardware_concurrency",
     )
     controller: BrowserController = controller_for()
     assert controller is not None
@@ -338,6 +340,15 @@ def test_context_options_carry_exactly_the_profile_s_set_properties() -> None:
         "accept_downloads": True,
         "service_workers": "block",
     }
+
+
+def test_a_desktop_profile_without_a_screen_reports_a_desktop_screen_larger_than_its_window() -> None:
+    desktop = BrowserProfile("desktop", "chromium", (1280, 800))
+    assert context_options(desktop)["screen"] == {"width": 1920, "height": 1080}
+    own = dataclasses.replace(desktop, screen=(2560, 1440))
+    assert context_options(own)["screen"] == {"width": 2560, "height": 1440}
+    larger = BrowserProfile("large", "chromium", (2560, 1440))
+    assert "screen" not in context_options(larger)
 
 
 async def test_attach_creates_one_context_and_a_second_attach_conflicts() -> None:

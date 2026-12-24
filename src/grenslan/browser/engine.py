@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 from grenslan.browser.executable import PinnedExecutable
-from grenslan.browser.profiles import identity_arguments
+from grenslan.browser.profiles import identity_arguments, presented_processors
 from grenslan.providers.contract import (
     MAX_ISSUE_MESSAGE_CHARS,
     Cancellation,
@@ -188,11 +188,12 @@ class ChromiumEngine:
         remaining = deadline_monotonic - time.monotonic()
         if remaining <= 0:
             return _issue_result("timed_out", "timeout", "the deadline passed before the browser worker was started")
-        # An identity is partly the engine's, so each launch carries its own profile's identity switches.
+        # An identity is partly fixed at launch, so each launch carries its own profile's switches and processors.
         settings = dataclasses.replace(
             self._settings,
             startup_timeout_s=min(self._settings.startup_timeout_s, remaining),
             extra_arguments=identity_arguments(request.validated_profile),
+            cpu_count=presented_processors(request.validated_profile),
         )
         worker = self._worker_factory(settings, self._policy, self._resolver)
         starting = self._starting[handle] = _Launch()

@@ -66,9 +66,9 @@ from grenslan.browser.engine import ENGINE_ID, ChromiumEngine
 from grenslan.browser.executable import PinnedExecutable
 from grenslan.browser.profiles import (
     desktop_identity_problem,
-    identity_arguments,
     identity_problem,
     is_desktop,
+    launch_key,
     persona_identity_problem,
     profile_from_config,
     select_profile,
@@ -112,7 +112,8 @@ SUPPORTED_PLATFORMS = ("linux-x86_64",)
 KNOWN_LIMITATIONS = (
     "Profiles may set only these properties: " + ", ".join(SUPPORTED_PROFILE_PROPERTIES) + ".",
     "A profile presents the engine as a desktop Chrome of its own version on Linux: the user agent, the client "
-    "hints and navigator.webdriver. Graphics, fonts and other measurable traits stay those of a headless engine.",
+    "hints and navigator.webdriver. Pages are drawn in software and without the plugins of a desktop browser, "
+    "which a page can measure.",
     "A profile with identity engine keeps the engine's own user agent, which names HeadlessChrome.",
     "Destinations whose certificates chain to a private CA are not trusted unless the operator approves that CA "
     "with browser.private_ca_ref; otherwise browsers trust only Chromium's built-in public roots.",
@@ -573,17 +574,17 @@ class BrowserProvider:
             step = "reading the engine version"
             version = self._engine.version(handle)
             # An identity is partly applied at launch, so the profiles are checked in one worker per distinct set of
-            # launch switches: the default profile's worker for those launched like it, and one more for each other.
-            groups: dict[tuple[str, ...], list[BrowserProfile]] = {identity_arguments(default): []}
+            # launch settings: the default profile's worker for those launched like it, and one more for each other.
+            groups: dict[object, list[BrowserProfile]] = {launch_key(default): []}
             for profile_id in self._settings["allowed_profiles"]:
                 profile = self._profiles[profile_id]
-                groups.setdefault(identity_arguments(profile), []).append(profile)
+                groups.setdefault(launch_key(profile), []).append(profile)
             rejected: list[str] = []
-            for switches, profiles in groups.items():
+            for key, profiles in groups.items():
                 if not profiles:
                     continue
                 step = f"checking profile {profiles[0].profile_id}"
-                if switches == identity_arguments(default):
+                if key == launch_key(default):
                     rejected.extend(await self._check_profiles(handle, profiles, version))
                     continue
                 step = f"launching the browser for profile {profiles[0].profile_id}"
@@ -700,7 +701,7 @@ def create(instance: InstanceSettings) -> BrowserProvider:
         executable = PinnedExecutable.open(Path(adapter["executable_path"]), adapter["executable_sha256"])
     startup_timeout_s = int(adapter.get("startup_timeout_ms", DEFAULT_STARTUP_TIMEOUT_MS)) / 1000
     # The probe starts one worker for the default profile's launch switches and one for each other set.
-    probe_workers = len({identity_arguments(profile) for profile in profiles.values()})
+    probe_workers = len({launch_key(profile) for profile in profiles.values()})
     worker_settings = WorkerSettings(
         trust_anchors=(),
         startup_timeout_s=startup_timeout_s,

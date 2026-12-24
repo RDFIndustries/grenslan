@@ -153,6 +153,9 @@ class WorkerSettings:
     confinement. ``extra_arguments`` follow the worker's own Chromium
     arguments and may carry only the persona switches ``PERSONA_SWITCH`` admits
     and the desktop identity's ``DESKTOP_IDENTITY_SWITCH``, given whole.
+    ``cpu_count`` limits the worker, and so the browser, to that many of the
+    processors the service may use; the browser reports the processors it
+    may run on.
     """
 
     trust_anchors: tuple[Path, ...]
@@ -169,6 +172,7 @@ class WorkerSettings:
     runtime_parent: Path | None = None
     executable: Path | None = None
     extra_arguments: tuple[str, ...] = ()
+    cpu_count: int | None = None
 
     def __post_init__(self) -> None:
         if self.executable is not None and not self.executable.is_absolute():
@@ -376,6 +380,8 @@ class BrowserWorker:
             str(self._settings.rlimit_data),
             "--private-root",
         ]
+        if self._settings.cpu_count is not None:
+            arguments += ["--cpu-count", str(self._settings.cpu_count)]
         for path in read_only:
             arguments += ["--bind-ro", path]
         arguments += ["--bind-rw", str(self.directory)]

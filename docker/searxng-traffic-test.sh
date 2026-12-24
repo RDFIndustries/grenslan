@@ -15,6 +15,9 @@
 #     names resolved to, and at least one of them, so SearXNG's engines were reached;
 #   - no plaintext HTTP, no other UDP than DNS, and the search terms nowhere in clear text.
 #
+# The two searches are sent SEARCH_PAUSE_SECONDS apart (default 45): live engines refuse a host
+# that sends requests quickly. Do not run this test repeatedly in a short time.
+#
 # Everything is removed on exit. Prints PASS or FAIL for each check and exits non-zero if any
 # fails.
 
@@ -110,11 +113,14 @@ docker run -d --name "$prefix-capture" --network "container:$prefix-service" \
     --entrypoint tcpdump "$inspector" -i eth0 -U -n -Z root -w /capture/traffic.pcap >/dev/null
 sleep 3
 
-docker exec -e TOKEN="$token" -e QUERY="$query" "$prefix-service" python -I -c '
-import http.client, json, os, ssl, sys
+docker exec -e TOKEN="$token" -e QUERY="$query" -e PAUSE="${SEARCH_PAUSE_SECONDS:-45}" "$prefix-service" python -I -c '
+import http.client, json, os, ssl, sys, time
 context = ssl.create_default_context(cafile="/run/secrets/ca.pem")
 answers = []
 for page in range(2):
+    # Live engines count requests by address and refuse a host that sends them quickly.
+    if page:
+        time.sleep(float(os.environ["PAUSE"]))
     connection = http.client.HTTPSConnection("localhost", 8443, context=context, timeout=120)
     body = {"query": os.environ["QUERY"], "providers": ["searxng_bundled"], "max_results": 10}
     connection.request("POST", "/api/v1/tools/web_search", body=json.dumps(body),

@@ -466,6 +466,7 @@ def test_valid_browser_profile_with_screen_and_locale_is_accepted() -> None:
         ("user_agent", "Mozilla/5.0"),
         ("screen", {"width": 1920, "height": 1080}),
         ("device_scale_factor", 2),
+        ("hardware_concurrency", 4),
     ],
 )
 def test_a_persona_profile_may_not_set_what_the_persona_decides(field: str, value: object) -> None:

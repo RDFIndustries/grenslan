@@ -17,6 +17,7 @@ def test_browser_profile_rejects_nonpositive_viewport_screen_and_scale() -> None
         {"screen": (0, 600)},
         {"device_scale_factor": 0.0},
         {"device_scale_factor": -1.0},
+        {"hardware_concurrency": 0},
     ):
         with pytest.raises(ValueError, match="must be"):
             BrowserProfile(profile_id="p", engine="chromium", **{"viewport": (800, 600), **bad})  # type: ignore[arg-type]

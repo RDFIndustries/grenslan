@@ -133,7 +133,7 @@ from grenslan.browser.observation import (
     screenshot_clip,
     visible_part,
 )
-from grenslan.browser.profiles import ObservedIdentity, desktop_override, is_desktop
+from grenslan.browser.profiles import ObservedIdentity, desktop_override, is_desktop, presented_screen
 from grenslan.browser.write_guard import Refusal, WriteGuard, origin_of, summary
 from grenslan.network.policy import NetworkPolicy, parse_origin
 from grenslan.providers.contract import (
@@ -219,6 +219,7 @@ SUPPORTED_PROFILE_PROPERTIES = (
     "locale",
     "timezone",
     "identity",
+    "hardware_concurrency",
 )
 
 # navigator.userAgentData exists only in a secure context, which about:blank is not. Identity is therefore read
@@ -237,7 +238,7 @@ _IDENTITY_READ = (
     "{brands: navigator.userAgentData.brands.map((b) => ({brand: b.brand, version: b.version})), "
     "platform: navigator.userAgentData.platform, mobile: navigator.userAgentData.mobile} : null, "
     "navigator_platform: navigator.platform, languages: Array.from(navigator.languages), "
-    "time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone})"
+    "time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone, processors: navigator.hardwareConcurrency})"
 )
 _IDENTITY_SCRIPT = (
     "async () => { const read = " + _IDENTITY_READ + "; let worker = null; try {"
@@ -388,8 +389,9 @@ def context_options(profile: BrowserProfile) -> dict[str, object]:
         "accept_downloads": True,
         "service_workers": "block",
     }
-    if profile.screen is not None:
-        options["screen"] = {"width": profile.screen[0], "height": profile.screen[1]}
+    screen = presented_screen(profile)
+    if screen is not None:
+        options["screen"] = {"width": screen[0], "height": screen[1]}
     if profile.device_scale_factor is not None:
         options["device_scale_factor"] = profile.device_scale_factor
     # A desktop identity is presented through the DevTools protocol on each page (``_present``), not here.
@@ -1608,6 +1610,7 @@ class PlaywrightController:
             await page.close()
         worker = observed.pop("worker")
         webdriver = observed.pop("webdriver", None)
+        processors = observed.get("processors")
         data = observed["data"]
         brands = () if data is None else tuple((entry["brand"], entry["version"]) for entry in data["brands"])
         return ObservedIdentity(
@@ -1622,6 +1625,7 @@ class PlaywrightController:
             webdriver=webdriver if isinstance(webdriver, bool) else None,
             sent_user_agent=sent.get("user-agent"),
             sent_brands=sent.get("sec-ch-ua"),
+            processors=processors if isinstance(processors, int) else None,
         )
 
     async def present_identity(self, handle: str, page: Page) -> None:

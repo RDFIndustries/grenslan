@@ -44,6 +44,8 @@ The layout and table-structure models in `/opt/grenslan/models` are data, not so
 | `docling-project--docling-layout-heron/` | https://huggingface.co/docling-project/docling-layout-heron, commit `8f39ad3c0b4c58e9c2d2c84a38465abf757272d8` | Apache-2.0 (text in `LICENSE`) |
 | `docling-project--docling-models/model_artifacts/tableformer/accurate/` | https://huggingface.co/docling-project/docling-models, commit `fc0f2d45e2218ea24bce5045f58a389aed16dc23` | Community Data License Agreement – Permissive, Version 2.0, https://cdla.dev/permissive-2-0/ |
 
+The fonts pages are drawn with (`/usr/share/fonts/`) come from Debian's `fonts-liberation`, `fonts-noto-core`, `fonts-noto-mono`, `fonts-noto-color-emoji` and, unless the image was built without it, `fonts-noto-cjk` packages, under the SIL Open Font License 1.1; their notices are in `/usr/share/doc/fonts-*/copyright`.
+
 Tesseract's language data (`/usr/share/tesseract-ocr/`) comes from Debian's `tesseract-ocr-*` packages, Apache-2.0; their notices are in `/usr/share/doc/tesseract-ocr-<language>/copyright`. The Tesseract engine and the libraries bundled with it are in the `tesserocr` package; their notices are under `native/` and `python/grenslan/tesserocr-*/`.
 
 ## ClearURLs rules

@@ -43,7 +43,9 @@ Tesseract reads English by default. To add other languages, name their Debian la
 docker build -f docker/Dockerfile --build-arg TESSERACT_LANGUAGES="deu fra" -t grenslan:dev .
 ```
 
-Each is installed at the same Debian version as the English data; the build fails on a code that is not a Debian package name, or if anything other than the named packages would be installed. Their source is in Debian's `tesseract-lang` package, which `packaging/debian/sources.lock` already pins.
+The image installs the fonts pages are ordinarily drawn with: Liberation (the metrics of Arial, Times New Roman and Courier New), Noto, Noto Color Emoji, and Noto's Chinese, Japanese and Korean fonts. To leave out the last, about 90 MB, build with `--build-arg BROWSER_CJK_FONTS=0`; pages in those scripts are then drawn as empty boxes in screenshots and rendered captures.
+
+Each Tesseract language is installed at the same Debian version as the English data; the build fails on a code that is not a Debian package name, or if anything other than the named packages would be installed. Their source is in Debian's `tesseract-lang` package, which `packaging/debian/sources.lock` already pins.
 
 Debian replaces the pinned packages when it publishes a security update, and the build then fails until the pins are updated: the version in `docker/Dockerfile`, the hash in the browser manifest and the two locks, which `packaging/debian/lock.py` regenerates (`docs/implementation/DEPENDENCIES.md`, "Browser").
 
@@ -462,7 +464,7 @@ The test checks, inside the image with no network, that every Python package of 
 docker/searxng-traffic-test.sh grenslan:dev
 ```
 
-The test needs the internet: it runs real searches through the bundled SearXNG with the connected profile, while a capture container that shares the service's network namespace records every packet (tcpdump and tshark from Debian, in a throwaway image the test builds and removes). The searches are sent from inside the service's container over loopback, so the capture holds only what leaves it. It checks that DNS questions and TLS server names name only the hosts the SearXNG network scope lists, that every connection is to port 443 of an address those names resolved to, that there is no plaintext HTTP and no UDP other than DNS, and that the search terms appear nowhere in clear text. Search engines may refuse a host that searches often; the test then still inspects the traffic that reached them.
+The test needs the internet: it runs two real searches, 45 seconds apart (`SEARCH_PAUSE_SECONDS`), through the bundled SearXNG with the connected profile, while a capture container that shares the service's network namespace records every packet (tcpdump and tshark from Debian, in a throwaway image the test builds and removes). The searches are sent from inside the service's container over loopback, so the capture holds only what leaves it. It checks that DNS questions and TLS server names name only the hosts the SearXNG network scope lists, that every connection is to port 443 of an address those names resolved to, that there is no plaintext HTTP and no UDP other than DNS, and that the search terms appear nowhere in clear text. Search engines may refuse a host that searches often; the test then still inspects the traffic that reached them.
 
 ## Core test
 

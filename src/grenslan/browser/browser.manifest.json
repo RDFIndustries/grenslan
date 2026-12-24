@@ -25,8 +25,8 @@
   ],
   "license_notices": [],
   "known_limitations": [
-    "Profiles may set only these properties: viewport, screen, device_scale_factor, user_agent, locale, timezone, identity.",
-    "A profile presents the engine as a desktop Chrome of its own version on Linux: the user agent, the client hints and navigator.webdriver. Graphics, fonts and other measurable traits stay those of a headless engine.",
+    "Profiles may set only these properties: viewport, screen, device_scale_factor, user_agent, locale, timezone, identity, hardware_concurrency.",
+    "A profile presents the engine as a desktop Chrome of its own version on Linux: the user agent, the client hints and navigator.webdriver. Pages are drawn in software and without the plugins of a desktop browser, which a page can measure.",
     "A profile with identity engine keeps the engine's own user agent, which names HeadlessChrome.",
     "Destinations whose certificates chain to a private CA are not trusted unless the operator approves that CA with browser.private_ca_ref; otherwise browsers trust only Chromium's built-in public roots.",
     "max_memory_bytes is not enforced for browser workers (G13); each browser process is limited to a 2 GiB data segment and a 512 MB JavaScript heap.",

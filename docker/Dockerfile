@@ -114,14 +114,25 @@ FROM ${PYTHON_IMAGE}
 # differ from the lock or lack their copyright files, or when the executable's SHA-256 is not the browser manifest's.
 # Playwright's bundled Node.js needs libatomic1; the worker builds its trust store with libnss3-tools' certutil.
 # Tesseract itself is the library inside the tesserocr wheel; only its data comes from Debian.
+# The fonts are what pages are drawn with: DejaVu, Liberation (the metrics of Arial, Times New Roman and Courier New),
+# Noto for other scripts and Noto Color Emoji. BROWSER_CJK_FONTS=0 leaves out the Chinese, Japanese and Korean
+# fonts (about 90 MB); pages in those scripts are then drawn as empty boxes.
 ARG CHROMIUM_HEADLESS_SHELL_VERSION=156.0.8078.159-1~deb13u1
 ARG TESSERACT_DATA_VERSION=1:4.1.0-2
 ARG TESSERACT_LANGUAGES=
+ARG FONTS_DEJAVU_VERSION=2.37-8
+ARG FONTS_LIBERATION_VERSION=1:2.1.5-3
+ARG FONTS_NOTO_VERSION=20201225-2
+ARG FONTS_NOTO_COLOR_EMOJI_VERSION=2.051-0+deb13u1
+ARG FONTS_NOTO_CJK_VERSION=1:20240730+repack1-1
+ARG BROWSER_CJK_FONTS=1
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 COPY packaging/debian/packages.lock packaging/debian/check-packages.sh src/grenslan/browser/browser.manifest.json \
     /tmp/browser/
 RUN --mount=type=bind,from=bundle,target=/bundle \
     dpkg-query -W -f '${Package} ${Version} ${source:Package} ${source:Version}\n' | sort -u > /tmp/browser/before \
+    && cjk=() && if [[ ${BROWSER_CJK_FONTS} == 1 ]]; then cjk=("fonts-noto-cjk=${FONTS_NOTO_CJK_VERSION}"); \
+        else sed -i '/^fonts-noto-cjk /d' /tmp/browser/packages.lock; fi \
     && if [[ -d /bundle/debian/runtime ]]; then \
         (cd /bundle/debian/runtime && sha256sum --check --quiet SHA256SUMS) \
         && apt-get install -y --no-install-recommends /bundle/debian/runtime/*.deb; \
@@ -129,7 +140,10 @@ RUN --mount=type=bind,from=bundle,target=/bundle \
         apt-get update \
         && apt-get install -y --no-install-recommends libatomic1 libnss3-tools \
             "chromium-headless-shell=${CHROMIUM_HEADLESS_SHELL_VERSION}" \
-            "tesseract-ocr-eng=${TESSERACT_DATA_VERSION}" "tesseract-ocr-osd=${TESSERACT_DATA_VERSION}"; \
+            "tesseract-ocr-eng=${TESSERACT_DATA_VERSION}" "tesseract-ocr-osd=${TESSERACT_DATA_VERSION}" \
+            "fonts-dejavu-core=${FONTS_DEJAVU_VERSION}" "fonts-dejavu-mono=${FONTS_DEJAVU_VERSION}" \
+            "fonts-liberation=${FONTS_LIBERATION_VERSION}" "fonts-noto-core=${FONTS_NOTO_VERSION}" \
+            "fonts-noto-color-emoji=${FONTS_NOTO_COLOR_EMOJI_VERSION}" "${cjk[@]}"; \
     fi \
     && bash /tmp/browser/check-packages.sh /tmp/browser/before /tmp/browser/packages.lock \
     && python3 -I -c 'import json, sys; [binary] = [f for f in json.load(open(sys.argv[1]))["files"] if f["role"] == "binary"]; print(binary["sha256"] + "  " + binary["path"])' \

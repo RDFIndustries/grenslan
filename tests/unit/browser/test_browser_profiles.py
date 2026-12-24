@@ -186,7 +186,10 @@ def test_an_unknown_persona_platform_is_refused() -> None:
         BrowserPersona(1, "android")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("field", [{"user_agent": CHROME_141}, {"screen": (1920, 1080)}, {"device_scale_factor": 2.0}])
+@pytest.mark.parametrize(
+    "field",
+    [{"user_agent": CHROME_141}, {"screen": (1920, 1080)}, {"device_scale_factor": 2.0}, {"hardware_concurrency": 4}],
+)
 def test_a_persona_profile_may_not_set_what_the_persona_decides(field: dict[str, object]) -> None:
     with pytest.raises(ValueError, match="persona"):
         BrowserProfile("p", "chromium", (800, 600), persona=BrowserPersona(1), **field)  # type: ignore[arg-type]

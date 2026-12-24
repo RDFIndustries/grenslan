@@ -616,6 +616,8 @@ class BrowserProfile:
     # What a profile without a persona presents: "desktop" is the engine as a desktop Chrome of its own version
     # reports itself; "engine" leaves the engine as it is, automation markers included.
     identity: Literal["desktop", "engine"] = "desktop"
+    # The number of processors the browser runs on and reports; None leaves it to the identity's default.
+    hardware_concurrency: int | None = None
 
     def __post_init__(self) -> None:
         if min(self.viewport) < 1:
@@ -624,10 +626,18 @@ class BrowserProfile:
             raise ValueError("screen dimensions must be at least 1")
         if self.device_scale_factor is not None and not self.device_scale_factor > 0:
             raise ValueError("device_scale_factor must be positive")
+        if self.hardware_concurrency is not None and self.hardware_concurrency < 1:
+            raise ValueError("hardware_concurrency must be at least 1")
         if self.persona is not None and (
-            self.user_agent is not None or self.screen is not None or self.device_scale_factor is not None
+            self.user_agent is not None
+            or self.screen is not None
+            or self.device_scale_factor is not None
+            or self.hardware_concurrency is not None
         ):
-            raise ValueError("a persona profile sets no user agent, screen or device scale factor; the persona does")
+            raise ValueError(
+                "a persona profile sets no user agent, screen, device scale factor or hardware concurrency;"
+                " the persona does"
+            )
 
 
 @dataclass(frozen=True, slots=True)

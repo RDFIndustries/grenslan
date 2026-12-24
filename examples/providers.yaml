@@ -356,7 +356,9 @@ browser_profiles: {}
 # identity: engine a profile keeps the engine's own identity instead, which
 # names HeadlessChrome and which many sites refuse. The provider checks every
 # allowed profile when it starts and is unavailable if one is not presented
-# consistently. A timezone must be a known IANA zone name.
+# consistently. A timezone must be a known IANA zone name. A profile without
+# screen reports 1920 by 1080; its browser runs on, and reports, at most eight
+# processors unless hardware_concurrency names another number.
 #  default:
 #    engine: chromium
 #    viewport: {width: 1280, height: 800}

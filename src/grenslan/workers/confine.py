@@ -76,6 +76,7 @@ import ctypes
 import errno
 import fcntl
 import os
+import random
 import re
 import resource
 import select
@@ -557,6 +558,11 @@ def _set_limits(arguments: argparse.Namespace) -> None:
         resource.setrlimit(resource.RLIMIT_DATA, (arguments.rlimit_data, arguments.rlimit_data))
     if arguments.rlimit_cpu is not None:
         resource.setrlimit(resource.RLIMIT_CPU, (arguments.rlimit_cpu, arguments.rlimit_cpu))
+    if arguments.cpu_count is not None:
+        allowed = sorted(os.sched_getaffinity(0))
+        if len(allowed) > arguments.cpu_count:
+            # Any of the allowed processors will do; a random choice spreads workers over them.
+            os.sched_setaffinity(0, random.SystemRandom().sample(allowed, arguments.cpu_count))
 
 
 def _exit_status(status: int) -> int:
@@ -656,6 +662,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--control-port", type=int, help="loopback port inside the namespaces for --control-socket")
     parser.add_argument("--rlimit-data", type=int, help="data-segment limit in bytes, inherited by the command")
     parser.add_argument("--rlimit-cpu", type=positive_int, help="CPU-time limit in seconds, inherited by the command")
+    parser.add_argument(
+        "--cpu-count", type=positive_int, help="run the command on at most this many of the allowed processors"
+    )
     parser.add_argument(
         "--private-root", action="store_true", help="run the command in a private filesystem view and PID namespace"
     )

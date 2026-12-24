@@ -305,7 +305,7 @@ timeout_seconds = 1800
 
 [I-G08]
 title = "Full conformance: every active criterion has a ledger row with executed evidence or a recorded condition"
-t_refs = ["T-384 to T-528"]
+t_refs = ["T-384 to T-529"]
 
 [[I-G08.negative]]
 test = "tests/unit/test_acceptance_status.py::test_only_recorded_conditions_remain_open"

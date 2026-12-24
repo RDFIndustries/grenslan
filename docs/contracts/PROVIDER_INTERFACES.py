@@ -522,6 +522,8 @@ class BrowserProfile:
     # What a profile without a persona presents: "desktop" is the engine as a desktop Chrome of its own version
     # reports itself; "engine" leaves the engine as it is, automation markers included.
     identity: Literal["desktop", "engine"] = "desktop"
+    # The number of processors the browser runs on and reports; None leaves it to the identity's default.
+    hardware_concurrency: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

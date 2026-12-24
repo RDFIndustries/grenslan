@@ -51,6 +51,7 @@ def profile_from_config(profile_id: str, data: Mapping[str, Any]) -> BrowserProf
         device_scale_factor=data.get("device_scale_factor"),
         persona=None if persona is None else BrowserPersona(int(persona["seed"]), persona.get("platform", "linux")),
         identity=data.get("identity", "desktop"),
+        hardware_concurrency=data.get("hardware_concurrency"),
     )
 
 
@@ -71,6 +72,42 @@ def desktop_user_agent(engine_version: str) -> str:
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
         f"Chrome/{_major(engine_version)}.0.0.0 Safari/537.36"
     )
+
+
+# What a desktop profile presents where it sets nothing itself: a common desktop screen, and a processor count
+# that says nothing about the host.
+DESKTOP_SCREEN = (1920, 1080)
+DESKTOP_PROCESSORS = 8
+
+
+def presented_screen(profile: BrowserProfile) -> tuple[int, int] | None:
+    """The screen a profile's pages report, or None for the engine's own (the size of the viewport).
+
+    A desktop profile without a screen of its own reports ``DESKTOP_SCREEN``, since a desktop window is rarely
+    as large as its screen; a viewport that does not fit in it keeps the engine's own.
+    """
+    if profile.screen is not None or not is_desktop(profile):
+        return profile.screen
+    fits = profile.viewport[0] <= DESKTOP_SCREEN[0] and profile.viewport[1] <= DESKTOP_SCREEN[1]
+    return DESKTOP_SCREEN if fits else None
+
+
+def presented_processors(profile: BrowserProfile) -> int | None:
+    """How many processors a profile's browser is limited to, and so reports, or None for all the host allows.
+
+    The browser reports the processors it may run on. A desktop profile is limited to ``DESKTOP_PROCESSORS``
+    unless it names a number; a host with fewer reports what it has. A persona decides for itself.
+    """
+    if profile.persona is not None:
+        return None
+    if profile.hardware_concurrency is not None:
+        return profile.hardware_concurrency
+    return DESKTOP_PROCESSORS if is_desktop(profile) else None
+
+
+def launch_key(profile: BrowserProfile) -> tuple[tuple[str, ...], int | None]:
+    """What of a profile is fixed when its browser starts: profiles with the same key can share a worker."""
+    return (identity_arguments(profile), presented_processors(profile))
 
 
 def identity_arguments(profile: BrowserProfile) -> tuple[str, ...]:
@@ -193,6 +230,8 @@ class ObservedIdentity:
     # The User-Agent and Sec-CH-UA header values the page's own document request carried; None when not read.
     sent_user_agent: str | None = None
     sent_brands: str | None = None
+    # ``navigator.hardwareConcurrency`` of the page; None when it was not read.
+    processors: int | None = None
 
 
 def identity_problem(expected_user_agent: str, observed: ObservedIdentity) -> str | None:
@@ -299,6 +338,9 @@ def desktop_identity_problem(profile: BrowserProfile, observed: ObservedIdentity
         return f"the time zone is {observed.time_zone!r}, not the profile's {profile.timezone!r}"
     if observed.worker_agrees is not True:
         return "a dedicated worker did not report the same identity as the page"
+    limit = presented_processors(profile)
+    if limit is not None and (observed.processors is None or observed.processors > limit):
+        return f"navigator.hardwareConcurrency is {observed.processors}, above the profile's {limit}"
     if observed.sent_user_agent != expected:
         return "the User-Agent header sent is not the desktop user agent"
     if observed.sent_brands is None or HEADLESS_BRAND in observed.sent_brands:

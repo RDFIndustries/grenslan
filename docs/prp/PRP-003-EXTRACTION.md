@@ -8,7 +8,7 @@
 | Product target | v0.1, milestone 3 of 6 |
 | Architecture | v0.1, Revision 33, Documentation Checkpoint 032 |
 | Architecture decisions | AD-365 through AD-438 (74) |
-| Architecture acceptance criteria | T-384 through T-528 (145) |
+| Architecture acceptance criteria | T-384 through T-529 (146) |
 | Tool Contract | Revision 21; wire 1.0; TC-001 through TC-064 |
 | Provider Contract | Revision 20; internal 1.0; PC-001 through PC-067 |
 | Prerequisite | PRP-002 retrieval milestone demonstrated (`RETRIEVAL-GATES-2026-12-15.md`, 25 of 25 gates) and its handoff, `RETRIEVAL-HANDOFF.md` |
