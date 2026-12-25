@@ -4,7 +4,7 @@
 |---|---|
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
-| Architecture baseline | v0.1, Revision 41, Checkpoint 040 |
+| Architecture baseline | v0.1, Revision 42, Checkpoint 041 |
 | Contract revision | 26 |
 | Review round | TC-5, TC-013, TC-018 and TC-057 through TC-064 amendments |
 | Status | Adopted: TC-001 through TC-064 |

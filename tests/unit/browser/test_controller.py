@@ -3886,3 +3886,46 @@ async def test_navigate_with_a_cookie_on_a_public_document_response_reports_not_
 
 async def test_no_document_response_reports_private() -> None:
     assert await controller_module._document_headers(None, 0.5) == ((), False, True)
+
+
+class _Answered:
+    """A document response as the controller reads one: its address and status."""
+
+    def __init__(self, url: str, status: int) -> None:
+        self.url = url
+        self.status = status
+
+
+def _hops(urls: list[str], *documents: _Answered) -> controller_module._Hops:
+    hops = controller_module._Hops(urls=list(urls))
+    hops.documents.extend(documents)
+    return hops
+
+
+def test_a_failed_navigation_s_error_response_is_the_one_that_answered_its_last_request() -> None:
+    missing = _Answered("https://a.test/missing", 404)
+    found = controller_module._error_without_body(_hops(["https://a.test/missing"], missing), "https://a.test/missing")
+    assert found is missing
+    after_redirect = controller_module._error_without_body(
+        _hops(["https://a.test/old", "https://a.test/missing#part"], _Answered("https://a.test/old", 302), missing),
+        "https://a.test/old",
+    )
+    assert after_redirect is missing
+
+
+@pytest.mark.parametrize(
+    ("urls", "documents"),
+    [
+        (["https://a.test/page"], []),
+        (["https://a.test/page"], [_Answered("https://a.test/page", 200)]),
+        (["https://a.test/page"], [_Answered("https://a.test/page", 302)]),
+        (["https://a.test/page", "https://b.test/next"], [_Answered("https://a.test/page", 503)]),
+        (["https://a.test/page"], [_Answered("https://a.test/page", 600)]),
+        (["https://a.test/page"], [_Answered("https://a.test/page", True)]),
+        (["https://a.test/page"], [_Answered("chrome-error://chromewebdata/", 404)]),
+    ],
+)
+def test_a_failed_navigation_without_an_error_response_to_its_last_request_has_none(
+    urls: list[str], documents: list[_Answered]
+) -> None:
+    assert controller_module._error_without_body(_hops(urls, *documents), urls[0]) is None

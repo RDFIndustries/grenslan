@@ -769,6 +769,51 @@ def test_navigate_maps_a_page_s_final_status_to_its_issue() -> None:
     assert result["requests"] == dict.fromkeys(pages, 1)
 
 
+@pytest.mark.gate("R-G06")
+def test_an_error_status_without_a_body_keeps_its_status_and_reads_as_an_empty_page() -> None:
+    """An error response with no body, in place of which the browser shows an error page of its own, is returned
+    as a page with no title and the issue of its status, and a 429's Retry-After is carried; the observation that
+    follows is of an empty page at the response's address, never of the browser's error page."""
+
+    pages = {
+        "/empty-404": (404, "retrieval_failed", "the page answered HTTP 404", None),
+        "/empty-429": (429, "rate_limited", "the source is limiting the rate of requests", 120_000),
+    }
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        page_type = [("Content-Type", "text/html; charset=utf-8")]
+        for path, (status, _, _, _) in pages.items():
+            headers = [*page_type, ("Retry-After", "120")] if status == 429 else page_type
+            lab.server.routes.responses[path] = (status, headers, b"")
+        async with service(lab, navigable=True) as running:
+            session_id = await running.open(APP_A)
+            answers = {}
+            observed = {}
+            for path in pages:
+                answers[path] = await running.navigate(APP_A, session_id, f"{ORIGIN}{path}", selector=None)
+                observed[path] = await running.observe(APP_A, session_id, include=("text", "links", "elements"))
+            await running.close(APP_A, session_id)
+            return {"answers": answers, "observed": observed, "requests": {path: lab.count(path) for path in pages}}
+
+    result = in_lab(scenario)
+    for path, (_, code, message, retry_after_ms) in pages.items():
+        answer = result["answers"][path]
+        assert answer["status"] == "partial", (path, answer)
+        assert answer["page"] is not None
+        assert answer["page"]["url"] == f"{ORIGIN}{path}"
+        assert not answer["page"].get("title"), (path, answer)
+        (issue,) = answer["issues"]
+        assert (issue["code"], issue["message"]) == (code, message), (path, issue)
+        assert issue.get("retry_after_ms") == retry_after_ms, (path, issue)
+        observed = result["observed"][path]
+        assert observed["status"] == "completed", (path, observed)
+        assert observed["result"]["page"]["url"] == f"{ORIGIN}{path}"
+        assert not observed["result"].get("text"), (path, observed)
+        assert not observed["result"].get("links"), (path, observed)
+        assert not observed["result"].get("elements"), (path, observed)
+    assert result["requests"] == dict.fromkeys(pages, 1)
+
+
 @pytest.mark.gate("R-G11")
 def test_sessions_of_one_context_share_no_cookies_or_storage() -> None:
     """A cookie, localStorage entry and IndexedDB record a page sets in one session are absent from another session

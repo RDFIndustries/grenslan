@@ -6,9 +6,9 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1 |
-| Baseline | Architecture Revision 41, Documentation Checkpoint 040 |
+| Baseline | Architecture Revision 42, Documentation Checkpoint 041 |
 | Active decisions | AD-365 through AD-438 (74) |
-| Acceptance criteria | T-384 through T-529 (146) |
+| Acceptance criteria | T-384 through T-530 (147) |
 | Status | Adopted implementation roadmap; subordinate PRP-001 adopted 2026-11-26 |
 | Scope | Coordination, sequencing, implementation gates and validation |
 
@@ -229,7 +229,7 @@ This PRP is a coordination document for the adopted baseline named in its header
 | README, LICENSE, .gitignore and AGENTS.md | Prepared |
 | Master PRP | Adopted |
 | Tool Contract | Adopted, revision 26, TC-001 through TC-064 |
-| Provider Contract | Adopted, revision 27, PC-001 through PC-067 |
+| Provider Contract | Adopted, revision 28, PC-001 through PC-067 |
 | PRP-001 | Adopted by maintainer, 2026-11-26 |
 | PRP-002 | Adopted by maintainer, 2026-11-28; milestone gate demonstrated 2026-12-15 (`RETRIEVAL-GATES-2026-12-15.md`) |
 | PRP-003 | Adopted by maintainer, 2026-12-15; milestone gate demonstrated 2026-12-16 (`EXTRACTION-GATES-2026-12-16.md`) |

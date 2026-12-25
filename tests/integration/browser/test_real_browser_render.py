@@ -23,6 +23,7 @@ import pytest
 from test_browser_provider import FORBIDDEN, ORIGIN, Lab, in_lab
 from test_real_browser_sessions import APP_A, PRINCIPAL, Service, invocation, service
 
+from grenslan.browser.controller import EMPTY_DOCUMENT
 from grenslan.retrieval.challenges import detect_challenge
 from grenslan.service.browser_sessions import RenderAnswer, RenderWants
 from grenslan.service.execution import InvocationBudget
@@ -115,6 +116,27 @@ def test_render_sees_script_generated_element() -> None:
     assert capture["browser"]["page_state_id"].startswith("ps_")
     assert result["conditions"] == [SHADOW]
     assert capture["retrieval_conditions"] == [SHADOW]
+    assert result["sessions_left"] == 0
+
+
+@pytest.mark.gate("R-G03")
+def test_render_of_an_error_response_without_a_body_publishes_an_empty_document() -> None:
+    """An error response with no body, in place of which the browser shows an error page of its own, is rendered as
+    an empty document with the response's status; nothing of the browser's error page is published."""
+
+    async def scenario(lab: Lab) -> dict[str, Any]:
+        lab.server.routes.responses["/empty-404"] = (404, [("Content-Type", "text/html; charset=utf-8")], b"")
+        async with service(lab, navigable=True) as running:
+            answer = await render(running, f"{ORIGIN}/empty-404", wants=RenderWants(text_chars=1000))
+            return {**await plain(running, answer), "requests": lab.count("/empty-404")}
+
+    result = in_lab(scenario)
+    assert result["messages"] == ["the page answered HTTP 404"], result
+    assert result["media_types"] == ["text/html"]
+    assert result["data"] == [EMPTY_DOCUMENT]
+    assert not result["text"]
+    assert result["codes"] == ["retrieval_failed"]
+    assert result["requests"] == 1
     assert result["sessions_left"] == 0
 
 

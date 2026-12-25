@@ -6,9 +6,9 @@
 | Project | Grenslan |
 | Owner | RDF Industries, Inc. |
 | Product target | v0.1, milestone 6 of 6 |
-| Architecture | v0.1, Revision 41, Documentation Checkpoint 040 |
+| Architecture | v0.1, Revision 42, Documentation Checkpoint 041 |
 | Architecture decisions | AD-365 through AD-438 (74) |
-| Architecture acceptance criteria | T-384 through T-529 (146) |
+| Architecture acceptance criteria | T-384 through T-530 (147) |
 | Tool Contract | Revision 26; wire 1.0; TC-001 through TC-064 |
 | Provider Contract | Revision 22; internal 1.0; PC-001 through PC-067 |
 | Prerequisite | PRP-005 artifacts milestone demonstrated (`ARTIFACTS-GATES-2026-12-19.md`, A-G01 to A-G08) and its handoff, `ARTIFACTS-HANDOFF.md` |
@@ -145,7 +145,7 @@ Each package follows the established workflow: a specification and plan, any nee
 | I-G05 | Transport: HTTPS only on every consumer path, deprecated transports refused, private trust, outbound hybrid in the image | T-481, T-499–501, T-517 |
 | I-G06 | Independent consumers and multi-application isolation against the built image | T-420, T-450, T-482, T-491–492, T-494–495, T-475 |
 | I-G07 | Platform and licensing: the evidence host run, inventory and notices in the repository and the image, SearXNG traffic inspection | T-460, T-467, T-476, T-479–480 |
-| I-G08 | Full conformance: every active criterion has a ledger row with executed evidence or a recorded condition | T-384 to T-529 |
+| I-G08 | Full conformance: every active criterion has a ledger row with executed evidence or a recorded condition | T-384 to T-530 |
 
 **Gate policy:** every gate passes on the evidence host for milestone completion. T-468 and T-469 stay unverified under §3.2 and do not block the gate; nothing else may be marked verified from a partial gate. Conformance is claimed only for what was executed, and the release notes name the unvalidated platforms.
 

@@ -211,6 +211,11 @@ class WorkerSettings:
 # components. That is not wanted here, and the egress proxy would refuse it. The updater has no switch that turns
 # it off, so it is given an address at which nothing answers.
 QUIET_ARGUMENTS = ("--component-updater=url-source=http://127.0.0.1:9/none",)
+# The full browser puts each site's frames in a process of their own, which its headless shell does not. An
+# observation reads a page's content frames through the page's own debugging session, which reaches only the frames
+# in the page's process, so frames of other sites are kept there. Each session is a browser of its own, confined as
+# a whole, and holds one page.
+FRAME_ARGUMENTS = ("--disable-site-isolation-trials",)
 
 
 def _manifest_executable() -> Path:
@@ -413,6 +418,7 @@ class BrowserWorker:
             "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
             f"--js-flags=--max-old-space-size={self._settings.js_heap_mb}",
             *QUIET_ARGUMENTS,
+            *FRAME_ARGUMENTS,
             *self._settings.extra_arguments,
         ]
 

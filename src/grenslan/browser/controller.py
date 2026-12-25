@@ -340,6 +340,9 @@ SHADOW_UNREAD_MESSAGE = "content in open shadow roots beyond the read limit was 
 # The screenshot is staged in chunks of this many bytes; the DOM goes in slices of DOM_SLICE_UNITS units.
 STAGE_CHUNK_BYTES = 64 * 1024
 DOM_FAILED_MESSAGE = "the dom could not be serialized"
+# What the browser makes of a response with no body: a document with an empty head and an empty body.
+EMPTY_DOCUMENT = b"<html><head></head><body></body></html>"
+NO_BODY_SCREENSHOT_MESSAGE = "the response had no body, so there is no page to take a screenshot of"
 NO_ROOT_MESSAGE = "the page has no root element, so its DOM could not be serialized"
 DOM_LIMIT_MESSAGE = "the rendered DOM is larger than the DOM limit"
 SIZE_UNKNOWN_MESSAGE = "the page size could not be read"
@@ -1125,6 +1128,30 @@ def _page_document(responses: Sequence[Any], page_url: str) -> Any:
     return None
 
 
+def _error_without_body(hops: _Hops, requested: str) -> Any:
+    """The error response a failed navigation ended in, or None when it ended in none.
+
+    That is the latest main-frame document response, when it answers the navigation's last request with a status of
+    400 to 599 and is not too long to report. A browser with error pages of its own fails the load of such a
+    response when it has no body, where it would have shown a body.
+    """
+    if not hops.documents:
+        return None
+    document = hops.documents[-1]
+    last = hops.urls[-1] if hops.urls else requested
+    try:
+        url, status = document.url, document.status
+    except Exception:  # noqa: BLE001 - a response that cannot be read is not reported
+        return None
+    if not isinstance(url, str) or _over_bound(url) or not _is_web(url):
+        return None
+    if _without_fragment(url) != _without_fragment(last):
+        return None
+    if isinstance(status, bool) or not isinstance(status, int) or not 400 <= status <= 599:
+        return None
+    return document
+
+
 def _status_facts(response: Any) -> tuple[int | None, int | None]:
     """The final HTTP status and Retry-After, in milliseconds, of a navigation's document response.
 
@@ -1514,6 +1541,9 @@ class PlaywrightController:
         self._held_popups: dict[str, list[Page]] = {}
         # Per engine handle, for the running action: how its closed popups are reported, "popup" or "download".
         self._popup_kinds: dict[str, set[str]] = {}
+        # Per engine handle whose navigation ended in an error response without a body: that response's URL. The
+        # browser shows an error page of its own there, which is not the site's and is never read.
+        self._bodiless: dict[str, str] = {}
 
     @property
     def close_seconds(self) -> float:
@@ -1697,6 +1727,7 @@ class PlaywrightController:
         self._requests.pop(session, None)
         self._held_popups.pop(session, None)
         self._popup_kinds.pop(session, None)
+        self._bodiless.pop(session, None)
         downloads = self._downloads.pop(session, None)
         if downloads is not None:
             downloads.discard()
@@ -1729,6 +1760,7 @@ class PlaywrightController:
         # Whatever this navigation ends with, the page may show another document, so the element handles of
         # the previous page state cannot be taken to name its nodes.
         self._drop_elements(handle)
+        self._bodiless.pop(handle, None)
         created = self._contexts.get(handle)
         if created is None:
             return _lost()
@@ -1870,6 +1902,9 @@ class PlaywrightController:
             if downloads is not None and downloads.matches({request.url, *hops.urls}):
                 # The target was served as a download: the session's document is unchanged.
                 return await self._downloaded(handle, page, end)
+            document = _error_without_body(hops, request.url)
+            if document is not None and error_page.is_set():
+                return await self._answered_without_body(handle, document, end)
             logger.info("a browser navigation failed (%s)", type(error).__name__)
             return _failed("network_error", "the page could not be loaded")
         committed_url = page.url
@@ -1930,6 +1965,77 @@ class PlaywrightController:
             private_response=private_response,
         )
         return ProviderResult("partial" if issues else "completed", state, tuple(issues))
+
+    async def _answered_without_body(self, handle: str, document: Any, end: float) -> ProviderResult[BrowserPage]:
+        """The answer to a navigation that ended in an error response without a body: that response's facts.
+
+        The browser shows an error page of its own in place of such a response and reports the load as failed. The
+        answer is the response's address, status and headers under a new page state, with no title; the session's
+        page is remembered as that response, so that an observation answers with an empty document and never with
+        the browser's error page.
+        """
+        url = document.url
+        http_status, retry_after_ms = _status_facts(document)
+        signal_headers, no_store, private_response = await _document_headers(
+            document, min(SIGNAL_HEADERS_WAIT_S, end - time.monotonic())
+        )
+        await self._settle_popups(handle, end)
+        issues: list[Issue] = []
+        if handle in self._popups:
+            self._popups.discard(handle)
+            issues.append(Issue("unsupported_capability", POPUP_MESSAGE))
+        self._typed_logins.discard(handle)
+        state = BrowserPage(
+            session=handle,
+            page_state=self._next_page_state(handle),
+            url=url,
+            observed_at=_now_utc(),
+            complete=not issues,
+            http_status=http_status,
+            retry_after_ms=retry_after_ms,
+            signal_headers=signal_headers,
+            no_store=no_store,
+            private_response=private_response,
+        )
+        self._bodiless[handle] = url
+        return ProviderResult("partial" if issues else "completed", state, tuple(issues))
+
+    async def _observe_without_body(
+        self, handle: str, url: str, request: ObservationRequest, context: ProviderExecutionContext
+    ) -> ProviderResult[Observation]:
+        """The observation of a session whose navigation ended in an error response without a body.
+
+        It is the observation of an empty document at the response's address: no text and nothing listed, and for
+        ``dom`` the serialization of an empty document. The browser's own error page is not read. No screenshot is
+        taken, since it would show that error page.
+        """
+        started = time.monotonic()
+        end = started + remaining(context.deadline_monotonic, self._navigation_timeout_s, started)
+        issues: list[Issue] = []
+        staged: list[BrowserRepresentation] = []
+        if "dom" in request.include:
+            transfer = _Transfer()
+            found = await self._stage(context, _chunks(EMPTY_DOCUMENT), "text/html", end, transfer)
+            if found is not None:
+                staged.append(BrowserRepresentation("html", found))
+            elif transfer.timed_out:
+                issues.append(Issue("extraction_failed", DOM_FAILED_MESSAGE, outputs=_DOM))
+        if "screenshot" in request.include:
+            issues.append(Issue("unsupported_capability", NO_BODY_SCREENSHOT_MESSAGE, outputs=_SCREENSHOT))
+        if self._is_lost(handle, None):
+            return _lost()
+        state = BrowserPage(
+            session=handle,
+            page_state=self._next_page_state(handle),
+            url=url,
+            observed_at=_now_utc(),
+            complete=not issues,
+            background_writes_refused=self._background(self._guards.get(handle)),
+        )
+        observed = Observation(page=state, text="" if "text" in request.include else None, staged=tuple(staged))
+        issues.extend(self._refusal_issues(self._guards.get(handle)))
+        issues.extend(self._late_issues(handle))
+        return ProviderResult("partial" if issues else "completed", observed, tuple(issues))
 
     async def _downloaded(self, handle: str, page: Page, end: float) -> ProviderResult[BrowserPage]:
         """The answer to a navigation whose target was a download: the page as it was, under its page state.
@@ -2221,7 +2327,11 @@ class PlaywrightController:
         if _over_bound(current):
             return _too_long()
         if not _is_web(current):
-            return _not_web()
+            answered = self._bodiless.get(handle)
+            if answered is None or not current.startswith(ERROR_PAGE_PREFIX):
+                return _not_web()
+            return await self._observe_without_body(handle, answered, request, context)
+        self._bodiless.pop(handle, None)
         started = time.monotonic()
         end = started + remaining(context.deadline_monotonic, self._navigation_timeout_s, started)
         try:

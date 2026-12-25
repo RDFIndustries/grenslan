@@ -124,6 +124,7 @@ FIXED_ARGUMENTS = [
     "--js-flags=--max-old-space-size=512",
     # The component updater is pointed at an address where nothing answers.
     "--component-updater=url-source=http://127.0.0.1:9/none",
+    "--disable-site-isolation-trials",
 ]
 
 

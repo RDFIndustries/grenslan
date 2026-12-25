@@ -153,7 +153,7 @@ asserts = "a second session sees no cookie, localStorage entry or cached respons
 
 [R-G06]
 title = "Create/navigate/observe/close; bounded load/dom_ready/selector fixtures including perpetual background work; explicit incomplete observation; independent context/session IDs and lifecycle expiry"
-t_refs = ["T-394", "T-396", "T-420", "T-424", "T-514", "T-520", "T-523"]
+t_refs = ["T-394", "T-396", "T-420", "T-424", "T-514", "T-520", "T-523", "T-530"]
 
 [[R-G06.negative]]
 test = "tests/integration/browser/test_worker_boundary.py::test_a_page_pushing_huge_values_does_not_grow_the_service"

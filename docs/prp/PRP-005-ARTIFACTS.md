@@ -8,7 +8,7 @@
 | Product target | v0.1, milestone 5 of 6 |
 | Architecture | v0.1, Revision 33, Documentation Checkpoint 032 |
 | Architecture decisions | AD-365 through AD-438 (74) |
-| Architecture acceptance criteria | T-384 through T-529 (146) |
+| Architecture acceptance criteria | T-384 through T-530 (147) |
 | Tool Contract | Revision 24; wire 1.0; TC-001 through TC-064 |
 | Provider Contract | Revision 21; internal 1.0; PC-001 through PC-067 |
 | Prerequisite | PRP-004 documents milestone demonstrated (`DOCUMENTS-GATES-2026-12-18.md`, D-G01 to D-G08) and its handoff, `DOCUMENTS-HANDOFF.md` |
