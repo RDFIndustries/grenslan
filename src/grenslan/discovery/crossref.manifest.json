@@ -2,7 +2,7 @@
   "manifest_version": "1.0",
   "manifest_id": "crossref",
   "implementation_id": "crossref",
-  "implementation_version": "0.1.0",
+  "implementation_version": "0.1.1",
   "family": "search",
   "contract_version": "1.0",
   "supported_platforms": [

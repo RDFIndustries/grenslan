@@ -6,9 +6,10 @@ Grenslan retrieves and parses content written by strangers on behalf of AI agent
 
 | Version | Supported |
 |---|---|
-| 0.1 (tag `v0.1` and the `main` branch) | Yes |
+| 0.1.1 (tag `v0.1.1` and the `main` branch) | Yes |
+| 0.1.0 (tag `v0.1`) | No, use 0.1.1 |
 
-There is no earlier release. Fixes are made on `main`.
+Fixes are made on `main`.
 
 ## Reporting a vulnerability
 

@@ -2,7 +2,7 @@
   "manifest_version": "1.0",
   "manifest_id": "pdf-layout",
   "implementation_id": "pdf-layout",
-  "implementation_version": "0.1.0",
+  "implementation_version": "0.1.1",
   "family": "content",
   "contract_version": "1.0",
   "supported_platforms": [

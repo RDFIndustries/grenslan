@@ -21,7 +21,7 @@ Reaching the open web is the riskiest thing an agent does. Pages, scripts, PDFs 
 
 ## Status
 
-Version 0.1 is tagged in this repository as `v0.1`. All 33 tools of the public contract are implemented, and 144 of the 147 acceptance criteria are verified by executed and recorded tests ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)).
+Version 0.1.1 is tagged in this repository as `v0.1.1`. All 33 tools of the public contract are implemented, and 144 of the 147 acceptance criteria are verified by executed and recorded tests ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)).
 
 - **Validated on one platform:** Docker Engine 29.8.2 on WSL2, Linux x86-64. ARM64 Linux, Docker on Windows and macOS, and rootless Docker are not validated.
 - **You build the image.** No package or built image is published.

@@ -15,7 +15,7 @@ The adopted contracts require manifest, platform and integrity validation but do
   "manifest_version": "1.0",
   "manifest_id": "searxng-1",
   "implementation_id": "searxng",
-  "implementation_version": "0.1.0",
+  "implementation_version": "0.1.1",
   "family": "search",
   "contract_version": "1.0",
   "supported_platforms": ["linux-x86_64", "linux-aarch64"],

@@ -1,6 +1,6 @@
 [project]
 name = "grenslan"
-version = "0.1.0"
+version = "0.1.1"
 description = "Self-hosted research service providing attributable discovery, retrieval and processing over MCP and REST."
 readme = "README.md"
 license = "Apache-2.0"
@@ -14,7 +14,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 # Direct runtime dependencies are pinned exactly; versions and licenses are
-# recorded in docs/implementation/FOUNDATION-VALIDATION.md. Transitive pins
+# recorded in docs/implementation/DEPENDENCIES.md. Transitive pins
 # live in uv.lock.
 dependencies = [
     "mcp==2.3.0",
