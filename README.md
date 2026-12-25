@@ -21,7 +21,7 @@ Reaching the open web is the riskiest thing an agent does. Pages, scripts, PDFs 
 
 ## Status
 
-Version 0.1 is tagged in this repository as `v0.1`. All 33 tools of the public contract are implemented, and 142 of the 147 acceptance criteria are verified by executed and recorded tests ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)).
+Version 0.1 is tagged in this repository as `v0.1`. All 33 tools of the public contract are implemented, and 144 of the 147 acceptance criteria are verified by executed and recorded tests ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)).
 
 - **Validated on one platform:** Docker Engine 29.8.2 on WSL2, Linux x86-64. ARM64 Linux, Docker on Windows and macOS, and rootless Docker are not validated.
 - **You build the image.** No package or built image is published.
@@ -220,7 +220,7 @@ To report a vulnerability, see [`SECURITY.md`](SECURITY.md).
 
 The adopted architecture is **Revision 42**, with Tool Contract revision 26 and Provider Contract revision 28. `docs/ARCHITECTURE.md` and `docs/DECISION_REGISTER.md` define the v0.1 baseline; earlier revisions are historical and impose no requirement.
 
-The baseline defines 147 acceptance criteria. Conformance is established only through executed and recorded tests. The current counts are 142 verified, 1 partly demonstrated and 4 not yet tested ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)). Conformance is claimed only for what was executed on the validated platform. `scripts/check.sh` runs the test suite and `scripts/gate-evidence.sh` regenerates the gate evidence.
+The baseline defines 147 acceptance criteria. Conformance is established only through executed and recorded tests. The current counts are 144 verified, 1 partly demonstrated and 2 not yet tested ([`ACCEPTANCE-STATUS.md`](docs/implementation/ACCEPTANCE-STATUS.md)). Conformance is claimed only for what was executed on the validated platform. `scripts/check.sh` runs the test suite and `scripts/gate-evidence.sh` regenerates the gate evidence.
 
 [`docs/implementation/README.md`](docs/implementation/README.md) explains how to read the development records: the milestone documents under `docs/prp/`, the validation records and the gate reports. They mention development documents and commits that are not part of this repository.
 

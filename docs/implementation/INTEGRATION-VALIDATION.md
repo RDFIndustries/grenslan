@@ -405,3 +405,39 @@ The browser-lab results imported into the integration run are those of §8.3; th
 - The image health check was observed under Docker Engine on one host. No orchestrator's use of it was tested.
 - `starting` is reported only while no instance serves and at least one has not finished its first initialization. The listener opens after that first initialization, so a caller normally meets a refused connection before it, not `starting`.
 - The health answer says whether providers serve. It does not perform a search or a retrieval, so it does not show that a live engine or destination answers.
+
+## 10. Browser traits, the full Chromium and error responses without a body (Revisions 41 and 42, gates R-G03, R-G05 and R-G06)
+
+Criteria: T-529 and T-530. Contract: PC-028 as amended by Provider Contract revision 27 and PC-067 as amended by revision 28. Gate manifest: `tests/retrieval-gates.toml`, R-G05 and R-G06.
+
+### 10.1 What was added
+
+- **Fonts, screen and processor count** (Revision 41; `docker/Dockerfile`, `src/grenslan/browser/`). The image ships ordinary desktop fonts. A profile without a persona and without `identity: engine` reports a screen of 1920 by 1080 where its viewport fits within one and runs on at most eight processors, or on the number its `hardware_concurrency` names. Nothing is injected into pages.
+- **The full Chromium** (`docker/Dockerfile`, `src/grenslan/browser/worker.py`). Debian's `chromium` 156.0.8078.159 replaces `chromium-headless-shell`. The worker's confinement and `docker/seccomp.json` are unchanged. The browser starts with a desktop user agent, with its component updater pointed at a closed loopback port so that it makes no update requests, and with `--disable-site-isolation-trials` so that frames of other sites stay readable through the page's session (`SERVICE-CONFIGURATION.md`, "Frames of other sites"). `RETRIEVAL-VALIDATION.md` records the earlier browser selection and is not rewritten.
+- **Error responses without a body** (Revision 42; `src/grenslan/browser/controller.py`). The full browser shows an error page of its own for an error response that has no body. Such a navigation is answered with the response's address, status and Retry-After; the observation and the render that follow are of an empty document, and nothing of the browser's error page is returned, staged or published.
+- **Lab pages** (`tests/integration/browser/`). Pages whose requests a test counts carry an empty icon link, since the full browser asks each site for a favicon.
+
+### 10.2 Results
+
+Branch `browser-traits`, Python 3.15.2, Docker Engine 29.8.2 on this host (WSL2 on Windows, x86-64), images built from the branch. Every network request of the browser lab went to a page served inside the lab container, which runs with `--network none`; no live search engine was contacted.
+
+| Check | Command | Outcome |
+|---|---|---|
+| Browser lab | `scripts/browser-gates.sh` at `2963de7`, tree clean | 1452 passed, 0 failed, 1 skipped, 46 min 56 s |
+| R-G01 to R-G25 | the same run | all PASS, R-G01 including the foundation gate run; R-G03 PASS, R-G05 PASS 52 / 0 / 0, R-G06 PASS 183 / 0 / 0; `evidence/RETRIEVAL-GATES-2026-12-25.md`, `evidence/FOUNDATION-GATES-2026-12-25.md` |
+| I-G02, I-G03 | `scripts/gate-evidence.sh --milestone integration --gate I-G02 --gate I-G03` with the browser-lab results imported, at `7ddda70`, tree clean | I-G02 PASS, 194 / 0 / 0; I-G03 PASS, 73 / 0 / 0, every portion PASS; `evidence/INTEGRATION-GATES-2026-12-25-partial.md` |
+| Repository check | `scripts/check.sh -q` on the code of `2963de7` | exit 0; 7009 passed, 422 skipped, 24 min 22 s |
+| AppArmor profile | `python3 docker/apparmor.py --check` | exit 0: the shipped profile matches its generator (the profile itself has never been loaded or enforced, §2.4) |
+
+**Measured in the lab run.** A default profile measured Arial, Times New Roman, Courier New, Liberation Sans, Noto Sans, Noto Sans CJK JP and DejaVu Sans, colored emoji, a screen of 1920 by 1080 and eight processors in a page and in a dedicated worker. A session of the full browser with one blank page took 1.3 s to create (median of five; 1.34 s at most) and held 1.02 GB of resident memory summed over 14 processes; the provider's start-up probe took 3.0 s. The image is 3.68 GB.
+
+**Earlier run.** The gates were first run at Revision 41 with the headless shell (`evidence/RETRIEVAL-GATES-2026-12-24.md`). R-G01 failed there because one foundation test timed out while other work loaded the host; the run above supersedes it and R-G01 passes in it.
+
+**Reconciled rows.** T-529 and T-530 are verified (144 verified, 1 partial, 2 unverified of 147). T-468, T-469 and T-521 are unchanged.
+
+### 10.3 Limitations
+
+- I-G01 and I-G04 to I-G07 were not repeated at this code. I-G07 exercised live search engines with the headless shell (§8); no live engine has been queried with the full browser.
+- Lab tests that carry no gate marker, among them the tests of frames of other sites, are not part of the gate evidence. They were run apart from the gates on this code: 337 passed, 5 failed, 4 skipped. Two of the failures were start-up timeouts under load, and both tests passed when run alone. The other three were tests that could not write their measurement files in that helper run, and they passed in the gate run above.
+- `--disable-site-isolation-trials` places frames of other sites in the page's renderer process. The worker's confinement, one browser per session and the egress proxy are what separate sessions; process separation between the sites of one page is not relied on.
+- What a site concludes from the traits above was not tested. The renderer still reports software rendering (SwiftShader).
