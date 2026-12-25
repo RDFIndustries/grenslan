@@ -82,7 +82,10 @@ ALLOWED_URL = f"https://allowed.test:{HTTPS}"
 PLAIN_URL = f"http://plain.test:{HTTP}"
 LAB_SECONDS = 240.0
 HTML = [("Content-Type", "text/html; charset=utf-8")]
-PERMITTED_PAGE = b"<!doctype html><title>waiting</title><script>document.title = 'script ran';</script>"
+# The empty icon keeps the browser from asking the server for a favicon, so that the page is its only request.
+PERMITTED_PAGE = (
+    b"<!doctype html><link rel=icon href=data:,><title>waiting</title><script>document.title = 'script ran';</script>"
+)
 
 
 def scope(*destinations: tuple[str, str, int]) -> NetworkPolicy:
@@ -303,7 +306,7 @@ def test_listed_and_unlisted_plain_http() -> None:
     """A listed plain-HTTP destination answers 200; an unlisted one gets the proxy's 403 and is never forwarded."""
 
     async def scenario(lab: Lab) -> dict[str, Any]:
-        lab.page("/", "<!doctype html><title>plain</title>", server="plain")
+        lab.page("/", "<!doctype html><link rel=icon href=data:,><title>plain</title>", server="plain")
         async with lab.worker() as browser:
             listed = await page_outcome(browser, f"{PLAIN_URL}/")
             unlisted = await page_outcome(browser, f"http://unlisted.test:{HTTP}/")

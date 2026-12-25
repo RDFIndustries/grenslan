@@ -46,7 +46,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from outbound_fixtures import Generated, Routes, add_redirect
-from playwright.async_api import Browser, Error, Playwright, async_playwright
+from playwright.async_api import Browser, Error, Playwright, Response, async_playwright
 
 from grenslan.browser import worker as worker_module
 from grenslan.browser.controller import PlaywrightController, native_identity
@@ -149,10 +149,26 @@ def refusal_log() -> Iterator[RefusalLog]:
 
 
 async def page_outcome(browser: Browser, url: str) -> dict[str, Any]:
-    """Open ``url`` and return its status, title and ``window.results`` once ``window.done`` settles."""
+    """Open ``url`` and return its status, title and ``window.results`` once ``window.done`` settles.
+
+    A browser with error pages of its own shows one in place of an error response that has no body, and reports the
+    navigation as failed; the outcome is then that response's status, with no title and no results.
+    """
     page = await browser.new_page()
+    statuses: list[int] = []
+
+    def responded(received: Response) -> None:
+        if received.frame == page.main_frame and received.request.is_navigation_request():
+            statuses.append(received.status)
+
+    page.on("response", responded)
     try:
-        response = await page.goto(url)
+        try:
+            response = await page.goto(url)
+        except Error:
+            if not statuses or statuses[-1] < 400:
+                raise
+            return {"status": statuses[-1], "title": "", "results": None}
         await page.evaluate("window.done || null")
         return {
             "status": response.status if response is not None else None,

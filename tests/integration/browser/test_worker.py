@@ -59,7 +59,10 @@ ALLOWED, FORBIDDEN = "9.9.9.10", "10.0.0.5"
 ADDRESSES = [FORBIDDEN, ALLOWED]
 PORT = 8443
 PAGE_URL = f"https://allowed.test:{PORT}/"
-PAGE = b"<!doctype html><title>waiting</title><script>document.title = 'script ran';</script>"
+# The empty icon keeps the browser from asking the server for a favicon, so that the page is its only request.
+PAGE = (
+    b"<!doctype html><link rel=icon href=data:,><title>waiting</title><script>document.title = 'script ran';</script>"
+)
 LAB_SECONDS = 180.0
 SCRATCH = (Path("/tmp"), Path("/dev/shm"))  # noqa: S108 - only listed, never written
 

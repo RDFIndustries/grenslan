@@ -111,7 +111,10 @@ DEFAULT_ZONE: Zone = {
 CUSTOMER_ZONE: Zone = {ROUTED: [("A", PRIVATE_ORIGIN)], ROUTED_DOWN: [("A", PRIVATE_ORIGIN)]}
 ORIGIN_PTR_NAMES = reverse_names(PUBLIC_ORIGIN, PRIVATE_ORIGIN)
 HTML = [("Content-Type", "text/html; charset=utf-8")]
-PAGE = b"<!doctype html><title>waiting</title><script>document.title = 'script ran';</script>"
+# The empty icon keeps the browser from asking the server for a favicon, so that the page is its only request.
+PAGE = (
+    b"<!doctype html><link rel=icon href=data:,><title>waiting</title><script>document.title = 'script ran';</script>"
+)
 
 
 def scope(*hosts: str, private: bool = False, port: int = PORT) -> NetworkPolicy:
@@ -494,7 +497,7 @@ def test_browser_resolves_nothing_itself() -> None:
         target = f"https://{SYSTEM_ONLY}:{PORT}/fetch"
         script = f"<script>{ATTEMPT}window.done = attempt('fetch', () => fetch('{target}', {{mode: 'no-cors'}})"
         script += ".then((r) => 'fetched ' + r.type));</script>"
-        page = f"<!doctype html><title>fetch</title>{script}".encode()
+        page = f"<!doctype html><link rel=icon href=data:,><title>fetch</title>{script}".encode()
         lab.public.routes.responses["/fetch.html"] = (200, HTML, page)
         async with lab.worker(scope("public.test", SYSTEM_ONLY)) as browser:
             outcome = await page_outcome(browser, f"https://public.test:{PORT}/fetch.html")
