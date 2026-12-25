@@ -154,15 +154,23 @@ def with_adapter(**adapter: Any) -> InstanceSettings:
 def test_a_browser_worker_may_take_thirty_seconds_to_start_unless_configured() -> None:
     provider = browser_provider.create(instance())
     assert provider._engine._settings.startup_timeout_s == 30
-    # One probe worker, the time to stop it and the margin for its profile checks.
-    assert provider.startup_timeout_seconds == 30 + 1 + 15
+    # The browser started to read its identity, the probe worker, the time to stop it and the margin for its checks.
+    assert provider.startup_timeout_seconds == 2 * 30 + 1 + 15
     assert isinstance(provider, StartupBounded)
 
 
 def test_the_browser_start_up_limit_is_taken_from_the_adapter_settings() -> None:
     provider = browser_provider.create(with_adapter(startup_timeout_ms=120000))
     assert provider._engine._settings.startup_timeout_s == 120
-    assert provider.startup_timeout_seconds == 120 + 1 + 15
+    assert provider.startup_timeout_seconds == 2 * 120 + 1 + 15
+
+
+def test_only_a_desktop_profile_adds_a_browser_start_to_the_start_up_allowance() -> None:
+    """A profile with ``identity: engine`` needs no browser started to read what the engine reports of itself."""
+    created = instance()
+    profiles = {name: {**profile, "identity": "engine"} for name, profile in created.browser_profiles.items()}
+    provider = browser_provider.create(dataclasses.replace(created, browser_profiles=profiles))
+    assert provider.startup_timeout_seconds == 30 + 1 + 15
 
 
 @pytest.mark.parametrize("value", [999, 600001, "30000", 1500.5])

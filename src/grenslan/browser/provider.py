@@ -699,8 +699,11 @@ def create(instance: InstanceSettings) -> BrowserProvider:
     if "executable_path" in adapter:
         executable = PinnedExecutable.open(Path(adapter["executable_path"]), adapter["executable_sha256"])
     startup_timeout_s = int(adapter.get("startup_timeout_ms", DEFAULT_STARTUP_TIMEOUT_MS)) / 1000
-    # The probe starts one worker for the default profile's launch switches and one for each other set.
+    # The probe starts one worker for the default profile's launch settings and one for each other set. The first
+    # desktop profile needs one more, started only to read the browser's version and its own identity.
     probe_workers = len({launch_key(profile) for profile in profiles.values()})
+    if any(is_desktop(profile) for profile in profiles.values()):
+        probe_workers += 1
     worker_settings = WorkerSettings(
         trust_anchors=(),
         startup_timeout_s=startup_timeout_s,
