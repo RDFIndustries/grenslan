@@ -428,6 +428,7 @@ Branch `browser-traits`, Python 3.15.2, Docker Engine 29.8.2 on this host (WSL2 
 | I-G02, I-G03 | `scripts/gate-evidence.sh --milestone integration --gate I-G02 --gate I-G03` with the browser-lab results imported, at `7ddda70`, tree clean | I-G02 PASS, 194 / 0 / 0; I-G03 PASS, 73 / 0 / 0, every portion PASS; `evidence/INTEGRATION-GATES-2026-12-25-partial.md` |
 | Repository check | `scripts/check.sh -q` on the code of `2963de7` | exit 0; 7009 passed, 422 skipped, 24 min 22 s |
 | AppArmor profile | `python3 docker/apparmor.py --check` | exit 0: the shipped profile matches its generator (the profile itself has never been loaded or enforced, §2.4) |
+| I-G08 | `scripts/gate-evidence.sh --milestone integration --gate I-G08` at `ac7be18`, the commit that records the rows above, tree clean | PASS, `evidence/INTEGRATION-GATES-2026-12-25-partial-2.md` |
 
 **Measured in the lab run.** A default profile measured Arial, Times New Roman, Courier New, Liberation Sans, Noto Sans, Noto Sans CJK JP and DejaVu Sans, colored emoji, a screen of 1920 by 1080 and eight processors in a page and in a dedicated worker. A session of the full browser with one blank page took 1.3 s to create (median of five; 1.34 s at most) and held 1.02 GB of resident memory summed over 14 processes; the provider's start-up probe took 3.0 s. The image is 3.68 GB.
 
