@@ -1,4 +1,4 @@
-"""Controlled fixture search, retrieval and browser providers, registered only by tests (PRP-001 F04).
+"""Controlled fixture search, retrieval and browser providers, registered only by tests.
 
 Production code never registers these, so test data can never reach a real
 deployment or stand in for a missing provider.

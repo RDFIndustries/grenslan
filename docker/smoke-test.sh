@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Foundation container smoke test: runs a built grenslan image on a private,
 # internal Docker network with an untrusted probe container, and checks
-# isolation of the bundled SearXNG endpoint (PRP-001 F05, F-G17).
+# isolation of the bundled SearXNG endpoint (F-G17).
 #
 # Usage: docker/smoke-test.sh [IMAGE]    (default grenslan:dev)
 #

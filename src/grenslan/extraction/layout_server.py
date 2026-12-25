@@ -1,4 +1,4 @@
-"""The ``layout`` profile's template: load Docling once, then fork one child per conversion (PRP-004 D03).
+"""The ``layout`` profile's template: load Docling once, then fork one child per conversion.
 
 Run as ``python -I -m grenslan.extraction.layout_server`` inside ``grenslan.workers.confine``, like the parser
 worker, with the models directory bound read-only. Its standard input is its control channel, one end of a Unix

@@ -1,4 +1,4 @@
-"""Directly served TLS configuration (AD-428, F03)."""
+"""Directly served TLS configuration (AD-428)."""
 
 from __future__ import annotations
 

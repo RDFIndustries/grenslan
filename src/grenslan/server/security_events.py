@@ -1,4 +1,4 @@
-"""Bounded, redacted security events for operators (TC-048; PRP-001 F03).
+"""Bounded, redacted security events for operators (TC-048).
 
 Each rejected or revoked request yields at most one structured event on the
 ``grenslan.security`` logger. An event names who made the request by
