@@ -442,3 +442,18 @@ Branch `browser-traits`, Python 3.15.2, Docker Engine 29.8.2 on this host (WSL2 
 - Lab tests that carry no gate marker, among them the tests of frames of other sites, are not part of the gate evidence. They were run apart from the gates on this code: 337 passed, 5 failed, 4 skipped. Two of the failures were start-up timeouts under load, and both tests passed when run alone. The other three were tests that could not write their measurement files in that helper run, and they passed in the gate run above.
 - `--disable-site-isolation-trials` places frames of other sites in the page's renderer process. The worker's confinement, one browser per session and the egress proxy are what separate sessions; process separation between the sites of one page is not relied on.
 - What a site concludes from the traits above was not tested. The renderer still reports software rendering (SwiftShader).
+
+## 11. Version 0.1.1: the browser start-up allowance
+
+Contract: PC-010 (`StartupBounded`), unchanged. The first launch of a desktop profile starts a browser only to read its version and its own identity, before the probe's browser. The start-up allowance the browser provider declares now counts that start (`src/grenslan/browser/provider.py`). Beyond that, 0.1.1 is the code of §10 with the version set and comments corrected.
+
+Run at `108c330`, tree clean, Python 3.15.2, Docker Engine 29.8.2 (WSL2, x86-64):
+
+| Check | Command | Outcome |
+|---|---|---|
+| Image | `docker build -f docker/Dockerfile -t grenslan:0.1.1 .` | built; reports version 0.1.1 |
+| Container smoke test | `docker/smoke-test.sh grenslan:0.1.1` | all checks passed |
+| Deployment profiles | `docker/profiles-test.sh grenslan:0.1.1` | all checks passed |
+| Repository check | `scripts/check.sh -q` | exit 0; 7010 passed, 422 skipped, 25 min 2 s |
+
+The browser lab (`scripts/browser-gates.sh`) and the milestone gates were not repeated for 0.1.1; their evidence is that of §10. The allowance is covered by unit tests and was not exercised on a host slow enough to need it.
